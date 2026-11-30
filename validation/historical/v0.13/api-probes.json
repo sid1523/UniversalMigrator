@@ -1,0 +1,278 @@
+{
+  "scope": "one small installed source file per distribution, default compiler flags, no build dependency resolution; not whole projects",
+  "attempted": 12,
+  "compiler_success": 2,
+  "rows": [
+    {
+      "origin": "biopython==1.86",
+      "path": "Bio/Align/_aligncore.c",
+      "language": "c",
+      "sha256": "5c814fd5aefe228bccf085126f6cc5b6a7efa7538849f2bf954e260084b986ec",
+      "status": "COMPILER_REJECTED",
+      "diagnostics": "/opt/pyvenv/lib/python3.13/site-packages/Bio/Align/_aligncore.c:9:10: fatal error: 'Python.h' file not found\n    9 | #include <Python.h>\n      |          ^~~~~~~~~~\n1 error generated.\n",
+      "functions": 0,
+      "call_sites": 0
+    },
+    {
+      "origin": "blosc2==4.3.3",
+      "path": "blosc2/matmul_kernels.c",
+      "language": "c",
+      "sha256": "4e68c6c2d469ca9e0c20636328ac40560868c778502fcc24dbd44350bd48f69c",
+      "status": "COMPILER_REJECTED",
+      "diagnostics": "/opt/pyvenv/lib/python3.13/site-packages/blosc2/matmul_kernels.c:14:10: fatal error: 'blosc2.h' file not found\n   14 | #include \"blosc2.h\"\n      |          ^~~~~~~~~~\n1 error generated.\n",
+      "functions": 0,
+      "call_sites": 0
+    },
+    {
+      "origin": "casadi==3.7.2",
+      "path": "casadi/include/alpaqa/accelerators/anderson.hpp",
+      "language": "cpp",
+      "sha256": "cf85bd5a74bee9993af4b2435106f88067083ee8bf1b4b5e4a6049fe02b9d12d",
+      "status": "COMPILER_REJECTED",
+      "diagnostics": "/opt/pyvenv/lib/python3.13/site-packages/casadi/include/alpaqa/accelerators/anderson.hpp:1:9: warning: #pragma once in main file [-Wpragma-once-outside-header]\n    1 | #pragma once\n      |         ^\n/opt/pyvenv/lib/python3.13/site-packages/casadi/include/alpaqa/accelerators/anderson.hpp:3:10: fatal error: 'alpaqa/accelerators/internal/anderson-helpers.hpp' file not found\n    3 | #include <alpaqa/accelerators/internal/anderson-helpers.hpp>\n      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n1 warning and 1 error generated.\n",
+      "functions": 0,
+      "call_sites": 0
+    },
+    {
+      "origin": "Cython==3.2.4",
+      "path": "Cython/Debugger/Tests/cfuncs.c",
+      "language": "c",
+      "sha256": "e1266eae69f3e49d52888b3d376e84bb8cdcdb0bc5fea30429a37479371b0cfa",
+      "status": "COMPILER_AST_INVENTORY",
+      "diagnostics": null,
+      "functions": 1,
+      "call_sites": 0
+    },
+    {
+      "origin": "debugpy==1.8.20",
+      "path": "debugpy/_vendored/pydevd/pydevd_attach_to_process/common/py_custom_pyeval_settrace.hpp",
+      "language": "cpp",
+      "sha256": "1828e54c8416d70468129a75c826de26251a6bd2434db78eca926264146dc4f1",
+      "status": "COMPILER_REJECTED",
+      "diagnostics": "In file included from /opt/pyvenv/lib/python3.13/site-packages/debugpy/_vendored/pydevd/pydevd_attach_to_process/common/py_custom_pyeval_settrace.hpp:4:\nIn file included from /opt/pyvenv/lib/python3.13/site-packages/debugpy/_vendored/pydevd/pydevd_attach_to_process/common/python.h:20:\n/opt/pyvenv/lib/python3.13/site-packages/debugpy/_vendored/pydevd/pydevd_attach_to_process/common/../common/py_version.hpp:49:31: error: use of undeclared identifier 'dlsym'\n   49 |     *(void**)(&versionFunc) = dlsym(module, \"Py_GetVersion\");\n      |                               ^\nIn file included from /opt/pyvenv/lib/python3.13/site-packages/debugpy/_vendored/pydevd/pydevd_attach_to_process/common/py_custom_pyeval_settrace.hpp:4:\n/opt/pyvenv/lib/python3.13/site-packages/debugpy/_vendored/pydevd/pydevd_attach_to_process/common/python.h:26:9: error: unknown type name 'ssize_t'; did you mean 'size_t'?\n   26 | typedef ssize_t SSIZE_T;\n      |         ^~~~~~~\n      |         size_t\n/usr/local/swift/usr/lib/clang/17/include/__stddef_size_t.h:18:23: note: 'size_t' declared here\n   18 | typedef __SIZE_TYPE__ size_t;\n      |                       ^\nIn file included from /opt/pyvenv/lib/python3.13/site-packages/debugpy/_vendored/pydevd/pydevd_attach_to_process/common/py_custom_pyeval_settrace.hpp:7:\n/opt/pyvenv/lib/python3.13/site-packages/debugpy/_vendored/pydevd/pydevd_attach_to_process/common/py_custom_pyeval_settrace_310.hpp:70:13: error: use of undeclared identifier 'DecRef'\n   70 |             DecRef(temp_f_trace, internalInitializeCustomPyEvalSetTrace->isDebug);\n      |             ^\n/opt/pyvenv/lib/python3.13/site-packages/debugpy/_vendored/pydevd/pydevd_attach_to_process/common/py_custom_pyeval_settrace_310.hpp:77:9: error: use of undeclared identifier 'DecRef'\n   77 |         DecRef(tmp, internalInitializeCustomPyEvalSetTrace->isDebug);\n      |         ^\n/opt/pyvenv/lib/python3.13/site-packages/debugpy/_vendored/pydevd/pydevd_attach_to_process/common/py_custom_pyeval_settrace_310.hpp:80:9: error: use of undeclared identifier 'DecRef'\n   80 |         DecRef(result, internalInitializeCustomPyEvalSetTrace->isDebug);\n      |         ^\n/opt/pyvenv/lib/python3.13/site-packages/debugpy/_vendored/pydevd/pydevd_attach_to_process/common/py_custom_pyeval_settrace_310.hpp:88:47: error: unknown type name 'PyObjectHolder'\n   88 | void InternalPySetTrace_Template310(T tstate, PyObjectHolder* traceFunc, bool isDebug)\n      |                                               ^\n/opt/pyvenv/lib/python3.13/site-packages/debugpy/_vendored/pydevd/pydevd_attach_to_process/common/py_custom_pyeval_settrace_310.hpp:93:5: error: use of undeclared identifier 'IncRef'\n   93 |     IncRef(arg);\n      |     ^\n/opt/pyvenv/lib/python3.13/site-packages/debugpy/_vendored/pydevd/pydevd_attach_to_process/common/py_custom_pyeval_settrace_310.hpp:102:9: error: use of undeclared identifier 'DecRef'\n  102 |         DecRef(temp, isDebug);\n      |         ^\n/opt/pyvenv/lib/python3.13/site-packages/debugpy/_vendored/pydevd/pydevd_attach_to_process/common/py_custom_pyeval_settrace_310.hpp:107:37: warning: comparison of function 'InternalTraceTrampoline310' not equal to a null pointer is always true [-Wtautological-pointer-compare]\n  107 |     tstate->cframe->use_tracing = ((InternalTraceTrampoline310 != NULL)\n      |                                     ^~~~~~~~~~~~~~~~~~~~~~~~~~    ~~~~\n/opt/pyvenv/lib/python3.13/site-packages/debugpy/_vendored/pydevd/pydevd_attach_to_process/common/py_custom_pyeval_settrace_310.hpp:107:37: note: prefix with the address-of operator to silence this warning\n  107 |     tstate->cframe->use_tracing = ((InternalTraceTrampoline310 != NULL)\n      |                                     ^\n      |                                     &\nIn file included from /opt/pyvenv/lib/python3.13/site-packages/debugpy/_vendored/pydevd/pydevd_attach_to_process/common/py_custom_pyeval_settrace.hpp:8:\n/opt/pyvenv/lib/python3.13/site-packages/debugpy/_vendored/pydevd/pydevd_attach_to_pro",
+      "functions": 0,
+      "call_sites": 0
+    },
+    {
+      "origin": "greenlet==3.5.1",
+      "path": "greenlet/CObjects.cpp",
+      "language": "cpp",
+      "sha256": "770ae1393bbfeb607e03ece2f6cb1df3d1fa019caaf3622b75d7a69f6ab1f6a3",
+      "status": "COMPILER_REJECTED",
+      "diagnostics": "In file included from /opt/pyvenv/lib/python3.13/site-packages/greenlet/CObjects.cpp:13:\n/opt/pyvenv/lib/python3.13/site-packages/greenlet/greenlet_exceptions.hpp:5:10: fatal error: 'Python.h' file not found\n    5 | #include <Python.h>\n      |          ^~~~~~~~~~\n1 error generated.\n",
+      "functions": 0,
+      "call_sites": 0
+    },
+    {
+      "origin": "grpcio==1.80.0",
+      "path": "grpc/_cython/_cygrpc/private_key_signing/private_key_signer_py_wrapper.cc",
+      "language": "cpp",
+      "sha256": "da51feaec0f22798c6503ae66de2f0b04b8eb613a85ee87005ece5fe27ce4071",
+      "status": "COMPILER_REJECTED",
+      "diagnostics": "/opt/pyvenv/lib/python3.13/site-packages/grpc/_cython/_cygrpc/private_key_signing/private_key_signer_py_wrapper.cc:19:10: fatal error: 'src/python/grpcio/grpc/_cython/_cygrpc/private_key_signing/private_key_signer_py_wrapper.h' file not found\n   19 | #include \"src/python/grpcio/grpc/_cython/_cygrpc/private_key_signing/private_key_signer_py_wrapper.h\"\n      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n1 error generated.\n",
+      "functions": 0,
+      "call_sites": 0
+    },
+    {
+      "origin": "MarkupSafe==3.0.3",
+      "path": "markupsafe/_speedups.c",
+      "language": "c",
+      "sha256": "b77b42ea8555efe6e6294aaf08ee69552932f86f000885e958c689c2436d2638",
+      "status": "COMPILER_REJECTED",
+      "diagnostics": "/opt/pyvenv/lib/python3.13/site-packages/markupsafe/_speedups.c:1:10: fatal error: 'Python.h' file not found\n    1 | #include <Python.h>\n      |          ^~~~~~~~~~\n1 error generated.\n",
+      "functions": 0,
+      "call_sites": 0
+    },
+    {
+      "origin": "MDAnalysis==2.10.0",
+      "path": "MDAnalysis/analysis/encore/clustering/src/ap.c",
+      "language": "c",
+      "sha256": "585e483509ab5f8a755317ad641b45f5f9522d9e5649cddf01f0dcf2aeb67986",
+      "status": "COMPILER_AST_INVENTORY",
+      "diagnostics": null,
+      "functions": 8,
+      "call_sites": 27
+    },
+    {
+      "origin": "numba==0.65.1",
+      "path": "numba/_dynfuncmod.c",
+      "language": "c",
+      "sha256": "c458976d3471164535eff40fc8e2f6c9b8036cc8b1e6129733d06273be818128",
+      "status": "COMPILER_REJECTED",
+      "diagnostics": "In file included from /opt/pyvenv/lib/python3.13/site-packages/numba/_dynfuncmod.c:1:\nIn file included from /opt/pyvenv/lib/python3.13/site-packages/numba/_dynfunc.c:6:\n/opt/pyvenv/lib/python3.13/site-packages/numba/_pymodule.h:6:10: fatal error: 'Python.h' file not found\n    6 | #include \"Python.h\"\n      |          ^~~~~~~~~~\n1 error generated.\n",
+      "functions": 0,
+      "call_sites": 0
+    },
+    {
+      "origin": "numexpr==2.14.1",
+      "path": "numexpr/bespoke_functions.hpp",
+      "language": "cpp",
+      "sha256": "56cfce60cad0ecbfbf54af7ecbb54dffaf5a3e1a87553ad16c657124565d1279",
+      "status": "COMPILER_REJECTED",
+      "diagnostics": "/opt/pyvenv/lib/python3.13/site-packages/numexpr/bespoke_functions.hpp:1:10: fatal error: 'numpy/npy_cpu.h' file not found\n    1 | #include <numpy/npy_cpu.h>\n      |          ^~~~~~~~~~~~~~~~~\n1 error generated.\n",
+      "functions": 0,
+      "call_sites": 0
+    },
+    {
+      "origin": "numpy==2.3.5",
+      "path": "numpy/_core/include/numpy/__multiarray_api.c",
+      "language": "c",
+      "sha256": "9dd045e706dd77b17cff35af479d8c0ced109b5e7f3eb0820654a4e1d932e05f",
+      "status": "COMPILER_REJECTED",
+      "diagnostics": "/opt/pyvenv/lib/python3.13/site-packages/numpy/_core/include/numpy/__multiarray_api.c:7:18: error: use of undeclared identifier 'PyArray_GetNDArrayCVersion'\n    7 |         (void *) PyArray_GetNDArrayCVersion,\n      |                  ^\n/opt/pyvenv/lib/python3.13/site-packages/numpy/_core/include/numpy/__multiarray_api.c:8:9: error: use of undeclared identifier 'NULL'\n    8 |         NULL,\n      |         ^\n/opt/pyvenv/lib/python3.13/site-packages/numpy/_core/include/numpy/__multiarray_api.c:9:19: error: use of undeclared identifier 'PyArray_Type'; did you mean 'PyArray_API'?\n    9 |         (void *) &PyArray_Type,\n      |                   ^~~~~~~~~~~~\n      |                   PyArray_API\n/opt/pyvenv/lib/python3.13/site-packages/numpy/_core/include/numpy/__multiarray_api.c:6:7: note: 'PyArray_API' declared here\n    6 | void *PyArray_API[] = {\n      |       ^\n/opt/pyvenv/lib/python3.13/site-packages/numpy/_core/include/numpy/__multiarray_api.c:10:19: error: use of undeclared identifier 'PyArrayDescr_Type'\n   10 |         (void *) &PyArrayDescr_Type,\n      |                   ^\n/opt/pyvenv/lib/python3.13/site-packages/numpy/_core/include/numpy/__multiarray_api.c:11:9: error: use of undeclared identifier 'NULL'\n   11 |         NULL,\n      |         ^\n/opt/pyvenv/lib/python3.13/site-packages/numpy/_core/include/numpy/__multiarray_api.c:12:19: error: use of undeclared identifier 'PyArrayIter_Type'\n   12 |         (void *) &PyArrayIter_Type,\n      |                   ^\n/opt/pyvenv/lib/python3.13/site-packages/numpy/_core/include/numpy/__multiarray_api.c:13:19: error: use of undeclared identifier 'PyArrayMultiIter_Type'\n   13 |         (void *) &PyArrayMultiIter_Type,\n      |                   ^\n/opt/pyvenv/lib/python3.13/site-packages/numpy/_core/include/numpy/__multiarray_api.c:14:18: error: use of undeclared identifier 'NPY_NUMUSERTYPES'\n   14 |         (int *) &NPY_NUMUSERTYPES,\n      |                  ^\n/opt/pyvenv/lib/python3.13/site-packages/numpy/_core/include/numpy/__multiarray_api.c:15:19: error: use of undeclared identifier 'PyBoolArrType_Type'\n   15 |         (void *) &PyBoolArrType_Type,\n      |                   ^\n/opt/pyvenv/lib/python3.13/site-packages/numpy/_core/include/numpy/__multiarray_api.c:16:19: error: use of undeclared identifier '_PyArrayScalar_BoolValues'\n   16 |         (void *) &_PyArrayScalar_BoolValues,\n      |                   ^\n/opt/pyvenv/lib/python3.13/site-packages/numpy/_core/include/numpy/__multiarray_api.c:17:19: error: use of undeclared identifier 'PyGenericArrType_Type'\n   17 |         (void *) &PyGenericArrType_Type,\n      |                   ^\n/opt/pyvenv/lib/python3.13/site-packages/numpy/_core/include/numpy/__multiarray_api.c:18:19: error: use of undeclared identifier 'PyNumberArrType_Type'\n   18 |         (void *) &PyNumberArrType_Type,\n      |                   ^\n/opt/pyvenv/lib/python3.13/site-packages/numpy/_core/include/numpy/__multiarray_api.c:19:19: error: use of undeclared identifier 'PyIntegerArrType_Type'\n   19 |         (void *) &PyIntegerArrType_Type,\n      |                   ^\n/opt/pyvenv/lib/python3.13/site-packages/numpy/_core/include/numpy/__multiarray_api.c:20:19: error: use of undeclared identifier 'PySignedIntegerArrType_Type'\n   20 |         (void *) &PySignedIntegerArrType_Type,\n      |                   ^\n/opt/pyvenv/lib/python3.13/site-packages/numpy/_core/include/numpy/__multiarray_api.c:21:19: error: use of undeclared identifier 'PyUnsignedIntegerArrType_Type'\n   21 |         (void *) &PyUnsignedIntegerArrType_Type,\n      |                   ^\n/opt/pyvenv/lib/python3.13/site-packages/numpy/_core/include/numpy/__multiarray_api.c:22:19: error: use of undeclared identifier 'PyInexactArrType_Type'\n   22 |         (void *) &PyInexactArrType_Type,\n      |                   ^\n/opt/pyvenv/lib/python3.13/site-packages/numpy/_core/include/numpy/__multiarray_api.c:23:19: error: use of undeclared identifier 'PyFloatingArrType_Type'\n   23 |         (void *) &PyFloatingArrT",
+      "functions": 0,
+      "call_sites": 0
+    }
+  ],
+  "api_rank": [
+    {
+      "language": "c",
+      "binding": "compiler_decl",
+      "symbol": "sqmIndex",
+      "count": 10
+    },
+    {
+      "language": "c",
+      "binding": "compiler_decl",
+      "symbol": "printf",
+      "count": 5
+    },
+    {
+      "language": "c",
+      "binding": "compiler_decl",
+      "symbol": "free",
+      "count": 4
+    },
+    {
+      "language": "c",
+      "binding": "compiler_decl",
+      "symbol": "trmIndex",
+      "count": 3
+    },
+    {
+      "language": "c",
+      "binding": "compiler_decl",
+      "symbol": "calloc",
+      "count": 2
+    },
+    {
+      "language": "c",
+      "binding": "compiler_decl",
+      "symbol": "malloc",
+      "count": 2
+    },
+    {
+      "language": "c",
+      "binding": "compiler_decl",
+      "symbol": "rand",
+      "count": 1
+    }
+  ],
+  "feature_rank": [
+    {
+      "language": "c",
+      "feature": "ImplicitCastExpr",
+      "count": 366
+    },
+    {
+      "language": "c",
+      "feature": "DeclRefExpr",
+      "count": 347
+    },
+    {
+      "language": "c",
+      "feature": "BinaryOperator",
+      "count": 147
+    },
+    {
+      "language": "c",
+      "feature": "IntegerLiteral",
+      "count": 61
+    },
+    {
+      "language": "c",
+      "feature": "ArraySubscriptExpr",
+      "count": 51
+    },
+    {
+      "language": "c",
+      "feature": "VarDecl",
+      "count": 46
+    },
+    {
+      "language": "c",
+      "feature": "CompoundStmt",
+      "count": 44
+    },
+    {
+      "language": "c",
+      "feature": "DeclStmt",
+      "count": 42
+    },
+    {
+      "language": "c",
+      "feature": "UnaryOperator",
+      "count": 29
+    },
+    {
+      "language": "c",
+      "feature": "CallExpr",
+      "count": 27
+    },
+    {
+      "language": "c",
+      "feature": "ForStmt",
+      "count": 22
+    },
+    {
+      "language": "c",
+      "feature": "IfStmt",
+      "count": 17
+    },
+    {
+      "language": "c",
+      "feature": "ParenExpr",
+      "count": 17
+    },
+    {
+      "language": "c",
+      "feature": "FloatingLiteral",
+      "count": 15
+    },
+    {
+      "language": "c",
+      "feature": "StringLiteral",
+      "count": 7
+    },
+    {
+      "language": "c",
+      "feature": "CStyleCastExpr",
+      "count": 5
+    },
+    {
+      "language": "c",
+      "feature": "ReturnStmt",
+      "count": 5
+    },
+    {
+      "language": "c",
+      "feature": "UnaryExprOrTypeTraitExpr",
+      "count": 4
+    },
+    {
+      "language": "c",
+      "feature": "ConditionalOperator",
+      "count": 2
+    },
+    {
+      "language": "c",
+      "feature": "BreakStmt",
+      "count": 1
+    },
+    {
+      "language": "c",
+      "feature": "WhileStmt",
+      "count": 1
+    }
+  ]
+}

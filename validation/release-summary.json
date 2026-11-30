@@ -1,0 +1,30 @@
+{
+  "release": "0.14 targeted audit remediation",
+  "base_archive_sha256": "cae629825bd2f2deeb847b52e889dc7a609f99c8d2d088d4020e03b88208eae9",
+  "audit_sha256": "127366ca438824c47b9f360200be40f2b54378595f47530c7d8ca28ef9f4e898",
+  "python": "3.13.5",
+  "unittest": {
+    "reported_tests": 206,
+    "skip_records": 9,
+    "failures": 0,
+    "errors": 0,
+    "elapsed_seconds": 74.415,
+    "new_test_methods": 14
+  },
+  "mapping_differential": {
+    "operations": 55,
+    "matched": 55,
+    "input_cases": 343
+  },
+  "audit_symptoms": 17,
+  "audit_disposition": {
+    "targeted_tested_fixes_or_rejections": 16,
+    "mitigated_not_architecturally_closed": [
+      "A06"
+    ]
+  },
+  "python_files_parsed": 120,
+  "upstream_collection": "not attempted for this audit release",
+  "whole_project_migrations": "not measured",
+  "limitations": "See AUDIT_REMEDIATION.md; no exhaustive correctness proof."
+}

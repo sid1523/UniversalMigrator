@@ -1,0 +1,6 @@
+{
+  "entry": "main",
+  "modules": {
+    "main": "main.py"
+  }
+}

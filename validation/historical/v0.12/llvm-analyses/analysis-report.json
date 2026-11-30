@@ -1,0 +1,144 @@
+{
+  "emission_authorized": false,
+  "library": "libLLVM.so.19.1",
+  "pipeline": "function(sroa,instcombine,simplifycfg,aa-eval,print<memoryssa>,print<scalar-evolution>)",
+  "points_to": {
+    "f": {
+      "authorization": false,
+      "constraints": [
+        [
+          "addr",
+          "v0",
+          "$external"
+        ],
+        [
+          "addr",
+          "v1",
+          "$external"
+        ],
+        [
+          "addr",
+          "v2",
+          "site:v2"
+        ],
+        [
+          "addr",
+          "v3",
+          "site:v3"
+        ],
+        [
+          "addr",
+          "v4",
+          "site:v4"
+        ],
+        [
+          "addr",
+          "v5",
+          "site:v5"
+        ],
+        [
+          "addr",
+          "v6",
+          "site:v6"
+        ],
+        [
+          "store",
+          "v2",
+          "v0"
+        ],
+        [
+          "store",
+          "v3",
+          "v1"
+        ],
+        [
+          "load",
+          "v7",
+          "v2"
+        ],
+        [
+          "load",
+          "v8",
+          "v3"
+        ]
+      ],
+      "escaping_sites": [],
+      "iterations": 2,
+      "memory": {
+        "$external": [],
+        "site:v2": [
+          "$external",
+          "site:v2",
+          "site:v3",
+          "site:v4",
+          "site:v5",
+          "site:v6"
+        ],
+        "site:v3": [
+          "$external",
+          "site:v2",
+          "site:v3",
+          "site:v4",
+          "site:v5",
+          "site:v6"
+        ]
+      },
+      "points_to": {
+        "v0": [
+          "$external",
+          "site:v2",
+          "site:v3",
+          "site:v4",
+          "site:v5",
+          "site:v6"
+        ],
+        "v1": [
+          "$external",
+          "site:v2",
+          "site:v3",
+          "site:v4",
+          "site:v5",
+          "site:v6"
+        ],
+        "v2": [
+          "site:v2"
+        ],
+        "v3": [
+          "site:v3"
+        ],
+        "v4": [
+          "site:v4"
+        ],
+        "v5": [
+          "site:v5"
+        ],
+        "v6": [
+          "site:v6"
+        ],
+        "v7": [
+          "$external",
+          "site:v2",
+          "site:v3",
+          "site:v4",
+          "site:v5",
+          "site:v6"
+        ],
+        "v8": [
+          "$external",
+          "site:v2",
+          "site:v3",
+          "site:v4",
+          "site:v5",
+          "site:v6"
+        ]
+      },
+      "scope": "function-local field-insensitive inclusion model; external memory overapproximated",
+      "status": "INCOMPLETE_MODEL",
+      "unsupported_operations": [
+        "nonpointer_store"
+      ]
+    }
+  },
+  "source_sha256": "99a47622b46ba2a5e5a622d9e1a018090ab07e93e9713fe118ddb891f10cfbd3",
+  "status": "LLVM_ANALYSES"
+}

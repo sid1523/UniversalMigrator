@@ -1,0 +1,1 @@
+{"entry":"main","modules":{"main":{"path":"main.c","language":"c","imports":{"twice":"helper.twice"}},"helper":{"path":"helper.c","language":"c"}}}

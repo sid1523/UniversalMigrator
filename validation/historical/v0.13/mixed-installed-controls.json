@@ -1,0 +1,91 @@
+{
+  "scope": "selected nullary functions, full translation unit compilation and link, one execution per case; not whole-repository migration",
+  "cases": [
+    {
+      "origin": "cmake-installation",
+      "version": null,
+      "function": "foo",
+      "constant_macros": false,
+      "source_sha256": "d43e992001f472da54c544833396b50422302a2adf448b45a33597a559aab501",
+      "source_lines": 4,
+      "migration": {
+        "status": "MIXED_GENERATED_UNVERIFIED",
+        "selected": [
+          "foo"
+        ],
+        "source_sha256": "d43e992001f472da54c544833396b50422302a2adf448b45a33597a559aab501",
+        "semantic_digest": "6187be7449ab8854adc071be8ab9fd941267b8816134592fa10709fe4cb32ea3",
+        "selected_body_bytes": 18,
+        "original_source_bytes": 33,
+        "unselected_original_bytes": 15,
+        "artifact_sha256": {
+          "retained.c": "c6f5becd2670e9da36218daad5bf637557a61dd4091ce7bab4a8ee7674211186",
+          "migrated.cpp": "bc499bd221c1e2852f6dd93d4d4534a2670461f60c4ee7afb7afeea00821bb28"
+        },
+        "limitations": [
+          "C ABI host profile only; no cross-machine ABI certification",
+          "unselected C code remains original; no whole-program equivalence claim",
+          "original include paths and build configuration must be retained",
+          "source-sensitive macros, linker symbol interposition and instrumentation may affect behavior"
+        ],
+        "constant_macro_opt_in": false,
+        "native_proof": false
+      },
+      "original": {
+        "returncode": 0,
+        "stdout": "66\n",
+        "stderr": ""
+      },
+      "mixed": {
+        "returncode": 0,
+        "stdout": "66\n",
+        "stderr": ""
+      },
+      "status": "TESTED_EQUIVALENT"
+    },
+    {
+      "origin": "snowflake-connector-python",
+      "version": "4.2.0",
+      "function": "ArrowNanoarrowVersionInt",
+      "constant_macros": true,
+      "source_sha256": "c0e3c86c5fed9d04018e6c194ab065ec4c8d92f36fc1f67e07af88c2c705c45f",
+      "source_lines": 3217,
+      "migration": {
+        "status": "MIXED_GENERATED_UNVERIFIED",
+        "selected": [
+          "ArrowNanoarrowVersionInt"
+        ],
+        "source_sha256": "c0e3c86c5fed9d04018e6c194ab065ec4c8d92f36fc1f67e07af88c2c705c45f",
+        "semantic_digest": "dca090b7bed77cddb7bf3b58c52b5e0d4909572bdf50bb599c5c8eadef12aef2",
+        "selected_body_bytes": 33,
+        "original_source_bytes": 107680,
+        "unselected_original_bytes": 107647,
+        "artifact_sha256": {
+          "retained.c": "3b981d75f1a1dae686e8172ed050ca10b472043d9ab6382e00652e03dfc1c5c1",
+          "migrated.cpp": "7e5cc2e09ff0720f703b6ec13cbdbcdb393f58cd3a169981fb1c3de409a0bf77"
+        },
+        "limitations": [
+          "C ABI host profile only; no cross-machine ABI certification",
+          "unselected C code remains original; no whole-program equivalence claim",
+          "original include paths and build configuration must be retained",
+          "source-sensitive macros, linker symbol interposition and instrumentation may affect behavior"
+        ],
+        "constant_macro_opt_in": true,
+        "native_proof": false
+      },
+      "original": {
+        "returncode": 0,
+        "stdout": "300\n",
+        "stderr": ""
+      },
+      "mixed": {
+        "returncode": 0,
+        "stdout": "300\n",
+        "stderr": ""
+      },
+      "status": "TESTED_EQUIVALENT"
+    }
+  ],
+  "attempted": 2,
+  "matched": 2
+}

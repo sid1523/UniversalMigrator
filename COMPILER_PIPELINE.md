@@ -1,0 +1,57 @@
+# v0.12 — LLVM analysis and incremental native migration
+
+This release extends v0.11's scalar pipeline. It is a tested, incomplete experimental compiler, not a universal translator or production migration certificate.
+
+## Commands
+
+```sh
+python migrator.py analyze llvm source.c llvm-out --trusted
+python migrator.py analyze llvm-analyses source.c analyses-out --trusted
+python migrator.py analyze clang source.c audit-out --functions f --trusted
+python migrator.py analyze java Main.java java-out --trusted
+python migrator.py analyze mlir source.c mlir-out --functions f --trusted
+python migrator.py native flow project manifest.json native-out --trusted --compile --smt-optimize
+python migrator.py mixed source.c mixed-out --functions f helper --trusted --compile
+python migrator.py mixed source.c macro-out --functions f --trusted --compile --allow-constant-macros
+python migrator.py thinlto lto-out main.c helper.c --trusted
+```
+
+All output directories must be new. Trust is required for compiler operations on local source. These commands do not download dependencies or perform arbitrary build-system execution. `mixed` is an explicit partial migration path, not implicit fallback from strict translation. `--compile` compiles the two generated objects and performs a relocatable link, not a complete application build; external dependencies may still be unresolved. `thinlto` links a host executable and does not execute it. The MLIR command remains an unverified preview if MLIR is unavailable.
+
+## LLVM integrations and boundaries
+
+| Requested component | v0.12 implementation and boundary |
+|---|---|
+| TargetLibraryInfo | Actual LLVM InstCombine pipeline exercises target-library semantics in LLVM IR, including a `strlen`/`nobuiltin` regression. Direct TLI queries and a comprehensive cross-language registry remain incomplete. Existing registry has eight records. |
+| SimplifyLibCalls | Actual LLVM library call simplification demonstrated under the host target triple; `nobuiltin` prevents folding. Source-level executable registry remains limited to two compiler intrinsics. |
+| TableGen | JSON rules only; no TableGen generator or installed llvm-tblgen. |
+| Clang AST Matchers | Clang JSON AST extraction, not the C++ AST Matchers API. New explicit constant-macro subset. |
+| MLIR Dialects | Existing scalar `func`, `arith`, `cf` exporter, unverified in this environment. No universal dialect model. |
+| MLIR Dialect Conversion | Optional invocation of `mlir-opt`; unavailable here. No legality-driven migration fallback. |
+| LLVM Pass Manager | Actual LLVM new pass manager through llvmlite LLVM 20 and LLVM 19 C API. Scalar analysis scheduler is separate. |
+| Alias Analysis | Actual LLVM `aa-eval`; independent restricted local inclusion-constraint solver. Not a general interprocedural alias proof. |
+| MemorySSA | Actual LLVM `print<memoryssa>` analysis on verified LLVM IR. Not wired to HIR memory lowering or emission authorization. |
+| ScalarEvolution | Actual LLVM `print<scalar-evolution>` plus existing scalar interval fixed point. No general termination proof. |
+| Alive2 | Missing; Z3 total-expression validation, not an Alive2 replacement. |
+| InstCombine | Real LLVM passes: SROA, InstCombine and SimplifyCFG. Separate source expression optimizer uses bounded typed e-graph and Z3. |
+| FileCheck & lit | Not installed or integrated. Python unittest regression assertions and real executions. |
+| ThinLTO | Actual Clang/LLD cross-unit link with per-build ThinLTO cache. No persistent repository-wide build integration. |
+| LLVM ADT | Not integrated; Python internal representations remain. |
+
+LLVM C API analysis runs in a bounded child process. Its printer output is retained as a human-readable artifact and is not assumed to be a stable structured interface. LLVM module verification and passes do not constitute source equivalence. Compiler input and external headers remain trusted. LLVM major versions can differ between the llvmlite and C API tools; reports record the shared library actually used.
+
+## E-graph and analysis scope
+
+`compiler_pipeline/egraph.py` implements typed e-classes, union-find, congruence rebuilding, a bounded rule set, and deterministic positive-unit-cost extraction. The optimizer only considers smaller candidates. Every emitted rewrite must pass original-expression Z3 disequality checking on the supported total bitvector domain and the target-domain validator; unsupported arithmetic, unknown, counterexample or unavailable solver retains the original. This is not full-language equality saturation or a whole-program equivalence proof. No solver installation changes default artifacts because `--smt-optimize` remains explicit.
+
+`points_to.py` supports address, copy, load and store inclusion constraints, allocation-site identities, transitive escape propagation and conservative unknown external memory. LLVM extraction models a restricted local pointer subset. Unknown calls, aggregate/vector values, nonpointer stores and other unmodeled pointer operations report incomplete models. There is no interprocedural heap abstraction, precise field/offset tracking, or safety proof. This report never authorizes emission. The previous straight-line Clang malloc/free ownership audit remains available separately.
+
+## Mixed C/C++ migration
+
+`mixed` lowers only an explicitly selected, closed scalar call graph. The source must pass Clang extraction and strict lowering. The original file is untouched. In a copy of the source, the selected function bodies are replaced with calls to C ABI wrappers that use compiler-derived primitive signatures; unselected code remains original. The generated C++ wraps lowered functions in a distinct namespace and checks primitive width/signedness at compile time. The report separates original source bytes, selected original body bytes and unselected original bytes, not a misleading line-based migration percentage. Build flags, headers and libraries remain caller obligations. Source-sensitive macros (`__FILE__`, `__BASE_FILE__` etc.), interposition, instrumentation and build context can change behavior; a full program differential check remains necessary.
+
+The opt-in constant-macro path accepts compiler-expanded, side-effect-free integer expression trees from local expansion locations; other macros still reject. It retains the original AST arithmetic contract and validates the source domain. It does not authorize arbitrary macro expansion, preprocessing-dependent builds or function-like macros containing mutable expressions. The resolved expression participates in the semantic digest, but external headers/build environment are not fully snapshotted by this command.
+
+## Remaining work
+
+See ARCHITECTURE.md and validation/README.md for the full outstanding milestone list and current measured evidence. The universal managed/native emission pipeline, production-scale codebase migration, full effect/ownership modeling, Alive2, TableGen, lit/FileCheck, verified MLIR and Roslyn integration remain incomplete. No success on ten real repositories or a >10,000-line repository is claimed.

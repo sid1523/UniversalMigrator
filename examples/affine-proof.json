@@ -1,0 +1,132 @@
+{
+  "conclusion": "equal for all integer inputs within specified intervals; every intermediate in i64 range",
+  "domains": {
+    "x": [
+      -1000,
+      1000
+    ],
+    "y": [
+      -200,
+      200
+    ]
+  },
+  "format": "migrator-affine-v1",
+  "left": "2*(x+3)",
+  "left_proof": {
+    "bounds": [
+      -1994,
+      2006
+    ],
+    "children": [
+      {
+        "bounds": [
+          2,
+          2
+        ],
+        "children": [],
+        "coefficients": {},
+        "constant": 2,
+        "rule": "literal"
+      },
+      {
+        "bounds": [
+          -997,
+          1003
+        ],
+        "children": [
+          {
+            "bounds": [
+              -1000,
+              1000
+            ],
+            "children": [],
+            "coefficients": {
+              "x": 1
+            },
+            "constant": 0,
+            "rule": "var"
+          },
+          {
+            "bounds": [
+              3,
+              3
+            ],
+            "children": [],
+            "coefficients": {},
+            "constant": 3,
+            "rule": "literal"
+          }
+        ],
+        "coefficients": {
+          "x": 1
+        },
+        "constant": 3,
+        "rule": "+"
+      }
+    ],
+    "coefficients": {
+      "x": 2
+    },
+    "constant": 6,
+    "rule": "*"
+  },
+  "right": "2*x+6",
+  "right_proof": {
+    "bounds": [
+      -1994,
+      2006
+    ],
+    "children": [
+      {
+        "bounds": [
+          -2000,
+          2000
+        ],
+        "children": [
+          {
+            "bounds": [
+              2,
+              2
+            ],
+            "children": [],
+            "coefficients": {},
+            "constant": 2,
+            "rule": "literal"
+          },
+          {
+            "bounds": [
+              -1000,
+              1000
+            ],
+            "children": [],
+            "coefficients": {
+              "x": 1
+            },
+            "constant": 0,
+            "rule": "var"
+          }
+        ],
+        "coefficients": {
+          "x": 2
+        },
+        "constant": 0,
+        "rule": "*"
+      },
+      {
+        "bounds": [
+          6,
+          6
+        ],
+        "children": [],
+        "coefficients": {},
+        "constant": 6,
+        "rule": "literal"
+      }
+    ],
+    "coefficients": {
+      "x": 2
+    },
+    "constant": 6,
+    "rule": "+"
+  }
+}

@@ -1,0 +1,205 @@
+"""Bounded six-language source inventory. Lexical candidates are not semantic bindings."""
+import argparse
+import ast
+from collections import Counter, defaultdict
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import zipfile
+from adapter_catalogs import c, cpp, rust
+
+EXTENSIONS = {'.c':'c','.h':'c','.cc':'cpp','.cpp':'cpp','.cxx':'cpp','.hpp':'cpp','.hh':'cpp','.hxx':'cpp','.rs':'rust','.java':'java','.cs':'csharp','.py':'python'}
+LEXERS = {'c':'c','cpp':'cpp','rust':'rust','java':'java','csharp':'csharp'}
+CATALOGS = {m.LANGUAGE:m.OPERATIONS for m in (c,cpp,rust)}
+SYMBOLS = {lang:defaultdict(list) for lang in CATALOGS}
+for lang, operations in CATALOGS.items():
+    for operation, rule in operations.items():
+        for symbol in rule['symbols']:
+            SYMBOLS[lang][symbol].append(operation)
+
+
+def candidates(language, symbol):
+    exact = SYMBOLS.get(language, {}).get(symbol, [])
+    return [{'operation': op, 'available_target_catalogs': sorted(l for l, rules in CATALOGS.items() if op in rules),
+             'requirements': CATALOGS[language][op]['requirements'], 'emission_authorized': False} for op in sorted(exact)]
+
+
+def python_scan(text):
+    tree = ast.parse(text)
+    features, calls = Counter(type(n).__name__ for n in ast.walk(tree)), Counter()
+    def name(n):
+        if isinstance(n,ast.Name): return n.id
+        if isinstance(n,ast.Attribute):
+            parent = name(n.value)
+            return parent + '.' + n.attr if parent else None
+        return None
+    for n in ast.walk(tree):
+        if isinstance(n,ast.Call): calls[name(n.func) or '<dynamic>'] += 1
+    return features, calls, 'python_ast_unresolved'
+
+
+CALL = re.compile(r'(?<![\w.])([A-Za-z_][\w]*(?:(?:\s*::\s*|\s*\.\s*|\s*->\s*)[A-Za-z_][\w]*)*)\s*(!\s*)?\(')
+NONCALLS = {'if','else','for','while','switch','catch','return','sizeof','alignof','typeof','match','loop','with','using','lock','synchronized','assert','do','fn','foreach'}
+FEATURES = {'pointer':'->','scope':'::','array':'[','generic_candidate':'<','lambda':'=>','preprocessor':'#','exception':'throw','async':'async','await':'await','unsafe':'unsafe','allocation':'new','trait':'trait','template':'template','attribute_candidate':'@','interpolation_candidate':'$'}
+
+
+def lexical_scan(language, text):
+    from pygments import lex
+    from pygments.lexers import get_lexer_by_name
+    from pygments.token import Comment, String, Error
+    parts, features = [], Counter()
+    for token, value in lex(text, get_lexer_by_name(LEXERS[language], stripnl=False)):
+        if token in String: features['string_token'] += 1
+        if token in Comment.Preproc: features['preprocessor_token'] += 1
+        if token in Error: features['lexer_error'] += 1
+        parts.append(' ' * len(value) if token in Comment or token in String else value)
+    clean = ''.join(parts)
+    for k, v in FEATURES.items():
+        count = len(re.findall(r'\b'+re.escape(v)+r'\b',clean)) if v.isalpha() else clean.count(v)
+        if count: features[k] += count
+    calls = Counter()
+    # Rust turbofish arguments may be nested; blank them without losing the path.
+    if language=='rust':
+        chars=list(clean); i=0
+        while i<len(clean)-2:
+            if clean[i:i+3]=='::<':
+                j=i+3; depth=1
+                while j<len(clean) and depth:
+                    if clean[j]=='<': depth+=1
+                    elif clean[j]=='>': depth-=1
+                    j+=1
+                if not depth:
+                    chars[i:j]=' '*(j-i); i=j; continue
+            i+=1
+        clean=''.join(chars)
+    for match in CALL.finditer(clean):
+        symbol = re.sub(r'\s+', '',match[1])
+        if symbol not in NONCALLS:
+            calls[symbol + ('!' if match[2] else '')] += 1
+    return features, calls, 'lexical_candidates_including_declarations'
+
+
+def scan_file(path, language, *, semantic=False):
+    data = path.read_bytes()
+    if language=='python':
+        import io, tokenize
+        encoding,_=tokenize.detect_encoding(io.BytesIO(data).readline)
+        text=data.decode(encoding,errors='strict')
+    else:
+        text=data.decode('utf-8',errors='strict')
+    call_groups=None
+    if language == 'python':
+        features,calls,mode = python_scan(text)
+    elif semantic and language in ('c','cpp'):
+        from compiler_pipeline.api_inventory import inventory
+        result = inventory(path,language,trusted=True)
+        if result['status'] != 'COMPILER_AST_INVENTORY':
+            features,calls,mode = lexical_scan(language,text)
+            mode = 'compiler_rejected_lexical_candidates'
+        else:
+            features = Counter(result['features'])
+            calls = Counter(r['symbol'] or '<unresolved>' for r in result['calls'])
+            call_groups=Counter((r['binding'],r['symbol'] or '<unresolved>') for r in result['calls'])
+            mode = 'clang_ast_inventory'
+    else:
+        features,calls,mode = lexical_scan(language,text)
+    return {'sha256':hashlib.sha256(data).hexdigest(),'bytes':len(data),'language':language,'mode':mode,
+            'features':dict(features),'calls':dict(calls),'call_groups':[{'binding':b,'symbol':k,'count':v} for (b,k),v in sorted(call_groups.items())] if call_groups is not None else None}
+
+
+def scan_entries(entries, *, semantic=False, max_files=10000, max_bytes=512000):
+    totals, features, modes = Counter(), Counter(), Counter()
+    sources, failures = [], []
+    repos = defaultdict(set)
+    mode_origins=defaultdict(set)
+    file_presence=Counter(); origin_presence=defaultdict(set)
+    attempted = 0
+    from itertools import islice
+    def bounded_entries():
+        iterator=iter(islice(entries,max_files))
+        while True:
+            try: entry=next(iterator)
+            except StopIteration: return
+            except (OSError,ValueError,RuntimeError,zipfile.BadZipFile) as error:
+                failures.append({'origin':None,'path':None,'reason':str(error)[:300],'scope':'entry_source'}); return
+            yield entry
+    for origin, path, relative in bounded_entries():
+        attempted += 1
+        language = EXTENSIONS.get(path.suffix.lower())
+        if not language: continue
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > max_bytes:
+                raise ValueError('symlink, missing file, or size limit')
+            row = scan_file(path,language,semantic=semantic)
+        except (OSError,ValueError,ImportError,SyntaxError,RuntimeError,RecursionError,LookupError,subprocess.TimeoutExpired) as error:
+            failures.append({'origin':origin,'path':relative,'reason':str(error)[:300]}); continue
+        repos[language].add(origin)
+        modes[language,row['mode']] += 1
+        mode_origins[language,row['mode']].add(origin)
+        sources.append({'origin':origin,'path':relative,'sha256':row['sha256'],'bytes':row['bytes'],'language':language,'mode':row['mode']})
+        for k,v in row['features'].items(): features[language,row['mode'],k] += v
+        groups=row['call_groups'] if row['call_groups'] is not None else [{'binding':'unresolved_candidate','symbol':k,'count':v} for k,v in row['calls'].items()]
+        for group in groups:
+            binding,k,v=group['binding'],group['symbol'],group['count']
+            key=(language,row['mode'],binding or 'unresolved_candidate',k); totals[key]+=v; file_presence[key]+=1; origin_presence[key].add(origin)
+    ranked = [{'language':l,'mode':m,'symbol':s,'binding':b,'count':n,'file_presence':file_presence[l,m,b,s],'origin_presence':len(origin_presence[l,m,b,s]),'file_denominator':modes[l,m],'origin_denominator':len(mode_origins[l,m]),'catalog_candidates':candidates(l,s),
+               'coverage':'catalog_candidate' if candidates(l,s) else 'no_exact_catalog_symbol'}
+              for (l,m,b,s),n in sorted(totals.items(), key=lambda kv:(-kv[1],kv[0]))]
+    return {'schema':1,'attempted':attempted,'scanned':len(sources),'failed':len(failures),'files':sources,'failures':failures,
+            'origins_by_language':{l:len(repos[l]) for l in sorted(set(EXTENSIONS.values()))},
+            'scan_modes':[{'language':l,'mode':m,'files':n} for (l,m),n in sorted(modes.items())],
+            'api_rank':ranked,'feature_rank':[{'language':l,'mode':m,'feature':s,'count':n,'support':'not_assessed'} for (l,m,s),n in sorted(features.items(),key=lambda kv:(-kv[1],kv[0]))],
+            'limitations':['origins are supplied labels, not verified repositories','catalog candidates do not imply executable mapping','no exact catalog symbol does not prove unsupported; may be user code, overload or declaration','feature counts are inventory, not migration attempts','headers .h default to C; supply compile configuration for semantic accuracy']}
+
+
+def directory_entries(roots):
+    for root in sorted(map(Path,roots)):
+        root = root.resolve()
+        if not root.is_dir(): raise ValueError('missing or invalid scan root: '+str(root))
+        def onerror(error): raise error
+        for base, dirs, files in os.walk(root,followlinks=False,onerror=onerror):
+            dirs[:] = sorted(d for d in dirs if d not in {'.git','node_modules','target','build','__pycache__','.venv'} and not (Path(base)/d).is_symlink())
+            for name in sorted(files):
+                path = Path(base)/name
+                if path.suffix.lower() in EXTENSIONS: yield str(root),path,path.relative_to(root).as_posix()
+
+
+def installed_entries(limit_per_distribution=20):
+    from importlib.metadata import distributions
+    for dist in sorted(distributions(),key=lambda d:(d.metadata.get('Name','').lower(),d.version)):
+        name = dist.metadata.get('Name','')+'=='+dist.version
+        by_language = Counter()
+        for p in sorted(dist.files or [],key=str):
+            language = EXTENSIONS.get(p.suffix.lower())
+            if language and by_language[language] < limit_per_distribution and not any(x=='..' for x in p.parts):
+                by_language[language] += 1
+                yield name,Path(dist.locate_file(p)),str(p)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog='migrator.py corpus')
+    p.add_argument('output',type=Path);p.add_argument('roots',nargs='*',type=Path)
+    p.add_argument('--manifest',type=Path);p.add_argument('--cache',type=Path)
+    p.add_argument('--installed',action='store_true');p.add_argument('--semantic',action='store_true')
+    p.add_argument('--trusted',action='store_true');p.add_argument('--max-files',type=int,default=10000)
+    a=p.parse_args(argv)
+    if a.semantic and not a.trusted: p.error('--semantic requires --trusted')
+    if not a.roots and not a.installed and not a.manifest: p.error('supply roots, --manifest or --installed')
+    if bool(a.manifest)!=bool(a.cache): p.error('--manifest and --cache must be supplied together')
+    if a.manifest and a.semantic: p.error('archive scanning is lexical/AST-only; unpack trusted build context for semantic scans')
+    if a.max_files < 1: p.error('--max-files must be positive')
+    from itertools import chain
+    from compiler_pipeline.corpus_archives import archive_entries
+    entries=chain(directory_entries(a.roots),installed_entries() if a.installed else (),archive_entries(a.manifest,a.cache) if a.manifest else ())
+    try:
+        report=scan_entries(entries,semantic=a.semantic,max_files=a.max_files)
+    except (ValueError,OSError) as error:
+        report={'status':'FAILED','error':str(error),'attempted':None,'scanned':None,'failed':None,'origins_by_language':{}}
+    else:
+        report['status']=('PARTIAL' if report['scanned'] else 'FAILED') if report['failed'] else 'SCANNED'
+    with a.output.open('x') as f: json.dump(report,f,indent=2,sort_keys=True);f.write('\n')
+    print(json.dumps({k:report[k] for k in ('attempted','scanned','failed','origins_by_language')}))
+    return 0 if report['status']=='SCANNED' else 2

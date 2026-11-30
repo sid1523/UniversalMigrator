@@ -1,0 +1,47 @@
+{
+  "release": "0.10 correctness hardening",
+  "input_archive_sha256": "9f3d1a89fb76948cf0a9a5f40cccf8d442706d86c57d475a73b6e844b4114450",
+  "unittest": {
+    "discovered": 157,
+    "failures": 0,
+    "errors": 0,
+    "skip_records": 9,
+    "elapsed_seconds": 69.683
+  },
+  "legacy_properties": {
+    "optimizer_checks": 7460,
+    "failures": 0,
+    "reproducible_pairs": 25,
+    "pairs": 25
+  },
+  "exact_java_overflow": {
+    "source_stdout": "-2147483648\n",
+    "target_stdout": "-2147483648\n",
+    "status": "MATCH"
+  },
+  "bundled_controls": {
+    "generated": 4,
+    "compiled": 2,
+    "missing_toolchain": 2
+  },
+  "upstream_benchmark": {
+    "rerun": false,
+    "attempts": 0,
+    "reason": "Pinned source archives not supplied; GitHub download blocked by DNS resolution failure."
+  },
+  "tools": {
+    "python": "Python 3.13.5",
+    "clang": "clang version 17.0.0 (https://github.com/swiftlang/llvm-project.git 10999b6d034fe318f3d56c83bddb6572593a8bb0)",
+    "gcc": "gcc (Debian 14.2.0-19) 14.2.0",
+    "javac": "javac 21.0.12.1",
+    "rustc": null,
+    "dotnet": null
+  },
+  "limitations": [
+    "Full HIR/MIR/LIR consolidation not implemented",
+    "Strict default single-file migration limited to closed Java integer entry programs targeting Python",
+    "Legacy API is explicit opt-in and is not equivalent for all inputs",
+    "No current upstream migration success or whole-program equivalence claim",
+    "Rust and .NET compiler checks unavailable"
+  ]
+}

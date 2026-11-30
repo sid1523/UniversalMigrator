@@ -1,0 +1,235 @@
+"""Measure migration coverage on untouched, pinned upstream source snapshots."""
+
+import argparse
+import json
+from pathlib import Path, PurePosixPath
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from zipfile import ZipFile
+
+from fetch import CORPUS, archive_path, sha256
+
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from dotnet import PROJECT_FILE, PROJECT_TEXT
+from project import EXT
+from workspace import SUFFIX
+
+
+CLI = ROOT / 'migrator.py'
+SOURCE_SUFFIXES = set().union(*SUFFIX.values())
+LANGUAGES = tuple(EXT)
+TIMEOUT = 45
+
+
+def materialize(archive_pathname, destination):
+    """Copy regular archive members byte-for-byte, then restore internal links."""
+    files, links = [], []
+    with ZipFile(archive_pathname) as archive:
+        roots = set()
+        seen = set()
+        for member in archive.infolist():
+            name = member.filename.rstrip('/')
+            pieces = name.split('/')
+            if (any(part in ('', '.', '..') or part.endswith(('.', ' ')) for part in pieces)
+                    or any(char in name for char in '\\:<>|?*')):
+                raise ValueError(f'unsafe or non-portable archive member {name!r}')
+            roots.add(pieces[0])
+            if len(pieces) == 1:
+                if not member.is_dir():
+                    raise ValueError(f'file at archive root {name!r}')
+                continue
+            relative = PurePosixPath(*pieces[1:])
+            key = str(relative).casefold()
+            if key in seen:
+                raise ValueError(f'duplicate archive member {str(relative)!r}')
+            seen.add(key)
+            path = destination.joinpath(*relative.parts)
+            if member.is_dir():
+                path.mkdir(parents=True, exist_ok=True)
+            elif stat.S_ISLNK(member.external_attr >> 16):
+                links.append((relative, archive.read(member)))
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(member) as source, path.open('xb') as output:
+                    shutil.copyfileobj(source, output)
+                files.append(relative)
+        if len(roots) != 1:
+            raise ValueError('archive must have a single enclosing directory')
+
+    link_text_files = []
+    for relative, data in links:
+        path = destination.joinpath(*relative.parts)
+        link = data.decode('utf-8')
+        targets = (path.parent / link).resolve()
+        if Path(link).is_absolute() or not targets.is_relative_to(destination):
+            raise ValueError(f'archive link points outside source tree: {str(relative)!r}')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            path.symlink_to(link, target_is_directory=targets.is_dir())
+        except OSError as error:
+            if getattr(error, 'winerror', None) != 1314:
+                raise
+            # This is also the convention of Git checkouts with core.symlinks=false.
+            path.write_bytes(data)
+            link_text_files.append(str(relative))
+    return files, link_text_files
+
+
+def invoke(args, cwd, *, timeout=TIMEOUT):
+    return subprocess.run(args, cwd=cwd, capture_output=True, encoding='utf-8', errors='replace', timeout=timeout)
+
+
+def compile_generated(path, target):
+    work = path.parent
+    if target == 'python':
+        try:
+            compile(path.read_bytes(), str(path), 'exec')
+        except (SyntaxError, ValueError) as error:
+            return {'status': 'failed', 'diagnostic': str(error)}
+        return {'status': 'passed'}
+
+    commands = {
+        'c': ['gcc', '-std=c11', '-fsyntax-only', path.name],
+        'cpp': ['g++', '-std=c++17', '-fsyntax-only', path.name],
+        'java': ['javac', '-proc:none', '-encoding', 'UTF-8', path.name],
+        'rust': ['rustc', '--emit=metadata', '--crate-name', 'migrated', path.name],
+        'csharp': ['dotnet', 'build', PROJECT_FILE, '--nologo', '--verbosity', 'quiet', '-p:NuGetAudit=false',
+                   '-p:RestoreConfigFile=offline.nuget.config'],
+    }
+    command = commands[target]
+    if not shutil.which(command[0]):
+        return {'status': 'tool missing', 'tool': command[0]}
+    if target == 'csharp':
+        project = work / PROJECT_FILE
+        if not project.exists():
+            project.write_text(PROJECT_TEXT, encoding='utf-8')
+        (work / 'offline.nuget.config').write_text(
+            '<configuration><packageSources><clear /></packageSources></configuration>\n', encoding='utf-8',
+        )
+    try:
+        result = invoke(command, work)
+    except subprocess.TimeoutExpired:
+        return {'status': 'timeout'}
+    if result.returncode:
+        return {'status': 'failed', 'diagnostic': (result.stderr + result.stdout).strip()[:600]}
+    return {'status': 'passed'}
+
+
+def trial(source, lang, target, mode, output_dir):
+    output_dir.mkdir(parents=True)
+    is_project = mode in ('discover', 'project', 'workspace')
+    source_file = output_dir / EXT[target]
+    destination = output_dir / 'project' if is_project else source_file
+    if is_project:
+        source_file = destination / EXT[target]
+    command = [sys.executable, str(CLI), str(source), str(destination), '--from', lang, '--to', target]
+    # The historical corpus exercises the legacy portable subset. Strict mode
+    # is reported separately and does not silently fall back.
+    if mode != 'strict':
+        command.append('--legacy-portable')
+    if mode not in ('default', 'strict'):
+        command.append('--' + mode)
+    started = time.perf_counter()
+    outcome = {'mode': mode, 'target': target, 'semantic_policy': 'strict' if mode == 'strict' else 'legacy-portable'}
+    try:
+        result = invoke(command, ROOT)
+    except subprocess.TimeoutExpired:
+        return {**outcome, 'status': 'timeout', 'translation_ms': round((time.perf_counter() - started) * 1_000, 2)}
+
+    outcome.update(translation_ms=round((time.perf_counter() - started) * 1_000, 2), exit_code=result.returncode)
+    if result.returncode == 0 and source_file.is_file() and source_file.stat().st_size:
+        return {**outcome, 'status': 'generated', 'output_sha256': sha256(source_file),
+                'compile': compile_generated(source_file, target)}
+    diagnostic = result.stderr.strip() or result.stdout.strip()
+    if diagnostic.startswith('warning: legacy portable'):
+        diagnostic = diagnostic.partition('\n')[2].strip()
+    if result.returncode == 2 and diagnostic.startswith('migration rejected: ') and not destination.exists():
+        return {**outcome, 'status': 'rejected', 'diagnostic': diagnostic.removeprefix('migration rejected: ')}
+    return {**outcome, 'status': 'unexpected', 'partial_output': destination.exists(), 'diagnostic': diagnostic[:600]}
+
+
+def benchmark(record, cache, work):
+    repo, lang = record['repo'], record['language']
+    archive = archive_path(cache, repo, record['commit'])
+    if sha256(archive) != record['archive_sha256']:
+        raise ValueError(f'archive checksum mismatch for {repo}')
+    source = work / 'source'
+    files, link_text_files = materialize(archive, source)
+    entry = source / record['entry']
+    if not entry.is_file():
+        raise ValueError(f'entry missing for {repo}')
+    targets = tuple(target for target in LANGUAGES if lang != target)
+    discovery = [trial(source, lang, target, 'discover', work / f'discover-{target}') for target in targets]
+    modes = ('strict', 'default') if lang == 'csharp' else ('strict', 'default', 'rich', 'advanced')
+    entry_trials = [trial(entry, lang, target, mode, work / f'{mode}-{target}')
+                    for mode in modes for target in targets if (mode, target) != ('advanced', 'csharp')]
+    inventory = {
+        'regular_files': len(files),
+        'recognized_source_files': sum(path.suffix in SOURCE_SUFFIXES for path in files),
+        'selected_source_lines': len(entry.read_bytes().splitlines()),
+        'selected_source_sha256': sha256(entry),
+        'link_text_files': link_text_files,
+        'declares_submodules': PurePosixPath('.gitmodules') in files,
+    }
+    print(f'{repo}: {sum(t["status"] == "generated" for t in discovery)}/{len(discovery)} discovery, '
+          f'{sum(t["status"] == "generated" for t in entry_trials)}/{len(entry_trials)} file translations', flush=True)
+    return {**record, **inventory, 'discovery': discovery, 'entry_trials': entry_trials}
+
+
+def controls(work):
+    cases = [
+        ('examples/project', 'python', 'cpp', 'discover'),
+        ('examples/workspace/project.json', 'c', 'python', 'workspace'),
+        ('examples/graph_and_exceptions.py', 'python', 'rust', 'advanced'),
+        ('examples/csharp_project/project.json', 'python', 'csharp', 'project'),
+    ]
+    return [{'source': name, 'language': lang, **trial(ROOT / name, lang, target, mode, work / target)}
+            for name, lang, target, mode in cases]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('cache', type=Path)
+    parser.add_argument('json_output', type=Path)
+    parser.add_argument('--work-directory', type=Path, help='parent of the disposable extraction directories')
+    args = parser.parse_args()
+    if args.json_output.exists():
+        parser.error('choose a new JSON output path')
+    records = json.loads(CORPUS.read_text(encoding='utf-8'))
+    if len(records) != 20 or len({record['repo'] for record in records}) != 20:
+        parser.error('expected 20 distinct upstream repositories')
+    results = []
+    for record in records:
+        with tempfile.TemporaryDirectory(prefix='um-', dir=args.work_directory) as work:
+            results.append(benchmark(record, args.cache, Path(work).resolve()))
+    with tempfile.TemporaryDirectory(prefix='um-', dir=args.work_directory) as work:
+        positive = controls(Path(work).resolve())
+    report = {
+        'python': sys.version.split()[0],
+        'platform': sys.platform,
+        'timeout_seconds': TIMEOUT,
+        'compiler_sha256': {path.name: sha256(path) for path in sorted(ROOT.glob('*.py'))
+                            if not path.name.startswith('test_')},
+        'upstream_programs_executed': 0,
+        'repositories': results,
+        'controls': positive,
+    }
+    with args.json_output.open('x', encoding='utf-8', newline='\n') as output:
+        json.dump(report, output, indent=2, ensure_ascii=False)
+        output.write('\n')
+    print(f'Wrote {args.json_output}', flush=True)
+    complete = all(trial['status'] in ('generated', 'rejected')
+                   for record in results for stage in ('discovery', 'entry_trials') for trial in record[stage])
+    controls_passed = all(test.get('compile', {}).get('status') == 'passed' for test in positive)
+    return 0 if complete and controls_passed else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

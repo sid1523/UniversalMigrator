@@ -1,0 +1,21 @@
+MemorySSA for function: fold
+define i64 @fold() {
+  ret i64 3
+}
+Printing analysis 'Scalar Evolution Analysis' for function 'fold':
+Classifying expressions for: @fold
+Determining loop execution counts for: @fold
+MemorySSA for function: keep
+define i64 @keep() {
+; 1 = MemoryDef(liveOnEntry)
+  %v = call i64 @strlen(ptr nonnull @str) #0
+  ret i64 %v
+}
+Printing analysis 'Scalar Evolution Analysis' for function 'keep':
+Classifying expressions for: @keep
+  %v = call i64 @strlen(ptr nonnull @str) #0
+  -->  %v U: full-set S: full-set
+Determining loop execution counts for: @keep
+===== Alias Analysis Evaluator Report =====
+  Alias Analysis Evaluator Summary: No pointers!
+  Alias Analysis Mod/Ref Evaluator Summary: no mod/ref!

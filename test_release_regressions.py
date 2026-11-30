@@ -1,0 +1,214 @@
+"""Regression tests for strict arithmetic, selection, hashes and toolchain probes."""
+import contextlib
+from dataclasses import replace
+import io
+from itertools import product
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import flow_engine
+import flow_project
+from frontend import Unsupported
+from migrator import translate
+import rust_frontend
+import semantic_core as s
+
+
+JAVA = '''public class Main {
+    public static void main(String[] args) {
+        int x = 2147483647;
+        x += 1;
+        System.out.println(x);
+        long y = 9223372036854775807L;
+        y++;
+        System.out.println(y);
+        System.out.println(x / -1);
+        System.out.println(x % -1);
+        System.out.println(-17 / 5);
+        System.out.println(-17 % 5);
+        long z = 2147483647 + 1;
+        System.out.println(z);
+        int n = 0;
+        n += 4294967297L;
+        System.out.println(n);
+        System.out.println(2147483647 + 1L);
+        System.out.println(-(-2147483648));
+    }
+}'''
+EXPECTED = '-2147483648\n-9223372036854775808\n-2147483648\n0\n-3\n-2\n-2147483648\n1\n2147483648\n-2147483648\n'
+RUST = s.SemanticProfile('rust', rust_overflow_checks=True, rust_panic='unwind')
+C = s.SemanticProfile('c')
+CPP = s.SemanticProfile('cpp')
+CLI = Path(__file__).with_name('migrator.py')
+
+
+class StrictJavaTests(unittest.TestCase):
+    def test_widths_and_promotion(self):
+        generated = translate(JAVA, 'java', 'python')
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            exec(compile(generated, '<generated>', 'exec'), {})
+        self.assertEqual(output.getvalue(), EXPECTED)
+
+    @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'Java toolchain unavailable')
+    def test_actual_java_python_differential(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            src = root / 'Main.java'
+            dst = root / 'main.py'
+            src.write_text(JAVA, encoding='utf-8')
+            subprocess.run(['javac', str(src)], check=True, capture_output=True, timeout=30)
+            a = subprocess.run(['java', '-cp', d, 'Main'], check=True, capture_output=True, timeout=30)
+            subprocess.run([sys.executable, str(CLI), str(src), str(dst), '--from', 'java', '--to', 'python'],
+                           check=True, capture_output=True, timeout=30)
+            b = subprocess.run([sys.executable, str(dst)], check=True, capture_output=True, timeout=30)
+            self.assertEqual((a.returncode, a.stdout, a.stderr), (b.returncode, b.stdout, b.stderr))
+            self.assertEqual(a.stdout.decode().splitlines(), EXPECTED.splitlines())
+
+    def test_long_arithmetic_chains_compile_and_wrap(self):
+        for width, length in product((32, 64), (2, 99, 100, 110, 400, 1900)):
+            typ, suffix = ('int', '') if width == 32 else ('long', 'L')
+            maximum = (1 << (width - 1)) - 1
+            expression = '+'.join(['x'] + [f'1{suffix}'] * length)
+            source = ('public class Main { public static void main(String[] args) {'
+                      f'{typ} x={maximum}{suffix}; System.out.println({expression});'
+                      '}}')
+            with self.subTest(width=width, length=length):
+                generated = translate(source, 'java', 'python')
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    exec(compile(generated, '<generated>', 'exec'), {})
+                self.assertEqual(output.getvalue(), f'{length - maximum - 2}\n')
+
+    def test_fixed_width_arithmetic_matches_integer_model(self):
+        for left_width, right_width in product((32, 64), repeat=2):
+            width = max(left_width, right_width)
+            sign_bit = 1 << (width - 1)
+            printed, expected = [], []
+            limits = lambda bits: (-(1 << (bits - 1)), -17, -1, 1, 5, (1 << (bits - 1)) - 1)
+            for left, right in product(limits(left_width), limits(right_width)):
+                quotient = abs(left) // abs(right)
+                if (left < 0) != (right < 0):
+                    quotient = -quotient
+                for symbol, value in (
+                    ('+', left + right), ('-', left - right), ('*', left * right),
+                    ('/', quotient), ('%', left - quotient * right),
+                ):
+                    a = str(left) + ('L' if left_width == 64 else '')
+                    b = str(right) + ('L' if right_width == 64 else '')
+                    printed.append(f'System.out.println({a} {symbol} {b});')
+                    expected.append(str((value + sign_bit) % (2 * sign_bit) - sign_bit))
+            source = ('public class Main { public static void main(String[] args) {'
+                      + ''.join(printed) + '}}')
+            output = io.StringIO()
+            with self.subTest(left_width=left_width, right_width=right_width), contextlib.redirect_stdout(output):
+                exec(compile(translate(source, 'java', 'python'), '<generated>', 'exec'), {})
+                self.assertEqual(output.getvalue().splitlines(), expected)
+
+    def test_no_implicit_legacy_fallback(self):
+        for source in ('System.out.println(1 / 0);', 'int x = 2147483648;',
+                       'int x = 1L;', 'System.out.println(args.length);',
+                       'while (true) {}', 'int x = 0; x = 1L;'):
+            with self.subTest(source=source):
+                text = 'public class Main { public static void main(String[] args) {' + source + '} }'
+                with self.assertRaises(Unsupported):
+                    translate(text, 'java', 'python')
+        for lang in ('python', 'csharp', 'c', 'cpp', 'rust'):
+            with self.assertRaisesRegex(Unsupported, 'SEMANTIC_PATH_UNAVAILABLE'):
+                translate('unused', lang, 'java')
+        self.assertIn('print', translate('print(1)', 'python', 'python', legacy_portable=True))
+
+    def test_cli_rejects_without_creating_artifact(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            src = root / 'main.py'; src.write_text('print(1)')
+            dst = root / 'output.py'
+            command = [sys.executable, str(CLI), str(src), str(dst), '--from', 'python', '--to', 'python']
+            result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('SEMANTIC_PATH_UNAVAILABLE', result.stderr)
+            self.assertFalse(dst.exists())
+            result = subprocess.run(command + ['--legacy-portable'], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('warning: legacy portable', result.stderr)
+            self.assertTrue(dst.is_file())
+
+
+class RustSelectionTests(unittest.TestCase):
+    def test_unselected_calls_not_resolved(self):
+        source = ('pub fn increment(x:u32)->u32 { x.wrapping_add(1u32) } '
+                  'pub fn twice(x:u32)->u32 { increment(increment(x)) } '
+                  'pub fn other(x:u32)->u32 { x }')
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'source.rs'; path.write_text(source)
+            selected = rust_frontend.extract(path, RUST, ['other', 'increment'], allow_uncompiled=True)
+            self.assertEqual([f.name for f in selected], ['other', 'increment'])
+            self.assertEqual(s.evaluate(selected[1], {'x': 2**32 - 1}), 0)
+            with self.assertRaisesRegex(s.SemanticError, 'FUNCTION_UNRESOLVED'):
+                rust_frontend.extract(path, RUST, ['missing'], allow_uncompiled=True)
+            with self.assertRaisesRegex(s.SemanticError, 'unresolved expression: increment'):
+                rust_frontend.extract(path, RUST, ['twice'], allow_uncompiled=True)
+            with self.assertRaisesRegex(s.SemanticError, 'DOMAIN_INVALID'):
+                rust_frontend.extract(path, RUST, ['other'], bounds={'increment': {'x': (0, 1)}}, allow_uncompiled=True)
+
+
+@unittest.skipUnless(shutil.which('clang'), 'Clang AST extraction unavailable')
+class HashTests(unittest.TestCase):
+    def test_flow_project_relocation(self):
+        reports = []
+        with tempfile.TemporaryDirectory() as d:
+            for folder in ('a', 'different-dir'):
+                root = Path(d) / folder; root.mkdir()
+                (root / 'src.c').write_text('int calc(int x) { return x > 0 ? x - 1 : x; }')
+                config = {'target_profile': {'language': 'cpp'}, 'selections': [
+                    {'file': 'src.c', 'functions': ['calc'], 'source_profile': {'language': 'c'}}]}
+                reports.append(flow_project.migrate(root, config, root / 'out', trusted=True))
+            a, b = reports
+            for name in ('semantic_digest', 'ir_digest', 'artifact_digest', 'code_digest', 'files'):
+                self.assertEqual(a[name], b[name], name)
+            self.assertNotEqual(a['provenance_digest'], b['provenance_digest'])
+            self.assertNotEqual(a['report_digest'], b['report_digest'])
+
+    def test_scalar_semantics_and_provenance_independent(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'src.c'
+            path.write_text('int calc(int x) { return x; }')
+            f = s.clang_extract(path, C, ['calc'], trusted=True)[0]
+            moved = replace(f, span=s.Span('/different/src.c', 0, 1), source_digest='different')
+            self.assertEqual(s.semantic_digest(f), s.semantic_digest(moved))
+            self.assertNotEqual(s.provenance_digest(f, []), s.provenance_digest(moved, []))
+            changed = replace(f, body=s.Expr('literal', f.returns, value=1))
+            self.assertNotEqual(s.semantic_digest(f), s.semantic_digest(changed))
+            self.assertNotEqual(s.artifact_digest({'x': 'a'}), s.artifact_digest({'x': 'b'}))
+
+
+class ToolchainTests(unittest.TestCase):
+    def test_probe_falls_back_without_dropping_flags(self):
+        flags = ['-fsanitize=undefined', '-fno-sanitize-recover=undefined']
+        ok = {'returncode': 0, 'stdout': b'', 'stderr': b'', 'timeout': False}
+        fail = {**ok, 'returncode': 1, 'stderr': b'UBSan missing'}
+        with patch.object(s.shutil, 'which', side_effect=lambda tool: '/tools/' + tool), \
+             patch.object(s, '_run', side_effect=[fail, ok, ok]) as run:
+            tool, probes = s.native_verification_tool('c', flags)
+        self.assertEqual(tool, '/tools/gcc')
+        self.assertEqual(len(probes), 2)
+        for call in run.call_args_list[:2]:
+            self.assertTrue(all(flag in call.args[0] for flag in flags))
+
+    def test_probe_missing_tool_is_unavailable(self):
+        with patch.object(s.shutil, 'which', return_value=None):
+            cert = s.differential_verify('int main(void){return 0;}', 'int main(void){return 0;}',
+                                         C, CPP, [''], trusted=True)
+        self.assertEqual(cert['status'], 'TOOL_UNAVAILABLE')
+        self.assertFalse(cert['proof'])
+        self.assertEqual(len(cert['compiler_runs']['source']['probes']), 2)
+
+
+if __name__ == '__main__':
+    unittest.main()

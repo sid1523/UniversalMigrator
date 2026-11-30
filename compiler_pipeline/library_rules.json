@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "rules": [
+    {"symbol": "__builtin_expect", "languages": ["c", "cpp"], "abis": ["LP64", "LLP64", "ILP32"], "arity": 2, "operation": "identity_hint", "effects": [], "condition": "second operand is an integer literal; first operand type equals result type"},
+    {"symbol": "__builtin_abs", "languages": ["c", "cpp"], "abis": ["LP64", "LLP64", "ILP32"], "arity": 1, "operation": "constant_abs", "effects": [], "condition": "signed i32 literal, excluding INT_MIN"},
+    {"symbol": "abs", "languages": ["c", "cpp"], "abis": ["LP64", "LLP64", "ILP32"], "arity": 1, "operation": "review", "effects": ["unknown_binding"], "condition": "requires verified standard-library binding and exclusion of INT_MIN"},
+    {"symbol": "malloc", "languages": ["c", "cpp"], "abis": ["LP64", "LLP64", "ILP32"], "arity": 1, "operation": "review", "effects": ["allocation"], "condition": "allocator identity, failure paths, size and ownership required"},
+    {"symbol": "free", "languages": ["c", "cpp"], "abis": ["LP64", "LLP64", "ILP32"], "arity": 1, "operation": "review", "effects": ["deallocation"], "condition": "allocator identity and lifetime required"},
+    {"symbol": "memcpy", "languages": ["c", "cpp"], "abis": ["LP64", "LLP64", "ILP32"], "arity": 3, "operation": "review", "effects": ["memory_read", "memory_write"], "condition": "valid ranges, no overlap, alignment and object model"},
+    {"symbol": "memmove", "languages": ["c", "cpp"], "abis": ["LP64", "LLP64", "ILP32"], "arity": 3, "operation": "review", "effects": ["memory_read", "memory_write"], "condition": "valid ranges and object model"},
+    {"symbol": "printf", "languages": ["c", "cpp"], "abis": ["LP64", "LLP64", "ILP32"], "arity": null, "operation": "review", "effects": ["io", "variadic"], "condition": "format, ABI, locale and output failure semantics"}
+  ]
+}

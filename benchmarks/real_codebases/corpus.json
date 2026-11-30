@@ -1,0 +1,162 @@
+[
+  {
+    "tier": "easy",
+    "repo": "simonw/strip-tags",
+    "language": "python",
+    "entry": "strip_tags/cli.py",
+    "commit": "868072957a9502a741b1ca947a992a988f58dc2e",
+    "archive_sha256": "eef0e3d2dd3892204aa00ea706093e2a3f86bc0023adde735f922cfcb1ccedfb"
+  },
+  {
+    "tier": "easy",
+    "repo": "antirez/linenoise",
+    "language": "c",
+    "entry": "linenoise.c",
+    "commit": "a473823d74b93eab2ba83480df16ed37617493f2",
+    "archive_sha256": "9d405f57e9c92d0b579f9ad82e0ac3b90c024b904c06750dffa6275f9336b992"
+  },
+  {
+    "tier": "easy",
+    "repo": "adishavit/argh",
+    "language": "cpp",
+    "entry": "argh.h",
+    "commit": "c3f0d8c8a6dacb00df626b409248a34e3bcd15f5",
+    "archive_sha256": "4c614c742827b327b37c2f6b43dfa21414660b556eb657a22827c80e375d1bbb"
+  },
+  {
+    "tier": "easy",
+    "repo": "lalyos/jfiglet",
+    "language": "java",
+    "entry": "src/main/java/com/github/lalyos/jfiglet/FigletFont.java",
+    "commit": "b2b5abbdfdf4bda77a1f06bd790d52e231e817d7",
+    "archive_sha256": "637c05e485798243a28d6fa946c8fd7b44e3a61ac36a7cf0798826c9d2f154a1"
+  },
+  {
+    "tier": "easy",
+    "repo": "llogiq/bytecount",
+    "language": "rust",
+    "entry": "src/lib.rs",
+    "commit": "f06647f90a45ab302d9423dbe85019d595abf8c2",
+    "archive_sha256": "6217b0fcb5d56331d5db4228d6d7136d590349f84f1587cbd2b8660ee45e13dd"
+  },
+  {
+    "tier": "easy",
+    "repo": "djgene01/Tail",
+    "language": "csharp",
+    "entry": "Program.cs",
+    "commit": "e26a99f24aa9e7bb863ea08a3d488276ea8f15c0",
+    "archive_sha256": "d37462630b3b921e1366ab3121e473781ca12e1e37bd3f6cbda0e54091c9c96b"
+  },
+  {
+    "tier": "medium",
+    "repo": "asweigart/pyperclip",
+    "language": "python",
+    "entry": "src/pyperclip/__init__.py",
+    "commit": "f5326bfd7c5448b40051dd261a7304657977b838",
+    "archive_sha256": "1e19e76ca262221fb7cce75541e9d4b4e2f3887ac2b47fb260ca5f4d2c7705c6"
+  },
+  {
+    "tier": "medium",
+    "repo": "kellyjonbrazil/jello",
+    "language": "python",
+    "entry": "jello/cli.py",
+    "commit": "b43c9b24605ce2fca7bb303cdd845f8e814c15fa",
+    "archive_sha256": "423002bb15353f5f55dc32b2de7a57b9f27dbcce529b4668ef34589f9969040e"
+  },
+  {
+    "tier": "medium",
+    "repo": "codeplea/tinyexpr",
+    "language": "c",
+    "entry": "tinyexpr.c",
+    "commit": "ba2e32bbcc2d1e644a7e132d24c2f542821cabe0",
+    "archive_sha256": "49e9c3121c558c63f28876cb4cfae35f5bf34b33c9d4ef0a201cca982d21ab90"
+  },
+  {
+    "tier": "medium",
+    "repo": "fmtlib/fmt",
+    "language": "cpp",
+    "entry": "src/format.cc",
+    "commit": "7d2fdbb331bcb416a9954f07ad50e5941946a83a",
+    "archive_sha256": "fcc3ae6f7edf2e4c541acc15a3e98d537ad235966475aa5c5f051dda676b8ba8"
+  },
+  {
+    "tier": "medium",
+    "repo": "remkop/picocli",
+    "language": "java",
+    "entry": "src/main/java/picocli/CommandLine.java",
+    "commit": "10509c0af89aa3254ca14ba90d9b3b7168e57994",
+    "archive_sha256": "64e6ff8bbdf5fde0a7afbaaef62f4275cef7c1cf032c09ff6d9d86edb3ad70aa"
+  },
+  {
+    "tier": "medium",
+    "repo": "sharkdp/hexyl",
+    "language": "rust",
+    "entry": "src/main.rs",
+    "commit": "6ecc29b9c8c84d08a7e860f7f69c22b113b480ea",
+    "archive_sha256": "bff7b13fd8c94daf895d199f3eaeaa4f492a39ac558333c9d206ba1533ec7a3e"
+  },
+  {
+    "tier": "medium",
+    "repo": "Tyrrrz/CliWrap",
+    "language": "csharp",
+    "entry": "CliWrap/Cli.cs",
+    "commit": "b0087c46febffe6fca017181312f665e466d6837",
+    "archive_sha256": "17c195840a25e6f273bcaff641345b1987bb3aab6dfedc00e45aee32bb865d9a"
+  },
+  {
+    "tier": "difficult",
+    "repo": "pallets/flask",
+    "language": "python",
+    "entry": "src/flask/app.py",
+    "commit": "49943b5a94413a530761350f04e896f76e8d620e",
+    "archive_sha256": "fb24b05235402f708ab3f8cd8cf6b1ea633bfa65c45c34f6295f7876b1d6a679"
+  },
+  {
+    "tier": "difficult",
+    "repo": "jqlang/jq",
+    "language": "c",
+    "entry": "src/main.c",
+    "commit": "5c001b18d7237cce1fdba63608732163f978dd23",
+    "archive_sha256": "d1a48ea040829b8354be725ea51bd8ca8e6497f9d5ec949954ff99b4877a3b9d"
+  },
+  {
+    "tier": "difficult",
+    "repo": "sqlite/sqlite",
+    "language": "c",
+    "entry": "src/main.c",
+    "commit": "df59a8503f45c3d64fd133e844f18fe3ee0109f8",
+    "archive_sha256": "af4f0ee4b458d92dd40b4c16354b624438f03ec3cfd2673e0d0b9563f1f43c0f"
+  },
+  {
+    "tier": "difficult",
+    "repo": "nlohmann/json",
+    "language": "cpp",
+    "entry": "single_include/nlohmann/json.hpp",
+    "commit": "322063822f66533bb81ef8e938fd07e5f6394917",
+    "archive_sha256": "305f25df9d27e5a35e34610cbb07e9b38142f274e1a8cbcefb0aec1bd1c5ed1e"
+  },
+  {
+    "tier": "difficult",
+    "repo": "google/gson",
+    "language": "java",
+    "entry": "gson/src/main/java/com/google/gson/Gson.java",
+    "commit": "2bc8b5ea5b4a229e07f7823325434c91219633ac",
+    "archive_sha256": "24a49e2f6a5fba35ea369e20a5329553684e2801bb64c9111dbcb68624d7aaf0"
+  },
+  {
+    "tier": "difficult",
+    "repo": "BurntSushi/ripgrep",
+    "language": "rust",
+    "entry": "crates/core/main.rs",
+    "commit": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
+    "archive_sha256": "aa213fef8518e9961fa2d778cbc94f4f0e5090e3643b490782e9b6b598d1d197"
+  },
+  {
+    "tier": "difficult",
+    "repo": "spectreconsole/spectre.console",
+    "language": "csharp",
+    "entry": "src/Spectre.Console/AnsiConsole.cs",
+    "commit": "04b5dac6398dce0838c48cc3a3b6d1cc8a7f1747",
+    "archive_sha256": "80de58b09db71d6419eeb0672e85187092bbd126f4cb179da753a4d48113b507"
+  }
+]

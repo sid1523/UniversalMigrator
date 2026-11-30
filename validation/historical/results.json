@@ -1,0 +1,965 @@
+{
+  "toolchains": {
+    "python": true,
+    "c": true,
+    "cpp": true,
+    "java": true,
+    "rust": true
+  },
+  "reference_errors": [
+    {
+      "source": "c",
+      "case": "recursion",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "c",
+      "case": "division",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "c",
+      "case": "loop",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "c",
+      "case": "short_circuit",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "c",
+      "case": "wide_integer",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "cpp",
+      "case": "recursion",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "cpp",
+      "case": "division",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "cpp",
+      "case": "loop",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "cpp",
+      "case": "short_circuit",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "cpp",
+      "case": "wide_integer",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "java",
+      "case": "recursion",
+      "error": "run: java.lang.UnsupportedClassVersionError: Main has been compiled by a more recent version of the Java Runtime (class file version 61.0), this version of the Java Runtime only recognizes class file versions up to 52.0\n\tat java.lang.ClassLoader.defineClass1(Native Method)\n\tat java.lang.ClassLoader.defineClass(Unknown Source)\n\tat java.security.SecureClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.access$100(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.security.AccessController.doPrivileged(Native Method)\n\tat java.net.URLClassLoader.findClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.misc.Launcher$AppClassLoader.loadClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.launcher.LauncherHelper.checkAndLoadMain(Unknown Source)\nError: A JNI error has occurred, please check your installation and try again\nException in thread \"main\" "
+    },
+    {
+      "source": "java",
+      "case": "division",
+      "error": "run: java.lang.UnsupportedClassVersionError: Main has been compiled by a more recent version of the Java Runtime (class file version 61.0), this version of the Java Runtime only recognizes class file versions up to 52.0\n\tat java.lang.ClassLoader.defineClass1(Native Method)\n\tat java.lang.ClassLoader.defineClass(Unknown Source)\n\tat java.security.SecureClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.access$100(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.security.AccessController.doPrivileged(Native Method)\n\tat java.net.URLClassLoader.findClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.misc.Launcher$AppClassLoader.loadClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.launcher.LauncherHelper.checkAndLoadMain(Unknown Source)\nError: A JNI error has occurred, please check your installation and try again\nException in thread \"main\" "
+    },
+    {
+      "source": "java",
+      "case": "loop",
+      "error": "run: java.lang.UnsupportedClassVersionError: Main has been compiled by a more recent version of the Java Runtime (class file version 61.0), this version of the Java Runtime only recognizes class file versions up to 52.0\n\tat java.lang.ClassLoader.defineClass1(Native Method)\n\tat java.lang.ClassLoader.defineClass(Unknown Source)\n\tat java.security.SecureClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.access$100(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.security.AccessController.doPrivileged(Native Method)\n\tat java.net.URLClassLoader.findClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.misc.Launcher$AppClassLoader.loadClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.launcher.LauncherHelper.checkAndLoadMain(Unknown Source)\nError: A JNI error has occurred, please check your installation and try again\nException in thread \"main\" "
+    },
+    {
+      "source": "java",
+      "case": "short_circuit",
+      "error": "run: java.lang.UnsupportedClassVersionError: Main has been compiled by a more recent version of the Java Runtime (class file version 61.0), this version of the Java Runtime only recognizes class file versions up to 52.0\n\tat java.lang.ClassLoader.defineClass1(Native Method)\n\tat java.lang.ClassLoader.defineClass(Unknown Source)\n\tat java.security.SecureClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.access$100(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.security.AccessController.doPrivileged(Native Method)\n\tat java.net.URLClassLoader.findClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.misc.Launcher$AppClassLoader.loadClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.launcher.LauncherHelper.checkAndLoadMain(Unknown Source)\nError: A JNI error has occurred, please check your installation and try again\nException in thread \"main\" "
+    },
+    {
+      "source": "java",
+      "case": "wide_integer",
+      "error": "run: java.lang.UnsupportedClassVersionError: Main has been compiled by a more recent version of the Java Runtime (class file version 61.0), this version of the Java Runtime only recognizes class file versions up to 52.0\n\tat java.lang.ClassLoader.defineClass1(Native Method)\n\tat java.lang.ClassLoader.defineClass(Unknown Source)\n\tat java.security.SecureClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.access$100(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.security.AccessController.doPrivileged(Native Method)\n\tat java.net.URLClassLoader.findClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.misc.Launcher$AppClassLoader.loadClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.launcher.LauncherHelper.checkAndLoadMain(Unknown Source)\nError: A JNI error has occurred, please check your installation and try again\nException in thread \"main\" "
+    }
+  ],
+  "migration_tests": [
+    {
+      "source": "python",
+      "target": "c",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "python",
+      "target": "c",
+      "case": "division",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "python",
+      "target": "c",
+      "case": "loop",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "python",
+      "target": "c",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "python",
+      "target": "c",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "python",
+      "target": "cpp",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "python",
+      "target": "cpp",
+      "case": "division",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "python",
+      "target": "cpp",
+      "case": "loop",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "python",
+      "target": "cpp",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "python",
+      "target": "cpp",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "python",
+      "target": "java",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "fail",
+      "error": "run: java.lang.UnsupportedClassVersionError: Main has been compiled by a more recent version of the Java Runtime (class file version 61.0), this version of the Java Runtime only recognizes class file versions up to 52.0\n\tat java.lang.ClassLoader.defineClass1(Native Method)\n\tat java.lang.ClassLoader.defineClass(Unknown Source)\n\tat java.security.SecureClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.access$100(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.security.AccessController.doPrivileged(Native Method)\n\tat java.net.URLClassLoader.findClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.misc.Launcher$AppClassLoader.loadClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.launcher.LauncherHelper.checkAndLoadMain(Unknown Source)\nError: A JNI error has occurred, please check your installation and try again\nException in thread \"main\" "
+    },
+    {
+      "source": "python",
+      "target": "java",
+      "case": "division",
+      "deterministic": true,
+      "status": "fail",
+      "error": "run: java.lang.UnsupportedClassVersionError: Main has been compiled by a more recent version of the Java Runtime (class file version 61.0), this version of the Java Runtime only recognizes class file versions up to 52.0\n\tat java.lang.ClassLoader.defineClass1(Native Method)\n\tat java.lang.ClassLoader.defineClass(Unknown Source)\n\tat java.security.SecureClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.access$100(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.security.AccessController.doPrivileged(Native Method)\n\tat java.net.URLClassLoader.findClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.misc.Launcher$AppClassLoader.loadClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.launcher.LauncherHelper.checkAndLoadMain(Unknown Source)\nError: A JNI error has occurred, please check your installation and try again\nException in thread \"main\" "
+    },
+    {
+      "source": "python",
+      "target": "java",
+      "case": "loop",
+      "deterministic": true,
+      "status": "fail",
+      "error": "run: java.lang.UnsupportedClassVersionError: Main has been compiled by a more recent version of the Java Runtime (class file version 61.0), this version of the Java Runtime only recognizes class file versions up to 52.0\n\tat java.lang.ClassLoader.defineClass1(Native Method)\n\tat java.lang.ClassLoader.defineClass(Unknown Source)\n\tat java.security.SecureClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.access$100(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.security.AccessController.doPrivileged(Native Method)\n\tat java.net.URLClassLoader.findClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.misc.Launcher$AppClassLoader.loadClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.launcher.LauncherHelper.checkAndLoadMain(Unknown Source)\nError: A JNI error has occurred, please check your installation and try again\nException in thread \"main\" "
+    },
+    {
+      "source": "python",
+      "target": "java",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "fail",
+      "error": "run: java.lang.UnsupportedClassVersionError: Main has been compiled by a more recent version of the Java Runtime (class file version 61.0), this version of the Java Runtime only recognizes class file versions up to 52.0\n\tat java.lang.ClassLoader.defineClass1(Native Method)\n\tat java.lang.ClassLoader.defineClass(Unknown Source)\n\tat java.security.SecureClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.access$100(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.security.AccessController.doPrivileged(Native Method)\n\tat java.net.URLClassLoader.findClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.misc.Launcher$AppClassLoader.loadClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.launcher.LauncherHelper.checkAndLoadMain(Unknown Source)\nError: A JNI error has occurred, please check your installation and try again\nException in thread \"main\" "
+    },
+    {
+      "source": "python",
+      "target": "java",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "fail",
+      "error": "run: java.lang.UnsupportedClassVersionError: Main has been compiled by a more recent version of the Java Runtime (class file version 61.0), this version of the Java Runtime only recognizes class file versions up to 52.0\n\tat java.lang.ClassLoader.defineClass1(Native Method)\n\tat java.lang.ClassLoader.defineClass(Unknown Source)\n\tat java.security.SecureClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.access$100(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.security.AccessController.doPrivileged(Native Method)\n\tat java.net.URLClassLoader.findClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.misc.Launcher$AppClassLoader.loadClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.launcher.LauncherHelper.checkAndLoadMain(Unknown Source)\nError: A JNI error has occurred, please check your installation and try again\nException in thread \"main\" "
+    },
+    {
+      "source": "python",
+      "target": "rust",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "pass",
+      "expected": "55\n",
+      "actual": "55\n"
+    },
+    {
+      "source": "python",
+      "target": "rust",
+      "case": "division",
+      "deterministic": true,
+      "status": "pass",
+      "expected": "-4\n3\n-4\n-3\n",
+      "actual": "-4\n3\n-4\n-3\n"
+    },
+    {
+      "source": "python",
+      "target": "rust",
+      "case": "loop",
+      "deterministic": true,
+      "status": "pass",
+      "expected": "-5\n",
+      "actual": "-5\n"
+    },
+    {
+      "source": "python",
+      "target": "rust",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "pass",
+      "expected": "42\n6\n",
+      "actual": "42\n6\n"
+    },
+    {
+      "source": "python",
+      "target": "rust",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "pass",
+      "expected": "9000000000000000000\n-9223372036854775808\n",
+      "actual": "9000000000000000000\n-9223372036854775808\n"
+    },
+    {
+      "source": "c",
+      "target": "python",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "c",
+      "target": "python",
+      "case": "division",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "c",
+      "target": "python",
+      "case": "loop",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "c",
+      "target": "python",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "c",
+      "target": "python",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "c",
+      "target": "cpp",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "c",
+      "target": "cpp",
+      "case": "division",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "c",
+      "target": "cpp",
+      "case": "loop",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "c",
+      "target": "cpp",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "c",
+      "target": "cpp",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "c",
+      "target": "java",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "c",
+      "target": "java",
+      "case": "division",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "c",
+      "target": "java",
+      "case": "loop",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "c",
+      "target": "java",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "c",
+      "target": "java",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "c",
+      "target": "rust",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "c",
+      "target": "rust",
+      "case": "division",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "c",
+      "target": "rust",
+      "case": "loop",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "c",
+      "target": "rust",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "c",
+      "target": "rust",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "python",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "python",
+      "case": "division",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "python",
+      "case": "loop",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "python",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "python",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "c",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "c",
+      "case": "division",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "c",
+      "case": "loop",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "c",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "c",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "java",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "java",
+      "case": "division",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "java",
+      "case": "loop",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "java",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "java",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "rust",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "rust",
+      "case": "division",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "rust",
+      "case": "loop",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "rust",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "cpp",
+      "target": "rust",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "python",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "python",
+      "case": "division",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "python",
+      "case": "loop",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "python",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "python",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "c",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "c",
+      "case": "division",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "c",
+      "case": "loop",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "c",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "c",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "cpp",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "cpp",
+      "case": "division",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "cpp",
+      "case": "loop",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "cpp",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "cpp",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "rust",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "rust",
+      "case": "division",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "rust",
+      "case": "loop",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "rust",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "java",
+      "target": "rust",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "skip",
+      "reason": "source or target compiler missing"
+    },
+    {
+      "source": "rust",
+      "target": "python",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "pass",
+      "expected": "55\n",
+      "actual": "55\n"
+    },
+    {
+      "source": "rust",
+      "target": "python",
+      "case": "division",
+      "deterministic": true,
+      "status": "pass",
+      "expected": "-3\n-2\n-3\n2\n",
+      "actual": "-3\n-2\n-3\n2\n"
+    },
+    {
+      "source": "rust",
+      "target": "python",
+      "case": "loop",
+      "deterministic": true,
+      "status": "pass",
+      "expected": "-5\n",
+      "actual": "-5\n"
+    },
+    {
+      "source": "rust",
+      "target": "python",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "pass",
+      "expected": "42\n6\n",
+      "actual": "42\n6\n"
+    },
+    {
+      "source": "rust",
+      "target": "python",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "pass",
+      "expected": "9000000000000000000\n-9223372036854775808\n",
+      "actual": "9000000000000000000\n-9223372036854775808\n"
+    },
+    {
+      "source": "rust",
+      "target": "c",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "rust",
+      "target": "c",
+      "case": "division",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "rust",
+      "target": "c",
+      "case": "loop",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "rust",
+      "target": "c",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "rust",
+      "target": "c",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "rust",
+      "target": "cpp",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "rust",
+      "target": "cpp",
+      "case": "division",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "rust",
+      "target": "cpp",
+      "case": "loop",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "rust",
+      "target": "cpp",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "rust",
+      "target": "cpp",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "fail",
+      "error": "compile: C:/msys64/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/12.1.0/../../../../x86_64-w64-mingw32/bin/ld.exe: cannot find -lubsan: No such file or directory\ncollect2.exe: error: ld returned 1 exit status\n"
+    },
+    {
+      "source": "rust",
+      "target": "java",
+      "case": "recursion",
+      "deterministic": true,
+      "status": "fail",
+      "error": "run: java.lang.UnsupportedClassVersionError: Main has been compiled by a more recent version of the Java Runtime (class file version 61.0), this version of the Java Runtime only recognizes class file versions up to 52.0\n\tat java.lang.ClassLoader.defineClass1(Native Method)\n\tat java.lang.ClassLoader.defineClass(Unknown Source)\n\tat java.security.SecureClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.access$100(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.security.AccessController.doPrivileged(Native Method)\n\tat java.net.URLClassLoader.findClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.misc.Launcher$AppClassLoader.loadClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.launcher.LauncherHelper.checkAndLoadMain(Unknown Source)\nError: A JNI error has occurred, please check your installation and try again\nException in thread \"main\" "
+    },
+    {
+      "source": "rust",
+      "target": "java",
+      "case": "division",
+      "deterministic": true,
+      "status": "fail",
+      "error": "run: java.lang.UnsupportedClassVersionError: Main has been compiled by a more recent version of the Java Runtime (class file version 61.0), this version of the Java Runtime only recognizes class file versions up to 52.0\n\tat java.lang.ClassLoader.defineClass1(Native Method)\n\tat java.lang.ClassLoader.defineClass(Unknown Source)\n\tat java.security.SecureClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.access$100(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.security.AccessController.doPrivileged(Native Method)\n\tat java.net.URLClassLoader.findClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.misc.Launcher$AppClassLoader.loadClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.launcher.LauncherHelper.checkAndLoadMain(Unknown Source)\nError: A JNI error has occurred, please check your installation and try again\nException in thread \"main\" "
+    },
+    {
+      "source": "rust",
+      "target": "java",
+      "case": "loop",
+      "deterministic": true,
+      "status": "fail",
+      "error": "run: java.lang.UnsupportedClassVersionError: Main has been compiled by a more recent version of the Java Runtime (class file version 61.0), this version of the Java Runtime only recognizes class file versions up to 52.0\n\tat java.lang.ClassLoader.defineClass1(Native Method)\n\tat java.lang.ClassLoader.defineClass(Unknown Source)\n\tat java.security.SecureClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.access$100(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.security.AccessController.doPrivileged(Native Method)\n\tat java.net.URLClassLoader.findClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.misc.Launcher$AppClassLoader.loadClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.launcher.LauncherHelper.checkAndLoadMain(Unknown Source)\nError: A JNI error has occurred, please check your installation and try again\nException in thread \"main\" "
+    },
+    {
+      "source": "rust",
+      "target": "java",
+      "case": "short_circuit",
+      "deterministic": true,
+      "status": "fail",
+      "error": "run: java.lang.UnsupportedClassVersionError: Main has been compiled by a more recent version of the Java Runtime (class file version 61.0), this version of the Java Runtime only recognizes class file versions up to 52.0\n\tat java.lang.ClassLoader.defineClass1(Native Method)\n\tat java.lang.ClassLoader.defineClass(Unknown Source)\n\tat java.security.SecureClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.access$100(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.security.AccessController.doPrivileged(Native Method)\n\tat java.net.URLClassLoader.findClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.misc.Launcher$AppClassLoader.loadClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.launcher.LauncherHelper.checkAndLoadMain(Unknown Source)\nError: A JNI error has occurred, please check your installation and try again\nException in thread \"main\" "
+    },
+    {
+      "source": "rust",
+      "target": "java",
+      "case": "wide_integer",
+      "deterministic": true,
+      "status": "fail",
+      "error": "run: java.lang.UnsupportedClassVersionError: Main has been compiled by a more recent version of the Java Runtime (class file version 61.0), this version of the Java Runtime only recognizes class file versions up to 52.0\n\tat java.lang.ClassLoader.defineClass1(Native Method)\n\tat java.lang.ClassLoader.defineClass(Unknown Source)\n\tat java.security.SecureClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.defineClass(Unknown Source)\n\tat java.net.URLClassLoader.access$100(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.net.URLClassLoader$1.run(Unknown Source)\n\tat java.security.AccessController.doPrivileged(Native Method)\n\tat java.net.URLClassLoader.findClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.misc.Launcher$AppClassLoader.loadClass(Unknown Source)\n\tat java.lang.ClassLoader.loadClass(Unknown Source)\n\tat sun.launcher.LauncherHelper.checkAndLoadMain(Unknown Source)\nError: A JNI error has occurred, please check your installation and try again\nException in thread \"main\" "
+    }
+  ],
+  "rejection_tests": [
+    {
+      "source": "python",
+      "input": "import os\n",
+      "status": "pass"
+    },
+    {
+      "source": "python",
+      "input": "print(unknown)\n",
+      "status": "pass"
+    },
+    {
+      "source": "python",
+      "input": "print(4 / 2)\n",
+      "status": "pass"
+    },
+    {
+      "source": "python",
+      "input": "if 1:\n    print(2)\n",
+      "status": "pass"
+    },
+    {
+      "source": "python",
+      "input": "if True:\n    a = 1\nprint(a)\n",
+      "status": "pass"
+    },
+    {
+      "source": "python",
+      "input": "def f(a: int) -> int:\n    pass\n",
+      "status": "pass"
+    },
+    {
+      "source": "python",
+      "input": "print(1 < 2 < 3)\n",
+      "status": "pass"
+    },
+    {
+      "source": "python",
+      "input": "print(9223372036854775808)\n",
+      "status": "pass"
+    },
+    {
+      "source": "c",
+      "input": "#define X 2\nint main(void) { return 0; }",
+      "status": "pass"
+    },
+    {
+      "source": "c",
+      "input": "int main(void) { int64_t x = 1; return 0; }",
+      "status": "pass"
+    },
+    {
+      "source": "cpp",
+      "input": "int main(void) { int64_t x = 1LL; if (x == 1LL) { int64_t x = 2LL; } return 0; }",
+      "status": "pass"
+    },
+    {
+      "source": "java",
+      "input": "public class Main { public static void main(String[] args) { long x = 1L; if (x == 1L) { long y = 2L; } System.out.println(y); } }",
+      "status": "pass"
+    },
+    {
+      "source": "rust",
+      "input": "fn main() { let mut x: i64 = 1i64; x = unknown; }",
+      "status": "pass"
+    }
+  ]
+}

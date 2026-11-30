@@ -1,0 +1,98 @@
+s..ss............................................s..........................................E...E............s..................sEE...........s.....
+======================================================================
+ERROR: test_else_if_chain_lowers_and_executes (test_rust_language_gaps.RustLanguageGapTests.test_else_if_chain_lowers_and_executes)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/mnt/data/work/test_rust_language_gaps.py", line 29, in test_else_if_chain_lowers_and_executes
+    compiled = subprocess.run(
+        ['rustc', '--edition=2021', str(src), '-o', str(binary)],
+        capture_output=True, text=True, timeout=60,
+    )
+  File "/usr/lib/python3.13/subprocess.py", line 554, in run
+    with Popen(*popenargs, **kwargs) as process:
+         ~~~~~^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.13/subprocess.py", line 1039, in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                        pass_fds, cwd, env,
+                        ^^^^^^^^^^^^^^^^^^^
+    ...<5 lines>...
+                        gid, gids, uid, umask,
+                        ^^^^^^^^^^^^^^^^^^^^^^
+                        start_new_session, process_group)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.13/subprocess.py", line 1972, in _execute_child
+    raise child_exception_type(errno_num, err_msg, err_filename)
+FileNotFoundError: [Errno 2] No such file or directory: 'rustc'
+
+======================================================================
+ERROR: test_ranges_compile_and_match_on_native_rust_and_cross_targets (test_rust_range_for.RustRangeForTests.test_ranges_compile_and_match_on_native_rust_and_cross_targets) (target='rust')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/mnt/data/work/test_rust_range_for.py", line 121, in test_ranges_compile_and_match_on_native_rust_and_cross_targets
+    self.assertEqual(run_target(target, SOURCE), EXPECTED)
+                     ~~~~~~~~~~^^^^^^^^^^^^^^^^
+  File "/mnt/data/work/test_rust_range_for.py", line 99, in run_target
+    built = run(['rustc', '--edition=2021', name, '-o', 'program'])
+  File "/mnt/data/work/test_rust_range_for.py", line 87, in run
+    return subprocess.run(
+           ~~~~~~~~~~~~~~^
+        command, cwd=root, capture_output=True, text=True, timeout=60,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/usr/lib/python3.13/subprocess.py", line 554, in run
+    with Popen(*popenargs, **kwargs) as process:
+         ~~~~~^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.13/subprocess.py", line 1039, in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                        pass_fds, cwd, env,
+                        ^^^^^^^^^^^^^^^^^^^
+    ...<5 lines>...
+                        gid, gids, uid, umask,
+                        ^^^^^^^^^^^^^^^^^^^^^^
+                        start_new_session, process_group)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.13/subprocess.py", line 1972, in _execute_child
+    raise child_exception_type(errno_num, err_msg, err_filename)
+FileNotFoundError: [Errno 2] No such file or directory: 'rustc'
+
+======================================================================
+ERROR: test_rust_negative_and_reject (test_v3.V3.test_rust_negative_and_reject)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/mnt/data/work/test_v3.py", line 52, in test_rust_negative_and_reject
+    f=self.rust_parse('fn calc(x:i8)->i8 { if x < 0i8 { -128i8 } else { x } }')[0]; self.assertEqual(s.evaluate(f,{'x':-1}),-128)
+      ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/mnt/data/work/test_v3.py", line 19, in rust_parse
+    return rust.extract_scalar_functions(p,names,profile=R,allow_uncompiled=True,**kw)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/mnt/data/work/rust_adapter.py", line 3371, in extract_scalar_functions
+    return extract(path, profile, function_names, **kwargs)
+  File "/mnt/data/work/rust_frontend.py", line 144, in extract
+    try: parsed=Parser(path,text,profile,bounds or {}).functions()
+                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+TypeError: Parser.functions() missing 1 required positional argument: 'selected'
+
+======================================================================
+ERROR: test_rust_parse (test_v3.V3.test_rust_parse)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/mnt/data/work/test_v3.py", line 48, in test_rust_parse
+    f=self.rust_parse('pub fn calc(x:i32)->i32 { let z:i32=x.wrapping_add(1i32); if z < 0i32 { z.saturating_sub(1i32) } else { z } }')[0]
+      ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/mnt/data/work/test_v3.py", line 19, in rust_parse
+    return rust.extract_scalar_functions(p,names,profile=R,allow_uncompiled=True,**kw)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/mnt/data/work/rust_adapter.py", line 3371, in extract_scalar_functions
+    return extract(path, profile, function_names, **kwargs)
+  File "/mnt/data/work/rust_frontend.py", line 144, in extract
+    try: parsed=Parser(path,text,profile,bounds or {}).functions()
+                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+TypeError: Parser.functions() missing 1 required positional argument: 'selected'
+
+----------------------------------------------------------------------
+Ran 148 tests in 55.153s
+
+FAILED (errors=4, skipped=7)

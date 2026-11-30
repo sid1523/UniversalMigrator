@@ -1,0 +1,54 @@
+test_cargo_generation (test_semantic_core.SemanticTests.test_cargo_generation) ... ok
+test_cases_deterministic (test_semantic_core.SemanticTests.test_cases_deterministic) ... ok
+test_cast (test_semantic_core.SemanticTests.test_cast) ... ok
+test_catalogs (test_semantic_core.SemanticTests.test_catalogs) ... ok
+test_counterexample_certificate (test_semantic_core.SemanticTests.test_counterexample_certificate) ... ok
+test_division (test_semantic_core.SemanticTests.test_division) ... ok
+test_domain_property (test_semantic_core.SemanticTests.test_domain_property) ... ok
+test_extension_reject (test_semantic_core.SemanticTests.test_extension_reject) ... ok
+test_frontend (test_semantic_core.SemanticTests.test_frontend) ... ok
+test_legacy_gate (test_semantic_core.SemanticTests.test_legacy_gate) ... ok
+test_native_c_to_rust (test_semantic_core.SemanticTests.test_native_c_to_rust) ... skipped 'Rust and Clang required'
+test_native_differential (test_semantic_core.SemanticTests.test_native_differential) ... ok
+test_ownership (test_semantic_core.SemanticTests.test_ownership) ... ok
+test_profile_flags (test_semantic_core.SemanticTests.test_profile_flags) ... ok
+test_project (test_semantic_core.SemanticTests.test_project) ... ok
+test_promotions (test_semantic_core.SemanticTests.test_promotions) ... ok
+test_rust_checks (test_semantic_core.SemanticTests.test_rust_checks) ... ok
+test_rust_profile_unknown (test_semantic_core.SemanticTests.test_rust_profile_unknown) ... ok
+test_saturating (test_semantic_core.SemanticTests.test_saturating) ... ok
+test_signed_overflow (test_semantic_core.SemanticTests.test_signed_overflow) ... ok
+test_signed_wrap (test_semantic_core.SemanticTests.test_signed_wrap) ... ok
+test_unsigned_wrap (test_semantic_core.SemanticTests.test_unsigned_wrap) ... ok
+test_abi_verification (test_v3.V3.test_abi_verification) ... ok
+test_branch_local (test_v3.V3.test_branch_local) ... ok
+test_discarded_ub (test_v3.V3.test_discarded_ub) ... ok
+test_helpers_all_widths (test_v3.V3.test_helpers_all_widths) ... ok
+test_isolated_workdirs (test_v3.V3.test_isolated_workdirs) ... ok
+test_model_verification_and_shrink (test_v3.V3.test_model_verification_and_shrink) ... ok
+test_reject_mutation_memory (test_v3.V3.test_reject_mutation_memory) ... ok
+test_rust_compiler_frontend (test_v3.V3.test_rust_compiler_frontend) ... skipped 'rustc unavailable'
+test_rust_negative_and_reject (test_v3.V3.test_rust_negative_and_reject) ... ok
+test_rust_parse (test_v3.V3.test_rust_parse) ... ok
+test_selected_project (test_v3.V3.test_selected_project) ... ok
+test_short_circuit (test_v3.V3.test_short_circuit) ... ok
+test_native_atomic_and_float (test_v4.Extensions.test_native_atomic_and_float) ... ok
+test_native_record_layout (test_v4.Extensions.test_native_record_layout) ... ok
+test_rust_flow_preview (test_v4.Extensions.test_rust_flow_preview) ... ok
+test_branch_return_and_scope (test_v4.Flow.test_branch_return_and_scope) ... ok
+test_fail_closed (test_v4.Flow.test_fail_closed) ... ok
+test_ffi_native_cpp (test_v4.Flow.test_ffi_native_cpp) ... ok
+test_loop_local_and_nested_continue (test_v4.Flow.test_loop_local_and_nested_continue) ... ok
+test_multifile_and_db (test_v4.Flow.test_multifile_and_db) ... ok
+test_native_both_directions (test_v4.Flow.test_native_both_directions) ... ok
+test_rust_native (test_v4.Flow.test_rust_native) ... skipped 'rustc unavailable'
+test_rust_preview (test_v4.Flow.test_rust_preview) ... ok
+test_balanced_free (test_v4.Ownership.test_balanced_free) ... ok
+test_ffi_requirements (test_v4.Ownership.test_ffi_requirements) ... ok
+test_leak_and_wrong_family (test_v4.Ownership.test_leak_and_wrong_family) ... ok
+test_null_and_alias_paths (test_v4.Ownership.test_null_and_alias_paths) ... ok
+
+----------------------------------------------------------------------
+Ran 49 tests in 5.600s
+
+OK (skipped=3)

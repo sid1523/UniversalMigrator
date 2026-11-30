@@ -1,0 +1,65 @@
+{
+  "scope": "bundled compatibility controls only",
+  "upstream_corpus_rerun": false,
+  "upstream_repository_attempts_this_release": 0,
+  "controls": [
+    {
+      "source": "examples/project",
+      "language": "python",
+      "mode": "discover",
+      "target": "cpp",
+      "semantic_policy": "legacy-portable",
+      "translation_ms": 908.23,
+      "exit_code": 0,
+      "status": "generated",
+      "output_sha256": "4ea9a06c869a1cc060bc33b4814136f9923a10b2fe9401299197714b949abf05",
+      "compile": {
+        "status": "passed"
+      }
+    },
+    {
+      "source": "examples/workspace/project.json",
+      "language": "c",
+      "mode": "workspace",
+      "target": "python",
+      "semantic_policy": "legacy-portable",
+      "translation_ms": 729.65,
+      "exit_code": 0,
+      "status": "generated",
+      "output_sha256": "39696e97486c40b140e766cb5fd192ec6de19b18419ffdafef8a2c8d140983f9",
+      "compile": {
+        "status": "passed"
+      }
+    },
+    {
+      "source": "examples/graph_and_exceptions.py",
+      "language": "python",
+      "mode": "advanced",
+      "target": "rust",
+      "semantic_policy": "legacy-portable",
+      "translation_ms": 710.57,
+      "exit_code": 0,
+      "status": "generated",
+      "output_sha256": "a8bcc9aab554afd6d98efaf5a12b1afef6fed6ada5e299297ae4a1f25528c27d",
+      "compile": {
+        "status": "tool missing",
+        "tool": "rustc"
+      }
+    },
+    {
+      "source": "examples/csharp_project/project.json",
+      "language": "python",
+      "mode": "project",
+      "target": "csharp",
+      "semantic_policy": "legacy-portable",
+      "translation_ms": 1165.01,
+      "exit_code": 0,
+      "status": "generated",
+      "output_sha256": "f37648750f1797c54f27fae140982ecdbc430dda997add5c41aea5205837d769",
+      "compile": {
+        "status": "tool missing",
+        "tool": "dotnet"
+      }
+    }
+  ]
+}

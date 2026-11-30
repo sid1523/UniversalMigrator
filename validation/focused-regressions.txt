@@ -1,0 +1,34 @@
+test_a03_a04_reject (test_audit_v14.AuditCompiler.test_a03_a04_reject) ... ok
+test_a05_unchanged_c_caller (test_audit_v14.AuditCompiler.test_a05_unchanged_c_caller) ... ok
+test_a06_expansion_budget (test_audit_v14.AuditCompiler.test_a06_expansion_budget) ... ok
+test_a07_a08_a09_a10_inventory (test_audit_v14.AuditCompiler.test_a07_a08_a09_a10_inventory) ... ok
+test_a17_retry_callee (test_audit_v14.AuditCompiler.test_a17_retry_callee) ... ok
+test_mir_derivation (test_audit_v14.AuditCompiler.test_mir_derivation) ... ok
+test_scc_and_provenance (test_audit_v14.AuditCompiler.test_scc_and_provenance) ... ok
+test_a01_keywords (test_audit_v14.AuditPortable.test_a01_keywords) ... ok
+test_a02_hash_seeds (test_audit_v14.AuditPortable.test_a02_hash_seeds) ... ok
+test_a11_a13_lexical (test_audit_v14.AuditPortable.test_a11_a13_lexical) ... ok
+test_a12_python_encodings (test_audit_v14.AuditPortable.test_a12_python_encodings) ... ok
+test_a14_a15_archives (test_audit_v14.AuditPortable.test_a14_a15_archives) ... ok
+test_a16_missing_root (test_audit_v14.AuditPortable.test_a16_missing_root) ... ok
+test_resume_verified_cache (test_audit_v14.AuditPortable.test_resume_verified_cache) ... ok
+test_archive_scan_checksum_and_traversal (test_corpus_pipeline.ArchiveTests.test_archive_scan_checksum_and_traversal) ... ok
+test_network_failure (test_corpus_pipeline.CollectionTests.test_network_failure) ... ok
+test_pinning_and_dedup (test_corpus_pipeline.CollectionTests.test_pinning_and_dedup) ... ok
+test_macro_rejected (test_corpus_pipeline.MemoryCompatibilityTests.test_macro_rejected) ... ok
+test_memory_compat_differential (test_corpus_pipeline.MemoryCompatibilityTests.test_memory_compat_differential) ... ok
+test_auto_mixed (test_corpus_pipeline.SSATests.test_auto_mixed) ... ok
+test_c_catalog_link (test_corpus_pipeline.SSATests.test_c_catalog_link) ... ok
+test_cpp_call_inventory (test_corpus_pipeline.SSATests.test_cpp_call_inventory) ... ok
+test_expression_validation (test_corpus_pipeline.SSATests.test_expression_validation) ... ok
+test_generated_mapping_fixtures (test_corpus_pipeline.SSATests.test_generated_mapping_fixtures) ... ok
+test_invalid_graphs (test_corpus_pipeline.SSATests.test_invalid_graphs) ... ok
+test_rank_and_limits (test_corpus_pipeline.ScannerTests.test_rank_and_limits) ... ok
+test_six_languages (test_corpus_pipeline.ScannerTests.test_six_languages) ... ok
+
+----------------------------------------------------------------------
+Ran 27 tests in 7.155s
+
+OK
+{"attempted": 0, "scanned": 0, "failed": 1, "origins_by_language": {"c": 0, "cpp": 0, "csharp": 0, "java": 0, "python": 0, "rust": 0}}
+{"python": {"target": 1, "downloaded": 1}}

@@ -1,0 +1,27 @@
+{
+  "budget": 20000,
+  "cases": 111,
+  "conclusion": "equal normal returns for every tuple in this finite domain under checked-i64 scalar IR semantics; no code-generator or general-program proof",
+  "domains": {
+    "n": [
+      -10,
+      100
+    ]
+  },
+  "format": "migrator-finite-ir-v1",
+  "left": {
+    "function": "sum_to",
+    "language": "python",
+    "optimized": false,
+    "source": "def sum_to(n: int) -> int:\n    s = 0\n    i = 0\n    while i <= n:\n        s = s + i\n        i = i + 1\n    return s\n"
+  },
+  "max_cases": 10000,
+  "outcome_sha256": "3d32df2aa52585567e82a93d9268934cbb13cf85fec2076740a977a95fa448bc",
+  "right": {
+    "function": "sum_to",
+    "language": "c",
+    "optimized": false,
+    "source": "#include <stdint.h>\nint64_t sum_to(int64_t n) { if (n < 0LL) { return 0LL; } return n * (n + 1LL) / 2LL; }\nint main(void) { return 0; }\n"
+  },
+  "total_steps": 64416
+}
