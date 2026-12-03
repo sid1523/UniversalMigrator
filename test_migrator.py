@@ -1,12 +1,16 @@
 """Differential execution against original programs; no third-party libraries."""
 import argparse, os, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+from ctypes import c_long, c_void_p, sizeof
 from functools import lru_cache
 from pathlib import Path
 from compiler_pipeline.managed_frontend import jdk_launcher
 from dotnet import PROJECT_FILE, PROJECT_TEXT
 from migrator import translate_legacy as translate, LANGS, Unsupported
 from migration_io import json_bytes, write_new_file
+
+NATIVE_ABI = ('ILP32' if sizeof(c_void_p) == 4 else
+              'LP64' if sizeof(c_long) == 8 else 'LLP64')
 
 PY_CASES={
  'recursion': 'def fib(n: int) -> int:\n    if n <= 1:\n        return n\n    else:\n        return fib(n-1)+fib(n-2)\nprint(fib(10))\n',

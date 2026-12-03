@@ -14,6 +14,7 @@ import zipfile
 
 import java_scalar
 from frontend import Unsupported
+from test_migrator import NATIVE_ABI
 import semantic_core as core
 from compiler_pipeline import corpus, mir, mixed, collect
 from compiler_pipeline.api_inventory import inventory
@@ -150,7 +151,7 @@ print(json.dumps(reports[0], sort_keys=True))'''
                 self.assertEqual(report['failed'], 1)
 
     def test_a06_expansion_budget_applies_to_shared_nodes(self):
-        profile = core.SemanticProfile('c')
+        profile = core.SemanticProfile('c', abi=NATIVE_ABI)
         typ = core.IntegerType(32, False)
         body = core.Expr('parameter', typ, value='x')
         for depth in range(1, 14):
@@ -209,8 +210,8 @@ class AuditCompiler(unittest.TestCase):
     def test_a06_repeated_assignments_are_bound_once(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'x.c';p.write_text('unsigned f(unsigned x){'+'x=x+x;'*10+'return x;}')
-            fn=core.clang_extract(p,core.SemanticProfile('c'),['f'],trusted=True)[0]
-            result=core.lower_function(fn,core.SemanticProfile('cpp'))
+            fn=core.clang_extract(p,core.SemanticProfile('c', abi=NATIVE_ABI),['f'],trusted=True)[0]
+            result=core.lower_function(fn,core.SemanticProfile('cpp', abi=NATIVE_ABI))
             self.assertEqual(core.evaluate(fn,{'x':2}),2048)
             self.assertEqual(result['code'].count('std::uint32_t mig3_local_'),10)
 
@@ -249,7 +250,7 @@ class AuditCompiler(unittest.TestCase):
         import flow_engine
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'x.c';p.write_text('unsigned f(void){unsigned y=1;y=2;return y;}')
-            fn=flow_engine.extract(p,core.SemanticProfile('c'),['f'],trusted=True)[0]
+            fn=flow_engine.extract(p,core.SemanticProfile('c', abi=NATIVE_ABI),['f'],trusted=True)[0]
             g=mir.build(fn);self.assertTrue(mir.validate_derivation(g,fn))
             b=g['blocks']['b0'];uses=b['terminator']['uses'];key=next(iter(uses));uses[key]=b['operations'][0]['id']
             mir.validate(g)

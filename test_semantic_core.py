@@ -7,13 +7,14 @@ import itertools
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from test_migrator import NATIVE_ABI
 import semantic_core as s
 import c_adapter as c
 import cpp_adapter as cpp
 import rust_adapter as rust
 
 I=s.IntegerType(32,True); U=s.IntegerType(32,False)
-C=s.SemanticProfile('c'); CPP=s.SemanticProfile('cpp'); R=s.SemanticProfile('rust',rust_overflow_checks=True,rust_panic='unwind'); RW=replace(R,rust_overflow_checks=False)
+C=s.SemanticProfile('c', abi=NATIVE_ABI); CPP=s.SemanticProfile('cpp', abi=NATIVE_ABI); R=s.SemanticProfile('rust',rust_overflow_checks=True,rust_panic='unwind'); RW=replace(R,rust_overflow_checks=False)
 def exprfn(op='add', typ=I, source=C, bounds=None, sem=None):
     bounds=bounds or (None,None)
     ps=(s.Parameter('a',typ,bounds[0]),s.Parameter('b',typ,bounds[1]))

@@ -1,6 +1,7 @@
 import unittest, tempfile, pathlib, shutil, json
+from test_migrator import NATIVE_ABI
 import semantic_core as s, flow_engine as f, flow_project as p, build_context as b, ffi_bridge as ffi, ownership_flow as o
-C=s.SemanticProfile('c'); CPP=s.SemanticProfile('cpp'); R=s.SemanticProfile('rust',rust_overflow_checks=True,rust_panic='unwind')
+C=s.SemanticProfile('c', abi=NATIVE_ABI); CPP=s.SemanticProfile('cpp', abi=NATIVE_ABI); R=s.SemanticProfile('rust',rust_overflow_checks=True,rust_panic='unwind')
 NATIVE=bool(shutil.which('clang') and shutil.which('clang++'))
 SRC='''unsigned int inc(unsigned int x){return x+1;}
 unsigned int calc(unsigned int n){unsigned int a=0; for(unsigned int i=0;i<n;i++){if(i==3)continue; a+=inc(i); if(a==20)break;} while(n){n--;a+=n;} return a;}

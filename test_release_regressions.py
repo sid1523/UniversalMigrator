@@ -16,6 +16,7 @@ from compiler_pipeline.managed_frontend import jdk_launcher
 from frontend import Unsupported
 from migrator import translate
 import rust_frontend
+from test_migrator import NATIVE_ABI
 import semantic_core as s
 
 
@@ -42,8 +43,8 @@ JAVA = '''public class Main {
 }'''
 EXPECTED = '-2147483648\n-9223372036854775808\n-2147483648\n0\n-3\n-2\n-2147483648\n1\n2147483648\n-2147483648\n'
 RUST = s.SemanticProfile('rust', rust_overflow_checks=True, rust_panic='unwind')
-C = s.SemanticProfile('c')
-CPP = s.SemanticProfile('cpp')
+C = s.SemanticProfile('c', abi=NATIVE_ABI)
+CPP = s.SemanticProfile('cpp', abi=NATIVE_ABI)
 CLI = Path(__file__).with_name('migrator.py')
 
 
@@ -200,8 +201,9 @@ class HashTests(unittest.TestCase):
             for folder in ('a', 'different-dir'):
                 root = Path(d) / folder; root.mkdir()
                 (root / 'src.c').write_text('int calc(int x) { return x > 0 ? x - 1 : x; }')
-                config = {'target_profile': {'language': 'cpp'}, 'selections': [
-                    {'file': 'src.c', 'functions': ['calc'], 'source_profile': {'language': 'c'}}]}
+                config = {'target_profile': {'language': 'cpp', 'abi': NATIVE_ABI}, 'selections': [
+                    {'file': 'src.c', 'functions': ['calc'],
+                     'source_profile': {'language': 'c', 'abi': NATIVE_ABI}}]}
                 reports.append(flow_project.migrate(root, config, root / 'out', trusted=True))
             a, b = reports
             for name in ('semantic_digest', 'ir_digest', 'artifact_digest', 'code_digest', 'files'):

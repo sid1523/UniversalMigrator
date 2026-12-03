@@ -1,8 +1,9 @@
 import itertools, pathlib, shutil, tempfile, unittest
 from dataclasses import replace
+from test_migrator import NATIVE_ABI
 import semantic_core as s
 import rust_adapter as rust
-C=s.SemanticProfile('c'); CPP=s.SemanticProfile('cpp'); R=s.SemanticProfile('rust',rust_overflow_checks=True,rust_panic='unwind')
+C=s.SemanticProfile('c', abi=NATIVE_ABI); CPP=s.SemanticProfile('cpp', abi=NATIVE_ABI); R=s.SemanticProfile('rust',rust_overflow_checks=True,rust_panic='unwind')
 I=s.IntegerType(32,True)
 NATIVE=bool(shutil.which('clang') and shutil.which('clang++'))
 

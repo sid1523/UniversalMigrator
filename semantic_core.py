@@ -654,7 +654,12 @@ def native_verification_tool(language, flags, *, timeout=20):
     evidence = []
     with tempfile.TemporaryDirectory(prefix='migration-tool-probe-') as tmp:
         source = Path(tmp) / ('probe.c' if language == 'c' else 'probe.cpp')
-        source.write_text('int main(void) { return 0; }\n', encoding='utf-8')
+        source.write_text(
+            'static int checked(const int *p, int n) __attribute__((nonnull(1)));\n'
+            'static int checked(const int *p, int n) { return *p + n; }\n'
+            'int main(void) { int value = 1; const int *volatile p = &value; return checked(p, -1); }\n',
+            encoding='utf-8',
+        )
         exe = Path(tmp) / 'probe.exe'
         for candidate in candidates:
             tool = shutil.which(candidate)

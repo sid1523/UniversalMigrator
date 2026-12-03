@@ -1,7 +1,10 @@
 """Round-two source/target differential tests and rejection contracts."""
 import random
 import re
+import subprocess
+import sys
 import unittest
+import pytest
 from migrator import LANGS, translate, translate_legacy, Unsupported
 from test_migrator import execute, available
 from test_capability_expansion import java_main
@@ -146,7 +149,20 @@ print(product([9223372036854775807, 3, 0]))
 print(product([-9223372036854775808, 1]))
 ''', rich=True)
     def test_exceptions(self): self.differential(EXCEPTIONS, advanced=True)
-    def test_gather(self): self.differential(GATHER, advanced=True)
+    @pytest.mark.network
+    def test_gather(self):
+        # Windows asyncio can require a loopback socket for its wake-up pipe.
+        try:
+            probe = subprocess.run(
+                [sys.executable, '-c', 'import socket; a,b=socket.socketpair(); a.close(); b.close()'],
+                capture_output=True, text=True, timeout=5,
+            )
+        except subprocess.TimeoutExpired:
+            self.skipTest('sandbox loopback socketpair timed out')
+        if probe.returncode:
+            reason = probe.stderr.strip().splitlines()
+            self.skipTest('sandbox loopback socketpair unavailable' + (f' ({reason[-1]})' if reason else ''))
+        self.differential(GATHER, advanced=True)
     def test_constructors(self): self.differential(OBJECTS, advanced=True)
     @unittest.skipUnless(available('java'), 'JDK unavailable')
     def test_strict_java(self):

@@ -13,10 +13,10 @@ from compiler_pipeline import mir, pipeline, smt, rewrite, mlir_export
 from compiler_pipeline.clang_audit import audit
 from compiler_pipeline.llvm_backend import inspect_native
 from compiler_pipeline.managed_frontend import csharp_ast, java_ast
-from test_migrator import csharp_sdk_available
+from test_migrator import NATIVE_ABI, csharp_sdk_available
 
-C = s.SemanticProfile('c')
-CPP = s.SemanticProfile('cpp')
+C = s.SemanticProfile('c', abi=NATIVE_ABI)
+CPP = s.SemanticProfile('cpp', abi=NATIVE_ABI)
 U = s.IntegerType(32, False)
 CLANG = bool(shutil.which('clang') and shutil.which('clang++'))
 LOOP = '''unsigned int f(unsigned int n){unsigned int x=1;

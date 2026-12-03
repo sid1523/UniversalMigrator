@@ -7,6 +7,7 @@ import shutil
 from urllib.error import URLError
 import importlib.util
 
+from test_migrator import NATIVE_ABI
 import semantic_core as core
 import flow_engine as flow
 from compiler_pipeline import mir, corpus, collect, mapping_tests, mixed
@@ -21,7 +22,7 @@ class SSATests(unittest.TestCase):
     def setUp(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'f.c';p.write_text('unsigned f(unsigned x){unsigned y=2;if(x)y=x;return y;}')
-            self.graph=mir.build(flow.extract(p,core.SemanticProfile('c'),['f'],trusted=True)[0])
+            self.graph=mir.build(flow.extract(p,core.SemanticProfile('c', abi=NATIVE_ABI),['f'],trusted=True)[0])
 
     def test_invalid_graphs(self):
         variants=[]
