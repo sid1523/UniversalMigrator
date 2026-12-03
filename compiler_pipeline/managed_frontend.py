@@ -7,11 +7,22 @@ import tempfile
 import hashlib
 
 
+def jdk_launcher():
+    """Run source helpers with the JDK selected by javac."""
+    compiler = shutil.which('javac')
+    if compiler:
+        compiler = Path(compiler).resolve()
+        launcher = compiler.with_name('java' + compiler.suffix)
+        if launcher.is_file():
+            return str(launcher)
+    return None
+
+
 def java_ast(path, *, trusted=False, timeout=30):
     if not trusted:
         raise ValueError('trusted source required')
-    tool = shutil.which('java')
-    if not tool or not shutil.which('javac'):
+    tool = jdk_launcher()
+    if not tool:
         return {'status': 'UNAVAILABLE', 'reason': 'JDK required'}
     path = Path(path).resolve()
     data = path.read_bytes()

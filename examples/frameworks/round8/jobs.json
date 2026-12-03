@@ -1,0 +1,6 @@
+{
+  "jobs": [
+    {"id":"matrix","mode":"function","source":"matrix.py","source_framework":"numpy","target_framework":"eigen","type":"bounded_i32_matrix_pair"},
+    {"id":"flags","mode":"function","source":"flags.py","source_framework":"fastapi","target_framework":"json-c","type":"bool_vector"}
+  ]
+}

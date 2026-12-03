@@ -3,17 +3,30 @@ Int64 and binary64 only; avoids implicitly widening source types.
 """
 import math,re
 from frontend import Token,Unsupported
-from rich import RichParser,TypedIR,RichEmit,falls_through,native_array_update,string
+from rich import (RichParser, TypedIR, RichEmit, always_returns, has_declaration, native_array_copy,
+                  native_array_fill, native_array_foreach, native_array_update, string, with_loop_update)
 LEX=re.compile(r'''[ \t]+|[A-Za-z_][A-Za-z_0-9]*|(?:[0-9]+\.(?!\.)[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+|[0-9]+|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)'|==|!=|<=|>=|&&|\|\||->|::|[+*/%<>=!.,:;(){}\[\]&?@#^|~-]''')
 T={'c':{'int64_t':'int','double':'float','_Bool':'bool','bool':'bool'},'cpp':{'int64_t':'int','double':'float','bool':'bool'},'java':{'int':'int','long':'int','double':'float','boolean':'bool','String':'str'},'rust':{'i64':'int','f64':'float','bool':'bool'}}
 OPS={'||':(10,'or'),'&&':(20,'and'),'==':(30,'=='),'!=':(30,'!='),'<':(40,'<'),'>':(40,'>'),'<=':(40,'<='),'>=':(40,'>='),'+':(60,'+'),'-':(60,'-'),'*':(70,'*'),'/':(70,'/'),'%':(70,'%')}
 IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z_0-9]*')
 C_INCLUDE = re.compile(r'#\s*include\s*<(stdint\.h|inttypes\.h|stdio\.h|stdbool\.h|cstdint|cinttypes|cstdio|iostream)>')
+C_LOCAL_INCLUDE = re.compile(r'#\s*include\s*"([A-Za-z_0-9./-]+\.(?:h|hh|hpp|hxx))"')
+C_ANGLE_INCLUDE = re.compile(r'#\s*include\s*<([A-Za-z_0-9./-]+\.(?:h|hh|hpp|hxx))>')
+C_PRAGMA_ONCE = re.compile(r'#\s*pragma\s+once')
 C_INTEGER_MACRO = re.compile(r'#\s*define\s+([A-Za-z][A-Za-z_0-9]*)\s+(-?)\s*(0|[1-9][0-9]*)(LL)?')
+C_EMPTY_MACRO = re.compile(r'#\s*define\s+([A-Za-z][A-Za-z_0-9]*)')
 C_UNDEF = re.compile(r'#\s*undef\s+([A-Za-z][A-Za-z_0-9]*)')
+C_GUARD = re.compile(r'#\s*ifndef\s+([A-Za-z_][A-Za-z_0-9]*)')
+C_DEFINED_GUARD = re.compile(r'#\s*if\s+!\s*defined\s*\(\s*([A-Za-z_][A-Za-z_0-9]*)\s*\)')
+C_DIRECTIVE = re.compile(r'#\s*([A-Za-z_][A-Za-z_0-9]*)\b.*')
+C_CONTROL = re.compile(r'#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)')
+C_DEFINED = re.compile(r'(!\s*)?defined\s*(?:\(\s*([A-Za-z_][A-Za-z_0-9]*)\s*\)|\s+([A-Za-z_][A-Za-z_0-9]*))')
+C_SPAN = re.compile(r'''/\*.*?(?:\*/|\Z)|//[^\r\n]*|(?P<raw>\b(?:u8|u|U|L)?R")
+                        |"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*' ''', re.S | re.X)
 JAVA_ESCAPES = {'b':'\b', 't':'\t', 'n':'\n', 'f':'\f', 'r':'\r', 's':' ',
                 "'":"'", '"':'"', '\\':'\\'}
 HEX4 = re.compile(r'[0-9a-fA-F]{4}')
+RUST_STRING_FRAGMENT = re.compile(r'((?:[^"\\]|\\.)*)("|\\?$)')
 
 
 def c_logical_lines(lines):
@@ -27,6 +40,55 @@ def c_logical_lines(lines):
         yield first, ''.join((*segments, raw)) if segments else raw
         segments.clear()
         first = line + 1
+
+
+def c_visible_lines(lines, lang):
+    """Replace comments after splicing, preserving positions and preprocessor line boundaries."""
+    text = '\n'.join(raw for _, raw in lines)
+    def mask_comment(match):
+        value = match[0]
+        if lang == 'cpp' and match.lastgroup == 'raw':
+            raise Unsupported('C++ raw strings are unsupported in native preprocessing')
+        if value.startswith('/*') and not value.endswith('*/'):
+            offset = match.start()
+            line = lines[text.count('\n', 0, offset)][0]
+            column = offset - text.rfind('\n', 0, offset)
+            raise Unsupported(f'line {line}:{column}: unterminated block comment')
+        return re.sub(r'[^\n]', ' ', value) if value.startswith(('/*', '//')) else value
+
+    return [(number, visible) for (number, _), visible in zip(
+        lines, C_SPAN.sub(mask_comment, text).split('\n'), strict=True)]
+
+
+def c_include_guard(lines):
+    """Recognize a whole-header guard while retaining the original token locations."""
+    if not lines:
+        return None
+    visible = [(number, raw) for number, raw in lines if raw.strip()]
+    if len(visible) < 3:
+        return None
+    start = visible[0][1].strip()
+    guard = C_GUARD.fullmatch(start) or C_DEFINED_GUARD.fullmatch(start)
+    if not guard or not re.fullmatch(r'#\s*define\s+' + re.escape(guard[1]), visible[1][1].strip()):
+        return None
+    depth = 1
+    for line, raw in visible[2:]:
+        raw = raw.strip()
+        directive = C_DIRECTIVE.fullmatch(raw)
+        if not directive:
+            continue
+        kind = directive[1]
+        if kind in ('if', 'ifdef', 'ifndef'):
+            depth += 1
+        elif kind == 'endif':
+            depth -= 1
+            if depth == 0:
+                if line == visible[-1][0] and re.fullmatch(r'#\s*endif', raw):
+                    return guard[1], {visible[0][0], visible[1][0], line}
+                return None
+        elif depth == 1 and kind in ('else', 'elif', 'elifdef', 'elifndef'):
+            return None
+    return None
 
 
 def java_unicode_escapes(text):
@@ -60,21 +122,62 @@ def java_unicode_escapes(text):
 def c_directive(raw, line, macros):
     # Only these exact directives enter the restricted translation unit.
     directive = raw.split('//', 1)[0].strip()
-    if C_INCLUDE.fullmatch(directive) or re.fullmatch(r'#\s*pragma\s+once', directive):
+    if C_INCLUDE.fullmatch(directive) or C_PRAGMA_ONCE.fullmatch(directive):
         return
-    match = C_INTEGER_MACRO.fullmatch(directive)
-    if match:
-        name, minus, number, suffix = match.groups()
-        replacement = tuple(part for part in (minus, number, suffix) if part)
-        if name in macros and macros[name] != replacement:
+    integer = C_INTEGER_MACRO.fullmatch(directive)
+    definition = integer or C_EMPTY_MACRO.fullmatch(directive)
+    if definition:
+        name, *pieces = definition.groups()
+        replacement = tuple(part for part in pieces if part)
+        if macros.get(name) is not None and macros[name] != replacement:
             raise Unsupported(f'line {line}: conflicting macro definition {name!r}')
         macros[name] = replacement
         return
     match = C_UNDEF.fullmatch(directive)
-    if match and match[1] in macros:
-        del macros[match[1]]
+    if match:
+        macros[match[1]] = None
         return
     raise Unsupported(f'line {line}: unsupported preprocessor directive: {directive}')
+
+
+def c_condition(op, expression, lang, macros, line):
+    if op in ('if', 'elif'):
+        if expression in ('0', '1'):
+            return expression == '1'
+        match = C_DEFINED.fullmatch(expression)
+        if not match:
+            raise Unsupported(f'line {line}: unsupported preprocessor directive: #{op} {expression}')
+        negate, parenthesized, bare = match.groups()
+        name = parenthesized or bare
+    else:
+        name = expression
+        negate = op == 'ifndef'
+    if name == '__cplusplus':
+        defined = lang == 'cpp'
+    elif name in macros:
+        defined = macros[name] is not None
+    else:
+        raise Unsupported(f'line {line}: unsupported preprocessor directive: symbol requires build configuration: {name}')
+    return defined != bool(negate)
+
+
+def c_conditional(control, stack, lang, macros, line):
+    operation, expression = control[1], control[2].strip()
+    if operation in ('if', 'ifdef', 'ifndef'):
+        parent = not stack or stack[-1][1]
+        selected = parent and c_condition(operation, expression, lang, macros, line)
+        stack.append((parent, selected, selected, False))
+        return
+    if not stack:
+        raise Unsupported(f'line {line}: unmatched #{operation}')
+    parent, _, taken, had_else = stack[-1]
+    if operation == 'endif' and not expression:
+        stack.pop()
+        return
+    if had_else or operation == 'endif' or (operation == 'else' and expression):
+        raise Unsupported(f'line {line}: invalid #{operation} in preprocessor conditional')
+    selected = parent and not taken and (operation == 'else' or c_condition(operation, expression, lang, macros, line))
+    stack[-1] = (parent, selected, taken or selected, operation == 'else')
 
 
 def java_text(token):
@@ -102,14 +205,64 @@ def java_text(token):
         raise Unsupported('Java character literal requires one UTF-16 code unit')
     return result
 
-def lex(text,lang):
+def rust_multiline_string(lines, line, raw, start):
+    """Fold Rust string continuations while keeping the following token's position."""
+    location = line, start + 1
+    parts = ['"']
+    cursor = start + 1
+    while True:
+        fragment = RUST_STRING_FRAGMENT.match(raw, cursor)
+        parts.append(fragment[1])
+        ending = fragment[2]
+        if ending == '"':
+            parts.append(ending)
+            return Token(''.join(parts), *location), line, raw, fragment.end()
+        if not ending:
+            parts.append(r'\n')
+        for line, raw in lines:
+            cursor = len(raw) - len(raw.lstrip(' \t')) if ending else 0
+            if not ending or cursor < len(raw):
+                break
+        else:
+            raise Unsupported(f'line {location[0]}:{location[1]}: unterminated Rust string')
+
+
+def lex(text,lang,*,include=None,macros=None,pragma_once=None):
     if lang == 'java':
         text = java_unicode_escapes(text)
-    out=[];lines=re.split(r'\r\n|\r|\n',text);comment_depth=0;comment_start=None;macros={}
-    source_lines = c_logical_lines(lines) if lang in ('c', 'cpp') else enumerate(lines, 1)
+    out=[];lines=re.split(r'\r\n|\r|\n',text);comment_depth=0;comment_start=None
+    if macros is None:
+        macros = {}
+    c_family = lang in ('c', 'cpp')
+    if c_family:
+        source_lines = c_visible_lines(list(c_logical_lines(lines)), lang)
+    else:
+        source_lines = enumerate(lines, 1)
+    if pragma_once and (guard := c_include_guard(source_lines)):
+        name, guard_lines = guard
+        if macros.get(name) is not None:
+            return [Token('<eof>', len(lines))]
+        macros[name] = ()
+        source_lines = [(line, raw) for line, raw in source_lines if line not in guard_lines]
+    conditionals = []
     for line,raw in source_lines:
-        if not comment_depth and lang in ('c','cpp') and raw.lstrip().startswith('#'):
-            c_directive(raw,line,macros)
+        if c_family and (control := C_CONTROL.fullmatch(raw.strip())):
+            c_conditional(control, conditionals, lang, macros, line)
+            continue
+        if conditionals and not conditionals[-1][1]:
+            continue
+        if c_family and raw.lstrip().startswith('#'):
+            directive = raw.split('//', 1)[0].strip()
+            local = C_LOCAL_INCLUDE.fullmatch(directive) if include else None
+            angle = C_ANGLE_INCLUDE.fullmatch(directive) if include else None
+            included = include(local[1], macros, quoted=True) if local else (
+                include(angle[1], macros, quoted=False) if angle else None)
+            if included is not None:
+                out.extend(included)
+            elif pragma_once and C_PRAGMA_ONCE.fullmatch(directive):
+                pragma_once()
+            else:
+                c_directive(raw,line,macros)
             continue
         p=0
         while p<len(raw):
@@ -128,16 +281,30 @@ def lex(text,lang):
             if lang=='rust' and raw[p]=='.':
                 out.append(Token('.',line,p+1,p+2));p+=1;continue
             m=LEX.match(raw,p)
+            if m is None and lang == 'rust' and raw[p] == '"':
+                token, line, raw, p = rust_multiline_string(source_lines, line, raw, p)
+                out.append(token)
+                continue
             if not m:raise Unsupported(f'line {line}:{p+1}: unsupported character {raw[p]!r}')
-            for token in macros.get(m[0],(m[0],)):
+            replacement = macros.get(m[0])
+            for token in (m[0],) if replacement is None else replacement:
                 out.append(Token(token,line,p+1,m.end()+1))
             p=m.end()
+    if conditionals:raise Unsupported('unterminated preprocessor conditional')
     if comment_depth:raise Unsupported(f'line {comment_start[0]}:{comment_start[1]}: unterminated block comment')
     return out+[Token('<eof>',len(lines)+(1 if lines[-1] else 0))]
 
 class BraceParser(RichParser):
-    def __init__(self,text,lang):
-        self.lang=lang;self.py=False;self.tokens=lex(text,lang);self.i=0;self.funcs=[];self.main=None;self.imports={};self.cmain=False;self.loop_stack=[];self.java_arrays_imported=False;self.variable_aliases=[];self.synthetic_counter=0;self.source_identifiers={token.text for token in self.tokens}
+    def __init__(self,text,lang,*,include=None):
+        self.lang=lang;self.py=False;self.tokens=lex(text,lang,include=include);self.i=0;self.funcs=[];self.main=None;self.imports={};self.cmain=False;self.loop_stack=[];self.java_arrays_imported=False;self.variable_aliases=[];self.synthetic_counter=0;self.source_identifiers={token.text for token in self.tokens}
+        self.workspace_static = False
+        self.namespace = ''
+        self.class_name = None
+        self.java_class_public = False
+        self.java_has_constructor = False
+        self.java_imports = {}
+        self.java_public_members = set()
+        self.static_calls = {}
         self.reset_member()
     def reset_member(self):
         self.mutable=set()
@@ -214,10 +381,20 @@ class BraceParser(RichParser):
             package = self.qualified_name()
             if package.endswith('.*'):
                 self.err('Java package declaration requires a qualified name')
+            self.namespace = package
             self.need(';')
         while self.take('import'):
             if self.take('static'):
                 self.err('Java static imports require dependency resolution')
+            if self.workspace_static and self.peek() not in ('java', 'javax', 'jdk'):
+                package, _, name = self.qualified_name().rpartition('.')
+                if not package or name in ('*', 'Arrays', 'System', 'Math', 'Long', 'String'):
+                    self.err('unsupported Java project import')
+                if name in self.java_imports and self.java_imports[name] != package:
+                    self.err('ambiguous Java class import ' + name)
+                self.java_imports[name] = package
+                self.need(';')
+                continue
             self.need('java');self.need('.')
             if self.take('lang'):
                 self.need('.')
@@ -253,14 +430,30 @@ class BraceParser(RichParser):
 
     def java_class_header(self):
         self.java_annotations()
-        self.take('public')
+        self.java_class_public = self.take('public')
         self.take('final')
         self.need('class')
         name = self.name()
         if name == 'String':
             self.err('Java entry class may not shadow java.lang.String')
+        if self.java_imports.get(name, self.namespace) != self.namespace:
+            self.err('Java class declaration conflicts with import ' + name)
         self.need('{')
+        self.class_name = name
         return name
+
+    def java_empty_private_constructor(self):
+        """Consume an inert constructor on a class used only through static members."""
+        if self.peek() != 'private' or self.tokens[self.i + 1].text != self.class_name:
+            return False
+        if self.java_has_constructor:
+            self.err('duplicate Java constructor')
+        self.pop()
+        self.pop()
+        for token in ('(', ')', '{', '}'):
+            self.need(token)
+        self.java_has_constructor = True
+        return True
 
     def java_main_parameters(self):
         self.need('(')
@@ -294,6 +487,7 @@ class BraceParser(RichParser):
             modifiers.add(modifier)
         if 'static' not in modifiers or len(modifiers & {'public', 'private', 'protected'}) > 1:
             self.err('expected a supported Java static member')
+        self.java_member_private = 'private' in modifiers
         return 'public' in modifiers
 
     def rust_attribute(self, *, inner=False):
@@ -348,7 +542,8 @@ class BraceParser(RichParser):
             return True
         if 'test' in attributes:
             self.err('only out-of-line #[cfg(test)] modules may be omitted in production')
-        if self.take('pub') and self.take('('):
+        self.rust_member_public = self.take('pub')
+        if self.rust_member_public and self.take('('):
             self.need('crate')
             self.need(')')
         return False
@@ -418,6 +613,14 @@ class BraceParser(RichParser):
             if self.lang=='rust':self.take('f64')
             elif self.lang=='java':self.take('d')
             left=('literal','float',v)
+        elif self.lang=='java' and x=='Arrays' and self.peek()=='.':
+            if (not self.java_arrays_imported or self.class_name=='Arrays' or x in self.java_parameter_names
+                    or any(x in scope for scope in self.variable_aliases)):
+                self.err('java.util.Arrays binding required')
+            self.need('.');member=self.pop()
+            helper={'equals':'list_equal','copyOf':'list_resize_copy'}.get(member)
+            if helper is None:self.err('unsupported Arrays value method')
+            self.need('(');left=('portable_array',helper,tuple(self.args()))
         elif self.lang=='java' and x=='Math':
             self.need('.');member=self.pop()
             if member in ('addExact','subtractExact','multiplyExact'):
@@ -461,7 +664,31 @@ class BraceParser(RichParser):
             else:
                 size=self.expr();self.need(']');left=('array_zeros',size)
         else:
-            self.i-=1;n=self.name();left=('call',n,tuple(self.args())) if self.take('(') else ('var',self.resolved_variable(n))
+            self.i -= 1
+            n = self.name()
+            if self.take('('):
+                left = ('call', n, tuple(self.args()))
+            elif (self.workspace_static and self.lang == 'java'
+                  and n not in self.java_parameter_names
+                  and not any(n in scope for scope in self.variable_aliases)
+                  and self.i + 2 < len(self.tokens)
+                  and self.peek() == '.' and self.tokens[self.i + 2].text == '('):
+                self.need('.')
+                member = self.name()
+                self.need('(')
+                alias = member
+                if n != self.class_name:
+                    alias = f'{n}.{member}'
+                    self.static_calls[alias] = n, member
+                left = ('call', alias, tuple(self.args()))
+            elif self.workspace_static and self.lang == 'rust' and self.take('::'):
+                member = self.name()
+                self.need('(')
+                alias = f'{n}::{member}'
+                self.static_calls[alias] = n, member
+                left = ('call', alias, tuple(self.args()))
+            else:
+                left = ('var', self.resolved_variable(n))
         compared=False
         while True:
             if self.lang=='java' and self.take('['):
@@ -498,28 +725,9 @@ class BraceParser(RichParser):
             yes=self.expr();self.need(':');no=self.expr(5)
             left=('conditional',left,yes,no)
         return left
-    @staticmethod
-    def always_returns(body):
-        if not body:return False
-        last=body[-1]
-        if last[0]=='return':return True
-        return last[0]=='if' and bool(last[3]) and BraceParser.always_returns(last[2]) and BraceParser.always_returns(last[3])
-    @staticmethod
-    def has_declaration(body):
-        for node in body:
-            if node[0]=='decl':return True
-            if node[0]=='if' and (BraceParser.has_declaration(node[2]) or BraceParser.has_declaration(node[3])):return True
-            if node[0] in ('while','do_while') and BraceParser.has_declaration(node[2]):return True
-        return False
-    @staticmethod
-    def update_for_continue(body,update):
-        out=[]
-        for node in body:
-            if node[0]=='continue' and update is not None:out.extend((update,node))
-            elif node[0]=='if':out.append(('if',node[1],BraceParser.update_for_continue(node[2],update),BraceParser.update_for_continue(node[3],update)))
-            elif node[0] in ('while','do_while'):out.append(node)
-            else:out.append(node)
-        return out
+    always_returns = staticmethod(always_returns)
+    has_declaration = staticmethod(has_declaration)
+
     def java_for_update(self):
         prefix=self.take('++') or self.take('--')
         if prefix:
@@ -533,25 +741,6 @@ class BraceParser(RichParser):
         elif self.take('='):value=self.expr()
         else:self.err('expected a simple Java for-loop update')
         return ('set',name,None,value)
-    def lower_array_foreach(self,array,array_temp,index_temp,item_temp,body):
-        zero=('literal','int',0);one=('literal','int',1)
-        increment=('set',index_temp,None,('binary','+',('var',index_temp),one))
-        loop_body=[('decl',item_temp,'int',('native_index',('var',array_temp),('var',index_temp))),*body]
-        loop_body=self.update_for_continue(loop_body,increment)
-        if falls_through(loop_body):loop_body.append(increment)
-        condition=('binary','<',('var',index_temp),('array_length',('var',array_temp)))
-        return [('decl',array_temp,'list',array),('decl',index_temp,'int',zero),('while',condition,loop_body)]
-    def lower_array_fill(self,array,value):
-        array_temp=self.synthetic_variable('fill_array');value_temp=self.synthetic_variable('fill_value');index_temp=self.synthetic_variable('fill_index')
-        zero=('literal','int',0);one=('literal','int',1)
-        increment=('set',index_temp,None,('binary','+',('var',index_temp),one))
-        condition=('binary','<',('var',index_temp),('array_length',('var',array_temp)))
-        body=[('native_store',array_temp,('var',index_temp),('var',value_temp)),increment]
-        return [('decl',array_temp,'list',array),('decl',value_temp,None,value),('decl',index_temp,'int',zero),('while',condition,body)]
-    def lower_array_copy(self,args):
-        names=[self.synthetic_variable('copy_arg') for _ in args]
-        return [('decl',name,None,value) for name,value in zip(names,args)]+[('array_copy',*(('var',name) for name in names))]
-
     def rust_output(self):
         method=self.pop();self.need('!');self.need('(')
         if method=='println' and self.take(')'):
@@ -605,8 +794,8 @@ class BraceParser(RichParser):
                         if element_type not in (None,'int'):self.err('enhanced for requires an integer array')
                         array=self.expr();self.need(')')
                         item=self.java_declare(element_name,source_type)
-                        return self.lower_array_foreach(array,self.synthetic_variable('foreach_array'),
-                                                        self.synthetic_variable('foreach_index'),item,self.embedded_statement())
+                        return native_array_foreach(array, self.synthetic_variable('foreach_array'),
+                                                    self.synthetic_variable('foreach_index'), item, self.embedded_statement())
                     name=self.java_declare(element_name,source_type if element_type!='list' else None)
                     self.need('=');prefix.append(('decl',name,element_type,self.expr()));self.need(';')
                 elif not self.take(';'):
@@ -616,9 +805,7 @@ class BraceParser(RichParser):
                 update=None if self.peek()==')' else self.java_for_update()
                 self.need(')');body=self.embedded_statement()
             finally:self.loop_stack.pop();self.variable_aliases.pop()
-            body=self.update_for_continue(body,update)
-            if update is not None and falls_through(body):body.append(update)
-            return prefix+[('while',cond,body)]
+            return prefix + [('while', cond, with_loop_update(body, update))]
         if self.lang=='java' and self.take('switch'):
             self.need('(');selector=self.expr();self.need(')')
             if selector[0]!='var' or selector[1] not in (self.java_int_names|self.java_string_names):self.err('Java switch selector must be an int or String variable')
@@ -678,7 +865,7 @@ class BraceParser(RichParser):
             if self.take('arraycopy'):
                 self.need('(');args=self.args();self.end()
                 if len(args)!=5:self.err('System.arraycopy requires five arguments')
-                return self.lower_array_copy(args)
+                return native_array_copy(args, self.synthetic_variable)
             self.need('out');self.need('.')
             method=self.pop()
             if method not in ('println','print'):self.err('only System.out.print and println are supported')
@@ -689,10 +876,16 @@ class BraceParser(RichParser):
                 v=('literal','str',java_text(self.pop()))
             else:v=self.expr()
             self.need(')');self.end();return ('print' if method=='println' else 'write',v)
-        if self.lang=='java' and self.take('Arrays'):
-            if not self.java_arrays_imported:self.err('Arrays.fill requires import java.util.Arrays')
-            self.need('.');self.need('fill');self.need('(');array=self.expr();self.need(',');value=self.expr();self.need(')');self.end()
-            return self.lower_array_fill(array,value)
+        if self.lang=='java' and self.peek()=='Arrays' and self.tokens[self.i+1].text=='.':
+            self.pop()
+            if (not self.java_arrays_imported or self.class_name=='Arrays' or 'Arrays' in self.java_parameter_names
+                    or any('Arrays' in scope for scope in self.variable_aliases)):
+                self.err('java.util.Arrays binding required')
+            self.need('.');member=self.pop();self.need('(')
+            args=tuple(self.args());self.end()
+            if member=='fill' and len(args)==2:return native_array_fill(*args, self.synthetic_variable)
+            if member=='sort' and len(args)==1:return ('portable_mutation','list_sort',args)
+            self.err('unsupported Arrays mutation signature')
         if self.lang in ('c','cpp') and self.take('printf'):
             for t in ('(','"%"','PRId64','"\\n"',',','(','int64_t',')','('):self.need(t)
             v=self.expr();self.need(')');self.need(')');self.end();return ('print',v)

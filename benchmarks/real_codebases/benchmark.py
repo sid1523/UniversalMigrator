@@ -1,6 +1,7 @@
 """Measure migration coverage on untouched, pinned upstream source snapshots."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path, PurePosixPath
 import os
@@ -12,7 +13,7 @@ import tempfile
 import time
 from zipfile import ZipFile
 
-from fetch import CORPUS, archive_path, sha256
+from fetch import COMMIT, CORPUS, REPOSITORY, archive_path, sha256
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +27,7 @@ CLI = ROOT / 'migrator.py'
 SOURCE_SUFFIXES = set().union(*SUFFIX.values())
 LANGUAGES = tuple(EXT)
 TIMEOUT = 45
+MANAGED_BUILD_TIMEOUT = 120
 
 
 def materialize(archive_pathname, destination):
@@ -82,8 +84,9 @@ def materialize(archive_pathname, destination):
     return files, link_text_files
 
 
-def invoke(args, cwd, *, timeout=TIMEOUT):
-    return subprocess.run(args, cwd=cwd, capture_output=True, encoding='utf-8', errors='replace', timeout=timeout)
+def invoke(args, cwd, *, timeout=TIMEOUT, env=None):
+    return subprocess.run(args, cwd=cwd, capture_output=True, encoding='utf-8', errors='replace',
+                          timeout=timeout, env=env)
 
 
 def compile_generated(path, target):
@@ -100,12 +103,14 @@ def compile_generated(path, target):
         'cpp': ['g++', '-std=c++17', '-fsyntax-only', path.name],
         'java': ['javac', '-proc:none', '-encoding', 'UTF-8', path.name],
         'rust': ['rustc', '--emit=metadata', '--crate-name', 'migrated', path.name],
-        'csharp': ['dotnet', 'build', PROJECT_FILE, '--nologo', '--verbosity', 'quiet', '-p:NuGetAudit=false',
+        'csharp': ['dotnet', 'build', PROJECT_FILE, '--nologo', '--verbosity', 'quiet', '--disable-build-servers',
+                   '-m:1', '-p:UseSharedCompilation=false', '-p:NuGetAudit=false',
                    '-p:RestoreConfigFile=offline.nuget.config'],
     }
     command = commands[target]
     if not shutil.which(command[0]):
         return {'status': 'tool missing', 'tool': command[0]}
+    timeout, environment = TIMEOUT, None
     if target == 'csharp':
         project = work / PROJECT_FILE
         if not project.exists():
@@ -113,8 +118,12 @@ def compile_generated(path, target):
         (work / 'offline.nuget.config').write_text(
             '<configuration><packageSources><clear /></packageSources></configuration>\n', encoding='utf-8',
         )
+        timeout = MANAGED_BUILD_TIMEOUT
+        # The generated benchmark projects use the base SDK and offline reference packs.
+        environment = {**os.environ, 'MSBuildEnableWorkloadResolver': 'false',
+                       'DOTNET_PROCESSOR_COUNT': '2', 'MSBUILDDISABLENODEREUSE': '1'}
     try:
-        result = invoke(command, work)
+        result = invoke(command, work, timeout=timeout, env=environment)
     except subprocess.TimeoutExpired:
         return {'status': 'timeout'}
     if result.returncode:
@@ -157,13 +166,17 @@ def trial(source, lang, target, mode, output_dir):
 
 def benchmark(record, cache, work):
     repo, lang = record['repo'], record['language']
+    if not REPOSITORY.fullmatch(repo) or any(part in ('.', '..') for part in repo.split('/')):
+        raise ValueError(f'invalid repository name {repo!r}')
+    if not COMMIT.fullmatch(record['commit']):
+        raise ValueError(f'invalid pinned commit for {repo}')
     archive = archive_path(cache, repo, record['commit'])
     if sha256(archive) != record['archive_sha256']:
         raise ValueError(f'archive checksum mismatch for {repo}')
     source = work / 'source'
     files, link_text_files = materialize(archive, source)
-    entry = source / record['entry']
-    if not entry.is_file():
+    entry = (source / record['entry']).resolve()
+    if not entry.is_relative_to(source.resolve()) or not entry.is_file():
         raise ValueError(f'entry missing for {repo}')
     targets = tuple(target for target in LANGUAGES if lang != target)
     discovery = [trial(source, lang, target, 'discover', work / f'discover-{target}') for target in targets]
@@ -199,16 +212,29 @@ def main():
     parser.add_argument('cache', type=Path)
     parser.add_argument('json_output', type=Path)
     parser.add_argument('--work-directory', type=Path, help='parent of the disposable extraction directories')
+    parser.add_argument('--corpus', type=Path, default=CORPUS, help='manifest of pinned upstream repositories')
+    parser.add_argument('--keep-artifacts', type=Path, help='new directory for snapshots and generated artifacts')
+    parser.add_argument('--jobs', type=int, default=1, help='number of repositories to benchmark concurrently')
     args = parser.parse_args()
     if args.json_output.exists():
         parser.error('choose a new JSON output path')
-    records = json.loads(CORPUS.read_text(encoding='utf-8'))
-    if len(records) != 20 or len({record['repo'] for record in records}) != 20:
-        parser.error('expected 20 distinct upstream repositories')
-    results = []
-    for record in records:
+    records = json.loads(args.corpus.read_text(encoding='utf-8'))
+    if not records or len({record['repo'] for record in records}) != len(records):
+        parser.error('expected a nonempty manifest of distinct upstream repositories')
+    if args.jobs < 1:
+        parser.error('--jobs must be positive')
+    if args.keep_artifacts is not None:
+        args.keep_artifacts.mkdir(parents=True)
+
+    def run(record):
+        if args.keep_artifacts is not None:
+            work = args.keep_artifacts.resolve().joinpath(*record['repo'].split('/'))
+            return benchmark(record, args.cache, work)
         with tempfile.TemporaryDirectory(prefix='um-', dir=args.work_directory) as work:
-            results.append(benchmark(record, args.cache, Path(work).resolve()))
+            return benchmark(record, args.cache, Path(work).resolve())
+
+    with ThreadPoolExecutor(max_workers=args.jobs) as workers:
+        results = list(workers.map(run, records))
     with tempfile.TemporaryDirectory(prefix='um-', dir=args.work_directory) as work:
         positive = controls(Path(work).resolve())
     report = {

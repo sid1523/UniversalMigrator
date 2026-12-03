@@ -9,7 +9,8 @@ from bisect import bisect_right
 from dataclasses import dataclass, field
 
 from frontend import Token, Unsupported
-from rich import RichEmit, TypedIR, falls_through, native_array_update
+from rich import (RichEmit, TypedIR, always_returns, has_declaration, native_array_copy,
+                  native_array_fill, native_array_foreach, native_array_update, with_loop_update)
 
 
 _DIGITS = r'[0-9](?:_*[0-9])*'
@@ -200,13 +201,14 @@ class CSharpParser:
     """Parse a supported C# console program."""
     lang = 'csharp'
 
-    def __init__(self, text):
+    def __init__(self, text, *, workspace=False):
         self.tokens = lex_csharp(text)
         self.i = 0
         self.funcs = []
         self.main = None
         self.imports = {}
         self.using_namespaces = set()
+        self.project_namespaces = set()
         self.local_scopes = []
         # Interpolation expressions also reference source identifiers. Reserve
         # their spellings before introducing any synthetic local names.
@@ -214,6 +216,10 @@ class CSharpParser:
         self.synthetic_counter = 0
         self.class_name = None
         self.loop_stack = []
+        self.workspace = workspace
+        self.namespace = ''
+        self.static_calls = {}
+        self.private = set()
 
     def peek(self):
         return self.tokens[self.i].text
@@ -305,74 +311,8 @@ class CSharpParser:
                 self.used_identifiers.add(candidate)
                 return candidate
 
-    @staticmethod
-    def always_returns(body):
-        """Whether the last statement in a block returns on every path."""
-        if not body:
-            return False
-        last = body[-1]
-        if last[0] == 'return':
-            return True
-        return (
-            last[0] == 'if'
-            and bool(last[3])
-            and CSharpParser.always_returns(last[2])
-            and CSharpParser.always_returns(last[3])
-        )
-
-    @staticmethod
-    def update_for_continue(body, update):
-        out = []
-        for node in body:
-            if node[0] == 'continue' and update is not None:
-                out.extend((('set', update[0], None, update[1]), node))
-            elif node[0] == 'if':
-                out.append(('if', node[1], CSharpParser.update_for_continue(node[2], update),
-                            CSharpParser.update_for_continue(node[3], update)))
-            elif node[0] in ('while', 'do_while'):
-                out.append(node)
-            else:
-                out.append(node)
-        return out
-
-    @staticmethod
-    def has_declaration(body):
-        for node in body:
-            if node[0] == 'decl':
-                return True
-            if node[0] == 'if' and (CSharpParser.has_declaration(node[2]) or CSharpParser.has_declaration(node[3])):
-                return True
-            if node[0] in ('while', 'do_while') and CSharpParser.has_declaration(node[2]):
-                return True
-        return False
-
-    def lower_array_foreach(self, array, array_temp, index_temp, item_name, body):
-        zero = ('literal', 'int', 0)
-        one = ('literal', 'int', 1)
-        increment = ('binary', '+', ('var', index_temp), one)
-        loop_body = [('decl', item_name, 'int', ('native_index', ('var', array_temp), ('var', index_temp))), *body]
-        loop_body = self.update_for_continue(loop_body, (index_temp, increment))
-        if falls_through(loop_body):
-            loop_body.append(('set', index_temp, None, increment))
-        condition = ('binary', '<', ('var', index_temp), ('array_length', ('var', array_temp)))
-        return [('decl', array_temp, 'list', array), ('decl', index_temp, 'int', zero), ('while', condition, loop_body)]
-
-    def lower_array_fill(self, array, value):
-        array_temp = self.synthetic_variable('fill_array')
-        value_temp = self.synthetic_variable('fill_value')
-        index_temp = self.synthetic_variable('fill_index')
-        zero = ('literal', 'int', 0)
-        one = ('literal', 'int', 1)
-        increment = ('set', index_temp, None, ('binary', '+', ('var', index_temp), one))
-        condition = ('binary', '<', ('var', index_temp), ('array_length', ('var', array_temp)))
-        body = [('native_store', array_temp, ('var', index_temp), ('var', value_temp)), increment]
-        return [('decl', array_temp, 'list', array), ('decl', value_temp, None, value),
-                ('decl', index_temp, 'int', zero), ('while', condition, body)]
-
-    def lower_array_copy(self, args):
-        names = [self.synthetic_variable('copy_arg') for _ in args]
-        declarations = [('decl', name, None, value) for name, value in zip(names, args)]
-        return declarations + [('array_copy', *(('var', name) for name in names))]
+    always_returns = staticmethod(always_returns)
+    has_declaration = staticmethod(has_declaration)
 
     def args(self):
         out = []
@@ -486,6 +426,15 @@ class CSharpParser:
                 size = self.expr()
                 self.need(']')
                 left = ('array_zeros', size)
+        elif token == 'Array' and self.take('.'):
+            if self.class_name == 'Array' or 'System' not in self.using_namespaces:
+                self.error('System.Array binding required')
+            self.use_member_name(token)
+            member = self.pop()
+            helper = {'IndexOf':'list_find', 'LastIndexOf':'list_rfind'}.get(member)
+            if helper is None: self.error('unsupported System.Array value method')
+            self.need('(')
+            left = ('portable_array', helper, tuple(self.args()))
         elif token == 'Math' and self.take('.'):
             member = self.pop()
             if member not in ('Min', 'Max', 'Abs', 'Sign', 'Clamp'):
@@ -506,6 +455,17 @@ class CSharpParser:
                 if self.take('('):
                     self.use_member_name(token)
                     left = ('call', token, tuple(self.args()))
+                elif (self.workspace and not self.local_is_active(token) and self.peek() == '.'
+                      and self.i + 2 < len(self.tokens)
+                      and self.tokens[self.i + 2].text == '('):
+                    self.need('.')
+                    member = self.name()
+                    self.need('(')
+                    name = member
+                    if token != self.class_name:
+                        name = f'{token}.{member}'
+                        self.static_calls[name] = token, member
+                    left = ('call', name, tuple(self.args()))
                 else:
                     left = ('var', self.variable_name(token))
             else:
@@ -715,7 +675,7 @@ class CSharpParser:
             finally:
                 self.loop_stack.pop()
                 self.close_local_scope()
-            return self.lower_array_foreach(array, array_temp, index_temp, item_name, body)
+            return native_array_foreach(array, array_temp, index_temp, item_name, body)
         if self.take('for'):
             self.need('(')
             prefix = []
@@ -759,13 +719,8 @@ class CSharpParser:
             finally:
                 self.loop_stack.pop()
             self.close_local_scope()
-            # A for-continue executes its iterator before the next test.
-            body = self.update_for_continue(body, (update_name, update) if update is not None else None)
-            # The shared IR has no for node, so append the iterator on normal
-            # completion and let break/return leave it untouched.
-            if update is not None and falls_through(body):
-                body.append(('set', update_name, None, update))
-            prefix.append(('while', condition, body))
+            step = ('set', update_name, None, update) if update is not None else None
+            prefix.append(('while', condition, with_loop_update(body, step)))
             return prefix
         if self.take('return'):
             value = self.expr()
@@ -784,14 +739,19 @@ class CSharpParser:
                 value = self.expr()
                 self.need(')')
                 self.need(';')
-                return self.lower_array_fill(array, value)
+                return native_array_fill(array, value, self.synthetic_variable)
             if method == 'Copy':
                 args = self.args()
                 self.need(';')
                 if len(args) != 5:
                     self.error('Array.Copy requires source, source index, target, target index, and count')
-                return self.lower_array_copy(args)
-            self.error('only Array.Fill and the five-argument Array.Copy are supported')
+                return native_array_copy(args, self.synthetic_variable)
+            if method in ('Sort', 'Reverse'):
+                if 'System' not in self.using_namespaces: self.error('System.Array binding required')
+                args = tuple(self.args())
+                self.need(';')
+                return [('portable_mutation', 'list_sort' if method == 'Sort' else 'list_reverse', args)]
+            self.error('unsupported System.Array mutation signature')
         if self.peek() == 'Console' and self.tokens[self.i + 1].text == '.':
             if self.class_name == 'Console':
                 self.error('Console refers to the current class in this scope')
@@ -895,7 +855,9 @@ class CSharpParser:
         while self.take('using'):
             name = self.qualified_name()
             if name not in _STANDARD_NAMESPACES:
-                self.error('unsupported C# using namespace ' + name)
+                if not self.workspace or self.namespace:
+                    self.error('unsupported C# using namespace ' + name)
+                self.project_namespaces.add(name)
             self.need(';')
             self.using_namespaces.add(name)
 
@@ -925,7 +887,7 @@ class CSharpParser:
         self.using_directives()
         namespace_block = False
         if self.take('namespace'):
-            self.qualified_name()
+            self.namespace = self.qualified_name()
             if not self.take(';'):
                 self.need('{')
                 namespace_block = True
@@ -937,6 +899,7 @@ class CSharpParser:
                 self.main.extend(self.statement())
             self.local_scopes = []
             self.need('<eof>')
+            self.has_main = True
             return self
         if self.peek() in ('public', 'internal'):
             self.pop()
@@ -955,8 +918,7 @@ class CSharpParser:
         while not self.take('}'):
             if self.peek() == '<eof>':
                 self.error('unterminated class')
-            if self.peek() in ('public', 'private', 'internal', 'protected'):
-                self.pop()
+            access = self.pop() if self.peek() in ('public', 'private', 'internal', 'protected') else 'private'
             self.need('static')
             if self.peek() == 'async':
                 self.error('async methods require C# task lowering')
@@ -984,10 +946,15 @@ class CSharpParser:
                 if name == 'Main':
                     self.error('Main must return void')
                 self.funcs.append((name, params, result, body))
+                if access not in ('public', 'internal'):
+                    self.private.add(name)
         if namespace_block:
             self.need('}')
-        if not saw_main:
+        if not saw_main and not self.workspace:
             self.error('missing static void Main entry point')
+        self.has_main = saw_main
+        if not saw_main:
+            self.main = []
         self.need('<eof>')
         return self
 

@@ -1,0 +1,34 @@
+[
+  {
+    "tier": "easy",
+    "repo": "santhoshse7en/FizzBuzz",
+    "language": "python",
+    "entry": "main.py",
+    "commit": "84a0216ec84493fdadd343e6a7b129acdc08736a",
+    "archive_sha256": "24fe6b21297fd82dab3c4cedc38446aacf108351d184c783e6b091d85cbf44ca"
+  },
+  {
+    "tier": "easy",
+    "repo": "joaks1/python-script-best-practice",
+    "language": "python",
+    "entry": "smallest_factor.py",
+    "commit": "b2027c812633ffdaa888ec24d886b8e98635595d",
+    "archive_sha256": "144c258a0a004d0f566ff506fcb719b511015c12c929fe0e4215b0a09efaa90a"
+  },
+  {
+    "tier": "easy",
+    "repo": "ManiAm/primes-python",
+    "language": "python",
+    "entry": "src/primes/core.py",
+    "commit": "0a61a3e63f49e49a28bb8348ac043cff9fe0b6f2",
+    "archive_sha256": "c64986a6cd7e1878e0a8a708ab0079d98ee3fe94360fdebb8ae84640dd4e77f5"
+  },
+  {
+    "tier": "easy",
+    "repo": "alfredodeza/basic-python-cli",
+    "language": "python",
+    "entry": "size.py",
+    "commit": "d0379bbc9dae1a5de9b0fd306c2542e0392e493a",
+    "archive_sha256": "0a75a25efa3d122f935ae6c774c5c303c3e974dd31174e9e961bf6f5e80b6067"
+  }
+]

@@ -142,6 +142,23 @@ def lex(text, lang):
             if not s.isspace():out.append(Token(s,line,start+1,pos+1))
     return out+[Token('<eof>',len(lines)+1)]
 
+# Python gives every comparison equal precedence. Native syntax binds relationals
+# more tightly than equality. Both reject unparenthesized chaining in this subset.
+_NATIVE_OPERATORS = {
+    'or': (10, 'logic', '||'), '||': (10, 'logic', '||'),
+    'and': (20, 'logic', '&&'), '&&': (20, 'logic', '&&'),
+    '==': (60, 'cmp', '=='), '!=': (60, 'cmp', '!='),
+    '<': (70, 'cmp', '<'), '<=': (70, 'cmp', '<='),
+    '>': (70, 'cmp', '>'), '>=': (70, 'cmp', '>='),
+    '+': (80, 'add', None), '-': (80, 'sub', None),
+    '*': (85, 'mul', None), '/': (85, 'tdiv', None),
+    '//': (85, 'div', None), '%': (85, 'tmod', None),
+}
+_PYTHON_OPERATORS = {
+    **_NATIVE_OPERATORS, '==': (70, 'cmp', '=='), '!=': (70, 'cmp', '!='), '%': (85, 'mod', None),
+}
+
+
 class Parser:
     def __init__(self,text,lang): self.tokens=lex(text,lang);self.i=0;self.lang=lang;self.py=lang=='python';self.funcs=[];self.main=None;self.cmain=False
     def peek(self):return self.tokens[self.i].text
@@ -190,15 +207,14 @@ class Parser:
             name=self.name()
             if self.take('('):left=('call',name,tuple(self.args()))
             else:left=('var',name)
-        # Native languages bind relational operators more tightly than equality.
-        # Python gives all comparisons one precedence, but this subset rejects
-        # unparenthesized chains instead of silently changing their semantics.
-        eq_prec=70 if self.py else 60
-        rel_prec=70
-        opmap={'or':(10,'logic','||'),'||':(10,'logic','||'),'and':(20,'logic','&&'),'&&':(20,'logic','&&'), '==':(eq_prec,'cmp','=='),'!=':(eq_prec,'cmp','!='),'<':(rel_prec,'cmp','<'),'<=':(rel_prec,'cmp','<='),'>':(rel_prec,'cmp','>'),'>=':(rel_prec,'cmp','>='),'+':(80,'add',None),'-':(80,'sub',None),'*':(85,'mul',None),'/':(85,'tdiv',None),'//':(85,'div',None),'%':(85,'mod' if self.py else 'tmod',None)}
+        operators = _PYTHON_OPERATORS if self.py else _NATIVE_OPERATORS
         compared=False
-        while self.peek() in opmap:
-            op=self.peek();prec,k,detail=opmap[op]
+        while True:
+            op = self.peek()
+            entry = operators.get(op)
+            if entry is None:
+                break
+            prec,k,detail=entry
             if prec<minimum:break
             if (self.py and op in ('/','&&','||')) or (not self.py and op in ('//','and','or')):self.err('operator not supported for source language')
             if k=='cmp' and compared:self.err('chained comparison unsupported')

@@ -1,0 +1,82 @@
+[
+  {
+    "tier": "medium",
+    "repo": "codeplea/tinyexpr",
+    "language": "c",
+    "commit": "ba2e32bbcc2d1e644a7e132d24c2f542821cabe0",
+    "archive_sha256": "49e9c3121c558c63f28876cb4cfae35f5bf34b33c9d4ef0a201cca982d21ab90",
+    "entry": "tinyexpr.c"
+  },
+  {
+    "tier": "medium",
+    "repo": "codeplea/genann",
+    "language": "c",
+    "commit": "8dcd1db031c53176cffcbe4a7530ce040bb59b1d",
+    "archive_sha256": "4c36683e0c38a983c784312f251da11f8f85a841ae5fe252374bf822e7eece61",
+    "entry": "genann.c"
+  },
+  {
+    "tier": "medium",
+    "repo": "rxi/vec",
+    "language": "c",
+    "commit": "20e84224ceb29a8f76d2b9d0ccfc547258a14ec5",
+    "archive_sha256": "c3112ed68ecffcc0b277db8948cf3aab8b7a9341afbe73a9501bfb994b207744",
+    "entry": "src/vec.c"
+  },
+  {
+    "tier": "medium",
+    "repo": "rxi/map",
+    "language": "c",
+    "commit": "d6c355fcfb35e5bf71905c0c28ccee34694b4a95",
+    "archive_sha256": "cf350578cde3c00ab2278c1e4a4e449fe976974c1905d3e5f1b91f1b48aebfd0",
+    "entry": "src/map.c"
+  },
+  {
+    "tier": "medium",
+    "repo": "skeeto/optparse",
+    "language": "c",
+    "commit": "a86877ed301d89a4eb64feb08f23af395aede2ed",
+    "archive_sha256": "2db52aff76c02dcb99b53f9f8c0f6846f696eef034f450eab4a73ef9e567d014",
+    "entry": "optparse.h"
+  },
+  {
+    "tier": "medium",
+    "repo": "benhoyt/inih",
+    "language": "c",
+    "commit": "18d8e283993c752731d31176241f9da136454789",
+    "archive_sha256": "44b60562d6219486ced786c13a682f8e0a7bfa5099646e92d2c32039ef8e3015",
+    "entry": "ini.c"
+  },
+  {
+    "tier": "medium",
+    "repo": "attractivechaos/klib",
+    "language": "c",
+    "commit": "97a0fcb790b43b9e5da8994f4671021fec036f19",
+    "archive_sha256": "a5ca8dd84ae5f258fb078fa9706adf4f3a8fe036c52789b6da8778a8443bd4d1",
+    "entry": "ksort.h"
+  },
+  {
+    "tier": "medium",
+    "repo": "antirez/smaz",
+    "language": "c",
+    "commit": "2f625846a775501fb69456567409a8b12f10ea25",
+    "archive_sha256": "40a37fdd1e24380f262efadbf9ecf2735fe6dd44f6f87682e7f4be9b9ea43104",
+    "entry": "smaz.c"
+  },
+  {
+    "tier": "medium",
+    "repo": "ibireme/yyjson",
+    "language": "c",
+    "commit": "be9bd74bb3c96e00006c2075c330a6b8b90123dc",
+    "archive_sha256": "bcab4838d9558b757e9dd1a4b8d2dcaf7bade9ea47d5e5687ae8ebe25df870b8",
+    "entry": "src/yyjson.c"
+  },
+  {
+    "tier": "medium",
+    "repo": "lemire/fastbase64",
+    "language": "c",
+    "commit": "a2e0967dfcb8f0129ea45b9b24cc410e4cac117f",
+    "archive_sha256": "28f5e39d16e1f2ff3f3b0cac2c36fdc98396d192f45b3c93822aa45e42e81b29",
+    "entry": "src/scalarbase64.c"
+  }
+]

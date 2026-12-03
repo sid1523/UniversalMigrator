@@ -547,6 +547,17 @@ def _tool(executable):
     if not p: raise SemanticError('TOOL_UNAVAILABLE',executable)
     return p
 
+
+def _rust_pointer_width(profile):
+    width = 32 if profile.abi == 'ILP32' else 64
+    return f'target_pointer_width="{width}"'
+
+
+def _rust_codegen_flags(profile):
+    overflow = 'yes' if profile.rust_overflow_checks else 'no'
+    return ['-C', f'overflow-checks={overflow}', '-C', f'panic={profile.rust_panic}']
+
+
 def native_verification_tool(language, flags, *, timeout=20):
     """Select a compiler that can link and execute a trivial instrumented program.
 
@@ -800,7 +811,7 @@ def differential_verify(source_code, target_code, source: SemanticProfile, targe
             suffix={'c':'.c','cpp':'.cpp','rust':'.rs'}[p.language]; f=Path(tmp)/(label+suffix); f.write_text(code,encoding='utf-8'); exe=Path(tmp)/(label+'.exe'); exes.append(str(exe))
             if p.language=='rust':
                 if p.rust_overflow_checks is None or p.rust_panic is None: raise SemanticError('BUILD_PROFILE_REQUIRED','Rust effective overflow and panic config required')
-                flags=['--edition=2021','-C','overflow-checks='+('yes' if p.rust_overflow_checks else 'no'),'-C','panic='+p.rust_panic]
+                flags = ['--edition=2021', *_rust_codegen_flags(p)]
             else:
                 flags=['-std=c17' if p.language=='c' else '-std=c++20','-Wall','-Wextra','-Werror']
                 if p.signed_wrap: flags+=['-fwrapv']
@@ -822,7 +833,7 @@ def differential_verify(source_code, target_code, source: SemanticProfile, targe
                     cert['status']='ABI_MISMATCH'; cert['compiler_runs'][label]={'expected':expected,'observed':{k:macros.get(k) for k in expected}}; cert['certificate_digest']=digest(cert); return cert
             else:
                 cfg=_run([tool,'--print','cfg'],timeout=timeout)
-                if cfg['returncode']!=0 or ('target_pointer_width=\"'+('32' if p.abi=='ILP32' else '64')+'\"') not in cfg['stdout'].decode(errors='replace').splitlines():
+                if cfg['returncode'] != 0 or _rust_pointer_width(p) not in cfg['stdout'].decode(errors='replace').splitlines():
                     cert['status']='ABI_MISMATCH'; cert['certificate_digest']=digest(cert); return cert
             version=_run([tool,'--version'],timeout=timeout)
             r=_run([tool,*flags,str(f),'-o',str(exe)],cwd=tmp,timeout=max(20,timeout))

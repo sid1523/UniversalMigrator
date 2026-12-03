@@ -69,5 +69,6 @@ def probe(record,profile,*,trusted=False,timeout=20):
 
 def compare(record,source,target,*,trusted=False):
     a=probe(record,source,trusted=trusted);b=probe(record,target,trusted=trusted)
-    keys=('size','alignment','offsets');match=all(a[k]==b[k] for k in keys)
+    keys=('size','alignment','offsets')
+    match=all(a[k]==b[k] for k in keys)
     return {'status':'LAYOUT_MATCH' if match else 'LAYOUT_MISMATCH','source':a,'target':b,'native_equivalence_proof':False,'limitations':['only generated schema layout measured; not source record extraction','padding values, calling ABI, endianness, ownership and FP semantics not proven']}

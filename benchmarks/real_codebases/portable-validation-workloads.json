@@ -1,0 +1,7 @@
+{
+  "joaks1/python-argparse-demo": {
+    "commit": "6bb861b24538c0bf863ba0098fde32dff579cf13",
+    "entry": "demo.py",
+    "cases": [[], ["-h"], ["pkg/file.txt"], ["first", "second", "-n", "-3", "-t", "0.5", "-c"], ["file", "-n", "invalid"]]
+  }
+}

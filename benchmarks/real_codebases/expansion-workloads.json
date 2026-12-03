@@ -1,0 +1,59 @@
+{
+  "mity/md4c": {
+    "commit": "f9e5eb232b95b737373ae706648cb75bd259ed1a",
+    "entry": "md2html/md2html.c",
+    "cxx_port": true,
+    "cmake": {
+      "target": "md2html",
+      "executable": "md2html/md2html",
+      "options": [
+        "-DBUILD_SHARED_LIBS=OFF"
+      ]
+    },
+    "same_argv0": true,
+    "runtime_assets": {},
+    "cases": [
+      [],
+      [],
+      [],
+      [
+        "--help"
+      ],
+      [
+        "--unsupported-option"
+      ]
+    ],
+    "stdin_text": [
+      "",
+      "# heading\n\nA **strong** word and a *short* one.\n",
+      "## café — 日本語\n\n`x < y`\n",
+      "",
+      ""
+    ]
+  },
+  "skeeto/branchless-utf8": {
+    "commit": "e4d82fd5ddae98658f8c129006e3bc5acd0ae9f1",
+    "entry": "test/tests.c",
+    "include_dirs": [
+      "."
+    ],
+    "defines": [],
+    "cxx_port": true,
+    "runtime_assets": {},
+    "cases": [
+      []
+    ]
+  },
+  "zserge/jsmn": {
+    "commit": "25647e692c7906b96ffd2b05ca54c097948e879c",
+    "entry": "test/tests.c",
+    "include_dirs": [
+      "."
+    ],
+    "cxx_port": true,
+    "runtime_assets": {},
+    "cases": [
+      []
+    ]
+  }
+}

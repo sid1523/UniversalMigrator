@@ -55,7 +55,10 @@ def fold_typed(e):
     k=e[0]
     if k in ('literal','var'):return e
     if k=='call':return (k,e[1],tuple(fold_typed(a) for a in e[2]))
+    if k in ('cli_arg', 'file_size', 'float_to_int', 'int_to_float', 'parse_python_i64'):
+        return k, fold_typed(e[1])
     if k=='intrinsic':return (k,e[1],e[2],tuple(fold_typed(a) for a in e[3]))
+    if k in ('portable_op','library_op','file_op'):return (k,e[1],tuple(fold_typed(a) for a in e[2]),*e[3:])
     if k=='list':return (k,tuple(fold_typed(a) for a in e[1]))
     if k=='array_zeros':return (k,fold_typed(e[1]))
     if k=='parse_i64':
@@ -129,7 +132,10 @@ def typed_block(stmts):
         if k=='set':out.append((k,n[1],n[2],fold_typed(n[3])))
         elif k in ('store','native_store'):out.append((k,n[1],fold_typed(n[2]),fold_typed(n[3])))
         elif k=='array_copy':out.append((k,*(fold_typed(value) for value in n[1:])))
+        elif k=='cli_finish':out.append((k,*(fold_typed(value) for value in n[1:])))
         elif k in ('return','print','write'):out.append((k,n[1],fold_typed(n[2])))
+        elif k in ('cli_exit', 'cli_exit_message', 'call_statement', 'portable_mutation','file_effect'):out.append((k, fold_typed(n[1])))
+        elif k=='print_many':out.append((k, tuple((ty, fold_typed(value)) for ty, value in n[1])))
         elif k=='if':out.append((k,fold_typed(n[1]),typed_block(n[2]),typed_block(n[3])))
         elif k=='while':
             cond=fold_typed(n[1]);

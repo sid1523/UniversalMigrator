@@ -1,0 +1,38 @@
+[
+  {
+    "repo": "CLIUtils/CLI11",
+    "language": "cpp",
+    "commit": "e0081476ab5ce61a4efc2d8e7f3196a9cb3f137f",
+    "archive_sha256": "bc52fc9cc1844a99c7d2e05482c1c6d15355878af3bdff624d89a6abdb05d30b"
+  },
+  {
+    "repo": "commandlineparser/commandline",
+    "language": "csharp",
+    "commit": "1e3607b97af6141743edb3c434c06d5b492f6fb3",
+    "archive_sha256": "d6253d17f43a067f209ee622e87055b353164882974689dc7b0c451cf732594a"
+  },
+  {
+    "repo": "jopt-simple/jopt-simple",
+    "language": "java",
+    "commit": "1f80fe268d2b038b44702ac12cdc95e5060a92b1",
+    "archive_sha256": "f2ce55035ef06c63ff16c542bfbe79fe5f5eeca59674a2c0b4a56f25bf9915b2"
+  },
+  {
+    "repo": "kgabis/parson",
+    "language": "c",
+    "commit": "ec53fb6528b45811df9db0db22cab96a94a96a11",
+    "archive_sha256": "70c0a6f7d6e56495d60998627aced15e52fd09ed85dddb469d53e83bd438b683"
+  },
+  {
+    "repo": "sivel/speedtest-cli",
+    "language": "python",
+    "commit": "22210ca35228f0bbcef75a7c14587c4ecb875ab4",
+    "archive_sha256": "e04de0d0b450d2fb476e0e34d41b2af02c2797bb185e7b40a5d52686cc5e563a"
+  },
+  {
+    "repo": "tokio-rs/slab",
+    "language": "rust",
+    "commit": "0b674073e4599f7f30b83ee4e5a6ffe1338eed62",
+    "archive_sha256": "fab30e78c98c5d4ab276f3009df93d8680c99bf0bfb3cc06b5a2af5027ccc44f"
+  }
+]

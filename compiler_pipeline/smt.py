@@ -1,10 +1,13 @@
 """Translation validation for total, fixed-width bitvector expressions.
 
-Uses the actual Z3 C API, without requiring the Python z3 package. No proof is
+Uses the Z3 C API from a system library or the optional z3-solver wheel. No proof is
 returned for undefined, trapping, implementation-defined or unsupported nodes.
 """
 import ctypes as C
 import ctypes.util
+from importlib.util import find_spec
+from pathlib import Path
+import sys
 import semantic_core as core
 
 
@@ -56,8 +59,20 @@ def term(e, profile, symbols):
     raise UnsupportedModel(e.kind)
 
 
+def find_z3_library():
+    system_library = ctypes.util.find_library('z3')
+    if system_library:
+        return system_library
+    spec = find_spec('z3')
+    if spec is None or spec.origin is None:
+        return None
+    filename = {'win32': 'libz3.dll', 'darwin': 'libz3.dylib'}.get(sys.platform, 'libz3.so')
+    library = Path(spec.origin).resolve().parent / 'lib' / filename
+    return str(library) if library.is_file() else None
+
+
 def run_z3(script):
-    name = ctypes.util.find_library('z3')
+    name = find_z3_library()
     if not name:
         return None
     lib = C.CDLL(name)

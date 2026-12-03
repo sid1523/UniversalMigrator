@@ -1,4 +1,4 @@
-# Architecture and release boundary — v0.12
+# Architecture and release boundaries
 
 The target remains lossless source -> HIR -> MIR -> LIR -> target lowering -> verification. The current implementation is not that complete architecture. The dispatcher stays strict by default, with legacy-portable explicitly opt-in. All semantic/hash regressions from earlier releases remain covered by tests.
 
@@ -11,7 +11,7 @@ The target remains lossless source -> HIR -> MIR -> LIR -> target lowering -> ve
 | Lowering | Strict native scalar/flow and narrow Java-to-Python; selected mixed C/C++ wrapper migration. No automatic unproven fallback. |
 | Verification | Hash domains, native compilation and finite differential checks, Z3 total-expression checks; no general equivalence proof. |
 
-## Original milestone inventory
+## v0.12 milestone inventory
 
 | Requested work | Current status |
 |---|---|
@@ -45,3 +45,42 @@ Compiler and test availability: Clang/LLD, GCC, JDK, LLVM shared library, llvmli
 ## v0.13 extension
 
 See `CORPUS_PIPELINE.md` for current measured corpus and semantic API infrastructure. It does not replace the incomplete managed MIR or universal effect and memory model. The new compatibility path is explicitly separate from strict semantic lowering.
+
+## Integrated engine
+
+`migrator.py` is the entry point. `repository_engine/` inventories files, reads
+static build metadata, imports compiler observations and reports target closures.
+Its selected Python console route passes repository-relative file snapshots to
+the existing `workspace.py` linker. The linker supplies frontend programs to
+`rich.TypedIR`, including their signatures and resolved imports. The portable
+library implements operations in that same typed representation. The compiler
+type-checks only the private helpers reachable from the entry and user functions.
+`RichEmit` lowers the linked program and `project.py` writes the target sources,
+build manifests and provenance. The observation comparator takes independent
+execution evidence and keeps verification status distinct from generation.
+
+The strict native flow and MIR pipeline in `compiler_pipeline/` uses source
+language profiles and its own validation contracts. The framework translation
+entry point uses explicit operation-specific bindings and type contracts. See
+[repository discovery and verification](REPOSITORY_ENGINE.md) and [framework capabilities](FRAMEWORK_INTEGRATION.md).
+
+## Shared implementation
+
+- `migrator.py` imports each command's implementation when it dispatches that command.
+- The typed Java and C# frontends share array and loop lowering in `rich.py`.
+  The lowering evaluates the array, fill value, and copy arguments in source
+  order. An iterator runs before a `continue` in its own loop and after normal
+  body completion. Nested loops own their iterator and jumps.
+- `adapter_runtime.py` binds the existing C, C++, and Rust module APIs to their
+  language-specific instances and serves their catalog CLIs. Built-in operation
+  migration reads a single rule. External adapters continue to supply rules
+  through the catalog contract.
+- Scalar and flow Rust extraction share type checking of the parsed source
+  snapshot. Native build and differential verification use the same profile
+  flags and pointer-width criterion.
+- MIR summary construction uses one CFG per function for SSA and call edges.
+  Invalidation follows callers in the union of the old and new dependency
+  graphs, which covers removed functions and changed edges.
+- Repository evidence readers share bounded manifest parsing. Each caller
+  supplies its byte budget. Framework emitters share project manifests and
+  the canonical web bootstrap for each supported Python framework.

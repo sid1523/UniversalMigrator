@@ -1,0 +1,322 @@
+[
+  {
+    "tier": "medium",
+    "repo": "ericniebler/range-v3",
+    "language": "cpp",
+    "commit": "5ba39112d2eafbb3c851a16a537f29b445022998",
+    "archive_sha256": "eec99028d2a10891439c99661870f8f94b404677d8212dcc51fda7ff18527a3c",
+    "entry": "include/range/v3/view/stride.hpp"
+  },
+  {
+    "tier": "medium",
+    "repo": "fastfloat/fast_float",
+    "language": "cpp",
+    "commit": "7506226a2b32fe540e9c2a439ddea9663d30e325",
+    "archive_sha256": "8eaa41805f7300f6a856120de20bcec993845d382e2aabe1c1eb0344b1d652ba",
+    "entry": "include/fast_float/fast_float.h"
+  },
+  {
+    "tier": "medium",
+    "repo": "fmtlib/fmt",
+    "language": "cpp",
+    "commit": "eff23ba49edc3346823ceaecd4b1dde164371544",
+    "archive_sha256": "f3cfed3833ecb4bb0edefe366d982a5a09939c6961279d414853676ad99466c8",
+    "entry": "include/fmt/format.h"
+  },
+  {
+    "tier": "medium",
+    "repo": "g-truc/glm",
+    "language": "cpp",
+    "commit": "6f14f4792a0cde5d0cf2c910506724d61cb95834",
+    "archive_sha256": "022f94b99af5797f2daa48cdb988678bc6b4c636e159266430875abaaf51b3c3",
+    "entry": "glm/detail/func_common.inl"
+  },
+  {
+    "tier": "medium",
+    "repo": "martinus/robin-hood-hashing",
+    "language": "cpp",
+    "commit": "7697343363af4cc3f42cab17be49e6af9ab181e2",
+    "archive_sha256": "6eae5b9e30351bc99f09f5031d77cd126d08af6ddb2052416d5129c0eba6855f",
+    "entry": "src/include/robin_hood.h"
+  },
+  {
+    "tier": "medium",
+    "repo": "mpark/variant",
+    "language": "cpp",
+    "commit": "23cb94f027d4ef33bf48133acc2695c7e5c6f1e7",
+    "archive_sha256": "3e70afd04883af2f1afa9e6240161b97e32ca09c5a4c836a7d18190dd80a8f4d",
+    "entry": "include/mpark/variant.hpp"
+  },
+  {
+    "tier": "medium",
+    "repo": "Neargye/magic_enum",
+    "language": "cpp",
+    "commit": "b63639f3c717a20b4cd0a948fdf7c81a7a7df1bc",
+    "archive_sha256": "6a496241955e189e1d5431be871dfd6218d765854608545c379b54ae85cc4ed9",
+    "entry": "include/magic_enum/magic_enum.hpp"
+  },
+  {
+    "tier": "medium",
+    "repo": "nlohmann/json",
+    "language": "cpp",
+    "commit": "322063822f66533bb81ef8e938fd07e5f6394917",
+    "archive_sha256": "305f25df9d27e5a35e34610cbb07e9b38142f274e1a8cbcefb0aec1bd1c5ed1e",
+    "entry": "single_include/nlohmann/json.hpp"
+  },
+  {
+    "tier": "medium",
+    "repo": "TartanLlama/expected",
+    "language": "cpp",
+    "commit": "1770e3559f2f6ea4a5fb4f577ad22aeb30fbd8e4",
+    "archive_sha256": "2b17a44acf2355a1f814bd68aca633b64ea74cb680c3743011b7b43ec94802bd",
+    "entry": "include/tl/expected.hpp"
+  },
+  {
+    "tier": "medium",
+    "repo": "Tencent/rapidjson",
+    "language": "cpp",
+    "commit": "297637bc0a0f00dc504dbc1a47ebdaa577f8ae19",
+    "archive_sha256": "59c2919b6ce918dbc8336e904873806fa8acda9372dc9a8c43434accd79818b8",
+    "entry": "include/rapidjson/encodings.h"
+  },
+  {
+    "tier": "medium",
+    "repo": "dotnet/BenchmarkDotNet",
+    "language": "csharp",
+    "commit": "9c8632c6eaf0d8914225fe5202c0ce794dd49ece",
+    "archive_sha256": "5f39650ab865293d9bdbe6bacf88a3fe52e645fd2fff4ff42c057e4ece3bffbd",
+    "entry": "src/BenchmarkDotNet/Mathematics/MathHelper.cs"
+  },
+  {
+    "tier": "medium",
+    "repo": "dotnet/command-line-api",
+    "language": "csharp",
+    "commit": "1b0c04a4ac1651129c72533ceae51e791430429e",
+    "archive_sha256": "1bc237b5c29f216612f2e64457237e5840c5f0ffad2a8969c82ff3cf071e8439",
+    "entry": "src/System.CommandLine/ArgumentArity.cs"
+  },
+  {
+    "tier": "medium",
+    "repo": "Humanizr/Humanizer",
+    "language": "csharp",
+    "commit": "4574b93883bf48e3f0f3bca73297054537317ab2",
+    "archive_sha256": "791c442eb7847c14daaf30fa698f78ce9051a5485b25a72ab39a39dbffa9f129",
+    "entry": "src/Humanizer/Bytes/ByteSize.cs"
+  },
+  {
+    "tier": "medium",
+    "repo": "JamesNK/Newtonsoft.Json",
+    "language": "csharp",
+    "commit": "52fa3aef1f2cadcd3a3f874251eddc98d3efbbaa",
+    "archive_sha256": "f758c8b9f15040a94491808c053bff386efb51116f2f9d708a9c3fe96b491a73",
+    "entry": "Src/Newtonsoft.Json/Utilities/MathUtils.cs"
+  },
+  {
+    "tier": "medium",
+    "repo": "mathnet/mathnet-numerics",
+    "language": "csharp",
+    "commit": "84e9432bc1e8a6b2ae7acd32cda4175abeaeaed1",
+    "archive_sha256": "ce92f013b7a759e180fa014239dec9f8e66412771d2d7790bef1a912cf4a2d7e",
+    "entry": "src/Numerics/Euclid.cs"
+  },
+  {
+    "tier": "medium",
+    "repo": "morelinq/MoreLINQ",
+    "language": "csharp",
+    "commit": "d217ab1e8eac68247650c27e977b767dd66bcab0",
+    "archive_sha256": "8b9a0869017cfe629f123d396c17ce48d077951d9e6281e4f7e1adda921baa06",
+    "entry": "MoreLinq/Pad.cs"
+  },
+  {
+    "tier": "medium",
+    "repo": "nodatime/nodatime",
+    "language": "csharp",
+    "commit": "6e024ddefed3ea21169f0eca5ab5c32312adb9cf",
+    "archive_sha256": "d676f384a5e1d757bdd1d7136546bd27e93ea8f53b9e1b51ebb3e3316f77011d",
+    "entry": "src/NodaTime/IClock.cs"
+  },
+  {
+    "tier": "medium",
+    "repo": "serilog/serilog",
+    "language": "csharp",
+    "commit": "38627ab985779523e99ec97b517e523af14fb663",
+    "archive_sha256": "b03da16e8dce5dc5d8255319f64c4f98c4cad055bace10d608b64a5707a056d1",
+    "entry": "src/Serilog/Events/LogEventLevel.cs"
+  },
+  {
+    "tier": "medium",
+    "repo": "tompazourek/Colourful",
+    "language": "csharp",
+    "commit": "9c9a2c80a28b4108fc00f2b87ebc18bf38cea66c",
+    "archive_sha256": "40f76f0f586044943be81be17143294a3d9d01777f59d430e9d8f7de7c6a027c",
+    "entry": "src/Colourful/Spaces/RGB/RGBColor.cs"
+  },
+  {
+    "tier": "medium",
+    "repo": "TylerBrinkley/Enums.NET",
+    "language": "csharp",
+    "commit": "bdf10cebfa44727abe3dda63218e5410d8034263",
+    "archive_sha256": "97fbb327ef213c68e9081ff6c93b8ddf4e5c75f3b3fcc981f1048d9426c8a814",
+    "entry": "Src/Enums.NET/EnumMember.cs"
+  },
+  {
+    "tier": "medium",
+    "repo": "apache/commons-codec",
+    "language": "java",
+    "commit": "86ba0b00528508cd214f5b422ee2829e5aaf7575",
+    "archive_sha256": "6d40a3a9f3ef96e9d344f912132a78b1368b896e1786432ca31f13e36b001f0c",
+    "entry": "src/main/java/org/apache/commons/codec/binary/Hex.java"
+  },
+  {
+    "tier": "medium",
+    "repo": "apache/commons-lang",
+    "language": "java",
+    "commit": "102eeb6425493777fedd5a7176c8369f82885bf8",
+    "archive_sha256": "7fac33bb5a97ec06553d34be08cffe193ac3bb30dd8089a0acea63bc2e1a3ce0",
+    "entry": "src/main/java/org/apache/commons/lang3/math/NumberUtils.java"
+  },
+  {
+    "tier": "medium",
+    "repo": "FasterXML/jackson-core",
+    "language": "java",
+    "commit": "f4922d00649a4465b0029a195350d22fe21b5be4",
+    "archive_sha256": "54a901bd333d52d13ae845f4f28d59f0c7e9c3b19f7dd61a0a8b35d929809f9f",
+    "entry": "src/main/java/tools/jackson/core/io/NumberOutput.java"
+  },
+  {
+    "tier": "medium",
+    "repo": "google/gson",
+    "language": "java",
+    "commit": "2bc8b5ea5b4a229e07f7823325434c91219633ac",
+    "archive_sha256": "24a49e2f6a5fba35ea369e20a5329553684e2801bb64c9111dbcb68624d7aaf0",
+    "entry": "gson/src/main/java/com/google/gson/internal/LazilyParsedNumber.java"
+  },
+  {
+    "tier": "medium",
+    "repo": "google/guava",
+    "language": "java",
+    "commit": "cdb3863e02e9e728848727b3c132f94f8c22cd26",
+    "archive_sha256": "9cff5223516e199493d8997b23eaea9e5c2148259567a7c3349d6031e81ba34c",
+    "entry": "guava/src/com/google/common/math/IntMath.java"
+  },
+  {
+    "tier": "medium",
+    "repo": "JCTools/JCTools",
+    "language": "java",
+    "commit": "8b7fb37eb41d36dcc2f66155a4344fe1c045fa40",
+    "archive_sha256": "056cedd6c93bedb1fa69a2376a3d7de7a248bb503628b60465dad29ceadceab3",
+    "entry": "jctools-core/src/main/java/org/jctools/util/Pow2.java"
+  },
+  {
+    "tier": "medium",
+    "repo": "jhy/jsoup",
+    "language": "java",
+    "commit": "d90d57521d931db7bf7ee464a4c0a1a9293db088",
+    "archive_sha256": "9856a2049530613882e9000a8591f568597415ba83a058f71c29505c8f8bca7f",
+    "entry": "src/main/java/org/jsoup/internal/StringUtil.java"
+  },
+  {
+    "tier": "medium",
+    "repo": "JOML-CI/JOML",
+    "language": "java",
+    "commit": "7ce90da6ac5bc2e54fef3ccf926e8a7bdc113b48",
+    "archive_sha256": "049bf53af5bfd7ef6e1f63dbff4dee44a3aecf17aa868dbe1fc173fdda561f2e",
+    "entry": "src/main/java/org/joml/Vector2i.java"
+  },
+  {
+    "tier": "medium",
+    "repo": "junit-team/junit4",
+    "language": "java",
+    "commit": "890f3c972647de378f25e7271d8fbbd9d3456b79",
+    "archive_sha256": "f0a447e09c975c28190120e5fee0d79e4a96418b4e59429cc157f4321c6b34b0",
+    "entry": "src/main/java/junit/framework/ComparisonCompactor.java"
+  },
+  {
+    "tier": "medium",
+    "repo": "RoaringBitmap/RoaringBitmap",
+    "language": "java",
+    "commit": "0f02d33a8bba78a3f6bbaef921721ae79d91e1e7",
+    "archive_sha256": "0ede54f61e3c0c18dfafce9f9d704e74719bd2a3b3738abc7860c32f1a9e6fdb",
+    "entry": "roaringbitmap/src/main/java/org/roaringbitmap/Util.java"
+  },
+  {
+    "tier": "medium",
+    "repo": "bitflags/bitflags",
+    "language": "rust",
+    "commit": "8384f6f6e1fd1ab3f448ccf17d400a9e1d6a5280",
+    "archive_sha256": "e470bd074838d62387abcdd524676f772850deb640ff05a2eb66502a4a240339",
+    "entry": "src/lib.rs"
+  },
+  {
+    "tier": "medium",
+    "repo": "BurntSushi/byteorder",
+    "language": "rust",
+    "commit": "5a82625fae462e8ba64cec8146b24a372b4d75c6",
+    "archive_sha256": "087b2696f07e07bc8844f61676989dfb59ebb53c537125d2d588f11198dd485f",
+    "entry": "src/lib.rs"
+  },
+  {
+    "tier": "medium",
+    "repo": "BurntSushi/memchr",
+    "language": "rust",
+    "commit": "bd6068c30e9074a90c285e47912fa0b047d07597",
+    "archive_sha256": "3b671322f42b25359f79e85205485e516f40e631dc07ce3e1cbc8c5554dbe563",
+    "entry": "src/lib.rs"
+  },
+  {
+    "tier": "medium",
+    "repo": "dtolnay/itoa",
+    "language": "rust",
+    "commit": "9339ca99a43c550b5ee36e2afe524d1c90413461",
+    "archive_sha256": "208b92f74bb982756804ccbbb3aa4e8806ed0a9f769e346a806966f43d01cb09",
+    "entry": "src/lib.rs"
+  },
+  {
+    "tier": "medium",
+    "repo": "dtolnay/semver",
+    "language": "rust",
+    "commit": "280ebcb6edac3aa4cdc545dbff8a26c5ac4861fe",
+    "archive_sha256": "5a19c0c075f159ec3bf4ea29b52a16df9d74beb585548f11eb94e36783e70549",
+    "entry": "src/lib.rs"
+  },
+  {
+    "tier": "medium",
+    "repo": "marshallpierce/rust-base64",
+    "language": "rust",
+    "commit": "0695a61d83f568f4892ac3036001925a9b5c375b",
+    "archive_sha256": "bce82def115cf602ed3bed57b6a637b9f97ebd8df4a4897304127e643c8bfae6",
+    "entry": "src/lib.rs"
+  },
+  {
+    "tier": "medium",
+    "repo": "rust-itertools/itertools",
+    "language": "rust",
+    "commit": "e8fbc6ee2f8ca178867a93f7512c5f483ebc8f3f",
+    "archive_sha256": "26b921c993fcb30e5a642e685e6c311d3450285b420e70b8a1ca122ffd7907ae",
+    "entry": "src/size_hint.rs"
+  },
+  {
+    "tier": "medium",
+    "repo": "rust-lang/log",
+    "language": "rust",
+    "commit": "992cc4d999c612b30d64602d2cc7b816114bb1a0",
+    "archive_sha256": "c4974305e91ec71957a2d0e207cc51522bb81719c902a9eba82554c5132a90ac",
+    "entry": "src/lib.rs"
+  },
+  {
+    "tier": "medium",
+    "repo": "rust-num/num-integer",
+    "language": "rust",
+    "commit": "765fd9b3eb9397471d41b9f613e530f6d9d6383f",
+    "archive_sha256": "88f5c3ff06546cecbb7c03185c41be6f1d2cd4a8e2c8db82a63f447207a41255",
+    "entry": "src/lib.rs"
+  },
+  {
+    "tier": "medium",
+    "repo": "rust-num/num-traits",
+    "language": "rust",
+    "commit": "1166177ec398601d6dd4d88891cf7674f3978888",
+    "archive_sha256": "d41ef690550013f9d3bea7c6fc467334acbd5a138f9949cc17c3157164a06f2c",
+    "entry": "src/pow.rs"
+  }
+]

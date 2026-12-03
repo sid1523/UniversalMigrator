@@ -155,10 +155,11 @@ def build(function):
         if not progress:
             raise core.SemanticError('MIR_CFG_INVALID', 'unresolved predecessor')
     def resolve(value, env):
-        missing = refs(value) - env.keys()
+        names = refs(value)
+        missing = names - env.keys()
         if missing:
             raise core.SemanticError('MIR_UNINITIALIZED', str(sorted(missing)))
-        return {n: env[n] for n in sorted(refs(value))}
+        return {n: env[n] for n in sorted(names)}
     def expression(value):
         if value is None:
             return None
@@ -276,23 +277,27 @@ def summarize(program):
         raise core.SemanticError('SSA_INVALID', 'duplicate or empty function set')
     declarations = {f.name: f for f in program.functions}
 
-    def collect_calls(value, edges):
-        for call in _walk_calls(value):
-            target = declarations.get(call.symbol)
-            if (target is None or target.signature != call.signature or target.returns != call.type
-                    or tuple(a.core.type for a in call.args) != tuple(p.type for p in target.parameters)):
-                raise core.SemanticError('CALL_TARGET_UNRESOLVED', call.symbol)
-            edges.add(call.symbol)
+    def collect_calls(expression, edges):
+        if expression is None:
+            return
+        for call in expression['calls']:
+            name = call['symbol']
+            target = declarations.get(name)
+            if (target is None or target.signature != call['signature'] or target.returns.id != call['type']
+                    or [arg['core']['type'] for arg in call['args']] != [p.type.id for p in target.parameters]):
+                raise core.SemanticError('CALL_TARGET_UNRESOLVED', name)
+            edges.add(name)
+            for argument in call['args']:
+                collect_calls(argument, edges)
 
     graph = {}
-    for f in program.functions:
-        _, blocks, _ = cfg(f)
+    for name, function in functions.items():
         edges = set()
-        for block in blocks.values():
-            for _, value in block.operations:
-                collect_calls(value, edges)
-            collect_calls(block.terminator['value'], edges)
-        graph[f.name] = sorted(edges)
+        for block in function['blocks'].values():
+            for operation in block['operations']:
+                collect_calls(operation['expression'], edges)
+            collect_calls(block['terminator']['expression'], edges)
+        graph[name] = sorted(edges)
     return {'schema': 'scalar-mir-v1', 'functions': functions, 'call_graph': graph,
             'transitive_calls': _transitive_calls(graph),
             'effects': {n: {'memory': 'local_scalar_only', 'external_calls': [],

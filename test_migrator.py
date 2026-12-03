@@ -3,6 +3,7 @@ import argparse, os, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
+from compiler_pipeline.managed_frontend import jdk_launcher
 from dotnet import PROJECT_FILE, PROJECT_TEXT
 from migrator import translate_legacy as translate, LANGS, Unsupported
 from migration_io import json_bytes, write_new_file
@@ -110,10 +111,8 @@ def execute(lang,text):
         if lang == 'python':
             command = [sys.executable, name]
         elif lang == 'java':
-            javac = Path(shutil.which('javac'))
-            paired_java = javac.with_name('java' + javac.suffix)
-            build([str(javac), '-encoding', 'UTF-8', name])
-            command = [str(paired_java) if paired_java.is_file() else 'java', '-Dfile.encoding=UTF-8', '-cp', td, 'Main']
+            build(['javac', '-encoding', 'UTF-8', name])
+            command = [jdk_launcher() or 'java', '-Dfile.encoding=UTF-8', '-cp', td, 'Main']
         elif lang == 'csharp':
             if csharp_sdk_available():
                 (directory / PROJECT_FILE).write_text(PROJECT_TEXT, encoding='utf-8')

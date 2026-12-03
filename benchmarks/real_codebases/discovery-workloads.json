@@ -1,0 +1,167 @@
+{
+  "alfredodeza/basic-python-cli": {
+    "commit": "d0379bbc9dae1a5de9b0fd306c2542e0392e493a",
+    "entry": "size.py",
+    "normalize_argv0": true,
+    "normalize_newlines": true,
+    "file_sizes": {"empty": 0, "byte": 1, "below": 1048575, "one": 1048576, "above": 1048577, "two": 2097152},
+    "cases": [[], ["file:empty"], ["file:byte"], ["file:below"], ["file:one"], ["file:above"], ["file:two"]]
+  },
+  "joaks1/python-script-best-practice": {
+    "commit": "b2027c812633ffdaa888ec24d886b8e98635595d",
+    "entry": "smallest_factor.py",
+    "normalize_argv0": true,
+    "normalize_newlines": true,
+    "cases": [[], ["-2"], ["0"], ["1"], ["2"], ["3"], ["4"], ["8"], ["9"], ["25"], ["97"], ["121"], ["221"], ["997"], ["42", "extra"]]
+  },
+  "santhoshse7en/FizzBuzz": {
+    "commit": "84a0216ec84493fdadd343e6a7b129acdc08736a",
+    "entry": "main.py",
+    "normalize_newlines": true,
+    "normalize_usage_program": true,
+    "normalize_traceback": true,
+    "capability_cases": {"argparse.schema": [2, 3, 5, 6, 7, 8, 9, 10, 12, 13, 14],
+                         "argparse.decimal_conversion": [0, 1, 2, 4, 11]},
+    "cases": [["-r", "-3"], ["-r", "0"], ["--range", "1"], ["--range=16"], ["--range", "3_1"],
+              ["--r", "2"], ["-r3"], ["-r", "1", "-r", "6"], ["--help"], ["-h"], [],
+              ["-r", "xyz"], ["--range"], ["--unknown"], ["-r", "3", "extra"]]
+  },
+  "sivel/speedtest-cli": {
+    "commit": "22210ca35228f0bbcef75a7c14587c4ecb875ab4",
+    "entry": "speedtest.py",
+    "normalize_newlines": true,
+    "normalize_usage_program": true,
+    "cases": [["--help"], ["--version"], ["--not-an-option"]]
+  },
+  "codeplea/tinyexpr": {
+    "commit": "ba2e32bbcc2d1e644a7e132d24c2f542821cabe0",
+    "entry": "example.c",
+    "additional_sources": ["tinyexpr.c"],
+    "entry_discovery": true,
+    "cxx_port": true,
+    "cases": [[]]
+  },
+  "fastfloat/fast_float": {
+    "commit": "7506226a2b32fe540e9c2a439ddea9663d30e325",
+    "entry": "tests/example_test.cpp",
+    "include_dirs": ["include"],
+    "entry_discovery": true,
+    "cases": [[]]
+  },
+  "junit-team/junit4": {
+    "commit": "890f3c972647de378f25e7271d8fbbd9d3456b79",
+    "entry": "src/main/java/junit/runner/Version.java",
+    "main_class": "junit.runner.Version",
+    "entry_discovery": true,
+    "normalize_newlines": true,
+    "cases": [[], ["--version"], ["extra", "arguments"]]
+  },
+  "rust-lang/log": {
+    "commit": "992cc4d999c612b30d64602d2cc7b816114bb1a0",
+    "entry": "src/lib.rs",
+    "rust_tests": true,
+    "entry_discovery": true,
+    "cases": [["--test-threads=1"]]
+  },
+  "nodatime/nodatime": {
+    "commit": "6e024ddefed3ea21169f0eca5ab5c32312adb9cf",
+    "entry": "build/NullableApiReviewer/Program.cs",
+    "cases": [[], ["extra", "arguments"]]
+  },
+  "kgabis/parson": {
+    "commit": "ec53fb6528b45811df9db0db22cab96a94a96a11",
+    "entry": "tests.c",
+    "additional_sources": ["parson.c"],
+    "defines": ["TESTS_MAIN"],
+    "cxx_port": true,
+    "cases": [[]]
+  },
+  "codeplea/genann": {
+    "commit": "8dcd1db031c53176cffcbe4a7530ce040bb59b1d",
+    "entry": "test.c",
+    "additional_sources": ["genann.c"],
+    "normalize_minctest_duration": true,
+    "runtime_assets": {},
+    "cxx_port": true,
+    "cases": [[]]
+  },
+  "rxi/vec": {
+    "commit": "20e84224ceb29a8f76d2b9d0ccfc547258a14ec5",
+    "entry": "test/test_vec.c",
+    "additional_sources": ["src/vec.c"],
+    "include_dirs": ["src"],
+    "original_compiler": "clang",
+    "runtime_assets": {},
+    "cxx_port": true,
+    "cases": [[]]
+  },
+  "skeeto/optparse": {
+    "commit": "a86877ed301d89a4eb64feb08f23af395aede2ed",
+    "entry": "test.c",
+    "same_argv0": true,
+    "runtime_assets": {},
+    "cxx_port": true,
+    "cases": [[], ["-abdfoo", "-c", "bar", "subcommand", "example.txt", "-a"],
+              ["--", "-a"], ["-z"], ["-c"]]
+  },
+  "benhoyt/inih": {
+    "commit": "18d8e283993c752731d31176241f9da136454789",
+    "entry": "tests/unittest.c",
+    "additional_sources": ["ini.c"],
+    "runtime_assets": {
+      "normal.ini": "tests/normal.ini", "bad_section.ini": "tests/bad_section.ini",
+      "bad_comment.ini": "tests/bad_comment.ini", "user_error.ini": "tests/user_error.ini",
+      "multi_line.ini": "tests/multi_line.ini", "bad_multi.ini": "tests/bad_multi.ini",
+      "bom.ini": "tests/bom.ini", "duplicate_sections.ini": "tests/duplicate_sections.ini",
+      "no_value.ini": "tests/no_value.ini", "long_section.ini": "tests/long_section.ini",
+      "long_line.ini": "tests/long_line.ini", "name_only_after_error.ini": "tests/name_only_after_error.ini"
+    },
+    "cxx_port": true,
+    "cases": [[]]
+  },
+  "attractivechaos/klib": {
+    "commit": "97a0fcb790b43b9e5da8994f4671021fec036f19",
+    "entry": "test/kstring_test.c",
+    "additional_sources": ["kstring.c"],
+    "include_dirs": ["."],
+    "runtime_assets": {"README.md": "README.md"},
+    "cxx_port": true,
+    "cases": [[], ["README.md"], ["missing-file"]]
+  },
+  "antirez/smaz": {
+    "commit": "2f625846a775501fb69456567409a8b12f10ea25",
+    "entry": "smaz.c",
+    "api_driver": "smaz_api.c",
+    "include_dirs": ["."],
+    "runtime_assets": {},
+    "cxx_port": true,
+    "cases": [[]]
+  },
+  "rxi/map": {
+    "commit": "d6c355fcfb35e5bf71905c0c28ccee34694b4a95",
+    "entry": "src/map.c",
+    "api_driver": "map_api.c",
+    "include_dirs": ["src"],
+    "runtime_assets": {},
+    "cxx_port": true,
+    "cases": [[]]
+  },
+  "ibireme/yyjson": {
+    "commit": "be9bd74bb3c96e00006c2075c330a6b8b90123dc",
+    "entry": "test/compile_smoke.c",
+    "additional_sources": ["src/yyjson.c"],
+    "include_dirs": ["src"],
+    "runtime_assets": {},
+    "cxx_port": true,
+    "cases": [[]]
+  },
+  "lemire/fastbase64": {
+    "commit": "a2e0967dfcb8f0129ea45b9b24cc410e4cac117f",
+    "entry": "tests/unit.c",
+    "additional_sources": ["src/chromiumbase64.c", "src/quicktimebase64.c", "src/scalarbase64.c"],
+    "include_dirs": ["include"],
+    "runtime_assets": {},
+    "cxx_port": true,
+    "cases": [[]]
+  }
+}

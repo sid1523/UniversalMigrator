@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from compiler_pipeline.managed_frontend import jdk_launcher
 from migrator import Unsupported, translate_legacy as translate
 from test_migrator import available, execute
 
@@ -27,7 +28,7 @@ def run_target(target, code):
             build = run(['javac', '--release', '8', name])
             if build.returncode:
                 raise RuntimeError('compile: ' + build.stderr)
-            command = ['java', '-cp', td, 'Main']
+            command = [jdk_launcher() or 'java', '-cp', td, 'Main']
         else:
             flags = {
                 'c': ['gcc', '-std=c11', '-O2'],

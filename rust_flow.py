@@ -4,10 +4,10 @@ Compiler validation required unless explicitly requesting an uncompiled preview.
 from __future__ import annotations
 from pathlib import Path
 from dataclasses import replace
-import hashlib, tempfile
+import hashlib
 import semantic_core as s
 import flow_engine as f
-from rust_frontend import Parser
+from rust_frontend import Parser, _validate_source
 
 class FlowParser(Parser):
     def __init__(self,path,text,profile):
@@ -109,13 +109,14 @@ class FlowParser(Parser):
         self.take('}');return tuple(out)
     def parse(self):
         self.prescan();out=[]
+        source_digest = hashlib.sha256(self.text.encode()).hexdigest()
         while self.peek()!='<eof>':
             start=self.i;name,ps,ret,sig=self.header();env={};params=[];mutable=set()
             for pn,t,mut in ps:
                 v=self.fresh();params.append(s.Parameter(v,t));env[pn]=(s.Expr('parameter',t,value=v),False)
                 if mut: mutable.add(v)
             body=self.stmts(env,mutable,ret,terminal=True)
-            out.append(f.Function(name,sig,tuple(params),ret,body,self.profile,self.span(start),hashlib.sha256(self.text.encode()).hexdigest(),'rust_subset_parsed_not_compiled'))
+            out.append(f.Function(name,sig,tuple(params),ret,body,self.profile,self.span(start),source_digest,'rust_subset_parsed_not_compiled'))
         return tuple(out)
 
 def extract(path,profile,names,*,trusted=False,allow_uncompiled=False,timeout=30):
@@ -128,13 +129,9 @@ def extract(path,profile,names,*,trusted=False,allow_uncompiled=False,timeout=30
     if set(names)-set(by): raise s.SemanticError('FUNCTION_UNRESOLVED',str(set(names)-set(by)))
     if not allow_uncompiled:
         if not trusted: raise s.SemanticError('TRUST_REQUIRED','Rust compiler validation requires trusted source')
-        tool=s._tool('rustc'); cfg=s._run([tool,'--print','cfg'],timeout=timeout)
-        want='target_pointer_width="'+('32' if profile.abi=='ILP32' else '64')+'"'
-        if cfg['returncode'] or want not in cfg['stdout'].decode().splitlines(): raise s.SemanticError('ABI_MISMATCH',want)
-        with tempfile.TemporaryDirectory() as d:
-            q=Path(d)/'source.rs';q.write_bytes(data)
-            r=s._run([tool,'--crate-name','migration_source','--crate-type','lib','--edition=2021','--emit=metadata','-C','overflow-checks='+('yes' if profile.rust_overflow_checks else 'no'),'-C','panic='+profile.rust_panic,str(q),'-o',str(Path(d)/'source.rmeta')],cwd=d,timeout=timeout)
-            if r['returncode'] or r['timeout']: raise s.SemanticError('RUSTC_VALIDATION_FAILED',r['stderr'].decode(errors='replace')[:4000])
+        # Flow accepts a width observation from a partial cfg probe. The
+        # separate type check must still succeed before it can report validation.
+        _validate_source(data, profile, timeout=timeout, cfg_errors='strict', accept_partial_cfg=True)
         by={k:replace(v,source_validation='rustc_type_checked') for k,v in by.items()}
     if path.read_bytes()!=data: raise s.SemanticError('SOURCE_CHANGED',str(path))
     return tuple(by[n] for n in names)

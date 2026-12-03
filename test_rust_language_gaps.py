@@ -5,10 +5,18 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from brace import lex
 from migrator import translate_legacy as translate
+from rich import string
 
 
 class RustLanguageGapTests(unittest.TestCase):
+    def test_multiline_strings_preserve_values_and_following_positions(self):
+        tokens = lex('println!("first\\\r\n \t\r\n    second");\nprintln!("third\nfourth");', 'rust')
+        strings = [token for token in tokens if token.text.startswith('"')]
+        self.assertEqual([string(token.text) for token in strings], ['firstsecond', 'third\nfourth'])
+        self.assertEqual([token.line for token in tokens if token.text == ';'], [3, 5])
+
     @unittest.skipUnless(shutil.which('rustc'), 'rustc unavailable')
     def test_else_if_chain_lowers_and_executes(self):
         source = '''fn main() {

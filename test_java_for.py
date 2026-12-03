@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from compiler_pipeline.managed_frontend import jdk_launcher
 from frontend import Unsupported
 from java_objects import JavaParser, translate_java_objects
 
@@ -74,7 +75,7 @@ def execute_java_target(source):
         if build.returncode:
             raise AssertionError('javac failed:\n' + build.stderr)
         run = subprocess.run(
-            ['java', '-cp', td, 'Main'], cwd=td,
+            [jdk_launcher() or 'java', '-cp', td, 'Main'], cwd=td,
             capture_output=True, text=True, timeout=30,
         )
         if run.returncode:

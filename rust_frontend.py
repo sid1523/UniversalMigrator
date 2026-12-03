@@ -4,6 +4,7 @@ is required by default. No macros, traits, casts to bool, or dependency loading.
 """
 from __future__ import annotations
 import re, hashlib, tempfile
+from dataclasses import replace
 from pathlib import Path
 try:
     from . import semantic_core as s
@@ -71,8 +72,14 @@ class Parser:
                 left,boolean=s.Expr('sub',a.type,(s.Expr('literal',a.type,value=0),a)),False
         elif self.accept('!'):
             a,ab=self.expression(env,10)
-            if not ab: self.fail('only boolean not supported')
-            left,boolean=s.Expr('eq',s.BOOL,(a,s.Expr('literal',a.type,value=0))),True
+            if ab:
+                left,boolean=s.Expr('eq',s.BOOL,(a,s.Expr('literal',a.type,value=0))),True
+            else:
+                # The complement is MAX-x for unsigned integers and -1-x
+                # for signed integers. Both are range-safe at every width.
+                mask=s.Expr('literal',a.type,value=-1 if a.type.signed else a.type.hi)
+                sem=s.IntegerSemantics(a.type,s.OverflowMode.CHECKED,invalid_division='panic')
+                left,boolean=s.Expr('sub',a.type,(mask,a),semantics=sem),False
         elif tok[0].isdigit(): left,boolean=self.literal()
         elif tok in ('true','false'):
             self.take(); left,boolean=s.Expr('literal',s.BOOL,value=int(tok=='true')),True
@@ -83,12 +90,10 @@ class Parser:
         else: self.fail('unresolved expression: '+tok)
         while True:
             if self.accept('.'):
-                method=self.take(); m=re.fullmatch(r'(wrapping|saturating)_(add|sub|mul)',method)
-                if not m or boolean: self.fail('unsupported method '+method)
-                self.take('('); rhs,rb=self.expression(env); self.take(')')
-                if rb or rhs.type!=left.type: self.fail('method argument type mismatch')
-                sem=s.IntegerSemantics(left.type,s.OverflowMode(m[1]),invalid_division='panic')
-                left=s.Expr(m[2],left.type,(left,rhs),span=self.span(start),semantics=sem); continue
+                method=self.take()
+                if boolean: self.fail('unsupported boolean method '+method)
+                left,boolean=self.integer_method(left,method,env,start)
+                continue
             op=self.peek(); prec=_PREC.get(op,0)
             if prec<minp: break
             self.take()
@@ -107,6 +112,50 @@ class Parser:
                 if boolean: self.fail('integer operands required')
                 left=s.Expr(kind,left.type,(left,rhs),span=self.span(start)); boolean=False
         return left,boolean
+    def integer_method(self, left, method, env, start):
+        t=left.type
+        zero=s.Expr('literal',t,value=0)
+        def cmp(op,a,b): return s.Expr(op,s.BOOL,(a,b))
+        def choose(c,a,b): return s.Expr('select',t,(c,a,b),span=self.span(start))
+        def negate(mode):
+            sem=s.IntegerSemantics(t,s.OverflowMode(mode),invalid_division='panic')
+            return s.Expr('sub',t,(zero,left),span=self.span(start),semantics=sem)
+        def bound_reuse(*nodes):
+            # Existing core expressions are trees at validation/lowering time.
+            # Limit the added duplication of pure receiver/argument expressions.
+            pending=list(nodes); count=0
+            while pending:
+                node=pending.pop();count+=1
+                if count>1024:self.fail('integer method expression expansion limit')
+                pending.extend(node.args)
+        self.take('(')
+        binary=re.fullmatch(r'(wrapping|saturating)_(add|sub|mul)',method)
+        unary=re.fullmatch(r'(wrapping|saturating)_(neg|abs)',method)
+        if binary or method in ('min','max'):
+            rhs,rb=self.expression(env);self.take(')')
+            if rb or rhs.type!=t:self.fail('method argument type mismatch')
+            if binary:
+                sem=s.IntegerSemantics(t,s.OverflowMode(binary[1]),invalid_division='panic')
+                return s.Expr(binary[2],t,(left,rhs),span=self.span(start),semantics=sem),False
+            bound_reuse(left,rhs)
+            return choose(cmp('le' if method=='min' else 'ge',left,rhs),left,rhs),False
+        if unary:
+            self.take(')')
+            if not t.signed and (unary[2]=='abs' or unary[1]=='saturating'):
+                self.fail('method requires a signed integer')
+            neg=negate(unary[1])
+            if unary[2]=='neg':return neg,False
+            bound_reuse(left)
+            return choose(cmp('lt',left,zero),neg,left),False
+        if method in ('is_positive','is_negative','signum'):
+            self.take(')')
+            if not t.signed:self.fail('method requires a signed integer')
+            if method!='signum':return cmp('gt' if method=='is_positive' else 'lt',left,zero),True
+            bound_reuse(left)
+            return choose(cmp('lt',left,zero),s.Expr('literal',t,value=-1),
+                          choose(cmp('gt',left,zero),s.Expr('literal',t,value=1),zero)),False
+        self.fail('unsupported method '+method)
+
     def block(self,env,*,terminal=False):
         self.take('{'); forced=[]
         while self.accept('let'):
@@ -128,6 +177,7 @@ class Parser:
         the caller explicitly requests a model-only preview.
         """
         selected = set(selected)
+        source_digest = hashlib.sha256(self.text.encode()).hexdigest()
         out = []
         names = set()
         while self.peek() != '<eof>':
@@ -171,11 +221,34 @@ class Parser:
             if set(self.bounds.get(name, {})) - set(env):
                 self.fail('unknown parameter bound')
             fn = s.FunctionIR(name, tuple(ps), ret, body, self.profile,
-                              self.span(start), hashlib.sha256(self.text.encode()).hexdigest(),
+                              self.span(start), source_digest,
                               'rust_subset_parsed_not_compiled')
             s.validate_ir(fn)
             out.append(fn)
         return out
+
+
+def _validate_source(data, profile, *, compiler='rustc', timeout, cfg_errors='replace',
+                     accept_partial_cfg=False):
+    """Type-check the same bytes the parser consumed under the declared profile."""
+    tool = s._tool(compiler)
+    cfg = s._run([tool, '--print', 'cfg'], timeout=timeout)
+    expected = s._rust_pointer_width(profile)
+    accepted_codes = (0, None) if accept_partial_cfg else (0,)
+    if (cfg['returncode'] not in accepted_codes
+            or expected not in cfg['stdout'].decode(errors=cfg_errors).splitlines()):
+        raise s.SemanticError('ABI_MISMATCH', expected)
+    with tempfile.TemporaryDirectory() as directory:
+        source = Path(directory) / 'source.rs'
+        source.write_bytes(data)
+        result = s._run([
+            tool, '--crate-name', 'migration_source', '--crate-type', 'lib', '--edition=2021',
+            '--emit=metadata', *s._rust_codegen_flags(profile), str(source),
+            '-o', str(source.with_suffix('.rmeta')),
+        ], timeout=timeout, cwd=directory)
+        if result['returncode'] != 0:
+            raise s.SemanticError('RUSTC_VALIDATION_FAILED', result['stderr'].decode(errors='replace')[:4000])
+
 
 def extract(path,profile,function_names,*,bounds=None,trusted=False,allow_uncompiled=False,compiler=None,timeout=30):
     if profile.language!='rust': raise s.SemanticError('PROFILE_LANGUAGE_MISMATCH',profile.language)
@@ -190,16 +263,7 @@ def extract(path,profile,function_names,*,bounds=None,trusted=False,allow_uncomp
     if not allow_uncompiled:
         if not trusted: raise s.SemanticError('TRUST_REQUIRED','rustc validation requires trusted input')
         if profile.rust_overflow_checks is None or profile.rust_panic is None: raise s.SemanticError('BUILD_PROFILE_REQUIRED','Rust profile incomplete')
-        tool=s._tool(compiler or 'rustc')
-        cfg=s._run([tool,'--print','cfg'],timeout=timeout)
-        expected='target_pointer_width="'+('32' if profile.abi=='ILP32' else '64')+'"'
-        if cfg['returncode']!=0 or expected not in cfg['stdout'].decode(errors='replace').splitlines():
-            raise s.SemanticError('ABI_MISMATCH',expected)
-        with tempfile.TemporaryDirectory() as d:
-            source=Path(d)/'source.rs'; source.write_bytes(data)
-            r=s._run([tool,'--crate-name','migration_source','--crate-type','lib','--edition=2021','--emit=metadata','-C','overflow-checks='+('yes' if profile.rust_overflow_checks else 'no'),'-C','panic='+profile.rust_panic,str(source),'-o',str(Path(d)/'source.rmeta')],timeout=timeout,cwd=d)
-            if r['returncode']!=0: raise s.SemanticError('RUSTC_VALIDATION_FAILED',r['stderr'].decode(errors='replace')[:4000])
-        from dataclasses import replace
+        _validate_source(data, profile, compiler=compiler or 'rustc', timeout=timeout)
         by={k:replace(v,source_validation='rustc_type_checked') for k,v in by.items()}
     if path.read_bytes()!=data: raise s.SemanticError('SOURCE_CHANGED',str(path))
     return [by[n] for n in names]

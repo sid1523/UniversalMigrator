@@ -46,6 +46,14 @@ LLVM C API analysis runs in a bounded child process. Its printer output is retai
 
 `points_to.py` supports address, copy, load and store inclusion constraints, allocation-site identities, transitive escape propagation and conservative unknown external memory. LLVM extraction models a restricted local pointer subset. Unknown calls, aggregate/vector values, nonpointer stores and other unmodeled pointer operations report incomplete models. There is no interprocedural heap abstraction, precise field/offset tracking, or safety proof. This report never authorizes emission. The previous straight-line Clang malloc/free ownership audit remains available separately.
 
+### Current analysis algorithms
+
+The e-graph indexes canonical terms by hash and repairs parents of merged classes in batches. Extraction computes semantic digests for equal-cost tie breaks and keeps the deterministic unit-cost policy. [egg paper](https://arxiv.org/abs/2004.03082)
+
+The points-to solver uses an ordered worklist. A change wakes the constraints that read the affected pointer or memory cell. Escape propagation also wakes loads that now need to account for external writes. The input order and iteration budget retain their original meaning. [SVF Andersen worklist implementation](https://svf-tools.github.io/SVF-doxygen/html/AndersenWaveDiff_8cpp_source.html)
+
+SMT validation can load the shared library bundled in the optional `z3-solver` wheel when system discovery finds no Z3 library. The solver remains opt-in for native rewrites. Pointer extraction was exercised with llvmlite 0.50 and LLVM 22. [Z3 installation](https://github.com/Z3Prover/z3) · [llvmlite release notes](https://llvmlite.readthedocs.io/en/v0.50.0/release-notes.html)
+
 ## Mixed C/C++ migration
 
 `mixed` lowers only an explicitly selected, closed scalar call graph. The source must pass Clang extraction and strict lowering. The original file is untouched. In a copy of the source, the selected function bodies are replaced with calls to C ABI wrappers that use compiler-derived primitive signatures; unselected code remains original. The generated C++ wraps lowered functions in a distinct namespace and checks primitive width/signedness at compile time. The report separates original source bytes, selected original body bytes and unselected original bytes, not a misleading line-based migration percentage. Build flags, headers and libraries remain caller obligations. Source-sensitive macros (`__FILE__`, `__BASE_FILE__` etc.), interposition, instrumentation and build context can change behavior; a full program differential check remains necessary.

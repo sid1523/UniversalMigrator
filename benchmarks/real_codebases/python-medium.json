@@ -1,0 +1,82 @@
+[
+  {
+    "tier": "medium",
+    "repo": "python-semver/python-semver",
+    "language": "python",
+    "commit": "5e3598e1663ddb153633fa8aa9f6ecd50b2ddc3a",
+    "archive_sha256": "d9513b9a98b1ea6f227ee66f8cbfae8c5fd86523ddaff488f9cd6c54b77e73bf",
+    "entry": "src/semver/version.py"
+  },
+  {
+    "tier": "medium",
+    "repo": "python-humanize/humanize",
+    "language": "python",
+    "commit": "74f1c4ab64388a8e3449b7004f2b4c9b30f61e6d",
+    "archive_sha256": "742dcf28e6f6d90e9b39f024be7e9cfef6d5047dc73ef0a289b0c0a69bfbc7b1",
+    "entry": "src/humanize/number.py"
+  },
+  {
+    "tier": "medium",
+    "repo": "more-itertools/more-itertools",
+    "language": "python",
+    "commit": "aa9977698a5e6ae15d3fdfac08a5fc5621c4e179",
+    "archive_sha256": "fcd84c3cb43c3f384d15d6282e69729feab949b4c86e00a7bfe7b4bdd79f9cce",
+    "entry": "more_itertools/recipes.py"
+  },
+  {
+    "tier": "medium",
+    "repo": "mahmoud/boltons",
+    "language": "python",
+    "commit": "d31d821d56c8f7756af9c30a864077f2e5855321",
+    "archive_sha256": "8a04805cac1077459c3a43a969556862b3f056d2255ed9bc4c7fb98f0747dc8c",
+    "entry": "boltons/mathutils.py"
+  },
+  {
+    "tier": "medium",
+    "repo": "keis/base58",
+    "language": "python",
+    "commit": "6422b27034872fcb55202cfbf1d93b3cea84ad83",
+    "archive_sha256": "6efeb8119e630821424969a43a4bb684c4032265bb93be53e4c3a2616bebc3e5",
+    "entry": "base58/__init__.py"
+  },
+  {
+    "tier": "medium",
+    "repo": "life4/textdistance",
+    "language": "python",
+    "commit": "d6a68d61088a40eef5c88191ccf79323dbf34850",
+    "archive_sha256": "4ebc7d46375cd25446a43bf2f8bede000f49509fddaddcc15f26f876c9331ee0",
+    "entry": "textdistance/algorithms/edit_based.py"
+  },
+  {
+    "tier": "medium",
+    "repo": "tkem/cachetools",
+    "language": "python",
+    "commit": "f281fbf9b3d403586327ef559dba546b114bda2d",
+    "archive_sha256": "b6d5f28459380a26d3fee369751f10c504eaa5c5e8655e4f0b96dbf82bc6ab67",
+    "entry": "src/cachetools/__init__.py"
+  },
+  {
+    "tier": "medium",
+    "repo": "zopefoundation/roman",
+    "language": "python",
+    "commit": "6c0a134c091df4b63fc60c7e720fe1fb645f521d",
+    "archive_sha256": "2350bc8dd5fa3843bfbc77a2e5ec71eafdd363e74efa37fbf8b0930af52f3ad3",
+    "entry": "src/roman/__init__.py"
+  },
+  {
+    "tier": "medium",
+    "repo": "h2non/filetype.py",
+    "language": "python",
+    "commit": "3eae5cedad2dc65076a501a9374abafb1d700602",
+    "archive_sha256": "5ac6b2bdaef7d357967f65847494a036ec07fa15f8f623e92a99d46a8eaaa1b2",
+    "entry": "filetype/types/image.py"
+  },
+  {
+    "tier": "medium",
+    "repo": "tqdm/tqdm",
+    "language": "python",
+    "commit": "9cf5a12b1f955468a17f0ba3c59092b23e4258ac",
+    "archive_sha256": "95501bf6a0a107ed2bb166e1bc00f21f50652ac26e02b3fc32744c678b0b471c",
+    "entry": "tqdm/std.py"
+  }
+]

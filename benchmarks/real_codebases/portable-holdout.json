@@ -1,0 +1,26 @@
+[
+  {
+    "repo": "pypa/sampleproject",
+    "commit": "621e4974ca25ce531773def586ba3ed8e736b3fc",
+    "archive_sha256": "b3eccda9bfb92813e361eed4f074b97165233eb94ebc60166608ce5412d08a07",
+    "language": "python"
+  },
+  {
+    "repo": "jftuga/withpy",
+    "commit": "b11eb41ea6c9281a20af2370eb7ba97992fa79c7",
+    "archive_sha256": "200cce2eed4ed21c7bc65143a58cd44c97604b0bb7376a81f8a54488226e299c",
+    "language": "python"
+  },
+  {
+    "repo": "jaraco/inflect",
+    "commit": "2084a52769175d8159474779f7cfa71f08f2f911",
+    "archive_sha256": "3b0840b6f2239d3fdbb77384fc5ffd54834692eb1be4a7de1ef621eb9003485b",
+    "language": "python"
+  },
+  {
+    "repo": "dtolnay/ryu",
+    "commit": "75f9e707e77c89717ffb9c2a01fe2c28a016cc82",
+    "archive_sha256": "a043062b4f6d6b33d9ddc71eb2eb6c4697c781272a1e5b7cebdefef7066a240a",
+    "language": "rust"
+  }
+]

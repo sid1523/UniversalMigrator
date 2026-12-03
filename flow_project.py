@@ -1,6 +1,4 @@
 """Export a closed scalar call graph as a C, C++, or Rust library."""
-from pathlib import Path
-
 import build_context
 import flow_engine
 import project_migration as project
@@ -9,15 +7,7 @@ import semantic_core as semantic
 
 
 def migrate(root, config, destination, *, trusted=False, compile_target=False, allow_uncompiled_rust=False, smt_optimize=False):
-    if trusted is not True:
-        raise semantic.SemanticError('TRUST_REQUIRED', 'compiler-backed project extraction requires trusted local sources')
-    root = Path(root).resolve()
-    destination = Path(destination).absolute()
-    if not root.is_dir():
-        raise semantic.SemanticError('PROJECT_NOT_FOUND', str(root))
-    if destination.exists() or destination.is_symlink():
-        raise semantic.SemanticError('DESTINATION_EXISTS', str(destination))
-
+    root, destination = project.project_paths(root, destination, trusted=trusted)
     target, selections = project.configuration(config)
     functions = []
     contexts = []
@@ -46,10 +36,11 @@ def migrate(root, config, destination, *, trusted=False, compile_target=False, a
         else:
             functions.extend(flow_engine.extract(source, source_profile, names, trusted=True, **options))
 
-    report = flow_engine.lower(flow_engine.Program(tuple(functions)), target, smt_optimize=smt_optimize)
+    program = flow_engine.Program(tuple(functions))
+    report = flow_engine.lower(program, target, smt_optimize=smt_optimize)
     code = report.pop('code')
     report['build_contexts'] = contexts
-    report['provenance_digest'] = semantic.provenance_digest(flow_engine.Program(tuple(functions)), report['provenance'], context=contexts)
+    report['provenance_digest'] = semantic.provenance_digest(program, report['provenance'], context=contexts)
     report['semantic_status'] = report['status']
     report['status'] = 'GENERATED_NOT_COMPILED'
     if target.language == 'rust':

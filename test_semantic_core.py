@@ -5,6 +5,8 @@ import json
 import shutil
 import itertools
 from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 import semantic_core as s
 import c_adapter as c
 import cpp_adapter as cpp
@@ -67,6 +69,31 @@ class SemanticTests(unittest.TestCase):
     def test_legacy_gate(self):
         self.assertRaisesRegex(s.SemanticError,'TYPED_ARITHMETIC_REQUIRED',c.migrate_operation,'integer.add',rust,{'a':'a','b':'b'})
         self.assertEqual(c.migrate_operation('integer.add',rust,{'a':'a','b':'b'},strict=False)['fidelity'],'conditional')
+    def test_operation_migration_uses_external_catalog_contract(self):
+        catalog = Mock(wraps=rust.catalog)
+        external = SimpleNamespace(SCHEMA_VERSION=rust.SCHEMA_VERSION, LANGUAGE=rust.LANGUAGE,
+                                   catalog=catalog, emit_operation=rust.emit_operation)
+        arguments = {'a': 'a', 'b': 'b'}
+        self.assertEqual(c.migrate_operation('integer.add', external, arguments, strict=False),
+                         c.migrate_operation('integer.add', rust, arguments, strict=False))
+        catalog.assert_called_once_with()
+    def test_rust_frontends_keep_cfg_timeout_policies(self):
+        import rust_flow
+        import rust_frontend
+
+        partial = {'returncode': None, 'stdout': b'target_pointer_width="64"\n', 'stderr': b'', 'timeout': True}
+        completed = {'returncode': 0, 'stdout': b'', 'stderr': b'', 'timeout': False}
+        with tempfile.TemporaryDirectory() as directory:
+            source = pathlib.Path(directory) / 'source.rs'
+            source.write_text('pub fn keep(value: u32) -> u32 { value }', encoding='utf-8')
+            with patch.object(s, '_tool', return_value='rustc'), patch.object(s, '_run', return_value=partial) as run:
+                with self.assertRaisesRegex(s.SemanticError, 'ABI_MISMATCH'):
+                    rust_frontend.extract(source, R, ['keep'], trusted=True)
+                self.assertEqual(run.call_count, 1)
+            with patch.object(s, '_tool', return_value='rustc'), patch.object(s, '_run', side_effect=(partial, completed)) as run:
+                result, = rust_flow.extract(source, R, ['keep'], trusted=True)
+                self.assertEqual(result.source_validation, 'rustc_type_checked')
+                self.assertIn('--emit=metadata', run.call_args.args[0])
     def test_profile_flags(self):
         self.assertTrue(s.profile_from_flags('c',['-fwrapv'],abi='LP64').signed_wrap)
         self.assertFalse(s.profile_from_flags('c',['-fwrapv','-fno-wrapv'],abi='LP64').signed_wrap)

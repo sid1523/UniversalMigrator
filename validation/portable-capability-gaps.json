@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "description": "Selected blocker chains from pinned development and validation source. An edge connects a prerequisite to behavior that depends on it. The corpus report carries the complete per-repository and per-target observations.",
+  "capabilities": {
+    "production_target_selection": "Select real build or package roots, retain resolved dependencies, and classify unrelated build scripts, tests, examples and benchmarks",
+    "native_header_resolution": "Resolve active headers, include paths and preprocessor state from a selected native build",
+    "native_memory_model": "Represent pointers, aliasing, layout and ownership across the typed portable pipeline",
+    "managed_dependency_resolution": "Resolve imports against source modules and compiled dependency manifests",
+    "managed_dispatch": "Represent interface declarations, implementations, inheritance and virtual calls",
+    "rust_conditional_compilation": "Evaluate Cargo features and target conditions across the selected module graph",
+    "rust_macro_binding": "Resolve compile-time and external macros before typing reachable source",
+    "source_link_scope": "Check symlink containment and relevance to a selected source closure",
+    "python_static_module_metadata": "Resolve constant module metadata and future imports during package initialization",
+    "python_runtime_type_checks": "Represent guarded dynamic values, isinstance and typed errors at callable boundaries",
+    "python_integer_sqrt": "Resolve math.isqrt with exact integer rounding and negative-input errors",
+    "resizable_list_aliasing": "Represent growth of a shared list from inside a function",
+    "python_argparse_positionals": "Bind required and optional positional fields, including variable arity",
+    "python_argparse_typed_actions": "Convert at parse time with Python codecs, defaults, and action-specific errors",
+    "python_cli_file_binding": "Represent argparse.FileType, standard streams and file lifetime",
+    "python_text_collections": "Preserve lists of strings and Python repr for lists and CLI namespaces",
+    "portable_bytes": "Represent mutable and immutable bytes with exact binary input and output",
+    "typed_callable_containers": "Represent typed function values in composite keys and dispatch tables",
+    "exception_propagation": "Preserve typed exceptions and handlers across calls"
+  },
+  "edges": [
+    ["production_target_selection", "native_header_resolution"],
+    ["native_header_resolution", "native_memory_model"],
+    ["production_target_selection", "managed_dependency_resolution"],
+    ["managed_dependency_resolution", "managed_dispatch"],
+    ["production_target_selection", "rust_conditional_compilation"],
+    ["rust_conditional_compilation", "rust_macro_binding"],
+    ["production_target_selection", "source_link_scope"],
+    ["production_target_selection", "python_static_module_metadata"],
+    ["python_static_module_metadata", "python_runtime_type_checks"],
+    ["python_runtime_type_checks", "python_integer_sqrt"],
+    ["python_runtime_type_checks", "resizable_list_aliasing"],
+    ["python_argparse_positionals", "python_argparse_typed_actions"],
+    ["python_argparse_positionals", "python_text_collections"],
+    ["python_argparse_typed_actions", "python_cli_file_binding"],
+    ["python_cli_file_binding", "portable_bytes"],
+    ["portable_bytes", "typed_callable_containers"],
+    ["typed_callable_containers", "exception_propagation"]
+  ],
+  "workloads": [
+    {
+      "repository": "joaks1/python-argparse-demo",
+      "scope": "repository discovery, demo.py",
+      "language": "python",
+      "first_capability": "python_argparse_positionals",
+      "downstream": ["python_argparse_typed_actions", "python_text_collections"],
+      "evidence": "Formatter binding now passes. Required file_path uses nargs='+'. The unchanged script subsequently needs parse-time int and float conversion, floating-point rendering, and rendering a namespace containing an ordered list of paths."
+    },
+    {
+      "repository": "keis/base58",
+      "scope": "repository discovery, base58/__main__.py",
+      "language": "python",
+      "first_capability": "python_static_module_metadata",
+      "downstream": ["python_argparse_positionals", "python_argparse_typed_actions", "python_cli_file_binding", "portable_bytes", "typed_callable_containers", "exception_propagation"],
+      "evidence": "ArgumentParser passes the module's __doc__ to description. The CLI then uses optional positional FileType, reads and writes byte streams, selects a callable via a tuple-of-booleans key, and catches Exception."
+    },
+    {
+      "repository": "ManiAm/primes-python",
+      "scope": "repository discovery, docs/source/conf.py",
+      "language": "python",
+      "first_capability": "production_target_selection",
+      "downstream": ["python_static_module_metadata", "python_runtime_type_checks", "python_integer_sqrt", "resizable_list_aliasing"],
+      "evidence": "The discovery route reaches the Sphinx sys.path.insert call. The package core imports __future__.annotations, checks isinstance at callable boundaries, raises TypeError, uses math.isqrt, and appends to a returned list inside a function."
+    },
+    {
+      "repository": "python-semver/python-semver",
+      "scope": "repository discovery, tests/coerce.py",
+      "language": "python",
+      "first_capability": "source_link_scope",
+      "downstream": [],
+      "evidence": "The archive member tests/coerce.py is a symbolic link. The current non-linked source contract rejects it before parsing."
+    },
+    {
+      "repository": "fastfloat/fast_float",
+      "scope": "repository discovery, script/amalgamate.py",
+      "language": "cpp",
+      "first_capability": "production_target_selection",
+      "downstream": ["native_header_resolution", "native_memory_model"],
+      "evidence": "The full scan encounters a Python amalgamation tool. The declared C++ example with its project include path reaches the native parser and exercises C++ header preprocessing."
+    },
+    {
+      "repository": "apache/commons-codec",
+      "scope": "repository discovery, BinaryDecoder.java",
+      "language": "java",
+      "first_capability": "managed_dispatch",
+      "downstream": [],
+      "evidence": "The parser expects a class at the BinaryDecoder interface declaration. Codec implementations need interface typing and dispatch."
+    },
+    {
+      "repository": "rust-lang/log",
+      "scope": "repository discovery, benches/value.rs",
+      "language": "rust",
+      "first_capability": "production_target_selection",
+      "downstream": ["rust_conditional_compilation", "rust_macro_binding"],
+      "evidence": "The full scan reaches a benchmark cfg attribute. The selected library must still resolve conditional modules and macros."
+    }
+  ]
+}

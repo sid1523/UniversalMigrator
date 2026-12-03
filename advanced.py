@@ -2,6 +2,8 @@
 from types import SimpleNamespace
 from frontend import Unsupported, python_integer
 from rich import RichParser, TypedIR, RichEmit, OPS, TYPES, lowercase_boolean
+from exception_contract import TAGS as EXCEPTION_TAGS, CATCHES as EXCEPTION_CATCHES
+EXCEPTION_NAMES = set(EXCEPTION_TAGS)
 
 L=lambda v: ('literal','bool' if type(v) is bool else 'int',v)
 V=lambda n: ('var',n)
@@ -32,11 +34,27 @@ class AdvancedParser(RichParser):
             vals=[]
             if not self.take(']'):
                 vals.append(self.expr())
-                while self.take(','):
-                    if self.peek()==']':break
-                    vals.append(self.expr())
-                self.need(']')
-            left=('list',tuple(vals))
+                if self.peek()=='for':
+                    clauses=[]
+                    while self.take('for'):
+                        name=self.name();self.need('in')
+                        if self.peek()=='range' and self.tokens[self.i+1].text=='(':
+                            self.pop();self.need('(');args=tuple(self.args())
+                            require(1<=len(args)<=3,'comprehension range arity')
+                            if len(args)==1:args=(L(0),args[0],L(1))
+                            elif len(args)==2:args=(*args,L(1))
+                            iterable=('range',args)
+                        else:iterable=('list',self.expr(6))
+                        guards=[]
+                        while self.take('if'):guards.append(self.expr(6))
+                        clauses.append((name,iterable,tuple(guards)))
+                    self.need(']');left=('comprehension',vals[0],tuple(clauses))
+                else:
+                    while self.take(','):
+                        if self.peek()==']':break
+                        vals.append(self.expr())
+                    self.need(']');left=('list',tuple(vals))
+            else:left=('list',())
         elif x in ('True','False'):left=L(x=='True')
         elif x=='None':left=('null',)
         elif (literal := self.python_literal(self.tokens[self.i - 1])) is not None:
@@ -61,17 +79,37 @@ class AdvancedParser(RichParser):
         x=self.peek()
         if x in ('if','while','return','print','pass'):return super().stmt()
         if self.take('with'):
-            self.need('ThreadPoolExecutor');self.need('(');self.need('max_workers');self.need('=');w=self.pop();require(w.isdigit() and 1<=int(w)<=32,'max_workers must be literal 1..32');self.need(')');self.need('as');pool=self.name();self.need(':');self.end();self.need('<indent>');n=self.name();ann=self.typ() if self.take(':') else None;self.need('=');self.need('list');self.need('(');self.need(pool);self.need('.');self.need('map');self.need('(');f=self.name();self.need(',');e=self.expr();self.need(')');self.need(')');self.end();self.need('<dedent>');return ('pmapset',pool,n,ann,f,e,int(w))
+            self.need('ThreadPoolExecutor');self.need('(');self.need('max_workers');self.need('=');w=self.pop();require(w.isdigit() and 1<=int(w)<=32,'max_workers must be literal 1..32');self.need(')');self.need('as');pool=self.name();self.need(':');self.end();self.need('<indent>');n=self.name();ann=self.typ() if self.take(':') else None;self.need('=');self.need('list');self.need('(');self.need(pool);self.need('.');self.need('map');self.need('(');f=self.name();self.need(',');e=tuple(self.args());require(1<=len(e)<=2,'parallel map requires one or two integer lists');self.need(')');self.end();self.need('<dedent>');return ('pmapset',pool,n,ann,f,e,int(w))
         if self.take('try'):
-            self.exceptions=True;b=self.block();self.need('except');self.need('ValueError');h=self.block();return ('try',b,h)
+            self.exceptions = True
+            body = self.block(); handlers = []
+            while self.take('except'):
+                tupled = self.take('('); tags = []
+                while True:
+                    kind = self.pop()
+                    require(kind in EXCEPTION_CATCHES,'unsupported explicit exception type '+kind)
+                    tags.extend(EXCEPTION_CATCHES[kind])
+                    if not tupled or not self.take(',') or self.peek() == ')': break
+                if tupled: self.need(')')
+                handlers.append((tuple(sorted(set(tags))), self.block()))
+            require(handlers,'explicit try requires a typed except handler')
+            otherwise = self.block() if self.take('else') else []
+            return ('try',body,tuple(handlers),otherwise)
         if self.take('raise'):
-            self.exceptions=True;self.need('ValueError');self.need('(');v=self.expr();self.take(',');self.need(')');self.end();require(v[0:2]==('literal','str'),'raise requires a literal message');return ('raise',v)
+            self.exceptions = True
+            kind = self.pop()
+            require(kind in EXCEPTION_TAGS,'unsupported explicit exception type '+kind)
+            self.need('('); value = self.expr(); self.take(','); self.need(')'); self.end()
+            return ('raise', EXCEPTION_TAGS[kind],value)
         if self.take('for'):
             n=self.name();self.need('in');self.need('range');self.need('(');a=self.args()
             require(1<=len(a)<=3,'range accepts one, two, or three positional arguments')
             if len(a)==1:return ('for',n,a[0],self.block())
             return ('for_range',n,tuple(a),self.block())
         if x in ('break','continue'):self.pop();self.end();return (x,)
+        if self.peek() == 'super' and self.tokens[self.i+1].text == '(':
+            for token in ('super','(',')','.','__init__','('): self.need(token)
+            args=tuple(self.args());self.end();return ('super_ctor',args)
         n=self.name();base=V(n)
         if self.take('.'):
             field=self.name()
@@ -83,7 +121,14 @@ class AdvancedParser(RichParser):
         return self.python_assignment(n, self.typ() if self.take(':') else None)
     def func(self,cls=None):
         n=self.name();g=None
-        if self.take('['):g=self.name();self.need(']');require(cls is None,'generic methods unsupported')
+        if self.take('['):
+            params=[self.name()]
+            while self.take(','):
+                if self.peek()==']': break
+                params.append(self.name())
+            self.need(']');require(cls is None,'generic methods unsupported')
+            require(len(set(params))==len(params) and not set(params)&TYPES,'duplicate or reserved type parameter')
+            g=tuple(params)
         self.need('(');a=[]
         if cls:
             self.need('self');a.append(('self',cls))
@@ -131,17 +176,38 @@ class AdvancedParser(RichParser):
 
 class AdvancedIR(TypedIR):
     def __init__(self,p):
-        self.p=p;self.graph_mode=p.lang=='python' and (any(ty!='int' for _,(_,ms) in p.classes.items() for _,ty in ms.get('__init__',([],None,[]))[0][1:]) or getattr(p,'future_annotations',False));self.exception_mode=getattr(p,'exceptions',False);require(not (self.exception_mode and getattr(p,'threadpool',False)),'explicit exceptions with parallel maps unsupported');self.source_lang=p.lang;self.sigs={};self.funcs=[];self.locals={};self.names={};self.classes={};self.pending=[];self.generic=p.generic;require(not set(self.generic)&{'range','ValueError','asyncio','ThreadPoolExecutor','self'},'reserved generic name');self.special={};self.counter=0;self.loop=0;self.handler=None;self.is_async=False;self.in_entry=False;self.callbacks=set()
+        self.p=p;self.graph_mode=p.lang=='python' and (any(ty!='int' for _,(_,ms) in p.classes.items() for _,ty in ms.get('__init__',([],None,[]))[0][1:]) or getattr(p,'future_annotations',False));self.exception_mode=getattr(p,'exceptions',False);require(not (self.exception_mode and getattr(p,'threadpool',False)),'explicit exceptions with parallel maps unsupported');self.source_lang=p.lang;self.sigs={};self.funcs=[];self.locals={};self.names={};self.classes={};self.pending=[];self.generic=p.generic;require(not set(self.generic)&(EXCEPTION_NAMES|{'range','asyncio','ThreadPoolExecutor','self'}),'reserved generic name');self.special={};self.counter=0;self.loop=0;self.handler=None;self.is_async=False;self.in_entry=False;self.callbacks=set();self.gather_callbacks=set();self.comp_bindings={}
         for c,(base,methods) in p.classes.items():
-            require(c not in TYPES and c not in {'range','ValueError','asyncio','ThreadPoolExecutor','self'} and (base is None or base in self.classes),'base must be an earlier class')
+            require(c not in TYPES and c not in (EXCEPTION_NAMES|{'range','asyncio','ThreadPoolExecutor','self'}) and (base is None or base in self.classes),'base must be an earlier class')
             require(not any(n.startswith('__') and n!='__init__' for n in methods),'special methods unsupported')
-            if base:
-                require('__init__' not in methods,'derived constructor override unsupported');prev=self.classes[base];fields=prev['fields'];ctor=prev['ctor'];table=dict(prev['methods']);field_types=prev['field_types']
+            prev=self.classes[base] if base else None
+            table=dict(prev['methods']) if prev else {}
+            if prev and '__init__' not in methods:
+                fields,field_types,ctor=prev['fields'],prev['field_types'],prev['ctor']
             else:
-                require('__init__' in methods,'root class needs explicit constructor');a,t,b=methods['__init__'];require(t=='None' and all(ty=='int' or (self.graph_mode and ty.rstrip('?') in p.classes) for _,ty in a[1:]),'constructor supports integer and nominal reference fields only');fields={};field_types={};ctor=a[1:];params=dict(ctor)
-                for s in b:
-                    require(s[0]=='fieldset' and s[1]=='self' and s[3][0]=='var' and s[3][1] in params and s[2] not in fields,'constructor requires direct parameter-to-field assignments');fields[s[2]]=(len(fields)+1,s[3][1]);field_types[s[2]]=params[s[3][1]]
-                require(fields,'constructor needs fields');table={}
+                require('__init__' in methods,'root class needs explicit constructor')
+                a,t,b=methods['__init__'];ctor=a[1:];params=dict(ctor)
+                require(t=='None' and len(dict(a))==len(a) and len(params)==len(ctor) and all(ty=='int' or (self.graph_mode and ty.rstrip('?') in p.classes) for _,ty in ctor),'constructor supports integer and nominal reference fields only')
+                inherited=prev['fields'] if prev else {}
+                assignments={};types={};forwarded=False
+                for stmt in b:
+                    if stmt[0]=='super_ctor':
+                        require(self.source_lang=='python' and prev and not forwarded and not assignments and 'super' not in params and 'super' not in p.classes and 'super' not in p.generic and not any(n=='super' for n,_,_,_ in p.funcs),'super constructor must be first and unshadowed in a derived constructor')
+                        args=stmt[1];parent=prev['ctor']
+                        require(len(args)==len(parent) and all(x[0]=='var' and params.get(x[1])==ty for x,(_,ty) in zip(args,parent)),'super constructor requires matching typed parameters')
+                        mapping={name:x[1] for x,(name,_) in zip(args,parent)}
+                        for field,(_,param) in inherited.items():assignments[field]=mapping[param];types[field]=prev['field_types'][field]
+                        forwarded=True;continue
+                    require(stmt[0]=='fieldset' and stmt[1]=='self' and stmt[3][0]=='var' and stmt[3][1] in params and stmt[2] not in assignments,'constructor requires direct parameter-to-field assignments')
+                    field,param=stmt[2],stmt[3][1];ty=params[param]
+                    require(field not in inherited or prev['field_types'][field]==ty,'inherited field type mismatch')
+                    require(field not in table,'field shadows inherited method')
+                    assignments[field]=param;types[field]=ty
+                require(assignments and inherited.keys() <= assignments.keys(),'constructor must initialize all inherited fields')
+                fields={field:(i,assignments[field]) for field,(i,_) in inherited.items()}
+                for field,param in assignments.items():
+                    if field not in fields:fields[field]=(len(fields)+1,param)
+                field_types={field:types[field] for field in fields}
             tag=len(self.classes)+1;self.classes[c]={'base':base,'tag':tag,'fields':fields,'field_types':field_types,'ctor':ctor,'methods':table}
             for m,(a,t,b) in methods.items():
                 if m=='__init__':continue
@@ -160,8 +226,10 @@ class AdvancedIR(TypedIR):
                 self.register('__mig_dispatch_'+c+'_'+m,a,t,[('dispatch',cases,a,t)])
         self.check_types();self.drain()
         self.declared={};self.is_async=False;self.in_entry=True;self.loop=0;self.handler=None;self.main,_,_=self.block(p.main,{},None);self.locals['entry']=self.declared.copy();self.in_entry=False;self.drain()
+        if any(stmt[0]=='super_ctor' for _,methods in p.classes.values() for stmt in methods.get('__init__',([],None,[]))[2]):
+            require('super' not in self.locals['entry'],'super constructor requires unshadowed builtin')
     def register(self,n,a,t,b):
-        require(n not in self.names and n not in {'range','ValueError','asyncio','ThreadPoolExecutor','self','entry'} and len(dict(a))==len(a) and not set(dict(a))&{'range','ValueError','asyncio','ThreadPoolExecutor'},'duplicate or reserved function/parameter '+n);self.names[n]=n;self.sigs[n]=(tuple(ty for _,ty in a),t);self.pending.append((n,a,t,b))
+        require(n not in self.names and n not in (EXCEPTION_NAMES|{'range','asyncio','ThreadPoolExecutor','self','entry'}) and len(dict(a))==len(a) and not set(dict(a))&(EXCEPTION_NAMES|{'range','asyncio','ThreadPoolExecutor'}),'duplicate or reserved function/parameter '+n);self.names[n]=n;self.sigs[n]=(tuple(ty for _,ty in a),t);self.pending.append((n,a,t,b))
     def check_types(self):
         for a,t in self.sigs.values():require(all(self.valid_type(x) for x in (*a,t)),'unknown or unsupported type')
     def valid_type(self,t):return t in TYPES or t in self.classes or (self.graph_mode and t.endswith('?') and t[:-1] in self.classes)
@@ -187,25 +255,52 @@ class AdvancedIR(TypedIR):
         vals=[self.expr(x,env) for x in args];ts=tuple(t for t,_ in vals);vs=tuple(v for _,v in vals)
         if n in self.classes:n='__mig_ctor_'+n
         if n in self.generic:
-            g,a,t,b=self.generic[n];require(len(a)==len(ts),'generic arity mismatch');matches={actual for (_,ann),actual in zip(a,ts) if ann==g};require(len(matches)==1,'generic requires one inferred type');ty=next(iter(matches));require(ty in TYPES,'generic specialization supports built-in types only');key=(n,ty)
+            g,a,t,b=self.generic[n]
+            parameters=(g,) if isinstance(g,str) else tuple(g)
+            require(len(a)==len(ts),'generic arity mismatch')
+            substitution={}
+            for param in parameters:
+                matches={actual for (_,ann),actual in zip(a,ts) if ann==param}
+                require(len(matches)==1,'generic requires one inferred type per parameter')
+                ty=next(iter(matches));require(ty in TYPES,'generic specialization supports built-in types only')
+                substitution[param]=ty
+            key=(n,tuple(substitution[p] for p in parameters))
             if key not in self.special:
-                q=f'__mig_gen_{n}_{ty}';self.special[key]=q
+                q=(f'__mig_gen_{n}_'+key[1][0] if len(key[1])==1 else f'__mig_multi_{len(n)}_{n}_'+'_'.join(key[1]));self.special[key]=q
                 def subst(stmts):
                     out=[]
                     for s in stmts:
-                        if s[0]=='set' and s[2]==g:s=(s[0],s[1],ty,s[3])
+                        if s[0]=='set' and s[2] in substitution:s=(s[0],s[1],substitution[s[2]],s[3])
                         elif s[0]=='if':s=('if',s[1],subst(s[2]),subst(s[3]))
-                        elif s[0] in ('while','for'):s=(*s[:-1],subst(s[-1]))
-                        elif s[0]=='try':s=('try',subst(s[1]),subst(s[2]))
+                        elif s[0] in ('while','for','for_range'):s=(*s[:-1],subst(s[-1]))
+                        elif s[0]=='try':s=('try',subst(s[1]),tuple((tags,subst(h)) for tags,h in s[2]),subst(s[3]))
                         out.append(s)
                     return out
-                self.register(q,[(x,ty if y==g else y) for x,y in a],ty if t==g else t,subst(b));self.check_types()
+                self.register(q,[(x,substitution.get(y,y)) for x,y in a],substitution.get(t,t),subst(b));self.check_types()
             n=self.special[key]
         sig=self.sigs.get(n);require(sig is not None and len(ts)==len(sig[0]) and all(self.compatible(a,b) for a,b in zip(ts,sig[0])),'unknown function or argument mismatch: '+n);return sig[1],('call',n,vs)
     def expr(self,e,env):
         k=e[0]
+        if k=='var' and e[1] in self.comp_bindings:
+            return 'int',V(self.comp_bindings[e[1]])
+        if k=='comprehension':
+            require(not self.exception_mode,'comprehensions with explicit exception mode unsupported')
+            saved=self.comp_bindings.copy();local=env.copy();clauses=[]
+            try:
+                for name,(kind,source),guards in e[2]:
+                    require(name not in self.names and name not in self.classes and name not in self.generic and name not in (EXCEPTION_NAMES|{'range','asyncio','ThreadPoolExecutor'}),'comprehension target shadows a declaration')
+                    if kind=='range':
+                        values=[self.expr(a,local) for a in source];require(all(t=='int' for t,_ in values),'comprehension range requires ints');typed=tuple(v for _,v in values)
+                    else:
+                        t,typed=self.expr(source,local);require(t=='list','comprehension iterable requires integer list or range')
+                    var=self.fresh('int');self.comp_bindings[name]=var;local[var]='int'
+                    tests=[self.expr(g,local) for g in guards];require(all(t=='bool' for t,_ in tests),'comprehension filter requires bool')
+                    clauses.append((var,kind,typed,tuple(v for _,v in tests)))
+                t,value=self.expr(e[1],local);require(t=='int','comprehension result must be int')
+                return 'list',('comprehension',value,tuple(clauses))
+            finally:self.comp_bindings=saved
         if k=='pmap':
-            t,v=self.expr(e[2],env);require(t=='list','parallel map input must be list[int]');return 'list',('pmap',e[1],v,e[3])
+            values=[self.expr(a,env) for a in e[2]];require(all(t=='list' for t,_ in values),'parallel map inputs must be list[int]');return 'list',('pmap',e[1],tuple(v for _,v in values),e[3])
         if k=='null':
             require(self.graph_mode,'None requires nominal graph mode');return 'null',e
         if k=='null_test':
@@ -222,7 +317,20 @@ class AdvancedIR(TypedIR):
                 require(self.p.asyncio and self.in_entry and len(e[3])==1 and e[3][0][0]=='call','asyncio.run requires one async call outside coroutine');call=e[3][0];return self.invoke(call[1],call[2],env,allow_async=True)
             t,v=self.expr(e[1],env);require(t in self.classes and e[2] in self.classes[t]['methods'],'unknown method');return self.invoke('__mig_dispatch_'+t+'_'+e[2],(e[1],*e[3]),env)
         if k=='await':
-            call=e[1];require(self.is_async and call[0]=='call','await requires a direct async function call');return self.invoke(call[1],call[2],env,allow_async=True)
+            call=e[1]
+            require(self.is_async,'await requires an async function')
+            if call[0]=='method' and call[1]==V('asyncio') and call[2]=='gather':
+                require(self.p.asyncio and not self.exception_mode,'gather requires asyncio and no explicit exception mode')
+                values=[]
+                for operand in call[3]:
+                    require(operand[0]=='call' and all(a[0] in ('literal','var') for a in operand[2]),
+                            'gather requires direct async calls with already evaluated arguments')
+                    t,v=self.invoke(operand[1],operand[2],env,allow_async=True)
+                    require(t=='int','gather requires integer-returning coroutines')
+                    self.gather_callbacks.add(v[1]);values.append(v)
+                return 'list',('list',tuple(values))
+            require(call[0]=='call','await requires a direct async function call')
+            return self.invoke(call[1],call[2],env,allow_async=True)
         if k=='call' and e[1]!='len':return self.invoke(e[1],e[2],env)
         return super().expr(e,env)
     def block(self,body,env,ret_type):
@@ -231,12 +339,12 @@ class AdvancedIR(TypedIR):
             require(not ret,'unreachable statement');k=s[0]
             if k=='pass':continue
             if k=='pmapset':
-                _,pool,n,ann,f,e,w=s;require(self.p.threadpool and pool!=n and pool not in self.declared and pool not in self.names and pool not in self.classes and pool not in self.generic and pool not in {'range','ValueError','asyncio','ThreadPoolExecutor'},'parallel map requires a fresh pool name');require(f not in self.p.asyncs and self.sigs.get(f)==(('int',),'int'),'parallel callback must have int -> int signature');self.callbacks.add(f);s=('set',n,ann,('pmap',f,e,w));k='set'
+                _,pool,n,ann,f,e,w=s;require(self.p.threadpool and pool!=n and pool not in self.declared and pool not in self.names and pool not in self.classes and pool not in self.generic and pool not in (EXCEPTION_NAMES|{'range','asyncio','ThreadPoolExecutor'}),'parallel map requires a fresh pool name');require(f not in self.p.asyncs and self.sigs.get(f)==(('int',)*len(e),'int'),'parallel callback must have matching integer signature');self.callbacks.add(f);s=('set',n,ann,('pmap',f,e,w));k='set'
             if k in ('set','decl'):
                 _,n,ann,e=s;t,v=self.expr(e,env);ty=ann or self.declared.get(n,t);
                 if self.source_lang!='python':
                     require((k=='decl' and n not in self.declared) or (k=='set' and n in env),'duplicate or out-of-scope variable '+n)
-                require(self.valid_type(ty),'unknown variable type');require(n not in self.names and n not in self.classes and n not in self.generic and n not in {'range','ValueError','asyncio','ThreadPoolExecutor'} and self.compatible(t,ty) and self.declared.get(n,ty)==ty,'incompatible variable '+n);self.declared[n]=ty;env[n]=ty;out.append(('set',n,ty,v))
+                require(self.valid_type(ty),'unknown variable type');require(n not in self.names and n not in self.classes and n not in self.generic and n not in (EXCEPTION_NAMES|{'range','asyncio','ThreadPoolExecutor'}) and self.compatible(t,ty) and self.declared.get(n,ty)==ty,'incompatible variable '+n);self.declared[n]=ty;env[n]=ty;out.append(('set',n,ty,v))
             elif k in ('store','fieldset'):
                 _,n,i,e=s;t,v=self.expr(e,env)
                 if k=='fieldset' and self.graph_mode:
@@ -269,11 +377,11 @@ class AdvancedIR(TypedIR):
                     if self.source_lang=='python':env=be if ar else ae if br else {x:t for x,t in ae.items() if be.get(x)==t}
                     out.append((k,v,a,b))
             elif k=='for':
-                _,n,e,body=s;require(self.exception_mode or self.handler is None,'for inside try unsupported');require(n not in self.declared and n not in self.names and n not in self.classes and n not in self.generic and n not in {'range','ValueError','asyncio','ThreadPoolExecutor'},'range variable must be fresh');t,stop=self.expr(e,env);require(t=='int','range stop must be integer');self.declared[n]='int';limit=self.fresh('int');self.loop+=1;a,_,_=self.block(body,{**env,n:'int'},ret_type);self.loop-=1;out.append(('range',n,limit,stop,a))
+                _,n,e,body=s;require(self.exception_mode or self.handler is None,'for inside try unsupported');require(n not in self.declared and n not in self.names and n not in self.classes and n not in self.generic and n not in (EXCEPTION_NAMES|{'range','asyncio','ThreadPoolExecutor'}),'range variable must be fresh');t,stop=self.expr(e,env);require(t=='int','range stop must be integer');self.declared[n]='int';limit=self.fresh('int');self.loop+=1;a,_,_=self.block(body,{**env,n:'int'},ret_type);self.loop-=1;out.append(('range',n,limit,stop,a))
             elif k=='for_range':
                 require(not self.exception_mode,'two- and three-argument range loops inside explicit exception mode are unsupported')
                 _,n,args,body=s
-                require(n not in self.declared and n not in self.names and n not in self.classes and n not in self.generic and n not in {'range','ValueError','asyncio','ThreadPoolExecutor'},'range variable must be fresh')
+                require(n not in self.declared and n not in self.names and n not in self.classes and n not in self.generic and n not in (EXCEPTION_NAMES|{'range','asyncio','ThreadPoolExecutor'}),'range variable must be fresh')
                 values=[self.expr(e,env) for e in args]
                 if len(values)==2:values.append(('int',L(1)))
                 require(all(t=='int' for t,_ in values),'range arguments must be integers')
@@ -281,8 +389,19 @@ class AdvancedIR(TypedIR):
                 out.append(('range_step',n,values[0][1],values[1][1],values[2][1],a))
             elif k in ('break','continue'):require(self.loop>0 and (self.exception_mode or self.handler is None),'loop control outside loop or in try');out.append((k,));ret=True
             elif k=='try' and self.exception_mode:
-                a,_,ar=self.block(s[1],env,ret_type);b,_,br=self.block(s[2],env,ret_type);ret=ar and br;out.append(('exc_try',a,b))
-            elif k=='raise' and self.exception_mode:out.append(('exc_raise',s[1]))
+                body,be,br=self.block(s[1],env,ret_type)
+                handlers=[];fallthrough=[]
+                for tags,h in s[2]:
+                    hb,he,hr=self.block(h,env,ret_type);handlers.append((tags,hb))
+                    if not hr:fallthrough.append(he)
+                otherwise,oe,orr=self.block(s[3],be,ret_type)
+                if not br and not orr:fallthrough.append(oe)
+                ret=not fallthrough
+                if fallthrough:
+                    env={name:ty for name,ty in fallthrough[0].items() if all(p.get(name)==ty for p in fallthrough[1:])}
+                out.append(('exc_try',body,tuple(handlers),otherwise))
+            elif k=='raise' and self.exception_mode:
+                t,v=self.expr(s[2],env);require(t=='str','explicit exception message must be text');out.append(('exc_raise',s[1],v))
             elif k=='try':
                 require(self.handler is None,'nested try unsupported');flag=self.fresh('bool');self.handler=flag;a,_,_=self.block(s[1],env,ret_type);self.handler=None;b,_,_=self.block(s[2],env,ret_type);out.append(('try',flag,a,b))
             elif k=='raise':require(self.handler is not None,'raise must be inside local try');out.append(('raise',self.handler))
@@ -309,7 +428,7 @@ class Normalize:
         if k=='call':return self.ir.sigs[e[1]][1]
         if k=='text':return 'str'
         if k=='conditional':return self.type(e[2])
-        if k in ('list','pmap'):return 'list'
+        if k in ('list','pmap','comprehension'):return 'list'
         if k in ('index','length'):return 'int'
         if k=='unary':return e[2]
         if k=='binary':return 'bool' if e[1] in ('and','or','==','!=','<','>','<=','>=') else e[2]
@@ -318,6 +437,13 @@ class Normalize:
         k=e[0];t=expected or self.type(e)
         # Snapshot even variable reads: a later operand may mutate/rebind a shared value.
         pre=[]
+        if k=='comprehension':
+            result=self.temp('list');body=[('append',result,e[1])]
+            for var,kind,source,tests in reversed(e[2]):
+                for test in reversed(tests):body=[('if',test,body,[])]
+                if kind=='range':body=[('range_step',var,*source,body)]
+                else:body=[('comp_iter',var,source,body)]
+            return [('set',result,'list',('list',()))]+self.block(body),V(result)
         def arg(a):
             p,v=self.expr(a);pre.extend(p);return v
         if k=='binary' and e[1] in ('and','or'):
@@ -334,7 +460,7 @@ class Normalize:
         if k=='field_get':e=(*e[:2],arg(e[2]),e[3])
         elif k=='null_test':e=('null_test',arg(e[1]),e[2])
         elif k=='call':e=('call',e[1],tuple(arg(a) for a in e[2]))
-        elif k=='pmap':e=('pmap',e[1],arg(e[2]),e[3])
+        elif k=='pmap':e=('pmap',e[1],tuple(arg(a) for a in e[2]),e[3])
         elif k=='list':e=('list',tuple(arg(a) for a in e[1]))
         elif k=='index':e=('index',arg(e[1]),arg(e[2]))
         elif k=='length':e=('length',e[1],arg(e[2]))
@@ -364,6 +490,10 @@ class Normalize:
                 q=[('while',L(True),test)]
             elif k=='range':
                 _,n,lim,stop,b=s;p,v=self.expr(stop);i=self.temp('int');q=p+[('set',lim,'int',v),('set',i,'int',L(0)),('while',('binary','<','int',V(i),V(lim)),[('set',n,'int',V(i)),('set',i,'int',('binary','+','int',V(i),L(1)))]+self.block(b))]
+            elif k=='comp_iter':
+                _,n,source,b=s;p,v=self.expr(source);i=self.temp('int');arr=self.temp('list')
+                cond=('binary','<','int',V(i),('length','list',V(arr)))
+                q=p+[('set',arr,'list',v),('set',i,'int',L(0)),('while',cond,[('set',n,'int',('index',V(arr),V(i))),('set',i,'int',('binary','+','int',V(i),L(1)))]+self.block(b))]
             elif k=='range_step':
                 _,n,start,stop,step,b=s
                 p0,v0=self.expr(start);p1,v1=self.expr(stop);p2,v2=self.expr(step)
@@ -447,7 +577,7 @@ class AdvancedEmit(RichEmit):
         return 'java.util.ArrayList<Long>' if self.j and t=='list' else super().typ(t)
     def expr(self,e):
         if e[0]=='pmap':
-            cb='f_'+e[1];a=self.expr(e[2]);w=str(e[3]);return 'parallel_map('+('Main::'+cb if self.j else cb)+', '+a+', '+w+')'
+            cb='f_'+e[1];a=', '.join(map(self.expr,e[2]));w=str(e[3]);return ('parallel_map2' if len(e[2])==2 else 'parallel_map')+'('+('Main::'+cb if self.j else cb)+', '+a+', '+w+')'
         if e[0]=='var' and self.r and self.erase(self.env[e[1]])=='list':return 'v_'+e[1]+'.clone()'
         if e[0]=='list' and self.j:return 'make_list('+', '.join(map(self.expr,e[1]))+')'
         if e[0]=='list' and self.cs:return 'new List<long> {'+', '.join(map(self.expr,e[1]))+'}'
@@ -515,7 +645,7 @@ def translate_advanced(source,target):
         from exceptions_v06 import ExceptionNormalize, ExceptionEmit
         ExceptionNormalize(ir).run();emitter=ExceptionEmit;pure=set()
     else:
-        Normalize(ir).run();pure=pure_functions(ir);require(ir.callbacks<=pure,'parallel callback must be proven scalar and side-effect-free');emitter=AdvancedEmit
+        Normalize(ir).run();pure=pure_functions(ir);require(ir.callbacks<=pure,'parallel callback must be proven scalar and side-effect-free');require(ir.gather_callbacks<=pure,'gather coroutine must be proven scalar and side-effect-free');emitter=AdvancedEmit
     if ir.graph_mode:
         from graph_v06 import GraphMixin
         emitter=type('GraphEmitter',(GraphMixin,emitter),{})
@@ -562,10 +692,10 @@ C_PARALLEL=r'''
 #else
 #include <threads.h>
 #endif
-typedef struct Task { int64_t (*f)(int64_t); Arr a,b; int64_t lo,hi; } Task;
+typedef struct Task { int64_t (*f)(int64_t); int64_t (*f2)(int64_t,int64_t); Arr a,b,other; int64_t lo,hi; } Task;
 static void task_apply(void *p) {
     Task *t = (Task *)p;
-    for (int64_t i = t->lo; i < t->hi; ++i) t->b->p[i] = t->f(t->a->p[i]);
+    for (int64_t i = t->lo; i < t->hi; ++i) t->b->p[i] = t->f2 ? t->f2(t->a->p[i],t->other->p[i]) : t->f(t->a->p[i]);
 }
 #ifdef _WIN32
 typedef HANDLE MigThread;
@@ -589,14 +719,17 @@ static void task_join(MigThread id) {
     if (thrd_join(id, &result) != thrd_success || result) trap();
 }
 #endif
-static Arr parallel_map(int64_t(*f)(int64_t),Arr a,int workers){
-    Arr b=make_arr(NULL,a->n);if(!a->n)return b;
-    if(a->n<workers)workers=(int)a->n;Task tasks[32];MigThread ids[32];
-    int64_t q=a->n/workers,r=a->n%workers,lo=0;
-    for(int i=0;i<workers;++i){tasks[i].f=f;tasks[i].a=a;tasks[i].b=b;tasks[i].lo=lo;lo+=q+(i<r);tasks[i].hi=lo;task_start(&ids[i],&tasks[i]);}
+static Arr parallel_map_common(int64_t(*f)(int64_t),int64_t(*f2)(int64_t,int64_t),Arr a,Arr other,int workers){
+    int64_t n=other && other->n<a->n?other->n:a->n;
+    Arr b=make_arr(NULL,n);if(!n)return b;
+    if(n<workers)workers=(int)n;Task tasks[32];MigThread ids[32];
+    int64_t q=n/workers,r=n%workers,lo=0;
+    for(int i=0;i<workers;++i){tasks[i].f=f;tasks[i].f2=f2;tasks[i].a=a;tasks[i].other=other;tasks[i].b=b;tasks[i].lo=lo;lo+=q+(i<r);tasks[i].hi=lo;task_start(&ids[i],&tasks[i]);}
     for(int i=0;i<workers;++i)task_join(ids[i]);
     return b;
 }
+static Arr parallel_map(int64_t(*f)(int64_t),Arr a,int workers){return parallel_map_common(f,NULL,a,NULL,workers);}
+static Arr parallel_map2(int64_t(*f)(int64_t,int64_t),Arr a,Arr other,int workers){return parallel_map_common(NULL,f,a,other,workers);}
 '''
 PARALLEL={'c':C_PARALLEL,'cpp':C_PARALLEL,'python':'''\ndef parallel_map(f,a,workers):
     from concurrent.futures import ThreadPoolExecutor
@@ -627,3 +760,18 @@ PARALLEL={'c':C_PARALLEL,'cpp':C_PARALLEL,'python':'''\ndef parallel_map(f,a,wor
     let mut result=Vec::with_capacity(n);for job in jobs {result.extend(job.join().expect("worker failed"));}Rc::new(RefCell::new(result))
 }
 '''}
+
+# Ordered zip-map: use the shortest input, matching Executor.map. Callbacks
+# still pass the existing transitive scalar effect check before code emission.
+PARALLEL['python'] += "\ndef parallel_map2(f,a,b,workers):\n    from concurrent.futures import ThreadPoolExecutor\n    with ThreadPoolExecutor(max_workers=workers) as pool:\n        return list(pool.map(f,a,b))\n"
+PARALLEL['java'] += PARALLEL['java'].replace('parallel_map(', 'parallel_map2(').replace('LongUnaryOperator','LongBinaryOperator').replace('a,int workers','a,java.util.ArrayList<Long> other,int workers').replace('int n=a.size();','int n=Math.min(a.size(),other.size());').replace('f.applyAsLong(a.get(j))','f.applyAsLong(a.get(j),other.get(j))')
+PARALLEL['csharp'] += PARALLEL['csharp'].replace('parallel_map(', 'parallel_map2(').replace('Func<long, long>','Func<long, long, long>').replace('values, int workers','values, List<long> other, int workers').replace('long[] result = new long[values.Count];','int n = Math.Min(values.Count,other.Count); long[] result = new long[n];').replace('0, values.Count, options','0, n, options').replace('f(values[i])','f(values[i],other[i])')
+PARALLEL['rust'] += """
+fn parallel_map2(f:fn(i64,i64)->i64,a:Arr,b:Arr,workers:usize)->Arr {
+    let vals=a.borrow().clone();let other=b.borrow().clone();let n=vals.len().min(other.len());
+    if n==0{return Rc::new(RefCell::new(Vec::new()));}
+    let workers=workers.min(n);let q=n/workers;let r=n%workers;let mut lo=0;let mut jobs=Vec::new();
+    for i in 0..workers {let hi=lo+q+(if i<r {1} else {0});let left=vals[lo..hi].to_vec();let right=other[lo..hi].to_vec();lo=hi;jobs.push(std::thread::spawn(move || left.into_iter().zip(right).map(|(x,y)|f(x,y)).collect::<Vec<i64>>()));}
+    let mut result=Vec::with_capacity(n);for job in jobs{result.extend(job.join().expect("worker failed"));}Rc::new(RefCell::new(result))
+}
+"""

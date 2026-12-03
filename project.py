@@ -13,8 +13,8 @@ EXT = {'python': 'main.py', 'c': 'main.c', 'cpp': 'main.cpp', 'java': 'Main.java
        'rust': 'main.rs', 'csharp': 'Program.cs'}
 BUILD = {
     'python': 'python main.py',
-    'c': 'gcc -std=c11 -O2 main.c -o program',
-    'cpp': 'g++ -std=c++17 -O2 main.cpp -o program',
+    'c': 'gcc -std=c11 -O2 main.c -o program -lm',
+    'cpp': 'g++ -std=c++17 -O2 main.cpp -o program -lm',
     'java': 'javac -encoding UTF-8 Main.java && java Main',
     'rust': 'rustc -C overflow-checks=yes main.rs -o program',
     'csharp': 'dotnet run --project UniversalMigrator.csproj --configuration Release',
@@ -27,8 +27,10 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def manifest_modules(data, *, qualified=False):
-    if not isinstance(data, dict) or set(data) != {'entry', 'modules'} or not isinstance(data['modules'], dict):
+def manifest_modules(data, *, qualified=False, optional=()):
+    required = {'entry', 'modules'}
+    if (not isinstance(data, dict) or not required <= data.keys() <= required.union(optional)
+            or not isinstance(data['modules'], dict)):
         raise Unsupported('manifest requires entry and an object of modules')
     entry, modules = data['entry'], data['modules']
     pattern = MODULE_PATH if qualified else MODULE_NAME
@@ -50,6 +52,21 @@ def write_project_output(output, target, code, metadata, sources, *, discovered=
         'build': BUILD[target],
     }
     files = {EXT[target]: code, 'BUILD.txt': (BUILD[target] + '\n').encode('utf-8')}
+    if target in ('c', 'cpp'):
+        language, standard = ('C', 11) if target == 'c' else ('CXX', 17)
+        files['CMakeLists.txt'] = (
+            f'cmake_minimum_required(VERSION 3.15)\nproject(migrated LANGUAGES {language})\n'
+            f'add_executable(program {EXT[target]})\n'
+            f'set_target_properties(program PROPERTIES {language}_STANDARD {standard} '
+            f'{language}_STANDARD_REQUIRED YES {language}_EXTENSIONS NO)\n'
+            'if(UNIX)\n  target_link_libraries(program PRIVATE m)\nendif()\n'
+        ).encode('ascii')
+    elif target == 'rust':
+        files['Cargo.toml'] = (
+            '[package]\nname = "migrated"\nversion = "0.1.0"\nedition = "2021"\n'
+            '\n[[bin]]\nname = "program"\npath = "main.rs"\n'
+            '\n[profile.release]\noverflow-checks = true\n'
+        ).encode('ascii')
     if target == 'csharp':
         files[PROJECT_FILE] = PROJECT_TEXT.encode('utf-8')
     if discovered is not None:

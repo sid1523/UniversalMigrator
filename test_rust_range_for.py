@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from compiler_pipeline.managed_frontend import jdk_launcher
 from frontend import Unsupported
 from migrator import translate_legacy as translate
 
@@ -95,7 +96,7 @@ def run_target(target, source):
             built = run(['javac', '--release', '8', name])
             if built.returncode:
                 raise AssertionError('Java compile failed:\n' + built.stderr)
-            command = ['java', '-cp', str(root), 'Main']
+            command = [jdk_launcher() or 'java', '-cp', str(root), 'Main']
         elif target == 'rust':
             built = run(['rustc', '--edition=2021', name, '-o', 'program'])
             if built.returncode:

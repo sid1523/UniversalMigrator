@@ -99,6 +99,15 @@ def ownership(config, _args):
     return {}, report, int(report['status'] == 'MANUAL_REVIEW_REQUIRED')
 
 
+def ownership_source(config, args):
+    from ownership_extract import extract
+    from migration_io import source_path
+    fields(config, ('file','function'), ('state_limit',))
+    path=source_path(args.root.resolve(),config['file'],{'.c'},set())
+    report=extract(path,config['function'],trusted=args.trusted,state_limit=config.get('state_limit',10000))
+    return {},report,int(report['status']=='MANUAL_REVIEW_REQUIRED')
+
+
 def generate_project(config, args):
     options = {'trusted': args.trusted, 'compile_target': args.compile,
                'allow_uncompiled_rust': args.allow_uncompiled_rust}
@@ -136,6 +145,12 @@ def main(argv=None):
         if name == 'layout':
             sub.add_argument('--trusted', action='store_true', help='allow native compilation and execution of layout probes')
         sub.set_defaults(handler=handler)
+    sub=commands.add_parser('ownership-source',help='extract and analyze a bounded C pointer-event graph')
+    sub.add_argument('root',type=Path,help='source directory')
+    sub.add_argument('manifest',type=Path,help='JSON selection with file and function')
+    sub.add_argument('output',type=Path,help='new report directory')
+    sub.add_argument('--trusted',action='store_true',help='allow compiler processing of trusted local source')
+    sub.set_defaults(handler=ownership_source)
     args = parser.parse_args(argv)
 
     try:

@@ -1,7 +1,6 @@
 """Compiler-pipeline regressions: real tools, fail-closed analysis and differential execution."""
 from copy import deepcopy
 from pathlib import Path
-import ctypes.util
 import importlib.util
 import shutil
 import tempfile
@@ -23,6 +22,19 @@ LOOP = '''unsigned int f(unsigned int n){unsigned int x=1;
 for(unsigned int i=0;i<n;i++){if(i==3)continue;x+=i;if(x==20)break;}return x;}'''
 
 
+class DependencyTests(unittest.TestCase):
+    def test_invalidation_walks_old_and_new_callers_through_cycles(self):
+        previous = {
+            'fingerprints': {'leaf': 'old', 'middle': 'same', 'top': 'same', 'gone': 'old'},
+            'calls': {'leaf': ['middle'], 'middle': ['leaf'], 'top': ['middle'], 'gone': ['leaf']},
+        }
+        current = {
+            'fingerprints': {'leaf': 'new', 'middle': 'same', 'top': 'same'},
+            'calls': {'leaf': [], 'middle': ['leaf'], 'top': ['middle']},
+        }
+        self.assertEqual(pipeline.invalidated(previous, current), ['gone', 'leaf', 'middle', 'top'])
+
+
 class SolverTests(unittest.TestCase):
     def setUp(self):
         self.x = s.Expr('parameter', U, value='x')
@@ -30,7 +42,7 @@ class SolverTests(unittest.TestCase):
         self.add = s.Expr('add', U, (self.x, self.zero))
         self.params = (s.Parameter('x', U),)
 
-    @unittest.skipUnless(ctypes.util.find_library('z3'), 'Z3 shared library unavailable')
+    @unittest.skipUnless(smt.find_z3_library(), 'Z3 shared library unavailable')
     def test_equivalence_and_counterexample(self):
         self.assertEqual(smt.verify(self.add,self.x,self.params,C)['status'],'equivalent')
         counter = smt.verify(self.add,self.zero,self.params,C)
@@ -86,7 +98,7 @@ class PipelineTests(unittest.TestCase):
         a,b=(pipeline.analyze(self.extract(LOOP)) for _ in range(2))
         self.assertEqual(a,b)
 
-    @unittest.skipUnless(ctypes.util.find_library('z3'),'Z3 unavailable')
+    @unittest.skipUnless(smt.find_z3_library(),'Z3 unavailable')
     def test_solver_gated_native_output(self):
         source='unsigned int f(unsigned int x){return (x+0u)*1u;}'
         program=self.extract(source)

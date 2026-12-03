@@ -32,3 +32,47 @@ python -m unittest discover -v
 ```
 
 `collect` can read `GITHUB_TOKEN` from the environment to manage API rate limits; it is not written to reports. Collection without `--cache` pins metadata only. Resume pinned downloads with `collect resumed.json --resume collection.json --network --cache benchmark-cache`; checksum-bearing entries are preserved and unverified cached files are rejected. `corpus` refuses semantic compilation directly from ZIPs: unpack into a trusted build context separately. Output files/directories must be new. Scan reports include origin labels and relative paths; installed origins are distribution names, not Git repositories. Native analysis reports may contain absolute source/header paths for provenance. Scanning installed package data was a limited local sample, not representative of 1,200 repositories.
+
+## Corpus-to-engine feedback pass
+
+The feedback runner verifies every archive against its pinned SHA-256. It ranks
+APIs, library imports, language features, data structure spellings and catalog
+operations by the number of independent repositories that use them. Occurrence
+count breaks ties. Rankings use each repository's primary source language. Raw
+inventory retains auxiliary languages. Lexical calls can include declarations,
+and import names can refer to local modules. The first observed discovery
+blocker for each repository is grouped by capability and retains its diagnostic.
+
+```sh
+python benchmarks/real_codebases/feedback.py benchmark-cache/corpus-archives inventory.json --network --max-files-per-repo 4000 --jobs 6
+python benchmarks/real_codebases/feedback.py benchmark-cache/corpus-archives generated.json --generate-discovery --stages-only --jobs 6
+# Use an isolated build environment with the target toolchains installed.
+python benchmarks/real_codebases/feedback.py benchmark-cache/corpus-archives stages.json --compile-discovery --stages-only --behavior benchmarks/real_codebases/discovery-workloads.json --jobs 6
+python benchmarks/real_codebases/feedback.py benchmark-cache/holdout-archives holdout.json --network --manifest benchmarks/real_codebases/holdout.json --compile-discovery --behavior benchmarks/real_codebases/discovery-workloads.json --embedded-python
+python benchmarks/real_codebases/workspace_matrix.py workspace-pairs.json
+python -m unittest test_corpus_feedback -v
+```
+
+Without `--network`, archives must already exist in the cache. A repeated
+`--manifest` accepts a subset of the pinned benchmark manifests. Keep a separate
+unseen corpus for evaluation. `--generate-discovery` measures parsing, manifest
+resolution and portable artifact generation without invoking the toolchains or
+running repository code. Combine it with `--behavior` to read declared entry
+scopes from the workload manifest. `--compile-discovery` records frontend acceptance
+and discovery manifest resolution once per repository, then records generation
+and executable build results for each target. `--behavior` builds and runs declared
+originals from all six source languages, then compares migrated programs where
+generation and build succeed. Declared entry scopes and compiler-backed C/C++ ports
+have their own stage counts. The report records exact
+matches and any workload-specific normalization of line endings, program names
+and traceback frames. Successful equivalence means every declared input matched.
+`--embedded-python` adds C/C++ compilation using Cython and the CPython ABI.
+The engine runs without an LLM in any mode. The workspace matrix tests all 30
+directed language pairs against independently built original projects.
+
+Python legacy `int(string)` now uses a separate operation for ASCII decimal
+input with surrounding ASCII whitespace and underscores between digits. It
+retains the signed 64-bit output bound. Unicode decimal digits and arbitrary
+precision remain outside this portable subset. This is deliberately separate
+from the existing managed-language integer parsing operation. Runtime tests
+cover successful and rejected inputs on installed toolchains.

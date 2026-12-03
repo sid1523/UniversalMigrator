@@ -8,6 +8,19 @@ import semantic_core as s, c_adapter as c, cpp_adapter as cpp, rust_adapter as r
 from migration_io import json_bytes, write_new_directory
 ADAPTERS={'c':c,'cpp':cpp,'rust':rust}
 
+
+def project_paths(root, destination, *, trusted):
+    if trusted is not True:
+        raise s.SemanticError('TRUST_REQUIRED', 'compiler-backed project extraction requires trusted local sources')
+    root = Path(root).resolve()
+    destination = Path(destination).absolute()
+    if not root.is_dir():
+        raise s.SemanticError('PROJECT_NOT_FOUND', str(root))
+    if destination.exists() or destination.is_symlink():
+        raise s.SemanticError('DESTINATION_EXISTS', str(destination))
+    return root, destination
+
+
 def _sha(data): return hashlib.sha256(data).hexdigest()
 def profile(config):
     if not isinstance(config,dict): raise s.SemanticError('PROFILE_INVALID','expected object')
@@ -112,10 +125,7 @@ def migrate_project(root, selection, destination, *, target, trusted=False, comp
     Selection entries: file, functions, source_profile, optional bounds. Paths are
     relative to root. Build flags/includes are not automatically replayed.
     """
-    if trusted is not True: raise s.SemanticError('TRUST_REQUIRED','compiler-backed project extraction requires trusted local sources')
-    root=Path(root).resolve(); dest=Path(destination).absolute()
-    if not root.is_dir(): raise s.SemanticError('PROJECT_NOT_FOUND',str(root))
-    if dest.exists() or dest.is_symlink(): raise s.SemanticError('DESTINATION_EXISTS',str(dest))
+    root, dest = project_paths(root, destination, trusted=trusted)
     if not isinstance(target,s.SemanticProfile): raise s.SemanticError('PROFILE_INVALID','target')
     selection=list(selection)
     if not selection: raise s.SemanticError('EMPTY_PROJECT','no selections')
@@ -163,9 +173,10 @@ def compile_project(directory, profile, *, trusted=False, timeout=30):
         if lang=='rust':
             if profile.rust_overflow_checks is None or profile.rust_panic is None: raise s.SemanticError('BUILD_PROFILE_REQUIRED','target Rust profile incomplete')
             cfg=s._run([tool,'--print','cfg'],timeout=timeout)
-            expected='target_pointer_width="'+('32' if profile.abi=='ILP32' else '64')+'"'
+            expected = s._rust_pointer_width(profile)
             if cfg['returncode']!=0 or expected not in cfg['stdout'].decode(errors='replace').splitlines(): return {'status':'ABI_MISMATCH','runs':[]}
-            commands=[[tool,'--edition=2021','--crate-type','rlib','--crate-name','migrated','-C','overflow-checks='+('yes' if profile.rust_overflow_checks else 'no'),'-C','panic='+profile.rust_panic,'src/lib.rs','-o',str(Path(tmp)/'libmigrated.rlib')]]
+            commands = [[tool, '--edition=2021', '--crate-type', 'rlib', '--crate-name', 'migrated',
+                         *s._rust_codegen_flags(profile), 'src/lib.rs', '-o', str(Path(tmp) / 'libmigrated.rlib')]]
         else:
             flags=native_flags(profile)
             m=s._run([tool,*flags,'-dM','-E','-x','c' if lang=='c' else 'c++','-'],input_bytes=b'',timeout=timeout)

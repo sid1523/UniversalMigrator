@@ -1,6 +1,26 @@
-> Historical upstream corpus results (not current release measurements).
+# Upstream repository benchmarks
 
-# Universal Migrator v0.8 benchmark on 20 upstream codebases
+The latest four batches cover 64 pinned upstream repositories across all six source languages. Each repository was tried against the other five languages.
+
+The [corpus engineering pass](../../validation/CORPUS_ENGINE_PASS.md) reports the verified reruns, repository-ranked blockers, and results for six additional holdout repositories.
+
+| Batch | Repositories | Whole-repository attempts | Selected-file attempts | Adapted targets that ran and matched | Matched scenario-target comparisons |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Python pilot](PYTHON_PILOT.md) | 4 | 20 | 76 | 20 | 785 |
+| [Medium Python](PYTHON_MEDIUM.md) | 10 | 50 | 190 | 50 | 2,750 |
+| [Medium C](C_MEDIUM.md) | 10 | 50 | 190 | 50 | 2,910 |
+| [Medium Java, C++, Rust, and C#](FOUR_MEDIUM.md) | 40 | 200 | 670 | 200 | 8,440 |
+| **Total** | **64** | **320** | **1,126** | **320** | **14,885** |
+
+The unchanged-source attempts in these baseline runs all returned structured rejections before code generation. The successful baseline runs use manually bounded adaptations and test selected upstream behavior. Each report links to its pinned manifest, reproduction commands, and local results. Downloaded archives, generated programs, binaries, and raw run results live under the Git-ignored `benchmark-cache/` directory.
+
+## Engine recheck on the 64 pinned repositories
+
+The current `--legacy-portable --discover` rerun generated and compiled 10 programs from unchanged upstream source. `basic-python-cli` and `python-script-best-practice` each built and ran in C, C++, Java, Rust, and C#. The run matched 125 exact command-line comparisons and 20 more diagnostic cases after accounting for the generated program name. The other 310 discovery attempts still returned structured rejections. [Python pilot recheck](PYTHON_PILOT.md#engine-recheck) · [Raw rerun](../../benchmark-cache/all-engine-recheck-final/results.json)
+
+The portable engine also gained quoted C and C++ headers, same-package or same-namespace Java and C# static linking, and out-of-line Rust module linking. Five native source fixtures built and matched the expected output in their other five target languages, for 25 additional fixture checks. Larger pinned repositories still hit unsupported build layouts, preprocessing, external dependencies, and language constructs. [Native fixture results](../../benchmark-cache/native-links-recheck/results.json)
+
+## Historical v0.8 benchmark on 20 upstream codebases
 
 Universal Migrator produced **zero upstream translations across 20 codebases**. Every whole-repository discovery attempt and every selected-file attempt returned a structured rejection. All four bundled controls generated code and passed the target compile check.
 

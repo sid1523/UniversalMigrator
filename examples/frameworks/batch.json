@@ -1,0 +1,7 @@
+{
+  "jobs": [
+    {"id": "digest", "mode": "lower", "source": "guava-sha256.txt", "source_framework": "guava", "target_framework": "openssl", "type": "bytes"},
+    {"id": "web", "mode": "web-dynamic", "source": "dynamic-app.py", "source_framework": "fastapi", "target_framework": "spring"},
+    {"id": "json", "mode": "lower", "source": "fastapi-json.txt", "source_framework": "fastapi", "target_framework": "json-c", "type": "i32"}
+  ]
+}

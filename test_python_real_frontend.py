@@ -1,7 +1,11 @@
 """Regression coverage for Python syntax found in upstream sources."""
 
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
+from cython_backend import translate_script
 from frontend import Unsupported
 from migrator import translate_legacy as translate
 from rich import RichParser, translate_modules
@@ -9,6 +13,15 @@ from test_migrator import available, execute
 
 
 class PythonRealFrontendTests(unittest.TestCase):
+    def test_cython_script_main_uses_a_separate_module_registration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            entry = Path(directory) / '__main__.py'
+            body = b'print("embedded entry")\n'
+            entry.write_bytes(body)
+            with patch('cython_backend.check_mode'), patch('cython_backend.compile_source') as compile_source:
+                translate_script(entry, 'c')
+            compile_source.assert_called_once_with(body, 'c', 'um_embedded_main', script=True)
+
     def test_docstrings_numbers_and_main_guard_in_each_python_mode(self):
         source = '''"""Module documentation.
         Includes # text and [ unbalanced delimiters.
@@ -55,6 +68,30 @@ from ... import helper
                                          'is_even': ('.tools.deep', 'even'),
                                          'helper': ('...', 'helper')})
 
+    def test_unaliased_dotted_imports_follow_the_selected_package_members(self):
+        from discover import migrate_discovered
+        import subprocess
+        import sys
+
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            root = work / 'project'
+            package = root / 'pkg'
+            package.mkdir(parents=True)
+            (package / '__init__.py').write_text('from .one import first\n')
+            (package / 'one.py').write_text('def first() -> int:\n    return 20\n')
+            (package / 'two.py').write_text('def second() -> int:\n    return 22\n')
+            app = root / 'app.py'
+            app.write_text('import pkg.one, pkg.two\nimport pkg\nprint(pkg.first() + pkg.two.second())\n')
+            result = migrate_discovered(root, work / 'generated', 'python', 'python', entry='app.py')
+            self.assertEqual(set(result['inputs']), {'app', 'pkg', 'pkg.one', 'pkg.two'})
+            original = subprocess.check_output([sys.executable, '-B', str(app)])
+            migrated = subprocess.check_output([sys.executable, str(work / 'generated' / 'main.py')])
+            self.assertEqual(migrated, original)
+            app.write_text('import pkg.one\nprint(pkg.two.second())\n')
+            with self.assertRaisesRegex(Unsupported, 'explicitly imported module path'):
+                migrate_discovered(root, work / 'rejected', 'python', 'python', entry='app.py')
+
     def test_imported_modules_skip_only_their_entry_guard(self):
         modules = {
             'app': """from helper import value
@@ -76,7 +113,7 @@ if __name__ == "__main__":
     def test_unsupported_constructs_are_not_dropped(self):
         for source, diagnostic in [
             ('@deco\ndef value() -> int:\n    return 1\n', 'decorators'),
-            ('import os\nprint(1)\n', 'module import'),
+            ('import argparse\nprint(1)\n', 'module import'),
             ('if __name__ == "__main__":\n    print(1)\nprint(2)\n', 'final top-level'),
             ('print(b"abc")\n', 'unsupported Python text or bytes literal'),
             (r'"\x"' + '\nprint(1)\n', 'invalid Python string literal'),

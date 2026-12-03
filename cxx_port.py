@@ -1,19 +1,62 @@
 """Clang-checked compatibility lowering from a C translation unit to C++17."""
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
+from adapter_catalogs.cpp import KEYWORDS
+from brace import c_include_guard
 from frontend import Unsupported
+from migration_io import json_bytes, source_path, write_new_directory
+from project import sha
+from workspace import native_include_dirs
 
 
 QUOTED_INCLUDE = re.compile(rb'[ \t]*#[ \t]*include[ \t]*"([^"\r\n]+)"[ \t\r\n]*')
+ANGLE_INCLUDE = re.compile(rb'[ \t]*#[ \t]*include[ \t]*<([^>\r\n]+)>[ \t\r\n]*')
 LEXICAL_SPAN = re.compile(rb'/\*.*?\*/|//[^\r\n]*|"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'', re.S)
+REGISTER_TOKEN = re.compile(LEXICAL_SPAN.pattern + rb'|(?P<keyword>\bregister\b)', re.S)
+BOOLEAN_TOKEN = re.compile(LEXICAL_SPAN.pattern + rb'|(?P<c_bool>\b_Bool\b)', re.S)
+PRAGMA_ONCE = re.compile(rb'[ \t]*#[ \t]*pragma[ \t]+once[ \t]*')
+LINE_MARKER = re.compile(rb'# (\d+) ("(?:[^"\\]|\\.)*")(.*)')
+INCLUDE_MARKER = b' /* clang -E -dI */'
+DECLARATION_END = re.compile(rb'(?:\s|/\*.*?\*/|//[^\r\n]*)*;', re.S)
+ENUM_TYPE = re.compile(r'enum [A-Za-z_][A-Za-z_0-9]*')
 VOID_POINTER = re.compile(r'(?:const )?void \*(?:const)?')
 FUNCTION_POINTER = re.compile(r'\(\s*\*[^)]*\)\s*\(')
+COMMAND_DEFINE = re.compile(r'([A-Za-z][A-Za-z_0-9]*)(?:=(-?(?:0|[1-9][0-9]*)(?:LL)?))?')
+CXX17_KEYWORDS = KEYWORDS - {'char8_t', 'co_await', 'co_return', 'co_yield', 'concept', 'consteval', 'constinit', 'requires'}
+C_VALUE_DECLARATIONS = {'FunctionDecl', 'ParmVarDecl', 'VarDecl'}
+PROMOTING_BINARY = {'+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '<', '<=', '>', '>=', '==', '!=', '&&', '||'}
+C_STANDARDS = {'c99', 'c11', 'c17', 'gnu99', 'gnu11', 'gnu17'}
+
+
+@dataclass(frozen=True)
+class UnitOptions:
+    include_dirs: tuple = ()
+    defines: tuple = ()
+    standard: str = 'c11'
+    flags: tuple = ()
+
+
+class _MacroSpellingError(Unsupported):
+    pass
+
+
+def project_definitions(defines):
+    if not isinstance(defines, (tuple, list)):
+        raise Unsupported('C build definitions must be an array of strings')
+    definitions = {}
+    for item in defines:
+        match = COMMAND_DEFINE.fullmatch(item) if isinstance(item, str) else None
+        if not match or match[1] in definitions:
+            raise Unsupported(f'invalid or duplicate C build definition: {item!r}')
+        definitions[match[1]] = match[2] or '1'
+    return definitions
 
 
 def _line(number, path, root):
@@ -21,48 +64,79 @@ def _line(number, path, root):
     return f'#line {number} {name}\n'.encode('utf-8')
 
 
-def _with_local_headers(path, root, parents=()):
+def _hide_comments(match):
+    token = match[0]
+    return re.sub(rb'[^\r\n]', b' ', token) if token.startswith((b'//', b'/*')) else token
+
+
+def _with_local_headers(path, root, snapshots, include_dirs, parents=()):
+    if path not in snapshots:
+        snapshots[path] = path.read_bytes()
+    raw = snapshots[path]
+    visible = LEXICAL_SPAN.sub(_hide_comments, raw).splitlines(keepends=True)
+    significant = [(i, line.strip()) for i, line in enumerate(visible, 1) if line.strip()]
+    once = [i for i, line in significant if PRAGMA_ONCE.fullmatch(line)] if parents else []
+    label = path.relative_to(root).as_posix()
+    if once and (len(once) != 1 or significant[0][0] != once[0]):
+        raise Unsupported(f'{label}: #pragma once must precede the header body')
+    sentinel = ('UM_CPORT_HEADER_' + sha(label.encode('utf-8'))).encode('ascii') if once else None
     if path in parents:
-        raise Unsupported(f'cyclic quoted header include: {path.relative_to(root).as_posix()}')
-    raw = path.read_bytes()
-    if parents and re.search(rb'(?m)^\s*#\s*pragma\s+once\b', raw):
-        raise Unsupported(f'quoted header uses #pragma once: {path.relative_to(root).as_posix()}')
-
-    def hide_comments(match):
-        token = match[0]
-        return re.sub(rb'[^\r\n]', b' ', token) if token.startswith((b'//', b'/*')) else token
-
-    visible = LEXICAL_SPAN.sub(hide_comments, raw).splitlines(keepends=True)
-    source = [_line(1, path, root)]
+        guard = c_include_guard([(i, line.decode('ascii', errors='replace')) for i, line in significant])
+        condition = sentinel or (guard[0].encode('ascii') if guard else None)
+        message = b'#error active recursive project include\n'
+        # Clang evaluates the surrounding condition. A guarded back edge is
+        # empty only when its guard is actually set at that point.
+        return b'#ifndef ' + condition + b'\n' + message + b'#endif\n' if condition else message
+    source = []
+    if sentinel:
+        source.append(b'#ifndef ' + sentinel + b'\n#define ' + sentinel + b'\n')
+    source.append(_line(1, path, root))
     for number, (original, line) in enumerate(zip(raw.splitlines(keepends=True), visible, strict=True), 1):
-        match = QUOTED_INCLUDE.fullmatch(line)
+        if once and number == once[0]:
+            source.append(b'\n')
+            continue
+        quoted = QUOTED_INCLUDE.fullmatch(line)
+        match = quoted or ANGLE_INCLUDE.fullmatch(line)
         if not match:
             source.append(original)
             continue
-        if not QUOTED_INCLUDE.fullmatch(original):
-            raise Unsupported(f'comments on a quoted header include: {path.name}:{number}')
         relative = Path(match[1].decode('utf-8'))
-        header = (path.parent / relative).resolve()
-        if relative.anchor or not header.is_relative_to(root):
-            raise Unsupported(f'quoted header outside source directory: {relative}')
-        if not header.is_file():
-            raise Unsupported(f'quoted header missing: {header.relative_to(root).as_posix()}')
-        source.extend((_with_local_headers(header, root, (*parents, path)), _line(number + 1, path, root)))
+        search = (path.parent, *include_dirs) if quoted else include_dirs
+        for directory in search:
+            header = (directory / relative).resolve()
+            if relative.anchor or not header.is_relative_to(root):
+                raise Unsupported(f'quoted header outside source directory: {relative}')
+            if header.is_file():
+                break
+        else:
+            # An absent project header may be in an inactive branch or be a
+            # system header written with quotes. Let Clang resolve this case.
+            source.append(original)
+            continue
+        pattern = QUOTED_INCLUDE if quoted else ANGLE_INCLUDE
+        if not pattern.fullmatch(LEXICAL_SPAN.sub(_hide_comments, original)):
+            raise Unsupported(f'{label}:{number}: project include spans a multiline comment')
+        source.extend((_with_local_headers(header, root, snapshots, include_dirs, (*parents, path)),
+                       _line(number + 1, path, root)))
+    if sentinel:
+        source.append(b'\n#endif\n')
     return b''.join(source).rstrip(b'\r\n') + b'\n'
 
 
-def _check(compiler, cwd, name, *, c_ast=False):
-    flags = ['-std=c11', '-Xclang', '-ast-dump=json'] if c_ast else ['-std=c++17']
+def _check(compiler, cwd, name, *, standard=None, options=()):
+    c_ast = standard is not None
+    flags = [f'-std={standard}', '-Xclang', '-ast-dump=json'] if c_ast else ['-std=c++17']
     try:
-        result = subprocess.run([compiler, *flags, '-fsyntax-only', '-fno-color-diagnostics', name],
+        result = subprocess.run([compiler, *flags, *options, '-fsyntax-only', '-fno-color-diagnostics', name],
                                 cwd=cwd, capture_output=True, timeout=45)
     except subprocess.TimeoutExpired as error:
         raise Unsupported(f'{Path(compiler).stem} exceeded the validation timeout') from error
     if result.returncode:
         errors = result.stderr.decode('utf-8', errors='replace').splitlines()
-        first = next((line for line in errors if 'error:' in line), '') or '\n'.join(errors[:2])
+        details = '\n'.join(line for line in errors if 'error:' in line or 'note:' in line)[:520]
+        details = details or '\n'.join(errors[:2])
         language = 'C input' if c_ast else 'C++ output'
-        raise Unsupported(f'{language} rejected by {Path(compiler).stem}: {first or result.returncode}')
+        raise Unsupported(f'{language} rejected by {Path(compiler).stem}: {details or result.returncode}')
     return json.loads(result.stdout) if c_ast else None
 
 
@@ -79,18 +153,79 @@ def _range(node, filename):
     return start['offset'], end['offset'] + end['tokLen']
 
 
-def _cast_wrapper(node):
+def _enum_values(ast):
+    """Record values from unambiguous named enum definitions in this translation unit."""
+    values = {}
+    ambiguous = set()
+    pending = list(ast.get('inner', ()))
+    while pending:
+        node = pending.pop()
+        children = node.get('inner', ())
+        pending.extend(children)
+        name = node.get('name')
+        if node.get('kind') != 'EnumDecl' or not name:
+            continue
+        constants = [child for child in children if child.get('kind') == 'EnumConstantDecl']
+        if not constants:
+            continue
+        key = 'enum ' + name
+        if key in values:
+            ambiguous.add(key)
+            continue
+        members = set()
+        current = -1
+        for constant in constants:
+            initializers = constant.get('inner', ())
+            if initializers:
+                value = next((child.get('value') for child in initializers if child.get('kind') == 'ConstantExpr'), None)
+                current = int(value) if value is not None else None
+            elif current is not None:
+                current += 1
+            if current is not None:
+                members.add(current)
+        values[key] = members
+    return {name: members for name, members in values.items() if name not in ambiguous}
+
+
+def _constant_integer(node):
+    if node.get('kind') in ('IntegerLiteral', 'ConstantExpr') and 'value' in node:
+        return int(node['value'])
+    if node.get('kind') in ('ParenExpr', 'UnaryOperator') and len(node.get('inner', ())) == 1:
+        sign = node.get('opcode', '+')
+        value = _constant_integer(node['inner'][0]) if sign in ('+', '-') else None
+        return -value if value is not None and sign == '-' else value
+    return None
+
+
+def _cast_wrapper(node, parent, enum_values):
     kind = node.get('kind')
     if kind == 'CharacterLiteral':
+        # In these contexts C++ already promotes char to the C integer type.
+        if parent.get('kind') == 'BinaryOperator' and parent.get('opcode') in PROMOTING_BINARY:
+            return None
+        if parent.get('kind') == 'UnaryOperator' and parent.get('opcode') in ('+', '-', '~', '!'):
+            return None
         # A narrow C character constant has type int, including under sizeof.
         if node.get('type', {}).get('qualType') == 'int':
             return 'static_cast<int>(', ')'
         return None
-    if kind != 'ImplicitCastExpr' or node.get('castKind') != 'BitCast':
+    if kind != 'ImplicitCastExpr':
+        return None
+    after = node['type']['qualType']
+    if node.get('castKind') == 'ArrayToPointerDecay' and after == 'char *':
+        operand, = node['inner']
+        if (operand.get('kind') == 'StringLiteral'
+                and not parent.get('type', {}).get('qualType', '').startswith('const char *')):
+            # C's narrow string literals decay to char*. Their storage remains non-writable.
+            return 'const_cast<char *>(', ')'
+    if node.get('castKind') == 'IntegralCast' and ENUM_TYPE.fullmatch(after):
+        operand, = node['inner']
+        if _constant_integer(operand) in enum_values.get(after, ()):
+            return f'static_cast<{after}>(', ')'
+    if node.get('castKind') != 'BitCast':
         return None
     operand, = node['inner']
     before = operand['type']['qualType']
-    after = node['type']['qualType']
     if VOID_POINTER.fullmatch(before) and after.endswith('*') and not VOID_POINTER.fullmatch(after):
         return f'static_cast<{after}>(', ')'
     if VOID_POINTER.fullmatch(after) and FUNCTION_POINTER.search(before):
@@ -100,19 +235,146 @@ def _cast_wrapper(node):
     return None
 
 
-def _rewrite(raw, ast, filename):
-    stack = [node for node in ast['inner']
-             if 'offset' in node.get('loc', {}) and 'includedFrom' not in node['loc']]
+def _register_span(raw, node, filename):
+    if node.get('kind') not in ('VarDecl', 'ParmVarDecl') or node.get('storageClass') != 'register':
+        return None
+    extent = _range(node, filename)
+    location = node.get('loc', {})
+    location = location.get('spellingLoc', location)
+    end = location.get('offset', -1)
+    if not extent or not extent[0] < end <= extent[1]:
+        return None
+    if any(child.get('kind') == 'AsmLabelAttr' for child in node.get('inner', ())):
+        raise Unsupported('explicit register bindings require target-specific lowering')
+    matches = [match.span() for match in REGISTER_TOKEN.finditer(raw, extent[0], end) if match.lastgroup == 'keyword']
+    return matches[0] if len(matches) == 1 else None
+
+
+def _walk(nodes):
+    pending = list(nodes)
+    while pending:
+        node = pending.pop()
+        yield node
+        pending.extend(node.get('inner', ()))
+
+
+def _macro_transformations(ast):
+    """Find expansion sites where clang reports token pasting or stringification."""
+    sites = set()
+    for node in _walk(ast.get('inner', ())):
+        extent = node.get('range', {})
+        for location in (node.get('loc', {}), extent.get('begin', {}), extent.get('end', {})):
+            spelling = location.get('spellingLoc', {})
+            expansion = location.get('expansionLoc', {})
+            if spelling.get('file') == '<scratch space>' and 'offset' in expansion:
+                if 'includedFrom' not in expansion:
+                    sites.add(expansion['offset'])
+    return sites
+
+
+def _keyword_span(raw, node, filename, transformed):
+    if node.get('kind') == 'DeclRefExpr':
+        declaration = node.get('referencedDecl', {})
+        location = node.get('range', {}).get('begin', {})
+    else:
+        declaration = node
+        location = node.get('loc', {})
+    name = declaration.get('name')
+    if declaration.get('kind') not in C_VALUE_DECLARATIONS or name not in CXX17_KEYWORDS:
+        return None
+    spelling = location.get('spellingLoc', location)
+    if 'includedFrom' in spelling or (spelling.get('file') not in (None, '<scratch space>')
+                                      and Path(spelling['file']).name != filename):
+        return None
+    expansion = location.get('expansionLoc')
+    if expansion and (not expansion.get('isMacroArgExpansion') or expansion.get('offset') in transformed):
+        raise Unsupported(f'cannot rename C++ keyword {name} in a transforming macro expansion')
+    if node.get('kind') == 'FunctionDecl' and any(child.get('kind') in ('PredefinedExpr', 'AsmLabelAttr')
+                                                  for child in _walk(node.get('inner', ()))):
+        raise Unsupported(f'cannot rename C++ keyword {name} when its function name is observed')
+    start = spelling.get('offset')
+    token = name.encode('ascii')
+    if start is None or spelling.get('tokLen') != len(token) or raw[start:start + len(token)] != token:
+        raise Unsupported(f'cannot locate the C identifier {name} for C++ renaming')
+    return (start, start + len(token)), name
+
+
+def _identifier_prefix(units):
+    prefix = 'um_cport_'
+    while any(prefix.encode('ascii') in raw for raw in units):
+        prefix += '_'
+    return prefix
+
+
+def _function_linkages(raw, declarations, filename):
+    """Keep the C linker names when the generated unit is compiled as C++."""
+    functions = [node for node in declarations if node.get('kind') == 'FunctionDecl']
+    internal = {node.get('name') for node in functions if node.get('storageClass') == 'static'}
+    ends = {}
+    definitions = set()
+    for node in functions:
+        if (node.get('name') in internal or node.get('name') == 'main'
+                or node.get('isImplicit')):
+            continue
+        locations = (node['range']['begin'], node['range']['end'])
+        extent = _range(node, filename)
+        if extent is None or any('spellingLoc' in loc for loc in locations):
+            raise _MacroSpellingError('C function linkage requires an expanded declaration')
+        start, end = extent
+        ends[start] = max(end, ends.get(start, 0))
+        if any(child.get('kind') == 'CompoundStmt' for child in node.get('inner', ())):
+            definitions.add(start)
+    for node in declarations:
+        if node.get('kind') == 'VarDecl' and (extent := _range(node, filename)) and extent[0] in ends:
+            start, end = extent
+            ends[start] = max(end, ends[start])
+    for start, end in ends.items():
+        if start not in definitions:
+            terminator = DECLARATION_END.match(raw, end)
+            if terminator is None:
+                raise _MacroSpellingError('cannot locate the end of a C function declaration')
+            end = terminator.end()
+        yield start, end
+
+
+def _rewrite(raw, ast, filename, prefix, *, projected=False):
+    declarations = [node for node in ast['inner']
+                    if 'offset' in node.get('loc', {}) and 'includedFrom' not in node['loc']]
+    stack = [(node, {}) for node in declarations]
     edits = {}
+    replacements = {}
+    renamed = {}
+    enum_values = _enum_values(ast)
+    transformations = _macro_transformations(ast)
     while stack:
-        node = stack.pop()
-        stack.extend(node.get('inner', ()))
-        wrapper = _cast_wrapper(node)
+        node, parent = stack.pop()
+        if projected and node.get('castKind') == 'NullToPointer':
+            extent = _range(node, filename)
+            if extent is None:
+                raise Unsupported('cannot locate a projected C null pointer conversion')
+            # C permits an integer constant expression or (void *)0 here.
+            # Preserve the resolved pointer type for C++ overload resolution.
+            replacements[extent] = f"static_cast<{node['type']['qualType']}>(nullptr)"
+            continue
+        context = parent if node.get('kind') == 'ParenExpr' else node
+        stack.extend((child, context) for child in node.get('inner', ()))
+        storage = _register_span(raw, node, filename)
+        if storage:
+            replacements[storage] = ''
+        keyword = _keyword_span(raw, node, filename, transformations)
+        if keyword:
+            span, name = keyword
+            replacement = renamed.setdefault(name, prefix + name)
+            replacements[span] = replacement
+        wrapper = _cast_wrapper(node, parent, enum_values)
         if wrapper is None:
             continue
         extent = _range(node, filename)
         if extent is None:
             continue
+        expansion = node['range']['begin'].get('expansionLoc', {})
+        if expansion.get('isMacroArgExpansion') and expansion.get('offset') in transformations:
+            raise _MacroSpellingError('cannot insert a C++ cast into a transforming macro argument')
         start, end = extent
         if not 0 <= start < end <= len(raw) or edits.get(extent, wrapper) != wrapper:
             raise Unsupported('conflicting C++ casts for a shared macro spelling')
@@ -120,34 +382,167 @@ def _rewrite(raw, ast, filename):
 
     # Wrappers may be nested. Insert close tokens before opens at a shared boundary.
     events, open_spans = [], []
-    for (start, end), (prefix, suffix) in sorted(edits.items(), key=lambda item: (item[0][0], -item[0][1])):
+    for (start, end), (opening, closing) in sorted(edits.items(), key=lambda item: (item[0][0], -item[0][1])):
         while open_spans and start >= open_spans[-1]:
             open_spans.pop()
         if open_spans and end > open_spans[-1]:
             raise Unsupported('overlapping C++ casts in macro expansion')
         open_spans.append(end)
-        events.extend(((start, 1, -end, prefix), (end, 0, -start, suffix)))
+        events.extend(((start, 1, -end, opening, start), (end, 0, -start, closing, end)))
+    events.extend((start, 2, end, text, end) for (start, end), text in replacements.items())
+    linkage_declarations = list(declarations)
+    for node in ast['inner']:
+        if node.get('kind') == 'FunctionDecl':
+            expansion = node.get('loc', {}).get('expansionLoc', {})
+            if 'offset' in expansion and 'includedFrom' not in expansion:
+                linkage_declarations.append(node)
+    for start, end in _function_linkages(raw, linkage_declarations, filename):
+        events.extend(((start, 1, -end, 'extern "C" { ', start), (end, 0, -start, ' }', end)))
     output, offset = [], 0
-    for position, _, _, text in sorted(events):
+    for position, _, _, text, resume in sorted(events):
+        if position < offset:
+            raise Unsupported('overlapping C++ source edits')
         output.extend((raw[offset:position], text.encode('utf-8')))
-        offset = position
+        offset = resume
     output.append(raw[offset:])
-    return b''.join(output)
+    return b''.join(output), renamed
 
 
-def translate_cxx(source):
+def _toolchain():
     clang, clangxx = shutil.which('clang'), shutil.which('clang++')
     if not clang or not clangxx:
         raise Unsupported('--cxx-port requires clang and clang++ on PATH')
-    source = Path(source).resolve()
-    expanded = _with_local_headers(source, source.parent)
+    return clang, clangxx
+
+
+def _project_preprocessed(clang, work, name, standard, flags):
+    """Keep expanded project code and the live system directives for that code."""
+    try:
+        result = subprocess.run([clang, f'-std={standard}', *flags, '-E', '-dI', '-dD', name],
+                                cwd=work, capture_output=True, timeout=45)
+    except subprocess.TimeoutExpired as error:
+        raise Unsupported('Clang preprocessor exceeded the validation timeout') from error
+    if result.returncode:
+        diagnostic = result.stderr.decode('utf-8', errors='replace').splitlines()
+        raise Unsupported('Clang preprocessor rejected macro projection: ' + '\n'.join(diagnostic[:2]))
+    active = False
+    source, spellings = [], []
+    for line in result.stdout.splitlines():
+        marker = LINE_MARKER.fullmatch(line)
+        if marker:
+            number, label, flags = marker.groups()
+            attributes = flags.split()
+            active = b'3' not in attributes and not label.startswith(b'"<')
+            if active:
+                if b'1' in attributes:
+                    raise Unsupported('macro projection encountered an unsnapshotted user header')
+                source.append(b'#line ' + number + b' ' + label)
+            continue
+        if active:
+            if line.startswith(b'#include') and line.endswith(INCLUDE_MARKER):
+                line = line[:-len(INCLUDE_MARKER)]
+            source.append(line)
+            if line.strip():
+                spellings.append(line.strip())
+    return b'\n'.join(source) + b'\n', spellings
+
+
+def _translate_cxx(expanded, toolchain, prefix, standard='c11', flags=(), *, force_projection=False):
+    clang, clangxx = toolchain
     with TemporaryDirectory(prefix='migrator-cxx-') as directory:
         work = Path(directory)
         c_file = work / 'input.c'
         c_file.write_bytes(expanded)
-        ast = _check(clang, work, c_file.name, c_ast=True)
-        cpp = _rewrite(expanded, ast, c_file.name)
+        projected = force_projection
+        if not projected:
+            ast = _check(clang, work, c_file.name, standard=standard, options=flags)
+            try:
+                cpp, renamed = _rewrite(expanded, ast, c_file.name, prefix)
+            except _MacroSpellingError:
+                projected = True
+        if projected:
+            prepared, spellings = _project_preprocessed(clang, work, c_file.name, standard, flags)
+            c_file.write_bytes(prepared)
+            _, repeated = _project_preprocessed(clang, work, c_file.name, standard, flags)
+            if repeated != spellings:
+                raise Unsupported('Clang macro projection changed the preprocessed C source')
+            ast = _check(clang, work, c_file.name, standard=standard, options=flags)
+            cpp, renamed = _rewrite(prepared, ast, c_file.name, prefix, projected=True)
+            if renamed and prefix.encode('ascii') in prepared:
+                raise Unsupported('macro projection produced a conflicting C++ identifier prefix')
+            # C's stdbool macro has already expanded into the C keyword. Keep
+            # preprocessor directives and quoted spellings intact.
+            cpp = b''.join(line if line.lstrip().startswith(b'#') else BOOLEAN_TOKEN.sub(
+                lambda token: b'bool' if token.lastgroup == 'c_bool' else token[0], line)
+                for line in cpp.splitlines(keepends=True))
         cpp_file = work / 'output.cpp'
         cpp_file.write_bytes(cpp)
-        _check(clangxx, work, cpp_file.name)
-    return cpp
+        _check(clangxx, work, cpp_file.name, options=flags)
+    return cpp, renamed, projected
+
+
+def translate_cxx(source):
+    source = Path(source).resolve()
+    expanded = _with_local_headers(source, source.parent, {}, ())
+    return _translate_cxx(expanded, _toolchain(), _identifier_prefix((expanded,)))[0]
+
+
+def migrate_cxx_workspace(root, output, sources, *, include_dirs=(), defines=()):
+    """Translate explicit C translation units together against the same header snapshots."""
+    root, output = Path(root).resolve(), Path(output)
+    sources = tuple(sources)
+    if not root.is_dir() or output.resolve().is_relative_to(root) or not sources:
+        raise Unsupported('C++ port requires a source directory, explicit units and an external output directory')
+    if output.exists():
+        raise FileExistsError(f'output already exists: {output}')
+    if any(not isinstance(name, str) for name in sources) or len(set(sources)) != len(sources):
+        raise Unsupported('invalid or duplicate C translation unit')
+    options = UnitOptions(include_dirs, defines)
+    artifacts, report = render_cxx_units(root, dict.fromkeys(sources, options))
+    report.update(include_dirs=list(include_dirs), defines=list(defines))
+    artifacts['migration.json'] = json_bytes(report)
+    write_new_directory(output, artifacts)
+    return report
+
+
+def render_cxx_units(root, sources):
+    """Convert selected input snapshots using each unit's build settings."""
+    seen = set()
+    tools = _toolchain()
+    artifacts, snapshots, expanded, renamed, macro_projected = {}, {}, {}, {}, []
+    for name, options in sorted(sources.items()):
+        unit = source_path(root, name, {'.c'}, seen)
+        if options.standard not in C_STANDARDS:
+            raise Unsupported(f'{name}: unsupported C standard {options.standard}')
+        directories = native_include_dirs(root, options.include_dirs)
+        definitions = project_definitions(options.defines)
+        preamble = ''.join(f'#define {symbol} {value}\n' for symbol, value in definitions.items()).encode('ascii')
+        try:
+            expanded[unit.relative_to(root).as_posix()] = (
+                preamble + _with_local_headers(unit, root, snapshots, directories), options)
+        except Unsupported as error:
+            raise Unsupported(f'{name}: {error}') from error
+    prefix = _identifier_prefix(tuple(data for data, _ in expanded.values()))
+    def emit(name, *, force_projection=False):
+        data, options = expanded[name]
+        try:
+            return _translate_cxx(data, tools, prefix, options.standard, options.flags,
+                                  force_projection=force_projection)
+        except Unsupported as error:
+            raise Unsupported(f'{name}: {error}') from error
+    rendered = {name: emit(name) for name in expanded}
+    if any(projected for _, _, projected in rendered.values()):
+        # C preprocessing removes C++-only linkage guards. Every reconstructed
+        # unit must see the same language view of its shared declarations.
+        rendered = {name: value if value[2] else emit(name, force_projection=True)
+                    for name, value in rendered.items()}
+    for name, (cpp, names, projected) in rendered.items():
+        artifacts[Path(name).with_suffix('.cpp').as_posix()] = cpp
+        renamed.update(names)
+        if projected:
+            macro_projected.append(name)
+    report = {'format': 'cxx-port-workspace-v1',
+              'inputs': {path.relative_to(root).as_posix(): sha(data) for path, data in sorted(snapshots.items())},
+              'outputs': {path: sha(data) for path, data in artifacts.items()}, 'renamed_identifiers': renamed,
+              'macro_projected_units': macro_projected}
+    return artifacts, report

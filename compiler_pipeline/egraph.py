@@ -3,6 +3,7 @@
 Rules are candidate generators, not semantic axioms. The caller must validate
 extracted expressions against the original under the exact semantic profile.
 """
+from collections import defaultdict
 from dataclasses import dataclass, replace
 import semantic_core as core
 
@@ -20,6 +21,11 @@ class EGraph:
     def __init__(self, expression):
         self.parent=[]
         self.entries=[]
+        self._keys = []
+        self._memo = defaultdict(set)
+        self._parents = defaultdict(set)
+        self._dirty = set()
+        self._duplicates = set()
         self.root=self.add(expression)
 
     def find(self, i):
@@ -33,15 +39,43 @@ class EGraph:
         return self.add_node(Node(expression.kind,expression.type,expression.value,
                                   expression.semantics,children),expression.span)
 
-    def canonical(self,node):
-        return replace(node,children=tuple(self.find(x) for x in node.children))
+    def canonical(self, node):
+        children = tuple(self.find(child) for child in node.children)
+        return replace(node, children=children) if children != node.children else node
 
-    def add_node(self,node,span=None):
-        node=self.canonical(node)
-        for i,(other,_) in enumerate(self.entries):
-            if self.canonical(other)==node:
-                return self.find(i)
-        i=len(self.entries);self.entries.append((node,span));self.parent.append(i)
+    def _reindex(self):
+        # Only parents of merged classes can acquire a different canonical key.
+        for i in self._dirty:
+            old = self._keys[i]
+            key = self.canonical(old)
+            if key == old:
+                continue
+            bucket = self._memo[old]
+            bucket.remove(i)
+            if len(bucket) < 2:
+                self._duplicates.discard(old)
+            if not bucket:
+                del self._memo[old]
+            bucket = self._memo[key]
+            bucket.add(i)
+            if len(bucket) > 1:
+                self._duplicates.add(key)
+            self._keys[i] = key
+        self._dirty.clear()
+
+    def add_node(self, node, span=None):
+        self._reindex()
+        node = self.canonical(node)
+        bucket = self._memo.get(node)
+        if bucket:
+            return self.find(min(bucket) if len(bucket) > 1 else next(iter(bucket)))
+        i = len(self.entries)
+        self.entries.append((node, span))
+        self.parent.append(i)
+        self._keys.append(node)
+        self._memo[node].add(i)
+        for child in node.children:
+            self._parents[child].add(i)
         return i
 
     def union(self,a,b):
@@ -50,16 +84,23 @@ class EGraph:
         if self.entries[a][0].type!=self.entries[b][0].type:
             raise ValueError('e-class type mismatch')
         low,high=sorted((a,b));self.parent[high]=low
+        affected = self._parents.pop(high, None)
+        if affected:
+            self._dirty.update(affected)
+            self._parents[low].update(affected)
         return True
 
     def rebuild(self):
-        changed=True
-        while changed:
-            changed=False;seen={}
-            for i,(node,_) in enumerate(self.entries):
-                key=self.canonical(node)
-                if key in seen: changed |= self.union(i,seen[key])
-                else: seen[key]=i
+        self._reindex()
+        while self._duplicates:
+            duplicates = sorted(self._duplicates, key=lambda key: min(self._memo[key]))
+            self._duplicates.clear()
+            for key in duplicates:
+                bucket = self._memo[key]
+                first = min(bucket)
+                for i in sorted(bucket):
+                    self.union(first, i)
+            self._reindex()
 
     def saturate(self,*,extra_nodes=32,rounds=16):
         max_nodes=len(self.entries)+extra_nodes
@@ -97,20 +138,38 @@ class EGraph:
 
     def extract(self):
         # Positive unit costs ensure cycles introduced by union cannot win.
-        best={}
-        for _ in range(len(self.entries)+1):
-            changed=False
-            for i,(raw,span) in enumerate(self.entries):
-                node=self.canonical(raw);root=self.find(i)
-                if any(c not in best for c in node.children):continue
-                cost=1+sum(best[c][0] for c in node.children)
-                if cost>256 or (root in best and cost>best[root][0]):continue
-                children=tuple(best[c][2] for c in node.children)
-                expr=core.Expr(node.kind,node.type,children,node.value,span,node.semantics)
-                key=(cost,core.semantic_digest(expr))
-                if root not in best or key<best[root][:2]:
-                    best[root]=(*key,expr);changed=True
-            if not changed:break
+        best = {}
+        considered = {}
+        for _ in range(len(self.entries) + 1):
+            changed = False
+            for i, (raw, span) in enumerate(self.entries):
+                node = self.canonical(raw)
+                root = self.find(i)
+                if any(child not in best for child in node.children):
+                    continue
+                cost = 1 + sum(best[child][0] for child in node.children)
+                previous = best.get(root)
+                if cost > 256 or (previous is not None and cost > previous[0]):
+                    continue
+                children = tuple(best[child][2] for child in node.children)
+                old_children = considered.get(i)
+                # The incumbent can only improve. The same candidate cannot
+                # win a comparison it previously lost.
+                if old_children is not None and all(a is b for a, b in zip(children, old_children)):
+                    continue
+                considered[i] = children
+                expr = core.Expr(node.kind, node.type, children, node.value, span, node.semantics)
+                digest = None
+                if previous is not None and cost == previous[0]:
+                    digest = core.semantic_digest(expr)
+                    if previous[1] is None:
+                        previous[1] = core.semantic_digest(previous[2])
+                    if digest >= previous[1]:
+                        continue
+                best[root] = [cost, digest, expr]
+                changed = True
+            if not changed:
+                break
         return best[self.find(self.root)][2]
 
     @property

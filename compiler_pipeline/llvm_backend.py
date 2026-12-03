@@ -38,7 +38,7 @@ def inspect_native(path, language, *, trusted=False, timeout=30):
         module.verify()
         before = sum(1 for f in module.functions for b in f.blocks for i in b.instructions)
         target = llvm.Target.from_default_triple().create_target_machine()
-        tuning = llvm.PipelineTuningOptions(speed_level=2, size_level=0)
+        tuning = llvm.PipelineTuningOptions(2)
         with llvm.create_pass_builder(target, tuning) as builder, llvm.create_new_module_pass_manager() as manager:
             manager.add_sroa_pass()
             manager.add_instruction_combine_pass()

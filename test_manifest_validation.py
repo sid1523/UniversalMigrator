@@ -1,6 +1,7 @@
 """Regression coverage for malformed manifest/proof mappings."""
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -100,6 +101,29 @@ class ProjectOutputTests(unittest.TestCase):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_unique_python_guard_scopes_discovery_to_import_closure(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / 'src'
+            source.mkdir()
+            (source / 'app.py').write_text('from helpers import inc\nif __name__ == "__main__":\n    print(inc(-1))\n',
+                                           encoding='utf-8')
+            (source / 'helpers.py').write_text('def inc(value: int) -> int:\n    return value + 1\n', encoding='utf-8')
+            (source / 'setup.py').write_text('import setuptools\n', encoding='utf-8')
+            (source / 'non-module.py').write_text('', encoding='utf-8')
+            (source / 'native.c').write_text('', encoding='utf-8')
+            (source / 'example.py').write_text('def unused():\n    if __name__ == "__main__":\n        pass\n',
+                                               encoding='utf-8')
+            out = root / 'out'
+            report = discover.migrate_discovered(source, out, 'python', 'python')
+            self.assertEqual(set(report['inputs']), {'app', 'helpers'})
+            for entry in (source / 'app.py', out / 'main.py'):
+                run = subprocess.run([sys.executable, '-B', str(entry)], capture_output=True, check=True, timeout=10)
+                self.assertEqual(run.stdout.splitlines(), [b'0'])
+            (source / 'helpers.py').write_text('import unsupported_library\n', encoding='utf-8')
+            with self.assertRaisesRegex(Unsupported, 'module imports require'):
+                discover.discover(source, 'python')
+
     def test_nested_python_graph_resolves_relative_imports_and_package_initializers(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -155,6 +179,144 @@ int main(void) {
             result = subprocess.run([sys.executable, str(output / 'main.py')], check=True, capture_output=True,
                                     text=True, timeout=10)
             self.assertEqual(result.stdout, '42\n')
+
+    def test_native_workspaces_link_local_headers_and_record_exact_inputs(self):
+        header = b'#pragma once\nint64_t twice(int64_t n);\n'
+        for language, suffix in (('c', 'c'), ('cpp', 'cpp')):
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                src = root / 'src'
+                src.mkdir()
+                (src / 'twice.h').write_bytes(header)
+                (src / f'helper.{suffix}').write_text('''#include "twice.h"
+int64_t twice(int64_t n) { return n * 2LL; }
+''', encoding='utf-8')
+                (src / f'main.{suffix}').write_text('''#include "twice.h"
+#include "twice.h"
+int main(void) {
+    printf("%" PRId64 "\\n", (int64_t)(twice(21LL)));
+    return 0;
+}
+''', encoding='utf-8')
+                output = root / 'out'
+                report = discover.migrate_discovered(src, output, 'python', language)
+                self.assertEqual(report['inputs']['header:twice.h'], hashlib.sha256(header).hexdigest())
+                run = subprocess.run([sys.executable, str(output / 'main.py')], check=True,
+                                     capture_output=True, text=True, timeout=10)
+                self.assertEqual(run.stdout, '42\n')
+
+    def test_native_include_guards_match_the_original_compiler(self):
+        for lang, suffix, tool in [('c', 'c', 'gcc'), ('cpp', 'cpp', 'g++')]:
+            if not shutil.which(tool):
+                continue
+            with self.subTest(lang=lang), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                src = root / 'src'
+                src.mkdir()
+                (src / 'inner.h').write_text('#ifndef INNER_H /* guard */\n#define INNER_H\n'
+                                             'static int64_t value(void) { return 42LL; }\n#endif\n', encoding='utf-8')
+                (src / 'outer.h').write_text('/* license */\n#if !defined(OUTER_H)\n#define OUTER_H\n'
+                                             '#include "inner.h"\n#endif /* OUTER_H */\n', encoding='utf-8')
+                main = src / f'main.{suffix}'
+                main.write_text('#include <stdint.h>\n#include <inttypes.h>\n#include <stdio.h>\n'
+                                '#include "outer.h"\n#include "inner.h"\n#include "outer.h"\n'
+                                'int main(void) { printf("%" PRId64 "\\n", (int64_t)(value())); return 0; }\n',
+                                encoding='utf-8')
+                executable = root / 'original.exe'
+                subprocess.run([tool, str(main), '-o', str(executable)], check=True, capture_output=True, timeout=30)
+                expected = subprocess.run([str(executable)], check=True, capture_output=True, text=True, timeout=10)
+                output = root / 'out'
+                discover.migrate_discovered(src, output, 'python', lang)
+                migrated = subprocess.run([sys.executable, str(output / 'main.py')], check=True, capture_output=True,
+                                          text=True, timeout=10)
+                self.assertEqual((expected.stdout, expected.stderr), (migrated.stdout, migrated.stderr))
+                (src / 'outer.h').write_text('#ifndef OUTER_H\n#define OUTER_H\n#else\n#error test\n#endif\n',
+                                             encoding='utf-8')
+                with self.assertRaisesRegex(Unsupported, 'unsupported preprocessor directive'):
+                    discover.discover(src, lang)
+
+    def test_java_and_csharp_link_same_namespace_static_functions(self):
+        sources = {
+            'java': ('java', 'package demo; public class Main { public static void main(String[] args) { '
+                     'System.out.println(Numbers.twice(21L)); } }',
+                     'package demo; class Numbers { static long twice(long n) { return n * 2L; } }'),
+            'csharp': ('cs', 'using System; namespace Demo; static class MainClass { static void Main() { '
+                       'Console.WriteLine(Numbers.twice(21L)); } }',
+                       'namespace Demo; static class Numbers { internal static long twice(long n) => n * 2L; }'),
+        }
+        for language, (suffix, main, helper) in sources.items():
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                src = root / 'src'
+                src.mkdir()
+                (src / f'Main.{suffix}').write_text(main, encoding='utf-8')
+                numbers = src / f'Numbers.{suffix}'
+                numbers.write_text(helper, encoding='utf-8')
+                output = root / 'out'
+                discover.migrate_discovered(src, output, 'python', language)
+                run = subprocess.run([sys.executable, str(output / 'main.py')], check=True,
+                                     capture_output=True, text=True, timeout=10)
+                self.assertEqual(run.stdout, '42\n')
+                numbers.write_text(helper.replace('internal ', '').replace('static long', 'private static long'),
+                                   encoding='utf-8')
+                with self.assertRaisesRegex(Unsupported, 'private imported function'):
+                    discover.migrate_discovered(src, root / 'private', 'python', language)
+
+    def test_java_entry_rejects_missing_and_inaccessible_project_imports(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / 'src'
+            (src / 'app').mkdir(parents=True)
+            (src / 'mathlib').mkdir()
+            (src / 'app/App.java').write_text('''package app;
+import mathlib.Tools;
+public class App { public static void main(String[] args) { System.out.println(Tools.twice(21L)); } }
+''', encoding='utf-8')
+            with self.assertRaisesRegex(Unsupported, 'unresolved Java class mathlib.Tools'):
+                discover.discover(src, 'java', entry='app/App.java')
+            (src / 'mathlib/Tools.java').write_text('''package mathlib;
+public class Tools { static long twice(long n) { return n * 2L; } }
+''', encoding='utf-8')
+            with self.assertRaisesRegex(Unsupported, 'inaccessible Java member mathlib.Tools.twice'):
+                discover.migrate_discovered(src, root / 'out', 'python', 'java', entry='app/App.java')
+
+    def test_csharp_project_using_rejects_ambiguous_class_binding(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / 'src'
+            src.mkdir()
+            (src / 'App.cs').write_text('''using System;
+using Left;
+using Right;
+static class App { static void Main() { Console.WriteLine(Tools.Value()); } }
+''', encoding='utf-8')
+            for namespace in ('Left', 'Right'):
+                (src / (namespace + '.cs')).write_text(
+                    f'namespace {namespace}; static class Tools {{ public static long Value() => 1L; }}',
+                    encoding='utf-8')
+            with self.assertRaisesRegex(Unsupported, 'ambiguous C# imported class Tools'):
+                discover.migrate_discovered(src, root / 'out', 'python', 'csharp')
+
+    def test_rust_entry_discovery_follows_declared_module_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / 'src'
+            (src / 'numbers').mkdir(parents=True)
+            (src / 'main.rs').write_text('mod numbers; fn main() { println!("{}", numbers::twice(21)); }',
+                                        encoding='utf-8')
+            (src / 'numbers/mod.rs').write_text('mod base; pub(crate) fn twice(n: i64) -> i64 { base::twice(n) }',
+                                               encoding='utf-8')
+            base = src / 'numbers/base.rs'
+            base.write_text('pub fn twice(n: i64) -> i64 { n * 2 }', encoding='utf-8')
+            (src / 'other.rs').write_text('use unrelated::code;', encoding='utf-8')
+            output = root / 'out'
+            discover.migrate_discovered(src, output, 'python', 'rust', entry='main.rs')
+            run = subprocess.run([sys.executable, str(output / 'main.py')], check=True,
+                                 capture_output=True, text=True, timeout=10)
+            self.assertEqual(run.stdout, '42\n')
+            base.write_text('fn twice(n: i64) -> i64 { n * 2 }', encoding='utf-8')
+            with self.assertRaisesRegex(Unsupported, 'private imported function'):
+                discover.migrate_discovered(src, root / 'private', 'python', 'rust', entry='main.rs')
 
     def test_discovers_real_python_entry_and_uses_same_source_snapshot(self):
         with tempfile.TemporaryDirectory() as td:

@@ -1,9 +1,32 @@
 """Shared input validation and no-overwrite output for the migration commands."""
 
 import json
+import math
 from pathlib import Path
+import stat
 
 from frontend import Unsupported
+
+WINDOWS_MOUNT_POINT = getattr(stat, 'IO_REPARSE_TAG_MOUNT_POINT', 0xA0000003)
+
+
+def is_linked(info):
+    """Recognize symbolic links and Windows junctions from lstat metadata."""
+    return stat.S_ISLNK(info.st_mode) or (
+        getattr(info, 'st_reparse_tag', 0) == WINDOWS_MOUNT_POINT
+    )
+
+
+def read_bounded_text(path, limit):
+    """Bound the actual bytes read, not only the initial file stat."""
+    path = Path(path)
+    if not path.is_file():
+        raise Unsupported(f'expected a regular input file: {path.name}')
+    with path.open('rb') as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise Unsupported(f'input exceeds {limit} byte size bound: {path.name}')
+    return data.decode('utf-8-sig').replace('\r\n','\n').replace('\r','\n')
 
 
 def load_manifest(path):
@@ -19,7 +42,31 @@ def parse_manifest(text):
             result[key] = value
         return result
 
-    return json.loads(text, object_pairs_hook=object_from_pairs)
+    def reject_constant(token):
+        raise Unsupported(f'invalid JSON constant {token}')
+
+    def finite_float(token):
+        value = float(token)
+        if not math.isfinite(value):
+            raise Unsupported('non-finite manifest number')
+        return value
+
+    try:
+        value = json.loads(text, object_pairs_hook=object_from_pairs,
+                           parse_constant=reject_constant, parse_float=finite_float)
+        # Avoid interpreter-dependent recursion limits in downstream consumers.
+        stack = [(value, 0)]
+        while stack:
+            node, depth = stack.pop()
+            if depth > 256:
+                raise Unsupported('manifest nesting exceeds 256')
+            if isinstance(node, dict):
+                stack.extend((child, depth + 1) for child in node.values())
+            elif isinstance(node, list):
+                stack.extend((child, depth + 1) for child in node)
+        return value
+    except (json.JSONDecodeError, RecursionError) as exc:
+        raise Unsupported(f'invalid manifest JSON: {exc}') from exc
 
 
 def source_path(root, relative, suffixes, seen):
@@ -37,7 +84,7 @@ def source_path(root, relative, suffixes, seen):
 
 
 def json_bytes(value):
-    return (json.dumps(value, sort_keys=True, indent=2) + '\n').encode('utf-8')
+    return (json.dumps(value, sort_keys=True, indent=2, allow_nan=False) + '\n').encode('utf-8')
 
 
 def write_new_file(path, data):

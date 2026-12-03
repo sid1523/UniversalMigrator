@@ -2,6 +2,34 @@
 
 An offline experimental source-to-source migrator. This release prioritizes rejecting unmodeled behavior over emitting plausible but incorrect code. **It is not a production-ready general migration engine.**
 
+The [upstream repository benchmark index](benchmarks/real_codebases/README.md) summarizes trials on 64 pinned repositories across the six source languages, with separate results for unchanged source and manually adapted cores.
+
+## Integrated repository workflow
+
+Run a read-only inventory, select a declared Python console target from the
+report, and generate its portable workspace for one of the six output languages.
+
+```sh
+python migrator.py repository ./checkout ./repository-report --to rust
+python migrator.py repository generate ./checkout 'target:pyproject.toml#demo' ./generated --to rust --legacy-portable
+cargo run --manifest-path ./generated/Cargo.toml --release --offline
+```
+
+The generator accepts console declarations from `pyproject.toml` and `setup.cfg`
+with local modules in a conventional project root or `src` layout. It follows
+supported imports and emits the selected zero-argument function as the executable
+entry. Supported returns are `None` or a portable integer exit status from 0 to
+255. The result includes build files, the input hashes, and a generation report.
+Compilation and behavior checks are recorded independently. The Python portable
+library also supports `sum` with an integer start value and `math.prod` for integer
+lists within the checked signed 64-bit model. [Repository workflow](REPOSITORY_ENGINE.md) · [Integration inventory](validation/INTEGRATION.md)
+
+`repository cxx-port` reconstructs an evaluated CMake executable and its local
+static C archives as a C++17 project. It accepts a CMake File API index and
+requires explicit selection of the executable. The C++ port also supports
+guarded recursive includes, leading `#pragma once`, and Clang macro projection
+when a cast would change a stringified or pasted argument. [Native workflow](REPOSITORY_ENGINE.md) · [Real-world expansion results](validation/EXPANSION.md)
+
 ## New in v0.14
 
 See [AUDIT_REMEDIATION.md](AUDIT_REMEDIATION.md) for the disposition of all 17 reported audit symptoms and outstanding release gates. This release restricts memory compatibility, hardens keyword and budget checks, adds deterministic ownership analysis and MIR derivation replay, corrects API inventory and corpus accounting, and introduces dependency-ordered SCC selection. It does not complete the original migration coverage targets. The audit source and fresh test evidence are in `validation/`.
@@ -55,6 +83,8 @@ python migrator.py input.c Main.java --legacy-portable --from c --to java
 ```
 
 Use `python`, `c`, `cpp`, `java`, `rust`, or `csharp` with either language flag. With `--legacy-portable` and no mode flag, the migrator tries the typed frontend first and then the source language's advanced frontend when the typed subset cannot handle the input. `--rich` selects the typed subset directly. `--advanced` selects the advanced frontend for objects, references, or generics where supported. C# input uses its typed frontend in all single-file modes. `--scalar` selects the original integer-only frontend for the other five source languages. `--no-opt` disables scalar IR optimization.
+
+The typed Python frontend supports a bounded command-line subset in legacy mode. It lowers `len(sys.argv)`, indexing of user arguments, integer exit codes from 0 to 255, and `os.path.getsize` on regular files. It also supports multi-argument `print`, procedures, and inference of a string parameter used as a file path. Numeric lowering supports bounded constant integer powers and integer true division by a positive power of two followed by checked truncation with `int()`. Access to `sys.argv[0]`, arbitrary standard-library calls, and Python-specific tracebacks are outside this subset. Native file and argument handling uses the target platform's path APIs. The unchanged `basic-python-cli` repository was compiled and run on five targets. [Engine recheck](benchmarks/real_codebases/PYTHON_PILOT.md#engine-recheck)
 
 ```sh
 python migrator.py examples/graph_and_exceptions.py generated.c --legacy-portable --from python --to c --advanced
@@ -114,7 +144,7 @@ The C# backend uses modern .NET behavior for ordinal searches with an empty sear
 
 ### C# and .NET
 
-`--from csharp` accepts one C# console class with static scalar methods and one `static void Main`. `--to csharp` emits a C# console program from the supported typed scalar frontends. The subset includes `int`, `long`, `double`, `bool`, and `string` values, arithmetic and comparisons, calls, `if`/`else`, `while`, restricted `for` loops, and integer `Console.WriteLine`. The typed IR normalizes `int` and `long` to its checked signed-64-bit integer domain. A `for` loop supports one scalar initializer, a required condition, and one assignment or increment/decrement update. C# workspace and discovery input accepts one `.cs` file. `--project`, `--workspace`, and `--discover` create a `Program.cs` with a no-package .NET 10 project file.
+`--from csharp` accepts a console class with static scalar methods and one `static void Main`. `--to csharp` emits a C# console program from the supported typed scalar frontends. The subset includes `int`, `long`, `double`, `bool`, and `string` values, arithmetic and comparisons, calls, `if`/`else`, `while`, restricted `for` loops, and integer `Console.WriteLine`. The typed IR normalizes `int` and `long` to its checked signed-64-bit integer domain. A `for` loop supports one scalar initializer, a required condition, and one assignment or increment/decrement update. `--project`, `--workspace`, and `--discover` create a `Program.cs` with a no-package .NET 10 project file.
 
 ### Counted and range loops
 
@@ -140,7 +170,7 @@ The advanced frontend now supports explicit `raise ValueError("literal")` and `t
 
 `from __future__ import annotations`, integer fields, class-reference fields, `Node | None` nullable annotations, `None`, `is None` / `is not None`, nested field reads, reference assignment and cycles are supported for restricted classes. Constructors still initialize fields directly from parameters; inherited constructors, overriding and closed-world dynamic dispatch are retained. Nominal graph mode is activated by the future-annotations import or a constructor with nominal reference parameters. Source programs must have valid Python annotations; self/forward references normally need the future import. The valid runtime domain excludes null dereferences. Optional receivers are not automatically narrowed for method calls. No nested assignment receivers, general polymorphic containers, object identity comparison except with None, user finalizers or multiple inheritance. Native Java object input remains integer-field only.
 
-C/C++ records have separate integer and reference slots; the original iterative mark-and-sweep collector follows strong references from explicit root frames and reclaims unreachable cycles. Ordinary strings/lists retain their prior runtime representation. The collector's object lookup is linear; its worst-case traversal cost is not suitable for huge heaps. Python and Java use native managed references. Rust emits a safe-code, thread-local tracing arena with reusable slots and RAII root frames. The original v0.6 environment did not have rustc; a historical run with rustc installed reported nine successful Rust-target graph/exception cases in `test_managed_graph_exceptions.py`; the current environment lacks rustc. This does not establish broad memory-safety or performance guarantees.
+C/C++ records have separate integer and reference slots. The original iterative mark-and-sweep collector follows strong references from explicit root frames and reclaims unreachable cycles. Ordinary strings and lists retain their prior runtime representation. The collector's object lookup is linear, which limits its use with very large heaps. Python and Java use native managed references. Rust emits a safe-code, thread-local tracing arena with reusable slots and RAII root frames. A historical run with rustc reported nine successful Rust-target graph and exception cases in `test_managed_graph_exceptions.py`. Those results cover the tested cases.
 
 ### Native generics
 
@@ -148,7 +178,42 @@ C/C++ records have separate integer and reference slots; the original iterative 
 
 ### Automatic workspace discovery
 
-`--discover` scans a flat directory deterministically, recognizes six source suffix families, identifies an entry, and emits a reproducible workspace manifest. The scalar workspace linker resolves multi-file Python imports and C/C++ prototypes. Native import candidates must be unique and signature-compatible. An explicit workspace manifest can specify nested source paths or mixed-language modules. For ambiguous Python entries, use `--entry`. Discovery requires regular source files, a directory tree free of source symlinks and junctions, and an output path outside the input directory. The report records whether migration executed the generated project.
+`--discover` scans a directory tree deterministically, recognizes six source suffix families, identifies an entry, and emits a reproducible workspace manifest. Discovery requires regular source files, a directory tree free of source symlinks and junctions, and an output path outside the input directory. An explicit workspace manifest can specify mixed-language modules.
+
+Python CLI discovery supports declarative `argparse` schemas with text options,
+Boolean switches, grouped short flags, and default-value help formatting.
+Use `--discover --legacy-portable` for this standalone route. The supported
+schemas and their cross-language verification are documented in
+[Portable semantic expansion](validation/PORTABLE_SEMANTICS.md).
+
+- Python follows supported import dependencies from `--entry` or from a unique script with a top-level `if __name__ == '__main__'` guard. The portable scalar frontend supports `range(stop)`, `range(start, stop)`, and integer locals initialized to `None` and read under a matching identity check. Command-line support includes bounded ASCII decimal conversion, argument indexing, and string exit diagnostics. Argument zero uses the generated program's launch name, or `Main` for Java.
+- Repeat `--unit` with the source files of a build target to scope discovery inside a mixed-language repository. C and C++ also accept ordered, project-relative `--include-dir` paths for quoted and angle-bracket headers. Header hashes and search paths are recorded. Portable preprocessing supports whole-header guards, integer and empty macros, and branches with literal conditions, locally tracked macro state, or `__cplusplus`.
+- Java resolves explicit imports of local project classes and checks their visibility. With `--entry`, it follows local class dependencies within the entry's package source root. C# resolves class-qualified calls through supported namespaces and top-level `using` declarations for workspace namespaces. Workspace linking checks signatures and requires an acyclic call dependency graph.
+- Rust resolves out-of-line `mod name;` declarations in `name.rs` or `name/mod.rs`. Workspace code can import scalar functions from explicit `self::` and `crate::` module paths, including aliases and grouped imports. With `--entry`, discovery follows the module graph.
+
+For a Clang-checked C-to-C++ port of a selected build target, repeat `--unit` for the C translation units. The port emits a C++ file per unit, resolves project headers through the given search paths and records all input hashes. Use `--define NAME` or `--define NAME=integer` for build definitions supplied to both the source and the generated units.
+
+```sh
+python migrator.py path/to/project generated --from c --to cpp --legacy-portable --cxx-port --unit main.c --unit src/library.c --include-dir include
+```
+
+### Python scripts with the CPython runtime
+
+`--cython-script` emits a C or C++ translation unit with an executable entry point. It compiles the supplied script without executing it during migration. Build and link the output against the same CPython ABI and provide the script's runtime dependencies. This mode is useful for scripts that use Python libraries such as `argparse`. It retains CPython and is opt-in under `--legacy-portable`.
+
+```sh
+python migrator.py path/to/script.py generated.c --from python --to c --legacy-portable --cython-script
+```
+
+Use `--console-entry` with `--cython-package` to emit a launcher for a package's declared console command.
+
+```sh
+python migrator.py path/to/package generated --from python --to cpp --legacy-portable --cython-package --console-entry package.cli:main
+```
+
+Build `console.cpp` as a separate executable linked against the same CPython ABI as the generated extensions. Make the built package and its dependencies importable by that interpreter. The launcher passes arguments to the declared function through `sys.argv` and propagates its exit status.
+
+The [corpus feedback pipeline](CORPUS_PIPELINE.md#corpus-to-engine-feedback-pass) records this mode's results alongside the portable discovery results.
 
 ### Finite-domain exact verification
 

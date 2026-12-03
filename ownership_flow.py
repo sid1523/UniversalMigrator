@@ -59,9 +59,14 @@ def analyze(blocks, entry, *, state_limit=10000):
                 elif e.op in ('copy','null','unknown'):
                     if not e.dest: raise s.SemanticError('OWNERSHIP_EVENT_INVALID',repr(e))
                     p[e.dest]=p.get(e.src,'@unknown') if e.op=='copy' else '@null' if e.op=='null' else '@unknown'
+                    if e.op=='copy':
+                        v=p[e.dest]
+                        if v in a and a[v][1]=='freed':issue(name,i,'POINTER_COPY_AFTER_FREE',v)
+                        elif v=='@unknown':issue(name,i,'POINTER_VALUE_UNKNOWN',e.src);incomplete=True
                 elif e.op in ('assume_nonnull','assume_null'):
                     v=p.get(e.src,'@unknown')
                     if v=='@unknown': issue(name,i,'POINTER_VALUE_UNKNOWN',e.src); incomplete=True; continue
+                    if v in a and a[v][1]=='freed':issue(name,i,'POINTER_TEST_AFTER_FREE',v)
                     if (v!='@null')!=(e.op=='assume_nonnull'): continue
                 elif e.op in ('read','write','free','escape'):
                     v=p.get(e.src,'@unknown')

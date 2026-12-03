@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import re
 from string import Formatter
+from types import MethodType
 from typing import Any, Mapping, Sequence
 
 try:
@@ -486,7 +487,13 @@ class Adapter:
         if id not in self.OPERATIONS: self._fail(f'unknown source operation {id!r}')
         source = self.OPERATIONS[id]
         # The source-side type operands may have already been handled by semantic analysis.
-        other = target.catalog()['operations'].get(id)
+        catalog = target.catalog
+        # Built-in catalogs already own canonical rules. Read one rule directly
+        # while keeping the catalog protocol for independently supplied adapters.
+        if isinstance(catalog, MethodType) and catalog.__func__ is Adapter.catalog:
+            other = catalog.__self__.OPERATIONS.get(id)
+        else:
+            other = catalog()['operations'].get(id)
         if other is None: self._fail(f'{target.LANGUAGE} has no equivalent for {id!r}')
         for key in ('parameters','type_parameters','form','returns','effect'):
             if source[key] != other[key]: self._fail(f'incompatible semantic rule {id!r}: {key}')
@@ -588,3 +595,40 @@ class NativeAdapter(Adapter):
             'semantic_lowering': 'pure fixed-width scalar structured flow, interval-checked defined domain',
             'compiler_frontend': frontend,
         }
+
+
+# Existing module-level names are bound eagerly so imports and introspection
+# keep seeing the same methods for each language's adapter instance.
+_ADAPTER_EXPORTS = (
+    '_fail', '_result', '_combine', '_checked', '_normalize', '_ident',
+    '_expression', '_split', 'type_ref', '_type', '_entry_type', 'parse_type',
+    '_render_type', 'lower_type', 'migrate_type', '_target', 'declare_variable',
+    'declare_function', 'declare_record', 'declare_enum', 'declare_alias',
+    'catalog', 'capabilities', 'lookup_symbol', 'lookup_module', 'emit_imports',
+    'emit_operation', 'validate_catalog', 'semantic_profile',
+    'extract_scalar_functions', 'migrate_semantic_function', 'migrate_operation',
+    'extract_flow_functions', 'migrate_flow_program',
+)
+
+
+def _adapter_api(adapter):
+    return {name: getattr(adapter, name) for name in _ADAPTER_EXPORTS}
+
+
+def _adapter_cli(adapter, description):
+    import argparse
+    import json
+
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument('--catalog', action='store_true', help='print full machine-readable inventory')
+    parser.add_argument('--type', help='resolve and lower native type spelling')
+    parser.add_argument('--profile', default='portable', choices=sorted(adapter.PROFILE_ALIASES))
+    args = parser.parse_args()
+    adapter.validate_catalog()
+    if args.catalog:
+        result = adapter.catalog()
+    elif args.type:
+        result = adapter.lower_type(adapter.parse_type(args.type, profile=args.profile))
+    else:
+        result = adapter.capabilities()
+    print(json.dumps(result, indent=2, sort_keys=True))

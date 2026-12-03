@@ -26,7 +26,7 @@ def check_mode(target, module_name):
         raise Unsupported('Cython extension mode requires Cython 3.x in this Python environment')
 
 
-def compile_source(data, target, module_name, *, package_init=False):
+def compile_source(data, target, module_name, *, package_init=False, script=False):
     with TemporaryDirectory(prefix='universal-migrator-cython-') as directory:
         root = Path(directory)
         input_name = '__init__.py' if package_init else module_name.rsplit('.', 1)[-1] + '.py'
@@ -38,6 +38,8 @@ def compile_source(data, target, module_name, *, package_init=False):
         ]
         if target == 'cpp':
             command.append('--cplus')
+        if script:
+            command.extend(('--embed', '--lenient'))
         try:
             result = subprocess.run(command, cwd=root, capture_output=True, encoding='utf-8',
                                     errors='replace', timeout=120)
@@ -63,6 +65,24 @@ def translate_extension(source, target, *, module_name=None):
     return compile_source(source.read_bytes(), target, module_name, package_init=source.stem == '__init__')
 
 
+def translate_script(source, target, *, module_name=None):
+    """Generate an executable translation unit that starts the CPython runtime."""
+    source = Path(source)
+    if source.suffix != '.py' or source.stem == '__init__':
+        raise Unsupported('Cython script mode requires a Python script file')
+    require_unlinked(source)
+    module_name = source.stem if module_name is None else module_name
+    check_mode(target, module_name)
+    if '.' in module_name:
+        raise Unsupported('Cython script mode requires an unqualified module name')
+    if module_name == '__main__':
+        # CPython has already installed its bootstrap __main__ by the time
+        # Cython imports the embedded module. Use a distinct registration
+        # name so Cython can run the source as __main__.
+        module_name = 'um_embedded_main'
+    return compile_source(source.read_bytes(), target, module_name, script=True)
+
+
 def require_unlinked(path):
     metadata = path.lstat()
     junction_tag = getattr(stat, 'IO_REPARSE_TAG_MOUNT_POINT', None)
@@ -72,7 +92,7 @@ def require_unlinked(path):
     return metadata
 
 
-def migrate_package(source, output, target, *, module_name=None):
+def migrate_package(source, output, target, *, module_name=None, console_entry=None):
     """Generate extension source for all Python files in a package directory."""
     source, output = Path(source), Path(output)
     require_unlinked(source)
@@ -85,6 +105,12 @@ def migrate_package(source, output, target, *, module_name=None):
         raise FileExistsError(f'Cython package output already exists: {output}')
     package = source.name if module_name is None else module_name
     check_mode(target, package)
+    if console_entry is not None:
+        entry_module, _, entry_function = console_entry.partition(':')
+        if (not MODULE.fullmatch(entry_module) or not MODULE.fullmatch(entry_function)
+                or '.' in entry_function
+                or (entry_module != package and not entry_module.startswith(package + '.'))):
+            raise Unsupported('console entry must name a function in the generated package as module:function')
     package_path = Path(*package.split('.'))
     files, modules, resources = {}, [], []
 
@@ -130,6 +156,18 @@ def migrate_package(source, output, target, *, module_name=None):
     report = {'format': 'cython-cpython-package-v1', 'package': package,
               'target': target, 'modules': modules, 'resources': resources,
               'verification': 'not built'}
+    if console_entry is not None:
+        if not any(item['module'] == entry_module for item in modules):
+            raise Unsupported(f'console entry module is absent from the generated package: {entry_module}')
+        launcher = Path('console.c' if target == 'c' else 'console.cpp')
+        # Match the entry point protocol used by Python console script installers.
+        script = ('import re\nimport sys\nfrom importlib import import_module\n'
+                  f'entry = getattr(import_module({entry_module!r}), {entry_function!r})\n'
+                  'sys.argv[0] = re.sub(r"(-script\\.pyw|\\.exe)?$", "", sys.argv[0])\n'
+                  'sys.exit(entry())\n')
+        files[launcher] = compile_source(script.encode('utf-8'), target, 'um_package_console', script=True)
+        report['console'] = {'entry': console_entry, 'output': launcher.as_posix(),
+                             'output_sha256': sha(files[launcher])}
     files[Path('migration.json')] = json_bytes(report)
     write_new_directory(output, files)
     return report

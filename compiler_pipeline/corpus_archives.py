@@ -1,5 +1,6 @@
 """Download and inspect pinned source archives without running their contents."""
 from pathlib import Path, PurePosixPath
+from contextlib import nullcontext
 import hashlib
 import re
 import tempfile
@@ -32,27 +33,27 @@ def download(entry, cache, *, max_bytes=100*1024*1024, opener=urlopen):
             raise ValueError('cached archive is unverified or differs from recorded checksum')
         return dest,expected
     url=f'https://codeload.github.com/{name}/zip/{rev}'
-    with tempfile.NamedTemporaryFile(dir=dest.parent,delete=False) as part:
-        tmp=Path(part.name)
-        try:
+    part = tempfile.NamedTemporaryFile(dir=dest.parent, delete=False)
+    tmp = Path(part.name)
+    try:
+        with part:
             size=0
             with opener(Request(url,headers={'User-Agent':'migrator-corpus'}),timeout=45) as response:
                 while chunk:=response.read(65536):
                     size+=len(chunk)
                     if size>max_bytes: raise ValueError('archive download exceeds limit')
                     part.write(chunk)
-            part.flush()
-            digest=sha256(tmp)
-            if expected and digest!=expected: raise ValueError('archive checksum mismatch')
-            with zipfile.ZipFile(tmp) as z:
-                if not z.infolist(): raise ValueError('empty archive')
-            tmp.replace(dest)
-            return dest,digest
-        finally:
-            tmp.unlink(missing_ok=True)
+        digest=sha256(tmp)
+        if expected and digest!=expected: raise ValueError('archive checksum mismatch')
+        with zipfile.ZipFile(tmp) as z:
+            if not z.infolist(): raise ValueError('empty archive')
+        tmp.replace(dest)
+        return dest,digest
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
-def archive_entries(manifest,cache, *, max_bytes=512000, max_entries=100000):
+def archive_entries(manifest,cache, *, max_bytes=512000, max_entries=100000, in_memory=False):
     """Yield temporary regular source files from hash-verified archives, never extract arbitrary paths."""
     import json
     payload=json.loads(Path(manifest).read_text())
@@ -67,7 +68,7 @@ def archive_entries(manifest,cache, *, max_bytes=512000, max_entries=100000):
         expected=entry.get('archive_sha256')
         if not expected or not dest.is_file() or sha256(dest)!=expected:
             raise ValueError('missing or unverified archive: '+name)
-        with zipfile.ZipFile(dest) as z, tempfile.TemporaryDirectory() as temp:
+        with zipfile.ZipFile(dest) as z, (nullcontext() if in_memory else tempfile.TemporaryDirectory()) as temp:
             infos=z.infolist()
             if len(infos)>max_entries: raise ValueError('archive entry limit: '+name)
             if sum(i.file_size for i in infos)>1024*1024*1024: raise ValueError('aggregate archive size limit: '+name)
@@ -82,11 +83,14 @@ def archive_entries(manifest,cache, *, max_bytes=512000, max_entries=100000):
                 if (p.is_absolute() or '..' in p.parts or '\\' in info.filename or info.is_dir()
                         or mode not in (0,0o100000) or p.suffix.lower() not in EXTENSIONS or info.file_size>max_bytes):
                     continue
-                # A new synthetic local filename prevents archive path traversal.
-                out=Path(temp)/(str(i)+p.suffix.lower())
                 with z.open(info) as f:
                     data=f.read(max_bytes+1)
                 if len(data)>max_bytes: continue
+                if in_memory:
+                    yield name+'@'+rev,data,info.filename
+                    continue
+                # A new synthetic local filename prevents archive path traversal.
+                out=Path(temp)/(str(i)+p.suffix.lower())
                 out.write_bytes(data)
                 yield name+'@'+rev,out,info.filename
                 out.unlink(missing_ok=True)

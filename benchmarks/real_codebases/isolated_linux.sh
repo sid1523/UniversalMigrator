@@ -1,0 +1,95 @@
+#!/bin/bash
+# Run pinned workloads offline from a staged copy of the engine and an archive cache.
+# Usage: [UM_ISOLATED_DOTNET_SDK=/path/to/sdk] bash isolated_linux.sh ENGINE ARCHIVES {probe,development,holdout,custom} [feedback options]
+set -euo pipefail
+if [[ ${1:-} != __namespace ]]; then
+    if [[ $# -lt 3 || $(id -u) -ne 0 ]]; then
+        printf '%s\n' 'Use root for namespace setup and supply an engine snapshot, archive cache and mode.' >&2
+        exit 2
+    fi
+    if [[ ! -d $1 || ! -d $2 ]]; then
+        printf '%s\n' 'The engine snapshot and archive cache must be existing directories.' >&2
+        exit 2
+    fi
+    if [[ -n ${UM_ISOLATED_DOTNET_SDK:-} && ! -x $UM_ISOLATED_DOTNET_SDK/dotnet ]]; then
+        printf '%s\n' 'The optional managed SDK must contain an executable dotnet host.' >&2
+        exit 2
+    fi
+    scratch=$(mktemp -d)
+    trap 'rmdir "$scratch"' EXIT
+    timeout -k 10s 12m unshare --mount --pid --fork --kill-child --net \
+        /bin/bash "$0" __namespace "$scratch" "$@"
+    exit
+fi
+shift
+jail=$1; engine=$2; source=$3; mode=$4; shift 4
+mount --make-rprivate /
+mount -t tmpfs -o size=1500m,mode=755 tmpfs "$jail"
+for part in /usr /bin /sbin /lib /lib64; do
+    if [[ -L $part ]]; then ln -s "$(readlink "$part")" "$jail$part"
+    elif [[ -d $part ]]; then
+        mkdir "$jail$part"
+        mount --bind "$part" "$jail$part"
+        mount -o remount,bind,ro,nosuid,nodev "$jail$part"
+    fi
+done
+mkdir -p "$jail"/{etc,dev,tmp,proc,engine,scratch/inputs,toolbin}
+if [[ -n ${UM_ISOLATED_DOTNET_SDK:-} ]]; then
+    mkdir "$jail/dotnet"
+    mount --bind "$UM_ISOLATED_DOTNET_SDK" "$jail/dotnet"
+    mount -o remount,bind,ro,nosuid,nodev "$jail/dotnet"
+    ln -s /dotnet/dotnet "$jail/toolbin/dotnet"
+fi
+for config in /etc/alternatives /etc/java-17-openjdk; do
+    if [[ -d $config ]]; then
+        mkdir -p "$jail$config"
+        mount --bind "$config" "$jail$config"
+        mount -o remount,bind,ro,nosuid,nodev "$jail$config"
+    fi
+done
+if [[ -x /usr/lib/jvm/java-17-openjdk-amd64/bin/java ]]; then
+    for cmd in java javac; do
+        prefix=''
+        if [[ $cmd == javac ]]; then prefix='-J'; fi
+        printf '#!/bin/bash\nexec /usr/lib/jvm/java-17-openjdk-amd64/bin/%s %s-Xmx128m %s-XX:CompressedClassSpaceSize=32m %s-XX:ReservedCodeCacheSize=32m %s-XX:+UseSerialGC "$@"\n'             "$cmd" "$prefix" "$prefix" "$prefix" "$prefix" > "$jail/toolbin/$cmd"
+        chmod 755 "$jail/toolbin/$cmd"
+    done
+fi
+chmod 1777 "$jail/tmp" "$jail/scratch"
+mount --bind "$engine" "$jail/engine"
+mount -o remount,bind,ro,nosuid,nodev "$jail/engine"
+mount --bind "$source" "$jail/scratch/inputs"
+mount -o remount,bind,ro,nosuid,nodev "$jail/scratch/inputs"
+for file in /dev/null /dev/urandom /dev/zero; do
+    touch "$jail$file"
+    mount --bind "$file" "$jail$file"
+done
+mount -t proc -o nosuid,nodev,noexec proc "$jail/proc"
+printf 'nobody:x:65534:65534:nobody:/tmp:/bin/bash\n' > "$jail/etc/passwd"
+cd "$jail"
+ulimit -v 2500000
+ulimit -f 262144
+ulimit -n 128
+ulimit -u 128
+if [[ $mode == probe ]]; then
+    chroot . /usr/bin/setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs --bounding-set=-all /usr/bin/env -i PATH=/toolbin:/usr/bin:/bin HOME=/tmp \
+        /bin/bash -c 'test ! -e /mnt/c && test ! -w /engine && test ! -w /scratch/inputs && grep -E "^(Uid|CapEff|CapBnd|NoNewPrivs):" /proc/self/status && cat /proc/net/route && python3 --version && gcc --version | head -1 && g++ --version | head -1'
+    exit
+fi
+args=()
+if [[ $mode == holdout* ]]; then
+    args+=(--manifest /engine/benchmarks/real_codebases/holdout.json)
+fi
+if [[ $mode == *-compat ]]; then args+=(--embedded-python); fi
+if [[ $mode == custom ]]; then args+=("$@"); fi
+set +e
+chroot . /usr/bin/setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs --bounding-set=-all /usr/bin/env -i PATH=/toolbin:/usr/bin:/bin HOME=/tmp TMPDIR=/tmp \
+    DOTNET_CLI_HOME=/tmp/um-managed DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_EnableDiagnostics=0 DOTNET_NOLOGO=1 \
+    DOTNET_GENERATE_ASPNET_CERTIFICATE=false \
+    DOTNET_GCHeapHardLimit=0x18000000 DOTNET_PROCESSOR_COUNT=2 MSBUILDDISABLENODEREUSE=1 \
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/engine/verification-tools /usr/bin/python3 /engine/benchmarks/real_codebases/feedback.py /scratch/inputs /tmp/report.json \
+    --compile-discovery --stages-only --behavior /engine/benchmarks/real_codebases/discovery-workloads.json --jobs 2 "${args[@]}" >&2
+status=$?
+set -e
+if [[ -f tmp/report.json ]]; then cat tmp/report.json; fi
+exit "$status"

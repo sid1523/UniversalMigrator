@@ -147,6 +147,35 @@ print(f"{len(value)} {True if zero == 0 else 1 // zero == 0}")
         with self.assertRaisesRegex(Unsupported, 'uninitialized variable i'):
             translate(escaped, 'java', 'python', rich=True)
 
+    def test_array_updates_and_nested_continue_in_managed_foreach(self):
+        body = '''
+            long[] items = new long[] {1L, 2L, 3L};
+            FILL(items, 5L);
+            items[0] = 1L;
+            COPY(items, 0, items, 1, 2);
+            long total = 0L;
+            FOREACH {
+                long index = 0L;
+                while (index < 2L) {
+                    index += 1L;
+                    if (index == 1L) continue;
+                    total += item;
+                }
+                if (item == 1L) continue;
+                total += 10L;
+            }
+            PRINT(total);
+        '''
+        java = body.replace('FILL', 'Arrays.fill').replace('COPY', 'System.arraycopy')
+        java = java.replace('FOREACH', 'for (long item : items)').replace('PRINT', 'System.out.println')
+        java = 'import java.util.Arrays; public class Main { public static void main(String[] args) {' + java + '}}'
+        csharp = body.replace('FILL', 'Array.Fill').replace('COPY', 'Array.Copy')
+        csharp = 'using System;' + csharp.replace('FOREACH', 'foreach (long item in items)').replace('PRINT', 'Console.WriteLine')
+        for language, source in (('java', java), ('csharp', csharp)):
+            with self.subTest(language=language):
+                generated = translate(source, language, 'python', rich=True)
+                self.assertEqual(execute('python', generated), '17\n')
+
     def test_long_decimal_literals_match_with_and_without_optimization(self):
         digits = '0' * 5000 + '42'
         source = f'public class Main {{ public static void main(String[] args) {{ System.out.println(Long.parseLong("{digits}")); }} }}'

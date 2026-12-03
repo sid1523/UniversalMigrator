@@ -47,15 +47,19 @@ def dependency_graph(program, deps):
 def invalidated(previous, current):
     old, new = previous['fingerprints'], current['fingerprints']
     changed = {n for n in old.keys() | new.keys() if old.get(n) != new.get(n)}
-    graph = {}
+    callers = {}
     for snapshot in (previous, current):
-        for n, edges in snapshot['calls'].items():
-            graph.setdefault(n, set()).update(edges)
-    while True:
-        extra = {n for n, edges in graph.items() if edges & changed} - changed
-        if not extra:
-            return sorted(changed)
-        changed |= extra
+        for caller, edges in snapshot['calls'].items():
+            for callee in edges:
+                callers.setdefault(callee, set()).add(caller)
+    pending = list(changed)
+    while pending:
+        callee = pending.pop()
+        for caller in callers.get(callee, ()):
+            if caller not in changed:
+                changed.add(caller)
+                pending.append(caller)
+    return sorted(changed)
 
 
 def analyze(program):

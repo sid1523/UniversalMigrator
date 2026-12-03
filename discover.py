@@ -1,27 +1,22 @@
 """Deterministic discovery of scalar workspaces without source execution."""
 
+import ast
 import os
-import stat
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
 from advanced import require
+from migration_io import is_linked, source_path
 from project import MODULE_NAME
-from workspace import SUFFIX, _migrate_workspace, package_initializers, python_imports, read_unit
+from workspace import (SUFFIX, _migrate_workspace, native_include_dirs, package_initializers, python_imports,
+                       read_unit, rust_module_files)
 
 LANGUAGE_BY_SUFFIX = {suffix: lang for lang, suffixes in SUFFIX.items() for suffix in suffixes}
 
 
-def _linked(path):
-    metadata = path.lstat()
-    return stat.S_ISLNK(metadata.st_mode) or (
-        getattr(metadata, 'st_reparse_tag', 0) == getattr(stat, 'IO_REPARSE_TAG_MOUNT_POINT', -1)
-    )
-
-
 def _source_root(root):
     path = Path(root)
-    require(path.is_dir() and not _linked(path), 'discovery requires a non-linked directory')
+    require(path.is_dir() and not is_linked(path.lstat()), 'discovery requires a non-linked directory')
     return path.resolve()
 
 
@@ -63,13 +58,13 @@ def _source_files(root):
         base = Path(base)
         dirs[:] = sorted(name for name in dirs if name not in {'.git', '__pycache__'})
         for name in dirs:
-            require(not _linked(base / name), f'linked directory unsupported: {name}')
+            require(not is_linked((base / name).lstat()), f'linked directory unsupported: {name}')
         for filename in sorted(names):
             path = base / filename
             language = LANGUAGE_BY_SUFFIX.get(path.suffix)
             if language is None:
                 continue
-            require(not _linked(path) and path.is_file(), f'source must be a regular non-linked file: {filename}')
+            require(not is_linked(path.lstat()) and path.is_file(), f'source must be a regular non-linked file: {filename}')
             yield path.relative_to(root), language
 
 
@@ -93,34 +88,142 @@ def _python_dependencies(root, files, chosen):
         name = pending.pop()
         if name in units:
             continue
-        require(name in files, f'unresolved Python module {name}; expected a supported source file in {root.name}')
+        require(name in files, f'unresolved Python module {name}; module imports require a supported source file in {root.name}')
         relative = files[name]
         raw, unit = read_unit(root / relative, 'python', label=relative)
+        require(not (set(getattr(unit,'runtime_imports',{}).values()) & files.keys()),
+                'local module shadows a mapped runtime import')
         units[name] = raw, unit
         dependencies = {module for module, _ in python_imports(unit, name, relative).values()}
+        dependencies.update(getattr(unit,'module_dependencies',()))
         dependencies.update(package_initializers(name, files))
         pending.extend(sorted(dependencies, reverse=True))
     return units
 
 
-def _discover(root, lang, entry):
+def _rust_dependencies(root, files, chosen):
+    units = {}
+    paths = {path: name for name, path in files.items()}
+    pending = [chosen]
+    while pending:
+        name = pending.pop()
+        if name in units:
+            continue
+        relative = files[name]
+        raw, unit = read_unit(root / relative, 'rust', label=relative)
+        units[name] = raw, unit
+        children = rust_module_files(relative, name == chosen, unit.rust_children, paths)
+        pending.extend(reversed(children.values()))
+    return units
+
+
+def _java_dependencies(root, files, chosen):
+    """Follow local static calls and single-type imports from one Java source root."""
+    paths = {path: name for name, path in files.items()}
+    relative = PurePosixPath(files[chosen])
+    raw, entry = read_unit(root / relative, 'java', label=relative)
+    package = tuple(entry.namespace.split('.')) if entry.namespace else ()
+    parent = relative.parent.parts
+    require(not package or parent[-len(package):] == package,
+            f'Java package path does not match its declaration: {relative}')
+    source_root = PurePosixPath(*(parent[:-len(package)] if package else parent))
+    pending = [chosen]
+    loaded = {chosen: (raw, entry)}
+    units = {}
+    while pending:
+        name = pending.pop()
+        if name in units:
+            continue
+        relative = files[name]
+        raw, unit = loaded.pop(name) if name in loaded else read_unit(root / relative, 'java', label=relative)
+        units[name] = raw, unit
+        dependencies = set(unit.java_imports.items())
+        dependencies.update((owner, unit.java_imports.get(owner, unit.namespace))
+                            for owner, _ in unit.static_calls.values())
+        for owner, namespace in sorted(dependencies, reverse=True):
+            path = source_root.joinpath(*namespace.split('.'), owner + '.java').as_posix()
+            require(path in paths, f'unresolved Java class {namespace}.{owner} from {relative}')
+            candidate = paths[path]
+            if candidate not in units and candidate not in loaded:
+                data, parsed = read_unit(root / path, 'java', label=path)
+                require((parsed.namespace, parsed.class_name) == (namespace, owner),
+                        f'Java declaration does not match {namespace}.{owner} in {path}')
+                loaded[candidate] = data, parsed
+            pending.append(candidate)
+    return units
+
+
+def _python_main_guard(path):
+    try:
+        tree = ast.parse(path.read_bytes())
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    for statement in tree.body:
+        if not isinstance(statement, ast.If) or not isinstance(statement.test, ast.Compare):
+            continue
+        test = statement.test
+        if (isinstance(test.left, ast.Name) and test.left.id == '__name__'
+                and len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq)
+                and isinstance(test.comparators[0], ast.Constant) and test.comparators[0].value == '__main__'):
+            return True
+    return False
+
+
+def guarded_python_entries(root, paths):
+    """Find importable script paths with a conventional top-level main guard."""
+    return [path for path, language in paths if language == 'python' and path.name != '__init__.py'
+            and all(MODULE_NAME.fullmatch(part) for part in path.with_suffix('').parts)
+            and _python_main_guard(root / path)]
+
+
+def _discover_units(root, lang, entry, *, source_paths=(), include_dirs=()):
     require(lang in SUFFIX, 'unknown source language')
+    require(not include_dirs or lang in ('c', 'cpp'), 'include directories require a C or C++ workspace')
+    directories = native_include_dirs(root, include_dirs)
+    if source_paths:
+        seen = set()
+        paths = [(source_path(root, name, SUFFIX[lang], seen).relative_to(root), lang) for name in source_paths]
+        paths.sort()
+    else:
+        paths = list(_source_files(root))
+    automatic_python = False
+    if lang == 'python' and entry is None:
+        guards = guarded_python_entries(root, paths)
+        if len(guards) == 1:
+            entry = guards[0].as_posix()
+            automatic_python = True
     files = {}
     python_entry = lang == 'python' and entry is not None
-    for relative, language in _source_files(root):
-        if python_entry and language != lang:
+    scoped_entry = entry is not None and lang in ('python', 'rust', 'java')
+    for relative, language in paths:
+        if scoped_entry and language != lang:
             continue
         require(language == lang, f'mixed-language discovery requires explicit workspace manifest: {relative.as_posix()}')
+        if python_entry and relative.as_posix() != entry:
+            parts = relative.with_suffix('').parts
+            if any(not MODULE_NAME.fullmatch(part) for part in parts):
+                continue
         name = _module_name(relative, lang)
         require(name not in files, f'duplicate module name {name}: {files.get(name)} and {relative.as_posix()}')
         files[name] = relative.as_posix()
     require(files, 'no supported source files')
-    require(lang != 'csharp' or len(files) == 1, 'C# workspaces currently support one source file')
     chosen = _entry_name(files, entry) if entry is not None else None
     if python_entry:
         units = _python_dependencies(root, files, chosen)
+        if automatic_python:
+            require(units[chosen][1].guarded_main is not None, 'automatically selected Python guard disappeared')
+    elif scoped_entry and lang == 'rust':
+        units = _rust_dependencies(root, files, chosen)
+    elif scoped_entry and lang == 'java':
+        units = _java_dependencies(root, files, chosen)
     else:
-        units = {name: read_unit(root / relative, lang, label=relative) for name, relative in files.items()}
+        headers = {}
+        units = {name: read_unit(root / relative, lang, label=relative, root=root, headers=headers, include_dirs=directories)
+                 for name, relative in files.items()}
+    return files, chosen, units
+
+
+def _discovery_manifest(lang, files, chosen, units, *, include_dirs=()):
     if chosen is None:
         chosen = _find_entry(units, lang)
     elif lang != 'python':
@@ -145,16 +248,24 @@ def _discover(root, lang, entry):
         if imports:
             spec['imports'] = imports
         modules[name] = spec
-    return {'entry': chosen, 'modules': modules}, units
-
-
-def discover(root, lang, entry=None):
-    manifest, _ = _discover(_source_root(root), lang, entry)
+    manifest = {'entry': chosen, 'modules': modules}
+    if include_dirs:
+        manifest['include_dirs'] = list(include_dirs)
     return manifest
 
 
-def migrate_discovered(root, output, target, lang, *, entry=None, optimize_ir=True):
+def _discover(root, lang, entry, *, source_paths=(), include_dirs=()):
+    files, chosen, units = _discover_units(root, lang, entry, source_paths=source_paths, include_dirs=include_dirs)
+    return _discovery_manifest(lang, files, chosen, units, include_dirs=include_dirs), units
+
+
+def discover(root, lang, entry=None, *, source_paths=(), include_dirs=()):
+    manifest, _ = _discover(_source_root(root), lang, entry, source_paths=source_paths, include_dirs=include_dirs)
+    return manifest
+
+
+def migrate_discovered(root, output, target, lang, *, entry=None, optimize_ir=True, source_paths=(), include_dirs=()):
     root, output = _source_root(root), Path(output)
     require(not output.resolve().is_relative_to(root), 'discovered output must be outside source tree')
-    manifest, units = _discover(root, lang, entry)
+    manifest, units = _discover(root, lang, entry, source_paths=source_paths, include_dirs=include_dirs)
     return _migrate_workspace(root, manifest, output, target, lang, optimize_ir, discovered_units=units)

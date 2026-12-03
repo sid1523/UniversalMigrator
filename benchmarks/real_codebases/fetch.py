@@ -58,8 +58,9 @@ def fetch(entry, cache):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cache', type=Path, help='directory for upstream zip files')
+    parser.add_argument('--corpus', type=Path, default=CORPUS, help='manifest of pinned upstream repositories')
     args = parser.parse_args()
-    entries = json.loads(CORPUS.read_text(encoding='utf-8'))
+    entries = json.loads(args.corpus.read_text(encoding='utf-8'))
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(lambda entry: fetch(entry, args.cache), entries))
 

@@ -5,6 +5,7 @@ operations make the report incomplete, never authorize a migration. Object names
 are allocation sites, not unique dynamic allocations.
 """
 from collections import defaultdict
+from heapq import heappop, heappush
 
 UNKNOWN = '$external'
 
@@ -23,48 +24,124 @@ def solve(constraints, *, escapes=(), limit=1000):
     points = defaultdict(set)
     memory = defaultdict(set)
     escaped = set()
+    escape_step = len(constraints)
+    escape_roots = set(escapes)
+    escape_values = escape_roots.copy()
+    escape_memory = {UNKNOWN}
+    point_users = None
+    memory_loads = defaultdict(set)
     for op, a, b in constraints:
         if op not in ('addr', 'copy', 'load', 'store'):
             raise ValueError('invalid inclusion constraint')
         points[a]
         if op != 'addr':
             points[b]
+    for value in escapes:
+        points[value]
+    memory[UNKNOWN]
+
+    # Keep the input order within each sweep. Changes wake only readers of the
+    # changed fact. Readers already visited this sweep run in the next one.
+    current = []
+    following = []
+    queued = set()
+    position = -1
+    dense = True
+
+    def wake(index):
+        if point_users is None or (dense and index > position):
+            return
+        if index not in queued:
+            heappush(current if index > position else following, index)
+            queued.add(index)
+
+    def scheduled():
+        while current:
+            yield heappop(current)
+
     def expanded(values):
         return objects if UNKNOWN in values else values
+
     def add(target, values):
         old = len(target)
         target.update(values)
         return len(target) != old
+
+    def add_points(value, sites):
+        if not add(points[value], sites):
+            return False
+        if point_users is not None:
+            for index in point_users.get(value, ()):
+                wake(index)
+        if value in escape_roots:
+            escape_values.add(value)
+            wake(escape_step)
+        return True
+
+    def propagate_escapes():
+        pending = set()
+        for value in escape_values:
+            pending.update(expanded(points[value]))
+        for site in escape_memory:
+            pending.update(expanded(memory[site]))
+        escape_values.clear()
+        escape_memory.clear()
+        pending.difference_update(escaped)
+        changed = bool(pending)
+        while pending:
+            site = pending.pop()
+            escaped.add(site)
+            pending.update(expanded(memory[site]) - escaped)
+            for index in memory_loads.get(site, ()):
+                wake(index)
+        return changed
+
     for iteration in range(1, limit + 1):
+        # Short solves skip the watch index. For a longer solve, visit every
+        # constraint once to seed the index before switching to the worklist.
+        if iteration == 3:
+            point_users = defaultdict(list)
+            for index, (op, a, b) in enumerate(constraints):
+                if op != 'addr':
+                    point_users[b].append(index)
+                if op == 'store' and a != b:
+                    point_users[a].append(index)
         changed = False
-        for op, a, b in constraints:
+        steps = range(escape_step + 1) if dense else scheduled()
+        for position in steps:
+            queued.discard(position)
+            if position == escape_step:
+                changed |= propagate_escapes()
+                continue
+            op, a, b = constraints[position]
             if op == 'addr':
-                changed |= add(points[a], {b})
+                changed |= add_points(a, {b})
             elif op == 'copy':
-                changed |= add(points[a], points[b])
+                changed |= add_points(a, points[b])
             elif op == 'load':
-                for obj in sorted(expanded(points[b])):
-                    changed |= add(points[a], memory[obj])
-                    if obj == UNKNOWN or obj in escaped:
-                        changed |= add(points[a], {UNKNOWN})
+                # Snapshot the address set in case a load writes back into its pointer.
+                for site in tuple(expanded(points[b])):
+                    if point_users is not None:
+                        memory_loads[site].add(position)
+                    changed |= add_points(a, memory[site])
+                    if site == UNKNOWN or site in escaped:
+                        changed |= add_points(a, {UNKNOWN})
             else:
-                for obj in sorted(expanded(points[a])):
-                    changed |= add(memory[obj], points[b])
-        # An external pointer may observe values stored into an escaped object.
-        changed |= add(escaped, expanded(memory[UNKNOWN]))
-        for v in escapes:
-            changed |= add(escaped, expanded(points[v]))
-        while True:
-            more = set().union(*(expanded(memory[o]) for o in escaped)) - escaped
-            if not more:
-                break
-            escaped.update(more)
-            changed = True
+                for site in expanded(points[a]):
+                    if add(memory[site], points[b]):
+                        changed = True
+                        for index in memory_loads.get(site, ()):
+                            wake(index)
+                        if site == UNKNOWN or site in escaped:
+                            escape_memory.add(site)
+                            wake(escape_step)
         if not changed:
             return {'status': 'FIXPOINT', 'iterations': iteration,
                     'points_to': {v: sorted(expanded(p)) for v, p in sorted(points.items())},
                     'memory': {v: sorted(expanded(p)) for v, p in sorted(memory.items())},
                     'escaping_sites': sorted(escaped - {UNKNOWN}), 'authorization': False}
+        current, following = following, current
+        dense = iteration < 3
     return {'status': 'LIMIT_REACHED', 'authorization': False}
 
 

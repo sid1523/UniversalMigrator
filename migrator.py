@@ -1,16 +1,45 @@
 """Offline source-to-source migration. Built-in modes use the standard library."""
 import argparse
 import sys
+from importlib import import_module as _import_module
 from pathlib import Path
-from frontend import Parser, Unsupported
-from semantic import IR
-from backend import Emit, PythonEmit
-from optimizer import optimize
-from rich import translate_modules
-from project import migrate_project
-from brace import translate_brace
+from frontend import Unsupported
 from migration_io import write_new_file
+
 LANGS=('python','c','cpp','java','rust','csharp')
+_COMMAND_MODULES = {
+    'repository': 'repository_engine.cli',
+    'framework': 'framework_migration',
+    'memory-compat': 'compiler_pipeline.memory_compat',
+    'collect': 'compiler_pipeline.collect',
+    'corpus': 'compiler_pipeline.corpus',
+    'thinlto': 'compiler_pipeline.thinlto',
+    'mixed': 'compiler_pipeline.mixed',
+    'analyze': 'compiler_pipeline.cli',
+    'native': 'native_cli',
+}
+_COMPAT_EXPORTS = {
+    'Parser': 'frontend', 'IR': 'semantic', 'Emit': 'backend', 'PythonEmit': 'backend',
+    'optimize': 'optimizer', 'translate_modules': 'rich', 'migrate_project': 'project',
+    'translate_brace': 'brace',
+}
+__all__ = [
+    'LANGS', 'Path', 'Unsupported', 'argparse', 'main', 'sys', 'translate', 'translate_legacy',
+    'write_new_file', *_COMPAT_EXPORTS,
+]
+
+
+def __getattr__(name):
+    module = _COMPAT_EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+    value = getattr(_import_module(module), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(globals().keys() | _COMPAT_EXPORTS.keys())
 
 
 def _translate_typed(source, source_lang, target, optimize_ir):
@@ -18,7 +47,9 @@ def _translate_typed(source, source_lang, target, optimize_ir):
         from csharp import translate_csharp
         return translate_csharp(source, target, optimize_ir=optimize_ir)
     if source_lang == 'python':
+        from rich import translate_modules
         return translate_modules({'entry': source}, 'entry', target, optimize_ir=optimize_ir)
+    from brace import translate_brace
     return translate_brace(source, source_lang, target, optimize_ir=optimize_ir)
 
 
@@ -50,6 +81,11 @@ def translate_legacy(source, source_lang, target, *, optimize_ir=True, rich=Fals
     if source_lang == 'csharp':
         return _translate_typed(source, source_lang, target, optimize_ir)
     if scalar:
+        from backend import Emit, PythonEmit
+        from frontend import Parser
+        from optimizer import optimize
+        from semantic import IR
+
         ir = IR(Parser(source, source_lang).program())
         if optimize_ir:
             optimize(ir)
@@ -85,27 +121,8 @@ def translate(source, source_lang, target, *, optimize_ir=True, rich=False,
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] == 'memory-compat':
-        from compiler_pipeline.memory_compat import main as memory_compat_main
-        return memory_compat_main(argv[1:])
-    if argv and argv[0] == 'collect':
-        from compiler_pipeline.collect import main as collect_main
-        return collect_main(argv[1:])
-    if argv and argv[0] == 'corpus':
-        from compiler_pipeline.corpus import main as corpus_main
-        return corpus_main(argv[1:])
-    if argv and argv[0] == 'thinlto':
-        from compiler_pipeline.thinlto import main as thinlto_main
-        return thinlto_main(argv[1:])
-    if argv and argv[0] == 'mixed':
-        from compiler_pipeline.mixed import main as mixed_main
-        return mixed_main(argv[1:])
-    if argv and argv[0] == 'analyze':
-        from compiler_pipeline.cli import main as analyze_main
-        return analyze_main(argv[1:])
-    if argv and argv[0] == 'native':
-        from native_cli import main as native_main
-        return native_main(argv[1:])
+    if argv and (module := _COMMAND_MODULES.get(argv[0])):
+        return _import_module(module).main(argv[1:])
     p = argparse.ArgumentParser(description=__doc__,
                                 epilog='Use "%(prog)s native --help" for compiler-backed systems migration.')
     p.add_argument('source', type=Path, help='source file, manifest, or directory for --discover')
@@ -122,50 +139,70 @@ def main(argv=None):
     modes.add_argument('--cxx-port', action='store_true', help='port a C translation unit to Clang-checked C++17')
     modes.add_argument('--cython', action='store_true', help='compile Python to C or C++ extension source using Cython')
     modes.add_argument('--cython-package', action='store_true', help='compile an explicit Python package tree using Cython')
+    modes.add_argument('--cython-script', action='store_true', help='compile a Python script to C/C++ using the CPython runtime')
     modes.add_argument('--csharp-tasks', action='store_true', help='lower sequential C# console Tasks to Python')
     p.add_argument('--legacy-portable', action='store_true',
                    help='explicitly opt into unverified legacy translation semantics')
     p.add_argument('--no-opt', action='store_true', help='disable scalar IR optimization')
     p.add_argument('--entry', help='entry module or relative source path for --discover')
+    p.add_argument('--unit', action='append', default=[], help='project-relative source file in the discovered build target')
+    p.add_argument('--include-dir', action='append', default=[], help='project-relative C/C++ header search directory for --discover')
+    p.add_argument('--define', action='append', default=[], help='C++ project port definition, NAME or NAME=integer')
     p.add_argument('--module-name', help='qualified module or package name for the Cython modes')
+    p.add_argument('--console-entry', help='package console entry as module:function for --cython-package')
     a = p.parse_args(argv)
     try:
         if a.legacy_portable:
             print('warning: legacy portable semantics; source equivalence is not established', file=sys.stderr)
         elif any((a.scalar, a.rich, a.advanced, a.project, a.workspace, a.discover,
-                  a.cxx_port, a.cython, a.cython_package, a.csharp_tasks)):
+                  a.cxx_port, a.cython, a.cython_package, a.cython_script, a.csharp_tasks)):
             raise Unsupported('SEMANTIC_PATH_UNAVAILABLE: this mode requires --legacy-portable')
-        if (a.advanced or a.cython or a.cython_package or a.csharp_tasks) and a.no_opt:
+        if (a.advanced or a.cython or a.cython_package or a.cython_script or a.csharp_tasks) and a.no_opt:
             raise Unsupported('--no-opt applies to scalar modes')
         if a.entry is not None and not a.discover:
             raise Unsupported('--entry is only for discovery')
-        if a.module_name is not None and not (a.cython or a.cython_package):
+        if a.unit and not (a.discover or a.cxx_port):
+            raise Unsupported('--unit requires discovery or C++ project porting')
+        if a.include_dir and not ((a.discover and a.source_lang in ('c', 'cpp')) or (a.cxx_port and a.unit)):
+            raise Unsupported('--include-dir requires a C/C++ workspace')
+        if a.define and not (a.cxx_port and a.unit):
+            raise Unsupported('--define requires a C++ project port with explicit units')
+        if a.module_name is not None and not (a.cython or a.cython_package or a.cython_script):
             raise Unsupported('--module-name requires a Cython mode')
-        if a.cython or a.cython_package:
+        if a.console_entry is not None and not a.cython_package:
+            raise Unsupported('--console-entry requires --cython-package')
+        if a.cython or a.cython_package or a.cython_script:
             if a.source_lang != 'python':
-                raise Unsupported('Cython extension mode requires Python input')
+                raise Unsupported('Cython modes require Python input')
             if a.cython_package:
                 from cython_backend import migrate_package
-                migrate_package(a.source, a.output, a.target, module_name=a.module_name)
+                migrate_package(a.source, a.output, a.target, module_name=a.module_name,
+                                console_entry=a.console_entry)
             else:
-                from cython_backend import translate_extension
-                code = translate_extension(a.source, a.target, module_name=a.module_name)
+                from cython_backend import translate_extension, translate_script
+                compile_file = translate_script if a.cython_script else translate_extension
+                code = compile_file(a.source, a.target, module_name=a.module_name)
                 write_new_file(a.output, code)
         elif a.discover:
             from discover import migrate_discovered
-            migrate_discovered(a.source, a.output, a.target, a.source_lang, entry=a.entry, optimize_ir=not a.no_opt)
+            migrate_discovered(a.source, a.output, a.target, a.source_lang, entry=a.entry, optimize_ir=not a.no_opt,
+                               source_paths=a.unit, include_dirs=a.include_dir)
         elif a.workspace:
             from workspace import migrate_workspace
             migrate_workspace(a.source, a.output, a.target, a.source_lang, optimize_ir=not a.no_opt)
         elif a.project:
             if a.source_lang != 'python':
                 raise Unsupported('project linking supports Python only')
+            from project import migrate_project
             migrate_project(a.source, a.output, a.target, optimize_ir=not a.no_opt)
         elif a.cxx_port:
             if (a.source_lang, a.target) != ('c', 'cpp') or a.no_opt:
                 raise Unsupported('--cxx-port requires --from c --to cpp and uses Clang validation')
-            from cxx_port import translate_cxx
-            write_new_file(a.output, translate_cxx(a.source))
+            from cxx_port import migrate_cxx_workspace, translate_cxx
+            if a.unit:
+                migrate_cxx_workspace(a.source, a.output, a.unit, include_dirs=a.include_dir, defines=a.define)
+            else:
+                write_new_file(a.output, translate_cxx(a.source))
         else:
             source = a.source.read_bytes().decode('utf-8-sig')
             code = translate(source, a.source_lang, a.target, rich=a.rich, advanced=a.advanced,

@@ -1,6 +1,7 @@
 """Bounded six-language source inventory. Lexical candidates are not semantic bindings."""
 import argparse
 import ast
+import builtins
 from collections import Counter, defaultdict
 import hashlib
 import json
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import zipfile
 from adapter_catalogs import c, cpp, rust
 
@@ -37,13 +39,37 @@ def python_scan(text):
             return parent + '.' + n.attr if parent else None
         return None
     for n in ast.walk(tree):
-        if isinstance(n,ast.Call): calls[name(n.func) or '<dynamic>'] += 1
+        if isinstance(n, ast.Import):
+            for alias in n.names: features['import:' + alias.name] += 1
+        elif isinstance(n, ast.ImportFrom):
+            features['import:' + '.' * n.level + (n.module or '')] += 1
+        if isinstance(n, ast.Call):
+            symbol = name(n.func) or '<dynamic>'
+            calls[symbol] += 1
+            if isinstance(n.func, ast.Name) and callable(getattr(builtins, symbol, None)):
+                features['builtin_candidate:' + symbol] += 1
+    for feature, count in list(features.items()):
+        if feature.startswith('import:'):
+            module = feature.removeprefix('import:').split('.')[0]
+            if module in sys.stdlib_module_names:
+                features['stdlib_import:' + module] += count
     return features, calls, 'python_ast_unresolved'
 
 
 CALL = re.compile(r'(?<![\w.])([A-Za-z_][\w]*(?:(?:\s*::\s*|\s*\.\s*|\s*->\s*)[A-Za-z_][\w]*)*)\s*(!\s*)?\(')
 NONCALLS = {'if','else','for','while','switch','catch','return','sizeof','alignof','typeof','match','loop','with','using','lock','synchronized','assert','do','fn','foreach'}
 FEATURES = {'pointer':'->','scope':'::','array':'[','generic_candidate':'<','lambda':'=>','preprocessor':'#','exception':'throw','async':'async','await':'await','unsafe':'unsafe','allocation':'new','trait':'trait','template':'template','attribute_candidate':'@','interpolation_candidate':'$'}
+NATIVE_IMPORT = {
+    'java': re.compile(r'(?m)^\s*import\s+(?:static\s+)?([\w.]+(?:\.\*)?)\s*;'),
+    'csharp': re.compile(r'(?m)^\s*(?:global\s+)?using\s+(?:static\s+)?([\w.]+)\s*;'),
+    'rust': re.compile(r'(?m)^\s*(?:pub\s+)?(?:use|extern\s+crate)\s+(\w+)'),
+}
+DATA_STRUCTURES = {
+    'cpp': r'\bstd\s*::\s*(vector|array|map|unordered_map|set|unordered_set|string|unique_ptr|shared_ptr)\b',
+    'java': r'\b(ArrayList|List|Map|HashMap|Set|HashSet|ArrayDeque|StringBuilder|Optional)\s*(?=<|\[)',
+    'csharp': r'\b(List|IList|Dictionary|IDictionary|HashSet|Queue|IEnumerable|Span|Memory)\s*(?=<|\[)',
+    'rust': r'\b(Vec|HashMap|HashSet|BTreeMap|VecDeque|Box|Option|Result|String)\s*(?=<|::)',
+}
 
 
 def lexical_scan(language, text):
@@ -54,9 +80,17 @@ def lexical_scan(language, text):
     for token, value in lex(text, get_lexer_by_name(LEXERS[language], stripnl=False)):
         if token in String: features['string_token'] += 1
         if token in Comment.Preproc: features['preprocessor_token'] += 1
+        if language in ('c', 'cpp') and token in Comment.PreprocFile:
+            features['include:' + value] += 1
         if token in Error: features['lexer_error'] += 1
         parts.append(' ' * len(value) if token in Comment or token in String else value)
     clean = ''.join(parts)
+    if language in NATIVE_IMPORT:
+        for module in NATIVE_IMPORT[language].findall(clean):
+            features['import:' + module] += 1
+    if language in DATA_STRUCTURES:
+        for structure in re.findall(DATA_STRUCTURES[language], clean):
+            features['type_candidate:' + structure] += 1
     for k, v in FEATURES.items():
         count = len(re.findall(r'\b'+re.escape(v)+r'\b',clean)) if v.isalpha() else clean.count(v)
         if count: features[k] += count
@@ -83,7 +117,10 @@ def lexical_scan(language, text):
 
 
 def scan_file(path, language, *, semantic=False):
-    data = path.read_bytes()
+    return scan_bytes(path.read_bytes(), language, semantic_path=path if semantic else None)
+
+
+def scan_bytes(data, language, *, semantic_path=None):
     if language=='python':
         import io, tokenize
         encoding,_=tokenize.detect_encoding(io.BytesIO(data).readline)
@@ -93,9 +130,9 @@ def scan_file(path, language, *, semantic=False):
     call_groups=None
     if language == 'python':
         features,calls,mode = python_scan(text)
-    elif semantic and language in ('c','cpp'):
+    elif semantic_path is not None and language in ('c','cpp'):
         from compiler_pipeline.api_inventory import inventory
-        result = inventory(path,language,trusted=True)
+        result = inventory(semantic_path,language,trusted=True)
         if result['status'] != 'COMPILER_AST_INVENTORY':
             features,calls,mode = lexical_scan(language,text)
             mode = 'compiler_rejected_lexical_candidates'
@@ -115,7 +152,7 @@ def scan_entries(entries, *, semantic=False, max_files=10000, max_bytes=512000):
     sources, failures = [], []
     repos = defaultdict(set)
     mode_origins=defaultdict(set)
-    file_presence=Counter(); origin_presence=defaultdict(set)
+    file_presence=Counter(); origin_presence=defaultdict(set); examples=defaultdict(list)
     attempted = 0
     from itertools import islice
     def bounded_entries():
@@ -128,12 +165,19 @@ def scan_entries(entries, *, semantic=False, max_files=10000, max_bytes=512000):
             yield entry
     for origin, path, relative in bounded_entries():
         attempted += 1
-        language = EXTENSIONS.get(path.suffix.lower())
+        in_memory = isinstance(path, bytes)
+        suffix = Path(relative).suffix if in_memory else path.suffix
+        language = EXTENSIONS.get(suffix.lower())
         if not language: continue
         try:
-            if path.is_symlink() or not path.is_file() or path.stat().st_size > max_bytes:
-                raise ValueError('symlink, missing file, or size limit')
-            row = scan_file(path,language,semantic=semantic)
+            if in_memory:
+                if semantic or len(path) > max_bytes:
+                    raise ValueError('in-memory source requires a bounded non-semantic scan')
+                row = scan_bytes(path, language)
+            else:
+                if path.is_symlink() or not path.is_file() or path.stat().st_size > max_bytes:
+                    raise ValueError('symlink, missing file, or size limit')
+                row = scan_file(path,language,semantic=semantic)
         except (OSError,ValueError,ImportError,SyntaxError,RuntimeError,RecursionError,LookupError,subprocess.TimeoutExpired) as error:
             failures.append({'origin':origin,'path':relative,'reason':str(error)[:300]}); continue
         repos[language].add(origin)
@@ -145,8 +189,10 @@ def scan_entries(entries, *, semantic=False, max_files=10000, max_bytes=512000):
         for group in groups:
             binding,k,v=group['binding'],group['symbol'],group['count']
             key=(language,row['mode'],binding or 'unresolved_candidate',k); totals[key]+=v; file_presence[key]+=1; origin_presence[key].add(origin)
+            if len(examples[key]) < 5:
+                examples[key].append({'origin':origin,'path':relative,'count':v})
     ranked = [{'language':l,'mode':m,'symbol':s,'binding':b,'count':n,'file_presence':file_presence[l,m,b,s],'origin_presence':len(origin_presence[l,m,b,s]),'file_denominator':modes[l,m],'origin_denominator':len(mode_origins[l,m]),'catalog_candidates':candidates(l,s),
-               'coverage':'catalog_candidate' if candidates(l,s) else 'no_exact_catalog_symbol'}
+               'coverage':'catalog_candidate' if candidates(l,s) else 'no_exact_catalog_symbol','examples':examples[l,m,b,s]}
               for (l,m,b,s),n in sorted(totals.items(), key=lambda kv:(-kv[1],kv[0]))]
     return {'schema':1,'attempted':attempted,'scanned':len(sources),'failed':len(failures),'files':sources,'failures':failures,
             'origins_by_language':{l:len(repos[l]) for l in sorted(set(EXTENSIONS.values()))},

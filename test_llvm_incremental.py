@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from compiler_pipeline import llvm_analyses, mixed, points_to
+from compiler_pipeline.smt import find_z3_library
 
 
 class InclusionTests(unittest.TestCase):
@@ -25,6 +26,24 @@ class InclusionTests(unittest.TestCase):
         self.assertIn(points_to.UNKNOWN,result['points_to']['q'])
         self.assertEqual(points_to.solve(constraints,limit=1)['status'],'LIMIT_REACHED')
 
+    def test_late_escape_invalidates_an_earlier_load(self):
+        constraints = [
+            ('load', 'observed', 'slot'), ('store', 'slot', 'child'),
+            ('store', 'child', 'leaf'), ('copy', 'argument', 'seed'),
+            ('addr', 'slot', 'S'), ('addr', 'child', 'C'), ('addr', 'leaf', 'L'),
+            ('copy', 'seed', 'slot'),
+        ]
+        escapes = ['argument', 'unbound']
+        partial = points_to.solve(constraints, escapes=escapes, limit=3)
+        self.assertEqual(partial, {'status': 'LIMIT_REACHED', 'authorization': False})
+        result = points_to.solve(constraints, escapes=escapes, limit=4)
+        self.assertEqual(result['status'], 'FIXPOINT')
+        self.assertEqual(result['iterations'], 4)
+        self.assertEqual(result['points_to']['observed'], [points_to.UNKNOWN, 'C', 'L', 'S'])
+        self.assertEqual(result['points_to']['unbound'], [])
+        self.assertEqual(result['escaping_sites'], ['C', 'L', 'S'])
+        self.assertEqual(result['memory'], {points_to.UNKNOWN: [], 'C': ['L'], 'L': [], 'S': ['C']})
+
     @unittest.skipUnless(importlib.util.find_spec('llvmlite'),'llvmlite unavailable')
     def test_llvm_pointer_extraction(self):
         source = '''define ptr @f() { entry: %a = alloca i32
@@ -42,7 +61,27 @@ class InclusionTests(unittest.TestCase):
 
 
 class EGraphTests(unittest.TestCase):
-    @unittest.skipUnless(ctypes.util.find_library('z3'),'Z3 unavailable')
+    def test_hashconsing_and_cascaded_congruence_repair(self):
+        from compiler_pipeline.egraph import EGraph, Node
+        import semantic_core as core
+
+        u = core.IntegerType(32, False)
+        graph = EGraph(core.Expr('parameter', u, value='x'))
+        x = graph.root
+        y = graph.add(core.Expr('parameter', u, value='y'))
+        ax = graph.add_node(Node('sub', u, None, None, (x, x)))
+        ay = graph.add_node(Node('sub', u, None, None, (y, y)))
+        bx = graph.add_node(Node('add', u, None, None, (ax, x)))
+        by = graph.add_node(Node('add', u, None, None, (ay, x)))
+        graph.union(x, y)
+        self.assertEqual(graph.add_node(Node('sub', u, None, None, (y, y))), ax)
+        self.assertNotEqual(graph.find(bx), graph.find(by))
+        graph.rebuild()
+        self.assertEqual(graph.find(ax), graph.find(ay))
+        self.assertEqual(graph.find(bx), graph.find(by))
+        self.assertEqual(graph.class_count, 3)
+
+    @unittest.skipUnless(find_z3_library(),'Z3 unavailable')
     def test_congruence_and_solver_gate(self):
         import semantic_core as core
         from compiler_pipeline.rewrite import optimize
@@ -75,7 +114,7 @@ int main(void) {unsigned x; while(scanf("%u", &x)==1) printf("%u %u\\n",f(x),ret
             self.assertFalse(report['native_proof'])
             for name,data in files.items(): (tmp/name).write_bytes(data)
             for args in (['clang','source.c','-o','original'],['clang','-c','retained.c'],
-                         ['clang++','-c','migrated.cpp'],['clang++','retained.o','migrated.o','-o','mixed']):
+                         ['clang++','-std=c++20','-c','migrated.cpp'],['clang++','retained.o','migrated.o','-o','mixed']):
                 subprocess.run(args,cwd=tmp,check=True,capture_output=True,timeout=30)
             inputs=b'0 1 7 2147483648 4294967295\n'
             outputs=[subprocess.run([str(tmp/n)],input=inputs,capture_output=True,check=True,timeout=10).stdout for n in ('original','mixed')]

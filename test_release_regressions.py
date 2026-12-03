@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import flow_engine
 import flow_project
+from compiler_pipeline.managed_frontend import jdk_launcher
 from frontend import Unsupported
 from migrator import translate
 import rust_frontend
@@ -64,7 +65,7 @@ class StrictJavaTests(unittest.TestCase):
             dst = root / 'main.py'
             src.write_text(JAVA, encoding='utf-8')
             subprocess.run(['javac', str(src)], check=True, capture_output=True, timeout=30)
-            a = subprocess.run(['java', '-cp', d, 'Main'], check=True, capture_output=True, timeout=30)
+            a = subprocess.run([jdk_launcher() or 'java', '-cp', d, 'Main'], check=True, capture_output=True, timeout=30)
             subprocess.run([sys.executable, str(CLI), str(src), str(dst), '--from', 'java', '--to', 'python'],
                            check=True, capture_output=True, timeout=30)
             b = subprocess.run([sys.executable, str(dst)], check=True, capture_output=True, timeout=30)
