@@ -29,6 +29,9 @@ def load_records(paths):
             name, revision = identity(row)
             if name.casefold() in seen or row['language'] not in LANGUAGES:
                 raise ValueError('duplicate repository or invalid language: ' + name)
+            checksum = row.get('archive_sha256')
+            if not isinstance(checksum, str) or not re.fullmatch(r'[a-f0-9]{64}', checksum):
+                raise ValueError('missing or invalid pinned checksum: ' + name)
             seen.add(name.casefold())
             records.append(row)
     return sorted(records, key=lambda r: (r['language'], r['repo'].casefold()))

@@ -93,7 +93,9 @@ class RepositoryPass2(unittest.TestCase):
         self.put('CMakeLists.txt','cmake_minimum_required(VERSION 3.16)\nproject(demo LANGUAGES C)\nset(SOURCES a.c)\nadd_subdirectory(lib)\nadd_executable(app ${SOURCES})\ntarget_link_libraries(app PRIVATE util)\nif(ENABLE_TESTS)\nadd_executable(tests tests.c)\nendif()')
         self.put('a.c','int main(void){return 0;}'); self.put('tests.c','int main(void){return 0;}'); self.put('lib/CMakeLists.txt','add_library(util STATIC b.c)'); self.put('lib/b.c','int f(void){return 1;}')
         build=self.work/'build'; query=build/'.cmake/api/v1/query'; query.mkdir(parents=True); (query/'codemodel-v2').touch()
-        subprocess.run(['cmake','-S',str(self.root),'-B',str(build),'-DENABLE_TESTS=OFF'],check=True,capture_output=True,timeout=30)
+        generator = ['-G', 'MinGW Makefiles'] if sys.platform == 'win32' and shutil.which('mingw32-make') else []
+        subprocess.run(['cmake', *generator, '-S', str(self.root), '-B', str(build), '-DENABLE_TESTS=OFF'],
+                       check=True, capture_output=True, timeout=30)
         index=next((query.parent/'reply').glob('index-*.json')); g=self.graph(); self.assertNotIn('target:CMakeLists.txt#app',g.nodes); pid=attach_cmake(g,self.root,index)
         observed={n['name']:k for k,n in g.nodes.items() if n.get('observation')==pid}; self.assertEqual(set(observed),{'app','util'}); p=self.plan(g,observed['app']); self.assertIn('file:a.c',p['candidate_files']); self.assertIn('file:lib/b.c',p['candidate_files']); self.assertNotIn('file:tests.c',p['candidate_files']); self.assertIsNone(p['success_category'])
         attach_cmake(g,self.root,index)

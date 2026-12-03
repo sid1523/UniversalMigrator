@@ -2,7 +2,7 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0.404-noble@sha256:cf3f65c82e25016f002204a1
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        build-essential clang-18 lld-18 llvm-18-dev libz3-dev z3 \
+        build-essential clang-18 lld-18 libclang-rt-18-dev llvm-18-dev libz3-dev z3 \
         openjdk-17-jdk-headless rustc cargo cmake meson ninja-build \
         pkg-config libboost-dev libcurl4-openssl-dev libjson-c-dev zlib1g-dev \
         python3 python3-dev python3-venv \

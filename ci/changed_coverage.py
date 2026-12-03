@@ -31,6 +31,8 @@ def main():
     parser.add_argument('base')
     parser.add_argument('--minimum', type=int, default=80)
     options = parser.parse_args()
+    if not 0 <= options.minimum <= 100:
+        parser.error('--minimum must be between 0 and 100')
     files = json.loads(options.report.read_text(encoding='utf-8'))['files']
     covered = total = 0
     unmeasured = []
