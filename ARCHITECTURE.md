@@ -4,7 +4,7 @@ The target remains lossless source -> HIR -> MIR -> LIR -> target lowering -> ve
 
 | Layer | Actual boundary |
 |---|---|
-| Source | Clang AST, narrow native/Rust and Java parsers, separate JDK typed-tree audit. Lossless universal CST and Roslyn frontend remain absent. |
+| Source | Clang AST, narrow native/Rust parsers, javac attributed trees for strict Java-to-Python, and explicit Roslyn inspection. |
 | HIR | Typed scalar/native structured flow and explicit source profiles. Legacy object/reference/managed engines remain separate. |
 | MIR | Validated scalar CFG/SSA, conservative interval fixed point, call dependency graph, bounded expression e-graph. Actual LLVM analyses on separate compiler-generated IR. General memory/ownership/effects and exception edges not unified. |
 | LIR | Existing native type and arithmetic lowering, separate compiler-generated LLVM inspection, experimental MLIR textual preview. No common authoritative emission LIR. |
@@ -32,7 +32,7 @@ The target remains lossless source -> HIR -> MIR -> LIR -> target lowering -> ve
 | Counterexample-guided refinement | Counterexamples returned; automatic refinement of rules remains pending. |
 | Semantic dependency graphs | Native scalar function fingerprints/closure; no large-project orchestration. |
 | Language-specific profiles | Existing native integer profiles and narrow Java integer contract; managed and object semantics incomplete. |
-| Compiler-backed Java and C# | Java typed AST inspection exists; not integrated as default emitter frontend. Roslyn/.NET absent. |
+| Compiler-backed Java and C# | Strict Java-to-Python lowers javac trees directly. C# Roslyn inspection and the compiler-checked managed command are explicit and require the .NET 10 SDK. |
 | Library/dependency mappings | Eight declarative native rules, two executable; LLVM libcall analysis independent. No universal dependency registry. |
 | Incremental migration via FFI | Explicit mixed C/C++ body replacement with retained source and C ABI wrappers, compiled and executed on selected examples. No automatic arbitrary-repository FFI or safe Rust inference. |
 | Ten real repositories | Not achieved. Two small installed selected-function probes matched; one is a four-line CMake toolchain control. |
@@ -60,7 +60,8 @@ build manifests and provenance. The observation comparator takes independent
 execution evidence and keeps verification status distinct from generation.
 
 The strict native flow and MIR pipeline in `compiler_pipeline/` uses source
-language profiles and its own validation contracts. The framework translation
+language profiles and its own validation contracts. See the [IR format draft](docs/IR.md).
+The framework translation
 entry point uses explicit operation-specific bindings and type contracts. See
 [repository discovery and verification](REPOSITORY_ENGINE.md) and [framework capabilities](FRAMEWORK_INTEGRATION.md).
 

@@ -30,13 +30,19 @@ TIMEOUT = 45
 MANAGED_BUILD_TIMEOUT = 120
 
 
-def materialize(archive_pathname, destination):
+def materialize(archive_pathname, destination, *, max_files=100000, max_bytes=512*1024*1024):
     """Copy regular archive members byte-for-byte, then restore internal links."""
     files, links = [], []
     with ZipFile(archive_pathname) as archive:
+        infos = archive.infolist()
+        if len(infos) > max_files or sum(i.file_size for i in infos) > max_bytes:
+            raise ValueError('archive budget exceeded')
         roots = set()
         seen = set()
-        for member in archive.infolist():
+        total_written = 0
+        for member in infos:
+            if '\x00' in member.filename:
+                raise ValueError(f'unsafe or non-portable archive member {member.filename!r}')
             name = member.filename.rstrip('/')
             pieces = name.split('/')
             if (any(part in ('', '.', '..') or part.endswith(('.', ' ')) for part in pieces)
@@ -53,14 +59,30 @@ def materialize(archive_pathname, destination):
                 raise ValueError(f'duplicate archive member {str(relative)!r}')
             seen.add(key)
             path = destination.joinpath(*relative.parts)
+            mode = stat.S_IFMT(member.external_attr >> 16)
             if member.is_dir():
                 path.mkdir(parents=True, exist_ok=True)
-            elif stat.S_ISLNK(member.external_attr >> 16):
-                links.append((relative, archive.read(member)))
+            elif stat.S_ISLNK(mode):
+                if member.file_size > 65536 or total_written + member.file_size > max_bytes:
+                    raise ValueError('archive budget exceeded')
+                with archive.open(member) as source:
+                    data = source.read(min(65536, max_bytes - total_written) + 1)
+                if len(data) > member.file_size or total_written + len(data) > max_bytes:
+                    raise ValueError('archive budget exceeded')
+                total_written += len(data)
+                links.append((relative, data))
             else:
+                if mode not in (0, stat.S_IFREG):
+                    raise ValueError(f'nonregular archive member {name!r}')
                 path.parent.mkdir(parents=True, exist_ok=True)
+                entry_written = 0
                 with archive.open(member) as source, path.open('xb') as output:
-                    shutil.copyfileobj(source, output)
+                    while chunk := source.read(65536):
+                        entry_written += len(chunk)
+                        total_written += len(chunk)
+                        if entry_written > member.file_size or total_written > max_bytes:
+                            raise ValueError('archive budget exceeded')
+                        output.write(chunk)
                 files.append(relative)
         if len(roots) != 1:
             raise ValueError('archive must have a single enclosing directory')

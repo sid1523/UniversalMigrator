@@ -90,16 +90,43 @@ BLOCKER_CLASSES = {
 }
 
 
+def _attempt_diagnostic(stage, attempt):
+    if isinstance(attempt.get('diagnostic'), str) and attempt['diagnostic']:
+        return attempt['diagnostic']
+    status = attempt.get('status', 'failed')
+    if status == 'tool missing':
+        return f"tool missing: {attempt.get('tool', stage)}"
+    if status == 'timeout':
+        return f'{stage} timed out'
+    if stage == 'execution':
+        return f"execution incomplete ({attempt.get('completed', 0)}/{attempt.get('requested', 0)} cases)"
+    if stage == 'equivalence':
+        failing = [
+            f"{case.get('status', 'failed')}: {case.get('diagnostic', case.get('differing_paths', ''))}".strip(': ')
+            for case in attempt.get('cases', ())
+            if case.get('status') not in ('exact', 'normalized')
+        ]
+        return failing[0] if failing else f'equivalence {status}'
+    return f'{stage} {status}'
+
+
 def blocker_worklist(results, field='discovery'):
     groups = defaultdict(dict)
+    failing_statuses = {'failed', 'tool missing', 'timeout', 'incomplete'}
     for result in results:
         discovery = result.get(field, {})
         attempts = [(stage, discovery.get(stage, {})) for stage in ('parse', 'link')]
-        attempts.extend(('translation', row['translation']) for row in discovery.get('targets', []))
+        for row in discovery.get('targets', []):
+            attempts.append(('translation', row.get('translation', {})))
+            attempts.append(('compile', row.get('compile', {})))
+            if 'link' in row:
+                attempts.append(('target_link', row['link']))
+            attempts.append(('execution', row.get('execution', {})))
+            attempts.append(('equivalence', row.get('equivalence', {})))
         for stage, attempt in attempts:
-            if attempt.get('status') != 'failed':
+            if attempt.get('status') not in failing_statuses:
                 continue
-            diagnostic = attempt['diagnostic']
+            diagnostic = _attempt_diagnostic(stage, attempt)
             category = next((label for label, pattern in BLOCKER_CLASSES.items() if re.search(pattern, diagnostic)),
                             re.sub(r'^.*?(?:line \d+(?::\d+)?: )', '', diagnostic))
             groups[stage, category].setdefault(result['repo'], diagnostic)

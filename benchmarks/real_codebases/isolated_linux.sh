@@ -47,11 +47,25 @@ for config in /etc/alternatives /etc/java-17-openjdk; do
         mount -o remount,bind,ro,nosuid,nodev "$jail$config"
     fi
 done
-if [[ -x /usr/lib/jvm/java-17-openjdk-amd64/bin/java ]]; then
+java_bin=''
+if javac_path=$(command -v javac 2>/dev/null); then
+    java_bin=$(dirname "$(readlink -f "$javac_path")")
+elif [[ -x /usr/lib/jvm/java-17-openjdk-amd64/bin/java ]]; then
+    java_bin=/usr/lib/jvm/java-17-openjdk-amd64/bin
+fi
+if [[ -n $java_bin && -x $java_bin/java ]]; then
+    if [[ $java_bin != /usr/* ]]; then
+        jdk_root=$(dirname "$java_bin")
+        mkdir -p "$jail/jdk"
+        mount --bind "$jdk_root" "$jail/jdk"
+        mount -o remount,bind,ro,nosuid,nodev "$jail/jdk"
+        java_bin=/jdk/bin
+    fi
     for cmd in java javac; do
         prefix=''
         if [[ $cmd == javac ]]; then prefix='-J'; fi
-        printf '#!/bin/bash\nexec /usr/lib/jvm/java-17-openjdk-amd64/bin/%s %s-Xmx128m %s-XX:CompressedClassSpaceSize=32m %s-XX:ReservedCodeCacheSize=32m %s-XX:+UseSerialGC "$@"\n'             "$cmd" "$prefix" "$prefix" "$prefix" "$prefix" > "$jail/toolbin/$cmd"
+        printf '#!/bin/bash\nexec "%s/%s" %s-Xmx128m %s-XX:CompressedClassSpaceSize=32m %s-XX:ReservedCodeCacheSize=32m %s-XX:+UseSerialGC "$@"\n' \
+            "$java_bin" "$cmd" "$prefix" "$prefix" "$prefix" "$prefix" > "$jail/toolbin/$cmd"
         chmod 755 "$jail/toolbin/$cmd"
     done
 fi
@@ -69,26 +83,40 @@ printf 'nobody:x:65534:65534:nobody:/tmp:/bin/bash\n' > "$jail/etc/passwd"
 cd "$jail"
 ulimit -v 2500000
 ulimit -f 262144
-ulimit -n 128
-ulimit -u 128
-if [[ $mode == probe ]]; then
-    chroot . /usr/bin/setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs --bounding-set=-all /usr/bin/env -i PATH=/toolbin:/usr/bin:/bin HOME=/tmp \
-        /bin/bash -c 'test ! -e /mnt/c && test ! -w /engine && test ! -w /scratch/inputs && grep -E "^(Uid|CapEff|CapBnd|NoNewPrivs):" /proc/self/status && cat /proc/net/route && python3 --version && gcc --version | head -1 && g++ --version | head -1'
-    exit
-fi
+ulimit -n 256
+ulimit -u 256
+case "$mode" in
+    probe)
+        chroot . /usr/bin/setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs --bounding-set=-all /usr/bin/env -i PATH=/toolbin:/usr/local/bin:/usr/bin:/bin HOME=/tmp \
+            /bin/bash -c 'test ! -e /mnt/c && test ! -w /engine && test ! -w /scratch/inputs && grep -E "^(Uid|CapEff|CapBnd|NoNewPrivs):" /proc/self/status && cat /proc/net/route && python3 --version && gcc --version | head -1 && g++ --version | head -1'
+        exit
+        ;;
+    development|development-compat|holdout|holdout-compat|custom)
+        ;;
+    *)
+        printf 'Unsupported mode: %s\n' "$mode" >&2
+        exit 2
+        ;;
+esac
 args=()
-if [[ $mode == holdout* ]]; then
-    args+=(--manifest /engine/benchmarks/real_codebases/holdout.json)
+if [[ $mode == custom ]]; then
+    args+=("$@")
+else
+    args+=(--compile-discovery --stages-only --behavior /engine/benchmarks/real_codebases/discovery-workloads.json --jobs 2)
+    if [[ $mode == holdout* ]]; then
+        args+=(--manifest /engine/benchmarks/real_codebases/holdout.json)
+    fi
+    if [[ $mode == *-compat ]]; then
+        args+=(--embedded-python)
+    fi
 fi
-if [[ $mode == *-compat ]]; then args+=(--embedded-python); fi
-if [[ $mode == custom ]]; then args+=("$@"); fi
 set +e
-chroot . /usr/bin/setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs --bounding-set=-all /usr/bin/env -i PATH=/toolbin:/usr/bin:/bin HOME=/tmp TMPDIR=/tmp \
+chroot . /usr/bin/setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs --bounding-set=-all /usr/bin/env -i PATH=/toolbin:/usr/local/bin:/usr/bin:/bin HOME=/tmp TMPDIR=/tmp \
     DOTNET_CLI_HOME=/tmp/um-managed DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_EnableDiagnostics=0 DOTNET_NOLOGO=1 \
     DOTNET_GENERATE_ASPNET_CERTIFICATE=false \
     DOTNET_GCHeapHardLimit=0x18000000 DOTNET_PROCESSOR_COUNT=2 MSBUILDDISABLENODEREUSE=1 \
-    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/engine/verification-tools /usr/bin/python3 /engine/benchmarks/real_codebases/feedback.py /scratch/inputs /tmp/report.json \
-    --compile-discovery --stages-only --behavior /engine/benchmarks/real_codebases/discovery-workloads.json --jobs 2 "${args[@]}" >&2
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/engine /usr/bin/python3 /engine/benchmarks/real_codebases/feedback.py /scratch/inputs /tmp/report.json \
+    "${args[@]}" >&2
 status=$?
 set -e
 if [[ -f tmp/report.json ]]; then cat tmp/report.json; fi

@@ -24,11 +24,32 @@ Compilation and behavior checks are recorded independently. The Python portable
 library also supports `sum` with an integer start value and `math.prod` for integer
 lists within the checked signed 64-bit model. [Repository workflow](REPOSITORY_ENGINE.md) · [Integration inventory](validation/INTEGRATION.md)
 
-`repository cxx-port` reconstructs an evaluated CMake executable and its local
-static C archives as a C++17 project. It accepts a CMake File API index and
-requires explicit selection of the executable. The C++ port also supports
+`repository cxx-port` reconstructs selected CMake executables and libraries as
+C++ projects. It also accepts Meson or Ninja observations paired with a
+compilation database. Select C++20 with `--cxx-standard 20`. The C++ port supports
 guarded recursive includes, leading `#pragma once`, and Clang macro projection
 when a cast would change a stringified or pasted argument. [Native workflow](REPOSITORY_ENGINE.md) · [Real-world expansion results](validation/EXPANSION.md)
+
+## Incremental migration and verification
+
+```sh
+python migrator.py strangle source.c ./mixed-out --to rust --compile --trusted
+python migrator.py pyo3 generate source.py ./extension-out --functions selected
+python migrator.py managed Original.java ./managed-out --from java --to csharp --trusted
+python migrator.py analyze rust lib.rs ./rust-analysis --trusted
+```
+
+`strangle` preserves the original C entry points and processes connected
+function groups in dependency order. The Rust bridge supports scalar aliases
+and selected records with compiler-probed layouts. The PyO3 generator keeps
+the original Python function available for inputs outside the Rust kernel's
+supported domain. Its output includes build metadata for Maturin.
+
+`analyze java`, `analyze csharp`, `analyze rust`, `analyze mlir`, and
+`analyze llvm-export` expose compiler trees and intermediate representations.
+`llvm-compare`, `wasm-compare`, `fuzz`, `cycle`, and `synthesize-rules` write
+verification reports for their supported inputs. Each command reports the
+checks it actually ran and the scope of its result.
 
 ## New in v0.14
 
@@ -52,7 +73,7 @@ The pinned upstream corpus and Rust/.NET/MLIR/Alive2 toolchains were not availab
 
 ## Strict-by-default release policy
 
-The default single-file CLI and `migrator.translate()` now support a narrow Java-to-Python subset: a public entry class, one `main`, initialized signed `int`/`long` locals, decimal literals, arithmetic, assignment/compound assignment, increment/decrement statements, and numeric `System.out.println`. Arithmetic uses the shared fixed-width contract evaluator, with Java binary numeric promotion, wrapping, narrowing for compound assignments, and truncating division/remainder. Inputs, calls, branches, loops, exceptions (including division by zero), other Java features and unmodeled language directions are rejected before publishing an output. The generated Python is standalone. The default Java translation parser is not compiler-backed; the separate JDK AST inspection is available via `analyze java`. Neither is a general proof of equivalence.
+The default single-file CLI and `migrator.translate()` use javac's attributed tree for strict Java-to-Python translation. The supported subset covers a public entry class with one `main`, initialized `int`, `long` and `boolean` locals, scalar expressions and assignments, braced branches, bounded `while` loops, selected `java.lang` integer APIs, and scalar `System.out` output. Java binary numeric promotion, wrapping, compound-assignment narrowing and truncating division use the shared fixed-width evaluator. Translation requires JDK 17 or newer and rejects compiler errors, unsupported constructs and exceptional execution before publishing standalone Python. C# compiler inspection and Java/C# portable migration remain explicit through `analyze csharp` and `managed`, respectively, and require the .NET 10 SDK for C#.
 
 ```sh
 python migrator.py Main.java migrated.py --from java --to python

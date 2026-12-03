@@ -158,12 +158,12 @@ def workload_fixtures(fixture_dir, workload):
 
 def runtime_directory(source, directory, workload, *, default=None):
     """Seed an independent working directory with declared archive files."""
+    directory.mkdir(parents=False, exist_ok=False)
     if 'runtime_assets' not in workload:
-        return source if default is None else default
+        return directory
     assets = workload['runtime_assets']
     if not isinstance(assets, dict):
         raise ValueError('runtime_assets must map working paths to archive paths')
-    directory.mkdir()
     for destination, archived in sorted(assets.items()):
         relative = Path(destination)
         original = Path(archived)
@@ -289,18 +289,17 @@ def run_cases(source, output, target, original, migrated, workload, *, embedded=
         normalized = (want.returncode, want_out, want_error) == (got.returncode, got_out, got_error)
         row = {'args': args, 'status': 'exact' if exact else 'normalized' if normalized else 'mismatch',
                'original_exit': want.returncode, 'migrated_exit': got.returncode}
-        if 'runtime_assets' in workload:
-            try:
-                expected_tree = tree_snapshot(original_cwd)
-                actual_tree = tree_snapshot(migrated_cwd)
-            except (OSError, ValueError) as error:
-                row.update(status='filesystem observation incomplete', diagnostic=str(error))
-            else:
-                differences = sorted(path for path in expected_tree.keys() | actual_tree.keys()
-                                     if expected_tree.get(path) != actual_tree.get(path))
-                row['working_tree_matches'] = not differences
-                if differences:
-                    row.update(status='mismatch', differing_paths=differences)
+        try:
+            expected_tree = tree_snapshot(original_cwd)
+            actual_tree = tree_snapshot(migrated_cwd)
+        except (OSError, ValueError) as error:
+            row.update(status='filesystem observation incomplete', diagnostic=str(error))
+        else:
+            differences = sorted(path for path in expected_tree.keys() | actual_tree.keys()
+                                 if expected_tree.get(path) != actual_tree.get(path))
+            row['working_tree_matches'] = not differences
+            if differences:
+                row.update(status='mismatch', differing_paths=differences)
         if not (exact or normalized):
             for name, result in (('original', want), ('migrated', got)):
                 row[name + '_stdout'] = result.stdout[:500].decode('utf-8', errors='backslashreplace')
