@@ -1,5 +1,4 @@
 """Original Python subset extension: nominal objects, specialization and structured control."""
-from types import SimpleNamespace
 from frontend import Unsupported, python_integer
 from rich import RichParser, TypedIR, RichEmit, OPS, TYPES, lowercase_boolean
 from exception_contract import TAGS as EXCEPTION_TAGS, CATCHES as EXCEPTION_CATCHES
@@ -75,9 +74,22 @@ class AdvancedParser(RichParser):
             if p==40 and compared:self.err('chained comparison unsupported')
             compared|=p==40;self.pop();left=B(op,left,self.expr(p+1))
         return self.python_conditional(left, minimum)
+    def python_assignment(self, name, annotation):
+        op = self.peek()
+        if annotation is None and op in ('+=', '-=', '*=', '/=', '//=', '%='):
+            self.pop()
+            value = ('binary', op[:-1], ('var', name), self.expr())
+        else:
+            self.need('=')
+            value = self.expr()
+        self.end()
+        return ('set', name, annotation, value)
     def stmt(self):
         x=self.peek()
-        if x in ('if','while','return','print','pass'):return super().stmt()
+        if x in ('if','while','print','pass'):return super().stmt()
+        if self.take('return'):
+            if self.peek()=='<nl>':self.end();return ('return_void',)
+            v=self.expr();self.end();return ('return',v)
         if self.take('with'):
             self.need('ThreadPoolExecutor');self.need('(');self.need('max_workers');self.need('=');w=self.pop();require(w.isdigit() and 1<=int(w)<=32,'max_workers must be literal 1..32');self.need(')');self.need('as');pool=self.name();self.need(':');self.end();self.need('<indent>');n=self.name();ann=self.typ() if self.take(':') else None;self.need('=');self.need('list');self.need('(');self.need(pool);self.need('.');self.need('map');self.need('(');f=self.name();self.need(',');e=tuple(self.args());require(1<=len(e)<=2,'parallel map requires one or two integer lists');self.need(')');self.end();self.need('<dedent>');return ('pmapset',pool,n,ann,f,e,int(w))
         if self.take('try'):
@@ -516,23 +528,76 @@ class Normalize:
 
 # Managed C/C++ heap. All live values are explicitly rooted by generated frames;
 # records/lists contain only integers, so the object graph has no heap edges.
-C_MANAGED=r'''
+C_MANAGED_HEAD=r"""
 #include <string.h>
 #include <stddef.h>
 typedef struct Array { int64_t n,cap; int64_t *p; } *Arr;
 typedef struct Obj { void *p; int array; int marked; struct Obj *next; } Obj;
 typedef struct Frame { const void **roots; size_t n; struct Frame *prev; } Frame;
-static Obj *heap; static Frame *frames; static size_t live, peak, collections, ticks;
+#ifdef __cplusplus
+#define MIG_MANAGED_LOCAL thread_local
+#else
+#define MIG_MANAGED_LOCAL _Thread_local
+#endif
+static MIG_MANAGED_LOCAL Obj *heap;
+static MIG_MANAGED_LOCAL Frame *frames;
+static MIG_MANAGED_LOCAL size_t live, peak, collections, next_collection=32;
+#undef MIG_MANAGED_LOCAL
 static void push(Frame *f,const void **roots,size_t n) {f->roots=roots; f->n=n; f->prev=frames; frames=f;}
 static void pop(Frame *f) {if(frames!=f) trap(); frames=f->prev;}
+typedef struct { Obj **slots; size_t mask; } RootIndex;
+static size_t root_index_slot(RootIndex index,const void *pointer) {
+    uintptr_t address=(uintptr_t)pointer;
+    size_t key=(size_t)((address ^ (address>>16)) * (uintptr_t)0x9e3779b1u);
+    size_t at=(key ^ (key>>13)) & index.mask;
+    while(index.slots[at] && index.slots[at]->p!=pointer) at=(at+1)&index.mask;
+    return at;
+}
+static RootIndex index_roots(void) {
+    if(live>SIZE_MAX/2)trap();
+    size_t capacity=8;
+    while(capacity<live*2){
+        if(capacity>SIZE_MAX/2)trap();
+        capacity*=2;
+    }
+    if(capacity>SIZE_MAX/sizeof(Obj*))trap();
+    RootIndex index={(Obj**)calloc(capacity,sizeof(Obj*)),capacity-1};
+    if(!index.slots)trap();
+    for(Obj *o=heap;o;o=o->next)index.slots[root_index_slot(index,o->p)]=o;
+    return index;
+}
+static Obj *find_root(RootIndex index,const void *pointer) {
+    return pointer ? index.slots[root_index_slot(index,pointer)] : NULL;
+}
+"""
+C_MANAGED_RELEASE=r"""
 static void release(Obj *o) {if(o->array) free(((Arr)o->p)->p); free(o->p); free(o);}
-static void gc(void) {
-    for(Frame *f=frames;f;f=f->prev) for(size_t i=0;i<f->n;i++) if(f->roots[i])
-        for(Obj *o=heap;o;o=o->next) if(o->p==f->roots[i]) {o->marked=1;break;}
-    Obj **p=&heap; while(*p) {Obj *o=*p; if(!o->marked){*p=o->next;release(o);--live;}else{o->marked=0;p=&o->next;}}
+"""
+C_MANAGED_SWEEP=r"""
+static void sweep(void) {
+    Obj **p=&heap;
+    while(*p) {
+        Obj *o=*p;
+        if(!o->marked){*p=o->next;release(o);--live;}
+        else{o->marked=0;p=&o->next;}
+    }
+    size_t increment=live/2>32?live/2:32;
+    next_collection=live>SIZE_MAX-increment?SIZE_MAX:live+increment;
     ++collections;
 }
-static void gc_tick(void){if(++ticks%32==0 || live>256)gc();}
+"""
+C_MANAGED_COLLECT=r"""
+static void gc(void) {
+    RootIndex index=index_roots();
+    for(Frame *f=frames;f;f=f->prev) for(size_t i=0;i<f->n;i++){
+        Obj *object=find_root(index,f->roots[i]);
+        if(object)object->marked=1;
+    }
+    free(index.slots);
+    sweep();
+}
+"""
+C_MANAGED_TAIL=r'''static void gc_tick(void){if(live>=next_collection)gc();}
 static void cleanup(void){while(heap){Obj *o=heap;heap=o->next;release(o);}if(getenv("MIG_GC_STATS"))fprintf(stderr,"peak=%zu collections=%zu\n",peak,collections);}
 static void *alloc_obj(size_t n,int arr){void *p=malloc(n?n:1);Obj *o=(Obj*)malloc(sizeof(Obj));if(!p||!o)trap();o->p=p;o->array=arr;o->marked=0;o->next=heap;heap=o;if(++live>peak)peak=live;return p;}
 static Arr make_arr(const int64_t *p,int64_t n){if(n<0 || (uint64_t)n>SIZE_MAX/sizeof(int64_t))trap();Arr a=(Arr)alloc_obj(sizeof(*a),1);a->n=n;a->cap=n;a->p=n?(int64_t*)malloc((size_t)n*sizeof(int64_t)):NULL;if(n&&!a->p)trap();if(n){if(p)memcpy(a->p,p,(size_t)n*sizeof(int64_t));else memset(a->p,0,(size_t)n*sizeof(int64_t));}return a;}
@@ -606,13 +671,16 @@ class AdvancedEmit(RichEmit):
     def initial(self,t):
         return {'int':'0','float':'0.0','bool':'false' if self.class_target or self.r else '0','str':'String::new()' if self.r else 'null' if self.class_target else 'NULL','list':'Rc::new(RefCell::new(Vec::new()))' if self.r else 'null' if self.class_target else 'NULL'}[self.erase(t)]
     def prologue(self,ir,n,a,d):return []
+    def c_managed_runtime(self):
+        return C_MANAGED_HEAD+C_MANAGED_RELEASE+C_MANAGED_SWEEP+C_MANAGED_COLLECT+C_MANAGED_TAIL
+
     def render(self,ir):
         from rich import PY_RUNTIME,PY_EXTRA,JAVA_RUNTIME,CSHARP_RUNTIME,RUST_RUNTIME,RUST_EXTRA,C_RUNTIME,C_TEXT_INT,CPP_EXTRA
         if self.py:runtime=PY_RUNTIME+PY_EXTRA+'\ndef append(a,v): a.append(v)\ndef range_advance(i, step, stop):\n    n = i + step\n    return stop if n < -(1 << 63) or n > (1 << 63) - 1 else n\n'
         elif self.j:runtime=JAVA_RUNTIME+JAVA_MANAGED+'\n    static long range_advance(long i,long step,long stop){try{return Math.addExact(i,step);}catch(ArithmeticException e){return stop;}}\n'
         elif self.cs:runtime='using System.Collections.Generic;\n'+CSHARP_RUNTIME+CSHARP_MANAGED
         elif self.r:runtime=RUST_RUNTIME+RUST_EXTRA+'\nfn append(a:Arr,v:i64) {a.borrow_mut().push(v);}\nfn range_advance(i:i64,step:i64,stop:i64)->i64 {i.checked_add(step).unwrap_or(stop)}\n'
-        else:runtime=C_RUNTIME+C_MANAGED+C_TEXT_INT+(CPP_EXTRA if self.t=='cpp' else '')+'\nstatic int64_t range_advance(int64_t i,int64_t step,int64_t stop){int64_t n;if(__builtin_add_overflow(i,step,&n))return stop;return n;}\n'
+        else:runtime=C_RUNTIME+self.c_managed_runtime()+C_TEXT_INT+(CPP_EXTRA if self.t=='cpp' else '')+'\nstatic int64_t range_advance(int64_t i,int64_t step,int64_t stop){int64_t n;if(__builtin_add_overflow(i,step,&n))return stop;return n;}\n'
         if ir.callbacks:
             if self.c:runtime=runtime.replace('exit(2);','_Exit(2);') # never free shared memory while workers may be running
             runtime+=PARALLEL[self.t]

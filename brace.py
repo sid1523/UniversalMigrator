@@ -6,7 +6,7 @@ from frontend import Token,Unsupported
 from rich import (RichParser, TypedIR, RichEmit, always_returns, has_declaration, native_array_copy,
                   native_array_fill, native_array_foreach, native_array_update, string, with_loop_update)
 LEX=re.compile(r'''[ \t]+|[A-Za-z_][A-Za-z_0-9]*|(?:[0-9]+\.(?!\.)[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+|[0-9]+|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)'|==|!=|<=|>=|&&|\|\||->|::|[+*/%<>=!.,:;(){}\[\]&?@#^|~-]''')
-T={'c':{'int64_t':'int','double':'float','_Bool':'bool','bool':'bool'},'cpp':{'int64_t':'int','double':'float','bool':'bool'},'java':{'int':'int','long':'int','double':'float','boolean':'bool','String':'str'},'rust':{'i64':'int','f64':'float','bool':'bool'}}
+T={'c':{'int64_t':'int','double':'float','_Bool':'bool','bool':'bool'},'cpp':{'int64_t':'int','double':'float','bool':'bool'},'java':{'int':'int32','long':'int','double':'float','boolean':'bool','String':'str'},'rust':{'i64':'int','f64':'float','bool':'bool'}}
 OPS={'||':(10,'or'),'&&':(20,'and'),'==':(30,'=='),'!=':(30,'!='),'<':(40,'<'),'>':(40,'>'),'<=':(40,'<='),'>=':(40,'>='),'+':(60,'+'),'-':(60,'-'),'*':(70,'*'),'/':(70,'/'),'%':(70,'%')}
 IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z_0-9]*')
 C_INCLUDE = re.compile(r'#\s*include\s*<(stdint\.h|inttypes\.h|stdio\.h|stdbool\.h|cstdint|cinttypes|cstdio|iostream)>')
@@ -362,9 +362,12 @@ class BraceParser(RichParser):
         return body
     def typ(self):
         if self.lang=='java' and self.peek() in ('int','long'):
-            self.pop()
-            if self.take('['):self.need(']');return 'list'
-            return 'int'
+            source_type=self.pop()
+            if self.take('['):
+                self.need(']')
+                if source_type!='long':self.err('only long[] arrays are supported')
+                return 'list'
+            return 'int32' if source_type=='int' else 'int'
         t=T[self.lang].get(self.peek())
         if t is None:self.err('expected supported scalar type')
         self.pop();return t
@@ -578,10 +581,13 @@ class BraceParser(RichParser):
     def native_integer(self, token):
         if len(token)>19 or int(token)>=(1<<63) or len(token)>1 and token.startswith('0'):
             self.err('integer outside syntax/domain')
-        if self.lang in ('java','rust'):
-            self.take('L' if self.lang=='java' else 'i64')
-        else:
-            self.need('LL')
+        if self.lang=='java':
+            if self.take('L'):
+                return ('literal','int',int(token))
+            if int(token)>=(1<<31):
+                self.err('integer literal outside signed 32-bit domain')
+            return ('literal','int32',int(token))
+        self.take('i64') if self.lang=='rust' else self.need('LL')
         return ('literal','int',int(token))
 
     def native_integer_limit(self, token):
@@ -600,6 +606,9 @@ class BraceParser(RichParser):
                 if self.lang=='java':self.need('L')
                 else:self.take('i64')
                 left=('literal','int',-(1<<63))
+            elif x=='-' and self.lang=='java' and self.peek()=='2147483648' and self.tokens[self.i+1].text!='L':
+                self.pop()
+                left=('literal','int32',-(1<<31))
             else:left=('unary','not' if x=='!' else '-',self.expr(80))
         elif x=='(':left=self.expr();self.need(')')
         elif x in ('true','false'):left=('literal','bool',x=='true')
@@ -626,12 +635,12 @@ class BraceParser(RichParser):
             if member in ('addExact','subtractExact','multiplyExact'):
                 self.need('(');args=self.args()
                 if len(args)!=2:self.err('checked Math arithmetic requires two integer values')
-                left=('binary',{'addExact':'+','subtractExact':'-','multiplyExact':'*'}[member],args[0],args[1])
+                left=('checked_binary',{'addExact':'+','subtractExact':'-','multiplyExact':'*'}[member],args[0],args[1])
             elif member in ('negateExact','incrementExact','decrementExact'):
                 self.need('(');args=self.args()
                 if len(args)!=1:self.err('checked unary Math arithmetic requires one integer value')
-                if member=='negateExact':left=('unary','-',args[0])
-                else:left=('binary','+' if member=='incrementExact' else '-',args[0],('literal','int',1))
+                if member=='negateExact':left=('checked_unary','-',args[0])
+                else:left=('checked_binary','+' if member=='incrementExact' else '-',args[0],('literal','int32',1))
             elif member in ('min','max','abs','floorDiv','floorMod'):
                 self.need('(');args=tuple(self.args())
                 if member in ('floorDiv','floorMod'):
@@ -650,7 +659,7 @@ class BraceParser(RichParser):
             else:self.err('unsupported Long member')
         elif self.lang=='java' and x=='new':
             element=self.pop()
-            if element not in ('int','long'):self.err('only int[] and long[] are supported')
+            if element!='long':self.err('only long[] arrays are supported')
             self.need('[')
             if self.take(']'):
                 self.need('{');items=[]
@@ -732,10 +741,10 @@ class BraceParser(RichParser):
         prefix=self.take('++') or self.take('--')
         if prefix:
             op=self.tokens[self.i-1].text;name=self.resolved_variable(self.name());sign='+' if op=='++' else '-'
-            return ('set',name,None,('binary',sign,('var',name),('literal','int',1)))
+            return ('set',name,None,('binary',sign,('var',name),('literal','int32',1)))
         name=self.resolved_variable(self.name())
         if self.take('++') or self.take('--'):
-            op=self.tokens[self.i-1].text;sign='+' if op=='++' else '-';value=('binary',sign,('var',name),('literal','int',1))
+            op=self.tokens[self.i-1].text;sign='+' if op=='++' else '-';value=('binary',sign,('var',name),('literal','int32',1))
         elif self.take('+=') or self.take('-='):
             op=self.tokens[self.i-1].text;value=('binary','+' if op=='+=' else '-',('var',name),self.expr())
         elif self.take('='):value=self.expr()
@@ -763,14 +772,14 @@ class BraceParser(RichParser):
         if self.lang=='java':
             if x in ('++','--'):
                 op=self.pop();name=self.resolved_variable(self.name());self.end()
-                return ('set',name,None,('binary','+' if op=='++' else '-',('var',name),('literal','int',1)))
+                return ('set',name,None,('binary','+' if op=='++' else '-',('var',name),('literal','int32',1)))
             start=self.i
             try:name=self.name()
             except Unsupported:self.i=start
             else:
                 if self.peek() in ('++','--','+=','-='):
                     op=self.pop();name=self.resolved_variable(name)
-                    if op in ('++','--'):value=('binary','+' if op=='++' else '-',('var',name),('literal','int',1))
+                    if op in ('++','--'):value=('binary','+' if op=='++' else '-',('var',name),('literal','int32',1))
                     else:value=('binary','+' if op=='+=' else '-',('var',name),self.expr())
                     self.end();return ('set',name,None,value)
                 self.i=start
@@ -814,8 +823,8 @@ class BraceParser(RichParser):
                 while not self.take('}'):
                     if self.take('case'):
                         label=self.expr()
-                        if label[0]=='unary' and label[1]=='-' and label[2][0]=='literal' and label[2][1]=='int':label=('literal','int',-label[2][2])
-                        if label[0]!='literal' or label[1] not in ('int','str'):self.err('switch labels must be integer or string literals')
+                        if label[0]=='unary' and label[1]=='-' and label[2][0]=='literal' and label[2][1] in ('int','int32'):label=('literal',label[2][1],-label[2][2])
+                        if label[0]!='literal' or label[1] not in ('int','int32','str'):self.err('switch labels must be integer or string literals')
                         if label[2] in labels:self.err('duplicate switch case')
                         labels.add(label[2]);self.need(':');body=[];terminated=False
                     elif self.take('default'):
@@ -917,7 +926,7 @@ class BraceParser(RichParser):
                 index=self.expr();self.need(']')
                 op=self.pop()
                 if op in ('++','--','+=','-='):
-                    value=('literal','int',1) if op in ('++','--') else self.expr()
+                    value=('literal','int32',1) if op in ('++','--') else self.expr()
                     self.end();return native_array_update(n,index,op[0],value,self.synthetic_variable('array_index'),
                                                           self.synthetic_variable('array_previous'))
                 if op!='=':self.err('expected array assignment or update')
@@ -937,7 +946,7 @@ class BraceParser(RichParser):
             else:
                 source_type=self.peek();t=self.typ();n=self.name()
                 if self.lang=='java':self.java_parameter_names.add(n)
-                if self.lang=='java' and source_type=='int' and t=='int':self.java_int_names.add(n)
+                if self.lang=='java' and source_type=='int' and t=='int32':self.java_int_names.add(n)
                 if self.lang=='java' and source_type=='String':self.java_string_names.add(n)
             a.append((n,t))
             if not self.take(','):break

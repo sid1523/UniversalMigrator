@@ -175,13 +175,13 @@ class Adapter:
             if s.endswith('*'):
                 body = s[:-1].strip()
                 const = False
-                if body.startswith('const ') and '*' not in body:
+                if body.startswith('const ') and len(self._split(body,'*')) == 1:
                     const = True; body = body[6:]
                 elif body.endswith(' const'):
                     const = True; body = body[:-6]
                 inner = self.type_ref('c_void') if body.strip() == 'void' else self.parse_type(body, profile=profile)
                 return self.type_ref('ptr_const' if const else 'ptr_mut', inner)
-            if s.startswith('const ') and '*' not in s:
+            if s.startswith('const ') and len(self._split(s,'*')) == 1:
                 return self.type_ref('qualified_const', self.parse_type(s[6:], profile=profile))
             if s.endswith(' const'):
                 return self.type_ref('qualified_const', self.parse_type(s[:-6], profile=profile))

@@ -2,6 +2,13 @@
 
 C_CLI = '''
 #include <sys/stat.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <wchar.h>
+#endif
 static int64_t cli_count;
 static char **cli_arguments;
 static const char *cli_arg(int64_t index) {
@@ -11,8 +18,18 @@ static const char *cli_arg(int64_t index) {
 }
 static int64_t file_size(const char *path) {
 #ifdef _WIN32
+    int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (length <= 0 || (size_t)length > SIZE_MAX / sizeof(wchar_t)) trap();
+    wchar_t *wide = (wchar_t *)malloc((size_t)length * sizeof(wchar_t));
+    if (!wide) trap();
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, length)) {
+        free(wide);
+        trap();
+    }
     struct _stat64 info;
-    if (_stat64(path, &info) || (info.st_mode & _S_IFMT) != _S_IFREG) trap();
+    int failed = _wstat64(wide, &info);
+    free(wide);
+    if (failed || (info.st_mode & _S_IFMT) != _S_IFREG) trap();
 #else
     struct stat info;
     if (stat(path, &info) || !S_ISREG(info.st_mode)) trap();

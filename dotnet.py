@@ -2,10 +2,11 @@
 
 
 PROJECT_FILE = 'UniversalMigrator.csproj'
-PROJECT_TEXT = '''<Project Sdk="Microsoft.NET.Sdk">
+TARGET_FRAMEWORK = 'net10.0'
+PROJECT_TEXT = f'''<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>{TARGET_FRAMEWORK}</TargetFramework>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>

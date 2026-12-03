@@ -82,7 +82,7 @@ def native_array_update(name, index, op, value, index_temp, previous_temp):
 
 def _native_array_loop(array, array_name, index_name, body, *, setup=()):
     index = ('var', index_name)
-    length = ('array_length', ('var', array_name))
+    length = ('length', 'list', ('var', array_name))
     update = ('set', index_name, None, ('binary', '+', index, ('literal', 'int', 1)))
     return [('decl', array_name, 'list', array), *setup,
             ('decl', index_name, 'int', ('literal', 'int', 0)),
@@ -99,7 +99,7 @@ def native_array_fill(array, value, temporary):
     value_name = temporary('fill_value')
     index_name = temporary('fill_index')
     store = ('native_store', array_name, ('var', index_name), ('var', value_name))
-    return _native_array_loop(array, array_name, index_name, [store], setup=[('decl', value_name, None, value)])
+    return _native_array_loop(array, array_name, index_name, [store], setup=[('decl', value_name, 'int', value)])
 
 
 def native_array_copy(args, temporary):
@@ -803,9 +803,22 @@ class TypedIR:
     def function_call(self, name, types, args):
         q = self.names.get(name)
         sig = self.sigs.get(q)
-        if not sig or sig[0] != types:
+        if not sig or len(sig[0]) != len(types):
             raise Unsupported('unknown function or incompatible arguments: ' + name)
-        return sig[1], ('call', q, args)
+        widened = []
+        for expected, actual, value in zip(sig[0], types, args):
+            if expected == actual:
+                widened.append(value)
+            elif self.source_lang in ('java', 'csharp') and expected == 'int' and actual == 'int32':
+                widened.append(('widen_i32', value))
+            else:
+                raise Unsupported('unknown function or incompatible arguments: ' + name)
+        return sig[1], ('call', q, tuple(widened))
+
+    def _widen(self, ty, value):
+        if self.source_lang in ('java', 'csharp') and ty == 'int32':
+            return 'int', ('widen_i32', value)
+        return ty, value
 
     def presence(self, name):
         return self.synthetic_prefix + 'present_' + name
@@ -830,7 +843,7 @@ class TypedIR:
                           lit('int', data.count), lit('str', data.program), lit('str', data.usage),
                           lit('str', data.help), lit('bool', data.abbreviate), lit('bool', data.legacy_short_options),
                           lit('bool', data.eager_ambiguity),
-                          lit('str', decimal_digits()), ints(nonprintable_ranges()))
+                          ('unicode_digits',), ('unicode_ranges',))
         if ty != 'cli_namespace':
             raise Unsupported('argparse field requires an initialized parser namespace')
         field, mode, default, required, action = data
@@ -845,7 +858,7 @@ class TypedIR:
         if mode == 'str':
             return helper('str', 'cli_option_text', value, lit('int', field), lit('str', default or ''))
         return helper('int', 'cli_option_integer', value, lit('int', field), lit('bool', default is not None),
-                      lit('str', default or ''), lit('str', decimal_digits()), ints(nonprintable_ranges()),
+                      lit('str', default or ''), ('unicode_digits',), ('unicode_ranges',),
                       lit('str', INTEGER_LIMIT_TEXT))
 
     def expr(self,e,env):
@@ -876,7 +889,7 @@ class TypedIR:
             present = ('var', self.presence(name))
             return 'bool', present if negate else ('unary', 'not', 'bool', present)
         if k=='list':
-            vals=[self.expr(x,env) for x in e[1]]
+            vals=[self._widen(*self.expr(x,env)) for x in e[1]]
             if any(t!='int' for t,_ in vals):raise Unsupported('only integer lists supported')
             return 'list',('list',tuple(v for _,v in vals))
         if k=='range_check':
@@ -885,7 +898,7 @@ class TypedIR:
             self.collection_runtime = True
             return 'int', ('portable_op','nonnegative_i64',(('conditional',('binary','==','int',v,('literal','int',0)),('literal','int',-1),('literal','int',0)),), ('int',))
         if k=='array_zeros':
-            t,size=self.expr(e[1],env)
+            t,size=self._widen(*self.expr(e[1],env))
             if t!='int':raise Unsupported('array length must be an integer')
             return 'list',('array_zeros',size)
         if k=='parse_i64':
@@ -962,10 +975,20 @@ class TypedIR:
         if k == 'portable_array':
             typed = [self.expr(arg, env) for arg in e[2]]
             signature, result = ARRAY_VALUES[e[1]]
-            if tuple(t for t, _ in typed) != signature:
+            if len(typed) != len(signature):
                 raise Unsupported('unsupported portable array signature: ' + e[1])
+            widened = []
+            for expected, (actual, val) in zip(signature, typed):
+                if expected == 'int':
+                    actual, val = self._widen(actual, val)
+                if actual != expected:
+                    raise Unsupported('unsupported portable array signature: ' + e[1])
+                widened.append(val)
             self.collection_runtime = True
-            return result, ('portable_op', e[1], tuple(v for _, v in typed), signature)
+            node = ('portable_op', e[1], tuple(widened), signature)
+            if self.source_lang in ('java', 'csharp') and e[1] in ('list_find', 'list_rfind'):
+                return 'int32', ('narrow_i32', node)
+            return result, node
         if k == 'portable_method':
             receiver, value = self.expr(e[1], env)
             typed = [self.expr(arg, env) for arg in e[3]]
@@ -1004,25 +1027,30 @@ class TypedIR:
             if self.source_lang == 'python' and (t,u)==('str','int'):
                 self.collection_runtime = True
                 return 'str', ('portable_op', 'cp_at', (a,b), ('str', 'int'))
+            u, b = self._widen(u, b)
             if (t,u)!=('list','int'):raise Unsupported('only integer list indexing supported')
             return 'int',('index',a,b)
         if k=='native_index':
-            t,a=self.expr(e[1],env);u,b=self.expr(e[2],env)
+            t,a=self.expr(e[1],env);u,b=self._widen(*self.expr(e[2],env))
             if (t,u)!=('list','int'):raise Unsupported('array indexing requires an integer array and index')
             return 'int',('native_index',a,b)
+        if k=='length':
+            t,value=self.expr(e[2],env)
+            if t!=e[1]:raise Unsupported('invalid length operand')
+            return 'int',('length',e[1],value)
         if k=='array_length':
             t,value=self.expr(e[1],env)
             if t!='list':raise Unsupported('array length requires an integer array')
-            return 'int',('length','list',value)
+            return 'int32',('narrow_i32',('length','list',value))
         if k=='member_length':
             t,value=self.expr(e[1],env)
-            if t=='str':return 'int',('utf16_length',value)
-            if t=='list':return 'int',('length','list',value)
+            if t=='str':return 'int32',('narrow_i32',('utf16_length',value))
+            if t=='list':return 'int32',('narrow_i32',('length','list',value))
             raise Unsupported('Length requires a string or integer array')
         if k=='utf16_length':
             t,value=self.expr(e[1],env)
             if t!='str':raise Unsupported('UTF-16 length requires a string')
-            return 'int',('utf16_length',value)
+            return 'int32',('narrow_i32',('utf16_length',value))
         if k=='string_empty':
             t,value=self.expr(e[1],env)
             if t!='str':raise Unsupported('string emptiness requires a string')
@@ -1043,7 +1071,7 @@ class TypedIR:
         if k in ('string_index_of','string_last_index_of'):
             left,a=self.expr(e[1],env);right,b=self.expr(e[2],env)
             if left!='str' or right!='str':raise Unsupported('string search requires two strings')
-            return 'int',(k,a,b)
+            return 'int32',('narrow_i32',(k,a,b))
         if k=='call':
             if e[1] == 'len' and e[2] == (('cli_argv',),):
                 return 'int', ('cli_argc',)
@@ -1072,36 +1100,60 @@ class TypedIR:
                 if ts not in (('list',),('str',)):raise Unsupported('len requires a string/list')
                 return 'int',('length',ts[0],args[0])
             if e[1] in ('__math_min','__math_max'):
-                if len(ts)!=2 or ts[0]!=ts[1] or ts[0]!='int':raise Unsupported('Math.Min/Max require two integer values')
+                if len(ts)!=2:raise Unsupported('Math.Min/Max require two integer values')
+                if self.source_lang in ('java','csharp') and set(ts)<={'int','int32'}:
+                    if ts==('int32','int32'):return 'int32',('intrinsic',e[1][7:],'int32',args)
+                    widened=tuple(('widen_i32',a) if t=='int32' else a for t,a in zip(ts,args))
+                    return 'int',('intrinsic',e[1][7:],'int',widened)
+                if ts!=('int','int'):raise Unsupported('Math.Min/Max require two integer values')
                 return 'int',('intrinsic',e[1][7:], 'int',args)
-            if e[1] in ('__math_abs','__math_sign'):
+            if e[1]=='__math_abs':
+                if ts==('int32',) and self.source_lang in ('java','csharp'):
+                    return 'int32',('intrinsic','abs_wrap' if self.source_lang=='java' else 'abs_ck','int32',args)
                 if ts!=('int',):raise Unsupported('Math.Abs/Sign require one integer value')
-                return 'int',('intrinsic',e[1][7:], 'int',args)
+                return 'int',('intrinsic','abs','int',args)
+            if e[1]=='__math_sign':
+                if ts==('int32',) and self.source_lang in ('java','csharp'):
+                    if self.source_lang=='java':
+                        return 'int32',('narrow_i32',('intrinsic','sign','int',(('widen_i32',args[0]),)))
+                    return 'int32',('intrinsic','sign','int32',args)
+                if ts!=('int',):raise Unsupported('Math.Abs/Sign require one integer value')
+                if self.source_lang in ('java','csharp'):
+                    return 'int32',('narrow_i32',('intrinsic','sign','int',args))
+                return 'int',('intrinsic','sign','int',args)
             if e[1]=='__math_clamp':
+                if len(ts)==3 and self.source_lang in ('java','csharp') and set(ts)<={'int','int32'}:
+                    if ts==('int32','int32','int32'):return 'int32',('intrinsic','clamp','int32',args)
+                    widened=tuple(('widen_i32',a) if t=='int32' else a for t,a in zip(ts,args))
+                    return 'int',('intrinsic','clamp','int',widened)
                 if ts!=('int','int','int'):raise Unsupported('Math.Clamp requires an integer value and integer bounds')
                 return 'int',('intrinsic','clamp','int',args)
             t, call = self.function_call(e[1], ts, args)
             if t == 'void':
                 raise Unsupported('procedure result cannot be used as a value')
             return t, call
-        if k=='unary':
+        if k in ('unary','checked_unary'):
             t,a=self.expr(e[2],env)
-            if (e[1]=='not' and t!='bool') or (e[1]=='-' and t not in ('int','float')):raise Unsupported('invalid unary operand')
-            return t,('unary',e[1],t,a)
+            if (e[1]=='not' and t!='bool') or (e[1]=='-' and t not in ('int','int32','float')):raise Unsupported('invalid unary operand')
+            node_kind='checked_unary' if k=='checked_unary' and e[1]=='-' and t=='int32' else 'unary'
+            return t,(node_kind,e[1],t,a)
         if k=='conditional':
             condition,cond=self.expr(e[1],env)
             if condition!='bool':raise Unsupported('conditional expression requires a bool condition')
             yes,yes_value=self.expr(e[2],env);no,no_value=self.expr(e[3],env)
+            if self.source_lang in ('java','csharp') and {yes,no}=={'int','int32'}:
+                yes,yes_value=self._widen(yes,yes_value)
+                no,no_value=self._widen(no,no_value)
             if yes!=no:raise Unsupported('conditional branches must have matching types')
             return yes,('conditional',cond,yes_value,no_value)
         if k == 'text':
             ty, value = self.expr(e[1], env)
             if ty == 'str':
                 return ty, value
-            if ty not in ('int', 'bool'):
+            if ty not in ('int', 'int32', 'bool'):
                 raise Unsupported('interpolation requires an integer, bool, or string')
             return 'str', ('text', ty, value)
-        if k=='binary':
+        if k in ('binary','checked_binary'):
             op=e[1];t,a=self.expr(e[2],env);u,b=self.expr(e[3],env)
             if self.source_lang == 'python' and 'list' in (t, u):
                 if t == u == 'list' and op in ('==', '!='):
@@ -1128,27 +1180,33 @@ class TypedIR:
                 b = ('int_to_float', b) if u == 'int' else b
                 return 'float', ('binary', 'float_div', 'float', a, b)
             if op=='+' and self.source_lang in ('java','csharp') and 'str' in (t,u):
-                if t not in ('str','int','bool') or u not in ('str','int','bool'):
+                if t not in ('str','int','int32','bool') or u not in ('str','int','int32','bool'):
                     raise Unsupported('string concatenation requires a string, integer, or bool')
                 if t!='str':a=lowercase_boolean(a) if t=='bool' and self.source_lang=='java' else ('text',t,a)
                 if u!='str':b=lowercase_boolean(b) if u=='bool' and self.source_lang=='java' else ('text',u,b)
                 return 'str',('binary','+','str',a,b)
+            if self.source_lang=='java' and op=='floor_mod' and (t,u)==('int','int32'):
+                return 'int32',('narrow_i32',('binary','%','int',a,('widen_i32',b)))
+            if self.source_lang in ('java','csharp') and {t,u}=={'int','int32'}:
+                t,a=self._widen(t,a);u,b=self._widen(u,b)
             if t!=u:raise Unsupported('mixed operand types are not supported')
+            int_types=('int','int32')
             if op in ('and','or') and t=='bool':ret='bool'
-            elif op in ('==','!=') and t in ('int','float','bool','str'):
+            elif op in ('==','!=') and t in ('int','int32','float','bool','str'):
                 if t=='str' and self.source_lang=='java':raise Unsupported('Java string identity comparisons are unsupported')
                 ret='bool'
-            elif op in ('<','>','<=','>=') and t in ('int','float'):ret='bool'
-            elif op in ('+','-','*') and t in ('int','float'):ret=t
+            elif op in ('<','>','<=','>=') and t in ('int','int32','float'):ret='bool'
+            elif op in ('+','-','*') and t in ('int','int32','float'):ret=t
             elif op in ('//','%') and t=='int' and self.source_lang=='python':ret=t
-            elif op in ('floor_div','floor_mod') and t=='int':ret=t;op='//' if op=='floor_div' else '%'
-            elif op in ('/','%') and t=='int' and self.source_lang!='python':ret=t;op='tdiv' if op=='/' else 'tmod'
+            elif op in ('floor_div','floor_mod') and t in int_types:ret=t;op='//' if op=='floor_div' else '%'
+            elif op in ('/','%') and t in int_types and self.source_lang!='python':ret=t;op='tdiv' if op=='/' else 'tmod'
             elif op=='/' and t=='float':
                 ret=t
                 if self.source_lang=='python':op='float_div'
             elif op=='+' and t=='str':ret=t
             else:raise Unsupported(f'unsupported operator {op} for {t}')
-            return ret,('binary',op,t,a,b)
+            node_kind='checked_binary' if k=='checked_binary' and t=='int32' and op in ('+','-','*','tdiv','tmod') else 'binary'
+            return ret,(node_kind,op,t,a,b)
         raise Unsupported('unknown expression')
     def block(self,body,env,ret_type):
         out=[];env=env.copy();ret=False
@@ -1191,6 +1249,8 @@ class TypedIR:
                     t,v=self.expr(e,env)
                 if t == 'optional_int':
                     raise Unsupported('test an optional integer against None before reading it')
+                if (ann or self.declared.get(name)) == 'int':
+                    t, v = self._widen(t, v)
                 if name in self.names or (ann and ann!=t) or self.declared.get(name,t)!=t:raise Unsupported('incompatible variable declaration '+name)
                 if self.source_lang!='python':
                     if k=='decl' and name in self.declared:raise Unsupported('duplicate/shadowing declaration '+name)
@@ -1199,7 +1259,7 @@ class TypedIR:
             elif k in ('store','native_store'):
                 if ret_type is not None and not self.library_internal:raise Unsupported('list mutation is restricted to entry statements')
                 if env.get(n[1])!='list':raise Unsupported('index assignment requires initialized integer list')
-                t,i=self.expr(n[2],env);u,v=self.expr(n[3],env)
+                t,i=self._widen(*self.expr(n[2],env));u,v=self._widen(*self.expr(n[3],env))
                 if t!='int' or u!='int':raise Unsupported('list index/value must be int')
                 out.append((k,n[1],i,v))
             elif k=='file_effect':
@@ -1215,9 +1275,9 @@ class TypedIR:
                 out.append(('portable_mutation', ('portable_op', n[1], tuple(v for _, v in typed), signature)))
             elif k=='array_copy':
                 if ret_type is not None:raise Unsupported('array copy is restricted to entry statements')
-                source,source_value=self.expr(n[1],env);source_index,source_index_value=self.expr(n[2],env)
-                target,target_value=self.expr(n[3],env);target_index,target_index_value=self.expr(n[4],env)
-                count,count_value=self.expr(n[5],env)
+                source,source_value=self.expr(n[1],env);source_index,source_index_value=self._widen(*self.expr(n[2],env))
+                target,target_value=self.expr(n[3],env);target_index,target_index_value=self._widen(*self.expr(n[4],env))
+                count,count_value=self._widen(*self.expr(n[5],env))
                 if source!='list' or target!='list' or (source_index,target_index,count)!=('int','int','int'):
                     raise Unsupported('array copy requires integer arrays and integer ranges')
                 out.append(('array_copy',source_value,source_index_value,target_value,target_index_value,count_value))
@@ -1246,17 +1306,19 @@ class TypedIR:
                 if ret_type not in (None, 'void'):
                     raise Unsupported('print is restricted to entry statements and procedures')
                 values = tuple(self.expr(value, env) for value in n[1])
-                if any(t not in ('int', 'bool', 'str') for t, _ in values):
+                if any(t not in ('int', 'int32', 'bool', 'str') for t, _ in values):
                     raise Unsupported('unsupported print argument type')
                 out.append((k, values))
             elif k in ('return','print','write'):
                 t,v=self.expr(n[1],env)
                 if k=='return':
+                    if ret_type == 'int':
+                        t, v = self._widen(t, v)
                     if t!=ret_type:raise Unsupported('return type mismatch')
                     ret=True
                 elif k in ('print','write'):
-                    allowed = {'python': ('int', 'str', 'bool'), 'csharp': ('int', 'str', 'bool'),
-                               'java': ('int', 'str', 'bool'), 'rust': ('int', 'str', 'bool'),
+                    allowed = {'python': ('int', 'str', 'bool'), 'csharp': ('int', 'int32', 'str', 'bool'),
+                               'java': ('int', 'int32', 'str', 'bool'), 'rust': ('int', 'str', 'bool'),
                                'c': ('int', 'str'), 'cpp': ('int', 'str')}
                     if ret_type not in (None, 'void') or t not in allowed.get(self.source_lang, ('int',)):
                         raise Unsupported('unsupported print type or scope')
@@ -1302,6 +1364,12 @@ static const char *text_i64(int64_t value) {
     if(length<0 || (size_t)length>=sizeof(buffer)) trap();
     return cat(buffer, "");
 }
+static const char *text_i32(int32_t value) {
+    char buffer[12];
+    int length=snprintf(buffer,sizeof(buffer),"%" PRId32,value);
+    if(length<0 || (size_t)length>=sizeof(buffer)) trap();
+    return cat(buffer, "");
+}
 '''
 C_EXTRA=r'''
 #include <string.h>
@@ -1335,8 +1403,33 @@ static void store(Arr a,int64_t i,int64_t v) { if(i<0) i+=a.n; if(i<0 || i>=a.n)
 static void nstore(Arr a,int64_t i,int64_t v) { if(i<0 || i>=a.n) trap(); a.p[i]=v; }
 static int64_t alen(Arr a) { return a.n; }
 static int64_t slen(const char *s) { int64_t n=0; while(*s) { if(((unsigned char)*s & 0xc0)!=0x80) ++n; ++s; } return n; }
-static int64_t utf16len(const char *s) { int64_t n=0; while(*s) { unsigned char c=(unsigned char)*s; if(c<0x80) {++n;++s;} else if((c&0xf8)==0xf0) {n+=2;s+=4;} else if((c&0xf0)==0xe0) {++n;s+=3;} else {++n;s+=2;} } return n; }
-static int64_t utf16len_n(const char *s,size_t bytes) { int64_t n=0; size_t i=0; while(i<bytes) { unsigned char c=(unsigned char)s[i]; if(c<0x80) {++n;++i;} else if((c&0xf8)==0xf0) {n+=2;i+=4;} else if((c&0xf0)==0xe0) {++n;i+=3;} else {++n;i+=2;} } return n; }
+static int64_t utf16len_n(const char *s,size_t bytes) {
+    int64_t n=0; size_t i=0;
+    while(i<bytes) {
+        unsigned char c=(unsigned char)s[i];
+        if(c<0x80) { ++n; ++i; }
+        else if(c>=0xc2 && c<=0xdf) {
+            if(bytes-i<2) trap();
+            unsigned char c1=(unsigned char)s[i+1];
+            if((c1&0xc0)!=0x80) trap();
+            ++n; i+=2;
+        } else if(c>=0xe0 && c<=0xef) {
+            if(bytes-i<3) trap();
+            unsigned char c1=(unsigned char)s[i+1], c2=(unsigned char)s[i+2];
+            if((c1&0xc0)!=0x80 || (c2&0xc0)!=0x80) trap();
+            if((c==0xe0 && c1<0xa0) || (c==0xed && c1>=0xa0)) trap();
+            ++n; i+=3;
+        } else if(c>=0xf0 && c<=0xf4) {
+            if(bytes-i<4) trap();
+            unsigned char c1=(unsigned char)s[i+1], c2=(unsigned char)s[i+2], c3=(unsigned char)s[i+3];
+            if((c1&0xc0)!=0x80 || (c2&0xc0)!=0x80 || (c3&0xc0)!=0x80) trap();
+            if((c==0xf0 && c1<0x90) || (c==0xf4 && c1>=0x90)) trap();
+            n+=2; i+=4;
+        } else trap();
+    }
+    return n;
+}
+static int64_t utf16len(const char *s) { return utf16len_n(s, strlen(s)); }
 static const char *cat(const char *a,const char *b) { size_t x=strlen(a),y=strlen(b); if(y==SIZE_MAX || x>SIZE_MAX-y-1) trap(); char *s=(char*)alloc(x+y+1); memcpy(s,a,x); memcpy(s+x,b,y+1); return s; }
 static int seq(const char *a,const char *b) { return strcmp(a,b)==0; }
 static int str_contains(const char *a,const char *b) { return strstr(a,b)!=NULL; }
@@ -1361,6 +1454,27 @@ static int64_t max_i64(int64_t a,int64_t b) { return a>b?a:b; }
 static int64_t abs_i64(int64_t a) { if(a==INT64_MIN) trap(); return a<0?-a:a; }
 static int64_t sign_i64(int64_t a) { return (a>0)-(a<0); }
 static int64_t clamp_i64(int64_t v,int64_t lo,int64_t hi) { if(lo>hi) trap(); return v<lo?lo:v>hi?hi:v; }
+static int32_t add32(int32_t a,int32_t b) { return (int32_t)((uint32_t)a+(uint32_t)b); }
+static int32_t sub32(int32_t a,int32_t b) { return (int32_t)((uint32_t)a-(uint32_t)b); }
+static int32_t mul32(int32_t a,int32_t b) { return (int32_t)((uint32_t)a*(uint32_t)b); }
+static int32_t neg32(int32_t a) { return (int32_t)(0u-(uint32_t)a); }
+static int32_t tdiv32(int32_t a,int32_t b) { if(!b) trap(); if(a==INT32_MIN && b==-1) return INT32_MIN; return a/b; }
+static int32_t tmod32(int32_t a,int32_t b) { if(!b) trap(); if(a==INT32_MIN && b==-1) return 0; return a%b; }
+static int32_t fldiv32(int32_t a,int32_t b) { if(!b) trap(); if(a==INT32_MIN && b==-1) return INT32_MIN; int32_t q=a/b,r=a%b; return q-(r!=0 && ((r<0)!=(b<0))); }
+static int32_t flmod32(int32_t a,int32_t b) { if(!b) trap(); if(a==INT32_MIN && b==-1) return 0; int32_t r=a%b; return (r!=0 && ((r<0)!=(b<0))) ? r+b : r; }
+static int32_t ck32(int64_t v) { if(v<INT32_MIN || v>INT32_MAX) trap(); return (int32_t)v; }
+static int32_t ck_add32(int32_t a,int32_t b) { return ck32((int64_t)a+(int64_t)b); }
+static int32_t ck_sub32(int32_t a,int32_t b) { return ck32((int64_t)a-(int64_t)b); }
+static int32_t ck_mul32(int32_t a,int32_t b) { return ck32((int64_t)a*(int64_t)b); }
+static int32_t ck_neg32(int32_t a) { return ck32(-(int64_t)a); }
+static int32_t ck_tdiv32(int32_t a,int32_t b) { if(!b || (a==INT32_MIN && b==-1)) trap(); return a/b; }
+static int32_t ck_tmod32(int32_t a,int32_t b) { if(!b || (a==INT32_MIN && b==-1)) trap(); return a%b; }
+static int32_t min_i32(int32_t a,int32_t b) { return a<b?a:b; }
+static int32_t max_i32(int32_t a,int32_t b) { return a>b?a:b; }
+static int32_t abs_i32(int32_t a) { return a<0?neg32(a):a; }
+static int32_t ck_abs_i32(int32_t a) { if(a==INT32_MIN) trap(); return a<0?-a:a; }
+static int32_t sign_i32(int32_t a) { return (a>0)-(a<0); }
+static int32_t clamp_i32(int32_t v,int32_t lo,int32_t hi) { if(lo>hi) trap(); return v<lo?lo:v>hi?hi:v; }
 static double float_div(double a,double b) { if(b==0.0) trap(); return a/b; }
 '''+C_TEXT_INT
 CPP_EXTRA=r'''
@@ -1389,6 +1503,25 @@ CSHARP_EXTRA='''    private static long[] zeros_i64(long n) { if (n < 0 || n > i
     private static void store(long[] a, long i, long v) => nstore(a, i < 0 ? i + a.LongLength : i, v);
     private static long nidx(long[] a, long i) { if (i < 0 || i >= a.LongLength) throw new IndexOutOfRangeException(); return a[(int)i]; }
     private static void nstore(long[] a, long i, long v) { if (i < 0 || i >= a.LongLength) throw new IndexOutOfRangeException(); a[(int)i] = v; }
+    private static int add32(int a, int b) => unchecked(a + b);
+    private static int sub32(int a, int b) => unchecked(a - b);
+    private static int mul32(int a, int b) => unchecked(a * b);
+    private static int neg32(int a) => unchecked(-a);
+    private static int tdiv32(int a, int b) { if (b == 0) throw new DivideByZeroException(); if (a == int.MinValue && b == -1) return int.MinValue; return a / b; }
+    private static int tmod32(int a, int b) { if (b == 0) throw new DivideByZeroException(); if (a == int.MinValue && b == -1) return 0; return a % b; }
+    private static int fldiv32(int a, int b) { if (b == 0) throw new DivideByZeroException(); if (a == int.MinValue && b == -1) return int.MinValue; int q = a / b, r = a % b; return r != 0 && ((r < 0) != (b < 0)) ? q - 1 : q; }
+    private static int flmod32(int a, int b) { if (b == 0) throw new DivideByZeroException(); if (a == int.MinValue && b == -1) return 0; int r = a % b; return r != 0 && ((r < 0) != (b < 0)) ? r + b : r; }
+    private static int ck32(long a) => checked((int)a);
+    private static int ck_add32(int a, int b) => checked(a + b);
+    private static int ck_sub32(int a, int b) => checked(a - b);
+    private static int ck_mul32(int a, int b) => checked(a * b);
+    private static int ck_neg32(int a) => checked(-a);
+    private static int ck_tdiv32(int a, int b) => checked(a / b);
+    private static int ck_tmod32(int a, int b) { if (b == 0) throw new DivideByZeroException(); if (a == int.MinValue && b == -1) throw new OverflowException(); return a % b; }
+    private static int abs_i32(int a) => a == int.MinValue ? int.MinValue : Math.Abs(a);
+    private static int ck_abs_i32(int a) => Math.Abs(a);
+    private static int sign_i32(int a) => Math.Sign(a);
+    private static int clamp_i32(int v, int lo, int hi) { if (lo > hi) throw new ArgumentException("minimum exceeds maximum"); return Math.Max(lo, Math.Min(v, hi)); }
 '''
 JAVA_EXTRA='''    static long idx(long[] a,long i) { if(i<0) i+=a.length; if(i<0 || i>=a.length) throw new IndexOutOfBoundsException(); return a[(int)i]; }
     static void store(long[] a,long i,long v) { if(i<0) i+=a.length; if(i<0 || i>=a.length) throw new IndexOutOfBoundsException(); a[(int)i]=v; }
@@ -1413,6 +1546,25 @@ JAVA_EXTRA='''    static long idx(long[] a,long i) { if(i<0) i+=a.length; if(i<0
     static long abs_i64(long a) { if(a==Long.MIN_VALUE) throw new ArithmeticException("integer overflow"); return Math.abs(a); }
     static long sign_i64(long a) { return Long.signum(a); }
     static long clamp_i64(long v,long lo,long hi) { if(lo>hi) throw new IllegalArgumentException("minimum exceeds maximum"); return Math.max(lo,Math.min(v,hi)); }
+    static int add32(int a,int b) { return a+b; }
+    static int sub32(int a,int b) { return a-b; }
+    static int mul32(int a,int b) { return a*b; }
+    static int neg32(int a) { return -a; }
+    static int tdiv32(int a,int b) { return a/b; }
+    static int tmod32(int a,int b) { return a%b; }
+    static int fldiv32(int a,int b) { return Math.floorDiv(a,b); }
+    static int flmod32(int a,int b) { return Math.floorMod(a,b); }
+    static int ck32(long a) { return Math.toIntExact(a); }
+    static int ck_add32(int a,int b) { return Math.addExact(a,b); }
+    static int ck_sub32(int a,int b) { return Math.subtractExact(a,b); }
+    static int ck_mul32(int a,int b) { return Math.multiplyExact(a,b); }
+    static int ck_neg32(int a) { return Math.negateExact(a); }
+    static int ck_tdiv32(int a,int b) { if(a==Integer.MIN_VALUE && b==-1) throw new ArithmeticException("overflow"); return a/b; }
+    static int ck_tmod32(int a,int b) { if(b==0) throw new ArithmeticException("/ by zero"); if(a==Integer.MIN_VALUE && b==-1) throw new ArithmeticException("overflow"); return a%b; }
+    static int abs_i32(int a) { return Math.abs(a); }
+    static int ck_abs_i32(int a) { if(a==Integer.MIN_VALUE) throw new ArithmeticException("overflow"); return Math.abs(a); }
+    static int sign_i32(int a) { return Integer.signum(a); }
+    static int clamp_i32(int v,int lo,int hi) { if(lo>hi) throw new IllegalArgumentException("minimum exceeds maximum"); return Math.max(lo,Math.min(v,hi)); }
     static double float_div(double a,double b) { if(b==0.0) throw new ArithmeticException(); return a/b; }
 '''
 RUST_EXTRA='''use std::rc::Rc;
@@ -1450,6 +1602,27 @@ fn max_i64(a:i64,b:i64)->i64 {a.max(b)}
 fn abs_i64(a:i64)->i64 {a.checked_abs().expect("integer overflow")}
 fn sign_i64(a:i64)->i64 {a.signum()}
 fn clamp_i64(v:i64,lo:i64,hi:i64)->i64 {assert!(lo<=hi);v.clamp(lo,hi)}
+fn add32(a:i32,b:i32)->i32 {a.wrapping_add(b)}
+fn sub32(a:i32,b:i32)->i32 {a.wrapping_sub(b)}
+fn mul32(a:i32,b:i32)->i32 {a.wrapping_mul(b)}
+fn neg32(a:i32)->i32 {a.wrapping_neg()}
+fn tdiv32(a:i32,b:i32)->i32 {a.wrapping_div(b)}
+fn tmod32(a:i32,b:i32)->i32 {a.wrapping_rem(b)}
+fn fldiv32(a:i32,b:i32)->i32 {assert!(b!=0);if a==i32::MIN && b==-1 {return i32::MIN;} let q=a/b;let r=a%b;q-if r!=0 && ((r<0)!=(b<0)) {1} else {0}}
+fn flmod32(a:i32,b:i32)->i32 {assert!(b!=0);if a==i32::MIN && b==-1 {return 0;} let r=a%b;if r!=0 && ((r<0)!=(b<0)) {r+b} else {r}}
+fn ck32(a:i64)->i32 {assert!(a>=i32::MIN as i64 && a<=i32::MAX as i64,"signed 32-bit overflow");a as i32}
+fn ck_add32(a:i32,b:i32)->i32 {a.checked_add(b).expect("overflow")}
+fn ck_sub32(a:i32,b:i32)->i32 {a.checked_sub(b).expect("overflow")}
+fn ck_mul32(a:i32,b:i32)->i32 {a.checked_mul(b).expect("overflow")}
+fn ck_neg32(a:i32)->i32 {a.checked_neg().expect("overflow")}
+fn ck_tdiv32(a:i32,b:i32)->i32 {a.checked_div(b).expect("integer domain error")}
+fn ck_tmod32(a:i32,b:i32)->i32 {a.checked_rem(b).expect("integer domain error")}
+fn min_i32(a:i32,b:i32)->i32 {a.min(b)}
+fn max_i32(a:i32,b:i32)->i32 {a.max(b)}
+fn abs_i32(a:i32)->i32 {a.wrapping_abs()}
+fn ck_abs_i32(a:i32)->i32 {a.checked_abs().expect("integer overflow")}
+fn sign_i32(a:i32)->i32 {a.signum()}
+fn clamp_i32(v:i32,lo:i32,hi:i32)->i32 {assert!(lo<=hi);v.clamp(lo,hi)}
 fn float_div(a:f64,b:f64)->f64 {assert!(b!=0.0);a/b}
 '''
 PY_EXTRA='''def idx(a,i): return a[i]
@@ -1500,6 +1673,40 @@ def sign_i64(a): return (a>0)-(a<0)
 def clamp_i64(v,lo,hi):
     if lo>hi: raise ValueError('minimum exceeds maximum')
     return max(lo,min(v,hi))
+def wrap32(x):
+    return ((x+0x80000000)&0xffffffff)-0x80000000
+def ck32(x):
+    if not -(1<<31)<=x<(1<<31): raise OverflowError('signed 32-bit overflow')
+    return x
+def add32(a,b): return wrap32(a+b)
+def sub32(a,b): return wrap32(a-b)
+def mul32(a,b): return wrap32(a*b)
+def neg32(a): return wrap32(-a)
+def tdiv32(a,b):
+    q=abs(a)//abs(b)
+    return wrap32(-q if (a<0)!=(b<0) else q)
+def tmod32(a,b):
+    q=abs(a)//abs(b)
+    return wrap32(a-(-q if (a<0)!=(b<0) else q)*b)
+def fldiv32(a,b): return wrap32(a//b)
+def flmod32(a,b): return wrap32(a%b)
+def ck_add32(a,b): return ck32(a+b)
+def ck_sub32(a,b): return ck32(a-b)
+def ck_mul32(a,b): return ck32(a*b)
+def ck_neg32(a): return ck32(-a)
+def ck_tdiv32(a,b):
+    q=abs(a)//abs(b)
+    return ck32(-q if (a<0)!=(b<0) else q)
+def ck_tmod32(a,b):
+    if a==-(1<<31) and b==-1: raise OverflowError('signed 32-bit overflow')
+    q=abs(a)//abs(b)
+    return ck32(a-(-q if (a<0)!=(b<0) else q)*b)
+def abs_i32(a): return wrap32(abs(a))
+def ck_abs_i32(a): return ck32(abs(a))
+def sign_i32(a): return (a>0)-(a<0)
+def clamp_i32(v,lo,hi):
+    if lo>hi: raise ValueError('minimum exceeds maximum')
+    return max(lo,min(v,hi))
 def float_div(a,b): return a/b
 def ieee_div(a,b):
     if b!=0.0: return a/b
@@ -1516,13 +1723,13 @@ class RichEmit:
         t = {'argv_view': 'int', 'cli_namespace': 'list'}.get(t, t)
         if t == 'void':
             return '()' if self.r else 'void'
-        if self.cs:return {'int':'long','float':'double','bool':'bool','str':'string','list':'long[]'}[t]
-        return {'int':('int','long','i64','int64_t'),'float':('float','double','f64','double'),'bool':('bool','boolean','bool','int'),'str':('str','String','String','const char *'),'list':('list[int]','long[]','Arr','Arr')}[t][0 if self.py else 1 if self.j else 2 if self.r else 3]
+        if self.cs:return {'int':'long','int32':'int','float':'double','bool':'bool','str':'string','list':'long[]'}[t]
+        return {'int':('int','long','i64','int64_t'),'int32':('int','int','i32','int32_t'),'float':('float','double','f64','double'),'bool':('bool','boolean','bool','int'),'str':('str','String','String','const char *'),'list':('list[int]','long[]','Arr','Arr')}[t][0 if self.py else 1 if self.j else 2 if self.r else 3]
     def text(self, ty, value):
         if self.py:
             return f'str({value})'
-        if self.j and ty == 'int':
-            return f'Long.toString({value})'
+        if self.j and ty in ('int', 'int32'):
+            return f'{"Integer" if ty == "int32" else "Long"}.toString({value})'
         if self.r:
             if ty == 'bool':
                 return f'String::from(if {value} {{ "True" }} else {{ "False" }})'
@@ -1531,7 +1738,7 @@ class RichEmit:
             return f'({value} ? "True" : "False")'
         if self.cs:
             return f'({value}).ToString(System.Globalization.CultureInfo.InvariantCulture)'
-        return f'text_i64({value})'
+        return f'{"text_i32" if ty == "int32" else "text_i64"}({value})'
     def call(self, function, args, types):
         values = [self.expr(arg) for arg in args]
         if not self.c or types is None:
@@ -1548,17 +1755,56 @@ class RichEmit:
                 values[i] = temporary
         invocation = function + '(' + ', '.join(values) + ')'
         return '(' + ', '.join([*assignments, invocation]) + ')' if assignments else invocation
+    def unicode_tables(self):
+        ranges=', '.join(str(value) for value in nonprintable_ranges())
+        digits=decimal_digits()
+        if self.py:
+            return f'cli_unicode_digits = {digits!r}\ncli_unicode_ranges = ({ranges})'
+        if self.j:
+            return f'    static final String cli_unicode_digits = {json.dumps(digits)};\n' \
+                   f'    static final long[] cli_unicode_ranges = {{{ranges}}};'
+        if self.cs:
+            return f'    private const string cli_unicode_digits = {json.dumps(digits)};\n' \
+                   f'    private static readonly long[] cli_unicode_ranges = {{{ranges}}};'
+        if self.r:
+            return f'const CLI_UNICODE_DIGITS: &str = "{digits}";\n' \
+                   f'std::thread_local! {{ static CLI_UNICODE_RANGES: Arr = Rc::new(RefCell::new(vec![{ranges}])); }}'
+        string=self.expr(('literal','str',digits))
+        return f'static const char cli_unicode_digits[] = {string};\n' \
+               f'static const int64_t cli_unicode_data[] = {{{ranges}}};\n' \
+               'static Arr cli_unicode_ranges(void) {\n' \
+               '    /* Schema helpers only read this array view. */\n' \
+               '    Arr ranges = { sizeof(cli_unicode_data)/sizeof(cli_unicode_data[0]), (int64_t*)cli_unicode_data };\n' \
+               '    return ranges;\n}'
     def expr(self,e):
         k=e[0]
+        if k=='unicode_ranges':
+            return 'CLI_UNICODE_RANGES.with(|ranges| ranges.clone())' if self.r else 'cli_unicode_ranges()' if self.c else 'cli_unicode_ranges'
+        if k=='unicode_digits':
+            return 'String::from(CLI_UNICODE_DIGITS)' if self.r else 'cli_unicode_digits'
         if k=='literal':
             _,t,v=e
             if t=='int':return str(v) if self.py else self.legacy.expr(('lit',v))
+            if t=='int32':
+                if self.py:return str(v)
+                if self.r:return 'i32::MIN' if v==-(1<<31) else f'{v}i32'
+                if self.j:return 'Integer.MIN_VALUE' if v==-(1<<31) else str(v)
+                if self.cs:return 'int.MinValue' if v==-(1<<31) else str(v)
+                return 'INT32_MIN' if v==-(1<<31) else f'((int32_t){v})'
             if t=='bool':return str(v) if self.py else self.legacy.expr(('bool',v))
             if t=='float':return repr(v)+('f64' if self.r else '')
             if t=='str':
                 if self.c:return '"'+''.join('\\%03o'%b for b in v.encode('utf8'))+'"'
                 if self.r:return 'String::from("'+''.join({'\n':'\\n','\r':'\\r','\t':'\\t','\\':'\\\\','"':'\\"'}.get(c,('\\u{%x}'%ord(c)) if ord(c)<32 or ord(c)==127 else c) for c in v)+'")'
                 return repr(v) if self.py else json.dumps(v,ensure_ascii=True)
+        if k=='widen_i32':
+            value=self.expr(e[1])
+            if self.py:return value
+            if self.r:return f'(({value}) as i64)'
+            if self.c:return f'((int64_t)({value}))'
+            return f'((long)({value}))'
+        if k=='narrow_i32':
+            return f'ck32({self.expr(e[1])})'
         if k=='var':return 'v_'+e[1]+('.clone()' if self.r and self.env[e[1]] in ('str','list','cli_namespace') else '')
         if k in ('call', 'library_op'):
             return self.call('f_' + e[1], e[2], self.argument_types.get(e[1]))
@@ -1568,14 +1814,18 @@ class RichEmit:
             return self.call(*e[1:])
         if k=='intrinsic':
             _,name,ty,args=e
+            if ty=='int32':
+                if name=='abs_wrap':return 'abs_i32('+self.expr(args[0])+')'
+                if name=='abs_ck':return 'ck_abs_i32('+self.expr(args[0])+')'
             if name in ('abs','sign'):
-                return name+'_i64('+self.expr(args[0])+')'
-            if name=='clamp':return 'clamp_i64('+', '.join(map(self.expr,args))+')'
+                return name+('_i32(' if ty=='int32' else '_i64(')+self.expr(args[0])+')'
+            if name=='clamp':
+                return ('clamp_i32(' if ty=='int32' else 'clamp_i64(')+', '.join(map(self.expr,args))+')'
             left,right=map(self.expr,args)
             if self.py:return ('min' if name=='min' else 'max')+'('+left+', '+right+')'
             if self.j:return 'Math.'+name+'('+left+', '+right+')'
-            if self.t=='csharp':return 'Math.'+name.title()+'('+left+', '+right+')'
-            return ('min_i64' if name=='min' else 'max_i64')+'('+left+', '+right+')'
+            if self.cs:return 'Math.'+name.title()+'('+left+', '+right+')'
+            return ('min' if name=='min' else 'max')+('_i32(' if ty=='int32' else '_i64(')+left+', '+right+')'
         if k=='conditional':
             condition,yes,no=map(self.expr,e[1:])
             if self.py:return '('+yes+' if '+condition+' else '+no+')'
@@ -1646,12 +1896,20 @@ class RichEmit:
             if self.cs and k=='string_index_of':return left+'.IndexOf('+right+', StringComparison.Ordinal)'
             return ('str_index_of' if k=='string_index_of' else 'str_last_index_of')+'('+left+', '+right+')'
         if k=='text':return self.text(e[1], self.expr(e[2]))
-        if k=='unary':
+        if k in ('unary','checked_unary'):
             _,op,t,a=e;a=self.expr(a)
             if op=='-' and t=='int':return 'neg('+a+')'
+            if op=='-' and t=='int32':return ('ck_neg32(' if k=='checked_unary' else 'neg32(')+a+')'
             return '('+('not ' if self.py and op=='not' else '!' if op=='not' else '-')+a+')'
+        if k=='checked_binary':
+            _,op,t,a,b=e;a=self.expr(a);b=self.expr(b)
+            fn={'+':'ck_add32','-':'ck_sub32','*':'ck_mul32','tdiv':'ck_tdiv32','tmod':'ck_tmod32'}[op]
+            return f'{fn}({a}, {b})'
         if k=='binary':
             _,op,t,a,b=e;a=self.expr(a);b=self.expr(b)
+            if t=='int32':
+                fn={'+':'add32','-':'sub32','*':'mul32','//':'fldiv32','%':'flmod32','tdiv':'tdiv32','tmod':'tmod32'}.get(op)
+                if fn:return f'{fn}({a}, {b})'
             fn={'+' :'add','-':'sub','*':'mul','//':'fldiv','%':'flmod','tdiv':'tdiv','tmod':'tmod'}.get(op) if t=='int' else 'float_div' if op=='float_div' else 'ieee_div' if t=='float' and op=='/' and self.py else 'cat' if t=='str' and op=='+' else 'seq' if t=='str' and op in ('==','!=') and not self.cs else None
             if fn:
                 text=fn+'('+a+', '+b+')';return ('(not '+text+')' if self.py else '(!'+text+')') if t=='str' and op=='!=' else text
@@ -1692,7 +1950,10 @@ class RichEmit:
                 elif self.j:text='System.out.'+('println' if newline else 'print')+'('+e+')'
                 elif self.cs:text='Console.'+('WriteLine' if newline else 'Write')+'('+e+')'
                 elif self.r:text=('println' if newline else 'print')+'!("{}", '+e+')'
-                elif t=='int':text='printf("%" PRId64 '+('"\\n"' if newline else '""')+', (int64_t)('+e+'))'
+                elif t in ('int', 'int32'):
+                    fmt = 'PRId32' if t == 'int32' else 'PRId64'
+                    cast = 'int32_t' if t == 'int32' else 'int64_t'
+                    text = f'printf("%" {fmt} ' + ('"\\n"' if newline else '""') + f', ({cast})({e}))'
                 else:text=('puts('+e+')' if newline else 'fputs('+e+', stdout)')
                 out.append(p+text+end)
             elif k in ('if','while'):
@@ -1751,7 +2012,7 @@ class RichEmit:
         lines=[PY_RUNTIME+PY_EXTRA if self.py else JAVA_RUNTIME+JAVA_EXTRA if self.j else CSHARP_RUNTIME+CSHARP_EXTRA if self.cs else RUST_RUNTIME+RUST_EXTRA if self.r else C_RUNTIME+C_EXTRA+(CPP_EXTRA if self.t=='cpp' else '')];d=1 if self.class_target else 0;p='    '*d
         cli_runtime = getattr(ir, 'cli_runtime', False)
         if cli_runtime:lines.append(CLI_RUNTIME[self.t])
-        if getattr(ir, 'argparse_runtime', False):lines.append(CLI_FINISH[self.t])
+        if getattr(ir, 'argparse_runtime', False):lines.extend((CLI_FINISH[self.t],self.unicode_tables()))
         if getattr(ir, 'float_conversion', False):lines.append(FLOAT_TO_INT[self.t])
         if getattr(ir, 'collection_runtime', False):lines.append(COLLECTION_RUNTIME[self.t])
         if getattr(ir,'file_runtime',False):lines.append(FILE_RUNTIME[self.t])
@@ -1778,7 +2039,7 @@ class RichEmit:
                 for v,ty in sorted(self.env.items()):
                     if v in dict(a) or ty == 'void_value':continue
                     ty = {'optional_int': 'int', 'argv_view': 'int', 'cli_namespace': 'list'}.get(ty, ty)
-                    init={'int':'0L','float':'0.0','bool':'false','str':'string.Empty','list':'Array.Empty<long>()'}[ty] if self.cs else {'int':'0','float':'0.0','bool':'false' if self.j or self.r else '0','str':'String::new()' if self.r else 'null' if self.j else 'NULL','list':'Rc::new(RefCell::new(Vec::new()))' if self.r else 'null' if self.j else '{0,NULL}'}[ty]
+                    init={'int':'0L','int32':'0','float':'0.0','bool':'false','str':'string.Empty','list':'Array.Empty<long>()'}[ty] if self.cs else {'int':'0','int32':'0','float':'0.0','bool':'false' if self.j or self.r else '0','str':'String::new()' if self.r else 'null' if self.j else 'NULL','list':'Rc::new(RefCell::new(Vec::new()))' if self.r else 'null' if self.j else '{0,NULL}'}[ty]
                     lines.append(q+('let mut v_'+v+': '+self.typ(ty)+' = '+init if self.r else self.typ(ty)+' v_'+v+' = '+init)+';')
             self.argument_temporaries = []
             body = self.stmts(b, d + 1)

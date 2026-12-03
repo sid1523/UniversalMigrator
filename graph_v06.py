@@ -13,12 +13,28 @@ static Rec rec_get_ref(Rec r,size_t i){rec_check(r,i);return r->refs[i];}
 static void rec_set_int(Rec r,size_t i,int64_t x){rec_check(r,i);r->ints[i]=x;}
 static void rec_set_ref(Rec r,size_t i,Rec x){rec_check(r,i);r->refs[i]=x;}
 '''
-C_GC='''static void mark_ptr(const void *p,Obj **work,size_t *n){if(!p)return;for(Obj *o=heap;o;o=o->next)if(o->p==p){if(!o->marked){o->marked=1;work[(*n)++]=o;}return;}}
+C_RELEASE='''static void release(Obj *o) {
+    if(o->array==1) free(((Arr)o->p)->p);
+    else if(o->array==2){Rec r=(Rec)o->p;free(r->ints);free(r->refs);}
+    free(o->p);free(o);
+}
+'''
+C_GC='''static void mark_ptr(RootIndex index,const void *pointer,Obj **work,size_t *count) {
+    Obj *object=find_root(index,pointer);
+    if(object&&!object->marked){object->marked=1;work[(*count)++]=object;}
+}
 static void gc(void) {
-    if(live>SIZE_MAX/sizeof(Obj*))trap();Obj **work=live?(Obj**)malloc(live*sizeof(Obj*)):NULL;if(live&&!work)trap();size_t n=0;
-    for(Frame *f=frames;f;f=f->prev)for(size_t i=0;i<f->n;i++)mark_ptr(f->roots[i],work,&n);
-    while(n){Obj *o=work[--n];if(o->array==2){Rec r=(Rec)o->p;for(size_t i=0;i<r->n;i++)mark_ptr(r->refs[i],work,&n);}}
-    free(work);Obj **p=&heap;while(*p){Obj *o=*p;if(!o->marked){*p=o->next;release(o);--live;}else{o->marked=0;p=&o->next;}}++collections;
+    RootIndex index=index_roots();
+    if(live>SIZE_MAX/sizeof(Obj*))trap();
+    Obj **work=live?(Obj**)malloc(live*sizeof(Obj*)):NULL;
+    if(live&&!work)trap();
+    size_t count=0;
+    for(Frame *f=frames;f;f=f->prev)for(size_t i=0;i<f->n;i++)mark_ptr(index,f->roots[i],work,&count);
+    while(count){
+        Obj *o=work[--count];
+        if(o->array==2){Rec r=(Rec)o->p;for(size_t i=0;i<r->n;i++)mark_ptr(index,r->refs[i],work,&count);}
+    }
+    free(work);free(index.slots);sweep();
 }
 '''
 PY_FUN='''
@@ -56,9 +72,9 @@ RUST_FUN='''
 // Original tracing arena; handles are rooted by emitted RAII frames.
 type Rec = Option<usize>;
 struct RecData { ints: Vec<i64>, refs: Vec<Rec> }
-struct RecHeap { slots: Vec<Option<RecData>>, free: Vec<usize>, roots: Vec<Vec<Rec>>, live: usize, ticks: usize }
+struct RecHeap { slots: Vec<Option<RecData>>, free: Vec<usize>, roots: Vec<Vec<Rec>>, live: usize, next_collection: usize }
 impl RecHeap {
-    fn new()->Self {Self{slots:Vec::new(),free:Vec::new(),roots:Vec::new(),live:0,ticks:0}}
+    fn new()->Self {Self{slots:Vec::new(),free:Vec::new(),roots:Vec::new(),live:0,next_collection:32}}
     fn allocate(&mut self,tag:i64,n:usize)->Rec {
         let mut ints=vec![0;n+1];ints[0]=tag;
         let data=Some(RecData{ints,refs:vec![None;n+1]});self.live+=1;
@@ -73,7 +89,12 @@ impl RecHeap {
         while let Some(i)=work.pop(){if marked[i]{continue;}let r=self.slots[i].as_ref().expect("unrooted record");marked[i]=true;work.extend(r.refs.iter().filter_map(|r|*r));}
         for i in 0..self.slots.len(){if self.slots[i].is_some()&&!marked[i]{self.slots[i]=None;self.free.push(i);self.live-=1;}}
     }
-    fn tick(&mut self){self.ticks=self.ticks.wrapping_add(1);if self.ticks%32==0||self.live>256{self.collect();}}
+    fn tick(&mut self){
+        if self.live>=self.next_collection {
+            self.collect();
+            self.next_collection=self.live.saturating_add((self.live/2).max(32));
+        }
+    }
 }
 std::thread_local!{static REC_HEAP:RefCell<RecHeap>=RefCell::new(RecHeap::new());}
 struct RecFrame{index:usize}
@@ -129,13 +150,14 @@ class GraphMixin:
                 if self.r and s[0]=='set' and s[1] in self.graph_roots:
                     out.append(p+f'rec_frame.set({self.graph_roots[s[1]]},v_{s[1]});');out.append(p+'rec_gc_tick();')
         return out or ([p+'pass'] if self.py else [])
+    def c_managed_runtime(self):
+        from advanced import C_MANAGED_HEAD, C_MANAGED_SWEEP, C_MANAGED_TAIL
+        return C_REC+C_MANAGED_HEAD+C_RELEASE+C_MANAGED_SWEEP+C_GC+C_MANAGED_TAIL+C_FUN
+
     def render(self,ir):
         code=super().render(ir)
         if self.c:
-            code=code.replace('typedef struct Obj',C_REC+'typedef struct Obj',1)
-            code=code.replace('if(o->array) free(((Arr)o->p)->p);','if(o->array==1) free(((Arr)o->p)->p); else if(o->array==2){Rec r=(Rec)o->p;free(r->ints);free(r->refs);}',1)
-            start=code.index('static void gc(void)');end=code.index('static void gc_tick',start);code=code[:start]+C_GC+code[end:]
-            pos=code.index('static Arr make_arr');return code[:pos]+C_FUN+code[pos:]
+            return code
         if self.j:pos=code.index('\n    static boolean truth');fun=JAVA_FUN
         elif self.cs:pos=code.index('\n    private static bool truth');fun=CSHARP_FUN
         elif self.r:pos=code.index('\ntype Arr =');fun=RUST_FUN

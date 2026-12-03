@@ -92,14 +92,12 @@ class FlowParser(Parser):
             if tok=='{':
                 body=self.stmts(env,mutable,ret,loops=loops,depth=depth+1);out.append(f.Statement('block',self.span(start),body=body));continue
             nxt=self.tokens[self.i+1][0] if self.i+1<len(self.tokens) else ''
-            nxt2=self.tokens[self.i+2][0] if self.i+2<len(self.tokens) else ''
-            if tok in env and (nxt=='=' or (nxt in s.OPS.values() and nxt2=='=')):
+            if tok in env and (nxt=='=' or nxt in ('+=','-=','*=','/=','%=')):
                 self.take();lhs,_=env[tok];op=self.take()
                 if lhs.value not in mutable: self.fail('assignment to immutable binding')
-                if op!='=': self.take('=')
                 v,boolean=self.value(env);self.take(';')
                 if boolean or v.core.type!=lhs.type: self.fail('assignment type mismatch')
-                if op!='=': v=f.Value(s.Expr(next(k for k,x in s.OPS.items() if x==op),lhs.type,(lhs,v.core)),v.calls)
+                if op!='=': v=f.Value(s.Expr(next(k for k,x in s.OPS.items() if x==op[0]),lhs.type,(lhs,v.core)),v.calls)
                 out.append(f.Statement('assign',self.span(start),lhs.value,lhs.type,v));continue
             if terminal:
                 v,boolean=self.value(env)

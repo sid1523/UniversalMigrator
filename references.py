@@ -219,19 +219,12 @@ class RefIR(TypedIR):
                     require(len(e[2])==1 and a[0] in ('address','var'),'Rust mutable-borrow calls must have one argument');borrowed.append(v)
                 args.append(v)
             return sig[1],('call',n,tuple(args))
-        if k=='binary' and self.source_lang=='c' and e[1] in ('and','or'):
-            # C sequences the left operand of &&/|| before the right operand.
+        if k=='binary' and self.source_lang in ('c','cpp') and e[1] in ('and','or'):
+            # C and C++ sequence the left operand of &&/|| before the right operand.
             # Permit a direct bool-returning call on either side; compound
-            # effectful operands remain rejected because their internal C
+            # effectful operands remain rejected because their internal
             # operand evaluation order may be unspecified.
-            for operand in e[3:5]:
-                require(not self.effectful(operand) or operand[0]=='call',
-                        'effectful reference call must be a complete logical operand')
-        elif k=='binary' and self.source_lang=='cpp' and e[1] in ('and','or'):
-            # C++ sequences and short-circuits the operands of && and || too.
-            # Permit a direct call that may mutate a referenced scalar, but
-            # continue to reject compound expressions containing such calls.
-            for operand in e[3:5]:
+            for operand in e[2:4]:
                 require(not self.effectful(operand) or operand[0]=='call',
                         'effectful reference call must be a complete logical operand')
         elif k in ('binary','unary') and self.source_lang in ('c','cpp'):

@@ -160,7 +160,17 @@ _PYTHON_OPERATORS = {
 
 
 class Parser:
-    def __init__(self,text,lang): self.tokens=lex(text,lang);self.i=0;self.lang=lang;self.py=lang=='python';self.funcs=[];self.main=None;self.cmain=False
+    def __init__(self,text,lang):
+        self.source=text;self.lang=lang;self.py=lang=='python';self.funcs=[];self.main=None;self.cmain=False
+        self._tokens=None if self.py else lex(text,lang);self.i=0
+    @property
+    def tokens(self):
+        if self._tokens is None:
+            self._tokens=lex(self.source,self.lang)
+        return self._tokens
+    @tokens.setter
+    def tokens(self, value):
+        self._tokens=value
     def peek(self):return self.tokens[self.i].text
     def err(self,msg):raise Unsupported(f'line {self.tokens[self.i].line}:{self.tokens[self.i].col}: {msg} (at {self.peek()!r})')
     def pop(self):
@@ -337,20 +347,9 @@ class Parser:
         return out
     def program(self, *, require_entry=True):
         if self.py:
-            self.main=[]
-            self.discard_docstring()
-            while self.peek()!='<eof>':
-                if self.take('def'):
-                    if self.main:self.err('functions must precede main statements')
-                    n=self.name();a=self.params();self.need('->');self.typ();self.funcs.append((n,a,self.block(docstring=True)))
-                elif (guard := self.entry_guard()) is not None:
-                    self.main.extend(guard)
-                elif self.peek()=='@':
-                    self.err('decorators require a supported runtime mapping')
-                elif self.peek() in ('from','import'):
-                    self.err('imports require a supported project mode')
-                else:
-                    self.main.append(self.stmt())
+            from python_scalar_ast import parse
+            self.funcs,self.main=parse(self.source)
+            return self
         else:
             if self.lang=='java':
                 for t in ('public','class','Main','{'):self.need(t)

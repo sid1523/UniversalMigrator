@@ -29,7 +29,7 @@ _SIMPLE_ESCAPES = {
     "'": "'", '"': '"', '\\': '\\', '0': '\0', 'a': '\a', 'b': '\b',
     'e': '\x1b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\v',
 }
-_TYPES = {'int': 'int', 'long': 'int', 'double': 'float', 'bool': 'bool', 'string': 'str'}
+_TYPES = {'int': 'int32', 'long': 'int', 'double': 'float', 'bool': 'bool', 'string': 'str'}
 _STANDARD_NAMESPACES = {'System', 'System.Globalization', 'System.IO', 'System.Text', 'System.Threading', 'System.Threading.Tasks'}
 _CLASS_MODIFIERS = {'partial', 'sealed', 'static'}
 _OPS = {
@@ -220,6 +220,7 @@ class CSharpParser:
         self.namespace = ''
         self.static_calls = {}
         self.private = set()
+        self.in_checked = False
 
     def peek(self):
         return self.tokens[self.i].text
@@ -258,8 +259,10 @@ class CSharpParser:
         if out is None:
             self.error('expected long, int, double, bool, or string')
         self.pop()
-        if source_type in ('int', 'long') and self.take('['):
+        if self.take('['):
             self.need(']')
+            if source_type != 'long':
+                self.error('only long[] arrays are supported')
             return 'list'
         return out
 
@@ -339,12 +342,15 @@ class CSharpParser:
                     if literal:
                         values.append(('literal', 'str', literal))
                     continue
-                inner = CSharpParser(value)
-                inner.local_scopes = self.local_scopes
-                expression = inner.expr()
-                if inner.peek() in (',', ':'):
-                    inner.error('C# interpolation alignment and format clauses are unsupported')
-                inner.need('<eof>')
+                saved = self.tokens, self.i
+                self.tokens, self.i = lex_csharp(value), 0
+                try:
+                    expression = self.expr()
+                    if self.peek() in (',', ':'):
+                        self.error('C# interpolation alignment and format clauses are unsupported')
+                    self.need('<eof>')
+                finally:
+                    self.tokens, self.i = saved
                 values.append(('text', expression))
         except Unsupported as err:
             raise Unsupported(f'line {origin.line}:{origin.col}: {err}') from err
@@ -355,16 +361,30 @@ class CSharpParser:
             result = ('binary', '+', result, value)
         return result
 
+    def _unary(self, op, operand):
+        if op == '-' and self.in_checked:
+            return ('checked_unary', op, operand)
+        return ('unary', op, operand)
+
+    def _binary(self, op, left, right):
+        if op in ('+', '-', '*', '/', '%') and (self.in_checked or op in ('/', '%')):
+            return ('checked_binary', op, left, right)
+        return ('binary', op, left, right)
+
     def expr(self, minimum=0):
         origin = self.tokens[self.i]
         token = self.pop()
         if token in ('-', '!'):
-            following = self.peek().replace('_', '').rstrip('lL').lstrip('0')
+            raw_next = self.peek()
+            following = raw_next.replace('_', '').rstrip('lL').lstrip('0')
             if token == '-' and following == '9223372036854775808':
                 self.pop()
                 left = ('literal', 'int', -(1 << 63))
+            elif token == '-' and following == '2147483648' and not raw_next.endswith(('l', 'L')):
+                self.pop()
+                left = ('literal', 'int32', -(1 << 31))
             else:
-                left = ('unary', 'not' if token == '!' else '-', self.expr(80))
+                left = self._unary('not' if token == '!' else '-', self.expr(80))
         elif token == '(':
             left = self.expr()
             self.need(')')
@@ -378,12 +398,24 @@ class CSharpParser:
             digits = token.replace('_', '').rstrip('lL').lstrip('0') or '0'
             if len(digits) > 19 or int(digits) >= (1 << 63):
                 self.error('integer literal outside supported signed 64-bit syntax/domain')
-            left = ('literal', 'int', int(digits))
+            value = int(digits)
+            if token[-1] in 'lL' or value >= (1 << 32):
+                left = ('literal', 'int', value)
+            elif value >= (1 << 31):
+                self.error('unsigned 32-bit integer literals require an L suffix')
+            else:
+                left = ('literal', 'int32', value)
         elif re.fullmatch(_DOUBLE, token):
             value = float(token.replace('_', '').rstrip('dD'))
             if not math.isfinite(value):
                 self.error('non-finite double literal')
             left = ('literal', 'float', value)
+        elif token == 'int' and self.take('.'):
+            if self.peek() in ('MinValue', 'MaxValue'):
+                boundary = -(1 << 31) if self.pop() == 'MinValue' else (1 << 31) - 1
+                left = ('literal', 'int32', boundary)
+            else:
+                self.error('unsupported int member')
         elif token == 'long' and self.take('.'):
             if self.peek() in ('MinValue', 'MaxValue'):
                 boundary = -(1 << 63) if self.pop() == 'MinValue' else (1 << 63) - 1
@@ -402,14 +434,19 @@ class CSharpParser:
                 self.need('InvariantCulture')
                 self.need(')')
                 left = ('parse_i64', value)
-        elif token == 'checked':
+        elif token in ('checked', 'unchecked'):
+            previous = self.in_checked
+            self.in_checked = token == 'checked'
             self.need('(')
-            left = self.expr()
-            self.need(')')
+            try:
+                left = self.expr()
+                self.need(')')
+            finally:
+                self.in_checked = previous
         elif token == 'new':
             element = self.pop()
-            if element not in ('int', 'long'):
-                self.error('only int[] and long[] are supported')
+            if element != 'long':
+                self.error('only long[] arrays are supported')
             self.need('[')
             if self.take(']'):
                 self.need('{')
@@ -523,7 +560,7 @@ class CSharpParser:
                 self.error('chained comparisons are unsupported')
             compared |= precedence == 30
             self.pop()
-            left = ('binary', operator, left, self.expr(precedence + 1))
+            left = self._binary(operator, left, self.expr(precedence + 1))
         if minimum <= 5 and self.take('?'):
             yes = self.expr()
             self.need(':')
@@ -561,6 +598,13 @@ class CSharpParser:
                 self.error('break must end a switch case directly or occur in a loop')
             self.need(';')
             return [(control,)]
+        if self.peek() in ('checked', 'unchecked') and self.tokens[self.i + 1].text == '{':
+            previous = self.in_checked
+            self.in_checked = self.pop() == 'checked'
+            try:
+                return self.block()
+            finally:
+                self.in_checked = previous
         if self.take('{'):
             self.i -= 1
             return self.block()
@@ -613,9 +657,9 @@ class CSharpParser:
                 while not self.take('}'):
                     if self.take('case'):
                         label = self.expr()
-                        if label[0] == 'unary' and label[1] == '-' and label[2][0] == 'literal' and label[2][1] == 'int':
-                            label = ('literal', 'int', -label[2][2])
-                        if label[0] != 'literal' or label[1] not in ('int', 'str'):
+                        if label[0] == 'unary' and label[1] == '-' and label[2][0] == 'literal' and label[2][1] in ('int', 'int32'):
+                            label = ('literal', label[2][1], -label[2][2])
+                        if label[0] != 'literal' or label[1] not in ('int', 'int32', 'str'):
                             self.error('switch labels must be integer or string literals')
                         if label[2] in labels:
                             self.error('duplicate switch case')
@@ -792,7 +836,7 @@ class CSharpParser:
             name = self.variable_name(name)
             if self.peek() in ('++', '--', '+=', '-='):
                 operator = self.pop()
-                value = ('literal', 'int', 1) if operator in ('++', '--') else self.expr()
+                value = ('literal', 'int32', 1) if operator in ('++', '--') else self.expr()
                 self.need(';')
                 return native_array_update(name, index, operator[0], value, self.synthetic_variable('array_index'),
                                            self.synthetic_variable('array_previous'))
@@ -814,7 +858,7 @@ class CSharpParser:
             source_name = self.name()
             name = self.variable_name(source_name)
             operation = '+' if operator == '++' else '-'
-            value = ('binary', operation, ('var', name), ('literal', 'int', 1))
+            value = self._binary(operation, ('var', name), ('literal', 'int32', 1))
             return name, value
 
         source_name = self.name()
@@ -822,11 +866,11 @@ class CSharpParser:
         if self.take('++') or self.take('--'):
             operator = self.tokens[self.i - 1].text
             operation = '+' if operator == '++' else '-'
-            value = ('binary', operation, ('var', name), ('literal', 'int', 1))
+            value = self._binary(operation, ('var', name), ('literal', 'int32', 1))
             return name, value
         if self.take('+=') or self.take('-='):
             operator = self.tokens[self.i - 1].text
-            value = ('binary', '+' if operator == '+=' else '-', ('var', name), self.expr())
+            value = self._binary('+' if operator == '+=' else '-', ('var', name), self.expr())
             return name, value
         self.need('=')
         return name, self.expr()

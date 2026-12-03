@@ -38,6 +38,9 @@ def checked(value):
 
 
 class Eval:
+    _BREAK = object()
+    _CONTINUE = object()
+
     def __init__(self, ir, budget):
         self.functions = {name: (params, body) for name, params, body in ir.funcs}
         self.budget = budget
@@ -67,6 +70,7 @@ class Eval:
             params, body = self.functions[name]
             require(len(args) == len(params), 'argument count mismatch')
             result = self.block(body, dict(zip(params, args)))
+            require(result is not self._BREAK and result is not self._CONTINUE, 'loop control outside loop')
             require(result is not None, 'function did not return')
             return result
         finally:
@@ -121,6 +125,10 @@ class Eval:
                 env[statement[1]] = self.expr(statement[2], env)
             elif kind == 'return':
                 return self.expr(statement[1], env)
+            elif kind == 'break':
+                return self._BREAK
+            elif kind == 'continue':
+                return self._CONTINUE
             elif kind == 'if':
                 branch = statement[2] if self.expr(statement[1], env) else statement[3]
                 result = self.block(branch, env)
@@ -130,6 +138,10 @@ class Eval:
                 while self.expr(statement[1], env):
                     self.tick()
                     result = self.block(statement[2], env)
+                    if result is self._BREAK:
+                        break
+                    if result is self._CONTINUE:
+                        continue
                     if result is not None:
                         return result
             else:

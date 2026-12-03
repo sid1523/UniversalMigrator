@@ -2,7 +2,7 @@
 from collections import defaultdict, deque
 
 from frontend import Unsupported
-from portable_collections import METHODS, STRING_TRIM
+from portable_collections import ARRAY_MUTATIONS, METHODS, STRING_TRIM
 from portable_library import SIGNATURES
 
 
@@ -191,8 +191,12 @@ class PythonConstraints:
             choices = tuple(('bool', t, t, t) for t in sorted(VALUE_TYPES))
         elif kind == 'csv_int_read':
             operands, choices = node[1:], (('str', 'list'),)
+        elif kind == 'csv_row':
+            operands, choices = node[1:], (('list', 'str'),)
         elif kind == 'file_read':
             operands, choices = node[1:], (('str', 'bool', 'str'),)
+        elif kind == 'file_write':
+            operands, choices = node[1:], (('str', 'str', 'bool', 'int'),)
         elif kind == 'regex_fullmatch':
             operands, choices = node[1], (('str', 'str', 'list', 'list', 'list', 'int', 'bool'),)
         if choices:
@@ -223,6 +227,16 @@ class PythonConstraints:
                     self.block(statement[3])
             elif kind == 'range_unit':
                 self.block(statement[1])
+            elif kind == 'store':
+                _, name, index, value = statement
+                self.type.restrict(self.local(name), ('list',), kind)
+                self.type.restrict(self.expr(index), ('int',), kind)
+                self.type.restrict(self.expr(value), ('int',), kind)
+            elif kind == 'portable_mutation':
+                _, name, args = statement
+                self.type.relation(tuple(map(self.expr, args)), (ARRAY_MUTATIONS[name],), name)
+            elif kind == 'file_effect':
+                self.expr(statement[1])
             elif kind in ('print', 'print_many', 'cli_exit'):
                 values = statement[1] if kind == 'print_many' else statement[1:]
                 allowed = ('int', 'str') if kind == 'cli_exit' else ('int', 'bool', 'str')

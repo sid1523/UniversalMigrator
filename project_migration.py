@@ -37,7 +37,7 @@ def configuration(config):
     return profile(config['target_profile']), selections
 
 
-def selection_path(root, entry, *, extras=()):
+def selection_path(root, entry, *, extras=(), name_validator=s.ident):
     required = {'file', 'functions'}
     if (not isinstance(entry, dict) or not required <= entry.keys() <= required | set(extras)
             or not isinstance(entry['file'], str) or not entry['file']
@@ -45,7 +45,7 @@ def selection_path(root, entry, *, extras=()):
         raise s.SemanticError('SELECTION_INVALID', repr(entry))
     names = entry['functions']
     for name in names:
-        s.ident(name)
+        name_validator(name)
     if len(set(names)) != len(names):
         raise s.SemanticError('FUNCTION_SELECTION_INVALID', 'duplicate function names in selection')
     relative = Path(entry['file'])
@@ -168,7 +168,19 @@ def migrate_project(root, selection, destination, *, target, trusted=False, comp
 
 def compile_project(directory, profile, *, trusted=False, timeout=30):
     if not trusted: raise s.SemanticError('TRUST_REQUIRED','compile only trusted generated code')
-    directory=Path(directory).resolve(); lang=profile.language; tool=s._tool({'c':'clang','cpp':'clang++','rust':'rustc'}[lang]); runs=[]
+    directory=Path(directory).resolve(); lang=profile.language
+    candidates={'c':('clang','gcc'),'cpp':('clang++','g++'),'rust':('rustc',)}[lang]
+    missing=None
+    for candidate in candidates:
+        try:
+            tool=s._tool(candidate)
+            break
+        except s.SemanticError as exc:
+            if exc.code!='TOOL_UNAVAILABLE': raise
+            missing=missing or exc
+    else:
+        raise missing
+    runs=[]
     with tempfile.TemporaryDirectory() as tmp:
         if lang=='rust':
             if profile.rust_overflow_checks is None or profile.rust_panic is None: raise s.SemanticError('BUILD_PROFILE_REQUIRED','target Rust profile incomplete')
