@@ -1,0 +1,1 @@
+"""Target source emission."""

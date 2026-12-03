@@ -5,6 +5,10 @@ __pycache__/
 .ruff_cache/
 .venv/
 benchmark-cache/
+*.egg-info/
+/build/
+/dist/
+/ci-results/
 *.exe
 *.class
 *.o

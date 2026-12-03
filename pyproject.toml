@@ -1,12 +1,53 @@
+[build-system]
+requires = ["setuptools>=80,<81"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "universal-migrator"
 version = "0.14.0"
 description = "Deterministic multi-language source-to-source migrator and compiler verification lab"
 requires-python = ">=3.12"
 
+[project.scripts]
+umig = "migrator:main"
+
+[project.optional-dependencies]
+certificates = ["cryptography>=46,<47"]
+
+[tool.setuptools]
+packages = [
+    "adapter_catalogs", "compiler_pipeline", "repository_engine", "universal_migrator",
+    "universal_migrator.frontends", "universal_migrator.ir", "universal_migrator.emit",
+]
+py-modules = [
+    "adapter_runtime", "advanced", "backend", "brace",
+    "build_context", "c_adapter", "cpp_adapter", "csharp",
+    "csharp_task_runtime", "csharp_tasks", "cxx_port", "cython_backend",
+    "discover", "dotnet", "exception_contract", "exceptions_v06",
+    "ffi_bridge", "flow_engine", "flow_project", "framework_catalog",
+    "framework_checksums", "framework_dynamic_web", "framework_extended", "framework_functions",
+    "framework_migration", "framework_round6", "framework_round7", "framework_round8",
+    "framework_web", "frontend", "graph_v06", "java_integer_ops",
+    "java_objects", "java_scalar", "managed_bridge", "migration_io",
+    "migrator", "native_cli", "native_generics", "numeric_atomic",
+    "optimizer", "ownership_extract", "ownership_flow", "portable_argparse",
+    "portable_cli_algorithms", "portable_collections", "portable_files", "portable_inference",
+    "portable_library", "portable_regex", "project", "project_migration",
+    "proof", "pyo3_backend", "pyo3_structured", "python_runtime",
+    "python_scalar_ast", "record_layout", "references", "rich",
+    "rust_adapter", "rust_flow", "rust_frontend", "semantic",
+    "semantic_core", "verify_program", "workspace",
+]
+
+[tool.setuptools.package-data]
+adapter_catalogs = ["*.json"]
+compiler_pipeline = ["*.java", "*.cs"]
+repository_engine = ["*.java"]
+
 [tool.pytest.ini_options]
 testpaths = ["."]
 python_files = ["test_*.py"]
+markers = ["network: requires local socket access"]
 norecursedirs = [
     ".git",
     ".mypy_cache",
