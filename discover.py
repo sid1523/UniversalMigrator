@@ -2,6 +2,7 @@
 
 import ast
 import os
+import re
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
@@ -236,6 +237,35 @@ def guarded_python_entries(root, paths):
             and _python_main_guard(root / path)]
 
 
+def _native_unit(root, relative, lang, headers, directories):
+    from build_context import load
+
+    database = root / 'compile_commands.json'
+    assumptions = set()
+    macros = {}
+    context = None
+    if database.is_file():
+        context = load(root, relative)
+        require(context.profile.language == lang, f'{relative}: compile command language mismatch')
+        directories = tuple(dict.fromkeys((*directories, *map(Path, context.include_dirs))))
+        for define in context.defines:
+            name, has_value, value = define.partition('=')
+            value = value if has_value else '1'
+            require(re.fullmatch(r'[+-]?(?:0|[1-9][0-9]*)', value),
+                    f'{relative}: unsupported portable build definition {define!r}')
+            replacement = (value[0], value[1:]) if value.startswith(('-', '+')) else (value,)
+            require(name not in macros or macros[name] == replacement,
+                    f'{relative}: conflicting build definition {name!r}')
+            macros[name] = replacement
+    raw, unit = read_unit(root / relative, lang, label=relative, root=root, headers=headers,
+                          include_dirs=directories, macros=macros, assumed_undefined=assumptions)
+    if context or assumptions:
+        unit.preprocessor_evidence = {'assumed_undefined': sorted(assumptions)}
+        if context:
+            unit.preprocessor_evidence.update(defines=list(context.defines), compile_db_sha256=context.database_digest)
+    return raw, unit
+
+
 def _discover_units(root, lang, entry, *, source_paths=(), include_dirs=()):
     require(lang in SUFFIX, 'unknown source language')
     require(not include_dirs or lang in ('c', 'cpp'), 'include directories require a C or C++ workspace')
@@ -276,6 +306,10 @@ def _discover_units(root, lang, entry, *, source_paths=(), include_dirs=()):
         units = _rust_dependencies(root, files, chosen)
     elif scoped_entry and lang == 'java':
         units = _java_dependencies(root, files, chosen)
+    elif lang in ('c', 'cpp'):
+        headers = {}
+        units = {name: _native_unit(root, relative, lang, headers, directories)
+                 for name, relative in files.items()}
     else:
         headers = {}
         units = {name: read_unit(root / relative, lang, label=relative, root=root, headers=headers, include_dirs=directories)

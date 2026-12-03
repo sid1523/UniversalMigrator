@@ -173,7 +173,7 @@ def native_include_dirs(root, names):
     return tuple(directories)
 
 
-def native_includes(root, path, lang, snapshots, used, include_dirs):
+def native_includes(root, path, lang, snapshots, used, include_dirs, assumed_undefined=None):
     """Expand project headers in compiler search order using shared byte snapshots."""
     active, once = {path}, set()
 
@@ -200,7 +200,7 @@ def native_includes(root, path, lang, snapshots, used, include_dirs):
             try:
                 text = used[label].decode('utf-8-sig')
                 return lex(text, lang, include=loader(candidate), macros=macros,
-                           pragma_once=lambda: once.add(candidate))[:-1]
+                           pragma_once=lambda: once.add(candidate), assumed_undefined=assumed_undefined)[:-1]
             except (Unsupported, UnicodeError) as error:
                 raise Unsupported(f'{label}: {error}') from error
             finally:
@@ -209,7 +209,8 @@ def native_includes(root, path, lang, snapshots, used, include_dirs):
     return loader(path)
 
 
-def read_unit(path, lang, *, label=None, root=None, headers=None, include_dirs=()):
+def read_unit(path, lang, *, label=None, root=None, headers=None, include_dirs=(),
+              macros=None, assumed_undefined=None):
     raw = path.read_bytes()
     try:
         text = raw.decode('utf-8-sig')
@@ -219,8 +220,9 @@ def read_unit(path, lang, *, label=None, root=None, headers=None, include_dirs=(
             unit = CSharpParser(text, workspace=True).program()
         else:
             used = {}
-            include = native_includes(root, path, lang, headers, used, include_dirs) if lang in ('c', 'cpp') and root else None
-            unit = UnitParser(text, lang, include=include).program()
+            include = (native_includes(root, path, lang, headers, used, include_dirs, assumed_undefined)
+                       if lang in ('c', 'cpp') and root else None)
+            unit = UnitParser(text, lang, include=include, macros=macros, assumed_undefined=assumed_undefined).program()
             unit.header_sources = used
     except (Unsupported, UnicodeError) as error:
         raise Unsupported(f'{label or path.name}: {error}') from error
@@ -405,6 +407,10 @@ def _migrate_workspace(root, data, output, target, source_lang, optimize_ir, *, 
         optimize_typed(ir)
     code = RichEmit(target).render(ir).encode('utf-8')
     metadata = {'format': 'workspace-v1', 'entry': entry, 'languages': languages}
+    preprocessor = {name: unit.preprocessor_evidence for name, unit in programs.items()
+                    if getattr(unit, 'preprocessor_evidence', None)}
+    if preprocessor:
+        metadata['preprocessor_evidence'] = preprocessor
     if console_function is not None:
         metadata.update(console_function=console_function, migration_mode='legacy-portable', status='generated')
     if repository_target is not None:

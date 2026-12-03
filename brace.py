@@ -140,32 +140,46 @@ def c_directive(raw, line, macros):
     raise Unsupported(f'line {line}: unsupported preprocessor directive: {directive}')
 
 
-def c_condition(op, expression, lang, macros, line):
+def c_condition(op, expression, lang, macros, line, assumed_undefined=None):
+    numeric = False
     if op in ('if', 'elif'):
         if expression in ('0', '1'):
             return expression == '1'
         match = C_DEFINED.fullmatch(expression)
-        if not match:
+        if match:
+            negate, parenthesized, bare = match.groups()
+            name = parenthesized or bare
+        elif assumed_undefined is not None and re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', expression):
+            negate, name, numeric = False, expression, True
+        else:
             raise Unsupported(f'line {line}: unsupported preprocessor directive: #{op} {expression}')
-        negate, parenthesized, bare = match.groups()
-        name = parenthesized or bare
     else:
         name = expression
         negate = op == 'ifndef'
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', name):
+            raise Unsupported(f'line {line}: invalid preprocessor feature name: {name}')
     if name == '__cplusplus':
         defined = lang == 'cpp'
     elif name in macros:
         defined = macros[name] is not None
+        if numeric and defined:
+            value = ''.join(macros[name])
+            if not re.fullmatch(r'[+-]?(?:0|[1-9][0-9]*)', value):
+                raise Unsupported(f'line {line}: expected a simple integer feature macro: {name}')
+            return value.lstrip('+-') != '0'
+    elif assumed_undefined is not None and not name.startswith('_'):
+        assumed_undefined.add(name)
+        defined = False
     else:
         raise Unsupported(f'line {line}: unsupported preprocessor directive: symbol requires build configuration: {name}')
     return defined != bool(negate)
 
 
-def c_conditional(control, stack, lang, macros, line):
+def c_conditional(control, stack, lang, macros, line, assumed_undefined=None):
     operation, expression = control[1], control[2].strip()
     if operation in ('if', 'ifdef', 'ifndef'):
         parent = not stack or stack[-1][1]
-        selected = parent and c_condition(operation, expression, lang, macros, line)
+        selected = parent and c_condition(operation, expression, lang, macros, line, assumed_undefined)
         stack.append((parent, selected, selected, False))
         return
     if not stack:
@@ -176,7 +190,8 @@ def c_conditional(control, stack, lang, macros, line):
         return
     if had_else or operation == 'endif' or (operation == 'else' and expression):
         raise Unsupported(f'line {line}: invalid #{operation} in preprocessor conditional')
-    selected = parent and not taken and (operation == 'else' or c_condition(operation, expression, lang, macros, line))
+    selected = parent and not taken and (
+        operation == 'else' or c_condition(operation, expression, lang, macros, line, assumed_undefined))
     stack[-1] = (parent, selected, taken or selected, operation == 'else')
 
 
@@ -227,7 +242,7 @@ def rust_multiline_string(lines, line, raw, start):
             raise Unsupported(f'line {location[0]}:{location[1]}: unterminated Rust string')
 
 
-def lex(text,lang,*,include=None,macros=None,pragma_once=None):
+def lex(text,lang,*,include=None,macros=None,pragma_once=None,assumed_undefined=None):
     if lang == 'java':
         text = java_unicode_escapes(text)
     out=[];lines=re.split(r'\r\n|\r|\n',text);comment_depth=0;comment_start=None
@@ -247,7 +262,7 @@ def lex(text,lang,*,include=None,macros=None,pragma_once=None):
     conditionals = []
     for line,raw in source_lines:
         if c_family and (control := C_CONTROL.fullmatch(raw.strip())):
-            c_conditional(control, conditionals, lang, macros, line)
+            c_conditional(control, conditionals, lang, macros, line, assumed_undefined)
             continue
         if conditionals and not conditionals[-1][1]:
             continue
@@ -295,8 +310,8 @@ def lex(text,lang,*,include=None,macros=None,pragma_once=None):
     return out+[Token('<eof>',len(lines)+(1 if lines[-1] else 0))]
 
 class BraceParser(RichParser):
-    def __init__(self,text,lang,*,include=None):
-        self.lang=lang;self.py=False;self.tokens=lex(text,lang,include=include);self.i=0;self.funcs=[];self.main=None;self.imports={};self.cmain=False;self.loop_stack=[];self.java_arrays_imported=False;self.variable_aliases=[];self.synthetic_counter=0;self.source_identifiers={token.text for token in self.tokens}
+    def __init__(self,text,lang,*,include=None,macros=None,assumed_undefined=None):
+        self.lang=lang;self.py=False;self.tokens=lex(text,lang,include=include,macros=macros,assumed_undefined=assumed_undefined);self.i=0;self.funcs=[];self.main=None;self.imports={};self.cmain=False;self.loop_stack=[];self.java_arrays_imported=False;self.variable_aliases=[];self.synthetic_counter=0;self.source_identifiers={token.text for token in self.tokens}
         self.workspace_static = False
         self.namespace = ''
         self.class_name = None

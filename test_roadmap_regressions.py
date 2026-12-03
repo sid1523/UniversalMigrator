@@ -9,7 +9,7 @@ import unittest
 import build_context
 from compiler_pipeline import mlir_export, mixed, smt
 from compiler_pipeline.points_to import solve
-from discover import discover
+from discover import discover, migrate_discovered
 import flow_engine as flow
 from framework_migration import OPERATIONS, recognize
 from java_scalar import translate
@@ -45,6 +45,40 @@ class RoadmapRegressions(unittest.TestCase):
             context = build_context.load(root,'unit.c')
             self.assertEqual((context.standard,context.recorded_compiler),('gnu99','gcc'))
             self.assertEqual(context.system_include_dirs,(str(build.resolve()),))
+
+    def test_discovery_replays_build_macro_and_records_unknown_feature(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            root = base / 'source'
+            root.mkdir()
+            source = root / 'main.c'
+            source.write_text('''
+#include <stdio.h>
+#include <inttypes.h>
+#if FEATURE
+int main(void) { printf("%" PRId64 "\\n", (int64_t)(42LL)); return 0; }
+#elif defined(UNKNOWN_FEATURE)
+#error unknown feature must be disabled
+#else
+int main(void) { printf("%" PRId64 "\\n", (int64_t)(7LL)); return 0; }
+#endif
+''', encoding='utf-8')
+            first = base / 'default'
+            migrate_discovered(root, first, 'python', 'c')
+            config = [{
+                'file': source.name, 'directory': str(root),
+                'arguments': ['gcc', '-std=c17', '-DFEATURE=1', '-c', source.name],
+            }]
+            (root / 'compile_commands.json').write_text(json.dumps(config), encoding='utf-8')
+            second = base / 'configured'
+            migrate_discovered(root, second, 'python', 'c')
+            for output, value in ((first, '7'), (second, '42')):
+                run = subprocess.run([sys.executable, str(output / 'main.py')],
+                                     check=True, capture_output=True, text=True)
+                self.assertEqual(run.stdout.strip(), value)
+            report = json.loads((first / 'migration.json').read_text(encoding='utf-8'))
+            self.assertEqual(report['preprocessor_evidence']['main']['assumed_undefined'],
+                             ['FEATURE', 'UNKNOWN_FEATURE'])
 
     def test_java_skips_inactive_arithmetic(self):
         source = '''public class Main {
