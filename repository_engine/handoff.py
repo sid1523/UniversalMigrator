@@ -7,6 +7,7 @@ from .inventory import read_regular
 from .engine import plan
 from build_context import load
 from project_migration import profile, selection_path
+from flow_engine import selection_name
 
 
 def native_flow_manifest(graph, root, target_id, selections, target_profile):
@@ -25,7 +26,7 @@ def native_flow_manifest(graph, root, target_id, selections, target_profile):
     for e in graph.edges:
         if e.kind=='source' and graph.nodes[e.source]['kind']=='compile-unit': contexts.setdefault(e.target,set()).update(dbs.get(e.source,[]))
     for entry in selections:
-        path=selection_path(root,entry,extras=('compile_database','abi'))
+        path=selection_path(root,entry,extras=('compile_database','abi'),name_validator=selection_name)
         rel=path.relative_to(root).as_posix(); fid='file:'+rel
         if fid not in files or fid in seen: raise ValueError('selection outside target or duplicate: '+rel)
         seen.add(fid); f=graph.nodes[fid]

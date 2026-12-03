@@ -45,31 +45,34 @@ def main(argv=None):
         root=a.root.resolve(); output=a.output.resolve()
         if output.is_relative_to(root): raise ValueError('output must be outside repository')
         limits=Limits(a.max_files,a.max_file_bytes,a.max_total_bytes)
+        def attach_observed(graph):
+            if a.cmake_reply:
+                from .cmake_evidence import attach as attach_cmake
+                for index in a.cmake_reply: attach_cmake(graph,a.root,index)
+            if a.cargo_metadata or a.nuget_assets or a.msbuild_items:
+                from .evaluated import cargo, nuget, msbuild, connect_msbuild, load
+                for path in a.cargo_metadata: cargo(graph,a.root,load(path))
+                for path in a.nuget_assets: nuget(graph,a.root,load(path))
+                for path in a.msbuild_items: msbuild(graph,a.root,load(path))
+                if a.msbuild_items: connect_msbuild(graph)
+            if a.maven_tree or a.meson_targets or a.ninja_evidence:
+                from .evaluated import load
+                from .ninja_evidence import attach as attach_ninja
+                for path in a.ninja_evidence: attach_ninja(graph,a.root,load(path))
+                from .jvm_meson import maven_tree, meson_targets
+                for pom,path in a.maven_tree: maven_tree(graph,a.root,pom,load(path))
+                for build,path in a.meson_targets: meson_targets(graph,a.root,build,load(path))
         if a.cache:
             from .cache import PersistentParseCache
             if a.cache.resolve().is_relative_to(root) or a.cache.resolve().is_relative_to(output): raise ValueError('cache must be outside source and output directories')
             with PersistentParseCache(a.cache,max_disk_bytes=a.cache_bytes) as cache:
-                graph=analyze(a.root,limits=limits,cache=cache)
+                graph=analyze(a.root,limits=limits,cache=cache,attach=attach_observed)
                 print(json.dumps({'parse_cache_hits':cache.hits,'disk_hits':cache.disk_hits,'disk_writes':cache.disk_writes,'disk_rejections':cache.disk_rejections},sort_keys=True),file=sys.stderr)
-        else: graph=analyze(a.root,limits=limits)
-        if a.cmake_reply:
-            from .cmake_evidence import attach as attach_cmake
-            for index in a.cmake_reply: attach_cmake(graph,a.root,index)
-        if a.cargo_metadata or a.nuget_assets or a.msbuild_items:
-            from .evaluated import cargo, nuget, msbuild, connect_msbuild, load
-            for path in a.cargo_metadata: cargo(graph,a.root,load(path))
-            for path in a.nuget_assets: nuget(graph,a.root,load(path))
-            for path in a.msbuild_items: msbuild(graph,a.root,load(path))
-            if a.msbuild_items: connect_msbuild(graph)
-        if a.java_evidence or a.maven_tree or a.meson_targets or a.ninja_evidence:
+        else: graph=analyze(a.root,limits=limits,attach=attach_observed)
+        if a.java_evidence:
             from .evaluated import load
             from .java_evidence import attach as attach_java
-            from .ninja_evidence import attach as attach_ninja
-            for path in a.ninja_evidence: attach_ninja(graph,a.root,load(path))
-            from .jvm_meson import maven_tree, meson_targets
             for path in a.java_evidence: attach_java(graph,a.root,load(path))
-            for pom,path in a.maven_tree: maven_tree(graph,a.root,pom,load(path))
-            for build,path in a.meson_targets: meson_targets(graph,a.root,build,load(path))
         if a.compiler_evidence:
             from .compiler_evidence import attach
             for evidence in a.compiler_evidence:
@@ -84,17 +87,20 @@ def main(argv=None):
 
 
 def handoff_main(argv):
-    from migration_io import load_manifest,write_new_file
+    from migration_io import write_new_file
     from .handoff import native_flow_manifest
+    from .impact import restore
     p=argparse.ArgumentParser(prog='migrator.py repository handoff')
     p.add_argument('root',type=Path); p.add_argument('target_id'); p.add_argument('selection',type=Path); p.add_argument('output',type=Path)
+    p.add_argument('--report',type=Path,help='existing repository-report.json with observed build targets')
     a=p.parse_args(argv)
     try:
         if a.output.resolve().is_relative_to(a.root.resolve()): raise ValueError('output must be outside repository')
-        config=load_manifest(a.selection)
-        result=native_flow_manifest(analyze(a.root),a.root,a.target_id,config['selections'],config['target_profile'])
+        config=read_manifest(a.selection,32*1024*1024)
+        graph=restore(read_manifest(a.report,128*1024*1024)) if a.report else analyze(a.root)
+        result=native_flow_manifest(graph,a.root,a.target_id,config['selections'],config['target_profile'])
         write_new_file(a.output,json_bytes(result)); print('selected-function handoff generated; not a verified migration'); return 0
-    except (ValueError,OSError,TypeError,KeyError,RuntimeError) as exc:
+    except (ValueError,OSError,TypeError,KeyError,AttributeError,RuntimeError,RecursionError) as exc:
         print('handoff rejected: '+str(exc),file=sys.stderr); return 2
 
 

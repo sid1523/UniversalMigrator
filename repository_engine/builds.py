@@ -2,11 +2,11 @@
 from pathlib import PurePosixPath as P
 import ast
 import configparser
+import copy
 import hashlib
 import json
 import posixpath
 import re
-import shlex
 import tomllib
 import xml.etree.ElementTree as ET
 from migration_io import parse_manifest
@@ -49,6 +49,14 @@ class Builds:
         self.g.node(ident,'target',name=str(name),target_type=kind,language=language,**attrs)
         self.g.edge(project,ident,'declares'); self.targets[(project,str(name))]=ident
         return ident
+
+    def _ensure_target(self, project, name, kind, language, diag_code, **attrs):
+        key = (project, str(name))
+        if key in self.targets:
+            t = self.targets[key]
+            self.g.diag(t, diag_code, str(name))
+            return t, True
+        return self.target(project, name, kind, language, **attrs), False
 
     def file(self, owner, base, name, kind='source'):
         try: path=rel(base,name)
@@ -215,13 +223,24 @@ class Builds:
         p=self.project(fid); system=self.g.nodes[fid]['build_system']
         d=tomllib.loads(data.decode('utf-8-sig'))
         packages=d.get('package',[]); index={}
+        if not isinstance(packages,list): raise ValueError('expected lockfile package list')
+        from .resolution import compatible, normalize
+        eco='cargo' if system=='cargo-lock' else 'pypi'
         for pkg in packages:
-            name=pkg['name']; version=pkg['version']; key=(name,version)
+            if not isinstance(pkg,dict) or not isinstance(pkg.get('name'),str) or not pkg['name']: raise ValueError('invalid lockfile package record')
+            name=pkg['name']
+            if 'version' in pkg:
+                version=pkg['version']
+                if not isinstance(version,str): raise ValueError('invalid lockfile package version')
+            elif system=='uv-lock':
+                version=''
+            else:
+                raise KeyError('version')
             node=self.dep(p,system,name,version,'locked',record=pkg)
-            from .resolution import normalize
-            index.setdefault(normalize('cargo' if system=='cargo-lock' else 'pypi',name),[]).append((version,node,pkg))
+            if not version: self.g.diag(node,'LOCK_VERSION_MISSING',name)
+            index.setdefault(normalize(eco,name),[]).append((version,node,pkg))
         for pkg in packages:
-            nodes=[n for v,n,record in index[normalize('cargo' if system=='cargo-lock' else 'pypi',pkg['name'])] if record==pkg]
+            nodes=[n for v,n,record in index[normalize(eco,pkg['name'])] if record==pkg]
             if len(nodes)!=1: continue
             deps=pkg.get('dependencies',[])
             if isinstance(deps,dict): deps=[{'name':n,'version':v if isinstance(v,str) else v.get('version') if isinstance(v,dict) else '<unresolved>'} for n,v in deps.items()]
@@ -231,8 +250,6 @@ class Builds:
                 elif isinstance(entry,dict): name=entry.get('name'); version=entry.get('version')
                 else: continue
                 found=[]
-                from .resolution import compatible, normalize
-                eco='cargo' if system=='cargo-lock' else 'pypi'
                 for v,n,record in index.get(normalize(eco,name or ''),[]):
                     if isinstance(entry,str) and len(parts)>2 and record.get('source')!=' '.join(parts[2:]).strip('()'): continue
                     if isinstance(entry,dict) and 'source' in entry and entry['source']!=record.get('source'): continue
@@ -330,10 +347,13 @@ class Builds:
         # variable expansion and conditionals are not evaluated.
         token=re.compile(r'\s+|#[^\n]*|"(?:\\.|[^"\\])*"|[()]|[^\s()"#]+')
         tokens=[]; end=0
-        if re.search(r'#?\[=*\[',text): self.g.diag(p,'CMAKE_BRACKET_UNSUPPORTED','bracket syntax'); return
         for m in token.finditer(text):
             if m.start()!=end: raise ValueError('unsupported CMake token')
             end=m.end(); v=m.group()
+            if v.startswith('#') and re.match(r'#\[=*\[', v):
+                self.g.diag(p,'CMAKE_BRACKET_UNSUPPORTED','bracket syntax'); return
+            if not v.isspace() and not v.startswith('#') and not v.startswith('"') and re.match(r'\[=*\[', v):
+                self.g.diag(p,'CMAKE_BRACKET_UNSUPPORTED','bracket syntax'); return
             if not v.isspace() and not v.startswith('#'): tokens.append(v)
         if end!=len(text): raise ValueError('unterminated CMake token')
         calls=[]; i=0
@@ -358,8 +378,11 @@ class Builds:
                 n,*sources=vals; kind='executable' if name=='add_executable' else 'library'
                 options={'STATIC','SHARED','MODULE','OBJECT','INTERFACE','EXCLUDE_FROM_ALL','WIN32','MACOSX_BUNDLE','IMPORTED','GLOBAL','ALIAS'}
                 if set(sources)&{'IMPORTED','ALIAS'}: self.g.diag(p,'CMAKE_IMPORTED_OR_ALIAS',n); continue
-                src=[s for s in sources if s not in options]; t=self.target(p,n,kind,None,options=[s for s in sources if s in options])
-                for s in src: self.file(t,base,s,'source-candidate' if conditional else 'source')
+                src=[s for s in sources if s not in options]
+                t, duplicate = self._ensure_target(p,n,kind,None,'CMAKE_DUPLICATE_TARGET',options=[s for s in sources if s in options])
+                if duplicate and self.g.nodes[t].get('target_type') != kind:
+                    self.g.diag(t, 'CMAKE_TARGET_KIND_CONFLICT', kind)
+                for s in src: self.file(t,base,s,'source-candidate' if (conditional or duplicate) else 'source')
             elif name=='add_subdirectory': self.file(p,base,vals[0]+'/CMakeLists.txt','subdirectory-manifest')
         for name,vals in calls:
             if not vals or any(re.search(r'[$;\\]',v) for v in vals): continue
@@ -412,7 +435,7 @@ class Builds:
             if not m or '$' in line or '|' in m[1]:
                 self.g.diag(p,'NINJA_EDGE_UNRESOLVED',line); continue
             for name in m[1].split():
-                self.target(p,name,'ninja-output',None,rule=m[2]); rows.append((name,(m[3] or '').split()))
+                self._ensure_target(p,name,'ninja-output',None,'NINJA_DUPLICATE_TARGET',rule=m[2]); rows.append((name,(m[3] or '').split()))
         for name,inputs in rows:
             for source in inputs:
                 if source in ('|','||','|@'): continue
@@ -423,7 +446,10 @@ class Builds:
 
     def bazel(self,fid,data):
         p=self.project(fid); base=self.g.nodes[p]['root']; text=data.decode('utf-8-sig')
-        tree=ast.parse(text); pending=[]
+        try: tree=ast.parse(text)
+        except SyntaxError:
+            self.g.diag(p,'BAZEL_SYNTAX_UNEVALUATED','not in static Starlark-Python subset'); return
+        pending=[]
         for stmt in tree.body:
             if not isinstance(stmt,ast.Expr) or not isinstance(stmt.value,ast.Call): continue
             call=stmt.value
@@ -437,7 +463,7 @@ class Builds:
             name=attrs.get('name')
             if not isinstance(name,str): self.g.diag(p,'BAZEL_TARGET_UNRESOLVED',rule); continue
             lang={'cc':'cpp','py':'python','java':'java','rust':'rust'}[rule.split('_')[0]]
-            t=self.target(p,name,rule,lang)
+            t, duplicate = self._ensure_target(p,name,rule,lang,'BAZEL_DUPLICATE_TARGET')
             for k in ('srcs','hdrs','data'):
                 values=attrs.get(k,[])
                 if isinstance(values,(list,tuple)):
@@ -445,8 +471,9 @@ class Builds:
                         if isinstance(v,str) and not v.startswith(('//',':','@')): self.file(t,base,v,'source-candidate' if k!='data' else 'resource-candidate')
                         else: self.g.diag(t,'BAZEL_LABEL_UNRESOLVED',repr(v))
             pending.append((t,attrs.get('deps',[])))
-            for k in ('copts','defines','local_defines','includes','linkopts','visibility','tags','target_compatible_with'):
-                if k in attrs: self.g.nodes[t][k]=attrs[k]
+            if not duplicate:
+                for k in ('copts','defines','local_defines','includes','linkopts','visibility','tags','target_compatible_with'):
+                    if k in attrs: self.g.nodes[t][k]=attrs[k]
         for t,values in pending:
             if not isinstance(values,(tuple,list)): continue
             for v in values:
@@ -469,7 +496,7 @@ class Builds:
             try: args=[ast.literal_eval(v) for v in call.args]
             except (ValueError,TypeError): self.g.diag(p,'MESON_ARGUMENT_UNRESOLVED',rule); continue
             if not args or not isinstance(args[0],str): continue
-            t=self.target(p,args[0],rule,None)
+            t, _ = self._ensure_target(p,args[0],rule,None,'MESON_DUPLICATE_TARGET')
             for value in args[1:]:
                 for v in value if isinstance(value,(list,tuple)) else [value]:
                     if isinstance(v,str): self.file(t,base,v,'source-candidate')
@@ -482,7 +509,7 @@ class Builds:
         for item in root.findall('target'):
             name=item.get('name')
             if not name: continue
-            t=self.target(p,name,'ant-target','java',tasks=[x.tag for x in item],condition={k:item.get(k) for k in ('if','unless') if item.get(k)})
+            t, _ = self._ensure_target(p,name,'ant-target','java','ANT_DUPLICATE_TARGET',tasks=[x.tag for x in item],condition={k:item.get(k) for k in ('if','unless') if item.get(k)})
             for javac in item.findall('javac'):
                 src=javac.get('srcdir','')
                 if not src or '$' in src: self.g.diag(t,'ANT_SOURCE_UNRESOLVED',src); continue
@@ -528,7 +555,7 @@ class Builds:
         self.g.diag(p,'LOCK_NOT_RESOLVED','lock records observed, not validated against effective project')
 
     def gradle(self,fid,data):
-        p=self.project(fid); base=self.g.nodes[p]['root']; text=data.decode('utf-8-sig')
+        p=self.project(fid); text=data.decode('utf-8-sig')
         # Only line-oriented literal declaration candidates; Groovy/Kotlin semantics
         # and comments are not evaluated. Do not use these to authorize migration.
         for m in re.finditer(r'(?m)^\s*(implementation|api|compileOnly|runtimeOnly|testImplementation|testRuntimeOnly)\s*\(?\s*["\']([^"\'\n]+)["\']',text):
@@ -543,11 +570,13 @@ class Builds:
                   'autotools':self.make,'bazel':self.bazel,'meson':self.meson,'ant':self.ant,'solution':self.solution,'nuget':self.nuget,'nuget-lock':self.nuget_lock,'gradle':self.gradle}
         for fid,data in sorted(self.manifests.items()):
             system=self.g.nodes[fid]['build_system']; p=self.project(fid)
+            saved=(copy.deepcopy(self.g.nodes),set(self.g.edges),set(self.g.diagnostics),dict(self.projects),dict(self.targets),dict(self.locked))
             try:
                 handler=handlers.get(system)
                 if handler: handler(fid,data)
                 else: self.g.diag(p,'BUILD_SYSTEM_UNEVALUATED',system+' detected; no static evaluator implemented')
-            except (ValueError,TypeError,KeyError,AttributeError,IndexError,ET.ParseError,configparser.Error,RecursionError) as exc:
+            except (ValueError,TypeError,KeyError,AttributeError,IndexError,ET.ParseError,configparser.Error,RecursionError,SyntaxError) as exc:
+                self.g.nodes,self.g.edges,self.g.diagnostics,self.projects,self.targets,self.locked=saved
                 self.g.diag(p,'MANIFEST_REJECTED',str(exc))
         # Associate explicit manifest edges with their corresponding project.
         for e in sorted(self.g.edges):

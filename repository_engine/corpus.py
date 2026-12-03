@@ -5,7 +5,6 @@ from tempfile import TemporaryDirectory
 import argparse
 import json
 import stat
-import shutil
 import zipfile
 from compiler_pipeline.corpus_archives import identity, sha256
 from migration_io import write_new_directory, json_bytes, load_manifest
@@ -16,7 +15,7 @@ def extract_snapshot(archive, destination, *, max_files=100000, max_bytes=512*10
     with zipfile.ZipFile(archive) as z:
         infos=z.infolist()
         if len(infos)>max_files or sum(i.file_size for i in infos)>max_bytes: raise ValueError('archive budget exceeded')
-        paths=set(); roots=set(); prefixes={}
+        paths=set(); roots=set(); prefixes={}; total_written=0
         for i in infos:
             p=PurePosixPath(i.filename); mode=stat.S_IFMT(i.external_attr>>16)
             if not p.parts or p.is_absolute() or '..' in p.parts or '\\' in i.filename or ':' in i.filename or '\x00' in i.filename: raise ValueError('unsafe archive member')
@@ -37,7 +36,12 @@ def extract_snapshot(archive, destination, *, max_files=100000, max_bytes=512*10
             if mode not in (0,stat.S_IFREG): raise ValueError('nonregular archive member')
             target=destination.joinpath(*p.parts)
             target.parent.mkdir(parents=True,exist_ok=True)
-            with z.open(i) as source,target.open('xb') as output: shutil.copyfileobj(source,output,65536)
+            entry_written=0
+            with z.open(i) as source,target.open('xb') as output:
+                while chunk:=source.read(65536):
+                    entry_written+=len(chunk); total_written+=len(chunk)
+                    if entry_written>i.file_size or total_written>max_bytes: raise ValueError('archive budget exceeded')
+                    output.write(chunk)
         if len(roots)!=1 or not (destination/next(iter(roots))).is_dir(): raise ValueError('expected one archive root')
         return destination/next(iter(roots))
 

@@ -8,6 +8,8 @@ from pathlib import Path, PurePosixPath
 from advanced import require
 from migration_io import is_linked, source_path
 from project import MODULE_NAME
+from repository_engine.engine import analyze
+from repository_engine.inventory import role, system
 from workspace import (SUFFIX, _migrate_workspace, native_include_dirs, package_initializers, python_imports,
                        read_unit, rust_module_files)
 
@@ -66,6 +68,64 @@ def _source_files(root):
                 continue
             require(not is_linked(path.lstat()) and path.is_file(), f'source must be a regular non-linked file: {filename}')
             yield path.relative_to(root), language
+
+
+def _production_scope(root, paths, lang, entry):
+    production = [(path, language) for path, language in paths
+                  if role(path, system(path)) == 'production-candidate']
+    files = {path.as_posix(): language for path, language in paths}
+    graph = analyze(root)
+    target_sources = defaultdict(set)
+    for edge in graph.edges:
+        if edge.kind in ('source', 'source-candidate') and graph.nodes[edge.source]['kind'] == 'target':
+            path = graph.nodes[edge.target].get('path')
+            if path in files:
+                target_sources[edge.source].add(path)
+
+    explicit = None
+    if entry is not None:
+        require(isinstance(entry, str), 'entry must name a discovered module or filename')
+        normalized = entry.replace('\\', '/')
+        matches = []
+        for path, language in paths:
+            if language != lang:
+                continue
+            if path.as_posix() == normalized:
+                matches = [path]
+                break
+            if (path.name == normalized or
+                ((lang != 'python' or all(MODULE_NAME.fullmatch(part) for part in path.with_suffix('').parts))
+                 and _module_name(path, lang) == normalized)):
+                matches.append(path)
+        if len(matches) == 1:
+            explicit = matches[0].as_posix()
+
+    adjacency = graph.adjacency({'links', 'depends', 'project-reference', 'source', 'source-candidate', 'module', 'imports'})
+    scopes = set()
+    for target, sources in sorted(target_sources.items()):
+        if graph.nodes[target].get('target_type') == 'entry-candidate':
+            continue
+        entries = {path for path in sources if files[path] == lang and
+                   graph.nodes['file:' + path].get('entry_candidate')}
+        if explicit is not None:
+            selected = explicit in entries
+        else:
+            selected = any(role(PurePosixPath(path), None) == 'production-candidate' for path in entries)
+        if selected:
+            scope = frozenset(ident[5:] for ident in graph.closure(target, adjacency=adjacency)
+                              if ident.startswith('file:') and ident[5:] in files)
+            scopes.add(scope)
+    if len(scopes) == 1:
+        scope, = scopes
+        require(all(files[path] == lang for path in scope),
+                'mixed-language target requires explicit workspace manifest')
+        return [(path, language) for path, language in paths if path.as_posix() in scope]
+    require(len(scopes) <= 1, 'ambiguous production target: specify --entry or explicit sources')
+    if explicit is not None and lang in ('python', 'rust', 'java'):
+        return [(path, language) for path, language in paths if language == lang]
+    if explicit is not None and explicit not in {path.as_posix() for path, _ in production}:
+        production.append((PurePosixPath(explicit), lang))
+    return production
 
 
 def _module_name(path, lang):
@@ -185,7 +245,7 @@ def _discover_units(root, lang, entry, *, source_paths=(), include_dirs=()):
         paths = [(source_path(root, name, SUFFIX[lang], seen).relative_to(root), lang) for name in source_paths]
         paths.sort()
     else:
-        paths = list(_source_files(root))
+        paths = _production_scope(root, list(_source_files(root)), lang, entry)
     automatic_python = False
     if lang == 'python' and entry is None:
         guards = guarded_python_entries(root, paths)

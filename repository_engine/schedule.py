@@ -15,14 +15,9 @@ from .inventory import read_manifest
 from migration_io import json_bytes, write_new_file
 
 
-def schedule(graph, selected=None, *, before=None):
-    plans={p['target']:p for p in plan(graph)}
-    if selected is not None and (not selected or set(selected)-plans.keys()): raise ValueError('unknown or empty target selection')
-    # Closures already include indirect project-owned dependency links.
-    targets=set(plans)
-    dependencies={t:(set(p['closure_nodes'])&targets)-{t} for t,p in plans.items()}
-    wanted=set(selected) if selected is not None else targets
-    wanted=wanted|set().union(*(dependencies[t] for t in wanted)) if wanted else set()
+def dependency_components(dependencies):
+    """Return strongly connected groups in dependency order, with parallel waves."""
+    wanted=set(dependencies)
     tg=Graph()
     for t in sorted(wanted): tg.node(t,'target')
     for t in sorted(wanted):
@@ -42,14 +37,29 @@ def schedule(graph, selected=None, *, before=None):
             needs[j].remove(i)
             if not needs[j]: heapq.heappush(queue,j)
     if len(order)!=len(groups): raise RuntimeError('component condensation failed')
+    return [{'component':i,'members':groups[i],'requires_components':sorted(original_needs[i]),
+             'parallel_wave':level[i]} for i in order]
+
+
+def schedule(graph, selected=None, *, before=None):
+    plans={p['target']:p for p in plan(graph)}
+    if selected is not None and (not selected or set(selected)-plans.keys()): raise ValueError('unknown or empty target selection')
+    # Closures already include indirect project-owned dependency links.
+    targets=set(plans)
+    dependencies={t:(set(p['closure_nodes'])&targets)-{t} for t,p in plans.items()}
+    wanted=set(selected) if selected is not None else targets
+    wanted=wanted|set().union(*(dependencies[t] for t in wanted)) if wanted else set()
     old={p['target']:p for p in plan(before)} if before is not None else {}
     # Changed evidence is not a reuse authorization. Dependencies of affected
     # targets are listed even when unchanged; build validation remains mandatory.
     batches=[]
-    for i in order:
-        members=groups[i]; blockers=sorted({b for t in members for b in plans[t]['blockers']})
+    for component in dependency_components({t:dependencies[t] for t in wanted}):
+        members=component.pop('members')
+        blockers=sorted({b for t in members for b in plans[t]['blockers']})
         changed=any(t not in old or old[t]['input_fingerprint']!=plans[t]['input_fingerprint'] for t in members)
-        batches.append({'component':i,'targets':members,'requires_components':sorted(original_needs[i]),'parallel_wave':level[i], 'mutually_dependent':len(members)>1, 'evidence_status':'changed_or_new' if changed else 'unchanged_evidence','blockers':blockers,'authorization':False})
+        batches.append({**component,'targets':members,'mutually_dependent':len(members)>1,
+                        'evidence_status':'changed_or_new' if changed else 'unchanged_evidence',
+                        'blockers':blockers,'authorization':False})
     return {'schema':'repository-schedule-v1','requested_targets':sorted(selected if selected is not None else targets),'components':batches,'target_count':len(wanted),'success_category':None,'scope':'candidate work order only; no compile or semantic authorization'}
 
 

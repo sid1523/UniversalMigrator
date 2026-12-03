@@ -6,7 +6,6 @@ A matching finite suite is evidence only, never a universal semantic proof.
 """
 import argparse
 import hashlib
-import json
 from pathlib import Path
 import os
 import stat
@@ -166,14 +165,29 @@ def observe_main(argv):
     p.add_argument('specification',type=Path); p.add_argument('output',type=Path); a=p.parse_args(argv)
     try:
         read=lambda path: read_manifest(path,64*1024*1024)
-        base=a.specification.absolute().parent; spec=read(a.specification); cases=[]
+        base=a.specification.resolve().parent; spec=read(a.specification); cases=[]
+        def spec_path(value):
+            if not isinstance(value,str) or not value or '\x00' in value: raise ValueError('invalid specification path')
+            rel=Path(value)
+            if rel.is_absolute() or rel.anchor or not rel.parts or '..' in rel.parts: raise ValueError('specification path must be relative and contained: '+value)
+            cur=base
+            for part in rel.parts:
+                cur=cur/part
+                if is_linked(cur.lstat()): raise ValueError('linked specification path unsupported: '+value)
+            if not cur.resolve().is_relative_to(base): raise ValueError('specification path escapes directory: '+value)
+            return cur
         def tree(path):
-            r=read(base/path)
-            if r.get('schema')!='repository-tree-v1' or not isinstance(r.get('entries'),dict): raise ValueError('invalid tree snapshot')
+            r=read(spec_path(path))
+            if not isinstance(r,dict) or r.get('schema')!='repository-tree-v1' or not isinstance(r.get('entries'),dict): raise ValueError('invalid tree snapshot')
             return r['entries']
         if not isinstance(spec,list) or not 1<=len(spec)<=10000: raise ValueError('invalid capture specification')
+        required={'case_id','input','stdout','stderr','exit_code','before','after'}; allowed=required|{'return_value','serialized'}
         for entry in spec:
-            cases.append(capture(entry['case_id'],base/entry['input'],base/entry['stdout'],base/entry['stderr'],entry['exit_code'],tree(entry['before']),tree(entry['after']),return_value=base/entry['return_value'] if entry.get('return_value') else None,serialized={k:base/v for k,v in entry.get('serialized',{}).items()}))
+            if not isinstance(entry,dict) or not required<=entry.keys()<=allowed: raise ValueError('invalid capture entry')
+            serialized=entry.get('serialized',{})
+            if not isinstance(serialized,dict): raise ValueError('invalid serialized specification')
+            ret=entry.get('return_value')
+            cases.append(capture(entry['case_id'],spec_path(entry['input']),spec_path(entry['stdout']),spec_path(entry['stderr']),entry['exit_code'],tree(entry['before']),tree(entry['after']),return_value=spec_path(ret) if ret is not None else None,serialized={k:spec_path(v) for k,v in serialized.items()}))
         payload={'schema':SCHEMA,'cases':cases}; _cases(payload); write_new_file(a.output,json_bytes(payload)); return 0
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError) as exc:
         print('observation rejected: '+str(exc),file=sys.stderr); return 2

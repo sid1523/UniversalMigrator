@@ -10,6 +10,8 @@ import re
 from .engine import plan
 from .handoff import native_flow_manifest
 from .inventory import read_regular
+from semantic_core import ident
+from flow_engine import selection_name
 
 
 def propose(graph,root,target_id,target_profile):
@@ -32,7 +34,7 @@ def propose(graph,root,target_id,target_profile):
         if e.source in sources and e.kind=='compiler-observation': observations[e.source].append(e.target)
         elif e.kind=='declares-symbol': definitions[e.source].append(graph.nodes[e.target])
         elif e.kind=='observed-call': calls[e.source].append(graph.nodes[e.target])
-    selected=[]; all_names=set()
+    selected=[]; all_names=set(); all_mangled=set()
     for fid in sorted(sources):
         candidates=observations[fid]
         if len(candidates)!=1: raise ValueError('missing or ambiguous compiler inventory: '+fid)
@@ -40,9 +42,18 @@ def propose(graph,root,target_id,target_profile):
         if not defs: raise ValueError('no observed definitions: '+fid)
         names=[]
         for fn in defs:
-            name=fn['symbol']
-            if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',name) or name=='main' or not fn.get('signature') or name in all_names: raise ValueError('unsupported/ambiguous automatic function selection: '+name)
-            all_names.add(name); names.append(name)
+            name=fn['symbol']; mangled=fn.get('mangled')
+            if not isinstance(name,str) or not name: raise ValueError('invalid observed symbol name: '+repr(name))
+            if re.search(r'(?:^|::)operator(?:[^A-Za-z0-9_]|$)',name): raise ValueError('operator symbol requires explicit migration review: '+name)
+            if '<' in name or '>' in name: raise ValueError('template symbol requires explicit migration review: '+name)
+            if mangled is not None and mangled in all_mangled: raise ValueError('duplicate mangled symbol: '+mangled)
+            ident(name.rsplit('::',1)[-1])
+            selector = mangled if mangled and mangled != name else name
+            selection_name(selector)
+            if not fn.get('signature') or selector in all_names:
+                raise ValueError('unsupported/ambiguous automatic function selection: '+name)
+            all_names.add(selector); names.append(selector)
+            if mangled is not None: all_mangled.add(mangled)
         # Initializers aren't selectable functions; reject observed initializer calls.
         if any(c['caller'].startswith('<initializer>') for c in calls[rid]): raise ValueError('global initializer call requires explicit migration review: '+fid)
         selected.append({'file':graph.nodes[fid]['path'],'functions':sorted(names)})

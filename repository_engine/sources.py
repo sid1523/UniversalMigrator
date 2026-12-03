@@ -56,7 +56,7 @@ def lexical_facts(lang,data):
     from pygments.token import Comment, String
     text=data.decode('utf-8-sig').replace('\r\n','\n').replace('\r','\n'); lexer={'c-header':'c','cpp-header':'cpp','csharp':'csharp'}.get(lang,lang)
     facts={'parser':'lexical-candidate','imports':[],'symbols':[],'calls':[],'flags':[],'entry':False}
-    parts=[]; offset=0; directives=[]; line=1
+    parts=[]; offset=0; directives=[]
     starts=[0]+[m.end() for m in re.finditer('\n',text)]
     def line_at(pos): return bisect_right(starts,pos)
     for tok,val in lex(text,get_lexer_by_name(lexer,stripnl=False,ensurenl=False)):
@@ -68,7 +68,7 @@ def lexical_facts(lang,data):
     clean=''.join(parts)
     if lang in ('c','cpp','c-header','cpp-header'):
         # Use only preprocessor-token spans, not arbitrary source text.
-        lines=set(); cursor=0
+        lines=set()
         for offset,value in directives:
             lines.add(starts[line_at(offset)-1])
         for start in sorted(lines):

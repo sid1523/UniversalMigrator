@@ -9,10 +9,11 @@ import shlex
 import sys
 
 from cxx_port import C_STANDARDS, UnitOptions, project_definitions, render_cxx_units
+from build_context import load as compile_context
 from frontend import Unsupported
 from migration_io import json_bytes, write_new_directory
 from .cmake_evidence import attach
-from .inventory import Limits, inventory
+from .inventory import Limits, inventory, read_manifest
 from .model import Graph
 
 
@@ -21,7 +22,9 @@ _CMAKE_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_.+-]*')
 _SOURCE_PATH = re.compile(r'[A-Za-z0-9_./+ -]+\.c')
 _COMPILE_FLAGS = {'-O0', '-O1', '-O2', '-O3', '-Os', '-g', '-DNDEBUG'}
 _C_WARNINGS = {'-Wall', '-Wextra', '-Wshadow', '-Wdeclaration-after-statement'}
-_LINK_FLAGS = {'-O0', '-O1', '-O2', '-O3', '-Os', '-g', '-DNDEBUG', '-rdynamic', '-Wl,--export-dynamic'}
+_LINK_FLAGS = {'-O0', '-O1', '-O2', '-O3', '-Os', '-g', '-DNDEBUG', '-rdynamic', '-Wl,--export-dynamic', '-pthread'}
+_SYSTEM_LIBRARIES = {'-lm': 'm', '-lpthread': 'pthread', '-ldl': 'dl', '-lz': 'z'}
+_LOCAL_LIBRARIES = {'static_library', 'shared_library', 'object_library'}
 
 
 def _unit_options(root, group):
@@ -51,7 +54,7 @@ def _unit_options(root, group):
     return UnitOptions(tuple(directories), tuple(defines), standard, tuple(flags))
 
 
-def port_cmake_target(root, index, name, output, *, configuration=None):
+def port_cmake_target(root, index, name, output, *, configuration=None, cxx_standard=17):
     root, output = Path(root).resolve(), Path(output)
     if output.resolve().is_relative_to(root) or output.exists():
         raise Unsupported('CMake port requires a new output directory outside the source tree')
@@ -61,13 +64,13 @@ def port_cmake_target(root, index, name, output, *, configuration=None):
     observation = attach(graph, root, index)
     targets = [key for key, node in graph.nodes.items() if node.get('observation') == observation
                and node['name'] == name and (configuration is None or node['configuration'] == configuration)]
-    if len(targets) != 1 or graph.nodes[targets[0]]['target_type'] != 'executable' or not _CMAKE_NAME.fullmatch(name):
-        raise Unsupported('select one CMake executable and configuration')
+    if len(targets) != 1 or graph.nodes[targets[0]]['target_type'] not in {'executable', *_LOCAL_LIBRARIES} or not _CMAKE_NAME.fullmatch(name):
+        raise Unsupported('select one CMake executable or library and configuration')
     target, = targets
     closure = graph.closure(target, kinds={'links'})
     archives = sorted(closure - {target}, key=lambda key: graph.nodes[key]['name'])
-    if any(graph.nodes[key]['target_type'] != 'static_library' for key in archives):
-        raise Unsupported('CMake port requires local static library dependencies')
+    if any(graph.nodes[key]['target_type'] not in _LOCAL_LIBRARIES for key in archives):
+        raise Unsupported('CMake port requires local library dependencies')
     for diagnostic in sorted(graph.diagnostics):
         if ((diagnostic.owner in closure and diagnostic.code != 'CMAKE_OBSERVATION_UNVERIFIED')
                 or (diagnostic.owner == 'repository' and diagnostic.code in {'FILE_LIMIT', 'BYTE_LIMIT', 'WALK_ERROR'})):
@@ -96,29 +99,36 @@ def port_cmake_target(root, index, name, output, *, configuration=None):
             raise Unsupported('ambiguous CMake archive artifact')
         archive_paths[paths[0]['path']] = names[key]
     link = graph.nodes[target]['link']
+    target_type = graph.nodes[target]['target_type']
+    if link is None and target_type in ('static_library','object_library'):
+        link = {'language': 'C'}
     if not link or link.get('language') != 'C' or link.get('sysroot') or link.get('lto'):
         raise Unsupported('CMake port requires an ordinary C link command')
     libraries, flags = [], []
     for fragment in link.get('commandFragments', ()):
         for token in shlex.split(fragment['fragment']):
-            if fragment['role'] == 'libraries' and (token in archive_paths or token == '-lm'):
-                libraries.append(archive_paths.get(token, 'm'))
+            if fragment['role'] == 'libraries' and (token in archive_paths or token in _SYSTEM_LIBRARIES):
+                libraries.append(archive_paths.get(token, _SYSTEM_LIBRARIES.get(token)))
             elif fragment['role'] == 'flags' and token in _LINK_FLAGS:
                 flags.append(token)
             else:
                 raise Unsupported(f'unsupported CMake link input {token!r}')
+    if target_type in ('static_library','object_library'):
+        libraries.extend(sorted(set(archive_paths.values()) - set(libraries)))
     if not set(archive_paths.values()) <= set(libraries):
         raise Unsupported('CMake model does not identify every linked archive')
 
-    artifacts, report = render_cxx_units(root, sources)
+    artifacts, report = render_cxx_units(root, sources, cxx_standard=cxx_standard)
     for path, digest in report['inputs'].items():
         if graph.nodes.get('file:' + path, {}).get('sha256') != digest:
             raise Unsupported(f'CMake source changed during generation: {path}')
-    lines = ['cmake_minimum_required(VERSION 3.15)', 'project(ported LANGUAGES CXX)', 'set(CMAKE_CXX_STANDARD 17)',
+    lines = ['cmake_minimum_required(VERSION 3.15)', 'project(ported LANGUAGES CXX)', f'set(CMAKE_CXX_STANDARD {cxx_standard})',
              'set(CMAKE_CXX_STANDARD_REQUIRED YES)']
     for key in [*archives, target]:
         files = ' '.join(f'"{PurePosixPath(path).with_suffix(".cpp")}"' for path in units[key])
-        directive = f'add_executable({name}' if key == target else f'add_library({names[key]} STATIC'
+        kind = graph.nodes[key]['target_type']
+        directive = (f'add_executable({names[key]}' if kind == 'executable'
+                     else f'add_library({names[key]} {kind.removesuffix("_library").upper()}')
         lines.append(f'{directive} {files})')
     for path, options in sorted(sources.items()):
         if options.flags:
@@ -137,6 +147,122 @@ def port_cmake_target(root, index, name, output, *, configuration=None):
     return report
 
 
+def port_compilation_target(root, evidence, name, output, *, model, database=None,
+                            build_dir=None, kind=None, link_libraries=(), cxx_standard=17):
+    """Reconstruct a selected source closure using Meson/Ninja and compiler input evidence."""
+    root, output = Path(root).resolve(), Path(output)
+    if output.resolve().is_relative_to(root) or output.exists():
+        raise Unsupported('port requires a new output directory outside the source tree')
+    if model not in ('meson','ninja','compile-db') or not _CMAKE_NAME.fullmatch(name):
+        raise Unsupported('unsupported build model or target name')
+    graph = Graph()
+    for _ in inventory(root, graph, Limits()):
+        pass
+    for diagnostic in graph.diagnostics:
+        if diagnostic.code in ('FILE_LIMIT','BYTE_LIMIT','WALK_ERROR'):
+            raise Unsupported(f'{diagnostic.code}: {diagnostic.detail}')
+    payload = read_manifest(evidence, 32*1024*1024)
+    source_paths = set()
+    library_units = {}
+    if model == 'compile-db':
+        database = evidence
+        for row in payload:
+            path = (Path(row['directory']) / row['file']).resolve()
+            if not path.is_relative_to(root) or path.suffix != '.c':
+                raise Unsupported(f'compile database requires only local C units: {path}')
+            source_paths.add(path.relative_to(root).as_posix())
+    else:
+        if model == 'meson':
+            from .jvm_meson import meson_targets
+            if build_dir is None:
+                raise Unsupported('Meson introspection requires --build-dir')
+            observation = meson_targets(graph,root,build_dir,payload)
+        else:
+            from .ninja_evidence import attach as attach_ninja
+            observation = attach_ninja(graph,root,payload)
+        matching = [ident for ident, node in graph.nodes.items()
+                    if node.get('observation') == observation and node.get('name') == name]
+        if len(matching) != 1:
+            raise Unsupported('select exactly one observed target')
+        selected, = matching
+        observed_kind = graph.nodes[selected]['target_type']
+        if observed_kind != 'ninja-output':
+            if kind is not None and kind != observed_kind:
+                raise Unsupported('target kind disagrees with Meson introspection')
+            kind = observed_kind
+        closure = graph.closure(selected,kinds={'depends'})
+        for diagnostic in graph.diagnostics:
+            if diagnostic.owner in closure and diagnostic.code not in (
+                    'MESON_MODEL_UNATTESTED','NINJA_INPUTS_UNATTESTED','NINJA_MANIFEST_UNATTESTED'):
+                raise Unsupported(f'{diagnostic.code}: {diagnostic.detail}')
+        for target in sorted(closure):
+            units = {graph.nodes[e.target]['path'] for e in graph.edges if e.source == target
+                     and e.kind in ('source','source-candidate') and graph.nodes[e.target].get('language') in ('c','cpp')}
+            if any(not path.endswith('.c') for path in units):
+                raise Unsupported('mixed native source language in selected target')
+            if target == selected or model == 'ninja':
+                source_paths.update(units)
+            else:
+                target_kind = graph.nodes[target]['target_type']
+                if target_kind not in _LOCAL_LIBRARIES or not units:
+                    raise Unsupported('Meson dependencies require observed local library units')
+                library_units[target] = (target_kind,units)
+    if kind not in {'executable', *_LOCAL_LIBRARIES} or database is None or not source_paths:
+        raise Unsupported('target kind, compile database and local C translation units required')
+    sources = {}
+    all_paths = source_paths.union(*(units for _,units in library_units.values()))
+    for path in sorted(all_paths):
+        if not _SOURCE_PATH.fullmatch(path):
+            raise Unsupported(f'unsupported source path: {path}')
+        if sum(path in files for _,files in library_units.values()) + (path in source_paths) > 1:
+            raise Unsupported(f'shared translation unit requires separate compile settings: {path}')
+        context = compile_context(root,path,database=str(Path(database).resolve()),external_database=True)
+        if context.profile.language != 'c' or context.standard not in C_STANDARDS:
+            raise Unsupported(f'unsupported C compile context: {path}')
+        include_dirs = tuple(Path(include).relative_to(root).as_posix() for include in context.include_dirs)
+        flags = context.flags + (('-fwrapv',) if context.profile.signed_wrap else ())
+        if context.system_include_dirs:
+            raise Unsupported('port requires system includes from the selected host toolchain')
+        sources[path] = UnitOptions(include_dirs,context.defines,context.standard,flags)
+    if any(lib not in _SYSTEM_LIBRARIES.values() for lib in link_libraries):
+        raise Unsupported('unsupported external link library')
+    artifacts,report = render_cxx_units(root,sources,cxx_standard=cxx_standard)
+    for path,digest in report['inputs'].items():
+        if graph.nodes.get('file:'+path,{}).get('sha256') != digest:
+            raise Unsupported(f'source changed during generation: {path}')
+    lines = ['cmake_minimum_required(VERSION 3.15)','project(ported LANGUAGES CXX)',
+             f'set(CMAKE_CXX_STANDARD {cxx_standard})','set(CMAKE_CXX_STANDARD_REQUIRED YES)']
+    names = {key: f'um_library_{i}' for i,key in enumerate(library_units,1)}
+    if name in names.values():
+        raise Unsupported('target name collides with a generated library')
+    def add_target(target, target_kind, paths):
+        files = ' '.join(f'"{PurePosixPath(path).with_suffix(".cpp")}"' for path in sorted(paths))
+        declaration = f'add_executable({target}' if target_kind == 'executable' else (
+            f'add_library({target} {target_kind.removesuffix("_library").upper()}')
+        lines.append(f'{declaration} {files})')
+    for key,(library_kind,units) in library_units.items():
+        add_target(names[key],library_kind,units)
+    add_target(name,kind,source_paths)
+    if names:
+        for key in library_units:
+            required = [names[e.target] for e in sorted(graph.edges) if e.source == key and e.kind == 'depends']
+            if required:
+                lines.append(f'target_link_libraries({names[key]} PRIVATE {" ".join(required)})')
+        link_libraries = tuple(names[e.target] for e in sorted(graph.edges)
+                               if e.source == selected and e.kind == 'depends') + tuple(link_libraries)
+    if link_libraries:
+        lines.append(f'target_link_libraries({name} PRIVATE {" ".join(link_libraries)})')
+    for path,options in sorted(sources.items()):
+        if options.flags:
+            lines.append(f'set_source_files_properties("{PurePosixPath(path).with_suffix(".cpp")}" '
+                         f'PROPERTIES COMPILE_OPTIONS "{";".join(options.flags)}")')
+    artifacts['CMakeLists.txt'] = ('\n'.join(lines) + '\n').encode()
+    report.update(build_model=model,target=name,target_type=kind,verification='not executed')
+    artifacts['migration.json'] = json_bytes(report)
+    write_new_directory(output,artifacts)
+    return report
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog='migrator.py repository cxx-port', description=__doc__)
     parser.add_argument('root', type=Path)
@@ -144,10 +270,22 @@ def main(argv):
     parser.add_argument('target')
     parser.add_argument('output', type=Path)
     parser.add_argument('--configuration')
+    parser.add_argument('--cxx-standard', type=int, choices=(17,20), default=17)
+    parser.add_argument('--model',choices=('cmake','meson','ninja','compile-db'),default='cmake')
+    parser.add_argument('--compile-database',type=Path)
+    parser.add_argument('--build-dir',type=Path)
+    parser.add_argument('--kind',choices=('executable',*sorted(_LOCAL_LIBRARIES)))
+    parser.add_argument('--link-library',action='append',default=[])
     parser.add_argument('--trusted', action='store_true', required=True)
     args = parser.parse_args(argv)
     try:
-        port_cmake_target(args.root, args.index, args.target, args.output, configuration=args.configuration)
+        if args.model == 'cmake':
+            port_cmake_target(args.root, args.index, args.target, args.output,
+                              configuration=args.configuration, cxx_standard=args.cxx_standard)
+        else:
+            port_compilation_target(args.root,args.index,args.target,args.output,model=args.model,
+                                    database=args.compile_database,build_dir=args.build_dir,kind=args.kind,
+                                    link_libraries=args.link_library,cxx_standard=args.cxx_standard)
         return 0
     except (OSError, ValueError, RuntimeError, TypeError, KeyError) as error:
         print(f'CMake port rejected: {error}', file=sys.stderr)

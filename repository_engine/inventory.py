@@ -47,6 +47,7 @@ def role(path, build):
     if parts & {'test','tests','testing','testdata','__tests__'} or name.startswith('test_') or name.endswith(('_test.py','test.java','tests.cs')): return 'test'
     if parts & {'bench','benches','benchmark','benchmarks'} or name.startswith('bench_'): return 'benchmark'
     if parts & {'example','examples','sample','samples','demo','demos'}: return 'example'
+    if parts & {'doc','docs','documentation'}: return 'documentation'
     if parts & {'tools','scripts','build-aux'}: return 'build-utility'
     return 'production-candidate'
 

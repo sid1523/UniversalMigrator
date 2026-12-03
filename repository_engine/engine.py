@@ -9,7 +9,7 @@ from .builds import Builds
 from .sources import ParseCache, resolve
 
 
-def analyze(root, *, limits=Limits(), cache=None):
+def analyze(root, *, limits=Limits(), cache=None, attach=None):
     root=Path(root).absolute(); graph=Graph(); facts={}; manifests={}
     cache=cache if cache is not None else ParseCache()
     for fid,data in inventory(root,graph,limits):
@@ -21,7 +21,9 @@ def analyze(root, *, limits=Limits(), cache=None):
                 node['parse_status']='rejected'; graph.diag(fid,'SOURCE_ANALYSIS_REJECTED',str(exc))
     from .requirements import expand
     expand(root,graph,manifests,limits)
-    builds=Builds(graph,manifests); builds.run(); resolve(graph,facts)
+    builds=Builds(graph,manifests); builds.run()
+    if attach is not None: attach(graph)
+    resolve(graph,facts)
     from .resolution import enrich
     enrich(graph)
     # Compilation commands are separate from linker targets, with exact local paths.
@@ -64,6 +66,8 @@ def analyze(root, *, limits=Limits(), cache=None):
 FOLLOW={'source','source-candidate','imports','includes','module','depends','links','manifest','build-input','lock-candidate','resource-candidate','compiler-observation','compiler-dependency','observed-call','reported-declaration','compile-context-candidate','include-candidate','project-reference','lock-version-candidate','lock-unverified-candidate','subdirectory-manifest','lock-manifest','python-call-evidence','binding-candidate','definition-owner','requirements-include','constraint-manifest','resolved-package','declares-symbol','call-site'}
 
 TARGET_SCOPED_DIAGNOSTICS={'COMPILER_LINK_CANDIDATE_MISSING','COMPILER_LINK_CANDIDATE_AMBIGUOUS'}
+FRAMEWORK_ECOSYSTEMS={'pypi':'python','uv-lock':'python','poetry-lock':'python','cargo':'rust',
+                      'cargo-lock':'rust','maven':'java','gradle':'java','nuget':'csharp'}
 
 
 def plan(graph, target_language=None, *, max_memberships=1000000):
@@ -85,6 +89,12 @@ def plan(graph, target_language=None, *, max_memberships=1000000):
         outgoing[edge.source].append((edge.kind, edge.target, edge.evidence))
     diagnostics = defaultdict(list)
     for d in sorted(graph.diagnostics): diagnostics[d.owner].append((d.code,d.detail))
+    from framework_catalog import _match as framework_matches
+    frameworks = {}
+    for ident,node in graph.nodes.items():
+        if node['kind']=='dependency' and (language := FRAMEWORK_ECOSYSTEMS.get(node.get('ecosystem'))):
+            choices=sorted(framework_matches(language,node['name']))
+            if choices: frameworks[ident]=choices
     encoder = json.JSONEncoder(sort_keys=True, separators=(',', ':'))
     complete_records = {}
     result=[]; memberships=0
@@ -124,7 +134,8 @@ def plan(graph, target_language=None, *, max_memberships=1000000):
         fingerprint.update(json.dumps(repository_diagnostics,sort_keys=True).encode())
         stages={stage:'not_attempted' for stage in STAGES}; stages['discovery']='partial_evidence'; stages['dependency_resolution']='unverified'; stages['parsing']='partial_evidence'; stages['symbol_resolution']='unverified'
         actions=[{'node':f,'action':'retain_pending_semantic_validation'} for f in files]+[{'node':d,'action':'reject_unverified_dependency_mapping'} for d in deps]
-        result.append({'target':ident,'requested_language':target_language,'status':'REVIEW_REQUIRED', 'candidate_files':files,'closure_nodes':ordered,'input_fingerprint':fingerprint.hexdigest(),'dependencies':deps,'blockers':sorted(blockers),'actions':actions,'stages':stages,'success_category':None})
+        result.append({'target':ident,'requested_language':target_language,'status':'REVIEW_REQUIRED', 'candidate_files':files,'closure_nodes':ordered,'input_fingerprint':fingerprint.hexdigest(),'dependencies':deps,'blockers':sorted(blockers),'actions':actions,'stages':stages,'success_category':None,
+                       'framework_candidates':{dep:frameworks[dep] for dep in deps if dep in frameworks}})
     return result
 
 

@@ -31,6 +31,7 @@ FUNCTION_POINTER = re.compile(r'\(\s*\*[^)]*\)\s*\(')
 COMMAND_DEFINE = re.compile(r'([A-Za-z][A-Za-z_0-9]*)(?:=(-?(?:0|[1-9][0-9]*)(?:LL)?))?')
 CXX17_KEYWORDS = KEYWORDS - {'char8_t', 'co_await', 'co_return', 'co_yield', 'concept', 'consteval', 'constinit', 'requires'}
 C_VALUE_DECLARATIONS = {'FunctionDecl', 'ParmVarDecl', 'VarDecl'}
+C_TYPE_DECLARATIONS = {'RecordDecl', 'TypedefDecl', 'FieldDecl'}
 PROMOTING_BINARY = {'+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '<', '<=', '>', '>=', '==', '!=', '&&', '||'}
 C_STANDARDS = {'c99', 'c11', 'c17', 'gnu99', 'gnu11', 'gnu17'}
 
@@ -123,9 +124,9 @@ def _with_local_headers(path, root, snapshots, include_dirs, parents=()):
     return b''.join(source).rstrip(b'\r\n') + b'\n'
 
 
-def _check(compiler, cwd, name, *, standard=None, options=()):
+def _check(compiler, cwd, name, *, standard=None, options=(), cxx_standard=17):
     c_ast = standard is not None
-    flags = [f'-std={standard}', '-Xclang', '-ast-dump=json'] if c_ast else ['-std=c++17']
+    flags = [f'-std={standard}', '-Xclang', '-ast-dump=json'] if c_ast else [f'-std=c++{cxx_standard}']
     try:
         result = subprocess.run([compiler, *flags, *options, '-fsyntax-only', '-fno-color-diagnostics', name],
                                 cwd=cwd, capture_output=True, timeout=45)
@@ -272,7 +273,7 @@ def _macro_transformations(ast):
     return sites
 
 
-def _keyword_span(raw, node, filename, transformed):
+def _keyword_span(raw, node, filename, transformed, keywords):
     if node.get('kind') == 'DeclRefExpr':
         declaration = node.get('referencedDecl', {})
         location = node.get('range', {}).get('begin', {})
@@ -280,7 +281,7 @@ def _keyword_span(raw, node, filename, transformed):
         declaration = node
         location = node.get('loc', {})
     name = declaration.get('name')
-    if declaration.get('kind') not in C_VALUE_DECLARATIONS or name not in CXX17_KEYWORDS:
+    if declaration.get('kind') not in C_VALUE_DECLARATIONS | C_TYPE_DECLARATIONS or name not in keywords:
         return None
     spelling = location.get('spellingLoc', location)
     if 'includedFrom' in spelling or (spelling.get('file') not in (None, '<scratch space>')
@@ -337,13 +338,40 @@ def _function_linkages(raw, declarations, filename):
         yield start, end
 
 
-def _rewrite(raw, ast, filename, prefix, *, projected=False):
+def _global_linkages(raw, declarations, filename):
+    globals_by_start = {}
+    functions = {extent[0] for node in declarations if node.get('kind') == 'FunctionDecl'
+                 if (extent := _range(node, filename)) is not None}
+    for node in declarations:
+        if node.get('kind') != 'VarDecl' or node.get('storageClass') == 'static' or node.get('isImplicit'):
+            continue
+        extent = _range(node, filename)
+        if extent is None:
+            raise _MacroSpellingError('C global linkage requires an expanded declaration')
+        start, end = extent
+        if start in functions:
+            continue
+        qual = node['type'].get('desugaredQualType',node['type']['qualType'])
+        needs_extern = (node.get('storageClass') != 'extern'
+                        and (qual.endswith(' const') or qual.startswith('const ') and '*' not in qual))
+        old_end, old_extern = globals_by_start.get(start, (0, False))
+        globals_by_start[start] = max(old_end, end), old_extern or needs_extern
+    for start, (end, needs_extern) in globals_by_start.items():
+        terminator = DECLARATION_END.match(raw, end)
+        if terminator is None:
+            raise _MacroSpellingError('cannot locate the end of a C global declaration')
+        yield start, terminator.end(), 'extern ' if needs_extern else ''
+
+
+def _rewrite(raw, ast, filename, prefix, *, projected=False, cxx_standard=17):
     declarations = [node for node in ast['inner']
                     if 'offset' in node.get('loc', {}) and 'includedFrom' not in node['loc']]
     stack = [(node, {}) for node in declarations]
     edits = {}
     replacements = {}
     renamed = {}
+    type_keywords = set()
+    keywords = CXX17_KEYWORDS if cxx_standard == 17 else KEYWORDS
     enum_values = _enum_values(ast)
     transformations = _macro_transformations(ast)
     while stack:
@@ -361,11 +389,13 @@ def _rewrite(raw, ast, filename, prefix, *, projected=False):
         storage = _register_span(raw, node, filename)
         if storage:
             replacements[storage] = ''
-        keyword = _keyword_span(raw, node, filename, transformations)
+        keyword = _keyword_span(raw, node, filename, transformations, keywords)
         if keyword:
             span, name = keyword
             replacement = renamed.setdefault(name, prefix + name)
             replacements[span] = replacement
+            if node.get('kind') in C_TYPE_DECLARATIONS:
+                type_keywords.add(name)
         wrapper = _cast_wrapper(node, parent, enum_values)
         if wrapper is None:
             continue
@@ -379,6 +409,16 @@ def _rewrite(raw, ast, filename, prefix, *, projected=False):
         if not 0 <= start < end <= len(raw) or edits.get(extent, wrapper) != wrapper:
             raise Unsupported('conflicting C++ casts for a shared macro spelling')
         edits[extent] = wrapper
+
+    # Clang JSON has declaration locations for fields and tags but omits some
+    # source type locations, including designated initializer field names.
+    # Rewrite their project token spellings consistently across the unit.
+    names = sorted(type_keywords | {'restrict'})
+    tokens = re.compile(LEXICAL_SPAN.pattern + rb'|(?P<name>\b(?:' + b'|'.join(n.encode() for n in names) + rb')\b)', re.S)
+    for match in tokens.finditer(raw):
+        if match.lastgroup == 'name':
+            name = match[0].decode('ascii')
+            replacements[match.span()] = '__restrict' if name == 'restrict' else renamed[name]
 
     # Wrappers may be nested. Insert close tokens before opens at a shared boundary.
     events, open_spans = [], []
@@ -398,6 +438,8 @@ def _rewrite(raw, ast, filename, prefix, *, projected=False):
                 linkage_declarations.append(node)
     for start, end in _function_linkages(raw, linkage_declarations, filename):
         events.extend(((start, 1, -end, 'extern "C" { ', start), (end, 0, -start, ' }', end)))
+    for start, end, storage in _global_linkages(raw, declarations, filename):
+        events.extend(((start, 1, -end, 'extern "C" { ' + storage, start), (end, 0, -start, ' }', end)))
     output, offset = [], 0
     for position, _, _, text, resume in sorted(events):
         if position < offset:
@@ -447,7 +489,7 @@ def _project_preprocessed(clang, work, name, standard, flags):
     return b'\n'.join(source) + b'\n', spellings
 
 
-def _translate_cxx(expanded, toolchain, prefix, standard='c11', flags=(), *, force_projection=False):
+def _translate_cxx(expanded, toolchain, prefix, standard='c11', flags=(), *, force_projection=False, cxx_standard=17):
     clang, clangxx = toolchain
     with TemporaryDirectory(prefix='migrator-cxx-') as directory:
         work = Path(directory)
@@ -457,7 +499,7 @@ def _translate_cxx(expanded, toolchain, prefix, standard='c11', flags=(), *, for
         if not projected:
             ast = _check(clang, work, c_file.name, standard=standard, options=flags)
             try:
-                cpp, renamed = _rewrite(expanded, ast, c_file.name, prefix)
+                cpp, renamed = _rewrite(expanded, ast, c_file.name, prefix, cxx_standard=cxx_standard)
             except _MacroSpellingError:
                 projected = True
         if projected:
@@ -467,7 +509,7 @@ def _translate_cxx(expanded, toolchain, prefix, standard='c11', flags=(), *, for
             if repeated != spellings:
                 raise Unsupported('Clang macro projection changed the preprocessed C source')
             ast = _check(clang, work, c_file.name, standard=standard, options=flags)
-            cpp, renamed = _rewrite(prepared, ast, c_file.name, prefix, projected=True)
+            cpp, renamed = _rewrite(prepared, ast, c_file.name, prefix, projected=True, cxx_standard=cxx_standard)
             if renamed and prefix.encode('ascii') in prepared:
                 raise Unsupported('macro projection produced a conflicting C++ identifier prefix')
             # C's stdbool macro has already expanded into the C keyword. Keep
@@ -477,17 +519,19 @@ def _translate_cxx(expanded, toolchain, prefix, standard='c11', flags=(), *, for
                 for line in cpp.splitlines(keepends=True))
         cpp_file = work / 'output.cpp'
         cpp_file.write_bytes(cpp)
-        _check(clangxx, work, cpp_file.name, options=flags)
+        _check(clangxx, work, cpp_file.name, options=flags, cxx_standard=cxx_standard)
     return cpp, renamed, projected
 
 
-def translate_cxx(source):
+def translate_cxx(source, *, cxx_standard=17):
+    if cxx_standard not in (17,20):
+        raise Unsupported('C++ port standard must be 17 or 20')
     source = Path(source).resolve()
     expanded = _with_local_headers(source, source.parent, {}, ())
-    return _translate_cxx(expanded, _toolchain(), _identifier_prefix((expanded,)))[0]
+    return _translate_cxx(expanded, _toolchain(), _identifier_prefix((expanded,)),cxx_standard=cxx_standard)[0]
 
 
-def migrate_cxx_workspace(root, output, sources, *, include_dirs=(), defines=()):
+def migrate_cxx_workspace(root, output, sources, *, include_dirs=(), defines=(), cxx_standard=17):
     """Translate explicit C translation units together against the same header snapshots."""
     root, output = Path(root).resolve(), Path(output)
     sources = tuple(sources)
@@ -498,15 +542,17 @@ def migrate_cxx_workspace(root, output, sources, *, include_dirs=(), defines=())
     if any(not isinstance(name, str) for name in sources) or len(set(sources)) != len(sources):
         raise Unsupported('invalid or duplicate C translation unit')
     options = UnitOptions(include_dirs, defines)
-    artifacts, report = render_cxx_units(root, dict.fromkeys(sources, options))
+    artifacts, report = render_cxx_units(root, dict.fromkeys(sources, options), cxx_standard=cxx_standard)
     report.update(include_dirs=list(include_dirs), defines=list(defines))
     artifacts['migration.json'] = json_bytes(report)
     write_new_directory(output, artifacts)
     return report
 
 
-def render_cxx_units(root, sources):
+def render_cxx_units(root, sources, *, cxx_standard=17):
     """Convert selected input snapshots using each unit's build settings."""
+    if cxx_standard not in (17, 20):
+        raise Unsupported('C++ port standard must be 17 or 20')
     seen = set()
     tools = _toolchain()
     artifacts, snapshots, expanded, renamed, macro_projected = {}, {}, {}, {}, []
@@ -527,7 +573,7 @@ def render_cxx_units(root, sources):
         data, options = expanded[name]
         try:
             return _translate_cxx(data, tools, prefix, options.standard, options.flags,
-                                  force_projection=force_projection)
+                                  force_projection=force_projection, cxx_standard=cxx_standard)
         except Unsupported as error:
             raise Unsupported(f'{name}: {error}') from error
     rendered = {name: emit(name) for name in expanded}
@@ -541,7 +587,7 @@ def render_cxx_units(root, sources):
         renamed.update(names)
         if projected:
             macro_projected.append(name)
-    report = {'format': 'cxx-port-workspace-v1',
+    report = {'format': 'cxx-port-workspace-v1', 'cxx_standard': cxx_standard,
               'inputs': {path.relative_to(root).as_posix(): sha(data) for path, data in sorted(snapshots.items())},
               'outputs': {path: sha(data) for path, data in artifacts.items()}, 'renamed_identifiers': renamed,
               'macro_projected_units': macro_projected}
