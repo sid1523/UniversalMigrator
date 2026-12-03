@@ -165,7 +165,7 @@ print(product([-9223372036854775808, 1]))
     def test_rejections(self):
         for source in ['import json\ns = "{}"\nprint(json.loads(s))\n', 'import re\nprint(re.fullmatch("(?=a)a", "a") is not None)\n', 'import re\nprint(re.fullmatch("a", "a") is not None == True)\n', 'with open("x", "r") as f:\n    s = f.read()\n', 'with open("x", "w", encoding="utf-8") as f:\n    f.write("a")\n']:
             with self.subTest(source=source), self.assertRaises(Unsupported): translate_legacy(source,'python','python',rich=True)
-        for body in ['while (true) {}', 'boolean b = ~true;', 'int i = 0; while (i < 0) { i++; }']:
+        for body in ['while (true) {}', 'boolean b = ~true;', 'while (false) { int i = 0; }']:
             with self.subTest(body=body), self.assertRaises(Unsupported): translate(java_main(body),'java','python')
     def test_linked_library_and_optimization(self):
         sources = {'main':'from util import get\nprint(get(12))\n', 'util':'import math\ndef get(x: int) -> int:\n    return math.gcd(x, 8)\n'}

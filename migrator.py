@@ -15,6 +15,13 @@ _COMMAND_MODULES = {
     'corpus': 'compiler_pipeline.corpus',
     'thinlto': 'compiler_pipeline.thinlto',
     'mixed': 'compiler_pipeline.mixed',
+    'llvm-compare': 'compiler_pipeline.llvm_compare',
+    'synthesize-rules': 'compiler_pipeline.ruler',
+    'wasm-compare': 'compiler_pipeline.wasm_compare',
+    'fuzz': 'compiler_pipeline.fuzzing',
+    'cycle': 'compiler_pipeline.polyglot_cycle',
+    'pyo3': 'pyo3_backend',
+    'managed': 'managed_bridge',
     'analyze': 'compiler_pipeline.cli',
     'native': 'native_cli',
 }
@@ -79,6 +86,8 @@ def translate_legacy(source, source_lang, target, *, optimize_ir=True, rich=Fals
         from csharp_tasks import translate_csharp_tasks
         return translate_csharp_tasks(source)
     if source_lang == 'csharp':
+        if scalar or advanced:
+            raise Unsupported('C# scalar and advanced modes are unsupported')
         return _translate_typed(source, source_lang, target, optimize_ir)
     if scalar:
         from backend import Emit, PythonEmit
@@ -112,7 +121,7 @@ def translate(source, source_lang, target, *, optimize_ir=True, rich=False,
         return translate_legacy(source, source_lang, target, optimize_ir=optimize_ir,
                                 rich=rich, advanced=advanced, scalar=scalar, tasks=tasks)
     if (source_lang, target) == ('java', 'python') and not any((rich, advanced, scalar, tasks)):
-        from java_scalar import translate as translate_java_scalar
+        from compiler_pipeline.java_scalar_frontend import translate as translate_java_scalar
         return translate_java_scalar(source)
     raise Unsupported('SEMANTIC_PATH_UNAVAILABLE: no strict lowering for this mode; '
                       'use native scalar/flow for supported systems functions or explicitly '
@@ -121,6 +130,8 @@ def translate(source, source_lang, target, *, optimize_ir=True, rich=False,
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == 'strangle':
+        return _import_module('compiler_pipeline.mixed').main(argv[1:], strangle=True)
     if argv and (module := _COMMAND_MODULES.get(argv[0])):
         return _import_module(module).main(argv[1:])
     p = argparse.ArgumentParser(description=__doc__,
@@ -148,14 +159,14 @@ def main(argv=None):
     p.add_argument('--unit', action='append', default=[], help='project-relative source file in the discovered build target')
     p.add_argument('--include-dir', action='append', default=[], help='project-relative C/C++ header search directory for --discover')
     p.add_argument('--define', action='append', default=[], help='C++ project port definition, NAME or NAME=integer')
+    p.add_argument('--cxx-standard',type=int,choices=(17,20),help='C++ standard for --cxx-port')
     p.add_argument('--module-name', help='qualified module or package name for the Cython modes')
     p.add_argument('--console-entry', help='package console entry as module:function for --cython-package')
     a = p.parse_args(argv)
     try:
         if a.legacy_portable:
             print('warning: legacy portable semantics; source equivalence is not established', file=sys.stderr)
-        elif any((a.scalar, a.rich, a.advanced, a.project, a.workspace, a.discover,
-                  a.cxx_port, a.cython, a.cython_package, a.cython_script, a.csharp_tasks)):
+        elif any((a.scalar, a.rich, a.advanced, a.project, a.workspace, a.discover, a.csharp_tasks)):
             raise Unsupported('SEMANTIC_PATH_UNAVAILABLE: this mode requires --legacy-portable')
         if (a.advanced or a.cython or a.cython_package or a.cython_script or a.csharp_tasks) and a.no_opt:
             raise Unsupported('--no-opt applies to scalar modes')
@@ -167,6 +178,8 @@ def main(argv=None):
             raise Unsupported('--include-dir requires a C/C++ workspace')
         if a.define and not (a.cxx_port and a.unit):
             raise Unsupported('--define requires a C++ project port with explicit units')
+        if a.cxx_standard and not a.cxx_port:
+            raise Unsupported('--cxx-standard requires --cxx-port')
         if a.module_name is not None and not (a.cython or a.cython_package or a.cython_script):
             raise Unsupported('--module-name requires a Cython mode')
         if a.console_entry is not None and not a.cython_package:
@@ -200,9 +213,10 @@ def main(argv=None):
                 raise Unsupported('--cxx-port requires --from c --to cpp and uses Clang validation')
             from cxx_port import migrate_cxx_workspace, translate_cxx
             if a.unit:
-                migrate_cxx_workspace(a.source, a.output, a.unit, include_dirs=a.include_dir, defines=a.define)
+                migrate_cxx_workspace(a.source, a.output, a.unit, include_dirs=a.include_dir,
+                                      defines=a.define,cxx_standard=a.cxx_standard or 17)
             else:
-                write_new_file(a.output, translate_cxx(a.source))
+                write_new_file(a.output, translate_cxx(a.source,cxx_standard=a.cxx_standard or 17))
         else:
             source = a.source.read_bytes().decode('utf-8-sig')
             code = translate(source, a.source_lang, a.target, rich=a.rich, advanced=a.advanced,

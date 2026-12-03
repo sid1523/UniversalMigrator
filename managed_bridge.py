@@ -1,0 +1,75 @@
+"""Compiler-gated Java and C# migration for the supported portable program subset."""
+import argparse
+import hashlib
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from compiler_pipeline.managed_frontend import csharp_ast, java_ast
+from dotnet import PROJECT_FILE, PROJECT_TEXT
+from migration_io import json_bytes, write_new_directory
+
+
+def migrate(source, destination, source_language, target_language, *, trusted=False):
+    if not trusted or {source_language,target_language} != {'java','csharp'}:
+        raise ValueError('trusted source and Java/C# language pair required')
+    from migrator import translate_legacy
+
+    analyzers = {'java':(java_ast,'JAVA_TYPED_AST'),'csharp':(csharp_ast,'CSHARP_TYPED_AST')}
+    source=Path(source).resolve()
+    snapshot=source.read_bytes()
+    check,expected = analyzers[source_language]
+    evidence = check(source,trusted=True)
+    if evidence['status'] != expected:
+        raise ValueError('source compiler: '+str(evidence.get('diagnostics',evidence.get('reason'))))
+    if hashlib.sha256(snapshot).hexdigest() != evidence['source_sha256']:
+        raise ValueError('source changed before compiler validation')
+    text = snapshot.decode('utf-8-sig')
+    if source_language=='java':
+        from optimizer import optimize_typed
+        from rich import RichEmit,TypedIR
+        from workspace import UnitParser
+        unit = UnitParser(text,'java').program()
+        if not unit.has_main:
+            raise ValueError('managed program requires a Java main entry point')
+        ir = TypedIR({'entry':unit},'entry')
+        optimize_typed(ir)
+        code = RichEmit(target_language).render(ir).encode('utf-8')
+    else:
+        code = translate_legacy(text,source_language,target_language,rich=True).encode('utf-8')
+    name = 'Main.java' if target_language=='java' else 'Program.cs'
+    check,target_status = analyzers[target_language]
+    with TemporaryDirectory() as temporary:
+        candidate = Path(temporary)/name
+        candidate.write_bytes(code)
+        validation = check(candidate,trusted=True)
+    if validation['status'] != target_status:
+        raise ValueError('target compiler: '+str(validation.get('diagnostics',validation.get('reason'))))
+    files = {name:code}
+    if target_language=='csharp':
+        files[PROJECT_FILE]=PROJECT_TEXT.encode()
+    report = {'status':'MANAGED_COMPILER_CHECKED','source_language':source_language,
+              'target_language':target_language,'source_sha256':evidence['source_sha256'],
+              'target_sha256':validation['source_sha256'],'source_compiler':expected,
+              'target_compiler':target_status,'lowering':'legacy portable typed program',
+              'behaviorally_verified':False,'whole_repository':False}
+    files['migration.json']=json_bytes(report)
+    write_new_directory(Path(destination),files)
+    return report
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='migrator.py managed')
+    parser.add_argument('source',type=Path)
+    parser.add_argument('output',type=Path)
+    parser.add_argument('--from',dest='source_language',choices=('java','csharp'),required=True)
+    parser.add_argument('--to',dest='target_language',choices=('java','csharp'),required=True)
+    parser.add_argument('--trusted',action='store_true',required=True)
+    options = parser.parse_args(argv)
+    try:
+        migrate(options.source,options.output,options.source_language,options.target_language,trusted=True)
+        return 0
+    except (OSError,ValueError,RuntimeError,subprocess.TimeoutExpired) as error:
+        print(f'managed migration rejected: {error}',file=sys.stderr)
+        return 2

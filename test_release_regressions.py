@@ -3,7 +3,6 @@ import contextlib
 from dataclasses import replace
 import io
 from itertools import product
-import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,7 +11,6 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import flow_engine
 import flow_project
 from compiler_pipeline.managed_frontend import jdk_launcher
 from frontend import Unsupported
@@ -50,6 +48,7 @@ CLI = Path(__file__).with_name('migrator.py')
 
 
 class StrictJavaTests(unittest.TestCase):
+    @unittest.skipUnless(jdk_launcher(), 'JDK required')
     def test_widths_and_promotion(self):
         generated = translate(JAVA, 'java', 'python')
         output = io.StringIO()
@@ -72,6 +71,7 @@ class StrictJavaTests(unittest.TestCase):
             self.assertEqual((a.returncode, a.stdout, a.stderr), (b.returncode, b.stdout, b.stderr))
             self.assertEqual(a.stdout.decode().splitlines(), EXPECTED.splitlines())
 
+    @unittest.skipUnless(jdk_launcher(), 'JDK required')
     def test_long_arithmetic_chains_compile_and_wrap(self):
         for width, length in product((32, 64), (2, 99, 100, 110, 400, 1900)):
             typ, suffix = ('int', '') if width == 32 else ('long', 'L')
@@ -87,6 +87,7 @@ class StrictJavaTests(unittest.TestCase):
                     exec(compile(generated, '<generated>', 'exec'), {})
                 self.assertEqual(output.getvalue(), f'{length - maximum - 2}\n')
 
+    @unittest.skipUnless(jdk_launcher(), 'JDK required')
     def test_fixed_width_arithmetic_matches_integer_model(self):
         for left_width, right_width in product((32, 64), repeat=2):
             width = max(left_width, right_width)
@@ -111,6 +112,38 @@ class StrictJavaTests(unittest.TestCase):
             with self.subTest(left_width=left_width, right_width=right_width), contextlib.redirect_stdout(output):
                 exec(compile(translate(source, 'java', 'python'), '<generated>', 'exec'), {})
                 self.assertEqual(output.getvalue().splitlines(), expected)
+
+    @unittest.skipUnless(jdk_launcher(), 'JDK required')
+    def test_javac_tree_drives_overload_and_branch_lowering(self):
+        source = '''public class Example {
+            public static void main(String[] args) {
+                int x = 0, y = 3;
+                while (x < y) { x++; }
+                boolean active = false;
+                if (active) { x = 1 / 0; }
+                else { x += Math.floorMod(-5L, 3) << 32; }
+                System.out.println(x);
+                System.out.println(active && (1 / 0 == 0));
+                System.out.println(Long.rotateLeft(1L, 63));
+            }
+        }'''
+        output = io.StringIO()
+        with patch('java_scalar.Parser', side_effect=AssertionError('unexpected legacy parser')):
+            generated = translate(source, 'java', 'python')
+        with contextlib.redirect_stdout(output):
+            exec(compile(generated, '<generated>', 'exec'), {})
+        self.assertEqual(output.getvalue().splitlines(), ['4', 'false', '-9223372036854775808'])
+
+    @unittest.skipUnless(jdk_launcher(), 'JDK required')
+    def test_javac_rejection_reaches_strict_dispatcher(self):
+        source = JAVA.replace('int x = 2147483647;', 'final int x = 2147483647;')
+        with self.assertRaisesRegex(Unsupported, 'JAVA_FRONTEND_REJECTED'):
+            translate(source, 'java', 'python')
+
+    def test_missing_jdk_fails_closed(self):
+        with patch('compiler_pipeline.managed_frontend.jdk_launcher', return_value=None):
+            with self.assertRaisesRegex(Unsupported, 'JAVA_FRONTEND_UNAVAILABLE'):
+                translate(JAVA, 'java', 'python')
 
     def test_no_implicit_legacy_fallback(self):
         for source in ('System.out.println(1 / 0);', 'int x = 2147483648;',

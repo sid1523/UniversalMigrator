@@ -9,7 +9,7 @@ from migration_io import json_bytes, write_new_directory
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog='migrator.py analyze')
-    p.add_argument('mode', choices=['llvm','llvm-analyses','clang','api','java','mlir'])
+    p.add_argument('mode', choices=['llvm','llvm-analyses','llvm-export','clang','api','java','csharp','rust','mlir'])
     p.add_argument('source', type=Path)
     p.add_argument('output', type=Path)
     p.add_argument('--language', choices=['c','cpp'], default='c')
@@ -53,6 +53,14 @@ def main(argv=None):
         elif args.mode == 'java':
             from compiler_pipeline.managed_frontend import java_ast
             report = java_ast(args.source,trusted=True)
+        elif args.mode == 'csharp':
+            from compiler_pipeline.managed_frontend import csharp_ast
+            report = csharp_ast(args.source,trusted=True)
+        elif args.mode == 'rust':
+            from compiler_pipeline.rust_evidence import inspect
+            report = inspect(args.source,trusted=True)
+            if 'mir' in report:
+                artifacts['rustc.mir'] = report.pop('mir').encode()
         else:
             if not args.functions: raise ValueError('--functions required')
             if args.mode == 'clang':
@@ -61,14 +69,22 @@ def main(argv=None):
             else:
                 import flow_engine
                 import semantic_core as core
-                from compiler_pipeline.mlir_export import export, validate_and_convert
                 profile=core.SemanticProfile(args.language,signed_wrap=args.signed_wrap)
                 program=flow_engine.Program(flow_engine.extract(args.source,profile,args.functions,trusted=True))
-                text=export(program)
-                artifacts['preview.mlir']=text.encode()
-                report=validate_and_convert(text)
-                report['preview_only']=True
-                if 'llvm_dialect' in report: artifacts['lowered.mlir']=report.pop('llvm_dialect').encode()
+                if args.mode == 'llvm-export':
+                    from compiler_pipeline.llvm_export import export
+                    try:
+                        artifacts['preview.ll']=export(program).encode()
+                        report={'status':'LLVM_VERIFIED_IR','proof':False}
+                    except ImportError:
+                        report={'status':'UNAVAILABLE','reason':'llvmlite required'}
+                else:
+                    from compiler_pipeline.mlir_export import export, validate_and_convert
+                    text=export(program)
+                    artifacts['preview.mlir']=text.encode()
+                    report=validate_and_convert(text)
+                    report['preview_only']=True
+                    if 'llvm_dialect' in report: artifacts['lowered.mlir']=report.pop('llvm_dialect').encode()
         artifacts['analysis-report.json']=json_bytes(report)
         write_new_directory(args.output,artifacts)
         print(json.dumps({'status':report['status'],'output':str(args.output)},sort_keys=True))

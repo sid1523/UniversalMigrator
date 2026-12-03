@@ -1,10 +1,10 @@
-"""Exact, closed Java integer entry-program subset lowered to standalone Python.
+"""Closed Java scalar evaluator and compatibility parser.
 
-No host source execution or fallback to the legacy integer model. A bounded
-closed-program evaluator checks every arithmetic operation and loop expansion.
-Only normal termination and initialized primitive locals are supported.
+The default dispatcher feeds the evaluator from javac's attributed tree. The
+original parser remains available to direct callers during the frontend rollout.
 """
 from dataclasses import dataclass
+from contextlib import contextmanager
 import re
 
 from frontend import Unsupported
@@ -46,9 +46,96 @@ class Value:
     width: int
     value: int
     code: str
+    constant: bool = False
 
 
-class Parser:
+class ClosedProgram:
+    def __init__(self):
+        self.env = {}
+        self.names = {}
+        self.lines = []
+        self.integer_helpers = False
+        self.loop_iterations = 0
+        self.statements = 0
+        self.active = True
+
+    @contextmanager
+    def evaluating(self, active):
+        previous = self.active
+        start = len(self.lines)
+        self.active = previous and active
+        try:
+            yield
+        finally:
+            if not self.active:
+                del self.lines[start:]
+            self.active = previous
+
+    @staticmethod
+    def fail(detail):
+        raise Unsupported('STRICT_JAVA_SUBSET_UNSUPPORTED: ' + detail)
+
+    def operation(self, op, a, b):
+        import operator
+        constant = a.constant and b.constant
+        if op in ('==','!=','<','>','<=','>='):
+            if (a.width == 0) != (b.width == 0) or (a.width == 0 and op not in ('==','!=')):
+                self.fail('invalid comparison operand types')
+            value = {'==':operator.eq,'!=':operator.ne,'<':operator.lt,'>':operator.gt,'<=':operator.le,'>=':operator.ge}[op](a.value,b.value)
+            return self.temporary(0,value,f'({a.code} {op} {b.code})',constant=constant)
+        if a.width == 0 or b.width == 0 or op in ('&&','||'):
+            if a.width != 0 or b.width != 0 or op not in ('&&','||','&','|','^'):
+                self.fail('invalid boolean operator operands')
+            fn = {'&&':operator.and_,'||':operator.or_,'&':operator.and_,'|':operator.or_,'^':operator.xor}[op]
+            symbol = {'&&':'and','||':'or'}.get(op,op)
+            return self.temporary(0,fn(a.value,b.value),f'({a.code} {symbol} {b.code})',constant=constant)
+        width = a.width if op in ('<<', '>>', '>>>') else max(a.width, b.width)
+        if _OPS[op][1] is None:
+            self.integer_helpers = True
+            value = _java_bits(op, a.value, b.value, width)
+            return self.temporary(width, value, f'_java_bits({op!r}, {a.code}, {b.code}, {width})',constant=constant)
+        sem = core.java_integer_semantics(width)
+        try:
+            value = core.integer_result(sem, _OPS[op][1], a.value, b.value)
+        except core.SemanticError as exc:
+            if self.active:
+                self.fail('exceptional execution is not modeled: ' + str(exc))
+            value = 0
+            constant = False
+        if op in ('/', '%'):
+            helper = '_java_div' if op == '/' else '_java_rem'
+            expression = f'{helper}({a.code}, {b.code})'
+        else:
+            expression = f'({a.code} {op} {b.code})'
+        # Keep each operation shallow enough for the target parser even when
+        # the source groups hundreds of operations in one expression.
+        return self.temporary(width, value, f'_java_wrap({expression}, {width})',constant=constant)
+
+    def temporary(self, width, value, expression, *, constant=False):
+        if not self.active:
+            return Value(width,value,repr(value),constant)
+        if len(self.lines) >= 20000: self.fail('generated statement budget exceeded')
+        temporary = f'_t{len(self.lines)}'
+        self.lines.append(f'{temporary} = {expression}')
+        return Value(width, value, temporary, constant)
+
+    def assign(self, name, value, width, *, narrow=False, final=False):
+        if (value.width == 0) != (width == 0): self.fail('incompatible assignment type')
+        if value.width > width and not narrow:
+            self.fail('implicit narrowing assignment')
+        if value.width > width:
+            typ = core.java_integer_semantics(width).type
+            value = Value(width, core._wrap(typ, value.value),
+                          f'_java_wrap({value.code}, {width})')
+        physical = self.names.setdefault(name, f'_j{len(self.names)}')
+        self.lines.append(f'{physical} = {value.code}')
+        self.env[name] = Value(width, value.value, physical, final and value.constant)
+
+    def render(self):
+        return _RUNTIME + (runtime_source() if self.integer_helpers else '') + '\n'.join(self.lines) + '\n'
+
+
+class Parser(ClosedProgram):
     def __init__(self, source):
         # Java expands Unicode escapes before lexing, including in comments.
         # Reject rather than attempting an incomplete preprocessing model.
@@ -68,17 +155,8 @@ class Parser:
             self.fail('token limit')
         self.tokens.append('<eof>')
         self.i = 0
-        self.env = {}
-        self.names = {}
-        self.lines = []
-        self.integer_helpers = False
+        super().__init__()
         self.final_names = set()
-        self.loop_iterations = 0
-        self.statements = 0
-
-    @staticmethod
-    def fail(detail):
-        raise Unsupported('STRICT_JAVA_SUBSET_UNSUPPORTED: ' + detail)
 
     def peek(self):
         return self.tokens[self.i]
@@ -131,45 +209,7 @@ class Parser:
         else:
             if value >= 1 << width: self.fail('literal outside Java integer range')
             value = core._wrap(typ, -value if negative else value)
-        return Value(width, value, str(value))
-
-    def operation(self, op, a, b):
-        import operator
-        if op in ('==','!=','<','>','<=','>='):
-            if (a.width == 0) != (b.width == 0) or (a.width == 0 and op not in ('==','!=')):
-                self.fail('invalid comparison operand types')
-            value = {'==':operator.eq,'!=':operator.ne,'<':operator.lt,'>':operator.gt,'<=':operator.le,'>=':operator.ge}[op](a.value,b.value)
-            return self.temporary(0,value,f'({a.code} {op} {b.code})')
-        if a.width == 0 or b.width == 0 or op in ('&&','||'):
-            if a.width != 0 or b.width != 0 or op not in ('&&','||','&','|','^'):
-                self.fail('invalid boolean operator operands')
-            fn = {'&&':operator.and_,'||':operator.or_,'&':operator.and_,'|':operator.or_,'^':operator.xor}[op]
-            symbol = {'&&':'and','||':'or'}.get(op,op)
-            return self.temporary(0,fn(a.value,b.value),f'({a.code} {symbol} {b.code})')
-        width = a.width if op in ('<<', '>>', '>>>') else max(a.width, b.width)
-        if _OPS[op][1] is None:
-            self.integer_helpers = True
-            value = _java_bits(op, a.value, b.value, width)
-            return self.temporary(width, value, f'_java_bits({op!r}, {a.code}, {b.code}, {width})')
-        sem = core.java_integer_semantics(width)
-        try:
-            value = core.integer_result(sem, _OPS[op][1], a.value, b.value)
-        except core.SemanticError as exc:
-            self.fail('exceptional execution is not modeled: ' + str(exc))
-        if op in ('/', '%'):
-            helper = '_java_div' if op == '/' else '_java_rem'
-            expression = f'{helper}({a.code}, {b.code})'
-        else:
-            expression = f'({a.code} {op} {b.code})'
-        # Keep each operation shallow enough for the target parser even when
-        # the source groups hundreds of operations in one expression.
-        return self.temporary(width, value, f'_java_wrap({expression}, {width})')
-
-    def temporary(self, width, value, expression):
-        if len(self.lines) >= 20000: self.fail('generated statement budget exceeded')
-        temporary = f'_t{len(self.lines)}'
-        self.lines.append(f'{temporary} = {expression}')
-        return Value(width, value, temporary)
+        return Value(width, value, str(value), True)
 
     def expression(self, minimum=1):
         if self.accept('-'):
@@ -177,18 +217,18 @@ class Parser:
                 left = self.literal(negative=True)
             else:
                 operand = self.expression(11)
-                left = self.operation('-', Value(operand.width, 0, '0'), operand)
+                left = self.operation('-', Value(operand.width, 0, '0', True), operand)
         elif self.accept('+'):
             left = self.expression(11)
             if left.width == 0: self.fail('unary plus requires integer')
         elif self.accept('!'):
             operand = self.expression(11)
             if operand.width != 0: self.fail('logical negation requires boolean')
-            left = self.temporary(0, not operand.value, f'(not {operand.code})')
+            left = self.temporary(0, not operand.value, f'(not {operand.code})',constant=operand.constant)
         elif self.accept('~'):
             operand = self.expression(11)
             if operand.width == 0: self.fail('bitwise complement requires integer')
-            left = self.operation('^', operand, Value(operand.width, -1, '-1'))
+            left = self.operation('^', operand, Value(operand.width, -1, '-1', True))
         elif self.peek() in ('Math', 'Integer', 'Long'):
             left = self.integer_member()
         elif self.accept('('):
@@ -198,13 +238,13 @@ class Parser:
                 operand = self.expression(11)
                 if operand.width == 0: self.fail('integer cast requires integer operand')
                 value = core._wrap(core.java_integer_semantics(width).type,operand.value)
-                left = self.temporary(width,value,f'_java_wrap({operand.code}, {width})')
+                left = self.temporary(width,value,f'_java_wrap({operand.code}, {width})',constant=operand.constant)
             else:
                 left = self.expression()
                 self.take(')')
         elif self.peek() in ('true','false'):
             value = self.take() == 'true'
-            left = Value(0,value,repr(value))
+            left = Value(0,value,repr(value),True)
         elif self.peek()[0].isdigit():
             left = self.literal()
         else:
@@ -214,14 +254,21 @@ class Parser:
             left = self.env[name]
         while self.peek() in _OPS and _OPS[self.peek()][0] >= minimum:
             op = self.take()
-            right = self.expression(_OPS[op][0] + 1)
+            skip = left.width == 0 and ((op == '&&' and not left.value) or (op == '||' and left.value))
+            with self.evaluating(not skip):
+                right = self.expression(_OPS[op][0] + 1)
             left = self.operation(op, left, right)
         if minimum == 1 and self.accept('?'):
             if left.width != 0: self.fail('conditional requires boolean')
-            yes = self.expression(); self.take(':'); no = self.expression()
+            with self.evaluating(bool(left.value)):
+                yes = self.expression()
+            self.take(':')
+            with self.evaluating(not left.value):
+                no = self.expression()
             if (yes.width == 0) != (no.width == 0): self.fail('incompatible conditional branches')
             left = self.temporary(max(yes.width,no.width), yes.value if left.value else no.value,
-                                  f'({yes.code} if {left.code} else {no.code})')
+                                  f'({yes.code} if {left.code} else {no.code})',
+                                  constant=left.constant and yes.constant and no.constant)
         return left
 
     def integer_member(self):
@@ -232,7 +279,7 @@ class Parser:
         if owner != 'Math' and name in ('MIN_VALUE', 'MAX_VALUE', 'SIZE', 'BYTES'):
             value = {'MIN_VALUE': -(1 << (width - 1)), 'MAX_VALUE': (1 << (width - 1)) - 1,
                      'SIZE': width, 'BYTES': width // 8}[name]
-            return Value(32 if name in ('SIZE', 'BYTES') else width, value, str(value))
+            return Value(32 if name in ('SIZE', 'BYTES') else width, value, str(value),True)
         arities = MATH_ARITIES if owner == 'Math' else BOX_ARITIES
         if name not in arities:
             self.fail('unsupported integer API ' + owner + '.' + name)
@@ -256,22 +303,12 @@ class Parser:
         try:
             value = _java_integer_api(name, width, *(a.value for a in args))
         except (OverflowError, ZeroDivisionError) as exc:
-            self.fail('exceptional execution is not modeled: ' + str(exc))
+            if self.active:
+                self.fail('exceptional execution is not modeled: ' + str(exc))
+            value = 0
         self.integer_helpers = True
         arguments = ', '.join(a.code for a in args)
         return self.temporary(result_width, value, f'_java_integer_api({name!r}, {width}, {arguments})')
-
-    def assign(self, name, value, width, *, narrow=False):
-        if (value.width == 0) != (width == 0): self.fail('incompatible assignment type')
-        if value.width > width and not narrow:
-            self.fail('implicit narrowing assignment')
-        if value.width > width:
-            typ = core.java_integer_semantics(width).type
-            value = Value(width, core._wrap(typ, value.value),
-                          f'_java_wrap({value.code}, {width})')
-        physical = self.names.setdefault(name, f'_j{len(self.names)}')
-        self.lines.append(f'{physical} = {value.code}')
-        self.env[name] = Value(width, value.value, physical)
 
     def scoped_block(self):
         outer, names, finals = set(self.env), self.names.copy(), self.final_names.copy()
@@ -288,17 +325,19 @@ class Parser:
         before = self.env.copy()
         self.lines.append(f'if {cond.code}:')
         start = len(self.lines)
-        self.scoped_block()
+        with self.evaluating(bool(cond.value)):
+            self.scoped_block()
         yes = self.env.copy()
         self.lines[start:] = ['    '+line for line in self.lines[start:]] or ['    pass']
         self.env = before.copy()
         if self.accept('else'):
             self.lines.append('else:')
             start = len(self.lines)
-            if self.accept('if'):
-                self.branch()
-            else:
-                self.scoped_block()
+            with self.evaluating(not cond.value):
+                if self.accept('if'):
+                    self.branch()
+                else:
+                    self.scoped_block()
             self.lines[start:] = ['    '+line for line in self.lines[start:]] or ['    pass']
         no = self.env.copy()
         self.env = yes if cond.value else no
@@ -313,10 +352,14 @@ class Parser:
             self.take('('); cond = self.expression(); self.take(')')
             if cond.width != 0: self.fail('while condition requires boolean')
             before = self.env.copy()
-            if not cond.value:
+            if not self.active or not cond.value:
                 if body_end is None:
-                    # Java constant-false bodies may be unreachable compile errors.
-                    self.fail('initially false while condition outside strict subset')
+                    if cond.constant and not cond.value:
+                        self.fail('constant-false while condition is unreachable in Java')
+                    with self.evaluating(False):
+                        self.scoped_block()
+                    self.env = before
+                    return
                 # The body was parsed and checked during a previous iteration.
                 self.i = body_end
                 return
@@ -345,7 +388,7 @@ class Parser:
                 if name in self.env or name == self.argument:
                     self.fail('duplicate local or parameter')
                 self.take('=')
-                self.assign(name, self.expression(), width)
+                self.assign(name, self.expression(), width,final=final)
                 if final: self.final_names.add(name)
                 if not self.accept(','): break
         elif self.accept('System'):
@@ -395,7 +438,7 @@ class Parser:
         self.take('}')
         if self.peek() != '<eof>':
             self.fail('trailing source')
-        return _RUNTIME + (runtime_source() if self.integer_helpers else '') + '\n'.join(self.lines) + '\n'
+        return self.render()
 
 
 def translate(source):

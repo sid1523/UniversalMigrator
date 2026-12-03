@@ -12,7 +12,8 @@ import semantic_core as s
 from compiler_pipeline import mir, pipeline, smt, rewrite, mlir_export
 from compiler_pipeline.clang_audit import audit
 from compiler_pipeline.llvm_backend import inspect_native
-from compiler_pipeline.managed_frontend import java_ast
+from compiler_pipeline.managed_frontend import csharp_ast, java_ast
+from test_migrator import csharp_sdk_available
 
 C = s.SemanticProfile('c')
 CPP = s.SemanticProfile('cpp')
@@ -160,6 +161,27 @@ class JavaAstTests(unittest.TestCase):
             self.assertIn('int',[n['type'] for n in result['nodes'] if n['kind']=='PLUS_ASSIGNMENT'])
             p.write_text('public class Main { int x = "not an int"; }')
             self.assertEqual(java_ast(p,trusted=True)['status'],'REJECTED')
+
+
+@unittest.skipUnless(csharp_sdk_available(), '.NET 10 SDK unavailable')
+class RoslynAstTests(unittest.TestCase):
+    def test_attributed_interpolation_and_compiler_rejection(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / 'Program.cs'
+            source.write_text('using System; int n = 42; Console.WriteLine($"n={n}");', encoding='utf-8')
+            evidence = csharp_ast(source, trusted=True)
+            self.assertEqual(evidence['status'], 'CSHARP_TYPED_AST', evidence)
+            pending = [evidence['tree']]
+            interpolations = []
+            while pending:
+                node = pending.pop()
+                pending.extend(node['children'])
+                if node['kind'] == 'InterpolatedStringExpression':
+                    interpolations.append(node['type'])
+            self.assertEqual(interpolations, ['string'])
+
+            source.write_text('int n = "wrong type";', encoding='utf-8')
+            self.assertEqual(csharp_ast(source, trusted=True)['status'], 'REJECTED')
 
 
 if __name__=='__main__':unittest.main()
