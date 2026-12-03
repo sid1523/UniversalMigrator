@@ -37,6 +37,19 @@ class DependencyTests(unittest.TestCase):
 
 
 class SolverTests(unittest.TestCase):
+    @unittest.skipUnless(smt.find_z3_library(), 'Z3 shared library required')
+    def test_counterexample_refinement_proves_retained_domain(self):
+        from compiler_pipeline.ruler import refine
+
+        x = s.Expr('parameter', U, value='x')
+        zero = s.Expr('literal', U, value=0)
+        positive = s.Expr('ne', s.BOOL, (x, zero))
+        one = s.Expr('literal', s.BOOL, value=1)
+        result = refine(positive, one, (s.Parameter('x', U),), C)
+        self.assertEqual(result['status'], 'REFINED', result)
+        self.assertEqual(result['rules'][0]['domains'], {'x': (1, U.hi)})
+        self.assertEqual(result['rules'][0]['proof']['status'], 'equivalent')
+
     def setUp(self):
         self.x = s.Expr('parameter', U, value='x')
         self.zero = s.Expr('literal', U, value=0)
@@ -93,6 +106,9 @@ class PipelineTests(unittest.TestCase):
         a,b=pipeline.analyze(old),pipeline.analyze(new)
         self.assertEqual(pipeline.invalidated(a['dependencies'],b['dependencies']),['f','g'])
         self.assertEqual(a['mir']['transitive_calls']['f'],['g'])
+        sites = [site for calls in a['mir']['call_effects']['f'].values() for site in calls]
+        self.assertEqual([(site['callee'], site['effects']['io']) for site in sites], [('g', 'none')])
+        self.assertEqual(sites[0]['effects']['throw'], 'requires_source_domain_validation')
         self.assertEqual(pipeline.invalidated(a['dependencies'],a['dependencies']),[])
 
     def test_relocation_of_analysis(self):

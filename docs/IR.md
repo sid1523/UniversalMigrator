@@ -16,11 +16,11 @@ A program summary carries `schema: "scalar-mir-v1"` and `ir_version: 1`. Its `fu
 
 Each block records predecessors, phi definitions, operations and a terminator. Phi inputs are keyed by predecessor. Operations define an SSA ID with a type, expression and use bindings. Terminators are jumps, two-way branches or returns. Their operands resolve against definitions available at that point. The validator checks the graph structure, types and dominance. Derivation replay compares validated MIR with a fresh build from its source HIR.
 
-The program summary includes direct and transitive call edges plus separate effect summaries. Current effect summaries cover the closed scalar model, including local scalar memory, lack of external calls, unproved termination and the requirement to validate exceptional arithmetic against the source domain. Reachable external calls, addressable memory and exception dispatch are outside this format's supported lowering.
+The program summary includes direct and transitive call edges, function effects and `call_effects`. Call summaries are indexed by caller and block and identify the result slot and resolved callee. The closed scalar model can read and write local scalar state. It excludes allocation, deallocation and I/O. Arithmetic may still require a source-domain check. The contract's determinism applies to defined execution and gives no assurance of termination. Reachable external calls, addressable memory and exception dispatch are outside this format's supported lowering.
 
 ## Planned extension points
 
-- Effects will describe reads, writes, allocation, deallocation, I/O, throws and nondeterminism at each call site. Unknown effects need an explicit conservative representation before they can authorize lowering.
+- Catalog-backed and external calls need their own effect contracts. Unknown effects need an explicit conservative representation before they can authorize lowering.
 - Exception-aware control flow will carry separate normal and exceptional successors. These successors will participate in predecessor, dominance and phi validation.
 - Ownership annotations will record allocation identity, aliasing, lifetime and transfer facts as those analyses become available. Version 1 has no ownership fields.
 - The portable `rich.TypedIR` and strict scalar HIR models still need a common type hierarchy. A common LIR and MIR-driven emission across all targets remain separate milestones.

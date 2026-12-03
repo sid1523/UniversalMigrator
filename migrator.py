@@ -1,4 +1,4 @@
-"""Offline source-to-source migration. Built-in modes use the standard library."""
+"""Offline source-to-source migration and verification."""
 import argparse
 import sys
 from importlib import import_module as _import_module
@@ -130,6 +130,9 @@ def translate(source, source_lang, target, *, optimize_ir=True, rich=False,
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in ('sign-cert', 'verify-cert'):
+        from compiler_pipeline.certificate import main as certificate_main
+        return certificate_main(argv[1:], verify_only=argv[0] == 'verify-cert')
     if argv and argv[0] == 'strangle':
         return _import_module('compiler_pipeline.mixed').main(argv[1:], strangle=True)
     if argv and (module := _COMMAND_MODULES.get(argv[0])):

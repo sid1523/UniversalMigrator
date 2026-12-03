@@ -10,6 +10,15 @@ import semantic_core as core
 
 
 IR_VERSION = 1
+_SCALAR_CALL_EFFECTS = {
+    'read': 'local_scalar_only',
+    'write': 'local_scalar_only',
+    'allocate': 'none',
+    'free': 'none',
+    'io': 'none',
+    'throw': 'requires_source_domain_validation',
+    'nondeterminism': 'none_in_defined_domain',
+}
 
 
 @dataclass
@@ -280,7 +289,7 @@ def summarize(program):
         raise core.SemanticError('SSA_INVALID', 'duplicate or empty function set')
     declarations = {f.name: f for f in program.functions}
 
-    def collect_calls(expression, edges):
+    def collect_calls(expression, edges, sites):
         if expression is None:
             return
         for call in expression['calls']:
@@ -291,18 +300,23 @@ def summarize(program):
                 raise core.SemanticError('CALL_TARGET_UNRESOLVED', name)
             edges.add(name)
             for argument in call['args']:
-                collect_calls(argument, edges)
+                collect_calls(argument, edges, sites)
+            sites.append({'slot': call['slot'], 'callee': name, 'effects': dict(_SCALAR_CALL_EFFECTS)})
 
     graph = {}
+    call_effects = {}
     for name, function in functions.items():
         edges = set()
-        for block in function['blocks'].values():
-            for operation in block['operations']:
-                collect_calls(operation['expression'], edges)
-            collect_calls(block['terminator']['expression'], edges)
+        sites = call_effects[name] = {}
+        for block_id, block in function['blocks'].items():
+            calls = []
+            for operation in (*block['operations'], block['terminator']):
+                collect_calls(operation['expression'], edges, calls)
+            if calls:
+                sites[block_id] = calls
         graph[name] = sorted(edges)
     return {'schema': 'scalar-mir-v1', 'ir_version': IR_VERSION, 'functions': functions, 'call_graph': graph,
-            'transitive_calls': _transitive_calls(graph),
+            'transitive_calls': _transitive_calls(graph), 'call_effects': call_effects,
             'effects': {n: {'memory': 'local_scalar_only', 'external_calls': [],
                             'termination': 'not_proven', 'exceptional_execution': 'requires_source_domain_validation'}
                         for n in graph}}

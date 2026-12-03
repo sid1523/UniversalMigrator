@@ -1,9 +1,11 @@
 """Enumerate small rewrite candidates and publish only solver-proven identities."""
 import argparse
-from dataclasses import asdict
+from collections import deque
+from dataclasses import asdict, replace
 from itertools import product
 from pathlib import Path
 from random import Random
+import re
 
 from compiler_pipeline.egraph import EGraph
 from compiler_pipeline.rewrite import size
@@ -12,9 +14,54 @@ from migration_io import json_bytes, write_new_file
 import semantic_core as core
 
 
-def synthesize(width=32, *, max_expressions=512, max_rules=32):
+def refine(before, after, parameters, profile, *, budget=12):
+    """Restrict a proposed identity to boxes independently proven total and equal."""
+    if type(budget) is not int or not 1 <= budget <= 64:
+        raise ValueError('refinement budget must be between 1 and 64')
+    pending = deque([tuple(parameters)])
+    proved = []
+    counterexamples = []
+    queries = 0
+    while pending and queries < budget:
+        box = pending.popleft()
+        result = verify(before, after, box, profile, prove_defined=True)
+        queries += 1
+        if result['status'] == 'equivalent':
+            proved.append({'domains': {p.name: p.bounds for p in box}, 'proof': result})
+        elif result['status'] == 'counterexample':
+            model = {
+                int(index): int(bits[2:], 16 if bits[1] == 'x' else 2)
+                for index, bits in re.findall(r'\bv(\d+)\s+->\s+(#[xb][0-9a-fA-F]+)', result['model'])
+            }
+            choices = []
+            for index, parameter in enumerate(box):
+                if index not in model:
+                    continue
+                kind = parameter.type
+                lo, hi = parameter.bounds or (kind.lo, kind.hi)
+                value = model[index]
+                if kind.signed and value > kind.hi:
+                    value -= 1 << kind.width
+                if lo <= value <= hi and lo < hi:
+                    choices.append((hi - lo, index, value, lo, hi))
+            counterexamples.append(result['model'])
+            if choices:
+                _, index, value, lo, hi = max(choices)
+                for start, end in ((lo, value - 1), (value + 1, hi)):
+                    if start <= end:
+                        restricted = replace(box[index], bounds=(start, end))
+                        pending.append((*box[:index], restricted, *box[index + 1:]))
+        elif result['status'] == 'unavailable':
+            return {'status': 'UNAVAILABLE', 'rules': [], 'queries': queries}
+    return {'status': 'REFINED' if proved else 'NO_PROVEN_DOMAIN', 'rules': proved,
+            'counterexamples': counterexamples, 'queries': queries}
+
+
+def synthesize(width=32, *, max_expressions=512, max_rules=32, refinement_budget=12):
     if width not in (8,16,32,64) or not 16 <= max_expressions <= 4096 or not 1 <= max_rules <= 128:
         raise ValueError('invalid synthesis bounds')
+    if type(refinement_budget) is not int or not 0 <= refinement_budget <= 64:
+        raise ValueError('invalid refinement budget')
     typ = core.IntegerType(width,False)
     parameters = (core.Parameter('x',typ),core.Parameter('y',typ))
     profiles = (core.SemanticProfile('c'),core.SemanticProfile('cpp'),
@@ -35,6 +82,7 @@ def synthesize(width=32, *, max_expressions=512, max_rules=32):
                 expressions.append(core.Expr(op,typ,(left,right)))
     shortest = {}
     rules = []
+    restricted = []
     for expression in expressions:
         function = core.FunctionIR('sample',parameters,typ,expression,profiles[-1])
         vector = tuple(core.evaluate(function,dict(zip(('x','y'),values))) for values in cases)
@@ -53,14 +101,27 @@ def synthesize(width=32, *, max_expressions=512, max_rules=32):
                           'proofs':dict(zip((p.language for p in profiles),proofs))})
             if len(rules) == max_rules:
                 break
-    return {'status':'SYNTHESIZED','expressions':len(expressions),'sample_count':len(cases),'rules':rules}
+        elif refinement_budget:
+            for profile, proof in zip(profiles, proofs, strict=True):
+                if proof['status'] != 'counterexample' or not refinement_budget:
+                    continue
+                result = refine(expression, incumbent, parameters, profile, budget=refinement_budget)
+                refinement_budget -= result['queries']
+                if result['rules']:
+                    restricted.append({'before': asdict(expression), 'after': asdict(incumbent),
+                                       'profile': profile.describe(), **result})
+    return {'status':'SYNTHESIZED','expressions':len(expressions),'sample_count':len(cases),'rules':rules,
+            'restricted_rules': restricted}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='migrator.py synthesize-rules')
     parser.add_argument('output',type=Path)
     parser.add_argument('--width',type=int,choices=(8,16,32,64),default=32)
+    parser.add_argument('--refinement-budget', type=int, default=12)
     args = parser.parse_args(argv)
-    report = synthesize(args.width)
+    if not 0 <= args.refinement_budget <= 64:
+        parser.error('--refinement-budget must be between 0 and 64')
+    report = synthesize(args.width, refinement_budget=args.refinement_budget)
     write_new_file(args.output,json_bytes(report))
     return int(report['status'] != 'SYNTHESIZED')
