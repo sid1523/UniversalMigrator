@@ -1,6 +1,5 @@
 """Independent interpreter certificates: loops, recursion, cross-language and traps."""
-from pathlib import Path
-import copy,json,sys
+import copy,sys
 from verify_program import certify,verify,Unsupported,HI
 P='''def sum_to(n: int) -> int:
     s = 0

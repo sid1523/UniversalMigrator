@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory

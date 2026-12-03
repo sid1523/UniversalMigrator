@@ -4,7 +4,6 @@ from dataclasses import dataclass
 import re
 
 from csharp import CSharpParser, _CLASS_MODIFIERS, _INTEGER, _STRING_START, _decode_string_segment, _scan_string
-from frontend import Unsupported
 
 
 _NUMERIC = {'int', 'long'}

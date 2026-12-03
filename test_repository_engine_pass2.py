@@ -1,5 +1,4 @@
 """Pass 2 integration and adversarial cases; no upstream scripts executed."""
-import hashlib
 import json
 from pathlib import Path
 import shutil

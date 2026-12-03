@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 try:
-    from .adapter_runtime import Adapter, NativeAdapter, SCHEMA_VERSION, _adapter_api, _adapter_cli, semantic
+    from .adapter_runtime import Adapter as Adapter, NativeAdapter, SCHEMA_VERSION as SCHEMA_VERSION, _adapter_api, _adapter_cli, semantic
     from .adapter_catalogs.c import (LANGUAGE, STANDARD, TYPES, TYPE_ALIASES,
         GENERIC_ALIASES, PROFILE_ALIASES, OPERATIONS, MODULES, SEMANTICS, KEYWORDS)
 except ImportError:
-    from adapter_runtime import Adapter, NativeAdapter, SCHEMA_VERSION, _adapter_api, _adapter_cli, semantic
+    from adapter_runtime import Adapter as Adapter, NativeAdapter, SCHEMA_VERSION as SCHEMA_VERSION, _adapter_api, _adapter_cli, semantic
     from adapter_catalogs.c import (LANGUAGE, STANDARD, TYPES, TYPE_ALIASES,
         GENERIC_ALIASES, PROFILE_ALIASES, OPERATIONS, MODULES, SEMANTICS, KEYWORDS)
 

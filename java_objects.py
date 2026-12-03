@@ -1,7 +1,6 @@
 """Handwritten Java long-field object subset, lowered to original nominal IR."""
 from brace import BraceParser, OPS, java_text
 from advanced import AdvancedIR, Normalize, AdvancedEmit, pure_functions, require, L,V,B
-from rich import string
 from frontend import Unsupported
 import math,re
 

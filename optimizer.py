@@ -1,5 +1,4 @@
 """Conservative source-aware folding; never evaluate a trapping constant at compile time."""
-from frontend import Unsupported
 LO,HI=-(1<<63),(1<<63)-1
 
 def fold(n):

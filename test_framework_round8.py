@@ -1,5 +1,4 @@
 """Native differential and fail-closed tests for Round 8."""
-import ast
 from contextlib import ExitStack
 import ctypes as C
 import json

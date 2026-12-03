@@ -2,7 +2,6 @@
 import ctypes
 import importlib.util
 import json
-import os
 from pathlib import Path
 import random
 import shutil
@@ -11,7 +10,7 @@ import tempfile
 import unittest
 import zlib
 from framework_catalog import LIBRARIES, inventory
-from framework_migration import OPERATIONS, TYPES, lower, capabilities
+from framework_migration import OPERATIONS, TYPES, lower
 from framework_web import WEB, SOURCE_WEB, lower_web, recognize_web
 from frontend import Unsupported
 from migration_io import write_new_directory

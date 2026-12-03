@@ -1,7 +1,7 @@
 """Finite-domain optimizer checks and process-level output reproducibility.
 This is exhaustive only over the explicitly enumerated expression domain.
 """
-import itertools,json,operator,os,subprocess,sys,tempfile,hashlib
+import itertools,operator,os,subprocess,sys,tempfile,hashlib
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import unittest

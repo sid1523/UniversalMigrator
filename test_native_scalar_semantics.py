@@ -1,9 +1,7 @@
-import itertools, json, pathlib, shutil, tempfile, unittest
+import itertools, pathlib, shutil, tempfile, unittest
 from dataclasses import replace
 import semantic_core as s
 import rust_adapter as rust
-import c_adapter as c
-import cpp_adapter as cpp
 C=s.SemanticProfile('c'); CPP=s.SemanticProfile('cpp'); R=s.SemanticProfile('rust',rust_overflow_checks=True,rust_panic='unwind')
 I=s.IntegerType(32,True)
 NATIVE=bool(shutil.which('clang') and shutil.which('clang++'))

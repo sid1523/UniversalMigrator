@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from framework_catalog import inventory, LIBRARIES
+from framework_catalog import inventory
 from framework_migration import lower, OPERATIONS, TYPES, capabilities, batch, operation_catalog
 from framework_dynamic_web import lower_dynamic, recognize_dynamic
 from framework_web import WEB, SOURCE_WEB, NATIVE_WEB, lower_web, recognize_web, _NATIVE_FILES
