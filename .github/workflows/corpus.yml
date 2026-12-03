@@ -1,0 +1,58 @@
+name: Nightly pinned corpus
+
+on:
+  schedule:
+    - cron: '30 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  recheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: docker build -f ci/Dockerfile -t umig-ci .
+      - name: Fetch checksum-pinned inputs
+        run: |
+          mkdir -p benchmark-cache ci-results
+          docker run --rm -v "$PWD:/engine:ro" -v "$PWD/benchmark-cache:/archives" +            -e PYTHONPATH=/engine umig-ci python benchmarks/real_codebases/feedback.py +            /archives /tmp/fetch.json --network --fetch-only --jobs 4
+      - name: Recheck under isolation
+        run: bash benchmarks/real_codebases/isolated_linux.sh --container umig-ci . benchmark-cache > ci-results/results.json
+      - name: Compare previous successful runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          history=()
+          mkdir -p corpus-history
+          for id in $(gh run list --workflow corpus.yml --branch "$DEFAULT_BRANCH" +              --status success --limit 12 --json databaseId --jq 'reverse | .[].databaseId'); do
+            gh run download "$id" --name pinned-corpus --dir "corpus-history/$id"
+            history+=("corpus-history/$id/results.json")
+          done
+          python ci/corpus_trend.py ci-results/results.json ci-results/trend.svg "${history[@]}" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: pinned-corpus
+          path: ci-results/
+  publish-toolchain:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Publish toolchain by source revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/toolchain:$GITHUB_SHA"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build -f ci/Dockerfile -t "$image" .
+          docker push "$image"

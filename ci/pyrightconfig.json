@@ -1,0 +1,6 @@
+{
+  "include": ["../compiler_pipeline", "../repository_engine"],
+  "extraPaths": [".."],
+  "typeCheckingMode": "basic",
+  "pythonVersion": "3.12"
+}

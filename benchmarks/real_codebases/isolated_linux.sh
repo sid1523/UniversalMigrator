@@ -2,6 +2,24 @@
 # Run pinned workloads offline from a staged copy of the engine and an archive cache.
 # Usage: [UM_ISOLATED_DOTNET_SDK=/path/to/sdk] bash isolated_linux.sh ENGINE ARCHIVES {probe,development,holdout,custom} [feedback options]
 set -euo pipefail
+if [[ ${1:-} == --container ]]; then
+    if [[ $# -ne 4 || ! -d $3 || ! -d $4 ]]; then
+        printf '%s\n' 'Usage: isolated_linux.sh --container IMAGE ENGINE ARCHIVES' >&2
+        exit 2
+    fi
+    exec docker run --rm --network none --read-only --cap-drop ALL \
+        --security-opt no-new-privileges --user 65534:65534 --pids-limit 256 \
+        --memory 4g --cpus 2 --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=2g \
+        --mount "type=bind,src=$(realpath "$3"),dst=/engine,readonly" \
+        --mount "type=bind,src=$(realpath "$4"),dst=/archives,readonly" \
+        -e HOME=/tmp -e DOTNET_CLI_HOME=/tmp -e PYTHONPATH=/engine \
+        "$2" bash -ec '
+            python /engine/benchmarks/real_codebases/feedback.py /archives /tmp/results.json \
+                --compile-discovery --stages-only --jobs 2 \
+                --behavior /engine/benchmarks/real_codebases/discovery-workloads.json >&2
+            cat /tmp/results.json
+        '
+fi
 if [[ ${1:-} != __namespace ]]; then
     if [[ $# -lt 3 || $(id -u) -ne 0 ]]; then
         printf '%s\n' 'Use root for namespace setup and supply an engine snapshot, archive cache and mode.' >&2

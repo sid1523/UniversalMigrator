@@ -214,7 +214,7 @@ def run(records, cache, *, network=False, compile_discovery=False, max_files=200
             if not archive.is_file() or sha256(archive) != record['archive_sha256']:
                 raise ValueError('missing or checksum-mismatched pinned archive')
             result['archive_verified'] = True
-            with tempfile.TemporaryDirectory(prefix='um-feedback-', dir=cache.parent) as td:
+            with tempfile.TemporaryDirectory(prefix='um-feedback-') as td:
                 work = Path(td)
                 result['status'] = 'VERIFIED'
                 if scan_inventory:
@@ -288,6 +288,8 @@ def main():
     p.add_argument('--network', action='store_true')
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--compile-discovery', action='store_true')
+    mode.add_argument('--fetch-only', action='store_true',
+                      help='download or verify pinned archives without unpacking or running them')
     mode.add_argument('--generate-discovery', action='store_true',
                       help='generate portable targets without starting compilers or running sources')
     p.add_argument('--embedded-python', action='store_true', help='also try C/C++ scripts using the CPython runtime')
@@ -302,7 +304,16 @@ def main():
         p.error('--behavior and --stages-only require --compile-discovery or --generate-discovery')
     if a.embedded_python and not a.compile_discovery:
         p.error('--embedded-python requires --compile-discovery')
-    report = run(load_records(a.manifest or DEFAULTS), a.cache, network=a.network,
+    records = load_records(a.manifest or DEFAULTS)
+    if a.fetch_only:
+        if not a.network:
+            p.error('--fetch-only requires --network')
+        with ThreadPoolExecutor(max_workers=a.jobs) as pool:
+            archives = list(pool.map(lambda entry: download(entry, a.cache), records))
+        with a.output.open('x', encoding='utf-8') as stream:
+            json.dump({'archives_verified': len(archives), 'repositories_requested': len(records)}, stream)
+        return 0
+    report = run(records, a.cache, network=a.network,
                  compile_discovery=a.compile_discovery, max_files=a.max_files_per_repo, jobs=a.jobs,
                  workloads=json.loads(a.behavior.read_text(encoding='utf-8')) if a.behavior else None,
                  scan_inventory=not a.stages_only, progress=True, embedded_python=a.embedded_python,
