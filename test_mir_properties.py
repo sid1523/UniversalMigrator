@@ -32,6 +32,23 @@ def reachable(graph, start):
 
 
 class MIRProperties(unittest.TestCase):
+    def test_mir_version_and_legacy_derivation(self):
+        from flow_engine import Program
+
+        typ = core.IntegerType(32, False)
+        span = core.Span('source.c', 0, 1)
+        result = Value(core.Expr('literal', typ, value=42))
+        fn = Function('f', 'unsigned int (void)', (), typ,
+                      (Statement('return', span, value=result),), core.SemanticProfile('c'), span, '')
+        summary = mir.summarize(Program((fn,)))
+        graph = summary['functions']['f']
+        self.assertEqual((summary['ir_version'], graph['ir_version']), (1, 1))
+        legacy = dict(graph)
+        del legacy['ir_version']
+        self.assertTrue(mir.validate_derivation(legacy, fn))
+        with self.assertRaisesRegex(core.SemanticError, 'unsupported MIR version'):
+            mir.validate(dict(graph, ir_version=2))
+
     def test_transitive_calls_match_positive_length_reachability(self):
         for graph in three_vertex_graphs():
             with self.subTest(graph=graph):
@@ -42,12 +59,16 @@ class MIRProperties(unittest.TestCase):
 
     def test_a17_mixed_selection_is_closed_and_sccs_are_atomic(self):
         for graph in three_vertex_graphs():
-            inventory = {
-                'status': 'COMPILER_AST_INVENTORY',
-                'functions': [{'symbol': name} for name in graph],
-                'calls': [{'caller': name, 'symbol': dst, 'binding': 'compiler_decl'}
-                          for name, edges in graph.items() for dst in edges],
-            }
+            from pathlib import Path
+            from flow_engine import ClangUnit
+
+            path = Path('unused.c').resolve()
+            unit = ClangUnit(path, b'', core.SemanticProfile('c'), {'inner': [
+                {'kind': 'FunctionDecl', 'name': name, 'loc': {'file': str(path)}, 'inner': [
+                    {'kind': 'CompoundStmt', 'inner': [
+                        {'kind': 'CallExpr', 'inner': [{'kind': 'DeclRefExpr', 'referencedDecl': {'name': dst}}]}
+                        for dst in edges]}]}
+                for name, edges in graph.items()]})
             closure = {name: reachable(graph, name) for name in graph}
             for unsupported in (set(), {'h'}):
                 expected = {name for name, edges in closure.items() if not (edges | {name}) & unsupported}
@@ -59,8 +80,8 @@ class MIRProperties(unittest.TestCase):
                     return {}, {}
 
                 with self.subTest(graph=graph, unsupported=unsupported), patch(
-                    'compiler_pipeline.api_inventory.inventory', return_value=inventory
-                ), patch.object(mixed, 'generate', side_effect=generate):
+                    'flow_engine.prepare_clang_unit', return_value=unit
+                ), patch.object(mixed, '_generate', side_effect=generate):
                     if not expected:
                         with self.assertRaisesRegex(ValueError, 'no eligible'):
                             mixed.automatic('unused.c', trusted=True)

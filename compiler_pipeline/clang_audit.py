@@ -62,7 +62,8 @@ def audit(path, language, names, *, trusted=False, timeout=30):
         raise ValueError('selected function missing, overloaded, or duplicated')
     reports = {}
     # Registry lookup is for inventory only. ABI is unknown without a profile.
-    from compiler_pipeline.library import RULES
+    from adapter_catalogs.preconditions import library_rules
+    relevant_rules = library_rules(language)
     for name in names:
         fn = definitions[name][0]
         body = next(c for c in children(fn) if c['kind'] == 'CompoundStmt')
@@ -72,10 +73,10 @@ def audit(path, language, names, *, trusted=False, timeout=30):
                 continue
             ref = callee(n)
             symbol = ref.get('name') if ref.get('kind') == 'FunctionDecl' else None
-            rule = RULES.get(symbol)
+            rule = relevant_rules.get(symbol)
             api.append({'symbol': symbol, 'signature': ref.get('type', {}).get('qualType'),
-                        'candidate_rule': rule['operation'] if rule else None,
-                        'effects': rule['effects'] if rule else ['unknown'],
+                        'candidate_rule': rule.operation if rule else None,
+                        'effects': list(rule.effects) if rule else ['unknown'],
                         'binding_verified': False})
         report = {'api_calls': api, 'ownership': {'status': 'UNSUPPORTED'}}
         try:

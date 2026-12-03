@@ -12,7 +12,7 @@ EXTRA6 = {
  **{name+'_i32': Operation({'numpy':f'numpy.{name}(values)', 'pandas':f'values.{name}()', 'eigen':f'values.{name}Coeff()'}, ('nonempty_i32_vector',), f'Exact {name} of a nonempty dense int32 vector of length 1..1000000, without missing values.') for name in ('min','max')},
  'adler32': Operation({'zlib':'adler32(1, values, length)', 'guava':'Hashing.adler32().hashBytes(values).padToLong()'}, ('bytes',), 'Adler-32 unsigned numeric checksum of 0..1000000 bytes, initial value 1.', ('Source memory is valid and length is exact; for empty zlib input use a valid non-null pointer.',)),
  'base64_encode': Operation({'openssl':'EVP_EncodeBlock(out, values, length)', 'guava':'BaseEncoding.base64().encode(values)', 'qt':'values.toBase64()'}, ('bytes',), 'RFC 4648 standard padded Base64 ASCII encoding of 0..1000000 bytes, no line wrapping.', ('OpenSSL source result is the bytes written to out excluding NUL, not the returned length; caller owns sufficient storage. Qt uses default encoding options.',)),
- 'sql_delete_key': Operation({'sqlite':'sqlite3_step(statement)', 'dapper':'connection.Execute("DELETE FROM items WHERE item_key = @key", new { key })'}, ('i32_delete_key',), 'Delete matching rows in an autocommit database and return the number directly deleted (0..INT32_MAX).', ('Equivalent logical dataset and table items(item_key INTEGER NOT NULL) with at most INT32_MAX rows; Dapper uses a SQLite provider with the same direct changes semantics; no triggers, cascades, concurrent operations, filters, transaction or provider-specific side effects. SQLite source statement is freshly prepared DELETE FROM items WHERE item_key = ?1 with key bound; observable result is direct changes count, not step status.',)),
+ 'sql_delete_key': Operation({'sqlite':'sqlite3_prepare_v2(db, "DELETE FROM items WHERE item_key = ?1", -1, &statement, NULL)', 'dapper':'connection.Execute("DELETE FROM items WHERE item_key = @key", new { key })'}, ('i32_delete_key',), 'Delete matching rows in an autocommit database and return the number directly deleted (0..INT32_MAX).', ('Equivalent logical dataset and table items(item_key INTEGER NOT NULL) with at most INT32_MAX rows; Dapper uses a SQLite provider with the same direct changes semantics; no triggers, cascades, concurrent operations, filters, transaction or provider-specific side effects. SQLite source statement is freshly prepared DELETE FROM items WHERE item_key = ?1 with key bound; observable result is direct changes count, not step status.',)),
  'assert_i32_not_equal': Operation({'junit':'Assertions.assertNotEquals(expected, actual)', 'xunit':'Assert.NotEqual(expected, actual)'}, ('i32_pair',), 'Pass iff signed int32 inputs differ; failure message, class and stack trace outside contract.'),
 }
 
@@ -308,7 +308,7 @@ int migrate(sqlite3 *db,int32_t key{extra_arg},int32_t *out) {{
 using Dapper;
 public static class Migration {{
  public static int Migrate(IDbConnection connection,int key{arg}) {{
-    if(connection.State!=ConnectionState.Open) throw new System.ArgumentException();
+    if(connection==null || connection.State!=ConnectionState.Open) throw new System.ArgumentException();
     return connection.Execute("{dapper}",new {{{bindings}}});
  }}
 }}
@@ -319,7 +319,7 @@ for _op in ('insert','update'):
     _native, _dapper = SQL_MUTATIONS[_op]
     _params = 'key, replacement' if _op=='update' else 'key'
     EXTRA6['sql_'+_op+'_key'] = Operation(
-        {'sqlite':'sqlite3_step(statement)', 'dapper':f'connection.Execute("{_dapper}", new {{ {_params} }})'},
+        {'sqlite':f'sqlite3_prepare_v2(db, "{_native}", -1, &statement, NULL)', 'dapper':f'connection.Execute("{_dapper}", new {{ {_params} }})'},
         ('i32_'+_op+'_key',),
         'Insert one row and return 1.' if _op=='insert' else 'Replace all matching int32 item_key values with replacement and return the number matched, including equal-value replacements.',
         ('Autocommit SQLite-compatible database; equivalent items(item_key INTEGER NOT NULL) dataset with at most INT32_MAX rows before and after mutation. No constraints beyond NOT NULL, triggers, cascades, concurrent use, pending transactions, filters or provider-specific side effects.',

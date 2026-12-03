@@ -7,6 +7,11 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 import semantic_core as core
 
+IDENTITIES = {'add': (0, True), 'or': (0, True), 'xor': (0, True),
+              'sub': (0, False), 'mul': (1, True)}
+COMMUTATIVE = frozenset(('add', 'mul', 'and', 'or', 'xor'))
+SELF_ZERO = frozenset(('sub', 'xor'))
+
 
 @dataclass(frozen=True)
 class Node:
@@ -114,21 +119,17 @@ class EGraph:
                 node=self.canonical(raw)
                 if len(node.children)!=2:continue
                 a,b=node.children
-                def has(c,n):return n in literals.get(c,set())
                 targets=[]
-                if node.kind in ('add','or','xor'):
-                    if has(a,0):targets.append(b)
-                    if has(b,0):targets.append(a)
-                if node.kind=='sub' and has(b,0):targets.append(a)
-                if node.kind=='mul':
-                    if has(a,1):targets.append(b)
-                    if has(b,1):targets.append(a)
-                if node.kind in ('sub','xor') and a==b and len(self.entries)<max_nodes:
+                if identity := IDENTITIES.get(node.kind):
+                    literal, symmetric = identity
+                    if literal in literals.get(b,()): targets.append(a)
+                    if symmetric and literal in literals.get(a,()): targets.append(b)
+                if node.kind in SELF_ZERO and a==b and len(self.entries)<max_nodes:
                     targets.append(self.add_node(Node('literal',node.type,0,None,()),span))
                 for target in targets:changed |= self.union(i,target)
                 # Congruence closure makes child substitutions implicit. Add a
                 # bounded commuted form to each commutative arithmetic class.
-                if node.kind in ('add','mul','and','or','xor') and a!=b and len(self.entries)<max_nodes:
+                if node.kind in COMMUTATIVE and a!=b and len(self.entries)<max_nodes:
                     before=len(self.entries)
                     j=self.add_node(replace(node,children=(b,a)),span)
                     changed |= self.union(i,j) or len(self.entries)!=before
@@ -136,8 +137,11 @@ class EGraph:
                 self.rebuild();return iteration+1
         self.rebuild();return rounds
 
-    def extract(self):
-        # Positive unit costs ensure cycles introduced by union cannot win.
+    def extract(self, *, node_cost=None):
+        # Positive costs ensure cycles introduced by union cannot win.
+        weights = [node_cost(node) if node_cost else 1 for node, _ in self.entries]
+        if any(type(cost) is not int or cost < 1 for cost in weights):
+            raise ValueError('e-graph node costs must be positive integers')
         best = {}
         considered = {}
         for _ in range(len(self.entries) + 1):
@@ -147,9 +151,9 @@ class EGraph:
                 root = self.find(i)
                 if any(child not in best for child in node.children):
                     continue
-                cost = 1 + sum(best[child][0] for child in node.children)
+                cost = weights[i] + sum(best[child][0] for child in node.children)
                 previous = best.get(root)
-                if cost > 256 or (previous is not None and cost > previous[0]):
+                if previous is not None and (cost > previous[0] or cost == previous[0] > 256):
                     continue
                 children = tuple(best[child][2] for child in node.children)
                 old_children = considered.get(i)
@@ -170,7 +174,10 @@ class EGraph:
                 changed = True
             if not changed:
                 break
-        return best[self.find(self.root)][2]
+        root = best.get(self.find(self.root))
+        if root is None:
+            raise ValueError('e-graph root has no finite representative')
+        return root[2]
 
     @property
     def class_count(self):return len({self.find(i) for i in range(len(self.parent))})

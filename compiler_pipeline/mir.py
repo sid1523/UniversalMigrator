@@ -9,6 +9,9 @@ from itertools import compress
 import semantic_core as core
 
 
+IR_VERSION = 1
+
+
 @dataclass
 class Block:
     name: str
@@ -20,10 +23,7 @@ def refs(value):
     if value is None:
         return set()
     slots = {call.slot for call in value.calls}
-    def walk(expr):
-        return ({expr.value} if expr.kind == 'parameter' else set()).union(
-            *(walk(a) for a in expr.args))
-    return (walk(value.core) - slots).union(
+    return (core.expression_refs(value.core).keys() - slots).union(
         *(refs(a) for call in value.calls for a in call.args))
 
 
@@ -39,7 +39,7 @@ def calls(value):
     return {call.symbol for call in _walk_calls(value)}
 
 
-def cfg(function):
+def cfg(function, *, loop_blocks=None):
     blocks = {}
     types = {p.name: p.type for p in function.parameters}
     def new():
@@ -73,6 +73,8 @@ def cfg(function):
                 current = join if a is not None or b is not None else None
             elif k == 'while':
                 head, body, step, done = new(), new(), new(), new()
+                if loop_blocks is not None:
+                    loop_blocks[id(st)] = (head, step, done)
                 term(current, 'jump', (head,))
                 term(head, 'branch', (body, done), st.value)
                 end = walk(st.body, body, (done, step))
@@ -188,7 +190,8 @@ def build(function):
         result[b] = {'predecessors': preds[b], 'phis': merge, 'operations': ops,
                      'terminator': {'kind': t['kind'], 'targets': list(t['targets']),
                                     'uses': resolve(t['value'], env), 'expression': expression(t['value'])}}
-    mir = {'entry': entry, 'parameters': {params[p.name]: p.type.id for p in function.parameters},
+    mir = {'ir_version': IR_VERSION, 'entry': entry,
+           'parameters': {params[p.name]: p.type.id for p in function.parameters},
            'blocks': result, 'profile': function.source.describe(), 'return_type': function.returns.id}
     validate(mir)
     return mir
@@ -298,7 +301,7 @@ def summarize(program):
                 collect_calls(operation['expression'], edges)
             collect_calls(block['terminator']['expression'], edges)
         graph[name] = sorted(edges)
-    return {'schema': 'scalar-mir-v1', 'functions': functions, 'call_graph': graph,
+    return {'schema': 'scalar-mir-v1', 'ir_version': IR_VERSION, 'functions': functions, 'call_graph': graph,
             'transitive_calls': _transitive_calls(graph),
             'effects': {n: {'memory': 'local_scalar_only', 'external_calls': [],
                             'termination': 'not_proven', 'exceptional_execution': 'requires_source_domain_validation'}
@@ -315,6 +318,8 @@ def validate(mir):
         return core.IntegerType(int(name[1:]), name[0] == 'i')
 
     try:
+        version = mir.get('ir_version', IR_VERSION)
+        require(type(version) is int and version == IR_VERSION, 'unsupported MIR version')
         blocks, entry = mir['blocks'], mir['entry']
         require(entry in blocks, 'missing entry')
         profile = core.SemanticProfile(**{k: mir['profile'][k] for k in (
@@ -362,9 +367,9 @@ def validate(mir):
                 slots[slot] = typ(call['type'])
             used_slots = set()
 
-            def node(n):
+            def node(n,bound=frozenset()):
                 t, kind, val = typ(n['type']), n['op'], n['value']
-                if kind == 'parameter':
+                if kind == 'parameter' and val not in bound:
                     require(val in slots or val in env, 'unmapped expression reference')
                     (used_slots if val in slots else used).add(val)
                 sem = None
@@ -372,7 +377,8 @@ def validate(mir):
                     require(kind in core.OPS, 'unexpected arithmetic semantics')
                     default = profile.integer(t, kind)
                     sem = core.IntegerSemantics(t, core.OverflowMode(n['semantics']), default.division, default.invalid_division)
-                return core.Expr(kind, t, tuple(node(a) for a in n['args']), val, semantics=sem)
+                args = (node(n['args'][0],bound),node(n['args'][1],bound|{val})) if kind=='let' else tuple(node(a,bound) for a in n['args'])
+                return core.Expr(kind, t, args, val, semantics=sem)
 
             root = node(payload['core'])
             require(used_slots == set(slots), 'unused call slot')
@@ -407,6 +413,6 @@ def validate_derivation(graph, function):
     The caller must independently authenticate the structured source function.
     """
     validate(graph)
-    if graph != build(function):
+    if {'ir_version': IR_VERSION, **graph} != build(function):
         raise core.SemanticError('SSA_DERIVATION_MISMATCH',function.name)
     return True

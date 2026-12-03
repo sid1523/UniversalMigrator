@@ -1,5 +1,6 @@
 """Compiler-backed API inventory; never authorizes emission from a name match."""
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import hashlib
 import json
@@ -7,14 +8,60 @@ import shutil
 import subprocess
 import tempfile
 import os
-import shlex
+import re
 
-from compiler_pipeline.clang_audit import children, walk, unwrap
+from compiler_pipeline.clang_audit import children, unwrap
 
 FUNCTIONS = {'FunctionDecl', 'CXXMethodDecl', 'CXXConstructorDecl', 'CXXDestructorDecl', 'CXXConversionDecl'}
 CALLS = {'CallExpr', 'CXXMemberCallExpr', 'CXXOperatorCallExpr', 'CUDAKernelCallExpr', 'UserDefinedLiteral', 'CXXConstructExpr', 'CXXTemporaryObjectExpr', 'CXXNewExpr', 'CXXDeleteExpr'}
 SCOPES = {'NamespaceDecl', 'RecordDecl', 'CXXRecordDecl', 'ClassTemplateSpecializationDecl'}
 BODIES = {'CompoundStmt', 'CXXTryStmt', 'CoroutineBodyStmt'}
+OUTPUT_LIMIT = 32 * 1024 * 1024
+
+
+def bounded_clang(command, *, cwd, timeout):
+    if os.name == 'posix':
+        import resource
+
+        def limits():
+            resource.setrlimit(resource.RLIMIT_FSIZE,(OUTPUT_LIMIT,OUTPUT_LIMIT))
+            resource.setrlimit(resource.RLIMIT_AS,(1024*1024*1024,1024*1024*1024))
+
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+            run = subprocess.run(command,stdout=output,stderr=errors,timeout=timeout,cwd=cwd,preexec_fn=limits)
+            if max(output.tell(),errors.tell()) >= OUTPUT_LIMIT:
+                raise ValueError('Clang output budget exceeded')
+            output.seek(0)
+            errors.seek(0)
+            return run.returncode, output.read(), errors.read(4000)
+
+    with subprocess.Popen(command, stdout=subprocess.PIPE,stderr=subprocess.PIPE,cwd=cwd) as process:
+        def read(stream):
+            output = stream.read(OUTPUT_LIMIT + 1)
+            if len(output) > OUTPUT_LIMIT:
+                process.kill()
+                raise ValueError('Clang output budget exceeded')
+            return output
+
+        with ThreadPoolExecutor(max_workers=2) as readers:
+            output = readers.submit(read,process.stdout)
+            errors = readers.submit(read,process.stderr)
+            try:
+                status = process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                raise
+            return status, output.result(), errors.result()[:4000]
+
+
+def _dep_paths(depfile, root):
+    text = depfile.read_text(encoding='utf-8').replace('\\\n',' ')
+    prefix, sep, dependencies = text.partition(':')
+    if prefix.strip() != 'inventory' or not sep:
+        raise ValueError('invalid compiler dependency target')
+    entries = re.findall(r'(?:\\[ #:\t\\]|[^\s])+',dependencies)
+    names = [re.sub(r'\\([ #:\t\\])',r'\1',item).replace('$$','$') for item in entries]
+    return sorted({str((root / item).resolve()) for item in names})
 
 
 def inventory(path, language, *, trusted=False, include_dirs=(), defines=(), timeout=30):
@@ -31,25 +78,16 @@ def inventory(path, language, *, trusted=False, include_dirs=(), defines=(), tim
         cmd += ['-I', str(Path(d).resolve())]
     cmd += ['-D' + d for d in defines]
     cmd += ['-fsyntax-only', '-Xclang', '-ast-dump=json', str(path)]
-    # On POSIX bound the compiler's output files and virtual address space.
-    if os.name!='posix': raise ValueError('bounded compiler inventory requires POSIX')
-    import resource
-    def limits():
-        resource.setrlimit(resource.RLIMIT_FSIZE,(32*1024*1024,32*1024*1024))
-        resource.setrlimit(resource.RLIMIT_AS,(1024*1024*1024,1024*1024*1024))
-    with tempfile.TemporaryDirectory() as scratch, tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+    with tempfile.TemporaryDirectory() as scratch:
         depfile=Path(scratch)/'dependencies.d'
         actual_cmd=cmd[:-1]+['-MD','-MF',str(depfile),'-MT','inventory',cmd[-1]]
-        run=subprocess.run(actual_cmd,stdout=output,stderr=errors,timeout=timeout,cwd=path.parent,preexec_fn=limits)
-        if run.returncode:
-            errors.seek(0)
-            return {'status':'COMPILER_REJECTED','diagnostics':errors.read(4000).decode(errors='replace'),'calls':[],'features':{}}
-        if output.tell()>=32*1024*1024: raise ValueError('AST output budget exceeded')
-        output.seek(0); ast=json.load(output)
+        status,output,errors=bounded_clang(actual_cmd,cwd=path.parent,timeout=timeout)
+        if status:
+            return {'status':'COMPILER_REJECTED','diagnostics':errors.decode(errors='replace'),'calls':[],'features':{}}
+        ast=json.loads(output)
         if not depfile.is_file() or depfile.stat().st_size>1024*1024:
             raise ValueError('dependency inventory unavailable or oversized')
-        dependencies=depfile.read_text().replace('\\\n',' ').partition(':')[2]
-        paths=sorted({str((path.parent / item).resolve()) for item in shlex.split(dependencies.replace('$$','$'))})
+        paths=_dep_paths(depfile,path.parent)
         if not paths or str(path) not in paths or len(paths)>10000:
             raise ValueError('invalid dependency inventory')
         dependency_hashes={}; total_bytes=0

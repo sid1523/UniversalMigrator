@@ -206,12 +206,13 @@ class AuditCompiler(unittest.TestCase):
             for cmd in (['clang','-c','main.c','-o','main.o'],['clang++','-c','x.cpp','-o','x.o'],['clang++','main.o','x.o','-o','run']):subprocess.run(cmd,cwd=root,check=True,timeout=15)
             subprocess.run([str(root/'run')],check=True,timeout=5)
 
-    def test_a06_expansion_budget(self):
+    def test_a06_repeated_assignments_are_bound_once(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'x.c';p.write_text('unsigned f(unsigned x){'+'x=x+x;'*10+'return x;}')
-            with self.assertRaisesRegex(core.SemanticError,'COMPLEXITY_LIMIT'):
-                fn=core.clang_extract(p,core.SemanticProfile('c'),['f'],trusted=True)[0]
-                core.lower_function(fn,core.SemanticProfile('cpp'))
+            fn=core.clang_extract(p,core.SemanticProfile('c'),['f'],trusted=True)[0]
+            result=core.lower_function(fn,core.SemanticProfile('cpp'))
+            self.assertEqual(core.evaluate(fn,{'x':2}),2048)
+            self.assertEqual(result['code'].count('std::uint32_t mig3_local_'),10)
 
     @unittest.skipUnless(os.name == 'posix', 'bounded compiler inventory requires POSIX')
     def test_a07_a08_a09_a10_inventory(self):

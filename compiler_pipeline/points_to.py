@@ -11,7 +11,7 @@ UNKNOWN = '$external'
 
 
 def solve(constraints, *, escapes=(), limit=1000):
-    """Constraints: addr(dst,obj), copy(dst,src), load(dst,ptr), store(ptr,src).
+    """Constraints: addr(dst,obj), copy(dst,src), load(dst,ptr), store(ptr,src), clobber(ptr,ptr).
 
     Unknown external memory may alias any object; pointer values seeded with
     UNKNOWN may refer to any allocation site. No strong updates are made.
@@ -31,7 +31,7 @@ def solve(constraints, *, escapes=(), limit=1000):
     point_users = None
     memory_loads = defaultdict(set)
     for op, a, b in constraints:
-        if op not in ('addr', 'copy', 'load', 'store'):
+        if op not in ('addr', 'copy', 'load', 'store', 'clobber') or (op == 'clobber' and a != b):
             raise ValueError('invalid inclusion constraint')
         points[a]
         if op != 'addr':
@@ -127,8 +127,9 @@ def solve(constraints, *, escapes=(), limit=1000):
                     if site == UNKNOWN or site in escaped:
                         changed |= add_points(a, {UNKNOWN})
             else:
+                stored = {UNKNOWN} if op == 'clobber' else points[b]
                 for site in expanded(points[a]):
-                    if add(memory[site], points[b]):
+                    if add(memory[site], stored):
                         changed = True
                         for index in memory_loads.get(site, ()):
                             wake(index)
@@ -192,15 +193,25 @@ def inspect_ir(text):
                         constraints.append(('store', operand(args[1]), operand(args[0])))
                     elif op == 'store':
                         # Integer writes can overlap pointer representations under opaque pointers.
-                        unsupported.append('nonpointer_store')
+                        ptr = operand(args[1])
+                        constraints.append(('clobber', ptr, ptr))
                     elif op == 'ret' and args and pointer(args[0]):
                         escapes.append(operand(args[0]))
                     elif op in ('call', 'invoke', 'callbr'):
-                        # No interprocedural summaries: all pointer arguments escape.
-                        escapes.extend(operand(v) for v in args if pointer(v))
-                        if dest:
-                            constraints.append(('addr', dest, UNKNOWN))
-                        unsupported.append(op)
+                        direct = args[-1] if op == 'call' else None
+                        symbol = direct.name if direct is not None and direct.value_kind.name == 'function' else None
+                        declaration = module.get_function(symbol).is_declaration if symbol else False
+                        if declaration and dest and symbol in ('malloc','calloc') and not any(pointer(v) for v in args[:-1]):
+                            # Include null/foreign memory in the conservative model.
+                            constraints.extend((('addr', dest, 'site:' + dest), ('addr', dest, UNKNOWN)))
+                        else:
+                            pointers = [operand(v) for v in args if pointer(v) and v is not direct]
+                            escapes.extend(pointers)
+                            for ptr in pointers:
+                                constraints.append(('clobber', ptr, ptr))
+                            if dest:
+                                constraints.append(('addr', dest, UNKNOWN))
+                            unsupported.append(op)
                     elif dest or (op not in ('load', 'store', 'icmp', 'br', 'switch', 'ret', 'unreachable') and any(pointer(v) for v in args)):
                         if dest:
                             constraints.append(('addr', dest, UNKNOWN))

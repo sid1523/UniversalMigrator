@@ -131,6 +131,6 @@ def extract(path, function, *, trusted=False, state_limit=10000):
         end=block();replace(start,tuple(Event('null',vars[v]) for v in local),(end,));return end
     entry=block();sequence(children[0].get('inner',[]),entry)
     report=analyze(blocks.values(),entry,state_limit=state_limit)
-    report.update({'function':function,'source_digest':hashlib.sha256(data).hexdigest(),'source_language':'c','compiler_checked':True,'emission_authorized':False,'cfg':[{'name':b.name,'events':[e.__dict__ for e in b.events],'successors':list(b.successors)} for b in blocks.values()]})
+    report.update({'function':function,'source_digest':hashlib.sha256(data).hexdigest(),'source_language':'c','compiler_checked':True,'emission_authorized':False,'entry':entry,'cfg':[{'name':b.name,'events':[e.__dict__ for e in b.events],'successors':list(b.successors)} for b in blocks.values()]})
     report['limitations'] += ['C17 void(void) closed int-pointer subset; no general allocation sizes, reads, returns, calls, macros, pointer arithmetic, realloc or C++ lifetime extraction','does not model integer initialization, object bounds, effective types or all C undefined behavior','not a translation or Rust borrow/lifetime proof']
     return report

@@ -102,9 +102,13 @@ def ownership(config, _args):
 def ownership_source(config, args):
     from ownership_extract import extract
     from migration_io import source_path
-    fields(config, ('file','function'), ('state_limit',))
+    fields(config, ('file','function'), ('state_limit','traces','candidates'))
     path=source_path(args.root.resolve(),config['file'],{'.c'},set())
     report=extract(path,config['function'],trusted=args.trusted,state_limit=config.get('state_limit',10000))
+    if 'traces' in config or 'candidates' in config:
+        from compiler_pipeline.ownership_candidates import check
+        report['rust_candidates']=check(args.root,report,config.get('traces'),config.get('candidates'),trusted=args.trusted)
+        return {},report,int(report['rust_candidates']['status']!='RUST_CANDIDATE_TYPE_CHECKED')
     return {},report,int(report['status']=='MANUAL_REVIEW_REQUIRED')
 
 

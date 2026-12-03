@@ -5,6 +5,7 @@ requires the canonical bindings and success-domain stated in its operation.
 """
 from dataclasses import dataclass
 from frontend import Unsupported
+from dotnet import TARGET_FRAMEWORK
 
 @dataclass(frozen=True)
 class Operation:
@@ -39,7 +40,7 @@ EXTRA = {
     }, ('bytes',), 'SHA-256 digest of up to 1000000 bytes, returned as 64 lowercase hexadecimal characters.',
     ('OpenSSL source output is the 32 digest bytes written on successful SHA256 call, converted to lowercase hex; do not interpret the returned pointer as text.',)),
     'sql_count_key': Operation({
-        'sqlite':'sqlite3_step(statement)',
+        'sqlite':'sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM items WHERE item_key = ?1", -1, &statement, NULL)',
         'dapper':'connection.QuerySingle<long>("SELECT COUNT(*) FROM items WHERE item_key = @key", new { key })',
         'efcore':'context.Set<Item>().LongCount(item => item.ItemKey == key)',
         'hibernate':'session.createQuery("select count(i) from Item i where i.itemKey = :key", Long.class).setParameter("key", key).getSingleResult()',
@@ -80,7 +81,7 @@ def maven(group, artifact, version):
 
 def csproj(*deps, nullable=True):
     option = '<Nullable>enable</Nullable>' if nullable else ''
-    return '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework>'+option+'</PropertyGroup><ItemGroup>'+''.join(f'<PackageReference Include="{name}" Version="{version}" />' for name,version in deps)+'</ItemGroup></Project>\n'
+    return f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>{TARGET_FRAMEWORK}</TargetFramework>'+option+'</PropertyGroup><ItemGroup>'+''.join(f'<PackageReference Include="{name}" Version="{version}" />' for name,version in deps)+'</ItemGroup></Project>\n'
 
 def java(code,group,artifact,version):
     return {'src/main/java/Migration.java':code,'pom.xml':maven(group,artifact,version)}

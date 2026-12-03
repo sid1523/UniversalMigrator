@@ -38,7 +38,10 @@ def lower_function(source_framework,target_framework,source,value_type):
     imports,fn=tree.body
     module,symbol,canonical_name=FUNCTION_IMPORTS[source_framework]
     if symbol is None:
-        valid_import=isinstance(imports,ast.Import) and len(imports.names)==1 and imports.names[0].name==module
+        names = {module, 'flask.json'} if source_framework == 'flask' else {module}
+        valid_import=isinstance(imports,ast.Import) and len(imports.names)==1 and imports.names[0].name in names
+        if valid_import and imports.names[0].name == 'flask.json' and imports.names[0].asname is not None:
+            raise Unsupported('expected Flask package binding for flask.json')
     else:
         valid_import=isinstance(imports,ast.ImportFrom) and imports.level==0 and imports.module==module and len(imports.names)==1 and imports.names[0].name==symbol
     if not valid_import:

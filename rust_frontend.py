@@ -11,10 +11,10 @@ try:
 except ImportError:
     import semantic_core as s
 
-_TOKEN=re.compile(r'\s+|//[^\n]*|[A-Za-z_][A-Za-z_0-9]*|[0-9]+(?:[iu](?:128|64|32|16|8))?|->|==|!=|<=|>=|&&|\|\||[{}():;,=+*/%&|^.!<>-]')
+_TOKEN=re.compile(r'\s+|//[^\n]*|[A-Za-z_][A-Za-z_0-9]*|[0-9]+(?:[iu](?:128|64|32|16|8))?|->|==|!=|<=|>=|<<|>>|&&|\|\||\+=|-=|\*=|/=|%=|[{}():;,=+*/%&|^.!<>-]')
 _TYPES={f'{c}{w}':s.IntegerType(w,c=='i') for c in 'iu' for w in (8,16,32,64,128)}
-_PREC={'||':1,'&&':2,'==':3,'!=':3,'<':3,'<=':3,'>':3,'>=':3,'|':4,'^':5,'&':6,'+':7,'-':7,'*':8,'/':8,'%':8,'as':9}
-_OPS={v:k for k,v in {**s.OPS,**s.CMP,**s.BIT}.items()}
+_PREC={'||':1,'&&':2,'==':3,'!=':3,'<':3,'<=':3,'>':3,'>=':3,'|':4,'^':5,'&':6,'<<':7,'>>':7,'+':8,'-':8,'*':9,'/':9,'%':9,'as':10}
+_OPS={v:k for k,v in {**s.OPS,**s.CMP,**s.BIT,**s.SHIFTS}.items()}
 
 class Parser:
     def __init__(self,path,text,profile,bounds):
@@ -67,11 +67,11 @@ class Parser:
                 left,boolean=self.literal(True)
                 if self.peek()=='.': self.fail('parenthesize negative literal before method call')
             else:
-                a,ab=self.expression(env,10)
+                a,ab=self.expression(env,11)
                 if ab or not a.type.signed: self.fail('signed unary negation required')
                 left,boolean=s.Expr('sub',a.type,(s.Expr('literal',a.type,value=0),a)),False
         elif self.accept('!'):
-            a,ab=self.expression(env,10)
+            a,ab=self.expression(env,11)
             if ab:
                 left,boolean=s.Expr('eq',s.BOOL,(a,s.Expr('literal',a.type,value=0))),True
             else:
@@ -104,7 +104,7 @@ class Parser:
                 if not boolean or not rb: self.fail('boolean short-circuit operands required')
                 const=s.Expr('literal',s.BOOL,value=int(op=='||'))
                 left=s.Expr('select',s.BOOL,(left,const,rhs) if op=='||' else (left,rhs,const),span=self.span(start)); boolean=True; continue
-            if left.type!=rhs.type or boolean!=rb: self.fail('operand type mismatch')
+            if (op not in s.SHIFTS.values() and left.type!=rhs.type) or boolean!=rb: self.fail('operand type mismatch')
             kind=_OPS[op]
             if kind in s.CMP:
                 left=s.Expr(kind,s.BOOL,(left,rhs),span=self.span(start)); boolean=True
@@ -157,17 +157,17 @@ class Parser:
         self.fail('unsupported method '+method)
 
     def block(self,env,*,terminal=False):
-        self.take('{'); forced=[]
+        self.take('{'); bindings=[]
         while self.accept('let'):
             name=s.ident(self.take()); self.take(':'); typ=self.typ(); self.take('='); a,ab=self.expression(env); self.take(';')
             if ab or a.type!=typ or name in env: self.fail('local type or shadowing unsupported')
-            forced.append(a); env[name]=(a,False)
+            bindings.append((name,a)); env[name]=(s.Expr('parameter',typ,value=name),False)
         early=self.accept('return')
         if early and not terminal: self.fail('nonlocal return unsupported')
         result,boolean=self.expression(env)
         if early: self.take(';')
         self.take('}')
-        for a in reversed(forced): result=s.Expr('sequence',result.type,(a,result))
+        for name,a in reversed(bindings): result=s.Expr('let',result.type,(a,result),value=name)
         return result,boolean
     def functions(self, selected):
         """Parse only requested bodies; scan all headers and balance other bodies.

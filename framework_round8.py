@@ -23,7 +23,7 @@ EXTRA8 = {
     }, ('json_bool_text',), 'Decode a JSON array of 0..100000 booleans, at most 1000000 ASCII bytes, standard JSON whitespace only. No nulls, numbers, strings or trailing tokens.',
         ('Canonical library configuration and valid JSON; result observed as dense boolean sequence. Native C input is valid NUL-terminated text without embedded NUL; Qt input is QByteArray. Invalid inputs are rejected by target guards, not a claim of equivalent error types.',)),
     'sql_read_sorted_keys': Operation({
-        'sqlite':'sqlite3_step(statement)',
+        'sqlite':'sqlite3_prepare_v2(db, "SELECT item_key FROM items ORDER BY item_key LIMIT 100001", -1, &statement, NULL)',
         'dapper':'connection.Query<int>("SELECT item_key FROM items ORDER BY item_key LIMIT 100001").ToArray()',
     }, ('i32_sorted_keys',), 'Read all 0..100000 signed int32 item_key values in ascending numerical order, including duplicates; no mutation.',
         ('Caller owns open SQLite connection with equivalent logical snapshot, no concurrent mutations, table items(item_key INTEGER NOT NULL) containing only signed int32 integers. Source SQLite statement is SELECT item_key FROM items ORDER BY item_key LIMIT 100001; observe entire result sequence, not sqlite3_step status. Dapper uses SQLite provider. Larger result sets outside contract.',)),

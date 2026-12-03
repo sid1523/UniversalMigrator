@@ -40,6 +40,12 @@ def _match(language, package):
         elif key=='qt' and package=='Qt5': yield key
         elif key=='xunit' and package.lower().startswith('xunit.'): yield key
 
+def _parse_xml(text):
+    if '\x00' in text or re.search(r'<!\s*(?:DOCTYPE|ENTITY)', text, re.I):
+        raise ValueError('DTD/entity unsupported')
+    return ET.fromstring(text)
+
+
 def declarations(path):
     """Direct literal declarations only; never execute build scripts or resolve dependencies."""
     name=path.name
@@ -72,7 +78,7 @@ def declarations(path):
                         raise ValueError('invalid Cargo dependency name')
                     yield 'rust',pkg
     elif name=='pom.xml':
-        root=ET.fromstring(text)
+        root=_parse_xml(text)
         for node in root.findall('./{*}dependencies/{*}dependency'):
             group=node.findtext('{*}groupId'); artifact=node.findtext('{*}artifactId')
             if group and artifact: yield 'java',group+':'+artifact
@@ -92,7 +98,7 @@ def declarations(path):
             pkg={'curl':'libcurl','sqlite3':'sqlite3','qtbase':'Qt6','opencv4':'OpenCV','eigen3':'Eigen3','nlohmann-json':'nlohmann_json'}.get(pkg,pkg)
             for lang in ('c','cpp'): yield lang,pkg
     elif path.suffix=='.csproj' or name=='Directory.Packages.props':
-        root=ET.fromstring(text)
+        root=_parse_xml(text)
         if root.get('Sdk')=='Microsoft.NET.Sdk.Web': yield 'csharp','Microsoft.AspNetCore.App'
         for node in root.iter():
             if node.tag.split('}')[-1] in ('PackageReference','FrameworkReference','PackageVersion') and node.get('Include'): yield 'csharp',node.get('Include')
@@ -107,21 +113,47 @@ def declarations(path):
             if m:
                 for lang in ('c','cpp'): yield lang,m[1]
 
-def inventory(root):
-    root=Path(root).resolve()
+def inventory(root, *, max_files=100000, max_total_bytes=256*1024*1024):
+    from migration_io import is_linked
+    raw_root = Path(root)
+    if not raw_root.exists() or is_linked(raw_root.lstat()):
+        raise ValueError('inventory requires a non-linked repository directory')
+    root=raw_root.resolve()
     if not root.is_dir(): raise ValueError('inventory requires a repository directory')
-    evidence=set(); errors=[]
+    evidence=set(); errors=[]; file_count=0; total_bytes=0
     excluded={'.git','.venv','venv','node_modules','target','bin','obj','build','__pycache__'}
-    for directory, dirs, files in os.walk(root,followlinks=False):
+    def on_walk_error(exc):
+        target = getattr(exc, 'filename', None) or str(root)
+        try:
+            rel = str(Path(target).resolve().relative_to(root))
+        except ValueError:
+            rel = str(target)
+        errors.append({'file': rel, 'error': str(exc)})
+    for directory, dirs, files in os.walk(root,followlinks=False,onerror=on_walk_error):
         folder=Path(directory)
-        dirs[:]=sorted(d for d in dirs if d not in excluded and not (folder/d).is_symlink())
+        kept = []
+        for d in sorted(dirs):
+            if d in excluded: continue
+            dp = folder / d
+            try:
+                if is_linked(dp.lstat()): continue
+            except OSError as exc:
+                errors.append({'file': str(dp.relative_to(root)), 'error': str(exc)}); continue
+            kept.append(d)
+        dirs[:] = kept
         for name in sorted(files):
             path=folder/name
-            if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(root): continue
             try:
+                st = path.lstat()
+                if is_linked(st) or not path.is_file() or not path.resolve().is_relative_to(root): continue
+                file_count += 1; total_bytes += st.st_size
+                if file_count > max_files or total_bytes > max_total_bytes:
+                    raise ValueError('framework inventory budget exceeded')
                 # Commit only after the entire manifest has parsed successfully.
                 local={(key,str(path.relative_to(root)),pkg) for lang,pkg in declarations(path) for key in _match(lang,pkg)}
                 evidence.update(local)
             except (ValueError,OSError,ET.ParseError,TypeError,AttributeError,KeyError,RecursionError) as exc:
                 errors.append({'file':str(path.relative_to(root)),'error':str(exc)})
+                if str(exc) == 'framework inventory budget exceeded':
+                    raise
     return {'evidence':[{'framework':key,'file':file,'declaration':pkg} for key,file,pkg in sorted(evidence)],'parse_errors':errors,'scope':'literal dependency declarations only (including optional, workspace and central version declarations); not dependency resolution or proof of usage'}

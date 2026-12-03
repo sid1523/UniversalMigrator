@@ -19,7 +19,7 @@ def bv(value, width):
     return f'(_ bv{value % (1 << width)} {width})'
 
 
-def term(e, profile, symbols):
+def term(e, profile, symbols, *, defined=None):
     w = e.type.width
     if e.kind == 'literal':
         if type(e.value) is not int or not e.type.lo <= e.value <= e.type.hi:
@@ -29,11 +29,66 @@ def term(e, profile, symbols):
         if e.value not in symbols or symbols[e.value][1] != e.type:
             raise UnsupportedModel('unresolved parameter')
         return symbols[e.value][0]
-    args = [term(a, profile, symbols) for a in e.args]
+    if e.kind == 'let':
+        initializer, body = e.args
+        initial = term(initializer,profile,symbols,defined=defined)
+        name = f'local{len(symbols)}'
+        tail_guards = [] if defined is not None else None
+        tail = term(body,profile,{**symbols,e.value:(name,initializer.type)},defined=tail_guards)
+        if tail_guards:
+            defined.extend(f'(let (({name} {initial})) {guard})' for guard in tail_guards)
+        return f'(let (({name} {initial})) {tail})'
+    guards = [[] for _ in e.args]
+    args = [term(a, profile, symbols, defined=g if defined is not None else None)
+            for a, g in zip(e.args, guards)]
+    if defined is not None:
+        if e.kind == 'select':
+            condition = f'(distinct {args[0]} {bv(0,e.args[0].type.width)})'
+            defined.extend(guards[0])
+            defined.extend(f'(=> {condition} {guard})' for guard in guards[1])
+            defined.extend(f'(=> (not {condition}) {guard})' for guard in guards[2])
+        else:
+            for group in guards:
+                defined.extend(group)
     if e.kind in ('add', 'sub', 'mul'):
-        if core._sem(e, profile).overflow != core.OverflowMode.WRAPPING:
-            raise UnsupportedModel('non-total arithmetic')
-        return f'(bv{e.kind} {args[0]} {args[1]})'
+        mode = core._sem(e, profile).overflow
+        result = f'(bv{e.kind} {args[0]} {args[1]})'
+        if mode != core.OverflowMode.WRAPPING:
+            if defined is None or mode == core.OverflowMode.SATURATING:
+                raise UnsupportedModel('non-total arithmetic')
+            extension = 'sign_extend' if e.type.signed else 'zero_extend'
+            wide = ' '.join(f'((_ {extension} {w}) {arg})' for arg in args)
+            defined.append(f'(= ((_ {extension} {w}) {result}) (bv{e.kind} {wide}))')
+        return result
+    if e.kind in ('div', 'rem') and defined is not None:
+        a, b = args
+        semantics = core._sem(e, profile)
+        defined.append(f'(distinct {b} {bv(0,w)})')
+        wrapping_min = semantics.overflow == core.OverflowMode.WRAPPING and semantics.invalid_division in ('exception','panic')
+        if e.type.signed and not wrapping_min:
+            defined.append(f'(not (and (= {a} {bv(e.type.lo,w)}) (= {b} {bv(-1,w)})))')
+        sign = 's' if e.type.signed else 'u'
+        return f'(bv{sign}{e.kind} {a} {b})'
+    if e.kind in core.SHIFTS:
+        a, b = args
+        width = e.args[1].type.width
+        if profile.language == 'rust' and profile.rust_overflow_checks is False:
+            b = f'(bvand {b} {bv(w-1,width)})'
+        else:
+            if defined is None:
+                raise UnsupportedModel('shift count requires a totality proof')
+            defined.append(f'(bvult {b} {bv(w,width)})')
+        if width > w:
+            b = f'((_ extract {w-1} 0) {b})'
+        elif width < w:
+            b = f'((_ zero_extend {w-width}) {b})'
+        op = 'bvshl' if e.kind == 'shl' else 'bvashr' if e.type.signed else 'bvlshr'
+        result = f'({op} {a} {b})'
+        if profile.language != 'rust' and e.type.signed:
+            defined.append(f'(bvsge {a} {bv(0,w)})')
+            if e.kind == 'shl':
+                defined.extend((f'(bvsge {result} {bv(0,w)})',f'(= (bvlshr {result} {b}) {a})'))
+        return result
     if e.kind in core.BIT:
         op = {'and': 'bvand', 'or': 'bvor', 'xor': 'bvxor', 'bitand': 'bvand', 'bitor': 'bvor', 'bitxor': 'bvxor'}.get(e.kind)
         if op is None:
@@ -56,11 +111,13 @@ def term(e, profile, symbols):
         if source.width > w: return f'((_ extract {w-1} 0) {args[0]})'
         extension = 'sign_extend' if source.signed else 'zero_extend'
         return f'((_ {extension} {w-source.width}) {args[0]})'
+    if e.kind == 'sequence' and defined is not None:
+        return args[1]
     raise UnsupportedModel(e.kind)
 
 
 def find_z3_library():
-    system_library = ctypes.util.find_library('z3')
+    system_library = ctypes.util.find_library('z3') or ctypes.util.find_library('libz3')
     if system_library:
         return system_library
     spec = find_spec('z3')
@@ -82,25 +139,45 @@ def run_z3(script):
         return f
     ptr = C.c_void_p
     config = bind('Z3_mk_config', ptr)()
+    option, _, assertions = script.partition('\n(set-logic QF_BV)\n')
+    timeout = option.removeprefix('(set-option :timeout ').removesuffix(')')
+    if not assertions.endswith('\n(check-sat)') or not timeout.isdecimal():
+        bind('Z3_del_config', None, ptr)(config)
+        return 'error'
+    bind('Z3_set_param_value', None, ptr, C.c_char_p, C.c_char_p)(config, b'timeout', timeout.encode())
     destroy_config = bind('Z3_del_config', None, ptr)
     create = bind('Z3_mk_context', ptr, ptr)
     context = create(config)
     destroy_config(config)
     destroy = bind('Z3_del_context', None, ptr)
-    evaluate = bind('Z3_eval_smtlib2_string', C.c_char_p, ptr, C.c_char_p)
     # Avoid the default native fatal error handler; malformed queries are not proofs.
     handler_type = C.CFUNCTYPE(None, ptr, C.c_uint)
     errors = []
     handler = handler_type(lambda _, code: errors.append(code))
     bind('Z3_set_error_handler', None, ptr, handler_type)(context, handler)
     try:
-        result = evaluate(context, script.encode())
-        return result.decode() if result and not errors else 'error'
+        solver = bind('Z3_mk_solver_for_logic', ptr, ptr, ptr)(
+            context, bind('Z3_mk_string_symbol', ptr, ptr, C.c_char_p)(context, b'QF_BV'))
+        bind('Z3_solver_inc_ref', None, ptr, ptr)(context, solver)
+        release = bind('Z3_solver_dec_ref', None, ptr, ptr)
+        try:
+            bind('Z3_solver_from_string', None, ptr, ptr, C.c_char_p)(
+                context, solver, assertions.removesuffix('\n(check-sat)').encode())
+            if errors:
+                return 'error'
+            result = bind('Z3_solver_check', C.c_int, ptr, ptr)(context, solver)
+            if result != 1:
+                return {-1:'unsat',0:'unknown'}.get(result,'error') if not errors else 'error'
+            model = bind('Z3_solver_get_model', ptr, ptr, ptr)(context, solver)
+            value = bind('Z3_model_to_string', C.c_char_p, ptr, ptr)(context, model)
+            return ('sat\n' + value.decode()) if value is not None and not errors else 'error'
+        finally:
+            release(context, solver)
     finally:
         destroy(context)
 
 
-def verify(before, after, parameters, profile, *, timeout_ms=1000):
+def verify(before, after, parameters, profile, *, timeout_ms=1000, prove_defined=False):
     if before.type != after.type or type(timeout_ms) is not int or not 1 <= timeout_ms <= 10000:
         return {'status': 'unsupported', 'reason': 'type or timeout'}
     parameters = tuple(parameters)
@@ -110,7 +187,8 @@ def verify(before, after, parameters, profile, *, timeout_ms=1000):
     try:
         for expression in (before, after):
             core.validate_ir(core.FunctionIR('validate_expr', parameters, expression.type, expression, profile))
-        a, b = term(before, profile, symbols), term(after, profile, symbols)
+        guards = [] if prove_defined else None
+        a, b = (term(expression, profile, symbols, defined=guards) for expression in (before, after))
     except (UnsupportedModel, core.SemanticError) as e:
         return {'status': 'unsupported', 'reason': str(e)}
     lines = [f'(set-option :timeout {timeout_ms})', '(set-logic QF_BV)']
@@ -121,7 +199,9 @@ def verify(before, after, parameters, profile, *, timeout_ms=1000):
             lo, hi = p.bounds
             sign = 's' if t.signed else 'u'
             lines.append(f'(assert (and (bv{sign}ge {name} {bv(lo,t.width)}) (bv{sign}le {name} {bv(hi,t.width)})))')
-    lines += [f'(assert (distinct {a} {b}))', '(check-sat)']
+    equal = f'(= {a} {b})'
+    claim = f'(and {" ".join(guards)} {equal})' if guards else equal
+    lines += [f'(assert (not {claim}))', '(check-sat)']
     query = '\n'.join(lines)
     try:
         output = run_z3(query)
@@ -132,7 +212,7 @@ def verify(before, after, parameters, profile, *, timeout_ms=1000):
                   'solver': 'Z3 C API', 'logic': 'QF_BV', 'query': query,
                   'scope': 'expression values on declared total bitvector domain; not native execution'}
         if status == 'sat':
-            result['model'] = run_z3(query + '\n(get-model)')
+            result['model'] = output.partition('\n')[2]
         return result
     except (OSError, AttributeError) as e:
         return {'status': 'unavailable', 'reason': str(e)}

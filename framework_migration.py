@@ -58,9 +58,12 @@ def _match_fragment(language, actual, expected):
 def recognize(framework, fragment, value_type):
     if framework not in LIBRARIES: raise Unsupported('unknown framework')
     if len(fragment)>250000: raise Unsupported('framework fragment exceeds size bound')
+    matches = []
     for operation,apis in OPERATIONS.items():
         if framework in apis and value_type in TYPES[operation] and _match_fragment(LIBRARIES[framework].language,fragment,apis[framework]):
-            return operation
+            matches.append(operation)
+    if len(matches) == 1:
+        return matches[0]
     raise Unsupported('FRAMEWORK_API_UNSUPPORTED: unrecognized expression, signature, or type contract')
 
 # Helpers validate the target-side runtime domain where feasible. All helpers

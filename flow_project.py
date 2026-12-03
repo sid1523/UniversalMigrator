@@ -11,8 +11,11 @@ def migrate(root, config, destination, *, trusted=False, compile_target=False, a
     target, selections = project.configuration(config)
     functions = []
     contexts = []
-    for entry in selections:
-        source = project.selection_path(root, entry, extras=('source_profile', 'compile_database', 'abi'))
+    paths = [project.selection_path(root,entry,extras=('source_profile','compile_database','abi'),
+                                    name_validator=flow_engine.selection_name) for entry in selections]
+    linked_selectors = {name for entry in selections for name in entry['functions']}
+    interfaces = {}
+    for source,entry in zip(paths,selections):
         names = entry['functions']
         if ('compile_database' in entry) == ('source_profile' in entry):
             raise semantic.SemanticError('SELECTION_INVALID', 'choose source_profile or compile_database')
@@ -22,8 +25,10 @@ def migrate(root, config, destination, *, trusted=False, compile_target=False, a
                                          abi=entry.get('abi', 'LP64'))
             source_profile = context.profile
             options = {'include_dirs': context.include_dirs, 'defines': context.defines,
-                       'flags': context.flags, 'directory': context.directory}
+                       'flags': context.flags, 'directory': context.directory,
+                       'standard': context.standard, 'system_include_dirs': context.system_include_dirs}
             contexts.append({'file': source.relative_to(root).as_posix(),
+                             'recorded_compiler': context.recorded_compiler, 'frontend': 'clang',
                              'compile_db_sha256': context.database_digest})
         else:
             if 'abi' in entry:
@@ -34,12 +39,15 @@ def migrate(root, config, destination, *, trusted=False, compile_target=False, a
             functions.extend(rust_flow.extract(source, source_profile, names, trusted=True,
                                                allow_uncompiled=allow_uncompiled_rust))
         else:
-            functions.extend(flow_engine.extract(source, source_profile, names, trusted=True, **options))
+            functions.extend(flow_engine.extract(source,source_profile,names,trusted=True,
+                              linked_selectors=linked_selectors,source_interfaces=interfaces,**options))
 
     program = flow_engine.Program(tuple(functions))
     report = flow_engine.lower(program, target, smt_optimize=smt_optimize)
     code = report.pop('code')
     report['build_contexts'] = contexts
+    report['source_symbols'] = {name:{'qualified':value['symbol'],'mangled':value['mangled']}
+                                for name,value in sorted(interfaces.items())}
     report['provenance_digest'] = semantic.provenance_digest(program, report['provenance'], context=contexts)
     report['semantic_status'] = report['status']
     report['status'] = 'GENERATED_NOT_COMPILED'

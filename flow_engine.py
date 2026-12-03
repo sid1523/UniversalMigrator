@@ -50,6 +50,14 @@ class Program:
     functions: tuple[Function,...]
 
 
+@dataclass(frozen=True)
+class ClangUnit:
+    path: Path
+    data: bytes
+    profile: s.SemanticProfile
+    ast: dict
+
+
 def fail(code,detail): raise s.SemanticError(code,str(detail))
 
 def _name(name):
@@ -57,19 +65,44 @@ def _name(name):
     if name.startswith('v4'): fail('RESERVED_GENERATED_PREFIX',name)
     return name
 
-def extract(path, profile, names, *, trusted=False, include_dirs=(), defines=(), flags=(), directory=None, timeout=30, source_interfaces=None, allow_constant_macros=False):
+
+def selection_name(name):
+    if not isinstance(name,str) or not re.fullmatch(r'(?:[A-Za-z_][A-Za-z_0-9]*::)*[A-Za-z_][A-Za-z_0-9]*|\?[A-Za-z0-9_@$?]+',name):
+        fail('FUNCTION_SELECTION_INVALID',name)
+    return name
+
+
+def _clang_functions(unit):
+    def walk(nodes, namespaces=(), current=None):
+        for node in nodes:
+            loc = node.get('loc',{})
+            if 'file' in loc:
+                current = Path(loc['file']).resolve()
+            kind, name = node.get('kind'), node.get('name')
+            if kind == 'FunctionDecl' and name:
+                yield node,'::'.join((*namespaces,name)),current
+            elif kind == 'NamespaceDecl' and name:
+                yield from walk(node.get('inner',()),(*namespaces,name),current)
+            elif kind == 'LinkageSpecDecl':
+                yield from walk(node.get('inner',()),namespaces,current)
+    return list(walk(unit.ast.get('inner',())))
+
+def prepare_clang_unit(path, profile, *, trusted=False, include_dirs=(), system_include_dirs=(),
+                       defines=(), flags=(), standard=None, directory=None, timeout=30):
+    from build_context import STANDARDS, replay_flag
     if not trusted: fail('TRUST_REQUIRED','Clang processes trusted source only')
     if profile.language not in ('c','cpp'): fail('FLOW_FRONTEND_UNSUPPORTED',profile.language)
-    path=Path(path).resolve(); data=path.read_bytes(); names=tuple(names)
-    if not names or len(set(names))!=len(names): fail('FUNCTION_SELECTION_INVALID',names)
-    for name in names: _name(name)
+    path=Path(path).resolve(); data=path.read_bytes()
     tool=s._tool('clang' if profile.language=='c' else 'clang++')
-    args=[tool,'-x','c' if profile.language=='c' else 'c++','-std=c17' if profile.language=='c' else '-std=c++20']
+    standard=standard or ('c17' if profile.language=='c' else 'c++20')
+    if standard not in STANDARDS[profile.language]: fail('COMPILE_FLAG_UNSUPPORTED',standard)
+    args=[tool,'-x','c' if profile.language=='c' else 'c++','-std='+standard]
     if profile.signed_wrap: args+=['-fwrapv']
     for flag in flags:
-        if flag not in ('-O0','-O1','-O2','-O3','-Os','-g','-Wall','-Wextra','-Werror','-pedantic','-pedantic-errors'): fail('COMPILE_FLAG_UNSUPPORTED',flag)
+        if not replay_flag(flag): fail('COMPILE_FLAG_UNSUPPORTED',flag)
         args.append(flag)
     for d in include_dirs: args+=['-I',str(Path(d).resolve())]
+    for d in system_include_dirs: args+=['-isystem',str(Path(d).resolve())]
     for d in defines:
         if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*(?:=[A-Za-z_0-9+.-]+)?',d): fail('DEFINE_UNSUPPORTED',d)
         args+=['-D'+d]
@@ -82,13 +115,29 @@ def extract(path, profile, names, *, trusted=False, include_dirs=(), defines=(),
     if any(macros.get(k)!=str(v) for k,v in expected.items()): fail('ABI_MISMATCH',expected)
     ast=json.loads(run(args+['-fsyntax-only','-Xclang','-ast-dump=json',str(path)]))
     if path.read_bytes()!=data: fail('SOURCE_CHANGED',path)
+    return ClangUnit(path, data, profile, ast)
+
+
+def extract(path, profile, names, *, source_interfaces=None, allow_constant_macros=False,
+            linked_selectors=(), **options):
+    unit = prepare_clang_unit(path, profile, **options)
+    return extract_clang_unit(unit, names, source_interfaces=source_interfaces,
+                              allow_constant_macros=allow_constant_macros,linked_selectors=linked_selectors)
+
+
+def extract_clang_unit(unit, names, *, source_interfaces=None, allow_constant_macros=False,
+                       linked_selectors=(), allow_record_parameters=False):
+    path, data, profile, ast = unit.path, unit.data, unit.profile, unit.ast
+    names=tuple(names)
+    if not names or len(set(names))!=len(names): fail('FUNCTION_SELECTION_INVALID',names)
+    for name in names: selection_name(name)
     def constant_tree(n):
         # Opt-in only: compiler-expanded, side-effect-free integer constant trees.
         kind=n.get('kind'); children=n.get('inner',[])
         if kind=='IntegerLiteral': return not children
         if kind in ('ParenExpr','ImplicitCastExpr','CStyleCastExpr','UnaryOperator'):
             return len(children)==1 and constant_tree(children[0])
-        if kind=='BinaryOperator' and n.get('opcode') in (*s.OPS.values(), *s.CMP.values(), *s.BIT.values()):
+        if kind=='BinaryOperator' and n.get('opcode') in (*s.OPS.values(), *s.CMP.values(), *s.BIT.values(), *s.SHIFTS.values()):
             return len(children)==2 and all(constant_tree(c) for c in children)
         return False
     def span(n):
@@ -108,32 +157,93 @@ def extract(path, profile, names, *, trusted=False, include_dirs=(), defines=(),
     def typ(n): return s._clang_type(n,profile)
     def qt(n): return n.get('type',{}).get('desugaredQualType',n.get('type',{}).get('qualType',''))
     def kids(n): return n.get('inner',[])
-    selected={k:[] for k in names}; current=None
-    declarations={n.get('id'):n for n in kids(ast) if n.get('kind')=='FunctionDecl'}
-    for n in kids(ast):
-        loc=n.get('loc',{})
-        if 'file' in loc: current=Path(loc['file']).resolve()
-        if n.get('kind')=='FunctionDecl' and n.get('name') in selected and any(c.get('kind')=='CompoundStmt' for c in kids(n)):
-            if current!=path or any(k in loc for k in ('includedFrom','expansionLoc','spellingLoc')): fail('EXTERNAL_FUNCTION_REQUIRES_REVIEW',n['name'])
-            selected[n['name']].append(n)
+    typedefs = {n['name']: qt(n) for n in kids(ast) if n.get('kind') == 'TypedefDecl' and n.get('name')}
+    records = {n['name']: n for n in kids(ast) if n.get('kind')=='RecordDecl' and n.get('name')
+               and n.get('tagUsed')=='struct' and n.get('completeDefinition')}
+    selected={k:[] for k in names}
+    functions=_clang_functions(unit)
+    declarations={n.get('id'):n for n,_,_ in functions}
+    qualified={n.get('id'):name for n,name,_ in functions}
+    linked_selectors=frozenset(linked_selectors)
+    emitted = {}
+    selection = []
+    def emitted_name(node, symbol):
+        local = _name(node['name'])
+        suffix = hashlib.sha256((symbol+'\0'+(node.get('mangledName') or qt(node))).encode()).hexdigest()[:16]
+        return f'umflow_{local}_{suffix}'
+    for node, symbol, current in functions:
+        loc=node.get('loc',{})
+        if not any(child.get('kind')=='CompoundStmt' for child in kids(node)):
+            continue
+        for selector in {symbol,node.get('mangledName')} & selected.keys():
+            if current!=path or any(k in loc for k in ('includedFrom','expansionLoc','spellingLoc')):
+                fail('EXTERNAL_FUNCTION_REQUIRES_REVIEW',symbol)
+            selected[selector].append(node)
+    for selector in names:
+        if len(selected[selector])!=1:
+            fail('FUNCTION_UNRESOLVED_OR_OVERLOADED',selector)
+        node,=selected[selector]
+        if node['id'] in emitted:
+            fail('FUNCTION_SELECTION_INVALID','duplicate declaration selected by multiple names')
+        symbol=qualified[node['id']]
+        _name(node['name'])
+        if symbol == selector == node['name']:
+            name=symbol
+        else:
+            name=emitted_name(node,symbol)
+        selection.append((node,name))
+        decl=node
+        while decl is not None and decl['id'] not in emitted:
+            emitted[decl['id']]=name
+            decl=declarations.get(decl.get('previousDecl'))
     out=[]
     interfaces={}
-    for name in names:
-        if len(selected[name])!=1: fail('FUNCTION_UNRESOLVED_OR_OVERLOADED',name)
-        n=selected[name][0]; ch=kids(n)
+    for n,name in selection:
+        ch=kids(n)
         if any(n.get(k) for k in ('variadic','storageClass','inline','constexpr','consteval','isDeleted','isInvalid')) or any(c.get('kind') not in ('ParmVarDecl','CompoundStmt') for c in ch): fail('FUNCTION_CONTRACT_UNSUPPORTED',name)
         signature=qt(n); retq=signature.split(' (',1)[0]
-        if '(' in retq or 'noexcept' in signature or retq in ('bool','_Bool'): fail('FUNCTION_CONTRACT_UNSUPPORTED',signature)
-        rt=typ({'type':{'qualType':retq}})
+        if '(' in retq or 'noexcept' in signature: fail('FUNCTION_CONTRACT_UNSUPPORTED',signature)
+        rt=typ({'type':{'qualType':typedefs.get(retq,retq)}})
         env={}; params=[]; count=[0]; callcount=[0]; budget=[0]; library_rules=[]
+        record_params={}; record_interfaces=[]; parameter_interfaces=[]; parameter_bools=[]
         def newvar(decl):
-            if qt(decl) in ('bool','_Bool') or any(decl.get(k) for k in ('storageClass','tls','constexpr','isInvalid')): fail('LOCAL_CONTRACT_UNSUPPORTED',qt(decl))
+            if any(decl.get(k) for k in ('storageClass','tls','constexpr','isInvalid')): fail('LOCAL_CONTRACT_UNSUPPORTED',qt(decl))
             t=typ(decl); count[0]+=1; v=f'v4v{count[0]}'
             return (v,t)
         for p in ch:
             if p.get('kind')!='ParmVarDecl': continue
             if kids(p): fail('PARAMETER_CONTRACT_UNSUPPORTED',name)
-            v,t=newvar(p); env[p['id']]=(v,t); params.append(s.Parameter(v,t))
+            spelling=p['type']['qualType']
+            source_name=p.get('name')
+            if allow_record_parameters and qt(p).startswith('struct '):
+                from record_layout import Field, Record
+                tag=qt(p).removeprefix('struct ')
+                record=records.get(tag)
+                if (record is None or not source_name or not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*',source_name)
+                        or not kids(record) or len(kids(record))>32):
+                    fail('RECORD_PARAMETER_UNSUPPORTED',tag)
+                fields=[]
+                projections={}
+                for field in kids(record):
+                    member=field.get('name')
+                    if (field.get('kind')!='FieldDecl' or not member or kids(field) or field.get('isBitfield')
+                            or qt(field) in ('bool','_Bool')):
+                        fail('RECORD_FIELD_UNSUPPORTED',tag)
+                    s.ident(member)
+                    v,t=newvar(field)
+                    fields.append(Field(member,t.id))
+                    projections[member]=(v,t,field['id'])
+                    params.append(s.Parameter(v,t))
+                    parameter_interfaces.append((source_name+'.'+member,field['type']['qualType']))
+                    parameter_bools.append(False)
+                record_params[p['id']]=projections
+                record_interfaces.append((spelling,Record(tag,tuple(fields))))
+                continue
+            v,t=newvar(p); env[p['id']]=(v,t)
+            is_bool=qt(p) in ('bool','_Bool')
+            params.append(s.Parameter(v,t,(0,1) if is_bool else None))
+            parameter_interfaces.append((source_name,spelling))
+            parameter_bools.append(is_bool)
         def ref(x,scope):
             rid=x.get('referencedDecl',{}).get('id')
             if x.get('kind')!='DeclRefExpr' or rid not in scope: fail('NON_LOCAL_REFERENCE',x.get('referencedDecl',{}).get('name'))
@@ -147,6 +257,14 @@ def extract(path, profile, names, *, trusted=False, include_dirs=(), defines=(),
                 if k=='IntegerLiteral': return s.Expr('literal',t,value=int(z['value']),span=sp)
                 if k=='CXXBoolLiteralExpr': return s.Expr('literal',s.BOOL,value=int(z['value']),span=sp)
                 if k=='DeclRefExpr': return ref(z,scope)
+                if k=='MemberExpr' and allow_record_parameters and len(c)==1 and not z.get('isArrow'):
+                    base=c[0]
+                    while base.get('kind')=='ParenExpr' and len(kids(base))==1:
+                        base=kids(base)[0]
+                    field=record_params.get(base.get('referencedDecl',{}).get('id'),{}).get(z.get('name'))
+                    if field is None or base.get('kind')!='DeclRefExpr' or z.get('referencedMemberDecl')!=field[2]:
+                        fail('RECORD_FIELD_UNSUPPORTED',z.get('name'))
+                    return s.Expr('parameter',field[1],value=field[0],span=sp)
                 if k=='CallExpr' and c:
                     if lazy: fail('LAZY_CALL_REQUIRES_REVIEW',name)
                     callee=c[0]
@@ -157,15 +275,26 @@ def extract(path, profile, names, *, trusted=False, include_dirs=(), defines=(),
                     decl=declarations.get(r.get('id'))
                     from compiler_pipeline.library import lookup, rewrite
                     rule=lookup(r.get('name'),profile)
-                    if rule and rule['operation']!='review' and decl and decl.get('isImplicit') and any(a.get('kind')=='BuiltinAttr' for a in kids(decl)):
+                    if rule and rule.operation!='review' and decl and decl.get('isImplicit') and any(a.get('kind')=='BuiltinAttr' for a in kids(decl)):
                         arguments=tuple(expression(a,scope) for a in c[1:])
                         if any(a.calls for a in arguments): fail('LIBRARY_EFFECTS_UNSUPPORTED',r.get('name'))
                         replacement=rewrite(r['name'],tuple(a.core for a in arguments),t,profile,sp,compiler_builtin=True)
                         if replacement is not None:
-                            library_rules.append(r['name']+':'+rule['operation'])
+                            library_rules.append(r['name']+':'+rule.operation)
                             return replacement
                     if decl is None or any(decl.get(k) for k in ('storageClass','inline','constexpr','consteval','variadic')) or any(a.get('kind','').endswith('Attr') for a in kids(decl)): fail('CALL_LINKAGE_UNSUPPORTED',r.get('name'))
-                    sym=_name(r.get('name')); sig=qt(r)
+                    sym=emitted.get(r.get('id'))
+                    if sym is None:
+                        symbol=qualified.get(r.get('id'))
+                        if decl.get('mangledName') in linked_selectors and decl.get('mangledName') != r.get('name'):
+                            sym=emitted_name(decl,symbol)
+                        elif symbol in linked_selectors and symbol!=r.get('name'):
+                            sym=emitted_name(decl,symbol)
+                        elif symbol is not None and symbol!=r.get('name'):
+                            fail('CALL_TARGET_UNRESOLVED',symbol)
+                        else:
+                            sym=_name(r.get('name'))
+                    sig=qt(r)
                     av=tuple(expression(a,scope) for a in c[1:]); callcount[0]+=1; slot=f'v4call{callcount[0]}'
                     calls.append(Call(slot,sym,sig,av,t)); return s.Expr('parameter',t,value=slot,span=sp)
                 if k in ('ParenExpr','ImplicitCastExpr','CStyleCastExpr','CXXStaticCastExpr') and len(c)==1:
@@ -177,7 +306,7 @@ def extract(path, profile, names, *, trusted=False, include_dirs=(), defines=(),
                     if cast=='IntegralToBoolean': return s.Expr('ne',s.BOOL,(a,s.Expr('literal',a.type,value=0)),span=sp)
                 if k=='BinaryOperator' and len(c)==2:
                     opcode=z.get('opcode')
-                    for ops in (s.OPS,s.CMP,s.BIT):
+                    for ops in (s.OPS,s.CMP,s.BIT,s.SHIFTS):
                         if opcode in ops.values(): return s.Expr(next(o for o,v in ops.items() if v==opcode),t,tuple(ex(a,lazy) for a in c),span=sp)
                     if opcode in ('&&','||'):
                         a=ex(c[0],lazy); b=ex(c[1],True); b=s.Expr('ne',t,(b,s.Expr('literal',b.type,value=0)),span=sp)
@@ -238,7 +367,11 @@ def extract(path, profile, names, *, trusted=False, include_dirs=(), defines=(),
         body=statements(kids(compound),env)
         if source_interfaces is not None:
             interfaces[name] = {'body': (span(compound).start, span(compound).end),
-                                'return': retq, 'parameters': [(p.get('name'), qt(p)) for p in ch if p.get('kind')=='ParmVarDecl']}
+                                'symbol':qualified[n['id']], 'mangled':n.get('mangledName'),
+                                'return': n['type']['qualType'].split(' (',1)[0],
+                                'return_bool': typedefs.get(retq,retq) in ('bool','_Bool'),
+                                'parameters':parameter_interfaces,'parameter_bools':parameter_bools,
+                                'records':record_interfaces}
         out.append(Function(name,signature,tuple(params),rt,body,profile,span(n),hashlib.sha256(data).hexdigest(),library_rules=tuple(library_rules)))
     if source_interfaces is not None:
         source_interfaces.update(interfaces)
@@ -247,7 +380,7 @@ def extract(path, profile, names, *, trusted=False, include_dirs=(), defines=(),
 
 def lower(program, target, *, smt_optimize=False):
     """Closed call graph; all scalar arithmetic is checked by v3 lowering.
-    Full-width loop invariants are conservative; no termination or stack proof.
+    Loop bounds come from the validated MIR interval analysis.
     """
     funcs={f.name:f for f in program.functions}
     if not funcs or len(funcs)!=len(program.functions): fail('DUPLICATE_OR_EMPTY_PROGRAM','functions')
@@ -263,6 +396,11 @@ def lower(program, target, *, smt_optimize=False):
         return f'{nt(f.returns)} {f.name}({ps or ("void" if lang=="c" else "")})'
     for f in program.functions:
         _name(f.name); types={p.name:p.type for p in f.parameters}
+        from compiler_pipeline.mir import cfg
+        loop_blocks={}
+        cfg(f,loop_blocks=loop_blocks)
+        analyzed=analysis['mir']['functions'][f.name]['blocks']
+        ranges=analysis['intervals'][f.name].get('ranges',{})
         def emitval(v,env):
             callargs={}; calltypes={}
             for call in v.calls:
@@ -270,11 +408,7 @@ def lower(program, target, *, smt_optimize=False):
                 if not callee or callee.signature!=call.signature or callee.returns!=call.type or tuple(a.core.type for a in call.args)!=tuple(p.type for p in callee.parameters): fail('CALL_TARGET_UNRESOLVED',call.symbol)
                 graph[f.name].add(call.symbol)
                 callargs[call.slot]=call.symbol+'('+', '.join(emitval(a,env)[0] for a in call.args)+')'; calltypes[call.slot]=call.type
-            refs={}; todo=[v.core]
-            while todo:
-                e=todo.pop()
-                if e.kind=='parameter': refs[e.value]=e.type
-                todo.extend(e.args)
+            refs=s.expression_refs(v.core)
             ps=[]; args=[]
             for n,t in sorted(refs.items()):
                 if n in callargs:
@@ -285,7 +419,7 @@ def lower(program, target, *, smt_optimize=False):
                 else: fail('SYMBOL_OUT_OF_SCOPE',n)
             seq[0]+=1; name=f'v4expr{seq[0]}'
             ir=s.FunctionIR(name,tuple(ps),v.core.type,v.core,f.source,source_validation=f.source_validation)
-            r=s.lower_function(ir,target)
+            r=s.lower_function(ir,target,private=True)
             if smt_optimize and not v.calls:
                 from compiler_pipeline.rewrite import optimize
                 from dataclasses import replace
@@ -294,20 +428,26 @@ def lower(program, target, *, smt_optimize=False):
                     evidence['function']=f.name
                     if evidence['selected']:
                         try:
-                            r=s.lower_function(replace(ir,body=candidate),target)
+                            r=s.lower_function(replace(ir,body=candidate),target,private=True)
                         except s.SemanticError:
                             evidence['selected']=False
                             evidence['target_rejected']=True
                     rewrite_evidence.append(evidence)
-            for line in r['code'].splitlines():
-                if line.startswith('static inline '): helpers.setdefault(line,line)
-            text=r['code']; prefix='pub fn ' if lang=='rust' else f'{nt(v.core.type)} {name}('
-            start=text.index(prefix); definition=text[start:]
-            definition=definition.replace('pub fn ','fn ',1) if lang=='rust' else 'static inline '+definition
-            helpers[name]=definition
+            helpers.update(r['helpers'])
+            helpers[name]=r['definition']
             provenance.append({'function':f.name,'helper':name,'source_span':asdict(v.core.span) if v.core.span else None,'rules':r['provenance'],'domain':r['domain']})
             return name+'('+', '.join(args)+')',tuple(r['result_bounds'])
-        def full(env): return {n:(types[n].lo,types[n].hi) for n in env}
+        def loop_ranges(label, env):
+            if label not in analyzed:
+                return env
+            for phi in analyzed[label]['phis']:
+                name = phi['id'].rsplit(':',1)[-1]
+                if name in env and phi['id'] in ranges:
+                    env[name] = tuple(ranges[phi['id']])
+            return env
+        def assigned(stmts):
+            return {st.name for st in stmts if st.kind=='assign'} | set().union(
+                *(assigned(st.body + st.otherwise + st.step) for st in stmts))
         def block(stmts,env,indent=1,loop_step=None):
             lines=[]; term=False; pad='    '*indent
             def put(t): lines.append(pad+t)
@@ -336,13 +476,16 @@ def lower(program, target, *, smt_optimize=False):
                     term=at and bt
                     env={n:be[n] if at else ae[n] if bt else (min(ae[n][0],be[n][0]),max(ae[n][1],be[n][1])) for n in env}
                 elif k=='while':
-                    invariant=full(env); cond,_=emitval(st.value,invariant); put(f'while ({cond} != 0) {{' if lang!='rust' else f'while {cond} != 0 {{')
+                    head,step,done=loop_blocks[id(st)]
+                    changed=assigned(st.body + st.step)
+                    base={n:(types[n].lo,types[n].hi) if n in changed else bounds for n,bounds in env.items()}
+                    invariant=loop_ranges(head,dict(base)); cond,_=emitval(st.value,invariant); put(f'while ({cond} != 0) {{' if lang!='rust' else f'while {cond} != 0 {{')
                     refined=s._refine(st.value.core,invariant,True) if not st.value.calls else invariant
                     # A for-loop step is emitted using full ranges, also before each continue.
-                    step_lines,_,_=block(st.step,dict(invariant),indent+1,None)
+                    step_lines,_,_=block(st.step,loop_ranges(step,dict(base)),indent+1,None)
                     body_lines,_,body_term=block(st.body,dict(refined if refined is not None else invariant),indent+1,tuple(line.lstrip() for line in step_lines)); lines.extend(body_lines)
                     if not body_term: lines.extend(step_lines)
-                    put('}'); env=invariant
+                    put('}'); env=loop_ranges(done,base)
                 elif k in ('break','continue'):
                     if loop_step is None: fail('LOOP_CONTROL_OUTSIDE_LOOP',k)
                     if k=='continue':
@@ -350,7 +493,7 @@ def lower(program, target, *, smt_optimize=False):
                     put(k+';'); term=True
                 else: fail('FLOW_STATEMENT_UNSUPPORTED',k)
             return lines,env,term
-        initial={p.name:(p.type.lo,p.type.hi) for p in f.parameters}
+        initial={p.name:s._interval(p.type,p.bounds) for p in f.parameters}
         body,_,terminal=block(f.body,initial)
         if not terminal: fail('MISSING_RETURN_PROOF',f.name)
         unused=[] if lang=='rust' else ['    (void)'+p.name+';' for p in f.parameters]

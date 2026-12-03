@@ -13,7 +13,6 @@ import shutil
 import subprocess
 import tempfile
 import random
-from typing import Any
 
 IR_VERSION = '3.0'
 LANGUAGES = {'c', 'cpp', 'rust'}
@@ -133,6 +132,7 @@ class FunctionIR:
     source_validation: str = 'external_contract'
 
 OPS = {'add':'+','sub':'-','mul':'*','div':'/','rem':'%'}
+SHIFTS = {'shl':'<<','shr':'>>'}
 CMP = {'eq':'==','ne':'!=','lt':'<','le':'<=','gt':'>','ge':'>='}
 BIT = {'and':'&','or':'|','xor':'^'}
 BOOL = IntegerType(8,False)
@@ -211,10 +211,22 @@ def _validate_expr(e,params,profile):
         if len(e.args)!=2 or e.args[0].type!=e.args[1].type or t not in (BOOL,IntegerType(32,True)) or e.value is not None or e.semantics is not None: raise SemanticError('COMPARISON_INVALID',repr(e))
     elif e.kind in BIT:
         if len(e.args)!=2 or any(a.type!=t for a in e.args) or e.value is not None or e.semantics is not None or (profile.language!='rust' and (t.width<32 or t.signed)): raise SemanticError('BITWISE_CONTRACT_UNSUPPORTED',repr(e))
+    elif e.kind in SHIFTS:
+        if (len(e.args)!=2 or e.args[0].type!=t or e.value is not None or e.semantics is not None
+                or (profile.language!='rust' and (t.width<32 or e.args[1].type.width<32))):
+            raise SemanticError('SHIFT_CONTRACT_UNSUPPORTED',repr(e))
     elif e.kind=='select':
         if len(e.args)!=3 or any(a.type!=t for a in e.args[1:]) or e.value is not None or e.semantics is not None: raise SemanticError('SELECT_INVALID',repr(e))
     elif e.kind=='sequence':
         if len(e.args)!=2 or e.args[1].type!=t or e.value is not None or e.semantics is not None: raise SemanticError('SEQUENCE_INVALID',repr(e))
+    elif e.kind=='let':
+        if (len(e.args)!=2 or e.args[1].type!=t or e.semantics is not None
+                or ident(e.value) in params):
+            raise SemanticError('LET_INVALID',repr(e))
+        initializer, body = e.args
+        _validate_expr(initializer,params,profile)
+        _validate_expr(body,{**params,e.value:Parameter(e.value,initializer.type)},profile)
+        return
     elif e.kind in OPS:
         if len(e.args)!=2 or e.value is not None or any(a.type!=t for a in e.args): raise SemanticError('PROMOTIONS_UNRESOLVED',repr(e))
         if profile.language!='rust' and t.width<32: raise SemanticError('PROMOTIONS_UNRESOLVED','C/C++ arithmetic must use promoted operands')
@@ -242,12 +254,28 @@ def validate_ir(fn):
     _validate_expr(fn.body,params,fn.source)
     return params
 
+
+def expression_refs(expression):
+    refs = {}
+    todo = [(expression,frozenset())]
+    while todo:
+        node, bound = todo.pop()
+        if node.kind=='parameter' and node.value not in bound:
+            refs[node.value]=node.type
+        elif node.kind=='let':
+            initializer, body = node.args
+            todo.extend(((initializer,bound),(body,bound|{node.value})))
+        else:
+            todo.extend((argument,bound) for argument in node.args)
+    return refs
+
 def evaluate(fn, inputs):
     params=validate_ir(fn)
     if set(inputs)!=set(params): raise SemanticError('INPUT_INVALID','parameter names do not match')
     for k,p in params.items():
         lo,hi=_interval(p.type,p.bounds)
         if type(inputs[k]) is not int or not lo<=inputs[k]<=hi: raise SemanticError('INPUT_OUTSIDE_DOMAIN',k)
+    inputs=dict(inputs)
     def visit(e):
         t=e.type
         if e.kind=='literal': return e.value
@@ -258,10 +286,23 @@ def evaluate(fn, inputs):
             if fn.source.language in ('rust','cpp') or not t.signed: return _wrap(t,a)
             raise SemanticError('SIGNED_CONVERSION_UNRESOLVED','out-of-range C/C++ signed conversion')
         if e.kind=='select': return visit(e.args[1] if a else e.args[2])
+        if e.kind=='let':
+            inputs[e.value]=a
+            try: return visit(e.args[1])
+            finally: del inputs[e.value]
         b=visit(e.args[1])
         if e.kind=='sequence': return b
         if e.kind in CMP: return int(_compare(e.kind,a,b))
         if e.kind in BIT: return _wrap(t,{'and':a&b,'or':a|b,'xor':a^b}[e.kind])
+        if e.kind in SHIFTS:
+            if not 0 <= b < t.width:
+                if fn.source.language=='rust' and fn.source.rust_overflow_checks is False:
+                    b %= t.width
+                else:
+                    raise SemanticError('SHIFT_COUNT_UNDEFINED','shift amount outside integer width')
+            if fn.source.language!='rust' and t.signed and (a<0 or (e.kind=='shl' and a<<b>t.hi)):
+                raise SemanticError('SIGNED_SHIFT_UNRESOLVED','signed shift outside portable subset')
+            return _wrap(t,a<<b if e.kind=='shl' else a>>b)
         sem = _sem(e, fn.source)
         return integer_result(sem, e.kind, a, b)
     return visit(fn.body)
@@ -340,11 +381,12 @@ def _literal(t,v,lang):
     if v==t.lo and t.signed: return f'(({n})(-{abs(v)-1}LL - 1LL))'
     return f'(({n})({v}{"LL" if t.signed else "ULL"}))'
 
-def lower_function(fn: FunctionIR, target: SemanticProfile, *, strict=True):
+def lower_function(fn: FunctionIR, target: SemanticProfile, *, strict=True, private=False):
     """Prove totality over declared ranges by interval analysis. No unchecked
     source-UB or panic paths emitted in strict mode. Non-strict output is a
     conditional preview, not verified code. Unsupported contracts still reject."""
-    params=validate_ir(fn); obligations=[]; provenance=[]; lang=target.language; helpers={}
+    params=validate_ir(fn); obligations=[]; provenance=[]; lang=target.language; helpers={}; temporaries=0
+    bindings={}
     def helper(t,op,mode):
         name=f'mig3_{mode}_{op}_{t.id}'
         if name==fn.name or name in params: raise SemanticError('HELPER_NAME_COLLISION',name)
@@ -372,41 +414,83 @@ def lower_function(fn: FunctionIR, target: SemanticProfile, *, strict=True):
         item={'code':code,'reason':why,'span':asdict(e.span) if e.span else None}
         if strict: raise SemanticError(code,why)
         obligations.append(item)
-    def emit(e,env):
+    def discard(expression):
+        return f'let _ = {expression};' if lang=='rust' else f'(void)({expression});'
+    def emit(e,env,statements):
+        nonlocal temporaries
         t=e.type; n=_native_type(t,lang)
         if e.kind=='literal': return _literal(t,e.value,lang),(e.value,e.value)
-        if e.kind=='parameter': return e.value,env[e.value]
-        a,x=emit(e.args[0],env); rule='value_preserving_cast'
+        if e.kind=='parameter': return bindings.get(e.value,e.value),env[e.value]
+        a,x=emit(e.args[0],env,statements); rule='value_preserving_cast'
+        if e.kind=='let':
+            temporaries+=1
+            name=f'mig3_local_{temporaries}'
+            initial_type=_native_type(e.args[0].type,lang)
+            statements.append(f'let {name}: {initial_type} = {a};' if lang=='rust' else f'{initial_type} {name} = {a};')
+            statements.append(discard(name))
+            bindings[e.value]=name
+            try: return emit(e.args[1],{**env,e.value:x},statements)
+            finally: del bindings[e.value]
         if e.kind=='select':
             branches=[]
             for truth,child in zip((True,False),e.args[1:]):
                 sub=_refine(e.args[0],env,truth)
                 if sub is None or (truth and x==(0,0)) or (not truth and not x[0]<=0<=x[1]): branches.append(None)
-                else: branches.append(emit(child,sub))
+                else:
+                    setup=[]
+                    branch,ranges=emit(child,sub,setup)
+                    branches.append((branch,ranges,setup))
             if branches[0] is None and branches[1] is None: raise SemanticError('UNREACHABLE_IR','both branches unreachable')
             if None in branches:
                 # Condition is still evaluated (it can have arithmetic obligations).
-                b,r=next(v for v in branches if v is not None)
+                b,r,setup=next(v for v in branches if v is not None)
+                if setup:
+                    statements.extend((discard(a),*setup))
+                    return b,r
                 code=f'{{ let _ = {a}; {b} }}' if lang=='rust' else f'((void)({a}), ({b}))'
                 return code,r
-            (b,y),(c,z)=branches
-            code=f'(if ({a}) != 0 {{ {b} }} else {{ {c} }})' if lang=='rust' else f'(({a}) != 0 ? ({b}) : ({c}))'
+            (b,y,yes),(c,z,no)=branches
+            if lang=='rust':
+                code=f'(if ({a}) != 0 {{ {" ".join(yes)} {b} }} else {{ {" ".join(no)} {c} }})'
+            elif yes or no:
+                temporaries+=1
+                code=f'mig3_select_{temporaries}'
+                statements.append(f'{n} {code};')
+                statements.append(f'if (({a}) != 0) {{ {" ".join(yes)} {code} = {b}; }} '
+                                  f'else {{ {" ".join(no)} {code} = {c}; }}')
+            else:
+                code=f'(({a}) != 0 ? ({b}) : ({c}))'
             return code,(min(y[0],z[0]),max(y[1],z[1]))
         if e.kind=='sequence':
-            b,y=emit(e.args[1],env)
-            return (f'{{ let _ = {a}; {b} }}' if lang=='rust' else f'((void)({a}), ({b}))'),y
+            statements.append(discard(a))
+            return emit(e.args[1],env,statements)
         if e.kind in CMP:
-            b,y=emit(e.args[1],env)
+            b,y=emit(e.args[1],env,statements)
             code=f'((({a}) {CMP[e.kind]} ({b})) as {n})' if lang=='rust' else f'(({n})(({a}) {CMP[e.kind]} ({b})))'
             if x[0]==x[1] and y[0]==y[1]:
                 v=int(_compare(e.kind,x[0],y[0])); return code,(v,v)
             return code,(0,1)
         if e.kind in BIT:
-            b,y=emit(e.args[1],env)
+            b,y=emit(e.args[1],env,statements)
             code=f'(({a}) {BIT[e.kind]} ({b}))'
             if lang!='rust':
                 if t.signed: raise SemanticError('TARGET_BITWISE_UNSUPPORTED','signed bitwise representation not established')
                 code=f'(({n}){code})'
+            return code,(t.lo,t.hi)
+        if e.kind in SHIFTS:
+            b,y=emit(e.args[1],env,statements)
+            if not 0 <= y[0] <= y[1] < t.width:
+                raise SemanticError('SHIFT_COUNT_UNDEFINED','shift amount is not proven within integer width')
+            if t.signed and (fn.source.language!='rust' or lang!='rust') and (
+                    x[0]<0 or (e.kind=='shl' and x[1]<<y[1]>t.hi)):
+                raise SemanticError('SIGNED_SHIFT_UNRESOLVED','signed shift outside portable subset')
+            if lang=='rust':
+                code=f'(({a}) {SHIFTS[e.kind]} ({b}))'
+            else:
+                operand = a
+                if not t.signed and t.width<32:
+                    operand = f'(({_native_type(IntegerType(32,False),lang)})({a}))'
+                code=f'(({n})(({operand}) {SHIFTS[e.kind]} ({b})))'
             return code,(t.lo,t.hi)
         if e.kind=='cast':
             fits=t.lo<=x[0] and x[1]<=t.hi
@@ -416,7 +500,7 @@ def lower_function(fn: FunctionIR, target: SemanticProfile, *, strict=True):
             code=f'(({a}) as {n})' if lang=='rust' else f'(({n})({a}))'
             bounds=x if fits else (t.lo,t.hi)
         else:
-            b,y=emit(e.args[1],env); s=_sem(e,fn.source)
+            b,y=emit(e.args[1],env,statements); s=_sem(e,fn.source)
             if e.kind in ('div','rem'):
                 if y[0]<=0<=y[1]: require('DIVISOR_MAY_BE_ZERO',e,'nonzero divisor not established')
                 if t.signed and x[0]<=t.lo<=x[1] and y[0]<=-1<=y[1]:
@@ -442,13 +526,15 @@ def lower_function(fn: FunctionIR, target: SemanticProfile, *, strict=True):
             bounds=raw if fits else (t.lo,t.hi)
         provenance.append({'rule':rule,'source_span':asdict(e.span) if e.span else None,'target_fragment':code,'result_bounds':list(bounds)})
         return code,bounds
-    body,bounds=emit(fn.body,{k:_interval(p.type,p.bounds) for k,p in params.items()})
+    statements=[]
+    body,bounds=emit(fn.body,{k:_interval(p.type,p.bounds) for k,p in params.items()},statements)
+    prelude=''.join('    '+line+'\n' for line in statements)
     args=', '.join(f'{p.name}: {_native_type(p.type,lang)}' if lang=='rust' else f'{_native_type(p.type,lang)} {p.name}' for p in fn.parameters)
     rt=_native_type(fn.returns,lang)
-    if lang=='rust': code=f'pub fn {fn.name}({args}) -> {rt} {{\n    {body}\n}}\n'
+    if lang=='rust': code=f'{"" if private else "pub "}fn {fn.name}({args}) -> {rt} {{\n{prelude}    {body}\n}}\n'
     else:
         if not args and lang=='c': args='void'
-        code=f'{rt} {fn.name}({args}) {{\n    return {body};\n}}\n'
+        code=f'{"static inline " if private else ""}{rt} {fn.name}({args}) {{\n{prelude}    return {body};\n}}\n'
     imports=[] if lang=='rust' else ['#include <cstdint>' if lang=='cpp' else '#include <stdint.h>']
     prefix='\n'.join(imports)+('\n\n' if imports else '')
     full=prefix+''.join(helpers.values())+code
@@ -466,7 +552,7 @@ def lower_function(fn: FunctionIR, target: SemanticProfile, *, strict=True):
         if total_candidates>100000:
             raise SemanticError('EMISSION_COMPLEXITY_LIMIT',fn.name)
         p['target_byte_candidates']=matches[frag]
-    return {'ir_version':IR_VERSION,'code':full,'imports':imports,'requirements':obligations,'fidelity':'conditional' if obligations else 'model_only_uncompiled_source' if fn.source_validation=='rust_subset_parsed_not_compiled' else 'interval_verified_defined_domain',
+    return {'ir_version':IR_VERSION,'code':full,'imports':imports,'helpers':helpers,'definition':code,'requirements':obligations,'fidelity':'conditional' if obligations else 'model_only_uncompiled_source' if fn.source_validation=='rust_subset_parsed_not_compiled' else 'interval_verified_defined_domain',
             'domain':{k:list(_interval(p.type,p.bounds)) for k,p in params.items()},'result_bounds':list(bounds),'source_profile':fn.source.describe(),'target_profile':target.describe(),
             'provenance':provenance,'ir_digest':semantic_digest(fn),'semantic_digest':semantic_digest(fn),'provenance_digest':provenance_digest(fn,provenance),'artifact_digest':artifact_digest({'code':hashlib.sha256(full.encode()).hexdigest()}),'source_digest':fn.source_digest,'source_validation':fn.source_validation,'code_digest':hashlib.sha256(full.encode()).hexdigest(),
             'limitations':['pure fixed-width scalar structured control flow only; no observable memory effects','domain restrictions are caller preconditions, not runtime guards','interval analysis is not a proof of native compiler correctness','ABI, external effects and whole-program equivalence not established']}
@@ -674,7 +760,7 @@ def clang_extract(path, profile: SemanticProfile, function_names, *, bounds=None
                 if cast=='IntegralCast': return Expr('cast',t,(inner,),span=spx)
                 if cast=='IntegralToBoolean': return Expr('ne',BOOL,(inner,Expr('literal',inner.type,value=0)),span=spx)
             if k=='BinaryOperator' and len(ch)==2:
-                for ops in (OPS,CMP,BIT):
+                for ops in (OPS,CMP,BIT,SHIFTS):
                     if x.get('opcode') in ops.values():
                         op=next(o for o,v in ops.items() if v==x['opcode']); return Expr(op,t,tuple(expr(c,env) for c in ch),span=spx)
                 if x.get('opcode') in ('&&','||'):
@@ -687,32 +773,69 @@ def clang_extract(path, profile: SemanticProfile, function_names, *, bounds=None
                 if x.get('opcode')=='-': return Expr('sub',t,(Expr('literal',t,value=0,span=spx),a),span=spx)
                 if x.get('opcode')=='!': return Expr('eq',t,(a,Expr('literal',a.type,value=0)),span=spx)
             raise SemanticError('CLANG_NODE_UNSUPPORTED',str(k))
-        # Functional SSA-style substitution is sound only for pure, non-addressable
-        # scalar values. Sequence nodes retain even discarded initializer effects.
+        # Bind each local version once so repeated uses do not expand its initializer.
         budget=[2000]
-        def block(stmts,env):
+        ordinal=0
+        def bind(value, tail, env, variable, location, finish):
+            nonlocal ordinal
+            ordinal+=1
+            name=f'v3tmp{ordinal}'
+            while name in ids.values():
+                ordinal+=1
+                name=f'v3tmp{ordinal}'
+            body=block(tail,{**env,variable:Expr('parameter',value.type,value=name)},finish)
+            return Expr('let',body.type,(value,body),value=name,span=location)
+        def local_writes(node,env):
+            kind=node.get('kind'); children=node.get('inner',[])
+            if kind in ('NullStmt','DeclStmt'):
+                return set()
+            if kind=='BinaryOperator' and node.get('opcode')=='=' and len(children)==2:
+                variable=children[0].get('referencedDecl',{}).get('id')
+                return {variable} & env.keys()
+            if kind in ('CompoundStmt','IfStmt'):
+                groups=[local_writes(child,env) for child in (children if kind=='CompoundStmt' else children[1:])]
+                if all(group is not None for group in groups):
+                    return set().union(*groups)
+            return None
+        def block(stmts,env,finish=None):
             budget[0]-=1
             if budget[0]<0 or len(stmts)>100: raise SemanticError('FLOW_COMPLEXITY_LIMIT',name)
-            if not stmts: raise SemanticError('MISSING_RETURN',name)
+            if not stmts:
+                if finish is not None: return finish(env)
+                raise SemanticError('MISSING_RETURN',name)
             st,*tail=stmts; k=st.get('kind'); ch=st.get('inner',[]); spx=span(st)
             if k=='ReturnStmt' and len(ch)==1:
                 return expr(ch[0],env)
-            if k=='CompoundStmt': return block(ch+tail,dict(env))
+            if k=='NullStmt': return block(tail,env,finish)
+            if k=='CompoundStmt': return block(ch+tail,dict(env),finish)
             if k=='DeclStmt' and len(ch)==1 and ch[0].get('kind')=='VarDecl':
                 v=ch[0]; init=v.get('inner',[]); typ=_clang_type(v,profile)
                 if len(init)!=1 or v.get('storageClass') or v.get('tls') or v.get('constexpr'): raise SemanticError('LOCAL_CONTRACT_UNSUPPORTED',str(v.get('name')))
                 value=expr(init[0],env)
                 if value.type!=typ: raise SemanticError('LOCAL_TYPE_MISMATCH',str(v.get('name')))
-                out=block(tail,{**env,v['id']:value})
-                return Expr('sequence',out.type,(value,out),span=spx)
+                return bind(value,tail,env,v['id'],spx,finish)
             if k=='BinaryOperator' and st.get('opcode')=='=' and len(ch)==2 and ch[0].get('kind')=='DeclRefExpr':
                 rid=ch[0].get('referencedDecl',{}).get('id')
                 if rid not in env: raise SemanticError('NON_LOCAL_ASSIGNMENT',name)
                 value=expr(ch[1],env)
                 if value.type!=env[rid].type: raise SemanticError('LOCAL_TYPE_MISMATCH',name)
-                out=block(tail,{**env,rid:value}); return Expr('sequence',out.type,(value,out),span=spx)
+                return bind(value,tail,env,rid,spx,finish)
             if k=='IfStmt' and len(ch) in (2,3) and not any(st.get(x) for x in ('hasInit','hasVar','isConstexpr','isConsteval')):
-                cond=expr(ch[0],env); yes=block([ch[1]]+tail,dict(env)); no=block(([ch[2]] if len(ch)==3 else [])+tail,dict(env))
+                cond=expr(ch[0],env)
+                arms=[ch[1:2],ch[2:]]
+                changes=[local_writes(arm[0],env) if arm else set() for arm in arms]
+                if all(change is not None for change in changes):
+                    merged=set().union(*changes)
+                    if len(merged)<=1:
+                        variable=next(iter(merged),None)
+                        def result(scope):
+                            return scope[variable] if variable is not None else Expr('literal',BOOL,value=0)
+                        yes,no=(block(arm,dict(env),result) for arm in arms)
+                        branch=Expr('select',yes.type,(cond,yes,no),span=spx)
+                        if variable is not None: return bind(branch,tail,env,variable,spx,finish)
+                        out=block(tail,env,finish)
+                        return Expr('sequence',out.type,(branch,out),span=spx)
+                yes,no=(block(arm+tail,dict(env),finish) for arm in arms)
                 if yes.type!=no.type: raise SemanticError('BRANCH_TYPE_MISMATCH',name)
                 return Expr('select',yes.type,(cond,yes,no),span=spx)
             raise SemanticError('CLANG_STATEMENT_UNSUPPORTED',str(k))
@@ -795,13 +918,15 @@ def generate_cases(fn, *, count=64, seed=0):
 def _jsonrun(r):
     return {**r,'stdout':r['stdout'].decode(errors='replace'),'stderr':r['stderr'].decode(errors='replace')}
 
-def differential_verify(source_code, target_code, source: SemanticProfile, target: SemanticProfile, cases, *, trusted=False, timeout=5, sanitize=True):
+def differential_verify(source_code, target_code, source: SemanticProfile, target: SemanticProfile, cases, *,
+                        trusted=False, timeout=5, sanitize=True, fuzz=None):
     """Compile standalone programs and compare exit code/stdout/stderr exactly.
     Cases are stdin strings. Trusted source only; this is not a sandbox.
     No claim of proof or observation of uninstrumented undefined behavior."""
     if not trusted: raise SemanticError('TRUST_REQUIRED','native execution requires trusted code')
     cases=list(cases)
-    if not cases or any(not isinstance(s,str) for s in cases): raise SemanticError('CASES_INVALID','nonempty stdin strings required')
+    if (not cases and fuzz is None) or any(not isinstance(s,str) for s in cases):
+        raise SemanticError('CASES_INVALID','nonempty stdin strings required')
     if type(timeout) not in (int,float) or not 0<timeout<=120: raise SemanticError('TIMEOUT_INVALID',str(timeout))
     cert={'source_sha256':hashlib.sha256(source_code.encode()).hexdigest(),'target_sha256':hashlib.sha256(target_code.encode()).hexdigest(),'source_profile':source.describe(),'target_profile':target.describe(),'compiler_runs':{},'cases':[],'status':'NOT_VERIFIED','proof':False,'comparison':'exact stdout/stderr bytes and exit code; nonzero/timeout is inconclusive','limitations':['trusted code only; subprocess timeout is not isolation','sanitizers do not detect every undefined behavior','only supplied inputs and observables tested','ABI profile is caller-provided; cross-target verification not supported']}
     with tempfile.TemporaryDirectory(prefix='migration_verify_') as tmp:
@@ -839,7 +964,7 @@ def differential_verify(source_code, target_code, source: SemanticProfile, targe
             r=_run([tool,*flags,str(f),'-o',str(exe)],cwd=tmp,timeout=max(20,timeout))
             cert['compiler_runs'][label]={'tool':tool,'version':version['stdout'].decode(errors='replace'),'flags':flags,'probes':probes,**_jsonrun(r)}
             if r['returncode']!=0: cert['status']='COMPILE_FAILED'; cert['certificate_digest']=digest(cert); return cert
-        for case in cases:
+        def evaluate_case(case):
             runs=[]
             for exe in exes:
                 with tempfile.TemporaryDirectory(dir=tmp,prefix='case_') as cwd:
@@ -847,8 +972,13 @@ def differential_verify(source_code, target_code, source: SemanticProfile, targe
             a,b=runs
             good=all(r['returncode']==0 and not r['timeout'] for r in (a,b))
             match=good and a['stdout']==b['stdout'] and a['stderr']==b['stderr']
-            cert['cases'].append({'stdin':case,'status':'MATCH' if match else 'MISMATCH' if good else 'INCONCLUSIVE','source':_jsonrun(a),'target':_jsonrun(b),'source_stdout_sha256':hashlib.sha256(a['stdout']).hexdigest(),'target_stdout_sha256':hashlib.sha256(b['stdout']).hexdigest()})
-        cert['status']='TESTED_EQUIVALENT' if all(c['status']=='MATCH' for c in cert['cases']) else 'MISMATCH' if any(c['status']=='MISMATCH' for c in cert['cases']) else 'INCONCLUSIVE'
+            return {'stdin':case,'status':'MATCH' if match else 'MISMATCH' if good else 'INCONCLUSIVE','source':_jsonrun(a),'target':_jsonrun(b),'source_stdout_sha256':hashlib.sha256(a['stdout']).hexdigest(),'target_stdout_sha256':hashlib.sha256(b['stdout']).hexdigest()}
+        cert['cases'].extend(evaluate_case(case) for case in cases)
+        if fuzz is not None:
+            cert['fuzz'] = fuzz(evaluate_case)
+        evidence = {case['status'] for case in cert['cases']}
+        if fuzz is not None: evidence.add(cert['fuzz']['status'])
+        cert['status']='MISMATCH' if 'MISMATCH' in evidence else 'INCONCLUSIVE' if evidence!={'MATCH'} else 'TESTED_EQUIVALENT'
     cert['certificate_digest']=digest(cert)
     return cert
 

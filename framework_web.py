@@ -3,6 +3,7 @@ import ast
 import json
 import re
 from frontend import Unsupported
+from dotnet import TARGET_FRAMEWORK
 from migration_io import json_bytes
 
 WEB = ('fastapi','flask','django','spring','axum','aspnet')
@@ -139,7 +140,7 @@ public class Application {
     if framework=='aspnet':
         code='var builder = WebApplication.CreateBuilder(args);\nvar app = builder.Build();\n'
         for p,v in routes.items(): code+=f'app.MapGet({literal(p)}, () => Results.Text({literal(wire(v))}, "application/json"));\n'
-        return {'Program.cs':code+'app.Run();\n','Migration.csproj':'<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings></PropertyGroup></Project>\n'}
+        return {'Program.cs':code+'app.Run();\n','Migration.csproj':f'<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>{TARGET_FRAMEWORK}</TargetFramework><ImplicitUsings>enable</ImplicitUsings></PropertyGroup></Project>\n'}
     code='use axum::{Router, routing::get, http::header};\n#[tokio::main]\nasync fn main() {\n let app = Router::new()\n'
     for p,v in routes.items(): code+=f'  .route({literal(p)}, get(|| async {{ ([(header::CONTENT_TYPE, "application/json")], {literal(wire(v))}) }}))\n'
     code+=' ;\n let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await.unwrap();\n axum::serve(listener, app).await.unwrap();\n}\n'
