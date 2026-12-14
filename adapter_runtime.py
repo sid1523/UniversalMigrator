@@ -18,6 +18,14 @@ except ImportError:
 
 SCHEMA_VERSION = '1.0'
 type_builtin = type
+_C_ARRAY_TYPE_RE = re.compile(r'([^\[]+)((?:\s*\[\s*\d+\s*\])+)')
+_C_ARRAY_EXTENT_RE = re.compile(r'\[\s*(\d+)\s*\]')
+_WS_RE = re.compile(r'\s+')
+_IDENT_RE = re.compile(r'[A-Za-z_][A-Za-z_0-9]*')
+_DIGITS_RE = re.compile(r'\d+')
+_RUST_LT_PREFIX_RE = re.compile(r"^('[A-Za-z_][A-Za-z_0-9]*)\s+")
+_RUST_LT_RE = re.compile(r"'[A-Za-z_][A-Za-z_0-9]*")
+_PRIMITIVE_ATTR_TYPES = (str, int, float, bool, type(None))
 
 
 class Adapter:
@@ -61,11 +69,11 @@ class Adapter:
 
 
     def _normalize(self, text: str) -> str:
-        return re.sub(r'\s+', ' ', text.strip())
+        return _WS_RE.sub(' ', text.strip())
 
 
     def _ident(self, name: str) -> str:
-        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', name):
+        if not isinstance(name, str) or not _IDENT_RE.fullmatch(name):
             self._fail(f'invalid identifier {name!r}')
         if name in self.KEYWORDS or (self.LANGUAGE != 'rust' and name.startswith('__')) or name == '_':
             self._fail(f'reserved identifier {name!r}; rename in semantic IR')
@@ -111,7 +119,12 @@ class Adapter:
         args = value.get('args', [])
         if not isinstance(args, (list, tuple)):
             self._fail('type args must be a list or tuple')
-        return {**copy.deepcopy(dict(value)), 'args': [self._type(a) for a in args]}
+        copied_args = [self._type(a) for a in args]
+        if all(type(v) in _PRIMITIVE_ATTR_TYPES for k, v in value.items() if k != 'args'):
+            out = dict(value)
+            out['args'] = copied_args
+            return out
+        return {**copy.deepcopy(dict(value)), 'args': copied_args}
 
 
     def _entry_type(self, text: str, profile: str) -> dict | None:
@@ -140,7 +153,7 @@ class Adapter:
         if self.LANGUAGE == 'rust':
             if s.startswith('&'):
                 body = s[1:].strip(); lifetime = None
-                m = re.match(r"^('[A-Za-z_][A-Za-z_0-9]*)\s+", body)
+                m = _RUST_LT_PREFIX_RE.match(body)
                 if m:
                     lifetime = m.group(1); body = body[m.end():]
                 mutable = body.startswith('mut ')
@@ -153,7 +166,7 @@ class Adapter:
             if s.startswith('[') and s.endswith(']'):
                 parts = self._split(s[1:-1], ';')
                 if len(parts) == 1: return self.type_ref('slice', self.parse_type(parts[0], profile=profile))
-                if len(parts) == 2 and re.fullmatch(r'\d+', parts[1]):
+                if len(parts) == 2 and _DIGITS_RE.fullmatch(parts[1]):
                     return self.type_ref('array', self.parse_type(parts[0], profile=profile), extent=int(parts[1]))
                 self._fail('array extent must be a resolved nonnegative integer')
             if s.startswith('(') and s.endswith(')'):
@@ -162,10 +175,10 @@ class Adapter:
                 if len(parts) == 1 and not trailing: return self.parse_type(parts[0], profile=profile)
                 return self.type_ref('tuple', *(self.parse_type(p, profile=profile) for p in parts))
         else:
-            m = re.fullmatch(r'([^\[]+)((?:\s*\[\s*\d+\s*\])+)', s)
+            m = _C_ARRAY_TYPE_RE.fullmatch(s)
             if m:
                 inner = self.parse_type(m[1], profile=profile)
-                for extent in reversed(re.findall(r'\[\s*(\d+)\s*\]', m[2])):
+                for extent in reversed(_C_ARRAY_EXTENT_RE.findall(m[2])):
                     inner = self.type_ref('array', inner, extent=int(extent))
                 return inner
             if self.LANGUAGE == 'cpp' and s.endswith('&&'):
@@ -194,7 +207,7 @@ class Adapter:
                     if args == ['']: args = []
                 elif len(args) != arity: self._fail(f'{head} expects {arity} default-policy type arguments')
                 if id in ('array', 'cpp_array'):
-                    if not re.fullmatch(r'\d+', args[1]): self._fail('array extent must be an integer')
+                    if not _DIGITS_RE.fullmatch(args[1]): self._fail('array extent must be an integer')
                     return self.type_ref(id, self.parse_type(args[0], profile=profile), extent=int(args[1]))
                 return self.type_ref(id, *(self.parse_type(a, profile=profile) for a in args))
         self._fail(f'unknown or unsupported type spelling {s!r} under {profile}; resolve aliases in frontend')
@@ -238,7 +251,7 @@ class Adapter:
             self._fail('use c_void for C-compatible void pointers, not Rust unit')
         if self.LANGUAGE == 'rust' and id in ('borrow_shared','borrow_mut'):
             lt = t.get('lifetime', '')
-            if not isinstance(lt,str) or (lt and not re.fullmatch(r"'[A-Za-z_][A-Za-z_0-9]*",lt)):
+            if not isinstance(lt,str) or (lt and not _RUST_LT_RE.fullmatch(lt)):
                 self._fail('invalid lifetime')
         else: lt = ''
         children = [self._render_type(a) for a in args]
@@ -613,6 +626,64 @@ _ADAPTER_EXPORTS = (
 
 def _adapter_api(adapter):
     return {name: getattr(adapter, name) for name in _ADAPTER_EXPORTS}
+
+
+_CATALOG_ATTRS = (
+    'LANGUAGE', 'STANDARD', 'TYPES', 'TYPE_ALIASES', 'GENERIC_ALIASES',
+    'PROFILE_ALIASES', 'OPERATIONS', 'MODULES', 'SEMANTICS', 'KEYWORDS',
+)
+_ADAPTER_INSTANCES: dict[str, Adapter] = {}
+
+
+def bind_native_adapter(module_globals, catalog_module, error_type):
+    """Populate a native adapter module's public globals from a catalog module."""
+    values = {attr: getattr(catalog_module, attr) for attr in _CATALOG_ATTRS}
+    adapter = NativeAdapter(
+        error_type,
+        language=values['LANGUAGE'],
+        standard=values['STANDARD'],
+        types=values['TYPES'],
+        type_aliases=values['TYPE_ALIASES'],
+        generic_aliases=values['GENERIC_ALIASES'],
+        profile_aliases=values['PROFILE_ALIASES'],
+        operations=values['OPERATIONS'],
+        modules=values['MODULES'],
+        semantics=values['SEMANTICS'],
+        keywords=values['KEYWORDS'],
+    )
+    module_globals.update(values)
+    module_globals['_adapter'] = adapter
+    module_globals['SEMANTIC_IR_VERSION'] = semantic.IR_VERSION
+    module_globals['discover_project'] = semantic.discover_project
+    module_globals.update(_adapter_api(adapter))
+    return adapter
+
+
+def get_adapter(language: str) -> Adapter:
+    """Return a cached Adapter instance for any of the 6 supported languages."""
+    cached = _ADAPTER_INSTANCES.get(language)
+    if cached is not None:
+        return cached
+    from importlib import import_module
+    if language not in ('python', 'c', 'cpp', 'java', 'rust', 'csharp'):
+        raise ValueError(f'unsupported adapter language: {language!r}')
+    mod = import_module(f'adapter_catalogs.{language}')
+    cls = NativeAdapter if language in ('c', 'cpp', 'rust') else Adapter
+    inst = cls(
+        ValueError,
+        language=mod.LANGUAGE,
+        standard=mod.STANDARD,
+        types=mod.TYPES,
+        type_aliases=mod.TYPE_ALIASES,
+        generic_aliases=mod.GENERIC_ALIASES,
+        profile_aliases=mod.PROFILE_ALIASES,
+        operations=mod.OPERATIONS,
+        modules=mod.MODULES,
+        semantics=mod.SEMANTICS,
+        keywords=mod.KEYWORDS,
+    )
+    _ADAPTER_INSTANCES[language] = inst
+    return inst
 
 
 def _adapter_cli(adapter, description):

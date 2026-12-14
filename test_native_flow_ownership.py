@@ -1,4 +1,6 @@
 import unittest, tempfile, pathlib, shutil, json
+from unittest.mock import patch
+from compiler_pipeline.native_tools import rust_linker_available
 from test_migrator import NATIVE_ABI
 import semantic_core as s, flow_engine as f, flow_project as p, build_context as b, ffi_bridge as ffi, ownership_flow as o
 C=s.SemanticProfile('c', abi=NATIVE_ABI); CPP=s.SemanticProfile('cpp', abi=NATIVE_ABI); R=s.SemanticProfile('rust',rust_overflow_checks=True,rust_panic='unwind')
@@ -66,6 +68,78 @@ class Flow(unittest.TestCase):
             exe=root/'test';obj=root/'test.o';r=s._run(['clang','-std=c17','-Wall','-Wextra','-Werror','-c',str(root/'test.c'),'-o',str(obj)]);self.assertEqual(r['returncode'],0,r)
             r=s._run(['clang++','-std=c++20','-Wall','-Wextra','-Werror',str(root/'bridge.cpp'),str(obj),'-o',str(exe)]);self.assertEqual(r['returncode'],0,r);self.assertEqual(s._run([str(exe)])['returncode'],0)
 class Ownership(unittest.TestCase):
+    def test_repeated_allocation_reuses_only_retired_site(self):
+        blocks = [
+            o.Block('alloc', (o.Event('alloc', 'p', site='A', family='malloc'),), ('success', 'null')),
+            o.Block('success', (o.Event('assume_nonnull', src='p'), o.Event('free', src='p', family='malloc')), ('alloc',)),
+            o.Block('null', (o.Event('assume_null', src='p'),)),
+        ]
+        self.assertEqual(o.analyze(blocks, 'alloc')['status'], 'NO_ISSUE_IN_MODELED_EVENTS')
+        success = blocks[1]
+        blocks[1] = o.Block(success.name, (success.events[0], o.Event('copy', 'q', src='p'), success.events[1]),
+                            success.successors)
+        result = o.analyze(blocks, 'alloc')
+        self.assertEqual(result['status'], 'MANUAL_REVIEW_REQUIRED')
+        self.assertIn('ALLOCATION_SITE_REVISITED', {item['code'] for item in result['diagnostics']})
+
+    @unittest.skipUnless(rust_linker_available(), 'rustc native linker unavailable')
+    def test_ownership_source_emits_and_checks_aliased_rust(self):
+        from migrator import main
+
+        blocks = (
+            o.Block('start', (o.Event('alloc', 'p', site='allocation', family='malloc'),), ('yes', 'no')),
+            o.Block('yes', (o.Event('assume_nonnull', src='p'),), ('write',)),
+            o.Block('no', (o.Event('assume_null', src='p'),), ('done',)),
+            o.Block('write', (o.Event('copy', 'q', src='p'), o.Event('null', 'p'),
+                              o.Event('write', src='q'), o.Event('free', src='q', family='malloc')), ('done',)),
+            o.Block('done', ()),
+        )
+        report = o.analyze(blocks, 'start')
+        report.update(function='sample', entry='start', cfg=[
+            {'name': block.name, 'events': [event.__dict__ for event in block.events],
+             'successors': list(block.successors)} for block in blocks
+        ])
+
+        def extract(_source, _function, *, trusted, state_limit, literal_stores):
+            self.assertTrue(trusted)
+            literal_stores['write'] = 7
+            return report
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / 'sample.c').write_text('void sample(void) {}', encoding='utf-8')
+            manifest, output = root / 'selection.json', root / 'output'
+            manifest.write_text(json.dumps({'file': 'sample.c', 'function': 'sample'}), encoding='utf-8')
+            with patch('ownership_extract.extract', side_effect=extract):
+                self.assertEqual(main(['native', 'ownership-source', str(root), str(manifest), str(output),
+                                       '--trusted', '--emit-rust']), 0)
+            code = (output / 'ownership.rs').read_text(encoding='utf-8')
+            self.assertIn('try_reserve_exact', code)
+            self.assertIn('forbid(unsafe_code)', code)
+            self.assertIn('[0] = 7;', code)
+            self.assertIn('pointer1 = pointer0;', code)
+            harness = output / 'run.rs'
+            harness.write_text(code + '\nfn main() { sample(); }\n', encoding='utf-8')
+            executable = output / 'run.exe'
+            compile_result = s._run(['rustc', '--edition=2021', str(harness), '-o', str(executable)], cwd=root)
+            self.assertEqual(compile_result['returncode'], 0, compile_result)
+            self.assertEqual(s._run([str(executable)], cwd=root)['returncode'], 0)
+
+    @unittest.skipUnless(shutil.which('clang') and shutil.which('rustc'), 'Clang and rustc required')
+    def test_ownership_source_extracts_and_emits_c_literal_write(self):
+        from compiler_pipeline.ownership_rust import emit
+        from ownership_extract import extract
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / 'sample.c'
+            path.write_text('#include <stdlib.h>\n'
+                            'void f(void) { int *p = malloc(sizeof(int)); int *q = p; '
+                            'if (q) { *q = 19; free(p); } }\n',
+                            encoding='utf-8')
+            literal_stores = {}
+            report = extract(path, 'f', trusted=True, literal_stores=literal_stores)
+            self.assertIn('[0] = 19;', emit(report, literal_stores))
+
     def test_null_and_alias_paths(self):
         blocks=[o.Block('entry',(o.Event('alloc','p',site='A',family='malloc'),),('ok','null')),o.Block('ok',(o.Event('assume_nonnull',src='p'),o.Event('copy','q','p'),o.Event('free',src='p',family='malloc'),o.Event('read',src='q'))),o.Block('null',(o.Event('assume_null',src='p'),))]
         r=o.analyze(blocks,'entry');self.assertIn('USE_AFTER_FREE',{x['code'] for x in r['diagnostics']});self.assertFalse(r['emission_authorized'])

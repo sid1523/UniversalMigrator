@@ -104,6 +104,13 @@ class SemanticTests(unittest.TestCase):
         self.assertTrue(s.analyze_ownership([o],[('a','a')])[0]['cycle'])
         good=s.AllocationFacts('a','new','delete',True,True,False,True,False,False,False,False,False,True,True,True,True)
         result=s.analyze_ownership([good])[0]; self.assertEqual(result['candidate'],'Box'); self.assertFalse(result['emission_authorized'])
+
+    def test_ownership_cycle_flags_only_cycle_members(self):
+        objects = [s.AllocationFacts(name) for name in ('tail', 'a', 'b', 'lead', 'self')]
+        edges = [('lead', 'a'), ('a', 'b'), ('b', 'a'), ('b', 'tail'), ('self', 'self')]
+        rows = s.analyze_ownership(objects, edges)
+        self.assertEqual([row['object_id'] for row in rows if row['cycle']], ['a', 'b', 'self'])
+
     def test_cases_deterministic(self):
         f=exprfn(typ=U); a=s.generate_cases(f,seed=3); self.assertEqual(a,s.generate_cases(f,seed=3)); self.assertIn({'a':U.hi,'b':U.hi},a)
     def test_project(self):

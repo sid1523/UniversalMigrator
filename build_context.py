@@ -18,10 +18,13 @@ STANDARDS = {
 }
 FLAGS = frozenset(('-O0', '-O1', '-O2', '-O3', '-Os', '-g', '-Wall', '-Wextra', '-Werror',
                    '-pedantic', '-pedantic-errors', '-fPIC', '-fpic', '-fPIE', '-fpie', '-pthread'))
+_NO_WARN_FLAG_RE = re.compile(r'-Wno-[A-Za-z0-9-]+')
+_COMPILER_TOOL_RE = re.compile(r'(clang\+\+|clang|gcc|g\+\+|cc|c\+\+)(?:-[0-9]+(?:\.[0-9]+)*)?')
+_DEFINE_RE = re.compile(r'[A-Za-z_][A-Za-z_0-9]*(?:=[A-Za-z_0-9+.-]+)?')
 
 
 def replay_flag(flag):
-    return flag in FLAGS or re.fullmatch(r'-Wno-[A-Za-z0-9-]+', flag) is not None
+    return flag in FLAGS or _NO_WARN_FLAG_RE.fullmatch(flag) is not None
 
 
 @dataclass(frozen=True)
@@ -70,10 +73,17 @@ def load(root, file, *, abi='LP64', database='compile_commands.json', external_d
     if (not isinstance(file,str) or not file or Path(file).anchor or not isinstance(database,str)
             or not database or (Path(database).anchor and not external_database)):
         raise s.SemanticError('COMPILE_DB_INVALID', 'project-relative source and database paths required')
-    root=Path(root).resolve(); path=(root/file).resolve(); db=(root/database).resolve()
+    root=Path(root).resolve(); path=(root/file).resolve(); db_raw=(root/database); db=db_raw.resolve()
     if not path.is_relative_to(root) or (not external_database and not db.is_relative_to(root)):
         raise s.SemanticError('PROJECT_PATH_ESCAPE',str(file))
-    data=db.read_bytes(); entries=parse_manifest(data.decode('utf-8-sig'))
+    from migration_io import is_linked
+    if not db.is_file() or is_linked(db_raw.lstat()):
+        raise s.SemanticError('COMPILE_DB_INVALID', 'compile database must be a regular unlinked file')
+    with db.open('rb') as stream:
+        data = stream.read(32 * 1024 * 1024 + 1)
+    if len(data) > 32 * 1024 * 1024:
+        raise s.SemanticError('COMPILE_DB_INVALID', 'compile database exceeds 32 MiB limit')
+    entries=parse_manifest(data.decode('utf-8-sig'))
     if not isinstance(entries,list): raise s.SemanticError('COMPILE_DB_INVALID','expected list')
     matches=[]
     for entry in entries:
@@ -87,7 +97,7 @@ def load(root, file, *, abi='LP64', database='compile_commands.json', external_d
     argv=_arguments(e)
     if not isinstance(argv,list) or not argv or any(not isinstance(x,str) or not x or '\x00' in x for x in argv): raise s.SemanticError('COMPILE_DB_INVALID','argv')
     tool=Path(argv[0]).name.removesuffix('.exe')
-    family=re.fullmatch(r'(clang\+\+|clang|gcc|g\+\+|cc|c\+\+)(?:-[0-9]+(?:\.[0-9]+)*)?',tool)
+    family=_COMPILER_TOOL_RE.fullmatch(tool)
     if not family: raise s.SemanticError('COMPILER_UNSUPPORTED',tool)
     lang='cpp' if family[1] in ('clang++','g++','c++') or path.suffix in ('.cpp','.cc','.cxx','.C') else 'c'
     # Require explicit exact standard: no guessing compiler defaults.
@@ -118,13 +128,19 @@ def load(root, file, *, abi='LP64', database='compile_commands.json', external_d
             if not p:
                 if i>=len(argv): raise s.SemanticError('COMPILE_DB_INVALID','missing system include')
                 p=argv[i]; i+=1
-            system_includes.append(str((directory/p).resolve()))
+            p_path = Path(p)
+            resolved = (directory/p_path).resolve()
+            if not p_path.is_absolute() and not resolved.is_relative_to(root):
+                raise s.SemanticError('PROJECT_PATH_ESCAPE', str(resolved))
+            if '..' in p_path.parts and not resolved.is_relative_to(root):
+                raise s.SemanticError('PROJECT_PATH_ESCAPE', str(resolved))
+            system_includes.append(str(resolved))
         elif a=='-D' or a.startswith('-D'):
             if a=='-D':
                 if i>=len(argv): raise s.SemanticError('COMPILE_DB_INVALID','missing define')
                 d=argv[i]; i+=1
             else: d=a[2:]
-            if not re.fullmatch(r'[A-Za-z][A-Za-z_0-9]*(?:=[A-Za-z_0-9+.-]+)?',d): raise s.SemanticError('DEFINE_UNSUPPORTED',d)
+            if not _DEFINE_RE.fullmatch(d): raise s.SemanticError('DEFINE_UNSUPPORTED',d)
             defines.append(d)
         elif not a.startswith('-') and (directory/a).resolve()==path: sources+=1
         else: raise s.SemanticError('COMPILE_FLAG_UNSUPPORTED',a)

@@ -19,7 +19,9 @@ jobs:
       - name: Fetch checksum-pinned inputs
         run: |
           mkdir -p benchmark-cache ci-results
-          docker run --rm -v "$PWD:/engine:ro" -v "$PWD/benchmark-cache:/archives" +            -e PYTHONPATH=/engine umig-ci python benchmarks/real_codebases/feedback.py +            /archives /tmp/fetch.json --network --fetch-only --jobs 4
+          docker run --rm -v "$PWD:/engine:ro" -v "$PWD/benchmark-cache:/archives" \
+            -e PYTHONPATH=/engine umig-ci python benchmarks/real_codebases/feedback.py \
+            /archives /tmp/fetch.json --network --fetch-only --jobs 4
       - name: Recheck under isolation
         run: bash benchmarks/real_codebases/isolated_linux.sh --container umig-ci . benchmark-cache > ci-results/results.json
       - name: Compare previous successful runs
@@ -29,9 +31,13 @@ jobs:
         run: |
           history=()
           mkdir -p corpus-history
-          for id in $(gh run list --workflow corpus.yml --branch "$DEFAULT_BRANCH" +              --status success --limit 12 --json databaseId --jq 'reverse | .[].databaseId'); do
-            gh run download "$id" --name pinned-corpus --dir "corpus-history/$id"
-            history+=("corpus-history/$id/results.json")
+          ids=$(gh run list --workflow corpus.yml --branch "$DEFAULT_BRANCH" \
+            --status success --limit 12 --json databaseId --jq 'reverse | .[].databaseId')
+          for id in $ids; do
+            if gh run download "$id" --name pinned-corpus --dir "corpus-history/$id" \
+                && [[ -f "corpus-history/$id/results.json" ]]; then
+              history+=("corpus-history/$id/results.json")
+            fi
           done
           python ci/corpus_trend.py ci-results/results.json ci-results/trend.svg "${history[@]}" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -40,6 +46,7 @@ jobs:
           name: pinned-corpus
           path: ci-results/
   publish-toolchain:
+    needs: recheck
     if: github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
     timeout-minutes: 25

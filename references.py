@@ -5,8 +5,11 @@ managed storage. No pointer arithmetic, casts, address comparison, null, or FFI.
 import math,re
 from brace import BraceParser,OPS,T
 from frontend import Unsupported
-from rich import TypedIR, falls_through, lowercase_boolean
+from universal_migrator.frontends.python import falls_through, lowercase_boolean
+from universal_migrator.ir.portable import TypedIR
 from advanced import L,V,B,Normalize,AdvancedEmit,pure_functions,require
+
+_FLOAT_LIT_RE = re.compile(r'(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
 
 class RefParser(BraceParser):
     def typ(self):
@@ -30,7 +33,7 @@ class RefParser(BraceParser):
         elif x.isdigit():
             left=self.native_integer(x)
         elif (limit:=self.native_integer_limit(x)) is not None:left=limit
-        elif re.fullmatch(r'(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?',x):
+        elif _FLOAT_LIT_RE.fullmatch(x):
             v=float(x);require(math.isfinite(v),'nonfinite literal');self.take('f64') if self.lang=='rust' else None;left=('literal','float',v)
         else:
             self.i-=1;n=self.name();left=('call',n,tuple(self.args())) if self.take('(') else V(n)
@@ -150,18 +153,62 @@ class RefParser(BraceParser):
         self.need(')');return a
 
 class RefIR(TypedIR):
+    @staticmethod
+    def _collect_addressed(nodes, source_sigs):
+        addressed = set()
+        def scan_expr(e):
+            if not isinstance(e, tuple) or not e:
+                return
+            k = e[0]
+            if k == 'address' and len(e) > 1 and isinstance(e[1], tuple) and e[1][0] == 'var':
+                addressed.add(e[1][1])
+            elif k == 'call':
+                sig = source_sigs.get(e[1])
+                if sig:
+                    for want, arg in zip(sig[0], e[2]):
+                        if want == 'alias' and isinstance(arg, tuple) and arg[0] == 'var':
+                            addressed.add(arg[1])
+                        scan_expr(arg)
+                    return
+            for part in e[1:]:
+                if isinstance(part, tuple):
+                    scan_expr(part)
+                elif isinstance(part, list):
+                    for item in part:
+                        scan_expr(item)
+        def scan_stmts(stmts):
+            for s in stmts:
+                if not isinstance(s, tuple) or not s:
+                    continue
+                k = s[0]
+                if k == 'decl' and s[2] == 'alias' and isinstance(s[3], tuple) and s[3][0] == 'var':
+                    addressed.add(s[3][1])
+                for part in s[1:]:
+                    if isinstance(part, list):
+                        scan_stmts(part)
+                    elif isinstance(part, tuple):
+                        if part and part[0] in ('decl', 'set'):
+                            scan_stmts([part])
+                        else:
+                            scan_expr(part)
+        scan_stmts(nodes)
+        return addressed
+
     def __init__(self,p):
         self.source_lang=p.lang;self.classes={'ref':None};self.callbacks=set();self.funcs=[];self.locals={};self.sigs={};self.source_sigs={};self.counter=0
         for n,a,t,b in p.funcs:
             require(n not in self.source_sigs and n!='entry' and t in ('int','float','bool'),'duplicate function or escaping reference return');require(len({x for x,_,_ in a})==len(a),'duplicate parameter');self.source_sigs[n]=(tuple(ty for _,ty,_ in a),t);self.sigs[n]=(tuple(self.erase(ty) for _,ty,_ in a),t)
         for n,a,t,b in p.funcs+[(None,[],None,p.main)]:
             self.declared={};self.used=set();self.depth=0;self.loop=0;self.entry=n is None;args=[];prefix=[];env={}
+            self.addressed=self._collect_addressed(b, self.source_sigs)
             for v,ty,m in a:
                 physical=self.fresh(v);self.used.add(v)
-                if ty=='int':
+                if ty=='int' and v in self.addressed:
                     incoming=self.fresh('param_'+v);args.append((incoming,'int'));self.declared[incoming]='int';self.declared[physical]='list';prefix.append(('set',physical,'list',('list',(V(incoming),))))
-                else:args.append((physical,self.erase(ty)));self.declared[physical]=self.erase(ty)
-                env[v]=(ty,physical,m,0)
+                    env[v]=('int',physical,m,0,True)
+                else:
+                    args.append((physical,self.erase(ty)));self.declared[physical]=self.erase(ty)
+                    env[v]=(ty,physical,m,0,ty=='alias')
             body,ret=self.block(b,env,t);require(n is None or ret,'missing return '+str(n));self.locals[n or 'entry']=self.declared.copy()
             if n:self.funcs.append((n,args,t,prefix+body))
             else:self.main=prefix+body
@@ -170,9 +217,9 @@ class RefIR(TypedIR):
     def fresh(self,n):self.counter+=1;return f'__mig_ref_{self.counter}_{n}'
     def lookup(self,n,env):require(n in env,'uninitialized or out-of-scope variable '+n);return env[n]
     def assign(self,n,e,env):
-        ty,p,mutable,d=self.lookup(n,env);require(mutable and not(self.source_lang=='rust' and ty=='ref'),'immutable or escaping reference assignment')
+        ty,p,mutable,d,boxed=self.lookup(n,env);require(mutable and not(self.source_lang=='rust' and ty=='ref'),'immutable or escaping reference assignment')
         t,v=self.expr(e,env);require(t==('int' if ty=='alias' else ty),'assignment type mismatch')
-        return ('store',p,L(0),v) if ty in ('int','alias') else ('set',p,self.erase(ty),v)
+        return ('store',p,L(0),v) if boxed else ('set',p,self.erase(ty),v)
     @staticmethod
     def loop_continues(body,update):
         """Run the current counted-loop update on continues owned by this loop."""
@@ -189,7 +236,7 @@ class RefIR(TypedIR):
         return any(RefIR.reads_name(part,name) for part in expression[1:] if isinstance(part,tuple))
     def lvalue(self,e,env):
         if e[0]=='var':
-            t,v,m,d=self.lookup(e[1],env);require(t in ('int','alias') and d==0,'address must refer to function-scope scalar');require(self.source_lang!='rust' or m,'mutable borrow requires mutable scalar');return V(v)
+            t,v,m,d,boxed=self.lookup(e[1],env);require(t in ('int','alias') and d==0 and boxed,'address must refer to function-scope scalar');require(self.source_lang!='rust' or m,'mutable borrow requires mutable scalar');return V(v)
         if e[0]=='deref':
             t,v=self.expr(e[1],env);require(t=='ref','dereference requires reference');return v
         raise Unsupported('address requires scalar lvalue')
@@ -202,13 +249,13 @@ class RefIR(TypedIR):
     def expr(self,e,env):
         k=e[0]
         if k=='var':
-            t,v,m,d=self.lookup(e[1],env);return ('int',('index',V(v),L(0))) if t in ('int','alias') else (t,V(v))
+            t,v,m,d,boxed=self.lookup(e[1],env);return ('int',('index',V(v),L(0))) if boxed else (t,V(v))
         if k=='address':return 'ref',self.lvalue(e[1],env)
         if k=='deref':
             t,v=self.expr(e[1],env);require(t=='ref','dereference requires pointer');return 'int',('index',v,L(0))
         if k=='call':
             n=e[1];sig=self.source_sigs.get(n);require(sig is not None and len(sig[0])==len(e[2]),'unknown function or arity mismatch '+n)
-            args=[];borrowed=[]
+            args=[]
             for want,a in zip(sig[0],e[2]):
                 require(not self.effectful(a),'nested effectful reference calls unsupported')
                 if want=='alias':v=self.lvalue(a,env)
@@ -216,7 +263,7 @@ class RefIR(TypedIR):
                     got,v=self.expr(a,env);require(got==want,'argument type mismatch')
                 if want=='ref' and self.source_lang=='rust':
                     # The portable subset admits only direct borrows/reborrows and a single mutable reference argument.
-                    require(len(e[2])==1 and a[0] in ('address','var'),'Rust mutable-borrow calls must have one argument');borrowed.append(v)
+                    require(len(e[2])==1 and a[0] in ('address','var'),'Rust mutable-borrow calls must have one argument')
                 args.append(v)
             return sig[1],('call',n,tuple(args))
         if k=='binary' and self.source_lang in ('c','cpp') and e[1] in ('and','or'):
@@ -243,10 +290,14 @@ class RefIR(TypedIR):
                     if ann=='alias':t='alias';v=self.lvalue(e,env)
                     else:t,v=self.expr(e,env);require(ann is None or t==ann,'initializer type mismatch')
                     ann=t
-                    require(not (self.source_lang=='rust' and t=='ref'),'stored Rust borrow unsupported');env[n]=(ann,p,m,self.depth);physical='list' if ann=='int' else self.erase(ann);self.declared[p]=physical;out.append(('set',p,physical,('list',(v,)) if ann=='int' else v))
+                    require(not (self.source_lang=='rust' and t=='ref'),'stored Rust borrow unsupported')
+                    boxed_int=ann=='int' and n in self.addressed and self.depth==0
+                    boxed=ann=='alias' or boxed_int
+                    env[n]=(ann,p,m,self.depth,boxed)
+                    physical='list' if boxed_int else self.erase(ann);self.declared[p]=physical;out.append(('set',p,physical,('list',(v,)) if boxed_int else v))
                 else:out.append(self.assign(n,e,env))
             elif k=='derefset':
-                ty,p,m,d=self.lookup(s[1],env);require(ty=='ref','dereference assignment requires pointer');t,v=self.expr(s[2],env);require(t=='int' and not self.effectful(s[2]),'pointer write requires scalar effect-free RHS');out.append(('store',p,L(0),v))
+                ty,p,m,d,_=self.lookup(s[1],env);require(ty=='ref','dereference assignment requires pointer');t,v=self.expr(s[2],env);require(t=='int' and not self.effectful(s[2]),'pointer write requires scalar effect-free RHS');out.append(('store',p,L(0),v))
             elif k=='effect':
                 t,v=self.expr(s[1],env);p=self.fresh('discard');self.declared[p]=t;out.append(('set',p,t,v))
             elif k in ('return','print','write'):
@@ -271,7 +322,7 @@ class RefIR(TypedIR):
                     if initial[0]=='decl':
                         require((n not in self.used or n in loop_env) and n not in self.sigs,'duplicate or shadowed declaration '+n);self.used.add(n)
                         t,v=self.expr(e,loop_env);require(t==ann,'initializer type mismatch')
-                        p=self.fresh(n);loop_env[n]=(ann,p,m,self.depth);self.declared[p]='list';out.append(('set',p,'list',('list',(v,))))
+                        p=self.fresh(n);loop_env[n]=(ann,p,m,self.depth,False);self.declared[p]='int';out.append(('set',p,'int',v))
                     else:out.append(self.assign(n,e,loop_env))
                 if condition is None:cond=L(True)
                 else:
@@ -289,9 +340,9 @@ class RefIR(TypedIR):
                         require(n not in self.sigs,'C++ for variable shadows a function '+n)
                         require(not self.reads_name(e,n),'self-referential C++ for initializer is unsupported')
                         t,v=self.expr(e,loop_env);require(t==ann,'initializer type mismatch')
-                        p=self.fresh(n);loop_env[n]=(ann,p,m,self.depth)
-                        physical='list' if ann=='int' else self.erase(ann);self.declared[p]=physical
-                        out.append(('set',p,physical,('list',(v,)) if ann=='int' else v))
+                        p=self.fresh(n);loop_env[n]=(ann,p,m,self.depth,False)
+                        physical=self.erase(ann);self.declared[p]=physical
+                        out.append(('set',p,physical,v))
                     else:out.append(self.assign(n,e,loop_env))
                 if condition is None:cond=L(True)
                 else:
@@ -316,13 +367,13 @@ class RefIR(TypedIR):
                 start_name=self.fresh('rust_range_start');self.declared[start_name]='int'
                 end_name=self.fresh('rust_range_end');self.declared[end_name]='int'
                 counter_name=self.fresh('rust_range_next');self.declared[counter_name]='int'
-                item_name=self.fresh(n);self.declared[item_name]='list'
+                item_name=self.fresh(n);self.declared[item_name]='int'
                 # Separate assignments preserve left-to-right, once-only bound evaluation.
                 out.append(('set',start_name,'int',start_value))
                 out.append(('set',end_name,'int',end_value))
                 out.append(('set',counter_name,'int',V(start_name)))
-                out.append(('set',item_name,'list',('list',(V(counter_name),))))
-                loop_env=env.copy();loop_env[n]=('int',item_name,mutable,self.depth)
+                out.append(('set',item_name,'int',V(counter_name)))
+                loop_env=env.copy();loop_env[n]=('int',item_name,mutable,self.depth,False)
                 self.loop+=1
                 loop_body,_=self.block(body,loop_env,ret_type)
                 self.loop-=1
@@ -331,7 +382,7 @@ class RefIR(TypedIR):
                 update=[('if',typed('==',V(counter_name),V(end_name),'bool'),[('break',)],
                          [('set',counter_name,'int',increment)])]
                 if not inclusive:update=[('set',counter_name,'int',increment)]
-                loop_body.insert(0,('store',item_name,L(0),V(counter_name)))
+                loop_body=[('set',item_name,'int',V(counter_name)), *loop_body]
                 loop_body=self.loop_continues(loop_body,update)
                 if falls_through(loop_body):loop_body.extend(update)
                 operator='<=' if inclusive else '<'

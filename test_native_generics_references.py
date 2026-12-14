@@ -57,10 +57,23 @@ def rejects():
 
 def main(argv=None):
     report_destination = report_path(argv)
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        a=list(pool.map(generic,[(s,t) for s in SOURCES for t in TEST_LANGS]));b=list(pool.map(workspace,[(s,t) for s in ('python','c','cpp') for t in TEST_LANGS]))
+    from test_migrator import _DEFAULT_WORKERS
+    with ThreadPoolExecutor(max_workers=_DEFAULT_WORKERS) as pool:
+        a_fut = pool.map(generic, [(s, t) for s in SOURCES for t in TEST_LANGS])
+        b_fut = pool.map(workspace, [(s, t) for s in ('python', 'c', 'cpp') for t in TEST_LANGS])
+        a = list(a_fut); b = list(b_fut)
     report={'generics':a,'discovery':b,'rejections':rejects()};save_test_report(report_destination, report)
     for k,rows in report.items():
         print(k,{s:sum(r['status']==s for r in rows) for s in ('pass','fail','skip')},flush=True);[print(r) for r in rows if r['status']=='fail']
     return int(any(r['status']=='fail' for rows in report.values() for r in rows))
+
+
+import unittest as _unittest
+
+
+class NativeGenericsReferencesTests(_unittest.TestCase):
+    def test_native_generics_and_workspace_discovery(self):
+        self.assertEqual(main([]), 0)
+
+
 if __name__=='__main__':sys.exit(main())

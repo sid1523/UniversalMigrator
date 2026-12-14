@@ -53,7 +53,7 @@ def compare(before,after):
         x,y=old.get(t),new.get(t)
         status='added' if x is None else 'removed' if y is None else 'affected' if x['input_fingerprint']!=y['input_fingerprint'] else 'unchanged_evidence'
         closure=set((x or {}).get('closure_nodes',[]))|set((y or {}).get('closure_nodes',[]))|{'repository'}
-        targets.append({'target':t,'status':status,'changed_evidence':sorted(closure&(changed_nodes|scoped[t]))})
+        targets.append({'target':t,'status':status,'changed_evidence':sorted((closure&changed_nodes)|(closure&scoped[t]))})
     return {'schema':'repository-impact-v1','before':before['digest'],'after':after['digest'],'added_nodes':added,'removed_nodes':removed,'changed_nodes':changed,'targets':targets,'scope':'candidate graph only; unchanged evidence is not build or behavioral equivalence'}
 
 

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from migrator import LANGS, translate_legacy, Unsupported
-from test_migrator import available, execute
+from test_migrator import available, execute, execute_many
 from portable_regex import compile_fullmatch
 from rich import translate_modules
 from discover import migrate_discovered
@@ -111,12 +111,20 @@ print(second(False, 9))
 
 class RoundThree(unittest.TestCase):
     def differential(self, source, *, expected=None, **options):
-        expected=execute('python',source) if expected is None else expected
+        jobs = [('ref', 'python', source)] if expected is None else []
         for target in LANGS:
             with self.subTest(target=target):
-                code=translate_legacy(source,'python',target,**options)
-                self.assertEqual(code,translate_legacy(source,'python',target,**options))
-                if available(target): self.assertEqual(execute(target,code),expected)
+                code = translate_legacy(source, 'python', target, **options)
+                self.assertEqual(code, translate_legacy(source, 'python', target, **options))
+                if available(target):
+                    jobs.append((target, target, code))
+        results = execute_many(jobs)
+        if expected is None:
+            expected = results['ref']
+        for target, actual in results.items():
+            if target != 'ref':
+                with self.subTest(target=target):
+                    self.assertEqual(actual, expected)
     def test_dynamic_json(self): self.differential(JSON_SOURCE,rich=True)
     def test_csv_and_bisect(self): self.differential(CSV_SOURCE,rich=True)
     def test_stepped_ranges(self):
@@ -140,9 +148,14 @@ class RoundThree(unittest.TestCase):
         self.differential('from re import fullmatch\nprint(fullmatch("(ab|c){2,3}","abcab") is not None)\n',rich=True)
     def test_module_bindings(self):
         sources={'main':'import helper as h\nprint(h.f(8))\n','helper':'from math import gcd\ndef f(x: int) -> int:\n    return gcd(x,12)\n'}
+        jobs = []
         for target in LANGS:
             code=translate_modules(sources,'main',target)
-            if available(target): self.assertEqual(execute(target,code),'4\n')
+            if available(target):
+                jobs.append((target, target, code))
+        for target, actual in execute_many(jobs).items():
+            with self.subTest(target=target):
+                self.assertEqual(actual, '4\n')
         with tempfile.TemporaryDirectory() as d:
             root=Path(d)/'source';root.mkdir();(root/'pkg').mkdir();(root/'pkg'/'__init__.py').write_text('')
             (root/'main.py').write_text('import pkg.helper as h\nprint(h.f(18))\n')

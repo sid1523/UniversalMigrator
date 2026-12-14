@@ -17,32 +17,58 @@ class Token:
     kind: int | None = None
 
 TOKEN = re.compile(r'''[ \t]+|[A-Za-z_][A-Za-z_0-9]*|[0-9]+|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|==|!=|<=|>=|&&|\|\||->|::|//|[+*/%<>=!.,:;(){}\[\]&-]''')
+_C_INCLUDE_RE = re.compile(r'\s*#\s*include\s*<(stdint\.h|inttypes\.h|stdio\.h|cstdint|cinttypes|cstdio|iostream)>\s*')
+_IDENT_FULL_RE = re.compile(r'[A-Za-z_][A-Za-z_0-9]*')
+_UNSUPPORTED_IDENT_WORDS = frozenset({
+    'if', 'else', 'while', 'break', 'continue', 'return', 'print', 'def', 'pass',
+    'int', 'long', 'i64', 'int64_t', 'fn', 'static', 'true', 'false', 'True', 'False',
+    'and', 'or', 'not', 'mut', 'let', 'class', 'public', 'void', 'System', 'printf', 'println', 'std',
+})
+_PY_OPENING = {'(': ')', '[': ']', '{': '}'}
+_PY_CLOSING = frozenset(_PY_OPENING.values())
+_PY_MARKERS = {
+    python_token.NEWLINE: '<nl>', python_token.INDENT: '<indent>',
+    python_token.DEDENT: '<dedent>', python_token.ENDMARKER: '<eof>',
+}
+_PY_INTERP_START = frozenset(
+    k for k in (getattr(python_token, 'FSTRING_START', None), getattr(python_token, 'TSTRING_START', None))
+    if k is not None
+)
+_PY_INTERP_END = frozenset(
+    k for k in (getattr(python_token, 'FSTRING_END', None), getattr(python_token, 'TSTRING_END', None))
+    if k is not None
+)
+_PY_SKIP_KINDS = frozenset((python_token.NL, python_token.COMMENT))
+_PY_LANG_TYPES = {'python': 'int', 'c': 'int64_t', 'cpp': 'int64_t', 'java': 'long', 'rust': 'i64'}
+
 
 def lex_python(text):
     """Use Python's lexical rules, leaving subset validation to the parser."""
-    text = text.replace('\r\n', '\n').replace('\r', '\n')
+    if '\r' in text:
+        text = text.replace('\r\n', '\n').replace('\r', '\n')
     lines = text.split('\n')
     tokens = []
-    opening = {'(': ')', '[': ']', '{': '}'}
+    append = tokens.append
+    opening = _PY_OPENING
+    closing = _PY_CLOSING
+    markers = _PY_MARKERS
+    interp_start = _PY_INTERP_START
+    interp_end = _PY_INTERP_END
+    skip_kinds = _PY_SKIP_KINDS
     delimiters = []
     interpolation_depth = 0
     interpolation_start = None
     at_statement_start = True
-    markers = {
-        python_token.NEWLINE: '<nl>', python_token.INDENT: '<indent>',
-        python_token.DEDENT: '<dedent>', python_token.ENDMARKER: '<eof>',
-    }
     try:
         for part in tokenize.generate_tokens(StringIO(text).readline):
             kind, raw, (line, col), (end_line, end_col), _ = part
-            token_name = python_token.tok_name[kind]
-            if token_name in ('FSTRING_START', 'TSTRING_START'):
+            if kind in interp_start:
                 if interpolation_depth == 0:
                     interpolation_start = (line, col)
                 interpolation_depth += 1
                 continue
             if interpolation_depth:
-                if token_name not in ('FSTRING_END', 'TSTRING_END'):
+                if kind not in interp_end:
                     continue
                 interpolation_depth -= 1
                 if interpolation_depth:
@@ -54,7 +80,7 @@ def lex_python(text):
                     raw = '\n'.join((lines[line - 1][col:], *lines[line:end_line - 1],
                                      lines[end_line - 1][:end_col]))
                 kind = python_token.STRING
-            if kind in (python_token.NL, python_token.COMMENT):
+            if kind in skip_kinds:
                 continue
             if kind == python_token.ERRORTOKEN:
                 if raw.isspace():
@@ -62,21 +88,23 @@ def lex_python(text):
                 if raw == '\\':
                     raise Unsupported(f'line {line}:{col + 1}: unexpected character after line continuation')
                 raise Unsupported(f'line {line}:{col + 1}: unsupported character {raw!r}')
-            symbol = markers.get(kind, raw)
-            if kind not in markers:
+            symbol = markers.get(kind)
+            if symbol is None:
+                symbol = raw
                 if at_statement_start and '\t' in lines[line - 1][:col]:
                     raise Unsupported(f'line {line}: only space indentation is supported')
                 at_statement_start = False
             elif kind == python_token.NEWLINE:
                 at_statement_start = True
             out = Token(symbol, line, col + 1, end_col + 1, kind)
-            if kind == python_token.OP and symbol in opening:
-                delimiters.append(out)
-            elif kind == python_token.OP and symbol in opening.values():
-                if not delimiters or opening[delimiters[-1].text] != symbol:
-                    raise Unsupported(f'line {line}:{col + 1}: unmatched closing delimiter {symbol!r}')
-                delimiters.pop()
-            tokens.append(out)
+            if kind == python_token.OP:
+                if symbol in opening:
+                    delimiters.append(out)
+                elif symbol in closing:
+                    if not delimiters or opening[delimiters[-1].text] != symbol:
+                        raise Unsupported(f'line {line}:{col + 1}: unmatched closing delimiter {symbol!r}')
+                    delimiters.pop()
+            append(out)
     except tokenize.TokenError as error:
         message, (line, col) = error.args
         if 'multi-line statement' in message and not delimiters:
@@ -125,7 +153,7 @@ def lex(text, lang):
     out=[]; lines=text.splitlines()
     for line, raw in enumerate(lines,1):
         if lang in ('c','cpp') and raw.lstrip().startswith('#'):
-            if not re.fullmatch(r'\s*#\s*include\s*<(stdint\.h|inttypes\.h|stdio\.h|cstdint|cinttypes|cstdio|iostream)>\s*',raw): raise Unsupported(f'line {line}: unsupported preprocessor directive')
+            if not _C_INCLUDE_RE.fullmatch(raw): raise Unsupported(f'line {line}: unsupported preprocessor directive')
             continue
         pos=0
         while pos<len(raw):
@@ -162,15 +190,15 @@ _PYTHON_OPERATORS = {
 class Parser:
     def __init__(self,text,lang):
         self.source=text;self.lang=lang;self.py=lang=='python';self.funcs=[];self.main=None;self.cmain=False
-        self._tokens=None if self.py else lex(text,lang);self.i=0
-    @property
-    def tokens(self):
-        if self._tokens is None:
-            self._tokens=lex(self.source,self.lang)
-        return self._tokens
-    @tokens.setter
-    def tokens(self, value):
-        self._tokens=value
+        self.i=0
+        if not self.py:
+            self.tokens=lex(text,lang)
+    def __getattr__(self, name):
+        if name == 'tokens':
+            tokens = lex(self.source, self.lang)
+            self.tokens = tokens
+            return tokens
+        raise AttributeError(f'{type(self).__name__!r} object has no attribute {name!r}')
     def peek(self):return self.tokens[self.i].text
     def err(self,msg):raise Unsupported(f'line {self.tokens[self.i].line}:{self.tokens[self.i].col}: {msg} (at {self.peek()!r})')
     def pop(self):
@@ -185,11 +213,11 @@ class Parser:
     def name(self):
         x=self.peek()
         if self.py and (keyword.iskeyword(x) or x=='__name__'):self.err('unsupported identifier')
-        if (not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*',x)
-                or x in {'if','else','while','break','continue','return','print','def','pass','int','long','i64','int64_t','fn','static','true','false','True','False','and','or','not','mut','let','class','public','void','System','printf','println','std'}
+        if (not _IDENT_FULL_RE.fullmatch(x)
+                or x in _UNSUPPORTED_IDENT_WORDS
                 or (x=='main' and not self.py)):self.err('unsupported identifier')
         return self.pop()
-    def typ(self):self.need({'python':'int','c':'int64_t','cpp':'int64_t','java':'long','rust':'i64'}[self.lang])
+    def typ(self):self.need(_PY_LANG_TYPES[self.lang])
     def expr(self,minimum=0):
         x=self.peek()
         if x in ('-','!','not'):

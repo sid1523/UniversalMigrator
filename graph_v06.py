@@ -151,15 +151,12 @@ class GraphMixin:
                     out.append(p+f'rec_frame.set({self.graph_roots[s[1]]},v_{s[1]});');out.append(p+'rec_gc_tick();')
         return out or ([p+'pass'] if self.py else [])
     def c_managed_runtime(self):
-        from advanced import C_MANAGED_HEAD, C_MANAGED_SWEEP, C_MANAGED_TAIL
+        from universal_migrator.emit.managed_runtime import C_MANAGED_HEAD, C_MANAGED_SWEEP, C_MANAGED_TAIL
         return C_REC+C_MANAGED_HEAD+C_RELEASE+C_MANAGED_SWEEP+C_GC+C_MANAGED_TAIL+C_FUN
 
-    def render(self,ir):
-        code=super().render(ir)
+    def runtime_helpers(self):
+        base = super().runtime_helpers()
         if self.c:
-            return code
-        if self.j:pos=code.index('\n    static boolean truth');fun=JAVA_FUN
-        elif self.cs:pos=code.index('\n    private static bool truth');fun=CSHARP_FUN
-        elif self.r:pos=code.index('\ntype Arr =');fun=RUST_FUN
-        else:pos=0;fun=PY_FUN
-        return code[:pos]+fun+code[pos:]
+            return base
+        extra = JAVA_FUN if self.j else CSHARP_FUN if self.cs else RUST_FUN if self.r else PY_FUN
+        return base + extra

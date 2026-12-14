@@ -194,12 +194,25 @@ def rejection():
 
 def main(argv=None):
     report_destination = report_path(argv)
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        rows=list(pool.map(case,[(n,t) for n in CASES for t in TEST_LANGS]));gc=list(pool.map(stress,['c','cpp']))
+    from test_migrator import _DEFAULT_WORKERS
+    with ThreadPoolExecutor(max_workers=_DEFAULT_WORKERS) as pool:
+        rows_fut = pool.map(case, [(n, t) for n in CASES for t in TEST_LANGS])
+        gc_fut = pool.map(stress, ['c', 'cpp'])
+        rows = list(rows_fut); gc = list(gc_fut)
     report={'migrations':rows,'cyclic_gc':gc,'rejections':rejection()};save_test_report(report_destination, report)
     for k,v in report.items():
         print(k,{s:sum(r['status']==s for r in v) for s in ('pass','fail','skip')},flush=True)
         for r in v:
             if r['status']=='fail':print(r,flush=True)
     return int(any(r['status']=='fail' for v in report.values() for r in v))
+
+
+import unittest as _unittest
+
+
+class ManagedGraphExceptionTests(_unittest.TestCase):
+    def test_managed_graphs_exceptions_and_cyclic_gc(self):
+        self.assertEqual(main([]), 0)
+
+
 if __name__=='__main__':sys.exit(main())

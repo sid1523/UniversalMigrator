@@ -88,5 +88,13 @@ public class Program {
     print('C# parser and emitter regressions passed')
 
 
+import unittest as _unittest
+
+
+class CSharpTests(_unittest.TestCase):
+    def test_csharp_parser_and_emitter_regressions(self):
+        main()
+
+
 if __name__ == '__main__':
     main()

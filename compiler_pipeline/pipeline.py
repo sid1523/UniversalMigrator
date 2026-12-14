@@ -21,8 +21,9 @@ class PassManager:
         self.active = set()
         self.executed = []
 
-    def require(self, name, program):
-        key = (name, core.semantic_digest(program))
+    def require(self, name, program, *, _digest=None):
+        program_digest = _digest if _digest is not None else core.semantic_digest(program)
+        key = (name, program_digest)
         if key in self.cache:
             return self.cache[key]
         if key in self.active:
@@ -30,7 +31,7 @@ class PassManager:
         self.active.add(key)
         try:
             p = self.passes[name]
-            dependencies = {d: self.require(d, program) for d in p.dependencies}
+            dependencies = {d: self.require(d, program, _digest=program_digest) for d in p.dependencies}
             self.cache[key] = p.run(program, dependencies)
             self.executed.append(name)
             return self.cache[key]
@@ -62,12 +63,14 @@ def invalidated(previous, current):
     return sorted(changed)
 
 
-def analyze(program):
-    manager = PassManager((Pass('mir', (), lambda p, _: mir.summarize(p)),
+def analyze(program, *, loop_blocks=None):
+    program_digest = core.semantic_digest(program)
+    manager = PassManager((Pass('mir', (), lambda p, _: mir.summarize(p, loop_blocks=loop_blocks)),
                            Pass('dependencies', ('mir',), dependency_graph),
-                           Pass('intervals', ('mir',), lambda p,d: {n: intervals.analyze(f) for n,f in d['mir']['functions'].items()})))
-    graph = manager.require('dependencies', program)
-    report = manager.require('mir', program)
-    ranges = manager.require('intervals', program)
+                           Pass('intervals', ('mir',), lambda p,d: {n: intervals.analyze(f, _validate=False) for n,f in d['mir']['functions'].items()})))
+    graph = manager.require('dependencies', program, _digest=program_digest)
+    report = manager.require('mir', program, _digest=program_digest)
+    ranges = manager.require('intervals', program, _digest=program_digest)
     return {'intervals': ranges, 'mir': report, 'dependencies': graph, 'passes': manager.executed,
-            'hir_digest': core.semantic_digest(program), 'mir_digest': core.digest(report), 'role': 'validated analysis sidecar; structured HIR remains emission input'}
+            'hir_digest': program_digest, 'mir_digest': core.digest(report),
+            'role': 'validated control flow, call graph and intervals for structured native emission'}

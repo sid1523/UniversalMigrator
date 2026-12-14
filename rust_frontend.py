@@ -11,21 +11,113 @@ try:
 except ImportError:
     import semantic_core as s
 
-_TOKEN=re.compile(r'\s+|//[^\n]*|[A-Za-z_][A-Za-z_0-9]*|[0-9]+(?:[iu](?:128|64|32|16|8))?|->|==|!=|<=|>=|<<|>>|&&|\|\||\+=|-=|\*=|/=|%=|[{}():;,=+*/%&|^.!<>-]')
+_SIMPLE_TOKEN=re.compile(r'[A-Za-z_][A-Za-z_0-9]*|[0-9]+(?:[iu](?:128|64|32|16|8))?|::|\.\.=|\.\.|=>|->|==|!=|<=|>=|<<|>>|&&|\|\||\+=|-=|\*=|/=|%=|[{}()\[\]:;,=+*/%&|^.!<>?#@-]')
+_RAW_STR_RE = re.compile(r'b?r(#*)"')
+_CHAR_LIT_RE = re.compile(r"'(?:[^'\\\n]|\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.))'")
+_LIFETIME_RE = re.compile(r"'[A-Za-z_][A-Za-z_0-9]*")
+_INT_LIT_RE = re.compile(r'([0-9]+)([iu](?:128|64|32|16|8))')
+_WRAPPING_BIN_RE = re.compile(r'(wrapping|saturating)_(add|sub|mul)')
+_WRAPPING_UN_RE = re.compile(r'(wrapping|saturating)_(neg|abs)')
 _TYPES={f'{c}{w}':s.IntegerType(w,c=='i') for c in 'iu' for w in (8,16,32,64,128)}
 _PREC={'||':1,'&&':2,'==':3,'!=':3,'<':3,'<=':3,'>':3,'>=':3,'|':4,'^':5,'&':6,'<<':7,'>>':7,'+':8,'-':8,'*':9,'/':9,'%':9,'as':10}
 _OPS={v:k for k,v in {**s.OPS,**s.CMP,**s.BIT,**s.SHIFTS}.items()}
 
+
+def _lex_rust(text, fail):
+    tokens = []
+    pos = 0
+    length = len(text)
+    while pos < length:
+        ch = text[pos]
+        if ch.isspace():
+            pos += 1
+            continue
+        if text.startswith('//', pos):
+            end = text.find('\n', pos)
+            pos = length if end < 0 else end + 1
+            continue
+        if text.startswith('/*', pos):
+            depth = 1
+            pos += 2
+            while pos < length and depth:
+                if text.startswith('/*', pos):
+                    depth += 1
+                    pos += 2
+                elif text.startswith('*/', pos):
+                    depth -= 1
+                    pos += 2
+                else:
+                    pos += 1
+            if depth:
+                fail('unterminated Rust block comment')
+            continue
+        # Raw strings: r"...", r#"..."#, br#"..."# (O(1) char-guarded match without slicing)
+        if ch in ('r', 'b') and (raw := _RAW_STR_RE.match(text, pos)):
+            hashes = raw.group(1)
+            start = pos
+            pos = raw.end()
+            closing = '"' + hashes
+            end = text.find(closing, pos)
+            if end < 0:
+                fail('unterminated Rust raw string')
+            pos = end + len(closing)
+            tokens.append(('<string>', start, pos))
+            continue
+        # Byte/normal string literals: "..." or b"..."
+        if ch == '"' or (ch == 'b' and pos + 1 < length and text[pos + 1] == '"'):
+            start = pos
+            pos += 2 if ch == 'b' else 1
+            while pos < length and text[pos] != '"':
+                if text[pos] == '\\':
+                    pos += 2
+                else:
+                    pos += 1
+            if pos >= length:
+                fail('unterminated Rust string literal')
+            pos += 1
+            tokens.append(('<string>', start, pos))
+            continue
+        # Byte/char literals or lifetimes: 'a', '\n', b'x', 'static
+        if ch == "'" or (ch == 'b' and pos + 1 < length and text[pos + 1] == "'"):
+            start = pos
+            if ch == 'b':
+                pos += 1
+            char_match = _CHAR_LIT_RE.match(text, pos)
+            if char_match:
+                pos = char_match.end()
+                tokens.append(('<char>', start, pos))
+                continue
+            life_match = _LIFETIME_RE.match(text, pos) if ch == "'" else None
+            if life_match:
+                pos = life_match.end()
+                tokens.append(('<lifetime>', start, pos))
+                continue
+            fail('unsupported token at character ' + str(start))
+        m = _SIMPLE_TOKEN.match(text, pos)
+        if not m:
+            fail('unsupported token at character ' + str(pos))
+        tokens.append((m.group(), m.start(), m.end()))
+        pos = m.end()
+    tokens.append(('<eof>', length, length))
+    return tokens
+
+
 class Parser:
     def __init__(self,path,text,profile,bounds):
         self.path,self.text,self.profile,self.bounds=path,text,profile,bounds
-        self.tokens=[]; pos=0
-        while pos<len(text):
-            m=_TOKEN.match(text,pos)
-            if not m: self.fail('unsupported token at character '+str(pos))
-            v=m.group(); pos=m.end()
-            if not v.isspace() and not v.startswith('//'): self.tokens.append((v,m.start(),m.end()))
-        self.tokens.append(('<eof>',len(text),len(text))); self.i=0
+        self._is_ascii = text.isascii()
+        if not self._is_ascii:
+            offsets = [0] * (len(text) + 1)
+            acc = 0
+            for idx, ch in enumerate(text):
+                acc += len(ch.encode('utf-8'))
+                offsets[idx + 1] = acc
+            self._byte_offsets = offsets
+        else:
+            self._byte_offsets = None
+        self.tokens=_lex_rust(text, self.fail)
+        self.i=0
+        self.let_counter=0
         if len(self.tokens)>20000: self.fail('token limit exceeded')
     def fail(self,msg): raise s.SemanticError('RUST_SUBSET_UNSUPPORTED',msg)
     def peek(self): return self.tokens[self.i][0]
@@ -42,9 +134,11 @@ class Parser:
         return _TYPES[v]
     def span(self,start):
         a=self.tokens[start][1]; b=self.tokens[self.i-1][2]
-        return s.Span(str(self.path),len(self.text[:a].encode()),len(self.text[:b].encode()))
+        if self._is_ascii:
+            return s.Span(str(self.path), a, b)
+        return s.Span(str(self.path), self._byte_offsets[a], self._byte_offsets[b])
     def literal(self,negative=False):
-        tok=self.take(); m=re.fullmatch(r'([0-9]+)([iu](?:128|64|32|16|8))',tok)
+        tok=self.take(); m=_INT_LIT_RE.fullmatch(tok)
         if not m: self.fail('integer literal must carry explicit type suffix: '+tok)
         v=int(m[1]); t=_TYPES[m[2]]
         if negative:
@@ -112,48 +206,81 @@ class Parser:
                 if boolean: self.fail('integer operands required')
                 left=s.Expr(kind,left.type,(left,rhs),span=self.span(start)); boolean=False
         return left,boolean
+    def _fresh_let(self, prefix, env):
+        while True:
+            self.let_counter += 1
+            candidate = f'um_rs_{prefix}_{self.let_counter}'
+            if candidate not in env:
+                return candidate
+
+    def _skip_balanced(self, open_tok, close_tok):
+        self.take(open_tok)
+        depth = 1
+        while depth:
+            token = self.take()
+            depth += (token == open_tok) - (token == close_tok)
+
+    def _skip_attributes(self):
+        skipped = False
+        while self.peek() == '#':
+            skipped = True
+            self.take('#')
+            self.accept('!')
+            self._skip_balanced('[', ']')
+        return skipped
+
+    def _skip_item_body(self):
+        while self.peek() not in ('{', ';', '<eof>'):
+            if self.peek() == '(':
+                self._skip_balanced('(', ')')
+            elif self.peek() == '[':
+                self._skip_balanced('[', ']')
+            else:
+                self.take()
+        if self.peek() == '{':
+            self._skip_balanced('{', '}')
+        elif self.peek() == ';':
+            self.take(';')
+
     def integer_method(self, left, method, env, start):
         t=left.type
         zero=s.Expr('literal',t,value=0)
         def cmp(op,a,b): return s.Expr(op,s.BOOL,(a,b))
         def choose(c,a,b): return s.Expr('select',t,(c,a,b),span=self.span(start))
-        def negate(mode):
+        def negate(target_expr, mode):
             sem=s.IntegerSemantics(t,s.OverflowMode(mode),invalid_division='panic')
-            return s.Expr('sub',t,(zero,left),span=self.span(start),semantics=sem)
-        def bound_reuse(*nodes):
-            # Existing core expressions are trees at validation/lowering time.
-            # Limit the added duplication of pure receiver/argument expressions.
-            pending=list(nodes); count=0
-            while pending:
-                node=pending.pop();count+=1
-                if count>1024:self.fail('integer method expression expansion limit')
-                pending.extend(node.args)
+            return s.Expr('sub',t,(zero,target_expr),span=self.span(start),semantics=sem)
+        def let_bind(prefix, expr_node, builder):
+            if expr_node.kind in ('literal', 'parameter'):
+                return builder(expr_node)
+            name = self._fresh_let(prefix, env)
+            ref = s.Expr('parameter', expr_node.type, value=name)
+            return s.Expr('let', t, (expr_node, builder(ref)), value=name, span=self.span(start))
         self.take('(')
-        binary=re.fullmatch(r'(wrapping|saturating)_(add|sub|mul)',method)
-        unary=re.fullmatch(r'(wrapping|saturating)_(neg|abs)',method)
+        binary=_WRAPPING_BIN_RE.fullmatch(method)
+        unary=_WRAPPING_UN_RE.fullmatch(method)
         if binary or method in ('min','max'):
             rhs,rb=self.expression(env);self.take(')')
             if rb or rhs.type!=t:self.fail('method argument type mismatch')
             if binary:
                 sem=s.IntegerSemantics(t,s.OverflowMode(binary[1]),invalid_division='panic')
                 return s.Expr(binary[2],t,(left,rhs),span=self.span(start),semantics=sem),False
-            bound_reuse(left,rhs)
-            return choose(cmp('le' if method=='min' else 'ge',left,rhs),left,rhs),False
+            op = 'le' if method == 'min' else 'ge'
+            return let_bind('lhs', left, lambda l: let_bind('rhs', rhs, lambda r: choose(cmp(op, l, r), l, r))), False
         if unary:
             self.take(')')
             if not t.signed and (unary[2]=='abs' or unary[1]=='saturating'):
                 self.fail('method requires a signed integer')
-            neg=negate(unary[1])
-            if unary[2]=='neg':return neg,False
-            bound_reuse(left)
-            return choose(cmp('lt',left,zero),neg,left),False
+            if unary[2]=='neg':return negate(left, unary[1]),False
+            return let_bind('abs', left, lambda l: choose(cmp('lt', l, zero), negate(l, unary[1]), l)), False
         if method in ('is_positive','is_negative','signum'):
             self.take(')')
             if not t.signed:self.fail('method requires a signed integer')
             if method!='signum':return cmp('gt' if method=='is_positive' else 'lt',left,zero),True
-            bound_reuse(left)
-            return choose(cmp('lt',left,zero),s.Expr('literal',t,value=-1),
-                          choose(cmp('gt',left,zero),s.Expr('literal',t,value=1),zero)),False
+            return let_bind('sgn', left, lambda l: choose(
+                cmp('lt', l, zero), s.Expr('literal', t, value=-1),
+                choose(cmp('gt', l, zero), s.Expr('literal', t, value=1), zero),
+            )), False
         self.fail('unsupported method '+method)
 
     def block(self,env,*,terminal=False):
@@ -181,24 +308,25 @@ class Parser:
         out = []
         names = set()
         while self.peek() != '<eof>':
+            has_attr = self._skip_attributes()
+            if self.peek() == '<eof>':
+                break
             start = self.i
-            self.accept('pub')
+            if self.accept('pub') and self.peek() == '(':
+                self._skip_balanced('(', ')')
+            if self.peek() in ('use', 'const', 'static', 'type', 'mod', 'struct', 'enum', 'trait', 'impl', 'extern'):
+                self._skip_item_body()
+                continue
             self.take('fn')
             name = s.ident(self.take())
             if name in names:
                 self.fail('duplicate function: ' + name)
             names.add(name)
             if name not in selected:
-                # The scalar lexer still imposes its file-wide token subset.
-                # Do not resolve expressions or enforce scalar signatures here.
-                while self.peek() not in ('{', '<eof>'):
-                    self.take()
-                self.take('{')
-                depth = 1
-                while depth:
-                    token = self.take()
-                    depth += (token == '{') - (token == '}')
+                self._skip_item_body()
                 continue
+            if has_attr:
+                self.fail('attributes on selected Rust function require review: ' + name)
             self.take('(')
             ps = []
             env = {}
@@ -252,7 +380,10 @@ def _validate_source(data, profile, *, compiler='rustc', timeout, cfg_errors='re
 
 def extract(path,profile,function_names,*,bounds=None,trusted=False,allow_uncompiled=False,compiler=None,timeout=30):
     if profile.language!='rust': raise s.SemanticError('PROFILE_LANGUAGE_MISMATCH',profile.language)
-    path=Path(path).resolve(); data=path.read_bytes(); text=data.decode('utf-8'); names=list(function_names)
+    from migration_io import read_bounded_bytes
+    raw_path=Path(path)
+    data=read_bounded_bytes(raw_path, 4*1024*1024, reject_links=True, error_cls=lambda m: s.SemanticError('RUST_SUBSET_UNSUPPORTED', m))
+    path=raw_path.resolve(); text=data.decode('utf-8'); names=list(function_names)
     if not names or len(set(names))!=len(names): raise s.SemanticError('FUNCTION_SELECTION_INVALID','explicit unique names required')
     if set(bounds or {}) - set(names):
         raise s.SemanticError('DOMAIN_INVALID', 'bounds must refer to selected functions')
@@ -265,5 +396,5 @@ def extract(path,profile,function_names,*,bounds=None,trusted=False,allow_uncomp
         if profile.rust_overflow_checks is None or profile.rust_panic is None: raise s.SemanticError('BUILD_PROFILE_REQUIRED','Rust profile incomplete')
         _validate_source(data, profile, compiler=compiler or 'rustc', timeout=timeout)
         by={k:replace(v,source_validation='rustc_type_checked') for k,v in by.items()}
-    if path.read_bytes()!=data: raise s.SemanticError('SOURCE_CHANGED',str(path))
+    if read_bounded_bytes(path, 4*1024*1024, error_cls=lambda m: s.SemanticError('SOURCE_CHANGED', m))!=data: raise s.SemanticError('SOURCE_CHANGED',str(path))
     return [by[n] for n in names]

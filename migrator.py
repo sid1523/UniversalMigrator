@@ -4,9 +4,11 @@ import sys
 from importlib import import_module as _import_module
 from pathlib import Path
 from frontend import Unsupported
-from migration_io import write_new_file
+from migration_io import read_bounded_bytes, write_new_file
 
+__version__ = '0.15.0'
 LANGS=('python','c','cpp','java','rust','csharp')
+UNIVERSAL_LANGS = (*LANGS, 'javascript', 'typescript')
 _COMMAND_MODULES = {
     'repository': 'repository_engine.cli',
     'framework': 'framework_migration',
@@ -24,15 +26,23 @@ _COMMAND_MODULES = {
     'managed': 'managed_bridge',
     'analyze': 'compiler_pipeline.cli',
     'native': 'native_cli',
+    'universal': 'universal_migrator.uir.pipeline',
+    'doctor': 'universal_migrator.doctor',
+    'explain': 'universal_migrator.explain',
+    'render-report': 'universal_migrator.report_render',
+    'assess': 'universal_migrator.assess',
+    'schema': 'universal_migrator.schemas',
+    'strangle-plan': 'universal_migrator.strangle_plan',
 }
+_SUBCOMMANDS = sorted({*_COMMAND_MODULES, 'sign-cert', 'verify-cert', 'strangle', 'prove', 'verify-proof'})
 _COMPAT_EXPORTS = {
     'Parser': 'frontend', 'IR': 'semantic', 'Emit': 'backend', 'PythonEmit': 'backend',
-    'optimize': 'optimizer', 'translate_modules': 'rich', 'migrate_project': 'project',
-    'translate_brace': 'brace',
+    'optimize': 'optimizer', 'translate_modules': 'universal_migrator.portable', 'migrate_project': 'project',
+    'translate_brace': 'universal_migrator.frontends.brace',
 }
 __all__ = [
     'LANGS', 'Path', 'Unsupported', 'argparse', 'main', 'sys', 'translate', 'translate_legacy',
-    'write_new_file', *_COMPAT_EXPORTS,
+    'translate_universal', 'write_new_file', *_COMPAT_EXPORTS,
 ]
 
 
@@ -51,12 +61,12 @@ def __dir__():
 
 def _translate_typed(source, source_lang, target, optimize_ir):
     if source_lang == 'csharp':
-        from csharp import translate_csharp
+        from universal_migrator.frontends.csharp import translate_csharp
         return translate_csharp(source, target, optimize_ir=optimize_ir)
     if source_lang == 'python':
-        from rich import translate_modules
+        from universal_migrator.portable import translate_modules
         return translate_modules({'entry': source}, 'entry', target, optimize_ir=optimize_ir)
-    from brace import translate_brace
+    from universal_migrator.frontends.brace import translate_brace
     return translate_brace(source, source_lang, target, optimize_ir=optimize_ir)
 
 
@@ -74,12 +84,25 @@ def _translate_advanced(source, source_lang, target):
     return translate_advanced(source, target)
 
 
-def translate_legacy(source, source_lang, target, *, optimize_ir=True, rich=False, advanced=False, scalar=False, tasks=False):
-    """Explicit compatibility API: portable checked-64 model; not source-equivalent."""
-    if source_lang not in LANGS or target not in LANGS:
+def translate_universal(source, source_lang, target, *, include_main=True,
+                        module_name='module', optimize=True, use_cache=True):
+    """Translate a supported source subset through the Unified IR (UIR)."""
+    if source_lang not in UNIVERSAL_LANGS or target not in UNIVERSAL_LANGS:
         raise Unsupported('unknown language')
-    if sum((rich, advanced, scalar, tasks)) > 1:
-        raise Unsupported('select one translation mode')
+    from universal_migrator.uir.pipeline import migrate_source
+
+    return migrate_source(
+        source,
+        source_lang,
+        target,
+        module_name=module_name,
+        include_main=include_main,
+        optimize=optimize,
+        use_cache=use_cache,
+    )
+
+
+def _translate_legacy_uncached(source, source_lang, target, *, optimize_ir=True, rich=False, advanced=False, scalar=False, tasks=False):
     if tasks:
         if (source_lang, target) != ('csharp', 'python'):
             raise Unsupported('C# Task translation requires --from csharp --to python')
@@ -114,18 +137,51 @@ def translate_legacy(source, source_lang, target, *, optimize_ir=True, rich=Fals
             raise Unsupported(f'{typed_error}\nadvanced frontend: {advanced_error}') from None
 
 
+def translate_legacy(source, source_lang, target, *, optimize_ir=True, rich=False, advanced=False, scalar=False, tasks=False, use_cache=True):
+    """Explicit compatibility API: portable checked-64 model; not source-equivalent."""
+    if source_lang not in LANGS or target not in LANGS:
+        raise Unsupported('unknown language')
+    if sum((rich, advanced, scalar, tasks)) > 1:
+        raise Unsupported('select one translation mode')
+    if not use_cache:
+        return _translate_legacy_uncached(
+            source, source_lang, target,
+            optimize_ir=optimize_ir, rich=rich, advanced=advanced, scalar=scalar, tasks=tasks,
+        )
+    from universal_migrator.cache import TRANSLATION_CACHE, content_digest
+    key = content_digest(
+        source, 'legacy', source_lang, target,
+        str(optimize_ir), str(rich), str(advanced), str(scalar), str(tasks),
+    )
+    return TRANSLATION_CACHE.get_or_compute(
+        key,
+        lambda: _translate_legacy_uncached(
+            source, source_lang, target,
+            optimize_ir=optimize_ir, rich=rich, advanced=advanced, scalar=scalar, tasks=tasks,
+        ),
+    )
+
+
 def translate(source, source_lang, target, *, optimize_ir=True, rich=False,
-              advanced=False, scalar=False, tasks=False, legacy_portable=False):
+              advanced=False, scalar=False, tasks=False, legacy_portable=False,
+              universal=False):
     """Strict by default; unsupported semantic paths must be explicitly opted into."""
+    if universal:
+        if any((rich, advanced, scalar, tasks, legacy_portable)):
+            raise Unsupported('select one translation mode')
+        return translate_universal(source, source_lang, target, optimize=optimize_ir)
     if legacy_portable:
         return translate_legacy(source, source_lang, target, optimize_ir=optimize_ir,
                                 rich=rich, advanced=advanced, scalar=scalar, tasks=tasks)
     if (source_lang, target) == ('java', 'python') and not any((rich, advanced, scalar, tasks)):
         from compiler_pipeline.java_scalar_frontend import translate as translate_java_scalar
         return translate_java_scalar(source)
+    if (source_lang, target) == ('csharp', 'python') and not any((rich, advanced, scalar, tasks)):
+        from compiler_pipeline.csharp_scalar_frontend import translate as translate_csharp_scalar
+        return translate_csharp_scalar(source)
     raise Unsupported('SEMANTIC_PATH_UNAVAILABLE: no strict lowering for this mode; '
                       'use native scalar/flow for supported systems functions or explicitly '
-                      'opt into the legacy portable model')
+                      'opt into --universal or --legacy-portable')
 
 
 def main(argv=None):
@@ -133,16 +189,30 @@ def main(argv=None):
     if argv and argv[0] in ('sign-cert', 'verify-cert'):
         from compiler_pipeline.certificate import main as certificate_main
         return certificate_main(argv[1:], verify_only=argv[0] == 'verify-cert')
+    if argv and argv[0] in ('prove', 'verify-proof'):
+        import verify_program
+        sub = 'prove' if argv[0] == 'prove' else 'verify'
+        return verify_program.main([sub, *argv[1:]])
     if argv and argv[0] == 'strangle':
         return _import_module('compiler_pipeline.mixed').main(argv[1:], strangle=True)
     if argv and (module := _COMMAND_MODULES.get(argv[0])):
         return _import_module(module).main(argv[1:])
-    p = argparse.ArgumentParser(description=__doc__,
-                                epilog='Use "%(prog)s native --help" for compiler-backed systems migration.')
+    p = argparse.ArgumentParser(
+        prog='umig',
+        description=__doc__,
+        epilog=(
+            'Subcommands (run "umig <command> --help"):\n  '
+            + ', '.join(_SUBCOMMANDS)
+            + '\nUse "umig native --help" for compiler-backed systems migration.'
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     p.add_argument('source', type=Path, help='source file, manifest, or directory for --discover')
     p.add_argument('output', type=Path, help='new file or project directory')
-    p.add_argument('--from', dest='source_lang', required=True, choices=LANGS)
-    p.add_argument('--to', dest='target', required=True, choices=LANGS)
+    choices = UNIVERSAL_LANGS if '--universal' in argv else LANGS
+    p.add_argument('--from', dest='source_lang', required=True, choices=choices)
+    p.add_argument('--to', dest='target', required=True, choices=choices)
     modes = p.add_mutually_exclusive_group()
     modes.add_argument('--scalar', action='store_true', help='use the original integer-only subset')
     modes.add_argument('--rich', action='store_true', help='use the typed scalar subset')
@@ -155,6 +225,8 @@ def main(argv=None):
     modes.add_argument('--cython-package', action='store_true', help='compile an explicit Python package tree using Cython')
     modes.add_argument('--cython-script', action='store_true', help='compile a Python script to C/C++ using the CPython runtime')
     modes.add_argument('--csharp-tasks', action='store_true', help='lower sequential C# console Tasks to Python')
+    p.add_argument('--universal', action='store_true',
+                   help='use the Unified IR (UIR) engine, including javascript and typescript')
     p.add_argument('--legacy-portable', action='store_true',
                    help='explicitly opt into unverified legacy translation semantics')
     p.add_argument('--no-opt', action='store_true', help='disable scalar IR optimization')
@@ -167,9 +239,16 @@ def main(argv=None):
     p.add_argument('--console-entry', help='package console entry as module:function for --cython-package')
     a = p.parse_args(argv)
     try:
+        if a.universal and a.legacy_portable:
+            raise Unsupported('cannot combine --universal and --legacy-portable')
         if a.legacy_portable:
             print('warning: legacy portable semantics; source equivalence is not established', file=sys.stderr)
-        elif any((a.scalar, a.rich, a.advanced, a.project, a.workspace, a.discover, a.csharp_tasks)):
+        elif a.universal:
+            if any((a.scalar, a.rich, a.advanced, a.project, a.workspace, a.discover, a.csharp_tasks,
+                    a.cxx_port, a.cython, a.cython_package, a.cython_script)):
+                raise Unsupported('--universal cannot be combined with legacy sub-modes')
+        elif any((a.scalar, a.rich, a.advanced, a.project, a.workspace, a.discover, a.csharp_tasks,
+                  a.cxx_port, a.cython, a.cython_package, a.cython_script)):
             raise Unsupported('SEMANTIC_PATH_UNAVAILABLE: this mode requires --legacy-portable')
         if (a.advanced or a.cython or a.cython_package or a.cython_script or a.csharp_tasks) and a.no_opt:
             raise Unsupported('--no-opt applies to scalar modes')
@@ -221,10 +300,10 @@ def main(argv=None):
             else:
                 write_new_file(a.output, translate_cxx(a.source,cxx_standard=a.cxx_standard or 17))
         else:
-            source = a.source.read_bytes().decode('utf-8-sig')
+            source = read_bounded_bytes(a.source, 4 * 1024 * 1024).decode('utf-8-sig')
             code = translate(source, a.source_lang, a.target, rich=a.rich, advanced=a.advanced,
                              scalar=a.scalar, tasks=a.csharp_tasks, optimize_ir=not a.no_opt,
-                             legacy_portable=a.legacy_portable)
+                             legacy_portable=a.legacy_portable, universal=a.universal)
             write_new_file(a.output, code.encode('utf-8'))
     except (OSError, ValueError, RecursionError) as error:
         p.exit(2, f'migration rejected: {error}\n')

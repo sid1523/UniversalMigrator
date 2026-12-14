@@ -8,7 +8,7 @@ Five mainstream libraries/frameworks per language were selected using ecosystem 
 
 ## CLI
 
-Run from repository root using Python 3.11+ (the new inventory parser uses tomllib):
+Run from repository root using Python 3.12+ (the inventory parser uses `tomllib`):
 
 ```sh
 python migrator.py framework list

@@ -15,6 +15,9 @@ from portable_library import MODULES as LIBRARY_MODULES, SIGNATURES
 
 TYPES={'int','float','bool','str','list'}
 OPS={'or':(10,'or'),'and':(20,'and'),'==':(40,'=='),'!=':(40,'!='),'<':(40,'<'),'>':(40,'>'),'<=':(40,'<='),'>=':(40,'>='),'+':(60,'+'),'-':(60,'-'),'*':(70,'*'),'/':(70,'/'),'//':(70,'//'),'%':(70,'%'),'**':(85,'**')}
+_IDENT_FULL_RE = re.compile(r'[A-Za-z_][A-Za-z_0-9]*')
+_RESERVED_PY_NAMES = frozenset({'print', 'len', 'int', 'float', 'bool', 'str', 'list', '__name__'})
+_BUILTIN_NAMES = frozenset(name for module, name in SIGNATURES if module == 'builtins')
 
 
 def falls_through(body):
@@ -113,7 +116,7 @@ def lex(text):
 
 def unshadowed_builtins(text, tokens):
     """Only claim a builtin when no supported scope can rebind its name."""
-    supported = {name for module, name in SIGNATURES if module == 'builtins'}
+    supported = _BUILTIN_NAMES
     candidates = {token.text for token, following in zip(tokens, tokens[1:])
                   if following.text == '(' and token.text in supported}
     if not candidates:
@@ -166,7 +169,7 @@ class RichParser(Parser):
             index = next(i for i in range(len(reserved) + 1) if str(i) not in reserved)
             self.synthetic_prefix += f'{index}_'
         self.argparse_bindings = {}
-        if any(token.text == 'argparse' for token in self.tokens):
+        if 'argparse' in text and any(token.text == 'argparse' for token in self.tokens):
             text, self.argparse_bindings = bind_argparse(text, self.synthetic_prefix, program_name)
             if self.argparse_bindings:
                 self.tokens = lex(text)
@@ -174,7 +177,7 @@ class RichParser(Parser):
                 self.runtime_imports['@argparse'] = 'argparse'
     def name(self):
         n=self.peek()
-        if not re.fullmatch('[A-Za-z_][A-Za-z_0-9]*',n) or keyword.iskeyword(n) or n in {'print','len','int','float','bool','str','list','__name__'} or n in self.runtime_imports or n in self.runtime_functions or n in self.module_imports:self.err('unsupported identifier')
+        if not _IDENT_FULL_RE.fullmatch(n) or keyword.iskeyword(n) or n in _RESERVED_PY_NAMES or n in self.runtime_imports or n in self.runtime_functions or n in self.module_imports:self.err('unsupported identifier')
         self.seen_names.add(n)
         if n == 'range':
             self.range_identifier = True

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from frontend import Unsupported
 from migration_io import write_new_file
-from rich import RichParser
+from universal_migrator.frontends.python import RichParser
 
 LO, HI = -(1 << 63), (1 << 63) - 1
 CERTIFICATE_FORMAT = 'migrator-affine-v1'
@@ -189,7 +189,8 @@ def main(argv=None):
 
     try:
         if args.command == 'verify':
-            ok = verify(read_proof_json(args.certificate.read_text(encoding='utf-8')))
+            from migration_io import read_bounded_text
+            ok = verify(read_proof_json(read_bounded_text(args.certificate, 4 * 1024 * 1024)))
             print('valid' if ok else 'invalid')
             return 0 if ok else 2
         cert = certify(args.left, args.right, read_proof_json(args.domains))

@@ -136,5 +136,13 @@ int main(void) {
     print('C scoped for-loop lowering: pass')
 
 
+import unittest as _unittest
+
+
+class CForTests(_unittest.TestCase):
+    def test_c_scoped_for_loop_lowering(self):
+        main()
+
+
 if __name__ == '__main__':
     main()

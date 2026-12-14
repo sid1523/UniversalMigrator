@@ -66,5 +66,13 @@ def main():
     print('C++ sequencing regressions passed')
 
 
+import unittest as _unittest
+
+
+class CppLanguageGapTests(_unittest.TestCase):
+    def test_cpp_sequencing_regressions(self):
+        main()
+
+
 if __name__ == '__main__':
     main()

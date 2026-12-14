@@ -101,15 +101,16 @@ def generate(source, names):
         registrations.append(f'    module.add_function(wrap_pyfunction!({rust_name}, module)?)?;')
         # Install the wrapper at the definition site, preserving the original fallback.
         dispatch_method = 'wrap_static' if static else 'wrap'
-        insertion = (f'if __package__:\n'
-                     f'    from .{extension}_dispatch import {dispatch_method} as {extension}_wrap\n'
-                     f'else:\n    from {extension}_dispatch import {dispatch_method} as {extension}_wrap\n'
-                     f'{local_name} = {extension}_wrap({local_name}, {rust_name!r}, {kinds!r}, {tuple(sorted(bindings))!r})\n'
-                     f'del {extension}_wrap\n')
         start = lines[fn.lineno-1]
         indent = start[:len(start)-len(start.lstrip())] if static else ''
         if static and not indent:
             raise ValueError(f'{name}: unsupported class indentation')
+        step = '\t' if '\t' in indent else '    '
+        insertion = (f'if __package__:\n'
+                     f'{step}from .{extension}_dispatch import {dispatch_method} as {extension}_wrap\n'
+                     f'else:\n{step}from {extension}_dispatch import {dispatch_method} as {extension}_wrap\n'
+                     f'{local_name} = {extension}_wrap({local_name}, {rust_name!r}, {kinds!r}, {tuple(sorted(bindings))!r})\n'
+                     f'del {extension}_wrap\n')
         insertions.append((fn.end_lineno,'\n' + ''.join(indent+line for line in insertion.splitlines(keepends=True))))
     for line, insertion in sorted(insertions, reverse=True):
         lines.insert(line, insertion)
@@ -179,7 +180,10 @@ def wrap(original, native_name, kinds, bindings):
 
     @wraps(original)
     def dispatch(*args, **kwargs):
-        if any(original.__globals__.get(name, original.__builtins__.get(name)) is not expected
+        orig_builtins = original.__builtins__
+        if any(original.__globals__.get(
+                name, orig_builtins.get(name) if isinstance(orig_builtins, dict) else getattr(orig_builtins, name, None)
+               ) is not expected
                for name, expected in guards.items()):
             return original(*args, **kwargs)
         if math_guards and (sys.modules.get('math') is not math
@@ -205,11 +209,12 @@ def wrap(original, native_name, kinds, bindings):
 
     return dispatch
 '''
+    rust_version = 'rust-version = "1.84"\n' if any('isqrt' in kernel.builtins for kernel in kernels) else ''
     cargo = f'''[package]
 name = "{extension.removeprefix('_')}"
 version = "0.1.0"
 edition = "2021"
-
+{rust_version}
 [lib]
 name = "{extension}"
 crate-type = ["cdylib"]

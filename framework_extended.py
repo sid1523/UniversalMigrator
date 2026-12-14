@@ -5,7 +5,18 @@ requires the canonical bindings and success-domain stated in its operation.
 """
 from dataclasses import dataclass
 from frontend import Unsupported
-from dotnet import TARGET_FRAMEWORK
+from universal_migrator.frameworks.versions import (
+    PYTHON_WEB_DEPS,
+    VERSIONS,
+    cargo as cargo,
+    cmake as cmake,
+    cs,
+    csproj as csproj,
+    java,
+    maven as maven,
+    native,
+    rust,
+)
 
 @dataclass(frozen=True)
 class Operation:
@@ -68,38 +79,10 @@ EXTRA = {
     ('Caller supplies a started Tokio JoinHandle<i32> or QFuture<int> with exactly one successful result, and no observable effects other than that result. Qt blocking call must be allowed by caller.',)),
 }
 
-def cmake(language, body, links, extra=''):
-    ext='c' if language=='C' else 'cpp'
-    standard='c_std_99' if language=='C' else 'cxx_std_17'
-    return f'cmake_minimum_required(VERSION 3.16)\nproject(migration {language})\n{body}\nadd_library(migration STATIC migration.{ext})\ntarget_link_libraries(migration PUBLIC {links})\ntarget_compile_features(migration PUBLIC {standard})\n{extra}'
-
-def cargo(deps):
-    return '[package]\nname="migration"\nversion="0.1.0"\nedition="2021"\n[dependencies]\n'+deps+'\n'
-
-def maven(group, artifact, version):
-    return f'<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>migration</groupId><artifactId>migration</artifactId><version>1.0.0</version><properties><maven.compiler.source>17</maven.compiler.source><maven.compiler.target>17</maven.compiler.target></properties><dependencies><dependency><groupId>{group}</groupId><artifactId>{artifact}</artifactId><version>{version}</version></dependency></dependencies></project>\n'
-
-def csproj(*deps, nullable=True):
-    option = '<Nullable>enable</Nullable>' if nullable else ''
-    return f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>{TARGET_FRAMEWORK}</TargetFramework>'+option+'</PropertyGroup><ItemGroup>'+''.join(f'<PackageReference Include="{name}" Version="{version}" />' for name,version in deps)+'</ItemGroup></Project>\n'
-
-def java(code,group,artifact,version):
-    return {'src/main/java/Migration.java':code,'pom.xml':maven(group,artifact,version)}
-
-def cs(code,*deps, nullable=True):
-    return {'Migration.cs':code,'Migration.csproj':csproj(*deps, nullable=nullable)}
-
-def native(code,lang,body,links,extra=''):
-    return {'migration.c' if lang=='C' else 'migration.cpp':code,'CMakeLists.txt':cmake(lang,body,links,extra)}
-
-def rust(code,deps):
-    return {'src/lib.rs':code,'Cargo.toml':cargo(deps)}
-
 def json_vector(f):
     if f in ('fastapi','flask','django'):
         imports={'fastapi':'from fastapi.responses import JSONResponse','flask':'import flask.json','django':'from django.core.serializers.json import DjangoJSONEncoder'}
-        deps={'fastapi':'fastapi==0.128.2','flask':'Flask==3.1.2','django':'Django==5.2.8'}
-        return {'migration.py':f'{imports[f]}\n\ndef migrate(values):\n    if type(values) is not list or len(values)>1000000 or not all(type(v) is int and -(2**31)<=v<2**31 for v in values):\n        raise ValueError("outside migration domain")\n    return {EXTRA["json_i32_vector"].apis[f]}\n','requirements.txt':deps[f]+'\n'}
+        return {'migration.py':f'{imports[f]}\n\ndef migrate(values):\n    if type(values) is not list or len(values)>1000000 or not all(type(v) is int and -(2**31)<=v<2**31 for v in values):\n        raise ValueError("outside migration domain")\n    return {EXTRA["json_i32_vector"].apis[f]}\n','requirements.txt':PYTHON_WEB_DEPS[f]+'\n'}
     if f=='json-c':
         return native('''#include <json-c/json.h>
 #include <stdint.h>
@@ -154,9 +137,9 @@ public final class Migration {
   return new ObjectMapper().writeValueAsString(values);
  }
 }
-''','com.fasterxml.jackson.core','jackson-databind','2.20.1')
+''','com.fasterxml.jackson.core','jackson-databind',VERSIONS['jackson'])
     if f=='serde':
-        return rust('pub fn migrate(values: &[i32]) -> String {\n assert!(values.len()<=1000000);\n serde_json::to_string(values).unwrap()\n}\n','serde_json="=1.0.145"')
+        return rust('pub fn migrate(values: &[i32]) -> String {\n assert!(values.len()<=1000000);\n serde_json::to_string(values).unwrap()\n}\n',f'serde_json="{VERSIONS["serde_json"]}"')
     if f=='newtonsoft':
         return cs('''using Newtonsoft.Json;
 public static class Migration {
@@ -165,13 +148,13 @@ public static class Migration {
   return JsonConvert.SerializeObject(values);
  }
 }
-''',('Newtonsoft.Json','13.0.4'))
+''',('Newtonsoft.Json',VERSIONS['newtonsoft_json']))
     raise Unsupported('JSON vector target unavailable')
 
 def count_nonzero(f):
     if f in ('numpy','pandas'):
         test='type(values) is numpy.ndarray and values.ndim==1 and values.dtype==numpy.dtype("int32") and values.size<=1000000' if f=='numpy' else 'type(values) is pandas.Series and values.dtype==numpy.dtype("int32") and len(values)<=1000000'
-        deps='numpy==2.3.5\n'+('pandas==2.2.3\n' if f=='pandas' else '')
+        deps=f'numpy=={VERSIONS["numpy"]}\n'+(f'pandas=={VERSIONS["pandas"]}\n' if f=='pandas' else '')
         return {'migration.py':'import numpy\n'+('import pandas\n' if f=='pandas' else '')+f'\ndef migrate(values):\n    if not ({test}):\n        raise ValueError("outside migration domain")\n    return int({EXTRA["count_nonzero_i32"].apis[f]})\n','requirements.txt':deps}
     if f=='eigen':
         return native('''#include <Eigen/Core>
@@ -218,7 +201,7 @@ public final class Migration {
   return Hashing.sha256().hashBytes(values).toString();
  }
 }
-''','com.google.guava','guava','33.5.0-jre')
+''','com.google.guava','guava',VERSIONS['guava'])
     raise Unsupported('digest target unavailable')
 
 def sql_count(f):
@@ -255,7 +238,7 @@ public static class Migration {
   return connection.QuerySingle<long>("SELECT COUNT(*) FROM items WHERE item_key = @key",new { key });
  }
 }
-''',('Dapper','2.1.66'))
+''',('Dapper',VERSIONS['dapper']))
     if f=='efcore':
         return cs('''using System.Linq;
 using Microsoft.EntityFrameworkCore;
@@ -271,7 +254,7 @@ public static class Migration {
   return context.Set<Item>().LongCount(item=>item.ItemKey==key);
  }
 }
-''',('Microsoft.EntityFrameworkCore.Relational','8.0.11'))
+''',('Microsoft.EntityFrameworkCore.Relational',VERSIONS['efcore']))
     if f=='hibernate':
         files=java('''import org.hibernate.Session;
 public final class Migration {
@@ -279,7 +262,7 @@ public final class Migration {
   return session.createQuery("select count(i) from Item i where i.itemKey = :key",Long.class).setParameter("key",key).getSingleResult();
  }
 }
-''','org.hibernate.orm','hibernate-core','6.6.13.Final')
+''','org.hibernate.orm','hibernate-core',VERSIONS['hibernate'])
         files['src/main/java/Item.java']='''import jakarta.persistence.*;
 @Entity @Table(name="items")
 public class Item {
@@ -303,7 +286,7 @@ int migrate(CURL *handle,long *out) {
 }
 ''','C','find_package(CURL REQUIRED)','CURL::libcurl')
     if f=='reqwest':
-        return rust('pub fn migrate(response: &reqwest::Response) -> u16 {\n let status=response.status().as_u16();\n assert!((100..=599).contains(&status));\n status\n}\n','reqwest="=0.12.24"')
+        return rust('pub fn migrate(response: &reqwest::Response) -> u16 {\n let status=response.status().as_u16();\n assert!((100..=599).contains(&status));\n status\n}\n',f'reqwest="{VERSIONS["reqwest"]}"')
     raise Unsupported('HTTP target unavailable')
 
 def assertions(f):
@@ -312,13 +295,13 @@ def assertions(f):
 public final class Migration {
  public static void migrate(int expected,int actual) { Assertions.assertEquals(expected,actual); }
 }
-''','org.junit.jupiter','junit-jupiter','5.11.4')
+''','org.junit.jupiter','junit-jupiter',VERSIONS['junit'])
     if f=='xunit':
         return cs('''using Xunit;
 public static class Migration {
  public static void Migrate(int expected,int actual) { Assert.Equal(expected,actual); }
 }
-''',('xunit.assert','2.9.3'))
+''',('xunit.assert',VERSIONS['xunit']))
     raise Unsupported('assert target unavailable')
 
 def flags(f):
@@ -330,7 +313,7 @@ pub fn migrate(args: &[&str]) -> bool {
      .try_get_matches_from(std::iter::once("migration").chain(args.iter().copied())).unwrap();
  matches.get_flag("verbose")
 }
-''','clap="=4.5.51"')
+''',f'clap="{VERSIONS["clap"]}"')
     if f=='qt':
         return native('''#include <QCommandLineParser>
 #include <QCommandLineOption>
@@ -348,7 +331,7 @@ bool migrate(const QStringList& args) {
 
 def tasks(f):
     if f=='tokio':
-        return rust('pub async fn migrate(task: tokio::task::JoinHandle<i32>) -> i32 { task.await.unwrap() }\n','tokio={version="=1.48.0",features=["rt"]}')
+        return rust('pub async fn migrate(task: tokio::task::JoinHandle<i32>) -> i32 { task.await.unwrap() }\n',f'tokio={{version="{VERSIONS["tokio"]}",features=["rt"]}}')
     if f=='qt':
         return native('#include <QFuture>\nint migrate(const QFuture<int>& task) { return task.result(); }\n','CXX','find_package(Qt6 REQUIRED COMPONENTS Core)','Qt6::Core')
     raise Unsupported('task target unavailable')

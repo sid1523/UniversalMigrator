@@ -27,12 +27,14 @@ class FlowParser(Parser):
         return name,params,ret,sig
     def prescan(self):
         while self.peek()!='<eof>':
+            self._skip_attributes()
+            if self.peek()=='<eof>': break
+            if self.peek() in ('use','const','static','type','mod','struct','enum','trait','impl','extern'):
+                self._skip_item_body(); continue
             name,ps,ret,sig=self.header()
             if name in self.function_signatures: self.fail('duplicate function')
             self.function_signatures[name]=(tuple(t for _,t,_ in ps),ret,sig)
-            self.take('{');depth=1
-            while depth:
-                token=self.take();depth+=(token=='{')-(token=='}')
+            self._skip_balanced('{','}')
         self.i=0
     def value(self,env):
         parent=self.calls;self.calls=[]
@@ -119,7 +121,10 @@ class FlowParser(Parser):
 
 def extract(path,profile,names,*,trusted=False,allow_uncompiled=False,timeout=30):
     if profile.language!='rust' or profile.rust_overflow_checks is None or profile.rust_panic is None: raise s.SemanticError('BUILD_PROFILE_REQUIRED','complete Rust source profile required')
-    path=Path(path).resolve();data=path.read_bytes();names=tuple(names)
+    from migration_io import read_bounded_bytes
+    raw_path=Path(path)
+    data=read_bounded_bytes(raw_path, 4*1024*1024, reject_links=True, error_cls=lambda m: s.SemanticError('RUST_SUBSET_UNSUPPORTED', m))
+    path=raw_path.resolve();names=tuple(names)
     if not names or len(set(names))!=len(names): raise s.SemanticError('FUNCTION_SELECTION_INVALID','explicit unique names required')
     try: functions=FlowParser(path,data.decode('utf-8'),profile).parse()
     except RecursionError as exc: raise s.SemanticError('RUST_SUBSET_UNSUPPORTED','nesting limit') from exc
@@ -131,5 +136,5 @@ def extract(path,profile,names,*,trusted=False,allow_uncompiled=False,timeout=30
         # separate type check must still succeed before it can report validation.
         _validate_source(data, profile, timeout=timeout, cfg_errors='strict', accept_partial_cfg=True)
         by={k:replace(v,source_validation='rustc_type_checked') for k,v in by.items()}
-    if path.read_bytes()!=data: raise s.SemanticError('SOURCE_CHANGED',str(path))
+    if read_bounded_bytes(path, 4*1024*1024, error_cls=lambda m: s.SemanticError('SOURCE_CHANGED', m))!=data: raise s.SemanticError('SOURCE_CHANGED',str(path))
     return tuple(by[n] for n in names)

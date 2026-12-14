@@ -1,0 +1,1399 @@
+"""Shared token stream & Pratt expression parser base for C, C++, Java, Rust, C#."""
+from __future__ import annotations
+
+from universal_migrator.uir.frontends.brace_tokens import Tok, parse_float_literal, parse_int_literal
+from universal_migrator.uir.nodes import (
+    Assign, AugAssign, Binary, Break, Call, Cast, Continue, Decl, DoWhile,
+    ExprStmt, FieldAccess, ForEach, ForRange, If, Index, Intrinsic, ListLit,
+    Lit, MethodCall, NewStruct, Return, Slice, StaticCall, Switch, SwitchCase,
+    T_ANY, T_BOOL, T_BYTES, T_F64, T_I32, T_I64, T_STR, T_U8, T_U16,
+    T_U32, T_U64, Ternary, Throw, TryCatch, TupleLit, UIRExpr, UIRStmt, UIRType,
+    Unary, Var, While, t_list, t_struct,
+)
+
+BIN_PREC: dict[str, int] = {
+    "??": 15,
+    "||": 10,
+    "&&": 20,
+    "|": 30,
+    "^": 35,
+    "&": 40,
+    "==": 50, "!=": 50,
+    "<": 60, "<=": 60, ">": 60, ">=": 60,
+    "<<": 70, ">>": 70, ">>>": 70,
+    "+": 80, "-": 80,
+    "*": 90, "/": 90, "%": 90,
+}
+
+AUG_OPS = frozenset({"+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>=", "??="})
+
+
+class BraceBaseParser:
+    def __init__(self, tokens: list[Tok], lang: str) -> None:
+        self.tokens = tokens
+        self._n = len(tokens)
+        self._last = self._n - 1
+        self.lang = lang
+        self.i = 0
+        self.struct_names: set[str] = set()
+        self.enum_names: set[str] = set()
+        self.typedefs: dict[str, UIRType] = {}
+        self._pending_stmts: list[UIRStmt] = []
+        self._no_struct_lit: bool = False
+
+    def _drain_pending(self) -> list[UIRStmt]:
+        if not self._pending_stmts:
+            return []
+        out = self._pending_stmts
+        self._pending_stmts = []
+        return out
+
+    def cur(self) -> Tok:
+        return self.tokens[self.i] if self.i < self._n else self.tokens[-1]
+
+    def peek(self, offset: int = 0) -> str:
+        idx = self.i + offset
+        if idx >= self._n:
+            return "<eof>"
+        t = self.tokens[idx]
+        if t.kind in ("OP", "IDENT", "INT", "FLOAT"):
+            return t.text
+        return f"<{t.kind.lower()}>"
+
+    def peek_kind(self, offset: int = 0) -> str:
+        idx = self.i + offset
+        return self.tokens[idx].kind if idx < self._n else "EOF"
+
+    def pop(self) -> Tok:
+        t = self.tokens[self.i] if self.i < self._n else self.tokens[-1]
+        if self.i < self._last:
+            self.i += 1
+        return t
+
+    def take(self, text: str) -> bool:
+        if self.peek() == text:
+            self.i += 1
+            return True
+        return False
+
+    def need(self, text: str) -> Tok:
+        if self.peek() != text:
+            t = self.cur()
+            raise ValueError(f"{self.lang} line {t.line}:{t.col}: expected {text!r}, got {t.text!r}")
+        return self.pop()
+
+    def skip_balanced(self, open_ch: str, close_ch: str) -> None:
+        if not self.take(open_ch):
+            return
+        depth = 1
+        while depth > 0 and self.peek_kind() != "EOF":
+            tok = self.pop()
+            if tok.kind != "OP":
+                continue
+            t = tok.text
+            if t == open_ch:
+                depth += 1
+            elif t == close_ch:
+                depth -= 1
+
+    def skip_angles(self) -> None:
+        if self.peek() not in ("<", "<<"):
+            return
+        saved = self.i
+        tok0 = self.pop().text
+        depth = 2 if tok0 == "<<" else 1
+        nested = 0
+        brace_in_generic = 0
+        prev_text = tok0
+        while depth > 0 and self.peek_kind() != "EOF":
+            tok = self.pop()
+            if tok.kind != "OP":
+                prev_text = tok.text
+                continue
+            t = tok.text
+            if t in ("(", "["):
+                nested += 1
+            elif t in (")", "]"):
+                if nested > 0:
+                    nested -= 1
+            elif self.lang == "rust" and t == "{" and (brace_in_generic > 0 or prev_text in ("<", ",")):
+                brace_in_generic += 1
+            elif self.lang == "rust" and t == "}" and brace_in_generic > 0:
+                brace_in_generic -= 1
+            elif brace_in_generic > 0:
+                pass
+            elif nested == 0 and t == "<":
+                depth += 1
+            elif nested == 0 and t == "<<":
+                depth += 2
+            elif nested == 0 and t == ">":
+                depth -= 1
+            elif nested == 0 and t == ">>":
+                depth -= 2
+            elif nested == 0 and t == ">>>":
+                depth -= 3
+            elif nested == 0 and t in (";", "{", "}"):
+                self.i = saved
+                return
+            prev_text = t
+
+    # --- Hooks subclasses override ---
+    def try_parse_type(self) -> UIRType | None:
+        return None
+
+    def map_call(self, callee: str, args: list[UIRExpr]) -> UIRExpr:
+        return Call(callee, args)
+
+    def map_member_call(self, recv: UIRExpr, method: str, args: list[UIRExpr]) -> UIRExpr:
+        return MethodCall(recv, method, args)
+
+    def map_static_call(self, owner: str, method: str, args: list[UIRExpr]) -> UIRExpr:
+        return StaticCall(owner, method, args)
+
+    def map_interpolated_str(self, raw: str) -> UIRExpr:
+        return Lit(T_STR, raw)
+
+    # --- Expression parsing ---
+    def parse_expr(self, min_prec: int = 1) -> UIRExpr:
+        left = self.parse_unary()
+        while True:
+            op = self.peek()
+            kind = self.peek_kind()
+            # Rust `as Type` cast
+            if self.lang == "rust" and kind == "IDENT" and op == "as" and min_prec <= 95:
+                self.pop()
+                ty = self.try_parse_type()
+                if ty is not None:
+                    left = Cast(left, ty)
+                    continue
+            # Ternary ?:
+            if kind == "OP" and op == "?" and min_prec <= 5 and self.lang != "rust":
+                self.pop()
+                yes = self.parse_expr(1)
+                self.need(":")
+                no = self.parse_expr(5)
+                left = Ternary(left, yes, no)
+                continue
+            # C# switch expression, `as Type`, and `is` patterns
+            if self.lang == "csharp" and kind == "IDENT" and op == "switch" and self.peek(1) == "{" and min_prec <= 5:
+                self.pop()
+                self.skip_balanced("{", "}")
+                left = Lit(T_ANY, None)
+                continue
+            if self.lang == "csharp" and kind == "IDENT" and op == "as" and min_prec <= 60:
+                self.pop()
+                self.try_parse_type()
+                continue
+            # Java instanceof / C# is operator
+            if self.lang in ("java", "csharp") and kind == "IDENT" and op in ("instanceof", "is") and min_prec <= 60:
+                self.pop()
+                if self.lang == "csharp" and op == "is":
+                    left = self._parse_cs_is_pattern(left)
+                    continue
+                self.try_parse_type()
+                if self.peek_kind() == "IDENT":
+                    self.pop()
+                left = Lit(T_BOOL, True)
+                continue
+            # C/C++/Java/C# assignment and compound-assignment inside expressions: (x = f()) / (x += k)
+            if self.lang in ("c", "cpp", "java", "csharp") and kind == "OP" and op in ("=", *AUG_OPS) and min_prec <= 2 and isinstance(left, (Var, Index, FieldAccess)):
+                self.pop()
+                rhs = self.parse_expr(2)
+                if op == "=":
+                    self._pending_stmts.append(Assign(left, rhs))
+                elif op == "??=":
+                    self._pending_stmts.append(If(Binary("==", left, Lit(T_ANY, None), T_BOOL), [Assign(left, rhs)]))
+                else:
+                    self._pending_stmts.append(AugAssign(left, op[:-1], rhs))
+                continue
+            if kind != "OP":
+                break
+            if self.lang == "rust" and op in ("..", "..=") and min_prec <= 3:
+                self.pop()
+                if self.peek() not in (")", "]", "}", ",", ";", "{"):
+                    self.parse_expr(4)
+                left = Lit(T_ANY, None)
+                continue
+            prec = BIN_PREC.get(op)
+            if prec is None or prec < min_prec:
+                break
+            self.pop()
+            if self.lang == "cpp" and self.peek() == "...":
+                if self.peek(1) == ")":
+                    self.pop()
+                    return left
+                if BIN_PREC.get(self.peek(1)) is not None:
+                    self.pop()
+                    continue
+            right = self.parse_expr(prec + 1)
+            if op == "??":
+                left = Ternary(Binary("!=", left, Lit(T_ANY, None), T_BOOL), left, right)
+            else:
+                left = Binary(op, left, right)
+            if self.lang == "cpp" and self.peek() == "...":
+                self.pop()
+        return left
+
+    def _try_unknown_ptr_cast(self) -> UIRType | None:
+        if self.lang not in ("c", "cpp"):
+            return None
+        saved = self.i
+        while self.peek() in ("const", "volatile", "restrict", "__restrict", "__restrict__", "struct", "enum", "union"):
+            self.pop()
+        if self.peek_kind() == "IDENT":
+            tname = self.pop().text
+            stars = 0
+            while self.peek() in ("const", "volatile", "restrict", "__restrict", "__restrict__", "*"):
+                if self.pop().text == "*":
+                    stars += 1
+            if self.peek() == ")":
+                if stars > 0:
+                    return t_struct(tname) if tname in self.struct_names else T_ANY
+                # Single-ident unknown typedef cast like (uint32x4)expr when followed by unary operand
+                nxt_kind = self.peek_kind(1)
+                nxt = self.peek(1)
+                if nxt_kind in ("IDENT", "INT", "FLOAT", "STR", "CHAR") or nxt in ("(", "!", "~", "*", "&"):
+                    return T_ANY
+        self.i = saved
+        return None
+
+    def parse_unary(self) -> UIRExpr:
+        tok = self.peek()
+        kind = self.peek_kind()
+        if kind == "OP" and tok in ("-", "+", "!", "~"):
+            self.pop()
+            return Unary(tok, self.parse_unary())
+        if kind == "OP" and tok == "^" and self.lang == "csharp":
+            self.pop()
+            return Unary("-", self.parse_unary())
+        if kind == "OP" and tok in ("++", "--"):
+            self.pop()
+            operand = self.parse_unary()
+            if self.lang in ("c", "cpp") and isinstance(operand, (Var, Index, FieldAccess)):
+                self._pending_stmts.append(AugAssign(operand, "+" if tok == "++" else "-", Lit(T_I64, 1)))
+                return operand
+            return Binary("+" if tok == "++" else "-", operand, Lit(T_I64, 1))
+        if kind == "OP" and tok in ("*", "&") and self.lang in ("c", "cpp", "rust"):
+            # Pointer deref / address-of / Rust &mut
+            self.pop()
+            if self.lang == "rust" and self.peek() == "mut":
+                self.pop()
+            return self.parse_unary()
+        if kind == "IDENT" and tok == "typename" and self.lang == "cpp":
+            self.pop()
+            return self.parse_unary()
+        if kind == "IDENT" and tok == "sizeof" and self.lang in ("c", "cpp"):
+            self.pop()
+            if self.lang == "cpp":
+                self.take("...")
+            if self.peek() == "(":
+                self.skip_balanced("(", ")")
+            else:
+                self.pop()
+            return Lit(T_I64, 8)
+        # C-style cast: (Type)expr or compound literal (Type){...}
+        if kind == "OP" and tok == "(" and self.lang in ("c", "cpp", "java", "csharp"):
+            saved = self.i
+            self.pop()
+            ty = self.try_parse_type()
+            if ty is None:
+                ty = self._try_unknown_ptr_cast()
+            if ty is not None and self.take(")"):
+                if self.lang in ("c", "cpp") and self.peek() == "{":
+                    lit = self.parse_brace_init()
+                    return lit if ty == T_ANY else Cast(lit, ty)
+                nxt = self.peek()
+                nxt_kind = self.peek_kind()
+                had_ptr_or_multi = (self.i - saved) >= 4 or any(self.tokens[k].text == "*" for k in range(saved + 1, self.i - 1))
+                ambig_bin = (";", ",", ")", "]", "}", "==", "!=", "<", ">", "<=", ">=", "&&", "||", "/", "%")
+                if not had_ptr_or_multi:
+                    ambig_bin = (*ambig_bin, "+", "-", "*")
+                is_paren_call = (
+                    (nxt == "(" and self.peek(1) == ")")
+                    or (self.lang == "cpp" and nxt == "(" and any(self.tokens[k].text == "::" for k in range(saved + 1, self.i - 1)))
+                )
+                if not is_paren_call and not (nxt_kind == "OP" and nxt in ambig_bin):
+                    return Cast(self.parse_unary(), ty)
+            self.i = saved
+        return self.parse_postfix()
+
+    def parse_postfix(self, allow_inc: bool = True) -> UIRExpr:
+        expr = self.parse_primary()
+        while True:
+            tok = self.peek()
+            kind = self.peek_kind()
+            if kind == "OP" and tok == "(":
+                args = self.parse_arg_list()
+                if isinstance(expr, Cast):
+                    expr = expr.expr
+                if isinstance(expr, Var):
+                    expr = self.map_call(expr.name, args)
+                elif isinstance(expr, FieldAccess):
+                    if isinstance(expr.receiver, Var) and expr.receiver.name in self.struct_names:
+                        expr = self.map_static_call(expr.receiver.name, expr.field_name, args)
+                    else:
+                        expr = self.map_member_call(expr.receiver, expr.field_name, args)
+                else:
+                    expr = MethodCall(expr, "call", args)
+            elif self.lang == "rust" and kind == "FLOAT" and tok.startswith(".") and tok[1:].isdigit():
+                idx_s = self.pop().text[1:]
+                expr = Index(expr, Lit(T_I64, int(idx_s)))
+            elif self.lang == "cpp" and kind == "OP" and tok == "{" and isinstance(expr, (Var, FieldAccess)):
+                init = self.parse_brace_init()
+                if isinstance(expr, FieldAccess) and isinstance(expr.receiver, Var) and expr.receiver.name == "std" and expr.field_name == "string":
+                    expr = init.items[0] if isinstance(init, ListLit) and len(init.items) == 1 else Lit(T_STR, "")
+                else:
+                    expr = init
+            elif self.lang == "rust" and kind == "OP" and tok == "{" and not self._no_struct_lit and (
+                (isinstance(expr, Var) and (expr.name[:1].isupper() or expr.name == "Self"))
+                or (isinstance(expr, FieldAccess) and expr.field_name[:1].isupper())
+            ):
+                self.pop()
+                sargs: list[UIRExpr] = []
+                if not self.take("}"):
+                    while self.peek() != "}" and self.peek_kind() != "EOF":
+                        if hasattr(self, "_skip_attributes"):
+                            self._skip_attributes()
+                        if self.peek() == "}":
+                            break
+                        if self.take(".."):
+                            if self.peek() != "}":
+                                self.parse_expr()
+                            self.take(",")
+                            break
+                        if self.peek_kind() == "IDENT" and self.peek(1) == ":":
+                            self.pop(); self.pop()
+                            sargs.append(self.parse_expr())
+                        elif self.peek_kind() == "IDENT":
+                            sargs.append(Var(self.pop().text))
+                        else:
+                            sargs.append(self.parse_expr())
+                        if not self.take(","):
+                            break
+                    self.take("}")
+                sname = expr.name if isinstance(expr, Var) else expr.field_name
+                expr = NewStruct(sname, sargs) if sname in self.struct_names else Lit(T_ANY, None)
+            elif kind == "OP" and tok == "[":
+                if self.lang in ("java", "csharp") and self.peek(1) == "]":
+                    while self.peek() == "[" and self.peek(1) == "]":
+                        self.pop(); self.pop()
+                    if self.lang == "java" and self.peek() == "." and self.peek(1) == "class":
+                        self.pop(); self.pop()
+                    elif self.lang == "java" and self.peek() == "::" and self.peek(1) == "new":
+                        self.pop(); self.pop()
+                    expr = Lit(T_ANY, None)
+                    continue
+                self.pop()
+                if self.lang in ("rust", "csharp") and self.peek() in ("..", "..="):
+                    self.pop()
+                    stop_e = None if self.peek() == "]" else self.parse_expr()
+                    self.need("]")
+                    expr = Slice(expr, None, stop_e, None)
+                    continue
+                idx = self.parse_expr()
+                if self.lang == "csharp" and self.peek() == ",":
+                    idxs = [idx]
+                    while self.take(","):
+                        idxs.append(self.parse_expr())
+                    self.need("]")
+                    expr = Index(expr, TupleLit(idxs))
+                    continue
+                if self.lang in ("rust", "csharp") and self.peek() in ("..", "..="):
+                    self.pop()
+                    stop_e = None if self.peek() == "]" else self.parse_expr()
+                    self.need("]")
+                    expr = Slice(expr, idx, stop_e, None)
+                    continue
+                self.need("]")
+                expr = Index(expr, idx)
+            elif self.lang in ("cpp", "csharp", "java") and kind == "OP" and tok == "<" and isinstance(expr, (Var, FieldAccess)):
+                saved_t = self.i
+                self.skip_angles()
+                nxt = self.peek()
+                ok = nxt in ("::", "(", ".") or (self.lang == "cpp" and nxt == "{")
+                if not ok and self.lang == "cpp" and self.i > saved_t + 2 and nxt in (")", ",", ";", "&&", "||", "==", "!=", "?", ":", "..."):
+                    inner = self.tokens[saved_t + 1 : self.i - 1]
+                    if not any(tk.text in ("&&", "||", "=", "+=", "-=", "*=", "/=", ";") for tk in inner):
+                        ok = True
+                if not ok and self.lang == "csharp" and self.i > saved_t + 2 and nxt in (")", ",", ";", "]"):
+                    inner = self.tokens[saved_t + 1 : self.i - 1]
+                    has_comma = any(tk.text == "," for tk in inner)
+                    if all(tk.kind == "IDENT" or tk.text in (".", ",", "[", "]", "?", "::", "(", ")") for tk in inner):
+                        if not has_comma or (inner[0].kind == "IDENT" and (inner[0].text[0].isupper() or inner[0].text in ("int", "long", "string", "bool", "double", "float", "byte", "char", "object", "decimal", "void"))):
+                            ok = True
+                if not ok:
+                    self.i = saved_t
+                    break
+            elif self.lang == "csharp" and kind == "OP" and tok == "!" and self.peek(1) != "=":
+                self.pop()
+            elif self.lang in ("rust", "csharp") and kind == "OP" and tok == "?.":
+                # In Rust `foo()?.bar` and C# `foo?.bar`, `?` + `.` tokenizes as `?.`
+                self.pop()
+                if self.peek() == "<":
+                    self.skip_angles()
+                if self.peek_kind() == "EOF":
+                    break
+                member = self.pop().text
+                if self.peek() == "::" and self.peek(1) in ("<", "<<"):
+                    self.pop()
+                    self.skip_angles()
+                if self.peek() == "(":
+                    args = self.parse_arg_list()
+                    expr = self.map_member_call(expr, member, args)
+                else:
+                    expr = FieldAccess(expr, member)
+            elif kind == "OP" and (tok in (".", "::") or (tok == "->" and self.lang in ("c", "cpp"))):
+                sep = self.pop().text
+                if self.peek() == "template":
+                    self.pop()
+                if self.peek() == "<" and not (self.lang == "rust" and sep == "::"):
+                    self.skip_angles()
+                if self.lang == "rust" and sep == "::" and self.peek() in ("<", "<<"):
+                    while self.peek() in ("<", "<<"):
+                        prev_a = self.i
+                        self.skip_angles()
+                        if self.i == prev_a:
+                            break
+                    if self.peek() == "(":
+                        args = self.parse_arg_list()
+                        if isinstance(expr, Var):
+                            expr = self.map_call(expr.name, args)
+                        elif isinstance(expr, FieldAccess):
+                            expr = self.map_static_call(expr.receiver.name if isinstance(expr.receiver, Var) else "", expr.field_name, args)
+                        else:
+                            expr = MethodCall(expr, "call", args)
+                        continue
+                    if self.peek() == "::":
+                        self.pop()
+                    else:
+                        continue
+                if self.peek_kind() == "EOF":
+                    break
+                if sep == "::" and self.lang == "java" and self.peek() == "new":
+                    member = self.pop().text
+                else:
+                    member = self.pop().text
+                # Skip turbofish ::<T> in Rust or template call <T>(...) / <T>::... in C++
+                if self.lang == "rust" and self.peek() == "::" and self.peek(1) in ("<", "<<"):
+                    self.pop()
+                    self.skip_angles()
+                elif self.lang == "cpp" and self.peek() == "<":
+                    saved_t = self.i
+                    self.skip_angles()
+                    if self.peek() not in ("(", "::"):
+                        self.i = saved_t
+                if self.peek() == "(":
+                    args = self.parse_arg_list()
+                    if sep == "::" and isinstance(expr, Var):
+                        expr = self.map_static_call(expr.name, member, args)
+                    else:
+                        expr = self.map_member_call(expr, member, args)
+                else:
+                    expr = FieldAccess(expr, member)
+            elif allow_inc and kind == "OP" and tok in ("++", "--"):
+                self.pop()
+                # Postfix ++/-- inside expression; keep value
+            elif kind == "OP" and tok == "!" and self.lang == "rust" and isinstance(expr, (Var, FieldAccess)) and self.peek(1) in ("(", "[", "{"):
+                self.pop()
+                mname = expr.name if isinstance(expr, Var) else expr.field_name
+                expr = self.parse_rust_macro_expr(mname)
+            elif kind == "OP" and tok == "?" and self.lang == "rust":
+                self.pop()  # Rust try operator `?`
+            else:
+                break
+        return expr
+
+    def parse_rust_macro_expr(self, name: str) -> UIRExpr:
+        open_ch = self.pop().text
+        close_ch = {"(": ")", "[": "]", "{": "}"}[open_ch]
+        if name in ("vec", "format"):
+            saved_m = self.i
+            try:
+                args: list[UIRExpr] = []
+                if self.peek() != close_ch:
+                    while True:
+                        if self.peek() == close_ch:
+                            break
+                        args.append(self.parse_expr())
+                        if not self.take(","):
+                            break
+                self.need(close_ch)
+                if name == "vec":
+                    et = args[0].ty if args else T_I64
+                    return ListLit(et, args)
+                return args[0] if args else Lit(T_STR, "")
+            except ValueError:
+                self.i = saved_m
+        self.i -= 1
+        self.skip_balanced(open_ch, close_ch)
+        return Lit(T_ANY, None)
+
+    def _parse_cs_is_pattern(self, left: UIRExpr) -> UIRExpr:
+        while True:
+            self.take("not")
+            if self.peek() in ("<", "<=", ">", ">="):
+                self.pop()
+                self.parse_expr(70)
+            elif self.peek() == "{":
+                self.skip_balanced("{", "}")
+                if self.peek_kind() == "IDENT" and self.peek() not in ("or", "and"):
+                    self.pop()
+            elif self.peek() == "[":
+                self.skip_balanced("[", "]")
+                if self.peek_kind() == "IDENT" and self.peek() not in ("or", "and"):
+                    self.pop()
+            elif self.peek() == "(":
+                self.skip_balanced("(", ")")
+            elif self.peek() in ("null", "true", "false"):
+                self.pop()
+            else:
+                saved_p = self.i
+                ty = self.try_parse_type()
+                if ty is not None:
+                    is_ternary_q = False
+                    if self.i > saved_p and self.tokens[self.i - 1].text == "?" and self.peek() != "?":
+                        scan = self.i
+                        bd = 0
+                        while scan < self._n:
+                            st = self.tokens[scan].text
+                            if st in ("(", "[", "{"):
+                                bd += 1
+                            elif st in (")", "]", "}"):
+                                if bd == 0:
+                                    break
+                                bd -= 1
+                            elif bd == 0:
+                                if st == ":":
+                                    is_ternary_q = True
+                                    break
+                                if st in (";", ",", "&&", "||", "=>"):
+                                    break
+                            scan += 1
+                        if is_ternary_q:
+                            self.i -= 1
+                    if not is_ternary_q:
+                        if self.peek() == "{":
+                            self.skip_balanced("{", "}")
+                        if self.peek_kind() == "IDENT" and self.peek() not in ("or", "and"):
+                            self.pop()
+                else:
+                    self.i = saved_p
+                    self.parse_expr(65)
+            if self.peek() in ("and", "or"):
+                self.pop()
+                continue
+            break
+        return Lit(T_BOOL, True)
+
+    def parse_arg_list(self) -> list[UIRExpr]:
+        self.need("(")
+        args: list[UIRExpr] = []
+        if not self.take(")"):
+            while True:
+                if self.lang == "csharp":
+                    if self.peek_kind() == "IDENT" and self.peek(1) == ":":
+                        self.pop(); self.pop()
+                    if self.peek() in ("ref", "out", "in"):
+                        mod_kw = self.pop().text
+                        if mod_kw == "out":
+                            saved_o = self.i
+                            if self.try_parse_type() is not None and self.peek_kind() == "IDENT":
+                                args.append(Var(self.pop().text))
+                                if not self.take(","):
+                                    break
+                                if self.peek() == ")":
+                                    break
+                                continue
+                            self.i = saved_o
+                args.append(self.parse_expr())
+                if self.lang == "cpp":
+                    self.take("...")
+                if not self.take(","):
+                    break
+                if self.peek() == ")":
+                    break
+            self.need(")")
+        return args
+
+    def parse_primary(self) -> UIRExpr:
+        t = self.cur()
+        if t.kind == "INT":
+            self.pop()
+            val, hint = parse_int_literal(t.text)
+            ty = {"u8": T_U8, "u16": T_U16, "i32": T_I32, "u32": T_U32, "i64": T_I64, "u64": T_U64}.get(hint, T_I64)
+            return Lit(ty, val)
+        if t.kind == "FLOAT":
+            self.pop()
+            return Lit(T_F64, parse_float_literal(t.text))
+        if t.kind == "STR":
+            self.pop()
+            # Concatenate adjacent string literals in C/C++
+            s = t.text
+            while self.lang in ("c", "cpp") and self.peek_kind() == "STR":
+                s += self.pop().text
+            return Lit(T_STR, s)
+        if t.kind == "ISTR":
+            self.pop()
+            return self.map_interpolated_str(t.text)
+        if t.kind == "BSTR":
+            self.pop()
+            return Lit(T_BYTES, t.text.encode("utf-8"))
+        if t.kind in ("CHAR", "BCHAR"):
+            self.pop()
+            ch = t.text[0] if t.text else "\0"
+            return Lit(T_U8 if t.kind == "BCHAR" else T_I64, ord(ch))
+        if t.text == "true":
+            self.pop()
+            return Lit(T_BOOL, True)
+        if t.text == "false":
+            self.pop()
+            return Lit(T_BOOL, False)
+        if t.text in ("null", "nullptr", "NULL"):
+            self.pop()
+            return Lit(T_ANY, None)
+        if t.text in ("static_cast", "reinterpret_cast", "const_cast", "dynamic_cast", "bit_cast") and self.lang == "cpp":
+            self.pop()
+            saved_sc = self.i
+            self.need("<")
+            ty = self.try_parse_type()
+            if ty is None or self.peek() != ">":
+                self.i = saved_sc
+                self.skip_angles()
+                ty = T_I64
+            else:
+                self.need(">")
+            self.need("(")
+            val = self.parse_expr()
+            self.need(")")
+            return Cast(val, ty)
+        if self.lang == "rust" and (t.text in ("|", "||") or (t.text == "move" and self.peek(1) in ("|", "||"))):
+            if t.text == "move":
+                self.pop()
+            if self.peek() == "||":
+                self.pop()
+            else:
+                self.pop()  # '|'
+                while self.peek() != "|" and self.peek_kind() != "EOF":
+                    self.pop()
+                self.take("|")
+            if self.take("->"):
+                self.try_parse_type()
+            if self.peek() == "{":
+                self.skip_balanced("{", "}")
+            else:
+                self.parse_expr()
+            return Lit(T_ANY, None)
+        if self.lang == "rust" and t.text in ("..", "..="):
+            self.pop()
+            if self.peek() not in (")", "]", "}", ",", ";", "{"):
+                self.parse_expr(4)
+            return Lit(T_ANY, None)
+        if self.lang == "rust" and t.text in ("<", "<<"):
+            self.skip_angles()
+            if self.take("::") and self.peek_kind() == "IDENT":
+                return Var(self.pop().text)
+            return Lit(T_ANY, None)
+        if self.lang == "rust" and t.text == "::" and self.peek_kind(1) == "IDENT":
+            self.pop()
+            return Var(self.pop().text)
+        if self.lang == "rust" and t.text == "unsafe" and self.peek(1) == "{":
+            self.pop()
+            self.skip_balanced("{", "}")
+            return Lit(T_ANY, None)
+        if self.lang == "rust" and t.text == "{" and hasattr(self, "_parse_rust_block"):
+            self.skip_balanced("{", "}")
+            return Lit(T_ANY, None)
+        if self.lang == "rust" and t.text == "match" and hasattr(self, "_parse_match"):
+            self._pending_stmts.append(self._parse_match(implicit_return=False))
+            return Lit(T_ANY, None)
+        if self.lang == "rust" and t.text == "if" and hasattr(self, "parse_if"):
+            self._pending_stmts.extend(self.parse_if())
+            return Lit(T_ANY, None)
+        if t.text == "::" and self.lang == "cpp" and self.peek_kind(1) == "IDENT":
+            self.pop()
+            return Var(self.pop().text)
+        if self.lang == "csharp" and t.text in ("await", "ref", "stackalloc", "default", "typeof", "nameof", "sizeof", "checked", "unchecked", "throw"):
+            kw = self.pop().text
+            if kw in ("typeof", "nameof", "sizeof", "default", "checked", "unchecked") and self.peek() == "(":
+                self.skip_balanced("(", ")")
+                return Lit(T_ANY, None)
+            if kw == "default":
+                return Lit(T_ANY, None)
+            if kw == "stackalloc":
+                self.try_parse_type()
+                if self.peek() == "[":
+                    self.skip_balanced("[", "]")
+                if self.peek() == "{":
+                    self.skip_balanced("{", "}")
+                return ListLit(T_I64, [])
+            return self.parse_expr()
+        if t.text == "new" and self.lang in ("java", "csharp", "cpp"):
+            return self.parse_new_expr()
+        if self.lang == "csharp" and t.text in ("static", "async"):
+            if self.peek_kind(1) == "IDENT" and self.peek(2) == "=>":
+                self.pop()
+                t = self.cur()
+            elif self.peek(1) == "(":
+                saved_lam = self.i
+                self.pop()
+                self.skip_balanced("(", ")")
+                is_lam = self.peek() == "=>"
+                self.i = saved_lam + 1 if is_lam else saved_lam
+                t = self.cur()
+        if t.kind == "IDENT" and self.lang in ("java", "csharp") and self.peek(1) == ("->" if self.lang == "java" else "=>"):
+            self.pop()
+            self.pop()
+            if self.peek() == "{":
+                self.parse_block()
+            else:
+                self.parse_expr()
+            return Lit(T_ANY, None)
+        if t.text == "(":
+            if self.lang in ("java", "csharp"):
+                saved_lp = self.i
+                self.skip_balanced("(", ")")
+                if self.peek() == ("->" if self.lang == "java" else "=>"):
+                    self.pop()
+                    if self.peek() == "{":
+                        self.parse_block()
+                    else:
+                        self.parse_expr()
+                    return Lit(T_ANY, None)
+                self.i = saved_lp
+            self.pop()
+            if self.lang == "rust" and self.take(")"):
+                return Lit(T_ANY, None)
+            if self.lang == "csharp" and self.peek_kind() == "IDENT" and self.peek(1) == ":":
+                self.pop(); self.pop()
+            e = self.parse_expr()
+            if self.lang in ("rust", "csharp") and self.peek() == ",":
+                t_items: list[UIRExpr] = [e]
+                while self.take(","):
+                    if self.peek() == ")":
+                        break
+                    if self.lang == "csharp" and self.peek_kind() == "IDENT" and self.peek(1) == ":":
+                        self.pop(); self.pop()
+                    t_items.append(self.parse_expr())
+                self.need(")")
+                return TupleLit(t_items)
+            while self.lang in ("c", "cpp") and self.take(","):
+                self._pending_stmts.append(ExprStmt(e))
+                e = self.parse_expr()
+            self.need(")")
+            return e
+        if t.text == "{" and self.lang in ("c", "cpp", "java", "csharp"):
+            return self.parse_brace_init()
+        if t.text == "[" and self.lang == "cpp":
+            # C++ lambda: [capture](params) [mutable] [-> ret] { body }
+            self.skip_balanced("[", "]")
+            if self.peek() == "(":
+                self.skip_balanced("(", ")")
+            while self.peek() in ("mutable", "const", "noexcept", "constexpr"):
+                self.pop()
+            if self.take("->"):
+                self.try_parse_type()
+            if self.peek() == "{":
+                self.skip_balanced("{", "}")
+            return Lit(T_ANY, None)
+        if t.text == "[" and self.lang in ("rust", "csharp"):
+            self.pop()
+            items: list[UIRExpr] = []
+            if not self.take("]"):
+                if self.lang == "csharp":
+                    while self.peek() != "]" and self.peek_kind() != "EOF":
+                        self.take("..")
+                        items.append(self.parse_expr())
+                        if not self.take(","):
+                            break
+                    self.need("]")
+                    et = items[0].ty if items else T_ANY
+                    return ListLit(et, items)
+                first = self.parse_expr()
+                if self.take(";"):
+                    cnt = self.parse_expr()
+                    self.need("]")
+                    return Intrinsic("list_fill", [cnt, first], t_list(first.ty))
+                items.append(first)
+                while self.take(","):
+                    if self.peek() == "]":
+                        break
+                    items.append(self.parse_expr())
+                self.need("]")
+            et = items[0].ty if items else T_I64
+            return ListLit(et, items)
+        if self.lang == "cpp" and t.text == "...":
+            self.pop()
+            if self.peek() in BIN_PREC:
+                self.pop()
+                return self.parse_expr()
+            return Lit(T_ANY, None)
+        if t.kind == "IDENT":
+            self.pop()
+            return Var(t.text)
+        raise ValueError(f"{self.lang} line {t.line}:{t.col}: unexpected token {t.text!r}")
+
+    def parse_brace_init(self) -> UIRExpr:
+        self.need("{")
+        items: list[UIRExpr] = []
+        if not self.take("}"):
+            while True:
+                if self.lang == "csharp":
+                    if self.peek_kind() == "IDENT" and self.peek(1) == "=":
+                        self.pop(); self.pop()
+                    elif self.peek() == "[":
+                        self.skip_balanced("[", "]")
+                        self.take("=")
+                items.append(self.parse_expr())
+                if self.lang == "cpp":
+                    self.take("...")
+                if not self.take(","):
+                    break
+                if self.peek() == "}":
+                    break
+            self.need("}")
+        et = items[0].ty if items else T_I64
+        return ListLit(et, items)
+
+    def parse_new_expr(self) -> UIRExpr:
+        self.need("new")
+        if self.lang == "csharp" and self.peek() in ("(", "{", "["):
+            ty = T_ANY
+        else:
+            ty = self.try_parse_type()
+        if self.peek() == "[":
+            self.pop()
+            if self.take("]") or self.peek() == ",":
+                while self.take(","):
+                    pass
+                self.take("]")
+                while self.peek() == "[" and self.peek(1) in ("]", ","):
+                    self.pop()
+                    while self.take(","):
+                        pass
+                    self.take("]")
+                if self.peek() == "{":
+                    lit = self.parse_brace_init()
+                    if isinstance(lit, ListLit) and ty is not None:
+                        lit.elem_ty = ty
+                        lit.ty = t_list(ty)
+                    return lit
+                return ListLit(ty or T_I64, [])
+            size = self.parse_expr()
+            while self.lang == "csharp" and self.take(","):
+                if self.peek() != "]":
+                    size = Binary("*", size, self.parse_expr())
+            self.need("]")
+            while self.take("["):
+                if self.peek() != "]":
+                    self.parse_expr()
+                self.need("]")
+            if ty == T_U8:
+                return Intrinsic("bytes_new", [size], T_BYTES)
+            return Intrinsic("list_zeros", [size], t_list(ty or T_I64))
+        args = self.parse_arg_list() if self.peek() == "(" else []
+        if self.peek() == "{":
+            if self.lang == "java":
+                self.skip_balanced("{", "}")
+                return NewStruct(ty.name, args) if (ty is not None and ty.kind == "struct") else Lit(T_ANY, None)
+            # Collection initializer new List<T> { ... }
+            init = self.parse_brace_init()
+            return init
+        if ty is not None and ty.kind == "struct":
+            return NewStruct(ty.name, args)
+        if ty is not None and ty.kind == "list":
+            return ListLit(ty.params[0] if ty.params else T_I64, [])
+        return Lit(T_I64, 0)
+
+    # --- Shared Statement Parsing ---
+    def parse_block(self) -> list[UIRStmt]:
+        self.need("{")
+        stmts: list[UIRStmt] = []
+        while not self.take("}") and self.peek_kind() != "EOF":
+            stmts.extend(self.parse_stmt())
+        return stmts
+
+    def parse_stmt_or_block(self) -> list[UIRStmt]:
+        if self.peek() == "{":
+            return self.parse_block()
+        return self.parse_stmt()
+
+    def parse_stmt(self) -> list[UIRStmt]:
+        tok = self.peek()
+        if tok == ";":
+            self.pop()
+            return []
+        if tok == "{":
+            return self.parse_block()
+        if tok == "if":
+            return self.parse_if()
+        if tok == "while":
+            return self.parse_while()
+        if tok == "do":
+            return [self.parse_do_while()]
+        if tok == "for":
+            return self.parse_for()
+        if tok == "switch":
+            sw = self.parse_switch()
+            pre = self._drain_pending()
+            return [*pre, sw] if pre else [sw]
+        if tok == "try":
+            return [self.parse_try()]
+        if self.lang in ("c", "cpp") and tok == "case":
+            self.pop()
+            self.parse_expr()
+            self.take(":")
+            return []
+        if self.lang in ("c", "cpp") and tok == "default" and self.peek(1) == ":":
+            self.pop()
+            self.pop()
+            return []
+        if tok == "throw":
+            self.pop()
+            if self.take(";"):
+                return [Throw("Exception", Lit(T_STR, "rethrow"))]
+            msg = self.parse_expr()
+            self.take(";")
+            pre = self._drain_pending()
+            return [*pre, Throw("Exception", msg)]
+        if tok == "return":
+            self.pop()
+            if self.take(";"):
+                return [Return(None)]
+            val = self.parse_expr()
+            while self.lang in ("c", "cpp") and self.take(","):
+                self._pending_stmts.append(ExprStmt(val))
+                val = self.parse_expr()
+            self.take(";")
+            pre = self._drain_pending()
+            return [*pre, Return(val)]
+        if tok == "break":
+            self.pop()
+            if self.lang == "java" and self.peek_kind() == "IDENT":
+                self.pop()
+            elif self.lang == "rust" and self.peek_kind() == "LIFETIME":
+                self.pop()
+            self.take(";")
+            return [Break()]
+        if tok == "continue":
+            self.pop()
+            if self.lang == "java" and self.peek_kind() == "IDENT":
+                self.pop()
+            elif self.lang == "rust" and self.peek_kind() == "LIFETIME":
+                self.pop()
+            self.take(";")
+            return [Continue()]
+        if self.lang == "java" and tok == "synchronized":
+            self.pop()
+            if self.peek() == "(":
+                self.skip_balanced("(", ")")
+            return self.parse_stmt_or_block()
+        if self.lang == "cpp" and tok == "delete":
+            self.pop()
+            if self.peek() == "[" and self.peek(1) == "]":
+                self.pop(); self.pop()
+            self.parse_expr()
+            self.take(";")
+            return []
+        if self.lang == "cpp" and tok in ("using", "typedef"):
+            self.pop()
+            if tok == "using" and self.peek_kind() == "IDENT" and self.peek(1) == "=":
+                alias = self.pop().text
+                self.pop()
+                ty = self.try_parse_type() or T_ANY
+                self.typedefs[alias] = ty
+            while self.peek() != ";" and self.peek_kind() != "EOF":
+                self.pop()
+            self.take(";")
+            return []
+        if self.lang in ("c", "cpp") and tok == "extern":
+            while self.peek() != ";" and self.peek_kind() != "EOF":
+                self.pop()
+            self.take(";")
+            return []
+        if self.lang in ("c", "cpp") and tok == "goto":
+            self.pop()
+            if self.peek_kind() == "IDENT":
+                self.pop()
+            self.take(";")
+            return []
+        if self.lang in ("c", "cpp", "java") and self.peek_kind() == "IDENT" and self.peek(1) == ":":
+            self.pop(); self.pop()
+            return self.parse_stmt()
+        stmts = self.parse_decl_or_expr_stmt()
+        pre = self._drain_pending()
+        return [*pre, *stmts] if pre else stmts
+
+    def parse_if(self) -> list[UIRStmt]:
+        self.need("if")
+        if self.lang == "cpp":
+            self.take("constexpr")
+        if self.lang in ("c", "cpp"):
+            while self.peek_kind() == "IDENT" and self.peek(1) == "(":
+                self.pop()
+        init_stmts: list[UIRStmt] = []
+        if self.lang != "rust":
+            self.need("(")
+            if self.lang == "cpp":
+                saved_if = self.i
+                ty = self.try_parse_type()
+                if ty is not None and self.peek_kind() == "IDENT":
+                    self.i = saved_if
+                    init_stmts = self.parse_decl_or_expr_stmt(consume_semi=False)
+                    if self.take(";"):
+                        cond = self.parse_expr()
+                    elif init_stmts and isinstance(init_stmts[-1], Decl):
+                        cond = Var(init_stmts[-1].name, init_stmts[-1].ty)
+                    else:
+                        cond = Lit(T_BOOL, True)
+                else:
+                    self.i = saved_if
+                    cond = self.parse_expr()
+                    if self.take(";"):
+                        init_stmts.append(ExprStmt(cond))
+                        cond = self.parse_expr()
+            else:
+                cond = self.parse_expr()
+            self.need(")")
+        else:
+            if self.peek() == "let":
+                while self.peek() != "{" and self.peek_kind() != "EOF":
+                    self.pop()
+                cond = Lit(T_BOOL, True)
+            else:
+                prev_ns = self._no_struct_lit
+                self._no_struct_lit = True
+                cond = self.parse_expr()
+                self._no_struct_lit = prev_ns
+        pre = self._drain_pending()
+        then_b = self.parse_stmt_or_block()
+        else_b: list[UIRStmt] = []
+        if self.take("else"):
+            else_b = self.parse_stmt_or_block()
+        return [*init_stmts, *pre, If(cond, then_b, else_b)]
+
+    def parse_while(self) -> list[UIRStmt]:
+        self.need("while")
+        if self.lang != "rust":
+            self.need("(")
+            cond = self.parse_expr()
+            self.need(")")
+        else:
+            if self.peek() == "let":
+                while self.peek() != "{" and self.peek_kind() != "EOF":
+                    self.pop()
+                cond = Lit(T_BOOL, True)
+            else:
+                prev_ns = self._no_struct_lit
+                self._no_struct_lit = True
+                cond = self.parse_expr()
+                self._no_struct_lit = prev_ns
+        pre = self._drain_pending()
+        body = self.parse_stmt_or_block()
+        if pre:
+            return [While(Lit(T_BOOL, True), [*pre, If(Unary("!", cond), [Break()]), *body])]
+        return [While(cond, body)]
+
+    def parse_do_while(self) -> DoWhile:
+        self.need("do")
+        body = self.parse_stmt_or_block()
+        self.need("while")
+        self.need("(")
+        cond = self.parse_expr()
+        self.need(")")
+        self.take(";")
+        return DoWhile(body, cond)
+
+    def parse_for(self) -> list[UIRStmt]:
+        self.need("for")
+        self.need("(")
+        # Check enhanced for: for ([final] Type var : iterable)
+        saved = self.i
+        if self.lang == "java":
+            self.take("final")
+        ty = self.try_parse_type()
+        if ty is not None and self.peek_kind() == "IDENT" and self.peek(1) == ":":
+            vname = self.pop().text
+            self.pop()  # ':'
+            it = self.parse_expr()
+            self.need(")")
+            body = self.parse_stmt_or_block()
+            return [ForEach(vname, ty, it, body)]
+        self.i = saved
+
+        init_stmts: list[UIRStmt] = []
+        if not self.take(";"):
+            init_stmts = self.parse_decl_or_expr_stmt(consume_semi=True)
+        cond: UIRExpr = Lit(T_BOOL, True)
+        cond_pre: list[UIRStmt] = []
+        if not self.take(";"):
+            cond = self.parse_expr()
+            cond_pre = self._drain_pending()
+            self.need(";")
+        update_stmts: list[UIRStmt] = []
+        if not self.take(")"):
+            while True:
+                update_stmts.extend(self.parse_simple_assign_or_expr())
+                update_stmts.extend(self._drain_pending())
+                if not self.take(","):
+                    break
+            self.need(")")
+        body = self.parse_stmt_or_block()
+        if cond_pre:
+            return [*init_stmts, While(Lit(T_BOOL, True), [*cond_pre, If(Unary("!", cond), [Break()]), *body, *update_stmts])]
+        # Lower C-style for cleanly to init + while(cond) { body; update }
+        # Check if simple counted loop for cleaner ForRange
+        if (len(init_stmts) == 1 and isinstance(init_stmts[0], Decl) and init_stmts[0].init is not None
+                and isinstance(cond, Binary) and cond.op in ("<", "<=")
+                and isinstance(cond.left, Var) and cond.left.name == init_stmts[0].name
+                and len(update_stmts) == 1 and isinstance(update_stmts[0], AugAssign)
+                and isinstance(update_stmts[0].target, Var) and update_stmts[0].target.name == init_stmts[0].name
+                and update_stmts[0].op == "+"):
+            d = init_stmts[0]
+            step = update_stmts[0].value
+            is_one = isinstance(step, Lit) and step.value == 1
+            return [ForRange(d.name, d.ty, d.init, cond.right, None if is_one else step, body, inclusive=(cond.op == "<="))]
+        # General loop lowering (also handles continue by running update before continue if needed)
+        full_body = body + update_stmts
+        return [*init_stmts, While(cond, full_body)]
+
+    def parse_switch(self) -> Switch:
+        self.need("switch")
+        self.need("(")
+        scrut = self.parse_expr()
+        self.need(")")
+        self.need("{")
+        cases: list[SwitchCase] = []
+        while not self.take("}") and self.peek_kind() != "EOF":
+            vals: list[UIRExpr] = []
+            is_default = False
+            while self.peek() in ("case", "default"):
+                if self.take("case"):
+                    if self.lang == "csharp":
+                        saved_c = self.i
+                        try:
+                            vals.append(self.parse_expr())
+                        except ValueError:
+                            self.i = saved_c
+                            is_default = True
+                        while self.peek() != ":" and self.peek_kind() != "EOF":
+                            if self.peek() in ("{", "("):
+                                ch = self.peek()
+                                self.skip_balanced(ch, "}" if ch == "{" else ")")
+                            else:
+                                self.pop()
+                        self.need(":")
+                    else:
+                        vals.append(self.parse_expr())
+                        self.need(":")
+                elif self.take("default"):
+                    is_default = True
+                    self.need(":")
+            body: list[UIRStmt] = []
+            while self.peek() not in ("case", "default", "}") and self.peek_kind() != "EOF":
+                if self.peek() == "break":
+                    self.pop()
+                    self.take(";")
+                    break
+                body.extend(self.parse_stmt())
+            cases.append(SwitchCase([] if is_default else vals, body))
+        return Switch(scrut, cases)
+
+    def parse_try(self) -> TryCatch:
+        self.need("try")
+        res_stmts: list[UIRStmt] = []
+        if self.lang == "java" and self.peek() == "(":
+            self.pop()
+            while self.peek() != ")" and self.peek_kind() != "EOF":
+                res_stmts.extend(self.parse_decl_or_expr_stmt(consume_semi=False))
+                self.take(";")
+            self.need(")")
+        try_b = res_stmts + self.parse_block()
+        cvar = None
+        catch_b: list[UIRStmt] = []
+        fin_b: list[UIRStmt] = []
+        while self.take("catch"):
+            if self.take("("):
+                self.try_parse_type()
+                if self.peek_kind() == "IDENT":
+                    cvar = self.pop().text
+                while self.peek() != ")" and self.peek_kind() != "EOF":
+                    self.pop()
+                self.need(")")
+            if self.lang == "csharp" and self.take("when"):
+                while self.peek() != "{" and self.peek_kind() != "EOF":
+                    self.pop()
+            catch_b = self.parse_block()
+        if self.take("finally"):
+            fin_b = self.parse_block()
+        return TryCatch(try_b, cvar, None, catch_b, fin_b)
+
+    def parse_decl_or_expr_stmt(self, consume_semi: bool = True) -> list[UIRStmt]:
+        saved = self.i
+        is_const = False
+        while self.peek() in ("const", "final", "static", "volatile", "register", "inline", "constexpr"):
+            if self.peek() in ("const", "final", "constexpr"):
+                is_const = True
+            self.pop()
+        ty = self.try_parse_type()
+        if ty is None and self.lang in ("c", "cpp") and self.peek() in ("struct", "union"):
+            # Local anonymous/inline struct or union variable declaration: struct { ... } t[] = ...;
+            saved_st = self.i
+            self.pop()
+            if self.peek_kind() == "IDENT":
+                self.pop()
+            if self.peek() == "{":
+                self.skip_balanced("{", "}")
+                if self.peek_kind() == "IDENT":
+                    ty = T_ANY
+                else:
+                    while self.peek() in ("{", "("):
+                        if self.peek() == "{":
+                            self.skip_balanced("{", "}")
+                        else:
+                            self.skip_balanced("(", ")")
+                    self.take(";")
+                    return []
+            else:
+                self.i = saved_st
+        if ty is None and self.lang in ("c", "cpp") and self.peek_kind() == "IDENT":
+            # Forward-referenced or template-param type: e.g. `Block* lastBlock = ...;` or `Item x = ...;`
+            k = 1
+            while self.peek(k) in ("*", "&", "const"):
+                k += 1
+            if self.peek_kind(k) == "IDENT" and (self.peek(k + 1) in ("=", ";", ",", "[") or (self.lang == "cpp" and self.peek(k + 1) == "{")):
+                tname = self.pop().text
+                while self.peek() in ("*", "&", "const"):
+                    self.pop()
+                ty = t_struct(tname)
+        if ty is not None:
+            # Skip local function-pointer declaration: static double (*const fn[2])(...) = ...;
+            if self.lang in ("c", "cpp") and self.peek() == "(" and self.peek(1) == "*":
+                while self.peek() != ";" and self.peek_kind() != "EOF":
+                    if self.peek() == "{":
+                        self.skip_balanced("{", "}")
+                    else:
+                        self.pop()
+                if consume_semi:
+                    self.take(";")
+                return []
+            # Skip any extra pointer stars before first declarator name
+            while self.lang in ("c", "cpp") and self.peek() in ("*", "const"):
+                self.pop()
+            if self.peek_kind() == "IDENT" and (self.peek(1) in ("=", ";", ",", "[") or (self.lang == "cpp" and self.peek(1) == "{")):
+                decls: list[UIRStmt] = []
+                while True:
+                    while self.lang in ("c", "cpp") and self.peek() in ("*", "const", "&"):
+                        self.pop()
+                    if self.peek_kind() != "IDENT":
+                        break
+                    name = self.pop().text
+                    vty = ty
+                    arr_len = None
+                    while self.take("["):
+                        cur_len = None if self.peek() == "]" else self.parse_expr()
+                        self.need("]")
+                        if arr_len is None:
+                            arr_len = cur_len
+                        vty = T_BYTES if vty == T_U8 else t_list(vty)
+                    if self.take("="):
+                        init = self.parse_expr()
+                    elif self.lang == "cpp" and self.peek() == "{":
+                        init = self.parse_brace_init()
+                        if self.peek() == "(":
+                            self.skip_balanced("(", ")")
+                    elif arr_len is not None:
+                        init = Intrinsic("bytes_new", [arr_len], T_BYTES) if vty == T_BYTES else Intrinsic("list_zeros", [arr_len], vty)
+                    else:
+                        init = None
+                    decls.append(Decl(name, vty, init, is_const=is_const))
+                    if not self.take(","):
+                        break
+                if consume_semi:
+                    self.take(";")
+                return decls
+        self.i = saved
+        stmts: list[UIRStmt] = []
+        while True:
+            stmts.extend(self.parse_simple_assign_or_expr())
+            if self.lang in ("c", "cpp") and self.take(","):
+                continue
+            break
+        if consume_semi:
+            self.take(";")
+        return stmts
+
+    def parse_simple_assign_or_expr(self) -> list[UIRStmt]:
+        # Prefix ++x / --x as statement
+        if self.peek() in ("++", "--"):
+            op = "+" if self.pop().text == "++" else "-"
+            tgt = self.parse_unary()
+            return [AugAssign(tgt, op, Lit(T_I64, 1))]
+        # Check postfix ++/-- or assignment BEFORE full expr consumes it
+        saved = self.i
+        pre_inc_lhs: str | None = None
+        if self.lang in ("c", "cpp"):
+            has_deref = False
+            while self.peek() == "*":
+                self.pop()
+                has_deref = True
+            if has_deref:
+                if self.peek() in ("++", "--"):
+                    pre_inc_lhs = "+" if self.pop().text == "++" else "-"
+                while self.peek() == "(":
+                    saved_cast = self.i
+                    self.pop()
+                    cty = self.try_parse_type()
+                    if cty is None:
+                        cty = self._try_unknown_ptr_cast()
+                    if cty is not None and self.take(")"):
+                        continue
+                    self.i = saved_cast
+                    break
+        lhs = self.parse_postfix(allow_inc=False)
+        pre_stmts: list[UIRStmt] = []
+        if pre_inc_lhs is not None:
+            pre_stmts.append(AugAssign(lhs, pre_inc_lhs, Lit(T_I64, 1)))
+        post_inc: list[UIRStmt] = []
+        if self.peek_kind() == "OP" and self.peek() in ("++", "--"):
+            if self.peek(1) == "=" or self.peek(1) in AUG_OPS:
+                op_inc = "+" if self.pop().text == "++" else "-"
+                post_inc.append(AugAssign(lhs, op_inc, Lit(T_I64, 1)))
+            else:
+                if self.peek(1) != "=":
+                    op = "+" if self.pop().text == "++" else "-"
+                    return [*pre_stmts, AugAssign(lhs, op, Lit(T_I64, 1))]
+                self.pop()
+        if self.take("="):
+            # Support chained assignments: a = b = expr
+            targets = [lhs]
+            while True:
+                saved_rhs = self.i
+                try:
+                    if self.lang in ("c", "cpp"):
+                        while self.peek_kind() == "OP" and self.peek() == "*":
+                            self.pop()
+                    try_lhs = self.parse_postfix()
+                    if self.take("="):
+                        targets.append(try_lhs)
+                        continue
+                except ValueError:
+                    pass
+                self.i = saved_rhs
+                break
+            val = self.parse_expr()
+            last_t = targets[-1]
+            if isinstance(last_t, Ternary):
+                out_stmts: list[UIRStmt] = [If(last_t.cond, [Assign(last_t.then_expr, val)], [Assign(last_t.else_expr, val)])]
+            else:
+                out_stmts = [Assign(last_t, val)]
+            for idx in range(len(targets) - 2, -1, -1):
+                out_stmts.append(Assign(targets[idx], targets[idx + 1]))
+            return [*pre_stmts, *out_stmts, *post_inc]
+        if self.peek() in AUG_OPS:
+            op = self.pop().text[:-1]
+            val = self.parse_expr()
+            if op == "??":
+                return [*pre_stmts, If(Binary("==", lhs, Lit(T_ANY, None), T_BOOL), [Assign(lhs, val)]), *post_inc]
+            return [*pre_stmts, AugAssign(lhs, op, val), *post_inc]
+        self.i = saved
+        return [ExprStmt(self.parse_expr())]

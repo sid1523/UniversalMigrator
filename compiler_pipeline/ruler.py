@@ -1,7 +1,7 @@
 """Enumerate small rewrite candidates and publish only solver-proven identities."""
 import argparse
 from collections import deque
-from dataclasses import asdict, replace
+from dataclasses import replace
 from itertools import product
 from pathlib import Path
 from random import Random
@@ -9,6 +9,7 @@ import re
 
 from compiler_pipeline.egraph import EGraph
 from compiler_pipeline.rewrite import size
+from compiler_pipeline.scalar_ir import _evaluate_validated, _ir_to_dict
 from compiler_pipeline.smt import verify
 from migration_io import json_bytes, write_new_file
 import semantic_core as core
@@ -64,28 +65,34 @@ def synthesize(width=32, *, max_expressions=512, max_rules=32, refinement_budget
         raise ValueError('invalid refinement budget')
     typ = core.IntegerType(width,False)
     parameters = (core.Parameter('x',typ),core.Parameter('y',typ))
-    profiles = (core.SemanticProfile('c'),core.SemanticProfile('cpp'),
-                core.SemanticProfile('rust',rust_overflow_checks=False,rust_panic='abort'))
+    rust_profile = core.SemanticProfile('rust',rust_overflow_checks=False,rust_panic='abort')
+    # C and C++ integer promotion rejects sub-32-bit direct scalar arithmetic.
+    profiles = (core.SemanticProfile('c'),core.SemanticProfile('cpp'),rust_profile) if width >= 32 else (rust_profile,)
     leaves = [core.Expr('parameter',typ,value=p.name) for p in parameters]
     leaves.extend(core.Expr('literal',typ,value=n) for n in (0,1,2,typ.hi))
     cases = list(product((0,1,2,typ.hi,typ.hi-1),repeat=2))
     random = Random(0)
     cases.extend((random.getrandbits(width),random.getrandbits(width)) for _ in range(12))
     expressions = leaves.copy()
+    expr_sizes = {id(e): 1 for e in leaves}
     operators = ('add','sub','mul') + (('and','or','xor') if width>=32 else ())
     for level in (3,5,7):
         operands = tuple(expressions)
         for left,right,op in product(operands,leaves,operators):
             if len(expressions) >= max_expressions:
                 break
-            if size(left)+size(right)+1 == level:
-                expressions.append(core.Expr(op,typ,(left,right)))
+            sz = expr_sizes[id(left)] + 2
+            if sz == level:
+                node = core.Expr(op,typ,(left,right))
+                expressions.append(node)
+                expr_sizes[id(node)] = sz
     shortest = {}
     rules = []
     restricted = []
     for expression in expressions:
         function = core.FunctionIR('sample',parameters,typ,expression,profiles[-1])
-        vector = tuple(core.evaluate(function,dict(zip(('x','y'),values))) for values in cases)
+        validated_params = core.validate_ir(function)
+        vector = tuple(_evaluate_validated(function, {'x': vx, 'y': vy}, validated_params) for vx, vy in cases)
         incumbent = shortest.setdefault(vector,expression)
         if size(incumbent) >= size(expression):
             continue
@@ -97,7 +104,7 @@ def synthesize(width=32, *, max_expressions=512, max_rules=32, refinement_budget
         if any(proof['status'] == 'unavailable' for proof in proofs):
             return {'status':'UNAVAILABLE','reason':'Z3 shared library required','rules':[]}
         if all(proof['status']=='equivalent' for proof in proofs):
-            rules.append({'before':asdict(expression),'after':asdict(incumbent),
+            rules.append({'before':_ir_to_dict(expression),'after':_ir_to_dict(incumbent),
                           'proofs':dict(zip((p.language for p in profiles),proofs))})
             if len(rules) == max_rules:
                 break
@@ -108,10 +115,10 @@ def synthesize(width=32, *, max_expressions=512, max_rules=32, refinement_budget
                 result = refine(expression, incumbent, parameters, profile, budget=refinement_budget)
                 refinement_budget -= result['queries']
                 if result['rules']:
-                    restricted.append({'before': asdict(expression), 'after': asdict(incumbent),
+                    restricted.append({'before': _ir_to_dict(expression), 'after': _ir_to_dict(incumbent),
                                        'profile': profile.describe(), **result})
-    return {'status':'SYNTHESIZED','expressions':len(expressions),'sample_count':len(cases),'rules':rules,
-            'restricted_rules': restricted}
+    return {'status':'SYNTHESIZED','expressions':len(expressions),'sample_count':len(cases),
+            'profiles':[p.language for p in profiles],'rules':rules,'restricted_rules': restricted}
 
 
 def main(argv=None):

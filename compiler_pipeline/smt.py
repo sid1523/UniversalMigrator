@@ -36,7 +36,8 @@ def term(e, profile, symbols, *, defined=None):
         tail_guards = [] if defined is not None else None
         tail = term(body,profile,{**symbols,e.value:(name,initializer.type)},defined=tail_guards)
         if tail_guards:
-            defined.extend(f'(let (({name} {initial})) {guard})' for guard in tail_guards)
+            combined = tail_guards[0] if len(tail_guards) == 1 else '(and ' + ' '.join(tail_guards) + ')'
+            defined.append(f'(let (({name} {initial})) {combined})')
         return f'(let (({name} {initial})) {tail})'
     guards = [[] for _ in e.args]
     args = [term(a, profile, symbols, defined=g if defined is not None else None)
@@ -90,7 +91,7 @@ def term(e, profile, symbols, *, defined=None):
                 defined.extend((f'(bvsge {result} {bv(0,w)})',f'(= (bvlshr {result} {b}) {a})'))
         return result
     if e.kind in core.BIT:
-        op = {'and': 'bvand', 'or': 'bvor', 'xor': 'bvxor', 'bitand': 'bvand', 'bitor': 'bvor', 'bitxor': 'bvxor'}.get(e.kind)
+        op = {'and': 'bvand', 'or': 'bvor', 'xor': 'bvxor'}.get(e.kind)
         if op is None:
             raise UnsupportedModel(e.kind)
         return f'({op} {args[0]} {args[1]})'
@@ -169,8 +170,15 @@ def run_z3(script):
             if result != 1:
                 return {-1:'unsat',0:'unknown'}.get(result,'error') if not errors else 'error'
             model = bind('Z3_solver_get_model', ptr, ptr, ptr)(context, solver)
-            value = bind('Z3_model_to_string', C.c_char_p, ptr, ptr)(context, model)
-            return ('sat\n' + value.decode()) if value is not None and not errors else 'error'
+            if not model:
+                return 'error'
+            bind('Z3_model_inc_ref', None, ptr, ptr)(context, model)
+            release_model = bind('Z3_model_dec_ref', None, ptr, ptr)
+            try:
+                value = bind('Z3_model_to_string', C.c_char_p, ptr, ptr)(context, model)
+                return ('sat\n' + value.decode()) if value is not None and not errors else 'error'
+            finally:
+                release_model(context, model)
         finally:
             release(context, solver)
     finally:

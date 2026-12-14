@@ -1,5 +1,7 @@
 """Focused regressions for the C++ basic-for subset in the reference frontend."""
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -97,6 +99,7 @@ def execute_cpp(generated):
 
 
 class CppForTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('g++'), 'g++ unavailable')
     def test_counted_loops_compile_and_preserve_control_timing_and_scope(self):
         generated = translate(SOURCE, 'cpp', 'cpp', advanced=True)
         self.assertEqual(execute_cpp(generated), EXPECTED)
@@ -107,7 +110,7 @@ class CppForTests(unittest.TestCase):
             path = Path(tmp) / 'main.py'
             path.write_text(generated, encoding='utf-8')
             ran = subprocess.run(
-                ['python', str(path)], capture_output=True, text=True, timeout=10,
+                [sys.executable, str(path)], capture_output=True, text=True, timeout=10,
             )
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertEqual(ran.stdout, EXPECTED)

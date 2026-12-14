@@ -48,4 +48,14 @@ def main(argv=None):
     report={'migrations':rows,'rejections':rr};save_test_report(report_destination, report)
     for k,rs in report.items():print(k,{s:sum(r['status']==s for r in rs) for s in ('pass','fail','skip')});[print(r) for r in rs if r['status']=='fail']
     return int(any(r['status']=='fail' for r in rows+rr))
+
+
+import unittest as _unittest
+
+
+class ScalarMatrixTests(_unittest.TestCase):
+    def test_rich_scalar_matrix(self):
+        self.assertEqual(main([]), 0)
+
+
 if __name__=='__main__':sys.exit(main())

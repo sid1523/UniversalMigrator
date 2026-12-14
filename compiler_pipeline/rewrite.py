@@ -7,7 +7,7 @@ def size(e):
     return 1 + sum(size(a) for a in e.args)
 
 
-def optimize(e, parameters, profile, *, limit=32):
+def optimize(e, parameters, profile, *, limit=32, extra_rules=()):
     from compiler_pipeline.egraph import EGraph
     if type(limit) is not int or not 1 <= limit <= 256:
         raise ValueError('invalid e-graph budget')
@@ -15,7 +15,7 @@ def optimize(e, parameters, profile, *, limit=32):
     if size(e) > 256:
         return e, None
     graph = EGraph(e)
-    rounds = graph.saturate(extra_nodes=limit)
+    rounds = graph.saturate(extra_nodes=limit, extra_rules=extra_rules)
     best = graph.extract()
     if size(best) >= size(e):
         return e, None

@@ -21,7 +21,10 @@ def file_observation(path,limit):
     return {'sha256':hashlib.sha256(data).hexdigest(),'size':len(data)}
 
 
-def tree_snapshot(root, limits=Limits(files=10000,file_bytes=16*1024*1024,total_bytes=128*1024*1024)):
+_SNAPSHOT_LIMITS = Limits(files=10000, file_bytes=16 * 1024 * 1024, total_bytes=128 * 1024 * 1024)
+
+
+def tree_snapshot(root, limits=_SNAPSHOT_LIMITS):
     root=Path(root)
     if not root.is_dir() or is_linked(root.lstat()): raise ValueError('snapshot requires real directory')
     result={}; total=0; count=0

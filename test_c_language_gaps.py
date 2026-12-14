@@ -68,5 +68,13 @@ def main():
     print('C sequenced logical effects: pass')
 
 
+import unittest as _unittest
+
+
+class CLanguageGapTests(_unittest.TestCase):
+    def test_c_sequenced_logical_effects(self):
+        main()
+
+
 if __name__ == '__main__':
     main()

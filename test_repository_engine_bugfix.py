@@ -61,6 +61,24 @@ class BugFixTests(unittest.TestCase):
         self.assertFalse(any(d.code == 'MANIFEST_REJECTED' for d in g.diagnostics))
         self.assertEqual(sum(n['kind'] == 'compile-unit' for n in g.nodes.values()), 1)
 
+    def test_rejected_manifest_discards_partial_evidence(self):
+        self.put('a/compile_commands.json', json.dumps([
+            {'directory': str(self.root), 'file': 'valid.c', 'arguments': ['clang', '-c', 'valid.c']},
+        ]))
+        self.put('b/compile_commands.json', json.dumps([
+            {'directory': str(self.root), 'file': 'valid.c', 'arguments': ['clang', '-c', 'valid.c']},
+            {'directory': str(self.root), 'file': 'partial.c', 'command': 'clang -c partial.c'},
+            {},
+        ]))
+        self.put('broken/pyproject.toml', '[project]\nname = "partial"\ndependencies = ["valid>=1", 42]')
+        graph = analyze(self.root)
+        rejected = {'project:b/compile_commands.json', 'project:broken/pyproject.toml'}
+        self.assertEqual({d.owner for d in graph.diagnostics if d.code == 'MANIFEST_REJECTED'}, rejected)
+        self.assertEqual([node['file'] for node in graph.nodes.values() if node['kind'] == 'compile-unit'], ['valid.c'])
+        self.assertFalse(any(e.source in rejected and e.kind in {'declares', 'depends'} for e in graph.edges))
+        self.assertFalse(any(d.code == 'COMPILE_COMMAND_NOT_TOKENIZED' for d in graph.diagnostics))
+        self.assertNotIn('metadata', graph.nodes['project:broken/pyproject.toml'])
+
     def test_same_line_lexical_declarations_do_not_collide(self):
         self.put('A.java','class Outer { class A {} interface A2 {} } class Other { interface A {} }')
         g = analyze(self.root)

@@ -13,11 +13,19 @@ from urllib.error import URLError
 LANGUAGES={'c':'C','cpp':'C++','rust':'Rust','java':'Java','csharp':'C#','python':'Python'}
 
 
+_MAX_API_BYTES = 16 * 1024 * 1024
+
+
 def get_json(path, token=None):
+    if not isinstance(path, str) or not path.startswith('/') or path.startswith('//') or '@' in path.split('?', 1)[0]:
+        raise ValueError(f'invalid GitHub API path: {path!r}')
     headers={'Accept':'application/vnd.github+json','User-Agent':'migrator-corpus-discovery','X-GitHub-Api-Version':'2022-11-28'}
     if token: headers['Authorization']='Bearer '+token
     with urlopen(Request('https://api.github.com'+path,headers=headers),timeout=15) as response:
-        return json.load(response)
+        raw = response.read(_MAX_API_BYTES + 1)
+        if len(raw) > _MAX_API_BYTES:
+            raise ValueError('GitHub API response exceeds size limit')
+        return json.loads(raw.decode('utf-8'))
 
 
 def collect(count=200, *, request=get_json, token=None):
@@ -54,7 +62,8 @@ def main(argv=None):
     if a.resume:
         if not a.cache: p.error('--resume requires --cache')
         from compiler_pipeline.corpus_archives import identity
-        result=json.loads(a.resume.read_text()); seen=set()
+        from migration_io import load_manifest
+        result=load_manifest(a.resume); seen=set()
         for entry in result['entries']:
             name,rev=identity(entry); key=(name.lower(),rev)
             if key in seen or entry['language'] not in LANGUAGES: p.error('invalid or duplicate manifest identity')

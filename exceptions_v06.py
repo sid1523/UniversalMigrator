@@ -134,14 +134,5 @@ class ExceptionEmit(AdvancedEmit):
                 out.append(p+'return '+defaults[t]+end)
             else:out+=super().stmts([s],d)
         return out or ([p+'pass'] if self.py else [])
-    def render(self,ir):
-        code=super().render(ir)
-        # Insert helpers before generated forward declarations / methods; for
-        # Java they must remain inside Main, for Rust after RefCell import.
-        if self.j:pos=code.index('\n    static boolean truth')
-        elif self.cs:pos=code.index('\n    private static bool truth')
-        elif self.c:
-            pos=code.index('\nstatic int64_t add')
-        elif self.r:pos=code.index('\ntype Arr =')
-        else:pos=0
-        return code[:pos]+RUNTIMES[self.t]+code[pos:]
+    def runtime_helpers(self):
+        return super().runtime_helpers() + RUNTIMES[self.t]

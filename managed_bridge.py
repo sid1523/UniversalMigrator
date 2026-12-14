@@ -8,17 +8,24 @@ from tempfile import TemporaryDirectory
 
 from compiler_pipeline.managed_frontend import csharp_ast, java_ast
 from dotnet import PROJECT_FILE, PROJECT_TEXT
-from migration_io import json_bytes, write_new_directory
+from migration_io import is_linked, json_bytes, write_new_directory
 
 
 def migrate(source, destination, source_language, target_language, *, trusted=False):
-    if not trusted or {source_language,target_language} != {'java','csharp'}:
-        raise ValueError('trusted source and Java/C# language pair required')
-    from migrator import translate_legacy
+    valid_pairs = {('java', 'csharp'), ('csharp', 'java'), ('java', 'python'), ('csharp', 'python')}
+    if not trusted or (source_language, target_language) not in valid_pairs:
+        raise ValueError('trusted source and supported Java/C# language pair required')
+    from migrator import translate, translate_legacy
 
     analyzers = {'java':(java_ast,'JAVA_TYPED_AST'),'csharp':(csharp_ast,'CSHARP_TYPED_AST')}
-    source=Path(source).resolve()
-    snapshot=source.read_bytes()
+    source = Path(source)
+    if not source.is_file() or is_linked(source.lstat()):
+        raise ValueError('managed migration requires a regular non-linked source file')
+    source = source.resolve()
+    with source.open('rb') as stream:
+        snapshot = stream.read(4 * 1024 * 1024 + 1)
+    if len(snapshot) > 4 * 1024 * 1024:
+        raise ValueError('managed source exceeds 4 MiB bound')
     check,expected = analyzers[source_language]
     evidence = check(source,trusted=True)
     if evidence['status'] != expected:
@@ -26,9 +33,19 @@ def migrate(source, destination, source_language, target_language, *, trusted=Fa
     if hashlib.sha256(snapshot).hexdigest() != evidence['source_sha256']:
         raise ValueError('source changed before compiler validation')
     text = snapshot.decode('utf-8-sig')
+    if target_language == 'python':
+        code = translate(text, source_language, 'python').encode('utf-8')
+        report = {'status':'MANAGED_COMPILER_CHECKED','source_language':source_language,
+                  'target_language':'python','source_sha256':evidence['source_sha256'],
+                  'target_sha256':hashlib.sha256(code).hexdigest(),'source_compiler':expected,
+                  'target_compiler':'STRICT_MANAGED_SCALAR','lowering':'compiler-backed managed scalar IR',
+                  'behaviorally_verified':False,'whole_repository':False}
+        write_new_directory(Path(destination), {'migrated.py': code, 'migration.json': json_bytes(report)})
+        return report
     if source_language=='java':
         from optimizer import optimize_typed
-        from rich import RichEmit,TypedIR
+        from universal_migrator.emit.portable import RichEmit
+        from universal_migrator.ir.portable import TypedIR
         from workspace import UnitParser
         unit = UnitParser(text,'java').program()
         if not unit.has_main:
@@ -60,11 +77,11 @@ def migrate(source, destination, source_language, target_language, *, trusted=Fa
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog='migrator.py managed')
+    parser = argparse.ArgumentParser(prog='umig managed')
     parser.add_argument('source',type=Path)
     parser.add_argument('output',type=Path)
     parser.add_argument('--from',dest='source_language',choices=('java','csharp'),required=True)
-    parser.add_argument('--to',dest='target_language',choices=('java','csharp'),required=True)
+    parser.add_argument('--to',dest='target_language',choices=('java','csharp','python'),required=True)
     parser.add_argument('--trusted',action='store_true',required=True)
     options = parser.parse_args(argv)
     try:

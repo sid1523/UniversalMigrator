@@ -1,6 +1,7 @@
 """Bounded executable framework operations; no implicit source type inference."""
 from framework_extended import Operation, native, java, cs, rust
 from frontend import Unsupported
+from universal_migrator.frameworks.versions import PYTHON_WEB_DEPS, VERSIONS
 
 EXTRA6 = {
  'json_decode_i32_vector': Operation({
@@ -41,7 +42,7 @@ def migrate(text):
     if len(result)>100000 or any(type(x) is not int or not -(2**31)<=x<2**31 for x in result):
         raise ValueError("outside migration domain")
     return result
-''','requirements.txt':'Flask==3.1.2\n'}
+''','requirements.txt':PYTHON_WEB_DEPS['flask']+'\n'}
     if f=='json-c':
         return native(r'''#include <json-c/json.h>
 #include <stdint.h>
@@ -144,7 +145,7 @@ public final class Migration {
     return out;
  }
 }
-''','com.fasterxml.jackson.core','jackson-databind','2.20.1')
+''','com.fasterxml.jackson.core','jackson-databind',VERSIONS['jackson'])
     if f=='serde':
         return rust('''fn valid(text: &str) -> bool {
  let ws=|c: char| matches!(c, ' '|'\\t'|'\\r'|'\\n');
@@ -164,7 +165,7 @@ pub fn migrate(text: &str) -> Result<Vec<i32>, &'static str> {
  let v: Vec<i32> = serde_json::from_str(text).map_err(|_| "invalid JSON integer array")?;
  if v.len()>100000 { return Err("outside migration domain"); } Ok(v)
 }
-''','serde_json="=1.0.145"')
+''',f'serde_json="{VERSIONS["serde_json"]}"')
     if f=='newtonsoft':
         return cs('''using System;
 using Newtonsoft.Json.Linq;
@@ -188,7 +189,7 @@ public static class Migration {
     return result;
  }
 }
-''',('Newtonsoft.Json','13.0.4'))
+''',('Newtonsoft.Json',VERSIONS['newtonsoft_json']))
     raise Unsupported('JSON decode target unavailable')
 
 def reduction(f, op):
@@ -232,7 +233,7 @@ public final class Migration {
     return Hashing.adler32().hashBytes(values).padToLong();
  }
 }
-''','com.google.guava','guava','33.5.0-jre')
+''','com.google.guava','guava',VERSIONS['guava'])
     raise Unsupported('Adler target unavailable')
 
 def base64(f):
@@ -259,7 +260,7 @@ public final class Migration {
     return BaseEncoding.base64().encode(values);
  }
 }
-''','com.google.guava','guava','33.5.0-jre')
+''','com.google.guava','guava',VERSIONS['guava'])
     if f=='qt':
         return native('''#include <QByteArray>
 #include <stdexcept>
@@ -312,7 +313,7 @@ public static class Migration {{
     return connection.Execute("{dapper}",new {{{bindings}}});
  }}
 }}
-''',('Dapper','2.1.66'))
+''',('Dapper',VERSIONS['dapper']))
     raise Unsupported('SQL mutation target unavailable')
 
 for _op in ('insert','update'):
@@ -332,13 +333,13 @@ def not_equal(f):
 public final class Migration {
  public static void migrate(int expected,int actual) { Assertions.assertNotEquals(expected,actual); }
 }
-''','org.junit.jupiter','junit-jupiter','5.11.4')
+''','org.junit.jupiter','junit-jupiter',VERSIONS['junit'])
     if f=='xunit':
         return cs('''using Xunit;
 public static class Migration {
  public static void Migrate(int expected,int actual) { Assert.NotEqual(expected,actual); }
 }
-''',('xunit.assert','2.9.3'))
+''',('xunit.assert',VERSIONS['xunit']))
     raise Unsupported('assert target unavailable')
 
 EMITTERS6={'json_decode_i32_vector':decode,'min_i32':lambda f:reduction(f,'min'),'max_i32':lambda f:reduction(f,'max'),'adler32':adler,'base64_encode':base64,'sql_delete_key':lambda f:sql_mutation(f,'delete'),'sql_insert_key':lambda f:sql_mutation(f,'insert'),'sql_update_key':lambda f:sql_mutation(f,'update'),'assert_i32_not_equal':not_equal}

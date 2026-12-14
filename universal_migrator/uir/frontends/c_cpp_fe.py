@@ -1,0 +1,951 @@
+"""Real-world C & C++ -> UIR frontend."""
+from __future__ import annotations
+
+import pathlib
+import re
+
+from universal_migrator.uir.frontends.brace_base import BraceBaseParser
+from universal_migrator.uir.frontends.brace_tokens import tokenize
+from universal_migrator.uir.frontends.c_preproc import CPreprocessor
+from universal_migrator.uir.nodes import (
+    Binary, Call, Cast, DoWhile, ExprStmt, ForEach, ForRange,
+    If, Intrinsic, ListLit, Lit, MethodCall, Print, Return, StaticCall,
+    Switch, T_ANY, T_BOOL, T_BYTES, T_CHAR, T_F64, T_I32, T_I64, T_STR,
+    T_U8, T_U16, T_U32, T_U64, T_VOID, TryCatch, UIRConst, UIREnum, UIRExpr,
+    UIRField, UIRFunc, UIRModule, UIRParam, UIRStmt, UIRStruct, UIRType, Var,
+    While, t_dict, t_list, t_struct,
+)
+
+_PRINTF_SPEC_RE = re.compile(r"%%|%[-+0 #]*\d*(?:\.\d+)?(?:ll|hh|[hljzt])?[diuoxXfFeEgGaAcs]")
+
+_C_INT_WORDS = frozenset({"signed", "unsigned", "short", "long", "int", "char", "const", "volatile", "inline", "static", "extern", "constexpr", "register", "struct", "enum", "class"})
+
+_C_STDLIB_MATH = frozenset({
+    "sqrt", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan",
+    "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
+    "floor", "ceil", "round", "fabs", "fmod", "isnan", "isinf",
+})
+
+_C_SIMPLE_TYPES: dict[str, UIRType] = {
+    "void": T_VOID,
+    "bool": T_BOOL,
+    "_Bool": T_BOOL,
+    "double": T_F64,
+    "float": T_F64,
+    "int8_t": T_I32,
+    "int16_t": T_I32,
+    "int32_t": T_I32,
+    "int64_t": T_I64,
+    "ssize_t": T_I64,
+    "ptrdiff_t": T_I64,
+    "uint8_t": T_U8,
+    "BYTE": T_U8,
+    "byte": T_U8,
+    "uint16_t": T_U16,
+    "uint32_t": T_U32,
+    "WORD": T_U32,
+    "DWORD": T_U32,
+    "uint64_t": T_U64,
+    "size_t": T_U64,
+    "auto": T_ANY,
+    "string": T_STR,
+    "string_view": T_STR,
+}
+
+_C_TYPE_QUALIFIERS = frozenset({
+    "const", "volatile", "restrict", "__restrict", "__restrict__",
+    "constexpr", "inline", "__inline", "__inline__", "__forceinline",
+    "static", "extern", "typename", "struct", "enum", "class", "mutable",
+    "virtual", "explicit", "friend", "thread_local", "register",
+})
+
+
+class CCppFrontend(BraceBaseParser):
+    def __init__(self, text: str, lang: str = "c", module_name: str = "module",
+                 include_dirs: list[pathlib.Path] | None = None,
+                 defines: dict[str, str] | None = None,
+                 current_file: pathlib.Path | None = None, *, read_include=None) -> None:
+        pp = CPreprocessor(include_dirs=include_dirs, defines=defines, is_cpp=(lang == "cpp"),
+                           emit_includes=(lang != "cpp" or read_include is not None), read_include=read_include)
+        expanded = pp.process(text, current_file=current_file)
+        tokens = tokenize(expanded, lang=lang)
+        super().__init__(tokens, lang)
+        self.module_name = module_name
+        self.static_method_names: set[tuple[str, str]] = set()
+
+    def _skip_cpp_attrs(self) -> None:
+        while True:
+            tok = self.peek()
+            if tok in ("__attribute__", "__attribute", "__declspec"):
+                self.pop()
+                if self.peek() == "(":
+                    self.skip_balanced("(", ")")
+            elif tok == "[" and self.peek(1) == "[":
+                self.pop(); self.pop()
+                depth = 2
+                while depth > 0 and self.peek_kind() != "EOF":
+                    t = self.pop().text
+                    if t == "[": depth += 1
+                    elif t == "]": depth -= 1
+            else:
+                break
+
+    def try_parse_type(self) -> UIRType | None:
+        saved = self.i
+        # Skip qualifiers & attributes
+        while True:
+            self._skip_cpp_attrs()
+            if self.peek() in _C_TYPE_QUALIFIERS:
+                self.pop()
+            else:
+                break
+        if self.peek() == "std" and self.peek(1) == "::":
+            self.pop()
+            self.pop()
+        tok = self.peek()
+        ty: UIRType | None = _C_SIMPLE_TYPES.get(tok)
+        if ty is not None:
+            self.pop()
+        elif tok in ("vector", "array", "deque", "list", "span") and self.peek(1) == "<":
+            self.pop()
+            saved_a = self.i
+            self.pop()  # '<'
+            et = self.try_parse_type()
+            if et is None or self.peek() != ">":
+                self.i = saved_a
+                self.skip_angles()
+                et = et or T_I64
+            else:
+                self.pop()  # '>'
+            ty = T_BYTES if et == T_U8 else t_list(et)
+        elif tok in ("map", "unordered_map") and self.peek(1) == "<":
+            self.pop()
+            saved_a = self.i
+            self.pop()
+            kt = self.try_parse_type() or T_STR
+            if self.take(","):
+                vt = self.try_parse_type() or T_I64
+            else:
+                vt = T_I64
+            if self.peek() != ">":
+                self.i = saved_a
+                self.skip_angles()
+            else:
+                self.pop()
+            ty = t_dict(kt, vt)
+        elif tok in ("shared_ptr", "unique_ptr", "weak_ptr", "optional", "set", "unordered_set", "pair", "tuple", "initializer_list") and self.peek(1) == "<":
+            self.pop()
+            self.skip_angles()
+            ty = T_ANY
+        elif tok in ("unsigned", "signed", "short", "long", "int", "char"):
+            words = []
+            while self.peek() in ("unsigned", "signed", "short", "long", "int", "char"):
+                words.append(self.pop().text)
+            if "char" in words:
+                ty = T_U8 if "unsigned" in words else T_I32
+            elif "unsigned" in words:
+                ty = T_U64 if words.count("long") >= 2 or "long" in words else T_U32
+            elif words.count("long") >= 2 or "long" in words:
+                ty = T_I64
+            else:
+                ty = T_I32
+        elif tok in self.typedefs:
+            self.pop(); ty = self.typedefs[tok]
+            if self.lang == "cpp" and self.peek() == "<":
+                self.skip_angles()
+        elif tok in self.struct_names:
+            self.pop(); ty = t_struct(tok)
+            if self.lang == "cpp" and self.peek() == "<":
+                self.skip_angles()
+        elif tok in self.enum_names:
+            self.pop(); ty = T_I64
+        elif self.lang == "cpp" and tok == "decltype" and self.peek(1) == "(":
+            self.pop()
+            self.skip_balanced("(", ")")
+            ty = T_ANY
+        elif self.lang == "cpp" and self.peek_kind() == "IDENT" and self.peek(1) in ("::", "<", "..."):
+            # C++ qualified type like std::string::size_type, or unknown template/pack type Foo<T> / Args...
+            last_seg = self.pop().text
+            if self.peek() == "<":
+                self.skip_angles()
+            while self.take("::") and self.peek_kind() == "IDENT":
+                last_seg = self.pop().text
+                if self.peek() == "<":
+                    self.skip_angles()
+            ty = T_U64 if last_seg == "size_type" else T_I64
+        else:
+            self.i = saved
+            return None
+
+        # Trailing C++ nested type like std::string::size_type or QrCode::Ecc
+        if self.lang == "cpp" and self.peek() == "::":
+            # Only consume ::IDENT if not followed by '(' (which is an out-of-line method name Class::method!)
+            while self.peek() == "::" and self.peek_kind(1) == "IDENT" and self.peek(2) != "(":
+                self.pop()
+                seg = self.pop().text
+                if self.peek() == "<":
+                    self.skip_angles()
+                ty = T_U64 if seg == "size_type" else (t_struct(seg) if seg in self.struct_names else T_I64)
+
+        # Trailing const / pointers / references / unnamed function-pointer cast (*)(...)
+        if self.peek() == "(" and self.peek(1) == "*":
+            saved_fp = self.i
+            self.pop(); self.pop()
+            while self.peek() in ("*", "const", "volatile", "restrict", "__restrict", "__restrict__"):
+                self.pop()
+            if self.take(")") and self.peek() == "(":
+                self.skip_balanced("(", ")")
+                return T_ANY
+            self.i = saved_fp
+        is_ptr = False
+        while self.peek() in ("const", "volatile", "restrict", "__restrict", "__restrict__", "*", "&", "&&"):
+            if self.peek() == "*":
+                is_ptr = True
+            self.pop()
+        while self.peek() == "[" and self.peek(1) == "]":
+            self.pop(); self.pop()
+            ty = T_BYTES if ty == T_U8 else t_list(ty)
+        if self.lang == "cpp":
+            self.take("...")
+        if is_ptr:
+            if ty == T_I32 or ty == T_CHAR:
+                # char* -> str
+                if any(self.tokens[k].text == "char" for k in range(saved, self.i)):
+                    return T_STR
+            if ty == T_U8:
+                return T_BYTES
+            if ty in (T_I32, T_I64, T_U32, T_U64, T_F64):
+                return t_list(ty)
+        return ty
+
+    def parse(self) -> UIRModule:
+        mod = UIRModule(name=self.module_name, source_lang=self.lang)
+        self._parse_top_items(mod)
+        return mod
+
+    def _parse_template_header(self) -> None:
+        self.need("template")
+        if self.peek() != "<":
+            return
+        self.pop()
+        depth = 1
+        while depth > 0 and self.peek_kind() != "EOF":
+            t = self.pop().text
+            if t == "<":
+                depth += 1
+            elif t == ">":
+                depth -= 1
+            elif depth == 1 and t in ("typename", "class"):
+                self.take("...")
+                if self.peek_kind() == "IDENT" and self.peek() not in ("=", ",", ">"):
+                    self.typedefs[self.pop().text] = T_ANY
+
+    def _parse_top_items(self, mod: UIRModule, end_tok: str = "<eof>") -> None:
+        while self.peek() != end_tok and self.peek_kind() != "EOF":
+            self._skip_cpp_attrs()
+            tok = self.peek()
+            if tok == ";":
+                self.pop(); continue
+            if tok == "extern" and self.peek_kind(1) == "STR":
+                # extern "C" { ... }
+                self.pop(); self.pop()
+                if self.take("{"):
+                    self._parse_top_items(mod, end_tok="}")
+                    self.take("}")
+                continue
+            if tok == "using":
+                self.pop()
+                if self.peek_kind() == "IDENT" and self.peek(1) == "=":
+                    alias = self.pop().text
+                    self.pop()
+                    ty = self.try_parse_type() or T_ANY
+                    self.typedefs[alias] = ty
+                while self.peek() != ";" and self.peek_kind() != "EOF":
+                    self.pop()
+                self.take(";"); continue
+            if tok == "namespace":
+                self.pop()
+                while self.peek_kind() == "IDENT":
+                    self.pop()
+                    if not self.take("::"):
+                        break
+                if self.take("{"):
+                    self._parse_top_items(mod, end_tok="}")
+                    self.take("}")
+                continue
+            if tok == "template":
+                self._parse_template_header()
+                continue
+            if tok == "typedef":
+                self._parse_typedef(mod)
+                continue
+            if tok == "enum":
+                self._parse_enum(mod)
+                continue
+            if tok in ("struct", "class"):
+                # Forward decl `class Foo;` or definition `class Foo [final] [: Base] {`
+                if self.peek_kind(1) == "IDENT" and self.peek(2) == ";":
+                    self.pop()
+                    self.struct_names.add(self.pop().text)
+                    self.pop()
+                    continue
+                if self.peek(1) == "{" or (
+                    self.peek_kind(1) == "IDENT" and (
+                        self.peek(2) in ("{", ":", "<") or
+                        (self.peek(2) == "final" and self.peek(3) in ("{", ":"))
+                    )
+                ):
+                    self._parse_struct(mod)
+                    continue
+            # Function or global constant/variable
+            self._parse_func_or_global(mod)
+
+    def _parse_typedef(self, mod: UIRModule) -> None:
+        self.need("typedef")
+        if self.peek() in ("struct", "union"):
+            self.pop()
+            tag = self.pop().text if self.peek_kind() == "IDENT" else ""
+            if self.peek() == "{":
+                fields = self._parse_struct_fields()
+                alias = self.pop().text if self.peek_kind() == "IDENT" else tag
+                while self.peek() != ";" and self.peek_kind() != "EOF":
+                    self.pop()
+                self.take(";")
+                if alias:
+                    self.struct_names.add(alias)
+                    mod.structs.append(UIRStruct(name=alias, fields=fields))
+                return
+            if tag:
+                self.struct_names.add(tag)
+            while self.peek() in ("*", "const"):
+                self.pop()
+            if self.peek_kind() == "IDENT":
+                alias = self.pop().text
+                self.struct_names.add(alias)
+                self.typedefs[alias] = t_struct(tag or alias)
+            while self.peek() != ";" and self.peek_kind() != "EOF":
+                self.pop()
+            self.take(";")
+            return
+        if self.peek() == "enum":
+            self.pop()
+            tag = self.pop().text if self.peek_kind() == "IDENT" else ""
+            if self.peek() == "{":
+                variants = self._parse_enum_body()
+                alias = self.pop().text if self.peek_kind() == "IDENT" else tag
+                self.take(";")
+                if alias:
+                    self.enum_names.add(alias)
+                    mod.enums.append(UIREnum(name=alias, variants=variants))
+                return
+            if tag:
+                self.enum_names.add(tag)
+            if self.peek_kind() == "IDENT":
+                alias = self.pop().text
+                self.enum_names.add(alias)
+                self.typedefs[alias] = T_I64
+            while self.peek() != ";" and self.peek_kind() != "EOF":
+                self.pop()
+            self.take(";")
+            return
+        ty = self.try_parse_type()
+        # Handle function pointer typedef: typedef ret (*alias)(params);
+        if ty is not None and self.peek() == "(" and self.peek(1) == "*":
+            self.pop(); self.pop()
+            if self.peek_kind() == "IDENT":
+                self.typedefs[self.pop().text] = T_ANY
+            while self.peek() != ";" and self.peek_kind() != "EOF":
+                self.pop()
+            self.take(";"); return
+        if ty is not None and self.peek_kind() == "IDENT":
+            alias = self.pop().text
+            self.typedefs[alias] = ty
+        while self.peek() != ";" and self.peek_kind() != "EOF":
+            self.pop()
+        self.take(";")
+
+    def _parse_enum_body(self) -> list[tuple[str, int]]:
+        self.need("{")
+        variants: list[tuple[str, int]] = []
+        val = 0
+        while not self.take("}") and self.peek_kind() != "EOF":
+            if self.peek_kind() == "IDENT":
+                name = self.pop().text
+                if self.take("="):
+                    e = self.parse_expr()
+                    if isinstance(e, Lit) and isinstance(e.value, int):
+                        val = e.value
+                variants.append((name, val))
+                val += 1
+            if not self.take(","):
+                if self.peek() != "}":
+                    self.pop()
+        return variants
+
+    def _parse_enum(self, mod: UIRModule) -> None:
+        self.need("enum")
+        self.take("class")
+        name = self.pop().text if self.peek_kind() == "IDENT" else f"Enum_{self.i}"
+        if self.peek() == "{":
+            variants = self._parse_enum_body()
+            self.enum_names.add(name)
+            mod.enums.append(UIREnum(name=name, variants=variants))
+        self.take(";")
+
+    def _parse_struct_fields(self) -> list[UIRField]:
+        self.need("{")
+        fields: list[UIRField] = []
+        while not self.take("}") and self.peek_kind() != "EOF":
+            if self.peek() in ("public", "private", "protected") and self.peek(1) == ":":
+                self.pop(); self.pop(); continue
+            ty = self.try_parse_type()
+            if ty is None:
+                self.pop(); continue
+            if self.peek_kind() == "IDENT":
+                fname = self.pop().text
+                if self.take("["):
+                    while self.peek() != "]" and self.peek_kind() != "EOF":
+                        if self.peek() == "[":
+                            self.skip_balanced("[", "]")
+                        else:
+                            self.pop()
+                    self.take("]")
+                    ty = T_BYTES if ty == T_U8 else t_list(ty)
+                dv = self.parse_expr() if self.take("=") else None
+                fields.append(UIRField(fname, ty, dv))
+            while self.peek() not in (";", "}") and self.peek_kind() != "EOF":
+                self.pop()
+            self.take(";")
+        return fields
+
+    def _skip_cpp_method_tail(self) -> None:
+        while self.peek() in ("const", "noexcept", "override", "final", "volatile", "&", "&&"):
+            self.pop()
+            if self.peek() == "(" and self.tokens[self.i - 1].text == "noexcept":
+                self.skip_balanced("(", ")")
+        if self.take("->"):
+            self.try_parse_type()
+        if self.peek() == "=" and self.peek(1) in ("0", "default", "delete"):
+            self.pop(); self.pop()
+
+    def _parse_struct(self, mod: UIRModule) -> None:
+        self.pop()  # struct/class
+        self._skip_cpp_attrs()
+        name = self.pop().text if self.peek_kind() == "IDENT" else f"Struct_{self.i}"
+        self.struct_names.add(name)
+        if self.lang == "cpp" and self.peek() in ("<", "<<"):
+            self.skip_angles()
+        self.take("final")
+        if self.take(":"):
+            while self.peek() not in ("{", ";") and self.peek_kind() != "EOF":
+                prev_b = self.i
+                if self.peek() in ("<", "<<"): self.skip_angles()
+                elif self.peek() == "(": self.skip_balanced("(", ")")
+                if self.i == prev_b:
+                    self.pop()
+        if not self.take("{"):
+            self.take(";"); return
+        fields: list[UIRField] = []
+        methods: list[UIRFunc] = []
+        static_methods: list[UIRFunc] = []
+        constants: list[UIRConst] = []
+        while not self.take("}") and self.peek_kind() != "EOF":
+            self._skip_cpp_attrs()
+            if self.peek() in ("public", "private", "protected") and self.peek(1) == ":":
+                self.pop(); self.pop(); continue
+            if self.peek() == ";":
+                self.pop(); continue
+            if self.peek() == "template":
+                self._parse_template_header(); continue
+            if self.peek() == "friend":
+                while self.peek() not in (";", "{", "}") and self.peek_kind() != "EOF":
+                    self.pop()
+                if self.peek() == "{":
+                    self.skip_balanced("{", "}")
+                else:
+                    self.take(";")
+                continue
+            if self.peek() == "using":
+                self.pop()
+                if self.peek_kind() == "IDENT" and self.peek(1) == "=":
+                    alias = self.pop().text
+                    self.pop()
+                    self.typedefs[alias] = self.try_parse_type() or T_ANY
+                while self.peek() != ";" and self.peek_kind() != "EOF":
+                    self.pop()
+                self.take(";"); continue
+            if self.peek() == "typedef":
+                self._parse_typedef(mod); continue
+            if self.peek() == "enum":
+                self._parse_enum(mod); continue
+            if self.peek() in ("struct", "class") and (
+                self.peek(1) == "{" or (
+                    self.peek_kind(1) == "IDENT" and (
+                        self.peek(2) in ("{", ":", ";", "<") or
+                        (self.peek(2) == "final" and self.peek(3) in ("{", ":"))
+                    )
+                )
+            ):
+                if self.peek_kind(1) == "IDENT" and self.peek(2) == ";":
+                    self.pop(); self.struct_names.add(self.pop().text); self.pop()
+                else:
+                    self._parse_struct(mod)
+                continue
+            if self.peek() in ("virtual", "explicit", "inline"):
+                # handled below, but check destructor `virtual ~Name()`
+                if self.peek(1) == "~" and self.peek(2) == name:
+                    self.pop()
+            if self.peek() == "~" and self.peek(1) == name:
+                # Destructor - skip
+                while self.peek() not in ("{", ";") and self.peek_kind() != "EOF":
+                    self.pop()
+                if self.peek() == "{":
+                    self.skip_balanced("{", "}")
+                else:
+                    self.take(";")
+                continue
+            # Constructor (possibly with explicit/inline/constexpr)
+            saved_ctor = self.i
+            while self.peek() in ("explicit", "inline", "constexpr"):
+                self.pop()
+            if self.peek() == name and self.peek(1) == "(":
+                self.pop()
+                params = self._parse_params()
+                self._skip_cpp_method_tail()
+                if self.take(":"):
+                    while self.peek() not in ("{", ";") and self.peek_kind() != "EOF":
+                        if self.peek() == "(":
+                            self.skip_balanced("(", ")")
+                        elif self.peek() == "{":
+                            self.skip_balanced("{", "}")
+                        else:
+                            self.pop()
+                if self.peek() == "{":
+                    body = self.parse_block()
+                    methods.append(UIRFunc(name=name, params=params, return_ty=T_VOID, body=body, is_ctor=True))
+                else:
+                    self.take(";")
+                continue
+            # Conversion operator: [explicit] operator Type() const { ... }
+            if self.peek() == "operator":
+                while self.peek() not in ("{", ";", "}") and self.peek_kind() != "EOF":
+                    self.pop()
+                if self.peek() == "{":
+                    self.skip_balanced("{", "}")
+                else:
+                    self.take(";")
+                continue
+            self.i = saved_ctor
+            is_static = False
+            while self.peek() in ("static", "virtual", "explicit", "inline", "constexpr", "mutable"):
+                if self.peek() == "static":
+                    is_static = True
+                self.pop()
+            ty = self.try_parse_type()
+            if ty is None:
+                self.pop(); continue
+            # Overloaded operator: Ret operator=(...) / operator[](...) / operator()(...)
+            if self.peek() == "operator":
+                self.pop()
+                while self.peek() not in ("{", ";", "}") and self.peek_kind() != "EOF":
+                    if self.peek() == "(":
+                        self.skip_balanced("(", ")")
+                    else:
+                        self.pop()
+                if self.peek() == "{":
+                    self.skip_balanced("{", "}")
+                else:
+                    self.take(";")
+                continue
+            if self.peek_kind() != "IDENT":
+                while self.peek() not in (";", "}") and self.peek_kind() != "EOF":
+                    self.pop()
+                self.take(";"); continue
+            mname = self.pop().text
+            if self.peek() == "(":
+                params = self._parse_params()
+                self._skip_cpp_method_tail()
+                if is_static:
+                    self.static_method_names.add((name, mname))
+                if self.peek() == "{":
+                    body = self.parse_block()
+                    fn = UIRFunc(name=mname, params=params, return_ty=ty, body=body, is_static=is_static)
+                    (static_methods if is_static else methods).append(fn)
+                else:
+                    self.take(";")
+            else:
+                if self.take("["):
+                    while self.peek() != "]" and self.peek_kind() != "EOF":
+                        self.pop()
+                    self.take("]")
+                    ty = T_BYTES if ty == T_U8 else t_list(ty)
+                dv = self.parse_expr() if self.take("=") else None
+                self.take(";")
+                if is_static and dv is not None:
+                    constants.append(UIRConst(mname, ty, dv))
+                else:
+                    fields.append(UIRField(mname, ty, dv))
+        self.take(";")
+        mod.structs.append(UIRStruct(name=name, fields=fields, methods=methods, static_methods=static_methods, constants=constants))
+
+    def _parse_params(self) -> list[UIRParam]:
+        self.need("(")
+        params: list[UIRParam] = []
+        if not self.take(")"):
+            if self.peek() == "void" and self.peek(1) == ")":
+                self.pop(); self.pop(); return []
+            while True:
+                is_ref = False
+                ty = self.try_parse_type()
+                if ty is None and self.lang == "cpp":
+                    saved_up = self.i
+                    while self.peek() in ("const", "volatile", "typename"):
+                        self.pop()
+                    if self.peek_kind() == "IDENT":
+                        self.pop()
+                        if self.peek() in ("<", "<<"):
+                            self.skip_angles()
+                        while self.take("::") and self.peek_kind() == "IDENT":
+                            self.pop()
+                            if self.peek() in ("<", "<<"):
+                                self.skip_angles()
+                        while self.peek() in ("const", "volatile", "*", "&", "&&", "..."):
+                            if self.pop().text in ("&", "&&"):
+                                is_ref = True
+                        if self.peek() in (",", ")", "=") or (self.peek_kind() == "IDENT" and self.peek(1) in (",", ")", "=", "[")):
+                            ty = T_ANY
+                        else:
+                            self.i = saved_up
+                    else:
+                        self.i = saved_up
+                if ty is None:
+                    while self.peek() not in (",", ")") and self.peek_kind() != "EOF":
+                        prev_p = self.i
+                        if self.peek() == "(": self.skip_balanced("(", ")")
+                        elif self.peek() in ("<", "<<"): self.skip_angles()
+                        if self.i == prev_p:
+                            self.pop()
+                    if not self.take(","):
+                        break
+                    continue
+                if self.tokens[self.i - 1].text == "&" or (self.tokens[self.i - 1].text == "*" and ty.kind == "struct"):
+                    is_ref = True
+                if self.lang == "cpp":
+                    self.take("...")
+                if self.peek() == "(" and self.peek(1) in ("*", "&"):
+                    self.pop(); self.pop()
+                    pname = f"arg{len(params)}"
+                    while self.peek() != ")" and self.peek_kind() != "EOF":
+                        if self.peek_kind() == "IDENT":
+                            pname = self.pop().text
+                        else:
+                            self.pop()
+                    self.take(")")
+                    while self.peek() in ("(", "["):
+                        if self.peek() == "(":
+                            self.skip_balanced("(", ")")
+                        else:
+                            self.skip_balanced("[", "]")
+                    ty = T_ANY
+                else:
+                    pname = self.pop().text if self.peek_kind() == "IDENT" else f"arg{len(params)}"
+                if self.take("["):
+                    while self.peek() != "]" and self.peek_kind() != "EOF":
+                        self.pop()
+                    self.take("]")
+                    ty = T_BYTES if ty == T_U8 else t_list(ty)
+                dv = self.parse_expr() if self.take("=") else None
+                params.append(UIRParam(pname, ty, dv, is_ref=is_ref))
+                if not self.take(","):
+                    break
+            self.need(")")
+        return params
+
+    def _parse_func_or_global(self, mod: UIRModule) -> None:
+        # Check out-of-line C++ constructor/destructor: Class::Class(...) or Class::~Class(...)
+        if self.lang == "cpp" and self.peek_kind() == "IDENT" and self.peek() in self.struct_names and self.peek(1) == "::":
+            cname = self.peek()
+            if (self.peek(2) == cname and self.peek(3) == "(") or (self.peek(2) == "~" and self.peek(3) == cname):
+                self.pop(); self.pop()
+                is_dtor = self.take("~")
+                self.pop()
+                params = self._parse_params() if self.peek() == "(" else []
+                self._skip_cpp_method_tail()
+                if self.take(":"):
+                    while self.peek() not in ("{", ";") and self.peek_kind() != "EOF":
+                        if self.peek() == "(": self.skip_balanced("(", ")")
+                        elif self.peek() == "{": self.skip_balanced("{", "}")
+                        else: self.pop()
+                if self.peek() == "{":
+                    if is_dtor:
+                        self.skip_balanced("{", "}")
+                    else:
+                        body = self.parse_block()
+                        for s in mod.structs:
+                            if s.name == cname:
+                                s.methods.append(UIRFunc(name=cname, params=params, return_ty=T_VOID, body=body, is_ctor=True))
+                                break
+                else:
+                    self.take(";")
+                return
+        ty = self.try_parse_type()
+        if ty is None:
+            self.pop(); return
+        if self.peek() == "operator":
+            while self.peek() not in (";", "{", "}") and self.peek_kind() != "EOF":
+                if self.peek() == "(": self.skip_balanced("(", ")")
+                else: self.pop()
+            if self.peek() == "{": self.skip_balanced("{", "}")
+            else: self.take(";")
+            return
+        if self.peek_kind() != "IDENT":
+            while self.peek() not in (";", "{", "}") and self.peek_kind() != "EOF":
+                self.pop()
+            self.take(";"); return
+        name = self.pop().text
+        # Handle out-of-line C++ method Class::method(...) or Class::Nested::method(...)
+        owner = None
+        while self.take("::"):
+            if self.peek() == "operator":
+                while self.peek() not in (";", "{", "}") and self.peek_kind() != "EOF":
+                    if self.peek() == "(": self.skip_balanced("(", ")")
+                    else: self.pop()
+                if self.peek() == "{": self.skip_balanced("{", "}")
+                else: self.take(";")
+                return
+            if self.peek_kind() == "IDENT":
+                owner = name
+                name = self.pop().text
+            else:
+                break
+        if self.peek() == "(":
+            params = self._parse_params()
+            self._skip_cpp_method_tail()
+            if self.peek() == "{":
+                body = self.parse_block()
+                if name == "main" and owner is None:
+                    mod.main_body.extend(self._lower_main_returns(body, mod, top_level=True))
+                elif owner is not None:
+                    is_st = (owner, name) in self.static_method_names
+                    for s in mod.structs:
+                        if s.name == owner:
+                            fn = UIRFunc(name=name, params=params, return_ty=ty, body=body, is_static=is_st)
+                            (s.static_methods if is_st else s.methods).append(fn)
+                            break
+                    else:
+                        mod.functions.append(UIRFunc(name=f"{owner}_{name}", params=params, return_ty=ty, body=body))
+                else:
+                    mod.functions.append(UIRFunc(name=name, params=params, return_ty=ty, body=body))
+            else:
+                self.take(";")
+            return
+        # Global constant / table (e.g. static const uint32_t k[64] = {...};)
+        if self.take("["):
+            while self.peek() != "]" and self.peek_kind() != "EOF":
+                self.pop()
+            self.take("]")
+            ty = T_BYTES if ty == T_U8 else t_list(ty)
+        if self.take("="):
+            val = self.parse_expr()
+            if isinstance(val, ListLit):
+                if ty == T_BYTES:
+                    val.elem_ty = T_U8
+                    val.ty = T_BYTES
+                    for it in val.items:
+                        if isinstance(it, Lit) and it.ty.is_int:
+                            it.ty = T_U8
+                elif ty.kind == "list" and ty.params:
+                    val.elem_ty = ty.params[0]
+                    val.ty = ty
+                    for it in val.items:
+                        if isinstance(it, Lit) and it.ty.is_int and ty.params[0].is_int:
+                            it.ty = ty.params[0]
+            mod.constants.append(UIRConst(name=name, ty=ty, value=val))
+        while self.peek() != ";" and self.peek_kind() != "EOF":
+            self.pop()
+        self.take(";")
+
+    def parse_decl_or_expr_stmt(self, consume_semi: bool = True) -> list[UIRStmt]:
+        stmts = super().parse_decl_or_expr_stmt(consume_semi=consume_semi)
+        return [self._lower_c_print_stmt(st) for st in stmts]
+
+    def _lower_c_print_stmt(self, st: UIRStmt) -> UIRStmt:
+        if not isinstance(st, ExprStmt):
+            return st
+        expr = st.expr
+        if isinstance(expr, Call):
+            if expr.callee == "puts" and len(expr.args) == 1:
+                return Print(args=list(expr.args), newline=True)
+            is_err = False
+            pargs = expr.args
+            if expr.callee == "fprintf" and len(pargs) >= 2 and isinstance(pargs[0], Var) and pargs[0].name in ("stderr", "stdout"):
+                is_err = pargs[0].name == "stderr"
+                pargs = pargs[1:]
+            elif expr.callee != "printf":
+                pargs = []
+            if pargs and isinstance(pargs[0], Lit) and pargs[0].ty == T_STR:
+                fmt = str(pargs[0].value)
+                nl = fmt.endswith("\n")
+                body = fmt[:-1] if nl else fmt
+                val_args = pargs[1:]
+                parts: list[UIRExpr] = []
+                arg_idx = 0
+                pos = 0
+                ok = True
+                for m in _PRINTF_SPEC_RE.finditer(body):
+                    if m.start() > pos:
+                        parts.append(Lit(T_STR, body[pos:m.start()]))
+                    tok = m.group(0)
+                    if tok == "%%":
+                        parts.append(Lit(T_STR, "%"))
+                    else:
+                        if arg_idx >= len(val_args):
+                            ok = False
+                            break
+                        parts.append(val_args[arg_idx])
+                        arg_idx += 1
+                    pos = m.end()
+                if ok and arg_idx == len(val_args):
+                    if pos < len(body):
+                        parts.append(Lit(T_STR, body[pos:]))
+                    return Print(args=parts, newline=nl, stderr=is_err, sep="")
+        if self.lang == "cpp" and isinstance(expr, Binary) and expr.op == "<<":
+            chunks: list[UIRExpr] = []
+            cur: UIRExpr = expr
+            while isinstance(cur, Binary) and cur.op == "<<":
+                chunks.append(cur.right)
+                cur = cur.left
+            chunks.reverse()
+            stream_name = None
+            if getattr(cur, "name", None) in ("cout", "cerr"):
+                stream_name = cur.name
+            elif getattr(cur, "field_name", None) in ("cout", "cerr") and getattr(getattr(cur, "receiver", None), "name", None) == "std":
+                stream_name = cur.field_name
+            if stream_name is not None:
+                is_err = stream_name == "cerr"
+                nl = False
+                items: list[UIRExpr] = []
+                for idx, ch in enumerate(chunks):
+                    is_endl = getattr(ch, "name", None) == "endl" or (
+                        getattr(ch, "field_name", None) == "endl" and getattr(getattr(ch, "receiver", None), "name", None) == "std"
+                    )
+                    if is_endl:
+                        if idx == len(chunks) - 1:
+                            nl = True
+                        else:
+                            items.append(Lit(T_STR, "\n"))
+                    elif idx == len(chunks) - 1 and isinstance(ch, Lit) and ch.ty == T_STR and str(ch.value).endswith("\n"):
+                        nl = True
+                        trimmed = str(ch.value)[:-1]
+                        if trimmed:
+                            items.append(Lit(T_STR, trimmed))
+                    else:
+                        items.append(ch)
+                return Print(args=items, newline=nl, stderr=is_err, sep="")
+        return st
+
+    def _lower_main_returns(self, stmts: list[UIRStmt], mod: UIRModule, *, top_level: bool = False) -> list[UIRStmt]:
+        """Preserve main() exit codes via cli_exit, dropping only redundant trailing `return 0;`."""
+        out: list[UIRStmt] = []
+        last_idx = len(stmts) - 1
+        for idx, st in enumerate(stmts):
+            if isinstance(st, Return):
+                is_zero = st.value is None or (isinstance(st.value, Lit) and st.value.value == 0)
+                if top_level and idx == last_idx and is_zero and (len(stmts) > 1 or mod.main_body):
+                    continue
+                mod.uses_cli = True
+                exit_val = st.value if st.value is not None else Lit(T_I64, 0)
+                out.append(ExprStmt(Intrinsic("cli_exit", [exit_val], T_VOID)))
+            elif isinstance(st, If):
+                st.then_body = self._lower_main_returns(st.then_body, mod)
+                st.else_body = self._lower_main_returns(st.else_body, mod)
+                out.append(st)
+            elif isinstance(st, (While, DoWhile, ForRange, ForEach)):
+                st.body = self._lower_main_returns(st.body, mod)
+                out.append(st)
+            elif isinstance(st, Switch):
+                for c in st.cases:
+                    c.body = self._lower_main_returns(c.body, mod)
+                out.append(st)
+            elif isinstance(st, TryCatch):
+                st.try_body = self._lower_main_returns(st.try_body, mod)
+                st.catch_body = self._lower_main_returns(st.catch_body, mod)
+                st.finally_body = self._lower_main_returns(st.finally_body, mod)
+                out.append(st)
+            else:
+                out.append(st)
+        return out
+
+    def map_call(self, callee: str, args: list[UIRExpr]) -> UIRExpr:
+        if callee == "assert" and len(args) == 1:
+            return Intrinsic("assert", args, T_VOID)
+        if callee in _C_STDLIB_MATH:
+            return Intrinsic(callee, args, T_F64)
+        if callee in ("abs", "labs", "llabs") and len(args) == 1:
+            return Intrinsic("abs", args, args[0].ty)
+        if callee == "strlen" and len(args) == 1:
+            return Intrinsic("str_len", args, T_I64)
+        if callee == "isdigit" and len(args) == 1:
+            return Intrinsic("char_is_digit", args, T_BOOL)
+        if callee == "isalpha" and len(args) == 1:
+            return Intrinsic("char_is_alpha", args, T_BOOL)
+        if callee == "isalnum" and len(args) == 1:
+            return Intrinsic("char_is_alnum", args, T_BOOL)
+        if callee == "isspace" and len(args) == 1:
+            return Intrinsic("char_is_space", args, T_BOOL)
+        if callee == "tolower" and len(args) == 1:
+            return Intrinsic("char_to_lower", args, T_I64)
+        if callee == "toupper" and len(args) == 1:
+            return Intrinsic("char_to_upper", args, T_I64)
+        if callee == "puts" and len(args) == 1:
+            return Call("puts", args)
+        return Call(callee, args)
+
+    def map_static_call(self, owner: str, method: str, args: list[UIRExpr]) -> UIRExpr:
+        if owner == "std":
+            if method in _C_STDLIB_MATH:
+                return Intrinsic(method, args, T_F64)
+            if method in ("min", "max") and len(args) == 2:
+                return Intrinsic(method, args, args[0].ty)
+            if method == "abs" and len(args) == 1:
+                return Intrinsic("abs", args, args[0].ty)
+            if method == "to_string" and len(args) == 1:
+                return Cast(args[0], T_STR)
+            if method in ("domain_error", "invalid_argument", "out_of_range", "length_error",
+                          "runtime_error", "logic_error", "overflow_error", "underflow_error", "range_error"):
+                return args[0] if args else Lit(T_STR, method)
+        return StaticCall(owner, method, args)
+
+    def map_member_call(self, recv: UIRExpr, method: str, args: list[UIRExpr]) -> UIRExpr:
+        if method in ("size", "length") and not args:
+            if recv.ty == T_STR: return Intrinsic("str_len", [recv], T_I64)
+            if recv.ty == T_BYTES: return Intrinsic("bytes_len", [recv], T_I64)
+            return Intrinsic("list_len", [recv], T_I64)
+        if method == "empty" and not args:
+            if recv.ty == T_STR: return Intrinsic("str_len", [recv], T_I64)
+        if method == "push_back" and len(args) == 1:
+            if recv.ty == T_BYTES: return Intrinsic("bytes_push", [recv, args[0]], T_VOID)
+            return Intrinsic("list_push", [recv, args[0]], T_VOID)
+        if method == "pop_back" and not args:
+            return Intrinsic("list_pop", [recv])
+        if method == "clear" and not args:
+            return Intrinsic("list_clear", [recv], T_VOID)
+        if method == "substr" and len(args) == 2:
+            return Intrinsic("str_slice", [recv, args[0], args[1]], T_STR)
+        if method == "find" and len(args) == 1:
+            return Intrinsic("str_find", [recv, args[0]], T_I64)
+        return MethodCall(recv, method, args)
+
+
+def parse_c_to_uir(source: str, module_name: str = "module", *,
+                   include_dirs: list[pathlib.Path] | None = None,
+                   defines: dict[str, str] | None = None,
+                   current_file: pathlib.Path | None = None) -> UIRModule:
+    return CCppFrontend(source, "c", module_name, include_dirs, defines, current_file).parse()
+
+
+def parse_cpp_to_uir(source: str, module_name: str = "module", *,
+                     include_dirs: list[pathlib.Path] | None = None,
+                     defines: dict[str, str] | None = None,
+                     current_file: pathlib.Path | None = None) -> UIRModule:
+    return CCppFrontend(source, "cpp", module_name, include_dirs, defines, current_file).parse()

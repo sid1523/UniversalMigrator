@@ -16,7 +16,7 @@ from compiler_pipeline.managed_frontend import jdk_launcher
 from frontend import Unsupported
 from migrator import translate
 import rust_frontend
-from test_migrator import NATIVE_ABI
+from test_migrator import NATIVE_ABI, csharp_sdk_available
 import semantic_core as s
 
 
@@ -46,6 +46,93 @@ RUST = s.SemanticProfile('rust', rust_overflow_checks=True, rust_panic='unwind')
 C = s.SemanticProfile('c', abi=NATIVE_ABI)
 CPP = s.SemanticProfile('cpp', abi=NATIVE_ABI)
 CLI = Path(__file__).with_name('migrator.py')
+
+
+@unittest.skipUnless(csharp_sdk_available(), '.NET 10 SDK unavailable')
+class StrictCSharpTests(unittest.TestCase):
+    def test_virtual_and_interface_dispatch_uses_the_concrete_type(self):
+        source = '''using System;
+interface IValue { long Get(); }
+class Base : IValue { public virtual long Get() => 3; }
+class Derived : Base { public override long Get() => 2147483647; }
+class Other : Base { public new long Get() => 44; }
+class Explicit : IValue { long IValue.Get() => 5; }
+interface IDefault { long Get() => 7; }
+class HasDefault : IDefault { }
+class Program {
+    static void Main() {
+        Base a = new Derived();
+        IValue b = a;
+        Base c = new Other();
+        IValue d = new Other();
+        IValue e = new Explicit();
+        IDefault f = new HasDefault();
+        Console.WriteLine(b.Get() + 1);
+        Console.WriteLine(c.Get());
+        Console.WriteLine(d.Get());
+        Console.WriteLine(new Other().Get());
+        Console.WriteLine(e.Get());
+        Console.WriteLine(f.Get());
+    }
+}'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'Program.cs').write_text(source, encoding='utf-8')
+            (root / 'test.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+                                            '<TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType>'
+                                            '</PropertyGroup></Project>', encoding='utf-8')
+            (root / 'NuGet.Config').write_text('<configuration><packageSources><clear /></packageSources></configuration>',
+                                               encoding='utf-8')
+            original = subprocess.run(['dotnet', 'run', '--project', 'test.csproj'], cwd=root,
+                                      capture_output=True, check=True, timeout=60)
+            target = subprocess.run([sys.executable, '-c', translate(source, 'csharp', 'python')],
+                                    capture_output=True, check=True, timeout=30)
+        self.assertEqual(original.stdout, target.stdout)
+        self.assertEqual(target.stdout.decode().splitlines(), ['2147483648', '3', '3', '44', '5', '7'])
+
+    def test_compiled_source_matches_strict_python(self):
+        from dotnet import PROJECT_FILE, PROJECT_TEXT
+
+        source = '''using System;
+class Program {
+    static void Main() {
+        int x = int.MaxValue;
+        x++;
+        Console.WriteLine(x);
+        long y = -17L;
+        Console.Write(y / 5);
+        Console.WriteLine(y % 5);
+        bool b = x < 0 && y != 0;
+        Console.WriteLine(b);
+        int i = 0;
+        while (i < 3) { i++; }
+        if (b) { Console.WriteLine(i); } else { Console.WriteLine(0); }
+    }
+}'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'Program.cs').write_text(source, encoding='utf-8')
+            (root / PROJECT_FILE).write_text(PROJECT_TEXT, encoding='utf-8')
+            (root / 'NuGet.Config').write_text('<configuration><packageSources><clear /></packageSources></configuration>',
+                                               encoding='utf-8')
+            result = subprocess.run(['dotnet', 'build', '-v:q'], cwd=root, capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            original = subprocess.run(['dotnet', str(next((root / 'bin').rglob('UniversalMigrator.dll')))],
+                                      capture_output=True, check=True, timeout=30)
+            generated = translate(source, 'csharp', 'python')
+            actual = subprocess.run([sys.executable, '-c', generated], capture_output=True, check=True, timeout=30)
+            self.assertEqual((original.stdout, original.stderr), (actual.stdout, actual.stderr))
+
+    def test_top_level_and_rejection_boundaries(self):
+        result = io.StringIO()
+        with contextlib.redirect_stdout(result):
+            exec(translate('int x = 3; System.Console.WriteLine(x);', 'csharp', 'python'), {})
+        self.assertEqual(result.getvalue(), '3\n')
+        for source in ('System.Console.WriteLine(args.Length);',
+                       'int x = int.MinValue; int y = -1; System.Console.WriteLine(x / y);',
+                       'System.Console.WriteLine("text");'):
+            with self.subTest(source=source), self.assertRaisesRegex(Unsupported, 'STRICT_CSHARP_SUBSET_UNSUPPORTED'):
+                translate(source, 'csharp', 'python')
 
 
 class StrictJavaTests(unittest.TestCase):

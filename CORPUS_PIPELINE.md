@@ -24,6 +24,7 @@ python migrator.py analyze api source.cpp api-output --language cpp --trusted --
 python migrator.py collect collection.json --count 200 --network --cache benchmark-cache
 python migrator.py corpus corpus.json --manifest collection.json --cache benchmark-cache --max-files 100000
 python -m compiler_pipeline.mapping_tests mappings.json --trusted
+python -m compiler_pipeline.mapping_tests rust-collections.json --rust-collections --trusted
 python migrator.py memory-compat source.c compat-output --trusted
 python migrator.py mixed source.c mixed-output --auto --trusted --compile
 python benchmarks/api_probes.py api-probes.json --trusted
@@ -34,6 +35,9 @@ python -m unittest discover -v
 `collect` can read `GITHUB_TOKEN` from the environment to manage API rate limits; it is not written to reports. Collection without `--cache` pins metadata only. Resume pinned downloads with `collect resumed.json --resume collection.json --network --cache benchmark-cache`; checksum-bearing entries are preserved and unverified cached files are rejected. `corpus` refuses semantic compilation directly from ZIPs: unpack into a trusted build context separately. Output files/directories must be new. Scan reports include origin labels and relative paths; installed origins are distribution names, not Git repositories. Native analysis reports may contain absolute source/header paths for provenance. Scanning installed package data was a limited local sample, not representative of 1,200 repositories.
 
 ## Corpus-to-engine feedback pass
+
+Use the feedback runner’s `--work-directory` option to select a short scratch
+path on Windows. The runner creates a separate temporary directory for each repository.
 
 The feedback runner verifies every archive against its pinned SHA-256. It ranks
 APIs, library imports, language features, data structure spellings and catalog

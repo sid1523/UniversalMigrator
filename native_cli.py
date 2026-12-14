@@ -104,7 +104,20 @@ def ownership_source(config, args):
     from migration_io import source_path
     fields(config, ('file','function'), ('state_limit','traces','candidates'))
     path=source_path(args.root.resolve(),config['file'],{'.c'},set())
-    report=extract(path,config['function'],trusted=args.trusted,state_limit=config.get('state_limit',10000))
+    literal_stores = {} if args.emit_rust else None
+    report=extract(path,config['function'],trusted=args.trusted,state_limit=config.get('state_limit',10000),
+                   literal_stores=literal_stores)
+    if args.emit_rust:
+        if 'traces' in config or 'candidates' in config:
+            raise ValueError('Rust emission and supplied candidates are separate ownership operations')
+        from compiler_pipeline.ownership_rust import emit
+        code = emit(report, literal_stores)
+        report['status'] = 'RUST_OWNERSHIP_SUBSET_COMPILE_CHECKED'
+        report['emission_authorized'] = True
+        report['limitations'] = ['closed void C function with local int allocations, pointer aliases, and literal writes',
+                                 'host allocator identity and timing are outside the observation model',
+                                 'allocation failure is represented by None', 'no behavior or ABI equivalence proof']
+        return {'ownership.rs': code}, report, 0
     if 'traces' in config or 'candidates' in config:
         from compiler_pipeline.ownership_candidates import check
         report['rust_candidates']=check(args.root,report,config.get('traces'),config.get('candidates'),trusted=args.trusted)
@@ -120,7 +133,7 @@ def generate_project(config, args):
         return project.migrate_project(args.root, selections, args.output, target=target, **options)
     from flow_project import migrate
 
-    return migrate(args.root, config, args.output, smt_optimize=args.smt_optimize, **options)
+    return migrate(args.root, config, args.output, smt_optimize=args.smt_optimize, ruler_rules=args.ruler_rules, **options)
 
 
 def main(argv=None):
@@ -135,6 +148,7 @@ def main(argv=None):
         sub.add_argument('--trusted', action='store_true', help='allow compiler processing of trusted local source')
         if name == 'flow':
             sub.add_argument('--smt-optimize', action='store_true', help='opt in to solver-gated expression rewrites')
+            sub.add_argument('--ruler-rules', type=Path, default=None, help='Ruler JSON report of proven rewrite rules (requires --smt-optimize)')
         sub.add_argument('--compile', action='store_true', help='check the generated target with its compiler')
         sub.add_argument('--allow-uncompiled-rust', action='store_true', help='use the Rust parser for a model-only source preview')
     for name, handler, description in (
@@ -154,6 +168,7 @@ def main(argv=None):
     sub.add_argument('manifest',type=Path,help='JSON selection with file and function')
     sub.add_argument('output',type=Path,help='new report directory')
     sub.add_argument('--trusted',action='store_true',help='allow compiler processing of trusted local source')
+    sub.add_argument('--emit-rust',action='store_true',help='compile-check safe Rust for the local allocation subset')
     sub.set_defaults(handler=ownership_source)
     args = parser.parse_args(argv)
 

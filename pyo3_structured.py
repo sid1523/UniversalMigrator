@@ -63,7 +63,10 @@ class Kernel:
                 return ('String::from_utf8(vec!['+', '.join(map(str,node.value.encode()))+']).ok()?'),'str'
         if isinstance(node,ast.UnaryOp):
             if isinstance(node.op,ast.Not): return f'!({self.truth(node.operand,env)})','bool'
-            if isinstance(node.op,ast.USub): return f'({self.integer(node.operand,env)}).checked_neg()?','int'
+            if isinstance(node.op,ast.USub):
+                if isinstance(node.operand,ast.Constant) and type(node.operand.value) is int and node.operand.value==1<<63:
+                    return 'i64::MIN','int'
+                return f'({self.integer(node.operand,env)}).checked_neg()?','int'
         if isinstance(node,ast.Compare) and len(node.ops)==1 and type(node.ops[0]) in COMPARISONS:
             operands=(node.left,node.comparators[0])
             values=[self.value(value,env) for value in operands]
@@ -73,7 +76,12 @@ class Kernel:
                     self.reject(node)
                 left,right=(value if kind=='float' else f'({value}) as f64' for value,kind in values)
             else:
-                left,right=(self.integer(value,env) for value in operands)
+                converted=[]
+                for operand,(value,kind) in zip(operands,values):
+                    if kind=='bool': converted.append(f'({value}) as i64')
+                    elif kind=='int': converted.append(value)
+                    else: self.reject(operand)
+                left,right=converted
             return f'({left}) {COMPARISONS[type(node.ops[0])]} ({right})','bool'
         if isinstance(node,ast.BinOp):
             left,left_kind=self.value(node.left,env)
@@ -201,9 +209,10 @@ class Kernel:
                 declarations.append(f'mut {variable}: {SCALARS[kind]}')
         lifetime="<'py>" if self.return_type=='bytes' else ''
         if lifetime:
-            declarations.insert(0,"py: Python<'py>")
+            signature=', '.join(["py: Python<'py>", *declarations])
+        else:
+            signature=', '.join(declarations)
         result="Bound<'py, PyBytes>" if lifetime else SCALARS[self.return_type]
-        signature=', '.join(declarations)
         tail=[] if isinstance(body[-1],ast.Return) else ['    None']
         return '\n'.join(('#[pyfunction]', '#[allow(unused_mut)]',
                           f'fn {name}{lifetime}({signature}) -> Option<{result}> {{',*preamble,*lines,*tail,'}'))

@@ -3,6 +3,8 @@
 import argparse
 from collections import defaultdict
 from dataclasses import asdict
+import hashlib
+import os
 from pathlib import Path, PurePosixPath
 import re
 import shlex
@@ -20,11 +22,18 @@ from .model import Graph
 _COMPILE_GROUP = re.compile(r'File API compile group (\d+)')
 _CMAKE_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_.+-]*')
 _SOURCE_PATH = re.compile(r'[A-Za-z0-9_./+ -]+\.c')
-_COMPILE_FLAGS = {'-O0', '-O1', '-O2', '-O3', '-Os', '-g', '-DNDEBUG'}
-_C_WARNINGS = {'-Wall', '-Wextra', '-Wshadow', '-Wdeclaration-after-statement'}
-_LINK_FLAGS = {'-O0', '-O1', '-O2', '-O3', '-Os', '-g', '-DNDEBUG', '-rdynamic', '-Wl,--export-dynamic', '-pthread'}
-_SYSTEM_LIBRARIES = {'-lm': 'm', '-lpthread': 'pthread', '-ldl': 'dl', '-lz': 'z'}
+_COMPILE_FLAGS = {'-O0', '-O1', '-O2', '-O3', '-Os', '-g', '-DNDEBUG', '-fPIC', '-fPIE', '-fno-strict-aliasing'}
+_C_WARNINGS = {'-Wall', '-Wextra', '-Wshadow', '-Wdeclaration-after-statement', '-Wno-unused-parameter', '-Wno-unused-variable', '-Wno-sign-compare'}
+_LINK_FLAGS = {'-O0', '-O1', '-O2', '-O3', '-Os', '-g', '-DNDEBUG', '-rdynamic', '-Wl,--export-dynamic', '-Wl,--as-needed', '-Wl,--no-as-needed', '-pthread', '-pie'}
+_SYSTEM_LIBRARIES = {'-lm': 'm', '-lpthread': 'pthread', '-ldl': 'dl', '-lz': 'z', '-lrt': 'rt'}
 _LOCAL_LIBRARIES = {'static_library', 'shared_library', 'object_library'}
+
+
+def _split_fragment(fragment):
+    tokens = shlex.split(fragment, posix=os.name != 'nt')
+    if os.name == 'nt':
+        return [tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'") else tok for tok in tokens]
+    return tokens
 
 
 def _unit_options(root, group):
@@ -40,7 +49,7 @@ def _unit_options(root, group):
     declared = group.get('languageStandard', {}).get('standard')
     standard = f'c{declared}' if declared else 'gnu17'
     for fragment in group.get('compileCommandFragments', ()):
-        for option in shlex.split(fragment['fragment']):
+        for option in _split_fragment(fragment['fragment']):
             if option.startswith('-std=') and option[5:] in C_STANDARDS:
                 standard = option[5:]
             elif option == '-DNDEBUG' and 'NDEBUG' not in defines:
@@ -50,6 +59,8 @@ def _unit_options(root, group):
                     flags.append(option)
             elif option not in _C_WARNINGS:
                 raise Unsupported(f'unsupported CMake compile option {option!r}')
+    if standard not in C_STANDARDS:
+        raise Unsupported(f'unsupported CMake C standard {standard!r}')
     project_definitions(defines)
     return UnitOptions(tuple(directories), tuple(defines), standard, tuple(flags))
 
@@ -106,21 +117,36 @@ def port_cmake_target(root, index, name, output, *, configuration=None, cxx_stan
         raise Unsupported('CMake port requires an ordinary C link command')
     libraries, flags = [], []
     for fragment in link.get('commandFragments', ()):
-        for token in shlex.split(fragment['fragment']):
+        for token in _split_fragment(fragment['fragment']):
             if fragment['role'] == 'libraries' and (token in archive_paths or token in _SYSTEM_LIBRARIES):
                 libraries.append(archive_paths.get(token, _SYSTEM_LIBRARIES.get(token)))
             elif fragment['role'] == 'flags' and token in _LINK_FLAGS:
                 flags.append(token)
             else:
                 raise Unsupported(f'unsupported CMake link input {token!r}')
+    archive_deps = {
+        key: [names[edge.target] for edge in sorted(graph.edges)
+              if edge.source == key and edge.kind == 'links' and edge.target in names and edge.target != key]
+        for key in archives
+    }
     if target_type in ('static_library','object_library'):
-        libraries.extend(sorted(set(archive_paths.values()) - set(libraries)))
+        direct_target_libs = [names[edge.target] for edge in sorted(graph.edges)
+                              if edge.source == target and edge.kind == 'links' and edge.target in names and edge.target != target]
+        for dep in direct_target_libs + sorted(set(archive_paths.values()) - set(direct_target_libs)):
+            if dep not in libraries:
+                libraries.append(dep)
     if not set(archive_paths.values()) <= set(libraries):
         raise Unsupported('CMake model does not identify every linked archive')
 
     artifacts, report = render_cxx_units(root, sources, cxx_standard=cxx_standard)
     for path, digest in report['inputs'].items():
-        if graph.nodes.get('file:' + path, {}).get('sha256') != digest:
+        recorded = graph.nodes.get('file:' + path, {}).get('sha256')
+        if recorded is None:
+            disk_path = (root / path).resolve()
+            if not disk_path.is_relative_to(root) or not disk_path.is_file():
+                raise Unsupported(f'CMake source unavailable during generation: {path}')
+            recorded = hashlib.sha256(disk_path.read_bytes()).hexdigest()
+        if recorded != digest:
             raise Unsupported(f'CMake source changed during generation: {path}')
     lines = ['cmake_minimum_required(VERSION 3.15)', 'project(ported LANGUAGES CXX)', f'set(CMAKE_CXX_STANDARD {cxx_standard})',
              'set(CMAKE_CXX_STANDARD_REQUIRED YES)']
@@ -130,6 +156,9 @@ def port_cmake_target(root, index, name, output, *, configuration=None, cxx_stan
         directive = (f'add_executable({names[key]}' if kind == 'executable'
                      else f'add_library({names[key]} {kind.removesuffix("_library").upper()}')
         lines.append(f'{directive} {files})')
+    for key in archives:
+        if archive_deps[key]:
+            lines.append(f'target_link_libraries({names[key]} PRIVATE {" ".join(archive_deps[key])})')
     for path, options in sorted(sources.items()):
         if options.flags:
             lines.append(f'set_source_files_properties("{PurePosixPath(path).with_suffix(".cpp")}" '

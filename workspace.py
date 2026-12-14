@@ -6,7 +6,9 @@ IR linking, not a claim that the original mixed-language repository had an FFI.
 from collections import deque
 from pathlib import Path, PurePosixPath
 from brace import BraceParser, lex
-from rich import RichParser,TypedIR,RichEmit
+from universal_migrator.emit.portable import RichEmit
+from universal_migrator.frontends.python import RichParser
+from universal_migrator.ir.portable import TypedIR
 from frontend import Unsupported
 from migration_io import load_manifest, source_path
 from project import EXT, MODULE_PATH, manifest_modules, write_project_output
@@ -194,7 +196,8 @@ def native_includes(root, path, lang, snapshots, used, include_dirs, assumed_und
             require(candidate not in active, f'cyclic local header {relative} from {parent.name}')
             label = candidate.relative_to(root).as_posix()
             if label not in snapshots:
-                snapshots[label] = candidate.read_bytes()
+                from migration_io import read_bounded_bytes
+                snapshots[label] = read_bounded_bytes(candidate, 16 * 1024 * 1024)
             used[label] = snapshots[label]
             active.add(candidate)
             try:
@@ -211,7 +214,8 @@ def native_includes(root, path, lang, snapshots, used, include_dirs, assumed_und
 
 def read_unit(path, lang, *, label=None, root=None, headers=None, include_dirs=(),
               macros=None, assumed_undefined=None):
-    raw = path.read_bytes()
+    from migration_io import read_bounded_bytes
+    raw = read_bounded_bytes(path, 16 * 1024 * 1024)
     try:
         text = raw.decode('utf-8-sig')
         if lang == 'python':

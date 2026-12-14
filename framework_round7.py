@@ -1,6 +1,7 @@
 """Bounded numerical, binary and atomic database framework adapters."""
 from framework_extended import Operation, native, cs, java
 from frontend import Unsupported
+from universal_migrator.frameworks.versions import PYTHON_WEB_DEPS, VERSIONS
 
 EXTRA7 = {
  'dot_i32_bounded': Operation({'numpy':'numpy.dot(left.astype(numpy.int64), right.astype(numpy.int64))','pandas':'left.astype("int64").dot(right.astype("int64"))','eigen':'left.cast<std::int64_t>().dot(right.cast<std::int64_t>())'}, ('bounded_i32_vector_pair',), 'Exact int64 dot product of equal-length dense int32 vectors, length 0..1000000, each element in [-1000000,1000000].', ('pandas indices are identical default RangeIndex objects; no missing values. Every partial sum fits int64.',)),
@@ -24,7 +25,7 @@ def numerical(f,op):
         raise ValueError("outside migration domain")
     return int('''+EXTRA7[op].apis[f]+')\n'
         else: code+='def migrate(values):\n    if not valid(values): raise ValueError("outside migration domain")\n    return '+EXTRA7[op].apis[f]+'\n'
-        return {'migration.py':'import numpy\n'+('import pandas\n' if pd else '')+code,'requirements.txt':'numpy==2.3.5\n'+('pandas==2.2.3\n' if pd else '')}
+        return {'migration.py':'import numpy\n'+('import pandas\n' if pd else '')+code,'requirements.txt':f'numpy=={VERSIONS["numpy"]}\n'+(f'pandas=={VERSIONS["pandas"]}\n' if pd else '')}
     if f=='eigen':
         code='''#include <Eigen/Core>
 #include <algorithm>
@@ -95,7 +96,7 @@ public static class Migration {
     return connection.Execute("INSERT INTO items(item_key) SELECT value FROM json_each(@json) ORDER BY key",new {json});
  }
 }
-''',('Dapper','2.1.66'))
+''',('Dapper',VERSIONS['dapper']))
     raise Unsupported('SQL batch target unavailable')
 
 def base64_decode(f):
@@ -136,7 +137,7 @@ public final class Migration {
     return result;
  }
 }
-''','com.google.guava','guava','33.5.0-jre')
+''','com.google.guava','guava',VERSIONS['guava'])
     if f=='qt':
         return native('''#include <QByteArray>
 #include <stdexcept>
@@ -160,8 +161,7 @@ EXTRA7['json_bool_vector']=Operation(dict(_EXTRA5['json_i32_vector'].apis),('boo
 def bool_vector(f):
     if f in ('fastapi','flask','django'):
         imports={'fastapi':'from fastapi.responses import JSONResponse','flask':'import flask.json','django':'from django.core.serializers.json import DjangoJSONEncoder'}
-        deps={'fastapi':'fastapi==0.128.2','flask':'Flask==3.1.2','django':'Django==5.2.8'}
-        return {'migration.py':f'{imports[f]}\n\ndef migrate(values):\n    if type(values) is not list or len(values)>1000000 or any(type(v) is not bool for v in values):\n        raise ValueError("outside migration domain")\n    return {EXTRA7["json_bool_vector"].apis[f]}\n','requirements.txt':deps[f]+'\n'}
+        return {'migration.py':f'{imports[f]}\n\ndef migrate(values):\n    if type(values) is not list or len(values)>1000000 or any(type(v) is not bool for v in values):\n        raise ValueError("outside migration domain")\n    return {EXTRA7["json_bool_vector"].apis[f]}\n','requirements.txt':PYTHON_WEB_DEPS[f]+'\n'}
     if f=='json-c':
         return native('''#include <json-c/json.h>
 #include <stdbool.h>
@@ -215,9 +215,9 @@ public final class Migration {
     return new ObjectMapper().writeValueAsString(values);
  }
 }
-''','com.fasterxml.jackson.core','jackson-databind','2.20.1')
+''','com.fasterxml.jackson.core','jackson-databind',VERSIONS['jackson'])
     if f=='serde':
-        return rust('pub fn migrate(values: &[bool]) -> String {\n assert!(values.len()<=1000000);\n serde_json::to_string(values).unwrap()\n}\n','serde_json="=1.0.145"')
+        return rust('pub fn migrate(values: &[bool]) -> String {\n assert!(values.len()<=1000000);\n serde_json::to_string(values).unwrap()\n}\n',f'serde_json="{VERSIONS["serde_json"]}"')
     if f=='newtonsoft':
         return cs('''using Newtonsoft.Json;
 public static class Migration {
@@ -226,7 +226,7 @@ public static class Migration {
     return JsonConvert.SerializeObject(values);
  }
 }
-''',('Newtonsoft.Json','13.0.4'))
+''',('Newtonsoft.Json',VERSIONS['newtonsoft_json']))
     raise Unsupported('JSON boolean vector target unavailable')
 
 EMITTERS7['json_bool_vector']=bool_vector

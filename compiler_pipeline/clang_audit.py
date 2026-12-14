@@ -6,7 +6,6 @@ from pathlib import Path
 import json
 import subprocess
 import shutil
-from dataclasses import asdict
 from ownership_flow import Block, Event, analyze
 
 
@@ -125,7 +124,10 @@ def audit(path, language, names, *, trusted=False, timeout=30):
                 else:
                     raise ValueError('unmodeled statement: ' + str(st.get('kind')))
             own = analyze((Block('entry', tuple(events)),), 'entry')
-            own['events'] = [asdict(e) for e in events]
+            own['events'] = [
+                {'op': e.op, 'dest': e.dest, 'src': e.src, 'site': e.site, 'family': e.family}
+                for e in events
+            ]
             own['assumptions'] = ['standard malloc/free binding, no interposition', 'no pointer operations outside modeled statements']
             report['ownership'] = own
         except ValueError as error:

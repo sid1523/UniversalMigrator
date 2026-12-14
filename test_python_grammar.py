@@ -81,5 +81,13 @@ def main():
     print(f'Python elif regressions: {cases} generated programs passed')
 
 
+import unittest as _unittest
+
+
+class PythonGrammarTests(_unittest.TestCase):
+    def test_python_elif_regressions(self):
+        main()
+
+
 if __name__ == '__main__':
     main()

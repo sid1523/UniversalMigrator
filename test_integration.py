@@ -130,8 +130,8 @@ class IntegratedProjectTests(unittest.TestCase):
                     out = root / target
                     migrate_discovered(src, out, target, 'python')
                     if target == 'rust':
-                        if not shutil.which('cargo'):
-                            self.skipTest('Cargo unavailable')
+                        if not shutil.which('cargo') or not available('rust'):
+                            self.skipTest('Cargo or Rust native linker unavailable')
                         cmd = ['cargo', 'run', '--quiet', '--release', '--offline']
                     else:
                         if not shutil.which('cmake') or not available(target):

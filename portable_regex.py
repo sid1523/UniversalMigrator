@@ -6,11 +6,15 @@ Unsupported syntax is rejected, not approximated. No host regex execution in
 migrated code and no exponential backtracking at runtime.
 """
 from collections import deque
+from functools import lru_cache
 import re
 from frontend import Unsupported
 
 ALPHABET = ''.join(chr(i) for i in range(1, 128))
 UNIVERSE = frozenset(range(128))  # 0 = non-ASCII (NUL excluded by text domain)
+_ESCAPED_CONTROLS = {'a': 7, 'f': 12, 'n': 10, 'r': 13, 't': 9, 'v': 11}
+_HEX_ESCAPE_WIDTHS = {'x': 2, 'u': 4, 'U': 8}
+_COUNTED_REP_RE = re.compile(r'\{([0-9]*)(?:,([0-9]*))?\}')
 
 
 def reject(detail):
@@ -55,13 +59,13 @@ class Compiler:
 
     def escaped(self, inside):
         c = self.take()
-        controls = {'a': 7, 'f': 12, 'n': 10, 'r': 13, 't': 9, 'v': 11}
-        if c in controls:
-            return controls[c]
+        code = _ESCAPED_CONTROLS.get(c)
+        if code is not None:
+            return code
         if c == 'b' and inside:
             return 8
-        if c in ('x', 'u', 'U'):
-            n = {'x': 2, 'u': 4, 'U': 8}[c]
+        n = _HEX_ESCAPE_WIDTHS.get(c)
+        if n is not None:
             digits = ''.join(self.take() for _ in range(n))
             try:
                 v = int(digits, 16)
@@ -128,14 +132,14 @@ class Compiler:
         last = len(self.edges)
         op = self.peek()
         if op == '{':
-            match = re.match(r'\{([0-9]*)(?:,([0-9]*))?\}', self.pattern[self.i:])
+            match = _COUNTED_REP_RE.match(self.pattern, self.i)
             if match is None or (not match[1] and match[2] is None):
                 reject('invalid counted repetition')
             lo = int(match[1] or '0')
             hi = lo if match[2] is None else int(match[2]) if match[2] else None
             if lo > 64 or (hi is not None and (hi < lo or hi > 64)):
                 reject('counted repetition budget exceeded')
-            self.i += len(match[0])
+            self.i = match.end()
             # Snapshot the atom before adding any repetition wiring. Each copy
             # has private state identities and preserves nested alternatives.
             template = [tuple(row) for row in self.edges[first:last]]
@@ -238,5 +242,12 @@ class Compiler:
         return ALPHABET, indices, rows, accepting, len(representatives)
 
 
+@lru_cache(maxsize=256)
+def _compile_fullmatch_cached(pattern):
+    alpha, indices, rows, accepting, width = Compiler(pattern).compile()
+    return alpha, tuple(indices), tuple(rows), tuple(accepting), width
+
+
 def compile_fullmatch(pattern):
-    return Compiler(pattern).compile()
+    alpha, indices, rows, accepting, width = _compile_fullmatch_cached(pattern)
+    return alpha, list(indices), list(rows), list(accepting), width

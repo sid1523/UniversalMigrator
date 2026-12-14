@@ -2,10 +2,11 @@
 import random
 import unittest
 
+from concurrent.futures import ThreadPoolExecutor
 from frontend import Unsupported
 from migrator import LANGS, translate, translate_legacy
 from rich import translate_modules
-from test_migrator import available, execute
+from test_migrator import available, execute, execute_many
 
 
 def java_main(body):
@@ -40,12 +41,17 @@ class StrictJavaIntegerExpansion(unittest.TestCase):
             a, b = rng.randint(-2**31, 2**31-1), rng.choice(edges)
             op = rng.choice(('<<','>>','>>>','&','|','^'))
             cases.append(f'({a}) {op} ({b})')
-        for start in range(0, len(cases), 60):
-            with self.subTest(batch=start):
-                source = java_main('\n'.join(f'System.out.println({c});' for c in cases[start:start+60]))
-                generated = translate(source,'java','python')
-                self.assertEqual(generated, translate(source,'java','python'))
-                self.assertEqual(execute('python',generated), execute('java',source))
+        batches = [(start, java_main('\n'.join(f'System.out.println({c});' for c in cases[start:start+60])))
+                   for start in range(0, len(cases), 60)]
+        def _run_batch(item):
+            start, source = item
+            generated = translate(source, 'java', 'python')
+            return start, generated, translate(source, 'java', 'python'), execute('python', generated), execute('java', source)
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for start, gen1, gen2, py_out, java_out in pool.map(_run_batch, batches):
+                with self.subTest(batch=start):
+                    self.assertEqual(gen1, gen2)
+                    self.assertEqual(py_out, java_out)
 
     @unittest.skipUnless(available('java'), 'JDK unavailable')
     def test_compound_assignment_and_mixed_width(self):
@@ -116,22 +122,32 @@ print(len(v[-9223372036854775808:9223372036854775807]))
 
 class PortableCollectionExpansion(unittest.TestCase):
     def test_all_emitters_and_available_differential(self):
-        expected = execute('python', COLLECTION_SOURCE)
+        jobs = [('ref', 'python', COLLECTION_SOURCE)]
         for target in LANGS:
             for optimize in (True, False):
-                with self.subTest(target=target,optimize=optimize):
-                    code = translate_legacy(COLLECTION_SOURCE,'python',target,rich=True,optimize_ir=optimize)
-                    self.assertEqual(code, translate_legacy(COLLECTION_SOURCE,'python',target,rich=True,optimize_ir=optimize))
+                with self.subTest(target=target, optimize=optimize):
+                    code = translate_legacy(COLLECTION_SOURCE, 'python', target, rich=True, optimize_ir=optimize)
+                    self.assertEqual(code, translate_legacy(COLLECTION_SOURCE, 'python', target, rich=True, optimize_ir=optimize))
                     if available(target):
-                        self.assertEqual(execute(target,code),expected)
+                        jobs.append(((target, optimize), target, code))
+        results = execute_many(jobs)
+        expected = results['ref']
+        for key, actual in results.items():
+            if key != 'ref':
+                with self.subTest(target=key[0], optimize=key[1]):
+                    self.assertEqual(actual, expected)
 
     def test_linked_module(self):
         sources = {'entry':'from helper import clean\nprint(clean("😀abc😀"))\n',
                    'helper':'def clean(s: str) -> str:\n    return s[1:-1].replace("b", "!")\n'}
+        jobs = []
         for target in LANGS:
+            code = translate_modules(sources, 'entry', target)
+            if available(target):
+                jobs.append((target, target, code))
+        for target, actual in execute_many(jobs).items():
             with self.subTest(target=target):
-                code = translate_modules(sources,'entry',target)
-                if available(target): self.assertEqual(execute(target,code),'a!c\n')
+                self.assertEqual(actual, 'a!c\n')
 
     def test_reject_unsupported_signatures_and_strict_mode(self):
         for source in ('print("abc".find("a", 1))','print("abc"[::2])','print("abc"[True])',
@@ -193,12 +209,21 @@ Console.WriteLine(Array.LastIndexOf(e, 3L));
 class SharedArrayExpansion(unittest.TestCase):
     def test_array_mutations_and_value_operations(self):
         expected_csharp = '-9223372036854775808\n9223372036854775807\n2\n3\n9223372036854775807\n-9223372036854775808\n-1\n-1\n-1\n'
+        jobs = []
         for source_lang, source in ARRAY_SOURCES.items():
-            expected = execute(source_lang,source) if available(source_lang) else expected_csharp
+            if available(source_lang):
+                jobs.append((('ref', source_lang), source_lang, source))
             for target in LANGS:
-                with self.subTest(source=source_lang,target=target):
-                    code=translate_legacy(source,source_lang,target,rich=True)
-                    if available(target):self.assertEqual(execute(target,code),expected)
+                code = translate_legacy(source, source_lang, target, rich=True)
+                if available(target):
+                    jobs.append(((source_lang, target), target, code))
+        results = execute_many(jobs)
+        for source_lang in ARRAY_SOURCES:
+            expected = results.get(('ref', source_lang), expected_csharp)
+            for target in LANGS:
+                if (source_lang, target) in results:
+                    with self.subTest(source=source_lang, target=target):
+                        self.assertEqual(results[source_lang, target], expected)
 
     def test_reject_overloads_and_binding_conflicts(self):
         invalid = [

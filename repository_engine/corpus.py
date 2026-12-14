@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 import argparse
 import json
 import stat
+import sys
 import zipfile
 from compiler_pipeline.corpus_archives import identity, sha256
 from migration_io import write_new_directory, json_bytes, load_manifest
@@ -69,8 +70,12 @@ def benchmark(manifests, cache, *, excluded=()):
 
 
 def main(argv=None):
-    p=argparse.ArgumentParser(prog='migrator.py repository corpus'); p.add_argument('cache',type=Path); p.add_argument('output',type=Path); p.add_argument('manifests',nargs='+',type=Path); p.add_argument('--exclude-manifest',type=Path,action='append',default=[])
-    a=p.parse_args(argv); excluded=[]
-    for m in a.exclude_manifest:
-        data=load_manifest(m); excluded.extend(data['entries'] if isinstance(data,dict) else data)
-    r=benchmark(a.manifests,a.cache,excluded=excluded); write_new_directory(a.output,{'corpus-report.json':json_bytes(r)}); print(json.dumps(r['status_counts'],sort_keys=True)); return 0
+    p=argparse.ArgumentParser(prog='umig repository corpus'); p.add_argument('cache',type=Path); p.add_argument('output',type=Path); p.add_argument('manifests',nargs='+',type=Path); p.add_argument('--exclude-manifest',type=Path,action='append',default=[])
+    a=p.parse_args(argv)
+    try:
+        excluded=[]
+        for m in a.exclude_manifest:
+            data=load_manifest(m); excluded.extend(data['entries'] if isinstance(data,dict) else data)
+        r=benchmark(a.manifests,a.cache,excluded=excluded); write_new_directory(a.output,{'corpus-report.json':json_bytes(r)}); print(json.dumps(r['status_counts'],sort_keys=True)); return 0
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,zipfile.BadZipFile) as exc:
+        print('corpus benchmark rejected: '+str(exc),file=sys.stderr); return 2

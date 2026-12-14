@@ -1,13 +1,12 @@
-"""Generate differential C/C++ tests directly from existing adapter templates.
-Only defined fixture domains; this is not translator integration or universal proof.
-"""
+"""Compare adapter templates on defined C, C++ and Rust fixture domains."""
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-from adapter_catalogs import c, cpp
+from adapter_catalogs import c, cpp, rust
 
 
 def fixtures():
@@ -46,6 +45,91 @@ def source(lang, cases):
     return header+'int main(void){\n'+'\n'.join(body)+'\nreturn 0;\n}\n'
 
 
+def collection_fixtures():
+    yield 'vector', [
+        ('new', {'T': 'integer'}, 'declare'),
+        ('empty', {'v': 'values'}, 'observe'),
+        ('push', {'v': 'values', 'x': '17'}, 'effect'),
+        ('push', {'v': 'values', 'x': '-2'}, 'effect'),
+        ('index_write', {'v': 'values', 'i': '0', 'x': '8'}, 'effect'),
+        ('index_read', {'v': 'values', 'i': '0'}, 'observe'),
+        ('index_read', {'v': 'values', 'i': '1'}, 'observe'),
+        ('pop_discard', {'v': 'values'}, 'effect'),
+        ('len', {'v': 'values'}, 'observe'),
+        ('clear', {'v': 'values'}, 'effect'),
+        ('empty', {'v': 'values'}, 'observe'),
+    ]
+    yield 'hash_map', [
+        ('new', {'K': 'integer', 'V': 'integer'}, 'declare'),
+        ('contains', {'m': 'values', 'k': '7'}, 'observe'),
+        ('insert_discard', {'m': 'values', 'k': '7', 'v': '19'}, 'effect'),
+        ('insert_discard', {'m': 'values', 'k': '7', 'v': '20'}, 'effect'),
+        ('contains', {'m': 'values', 'k': '7'}, 'observe'),
+        ('len', {'m': 'values'}, 'observe'),
+        ('remove_discard', {'m': 'values', 'k': '7'}, 'effect'),
+        ('contains', {'m': 'values', 'k': '7'}, 'observe'),
+        ('len', {'m': 'values'}, 'observe'),
+    ]
+
+
+def collection_source(language):
+    is_rust = language == 'rust'
+    catalog = rust.OPERATIONS if is_rust else cpp.OPERATIONS
+    begin = 'fn main() {' if is_rust else '#include <iostream>\n#include <unordered_map>\n#include <vector>\nint main() {'
+    declare = 'let mut values = ' if is_rust else 'auto values = '
+    lines = [begin]
+    for family, operations in collection_fixtures():
+        lines.append('{')
+        for operation, arguments, action in operations:
+            args = {name: ('i32' if is_rust else 'int') if value == 'integer' else value
+                    for name, value in arguments.items()}
+            expression = catalog[f'{family}.{operation}']['template'].format(**args).rstrip(';')
+            if action == 'declare':
+                lines.append(f'{declare}{expression};')
+            elif action == 'observe':
+                if is_rust:
+                    lines.append(f'println!("{{}}", ({expression}) as i64);')
+                else:
+                    lines.append(f'std::cout << ({expression}) << "\\n";')
+            else:
+                lines.append(f'{expression};')
+        lines.append('}')
+    lines.append('}')
+    return '\n'.join(lines) + '\n'
+
+
+def run_collections(*, trusted=False):
+    if not trusted:
+        raise ValueError('trusted bundled fixtures required')
+    cpp_tool = shutil.which('g++') or shutil.which('clang++')
+    rust_tool = shutil.which('rustc')
+    if not cpp_tool or not rust_tool:
+        return {'status': 'TOOL_UNAVAILABLE'}
+
+    observations = {}
+    with tempfile.TemporaryDirectory() as directory:
+        for language, extension, compiler in (
+            ('cpp', '.cpp', [cpp_tool, '-std=c++20']),
+            ('rust', '.rs', [rust_tool, '--edition=2021']),
+        ):
+            path = Path(directory) / ('fixture' + extension)
+            executable = path.with_suffix('.exe')
+            path.write_text(collection_source(language), encoding='utf-8')
+            build = subprocess.run([*compiler, str(path), '-o', str(executable)],
+                                   capture_output=True, timeout=30)
+            if build.returncode:
+                return {'status': 'COMPILER_REJECTED', 'language': language,
+                        'diagnostics': build.stderr.decode(errors='replace')[:4000]}
+            run = subprocess.run([str(executable)], capture_output=True, timeout=10)
+            if run.returncode:
+                return {'status': 'EXECUTION_FAILED', 'language': language, 'returncode': run.returncode}
+            observations[language] = run.stdout.decode().splitlines()
+    expected_count = sum(action == 'observe' for _, operations in collection_fixtures()
+                         for _, _, action in operations)
+    matched = len(observations['cpp']) == expected_count and observations['cpp'] == observations['rust']
+    return {'status': 'TESTED' if matched else 'MISMATCH', 'observations': observations}
+
+
 def run(*, trusted=False):
     if not trusted: raise ValueError('trusted bundled fixtures required')
     cases=list(fixtures())
@@ -54,8 +138,9 @@ def run(*, trusted=False):
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp); results={}
         for lang,tool,ext,std in [('c','clang','c','c17'),('cpp','clang++','cpp','c++20')]:
-            p=tmp/('test.'+ext); p.write_text(source(lang,cases)); exe=tmp/lang
-            comp=subprocess.run([tool,'-std='+std,'-O0',str(p),'-lm','-o',str(exe)],capture_output=True,timeout=30)
+            p=tmp/('test.'+ext); p.write_text(source(lang,cases)); exe=tmp/(lang + ('.exe' if os.name == 'nt' else ''))
+            libs = [] if os.name == 'nt' else ['-lm']
+            comp=subprocess.run([tool,'-std='+std,'-O0',str(p),*libs,'-o',str(exe)],capture_output=True,timeout=30)
             if comp.returncode: return {'status':'COMPILER_REJECTED','language':lang,'diagnostics':comp.stderr.decode(errors='replace')[:4000]}
             proc=subprocess.run([str(exe)],capture_output=True,timeout=10)
             if proc.returncode: return {'status':'EXECUTION_FAILED','language':lang,'returncode':proc.returncode}
@@ -72,8 +157,13 @@ def run(*, trusted=False):
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('output',type=Path);p.add_argument('--trusted',action='store_true',required=True);a=p.parse_args()
-    report=run(trusted=a.trusted)
+    p = argparse.ArgumentParser()
+    p.add_argument('output', type=Path)
+    p.add_argument('--trusted', action='store_true', required=True)
+    p.add_argument('--rust-collections', action='store_true')
+    a = p.parse_args()
+    compare = run_collections if a.rust_collections else run
+    report = compare(trusted=a.trusted)
     with a.output.open('x') as f: json.dump(report,f,indent=2);f.write('\n')
     print({k:v for k,v in report.items() if k!='rows'});return int(report['status']!='TESTED')
 

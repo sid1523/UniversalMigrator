@@ -143,20 +143,28 @@ def build_original(source, language, work, workload):
     return compiler_result(args, work), launch
 
 
-def workload_fixtures(fixture_dir, workload):
-    fixture_dir.mkdir()
+def workload_args(directory, workload, args):
+    """Give each process its own file inputs and identical relative arguments."""
+    sizes = workload.get('file_sizes', {})
     fixtures = {}
-    for name, size in workload.get('file_sizes', {}).items():
-        path = fixture_dir / name
-        if path.parent != fixture_dir or name in ('.', '..') or not 0 <= size <= 10_000_000:
+    for arg in args:
+        name = arg.removeprefix('file:')
+        if name == arg or name not in sizes or arg in fixtures:
+            continue
+        size = sizes[name]
+        relative = Path('fixtures') / name
+        if (relative.parent != Path('fixtures') or relative.name != name
+                or '\\' in name or ':' in name or type(size) is not int or not 0 <= size <= 10_000_000):
             raise ValueError('invalid CLI workload fixture')
+        path = directory / relative
+        path.parent.mkdir(exist_ok=True)
         with path.open('xb') as stream:
             stream.truncate(size)
-        fixtures['file:' + name] = str(path)
-    return fixtures
+        fixtures[arg] = relative.as_posix()
+    return [fixtures.get(arg, arg) for arg in args]
 
 
-def runtime_directory(source, directory, workload, *, default=None):
+def runtime_directory(source, directory, workload):
     """Seed an independent working directory with declared archive files."""
     directory.mkdir(parents=False, exist_ok=False)
     if 'runtime_assets' not in workload:
@@ -195,12 +203,12 @@ def run_original(source, language, work, workload):
     original = {'compile': build_status, 'execution': {'status': 'skipped'}}
     if build_status['status'] != 'passed':
         return original, None
-    fixtures = workload_fixtures(work / 'original-fixtures', workload)
     rows = []
     for i, args in enumerate(workload['cases']):
         cwd = runtime_directory(source, work / f'original-run-{i}', workload)
+        actual_args = workload_args(cwd, workload, args)
         try:
-            result = subprocess.run([*command, *(fixtures.get(arg, arg) for arg in args)], cwd=cwd,
+            result = subprocess.run([*command, *actual_args], cwd=cwd,
                                     **case_stdin(workload, i), capture_output=True, timeout=10)
         except (OSError, subprocess.TimeoutExpired) as error:
             rows.append({'args': args, **failure(error)})
@@ -228,7 +236,6 @@ def normalize_cli_program(text, command):
 
 
 def run_cases(source, output, target, original, migrated, workload, *, embedded=False, native_argv0=False):
-    fixtures = workload_fixtures(output / 'fixtures', workload)
     rows = []
     environment = os.environ.copy()
     if embedded:
@@ -239,13 +246,13 @@ def run_cases(source, output, target, original, migrated, workload, *, embedded=
             environment['PATH'] = sys.base_prefix + os.pathsep + environment['PATH']
     same_argv0 = embedded or native_argv0
     for i, args in enumerate(workload['cases']):
-        actual_args = [fixtures.get(arg, arg) for arg in args]
         stdin = case_stdin(workload, i)
         original_cwd = runtime_directory(source, output / f'original-run-{i}', workload)
-        migrated_cwd = runtime_directory(source, output / f'migrated-run-{i}', workload,
-                                         default=output if embedded else source)
+        migrated_cwd = runtime_directory(source, output / f'migrated-run-{i}', workload)
+        original_args = workload_args(original_cwd, workload, args)
+        migrated_args = workload_args(migrated_cwd, workload, args)
         try:
-            want = subprocess.run([*original, *actual_args], cwd=original_cwd, env=environment,
+            want = subprocess.run([*original, *original_args], cwd=original_cwd, env=environment,
                                   **stdin, capture_output=True, timeout=10)
         except (OSError, subprocess.TimeoutExpired) as error:
             rows.append({'args': args, 'status': 'original failed to run', 'diagnostic': str(error)})
@@ -253,7 +260,7 @@ def run_cases(source, output, target, original, migrated, workload, *, embedded=
         try:
             # Embedded builds expose the native argv directly. Compare the same launch name
             # on both sides so argparse can make identical width and alignment decisions.
-            command = [original[-1], *actual_args] if same_argv0 else [*migrated, *actual_args]
+            command = [original[-1], *migrated_args] if same_argv0 else [*migrated, *migrated_args]
             got = subprocess.run(command, executable=migrated[0] if same_argv0 else None,
                                  cwd=migrated_cwd, env=environment, **stdin,
                                  capture_output=True, timeout=10)

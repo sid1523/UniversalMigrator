@@ -133,5 +133,13 @@ def main():
     print('C# for-loop regressions passed')
 
 
+import unittest as _unittest
+
+
+class CSharpWideTests(_unittest.TestCase):
+    def test_csharp_for_loop_regressions(self):
+        main()
+
+
 if __name__ == '__main__':
     main()

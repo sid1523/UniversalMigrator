@@ -11,26 +11,26 @@ from semantic_core import SemanticError, _run, _tool, ident
 import hashlib
 
 
-def extract(path, function, *, trusted=False, state_limit=10000):
+def extract(path, function, *, trusted=False, state_limit=10000, literal_stores=None):
     if trusted is not True:
         raise SemanticError('TRUST_REQUIRED','ownership extraction requires trusted C source')
-    path=Path(path).resolve(); ident(function)
-    if path.suffix != '.c':
+    from migration_io import read_bounded_bytes
+    raw_path=Path(path); ident(function)
+    if raw_path.suffix != '.c':
         raise SemanticError('OWNERSHIP_SOURCE_UNSUPPORTED','only C17 source is supported')
-    data=path.read_bytes()
-    if len(data)>1024*1024:
-        raise SemanticError('OWNERSHIP_SOURCE_UNSUPPORTED','source exceeds 1 MiB')
+    data=read_bounded_bytes(raw_path, 1024*1024, reject_links=True, error_cls=lambda m: SemanticError('OWNERSHIP_SOURCE_UNSUPPORTED', m))
+    path=raw_path.resolve()
     result=_run([_tool('clang'),'-x','c','-std=c17','-fsyntax-only','-Xclang','-ast-dump=json',str(path)],cwd=path.parent,timeout=30)
     if result['returncode']!=0 or result['timeout']:
         raise SemanticError('CLANG_FAILED',result['stderr'].decode(errors='replace')[:4000])
-    if data!=path.read_bytes(): raise SemanticError('SOURCE_CHANGED',str(path))
+    if data!=read_bounded_bytes(path, 1024*1024, error_cls=lambda m: SemanticError('SOURCE_CHANGED', m)): raise SemanticError('SOURCE_CHANGED',str(path))
     ast=json.loads(result['stdout']); selected=[]; allocators={}; current=None
     for node in ast.get('inner',[]):
         loc=node.get('loc',{})
         if 'file' in loc: current=Path(loc['file']).resolve()
         if node.get('kind')!='FunctionDecl': continue
         name=node.get('name'); children=node.get('inner',[])
-        if name in ('malloc','free') and current and current.name=='stdlib.h' and 'includedFrom' in loc and any(c.get('kind')=='BuiltinAttr' for c in children):
+        if name in ('malloc','free') and current and current.name in ('stdlib.h','malloc.h','corecrt_malloc.h') and 'includedFrom' in loc and any(c.get('kind')=='BuiltinAttr' for c in children):
             allocators[node['id']]=name
         if name in ('malloc','free') and any(c.get('kind')=='CompoundStmt' for c in children):
             raise SemanticError('OWNERSHIP_SOURCE_UNSUPPORTED','allocator definition requires review')
@@ -114,8 +114,19 @@ def extract(path, function, *, trusted=False, state_limit=10000):
             left=unwrap(ch[0]);right=unwrap(ch[1])
             if left.get('kind')=='UnaryOperator' and left.get('opcode')=='*':
                 if right.get('kind')!='IntegerLiteral': fail(right,'integer literal store required')
+                if literal_stores is not None:
+                    value_to_store = int(right['value'])
+                    if not 0 <= value_to_store <= 2147483647:
+                        fail(right, 'literal store outside the portable C int range')
+                    literal_stores[(start, len(events))] = value_to_store
                 events.append(Event('write',src=pointer(left['inner'][0])))
             else:events.append(value(pointer(left),right))
+        elif k=='CStyleCastExpr' and n.get('type',{}).get('qualType')=='void' and len(ch)==1:
+            inner=unwrap(ch[0])
+            if inner.get('kind')=='UnaryOperator' and inner.get('opcode')=='*' and len(inner.get('inner',[]))==1:
+                events.append(Event('read',src=pointer(inner['inner'][0])))
+            else:
+                fail(n,'unmodeled void cast statement')
         elif k=='CallExpr':
             name,arg=call(n)
             if name!='free': fail(n,'unbound allocation')

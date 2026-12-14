@@ -37,7 +37,15 @@ def generate(path, *, trusted=False, categories=('c_memory',), target_language='
     if target_language not in supported or not categories or set(categories)-supported[target_language]:
         raise ValueError('unsupported catalog compatibility language or category')
     bindings = catalog_bindings('c',target_language,categories)
-    path=Path(path).resolve();data=path.read_bytes()
+    from migration_io import is_linked
+    path = Path(path)
+    if is_linked(path.lstat()) or not path.is_file():
+        raise ValueError('expected a regular unlinked input file')
+    path = path.resolve()
+    with path.open('rb') as stream:
+        data = stream.read(4 * 1024 * 1024 + 1)
+    if len(data) > 4 * 1024 * 1024:
+        raise ValueError('source exceeds 4 MiB compatibility bound')
     report=inventory(path,'c',trusted=True)
     if report['status']!='COMPILER_AST_INVENTORY': raise ValueError('source compiler rejected')
     if path.read_bytes()!=data: raise ValueError('source changed')
@@ -93,9 +101,15 @@ def generate(path, *, trusted=False, categories=('c_memory',), target_language='
         target_headers.update(target_rule['imports'])
         patches[off]=(old,emitted.encode());rows.append({'operation':op,'source':symbol,'target':target,'offset':off,'requirements':target_rule['requirements']})
     if not patches: raise ValueError('no eligible direct catalog calls')
-    changed=data
-    for off,(old,new) in sorted(patches.items(),reverse=True):
-        changed=changed[:off]+new+changed[off+len(old):]
+    # Single-pass O(N) chunk reassembly instead of repeated O(K*N) buffer slicing.
+    chunks = []
+    cursor = 0
+    for off, (old, new) in sorted(patches.items()):
+        chunks.append(data[cursor:off])
+        chunks.append(new)
+        cursor = off + len(old)
+    chunks.append(data[cursor:])
+    changed = b''.join(chunks)
     if target_language=='rust':
         return _rust_forwarders(path,data,changed,body_start,prefix,rows)
     # Preserve original line numbers for subsequent source text.

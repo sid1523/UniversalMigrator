@@ -44,7 +44,7 @@ This is an additive repository-analysis layer, **not a universal build evaluator
 
 ## Commands
 
-Python 3.11+; the existing corpus dependency Pygments is required for non-Python lexical evidence. Use a fresh destination outside the source tree.
+Python 3.12+; the dependency Pygments is required for non-Python lexical evidence. Use a fresh destination outside the source tree.
 
 ```sh
 python migrator.py repository path/to/source path/to/new-report --to cpp
@@ -121,6 +121,25 @@ Graph file roles are heuristics, not exclusions from explicit target membership.
 - `repository_engine.compiler_evidence.attach`: consumes existing compiler API inventory, local digest checks, reported declaration/call/dependency evidence; no IR changes.
 - `repository_engine.handoff.native_flow_manifest`: original strict `build_context` / `project_migration` validation, manifest accepted by existing `native flow`; no new compiler or semantic adapter.
 - `repository_engine.corpus`: pinned offline benchmark; no upstream edits or execution.
+
+Run declared upstream and target suites with a local Linux toolchain image.
+Each invocation gets a separate offline container and a writable copy of its
+own checkout. Both commands must exit successfully. Exact mode also compares
+stdout and stderr. Use `exit-only` for suites that print timing information.
+
+```sh
+umig repository verify-suite original generated suite.json suite-report.json --image umig-ci
+```
+
+```json
+{
+  "schema": "repository-suite-v1",
+  "cases": [
+    {"id": "tests", "original": ["python", "-m", "unittest"],
+     "target": ["cargo", "test", "--offline"], "output": "exit-only", "timeout": 120}
+  ]
+}
+```
 
 The new CLI only reads files and writes fresh outputs. It never runs arbitrary commands, including those present in compile databases, CMake, Make, build.rs, setup.py, Gradle or MSBuild. Existing trusted compiler execution is not a security sandbox and remains opt-in; no untrusted code execution capability is being claimed. Raw build records may contain private paths or dependency URLs: review reports before sharing. Input limits do not guarantee protection from every parser denial-of-service; run on hostile material inside an external sandbox.
 

@@ -18,17 +18,17 @@ from workspace import native_include_dirs
 
 QUOTED_INCLUDE = re.compile(rb'[ \t]*#[ \t]*include[ \t]*"([^"\r\n]+)"[ \t\r\n]*')
 ANGLE_INCLUDE = re.compile(rb'[ \t]*#[ \t]*include[ \t]*<([^>\r\n]+)>[ \t\r\n]*')
-LEXICAL_SPAN = re.compile(rb'/\*.*?\*/|//[^\r\n]*|"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'', re.S)
+LEXICAL_SPAN = re.compile(rb'/\*.*?\*/|//[^\r\n]*|"(?:[^"\\]*(?:\\.[^"\\]*)*)"|\'(?:[^\'\\]*(?:\\.[^\'\\]*)*)\'', re.S)
 REGISTER_TOKEN = re.compile(LEXICAL_SPAN.pattern + rb'|(?P<keyword>\bregister\b)', re.S)
 BOOLEAN_TOKEN = re.compile(LEXICAL_SPAN.pattern + rb'|(?P<c_bool>\b_Bool\b)', re.S)
 PRAGMA_ONCE = re.compile(rb'[ \t]*#[ \t]*pragma[ \t]+once[ \t]*')
-LINE_MARKER = re.compile(rb'# (\d+) ("(?:[^"\\]|\\.)*")(.*)')
+LINE_MARKER = re.compile(rb'# (\d+) ("(?:[^"\\]*(?:\\.[^"\\]*)*)")(.*)')
 INCLUDE_MARKER = b' /* clang -E -dI */'
 DECLARATION_END = re.compile(rb'(?:\s|/\*.*?\*/|//[^\r\n]*)*;', re.S)
 ENUM_TYPE = re.compile(r'enum [A-Za-z_][A-Za-z_0-9]*')
-VOID_POINTER = re.compile(r'(?:const )?void \*(?:const)?')
+VOID_POINTER = re.compile(r'(?:(?:const|volatile)\s+)*void\s*\*(?:\s*(?:const|volatile|restrict))*')
 FUNCTION_POINTER = re.compile(r'\(\s*\*[^)]*\)\s*\(')
-COMMAND_DEFINE = re.compile(r'([A-Za-z][A-Za-z_0-9]*)(?:=(-?(?:0|[1-9][0-9]*)(?:LL)?))?')
+COMMAND_DEFINE = re.compile(r'([A-Za-z_][A-Za-z_0-9]*)(?:=(-?(?:0|[1-9][0-9]*)(?:[uU]?[lL]{0,2})|"(?:[^"\\]*(?:\\.[^"\\]*)*)"|[A-Za-z_0-9+.-]+))?')
 CXX17_KEYWORDS = KEYWORDS - {'char8_t', 'co_await', 'co_return', 'co_yield', 'concept', 'consteval', 'constinit', 'requires'}
 C_VALUE_DECLARATIONS = {'FunctionDecl', 'ParmVarDecl', 'VarDecl'}
 C_TYPE_DECLARATIONS = {'RecordDecl', 'TypedefDecl', 'FieldDecl'}
@@ -70,10 +70,26 @@ def _hide_comments(match):
     return re.sub(rb'[^\r\n]', b' ', token) if token.startswith((b'//', b'/*')) else token
 
 
-def _with_local_headers(path, root, snapshots, include_dirs, parents=()):
+_MAX_HEADER_BYTES = 4 * 1024 * 1024
+_MAX_EXPANDED_BYTES = 16 * 1024 * 1024
+
+
+def _with_local_headers(path, root, snapshots, include_dirs, parents=(), _budget=None):
+    from migration_io import is_linked
+    if _budget is None:
+        _budget = [0]
     if path not in snapshots:
-        snapshots[path] = path.read_bytes()
+        if is_linked(path.lstat()) or not path.is_file():
+            raise Unsupported(f'header must be a regular unlinked file: {path.name}')
+        with path.open('rb') as stream:
+            raw_bytes = stream.read(_MAX_HEADER_BYTES + 1)
+        if len(raw_bytes) > _MAX_HEADER_BYTES:
+            raise Unsupported(f'header exceeds {_MAX_HEADER_BYTES} byte limit: {path.name}')
+        snapshots[path] = raw_bytes
     raw = snapshots[path]
+    _budget[0] += len(raw)
+    if _budget[0] > _MAX_EXPANDED_BYTES:
+        raise Unsupported('expanded C header graph exceeds 16 MiB safety bound')
     visible = LEXICAL_SPAN.sub(_hide_comments, raw).splitlines(keepends=True)
     significant = [(i, line.strip()) for i, line in enumerate(visible, 1) if line.strip()]
     once = [i for i, line in significant if PRAGMA_ONCE.fullmatch(line)] if parents else []
@@ -117,7 +133,7 @@ def _with_local_headers(path, root, snapshots, include_dirs, parents=()):
         pattern = QUOTED_INCLUDE if quoted else ANGLE_INCLUDE
         if not pattern.fullmatch(LEXICAL_SPAN.sub(_hide_comments, original)):
             raise Unsupported(f'{label}:{number}: project include spans a multiline comment')
-        source.extend((_with_local_headers(header, root, snapshots, include_dirs, (*parents, path)),
+        source.extend((_with_local_headers(header, root, snapshots, include_dirs, (*parents, path), _budget),
                        _line(number + 1, path, root)))
     if sentinel:
         source.append(b'\n#endif\n')
@@ -353,7 +369,8 @@ def _global_linkages(raw, declarations, filename):
             continue
         qual = node['type'].get('desugaredQualType',node['type']['qualType'])
         needs_extern = (node.get('storageClass') != 'extern'
-                        and (qual.endswith(' const') or qual.startswith('const ') and '*' not in qual))
+                        and (qual.endswith(' const') or ' const[' in qual
+                             or (qual.startswith('const ') and '*' not in qual)))
         old_end, old_extern = globals_by_start.get(start, (0, False))
         globals_by_start[start] = max(old_end, end), old_extern or needs_extern
     for start, (end, needs_extern) in globals_by_start.items():
@@ -412,9 +429,24 @@ def _rewrite(raw, ast, filename, prefix, *, projected=False, cxx_standard=17):
 
     # Clang JSON has declaration locations for fields and tags but omits some
     # source type locations, including designated initializer field names.
-    # Rewrite their project token spellings consistently across the unit.
+    # Rewrite their project token spellings consistently across the unit, while
+    # keeping angle-bracket includes and preprocessor control lines untouched.
+    if type_keywords:
+        keyword_pattern = re.compile(r'\b(?:' + '|'.join(re.escape(k) for k in sorted(type_keywords)) + r')\b')
+        def _rename_type(text):
+            return keyword_pattern.sub(lambda m: renamed[m[0]], text)
+        for span_key, value in list(replacements.items()):
+            if value.startswith('static_cast<') and value.endswith('>(nullptr)'):
+                replacements[span_key] = 'static_cast<' + _rename_type(value[12:-10]) + '>(nullptr)'
+        for span_key, (opening, closing) in list(edits.items()):
+            edits[span_key] = (_rename_type(opening), closing)
     names = sorted(type_keywords | {'restrict'})
-    tokens = re.compile(LEXICAL_SPAN.pattern + rb'|(?P<name>\b(?:' + b'|'.join(n.encode() for n in names) + rb')\b)', re.S)
+    protected = (
+        rb'(?m)^[ \t]*#[ \t]*include[ \t]*<[^>\r\n]*>'
+        rb'|(?m)^[ \t]*#[ \t]*(?:pragma|line|error|warning|ifdef|ifndef|endif|undef)\b[^\r\n]*'
+        rb'|' + LEXICAL_SPAN.pattern
+    )
+    tokens = re.compile(protected + rb'|(?P<name>\b(?:' + b'|'.join(n.encode() for n in names) + rb')\b)', re.S)
     for match in tokens.finditer(raw):
         if match.lastgroup == 'name':
             name = match[0].decode('ascii')

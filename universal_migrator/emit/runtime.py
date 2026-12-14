@@ -20,7 +20,9 @@ C_EXTRA=r'''
 #include <stddef.h>
 typedef struct Mem { void *p; struct Mem *next; } Mem;
 static Mem *mem_head;
-static void cleanup(void) { while(mem_head) { Mem *n=mem_head->next; free(mem_head->p); free(mem_head); mem_head=n; } }
+static Mem *mem_mark(void) { return mem_head; }
+static void mem_release(Mem *mark) { while(mem_head != mark) { Mem *n=mem_head->next; free(mem_head->p); free(mem_head); mem_head=n; } }
+static void cleanup(void) { mem_release(NULL); }
 static void *alloc(size_t n) { void *p=malloc(n?n:1); Mem *m=(Mem*)malloc(sizeof(Mem)); if(!p || !m) trap(); m->p=p; m->next=mem_head; mem_head=m; return p; }
 typedef struct { int64_t n; int64_t *p; } Arr;
 static Arr make_arr(const int64_t *p,int64_t n) { Arr a; a.n=n; int64_t *q=(int64_t*)alloc((size_t)n*sizeof(int64_t)); if(n) memcpy(q,p,(size_t)n*sizeof(int64_t)); a.p=q; return a; }

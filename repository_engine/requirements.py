@@ -6,6 +6,8 @@ import re
 from .builds import rel
 from .inventory import read_regular
 
+_REQ_COMMENT_RE = re.compile(r'\s+#')
+
 
 def expand(root,graph,manifests,limits):
     queue=deque(sorted(f for f in manifests if graph.nodes[f]['build_system']=='requirements')); seen=set(); extra_bytes=0
@@ -16,7 +18,7 @@ def expand(root,graph,manifests,limits):
         try: text=manifests[fid].decode('utf-8-sig')
         except UnicodeError: continue
         for line in text.splitlines():
-            line=re.split(r'\s+#',line.strip(),maxsplit=1)[0]
+            line=_REQ_COMMENT_RE.split(line.strip(),maxsplit=1)[0]
             if not line.startswith(('-r ','--requirement ')): continue
             value=line.split(None,1)[1]
             try: path=rel(base,value)

@@ -42,14 +42,24 @@ def run(argv, *, cwd, env=None, timeout=30, max_output=16*1024*1024):
     try:
         while not (done.is_set() and process.poll() is not None):
             if overflow.is_set(): raise ValueError('trusted tool output budget exceeded')
-            if time.monotonic()>=deadline: raise subprocess.TimeoutExpired(argv,timeout)
-            time.sleep(.01)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0: raise subprocess.TimeoutExpired(argv,timeout)
+            if not done.is_set():
+                done.wait(timeout=min(0.005, remaining))
+            else:
+                try:
+                    process.wait(timeout=min(0.005, remaining))
+                except subprocess.TimeoutExpired:
+                    pass
         if overflow.is_set(): raise ValueError('trusted tool output budget exceeded')
         if errors: raise errors[0]
         return subprocess.CompletedProcess(argv,process.returncode,bytes(streams[0]),bytes(streams[1]))
     finally:
         if process.poll() is None or not done.is_set() or overflow.is_set(): kill()
-        process.wait(timeout=5)
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            kill()
         for t in threads: t.join(timeout=1)
         # Avoid blocking on a reader whose pipe is held by a descendant that
         # escaped the process group; this API is intentionally trusted-only.

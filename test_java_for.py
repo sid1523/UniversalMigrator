@@ -118,5 +118,13 @@ def main():
     print('Java basic-for regressions passed')
 
 
+import unittest as _unittest
+
+
+class JavaForTests(_unittest.TestCase):
+    def test_java_basic_for_regressions(self):
+        main()
+
+
 if __name__ == '__main__':
     main()

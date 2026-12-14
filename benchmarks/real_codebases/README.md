@@ -16,9 +16,9 @@ The unchanged-source attempts in these baseline runs all returned structured rej
 
 ## Engine recheck on the 64 pinned repositories
 
-The current `--legacy-portable --discover` rerun generated and compiled 10 programs from unchanged upstream source. `basic-python-cli` and `python-script-best-practice` each built and ran in C, C++, Java, Rust, and C#. The run matched 125 exact command-line comparisons and 20 more diagnostic cases after accounting for the generated program name. The other 310 discovery attempts still returned structured rejections. [Python pilot recheck](PYTHON_PILOT.md#engine-recheck) · [Raw rerun](../../benchmark-cache/all-engine-recheck-final/results.json)
+The current `--legacy-portable --discover` rerun generated and compiled 10 programs from unchanged upstream source. `basic-python-cli` and `python-script-best-practice` each built and ran in C, C++, Java, Rust, and C#. The run matched 125 exact command-line comparisons and 20 more diagnostic cases after accounting for the generated program name. The other 310 discovery attempts still returned structured rejections. [Python pilot recheck](PYTHON_PILOT.md#engine-recheck) (local raw output written to git-ignored `benchmark-cache/all-engine-recheck-final/results.json` when reproduced).
 
-The portable engine also gained quoted C and C++ headers, same-package or same-namespace Java and C# static linking, and out-of-line Rust module linking. Five native source fixtures built and matched the expected output in their other five target languages, for 25 additional fixture checks. Larger pinned repositories still hit unsupported build layouts, preprocessing, external dependencies, and language constructs. [Native fixture results](../../benchmark-cache/native-links-recheck/results.json)
+The portable engine also gained quoted C and C++ headers, same-package or same-namespace Java and C# static linking, and out-of-line Rust module linking. Five native source fixtures built and matched the expected output in their other five target languages, for 25 additional fixture checks. Larger pinned repositories still hit unsupported build layouts, preprocessing, external dependencies, and language constructs (local raw output written to git-ignored `benchmark-cache/native-links-recheck/results.json` when reproduced).
 
 ## Historical v0.8 benchmark on 20 upstream codebases
 
@@ -77,9 +77,9 @@ The corpus covers Python, C, C++, Java, Rust and C#. Difficulty labels reflect p
 
 Snapshots preserve regular file contents and directory structure. The Windows sandbox represented two symlinks as link-text files, matching Git’s `core.symlinks=false` convention. One is a jq docs link and the other is ripgrep’s `HomebrewFormula` directory link, which would independently block discovery if created as a symlink. GitHub source archives omit external submodule contents. The selected source files were used byte-for-byte as archived. The run uses the shipped discovery mode without authoring per-repository dependency mappings.
 
-The four controls cover Python project discovery to C++, a C workspace to Python, advanced Python to Rust, and a Python manifest to C#. The benchmark compile-checks generated outputs and records process status, the first diagnostic, timing, and source and compiler hashes in [the raw results](historical/results.json). Exact commits, archive checksums, and selected paths are in [the pinned corpus](corpus.json).
+The four controls cover Python project discovery to C++, a C workspace to Python, advanced Python to Rust, and a Python manifest to C#. Exact commits, archive checksums, and selected paths are in [the pinned corpus](corpus.json).
 
-Use Python 3.11 or later for the benchmark, and put `g++`, `rustc` and the .NET 10 SDK on `PATH` to reproduce the relevant control compile checks. Run from the Universal Migrator directory with a fresh output path.
+Use Python 3.12 or later for the benchmark, and put `g++`, `rustc` and the .NET 10 SDK on `PATH` to reproduce the relevant control compile checks. Run from the Universal Migrator directory with a fresh output path.
 
 ```sh
 python benchmarks/real_codebases/fetch.py benchmark-cache

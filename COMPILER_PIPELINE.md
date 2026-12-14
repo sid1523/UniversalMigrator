@@ -1,4 +1,4 @@
-# v0.12 — LLVM analysis and incremental native migration
+# Compiler pipeline — LLVM analysis, managed frontends, and incremental native migration (v0.15)
 
 This release extends v0.11's scalar pipeline. It is a tested, incomplete experimental compiler, not a universal translator or production migration certificate.
 
@@ -14,7 +14,53 @@ python migrator.py native flow project manifest.json native-out --trusted --comp
 python migrator.py mixed source.c mixed-out --functions f helper --trusted --compile
 python migrator.py mixed source.c macro-out --functions f --trusted --compile --allow-constant-macros
 python migrator.py thinlto lto-out main.c helper.c --trusted
+umig Program.cs Program.py --from csharp --to python
+umig native ownership-source . selection.json ownership-out --trusted --emit-rust
 ```
+
+The strict C# route accepts closed console programs with top-level statements
+or a single static `void Main`. It handles initialized `bool`, `int`, and `long`
+locals, supported arithmetic, braced loops and conditionals, and bound scalar
+`System.Console.Write` and `WriteLine` calls. Run the source with invariant
+numeric formatting when comparing console output. The route rejects input,
+checked overflow contexts, and exceptional execution. It resolves virtual
+and interface methods for immutable local receivers of compiler-known classes.
+This subset uses implicit constructors and parameterless scalar methods.
+
+The ownership command binds `malloc(sizeof(int))` and `free` through Clang,
+checks success and failure paths, and emits safe Rust for local allocations
+with pointer aliases, null checks, reads, and literal writes. Single-owner
+non-aliased allocations emit direct `Option<Box<[std::ffi::c_int]>>` storage;
+aliased allocation sites retain fallible indexed storage (`Option<Vec<std::ffi::c_int>>`).
+The command requires an issue-free ownership analysis and checks the generated source with `rustc`.
+
+### Signed migration evidence
+
+Install the optional certificate dependency with `python -m pip install -e ".[certificates]"`.
+Provide an evidence manifest with `evidence` and `artifacts` keys. Evidence carries
+the semantic and provenance SHA-256 digests, optional `semantic_artifact` path (checked
+against `semantic_digest` by recomputing or matching the signed IR artifact), toolchain
+versions, and function entries with a status and evidence description. Statuses are `proved`,
+`bounded` with a positive `bound`, `tested-only`, or `unverified`. Artifact
+paths use forward slashes and are relative to the supplied artifact root.
+Signing writes a new certificate using an Ed25519 private PEM. Verification
+uses the corresponding public PEM from an independently trusted source.
+
+Function claims can attach independently replayed proof artifacts bound in the signed
+artifact list:
+- `finite_proof` (`bounded`): replays checked-i64 scalar IR (`verify_program.py`) on the declared input domain.
+- `affine_proof` (`proved`): replays exact affine normal-form equivalence (`proof.py`).
+- `native_finite_proof` (`bounded`): replays strict native `FunctionIR` model checking (`scalar_model_checks.py`).
+- `smt_proof` (`proved`): replays Z3 total-domain bitvector equivalence (`smt.py`, `prove_defined=True`).
+
+```sh
+umig sign-cert evidence.json generated certificate.json --key private.pem
+umig verify-cert certificate.json generated --key public.pem
+```
+
+Ruler accepts `--refinement-budget` to split a candidate domain using Z3
+counterexamples. It records a restricted rule only after Z3 proves the
+candidate total and equal on the retained integer box.
 
 All output directories must be new. Trust is required for compiler operations on local source. These commands do not download dependencies or perform arbitrary build-system execution. `mixed` is an explicit partial migration path, not implicit fallback from strict translation. `--compile` compiles the two generated objects and performs a relocatable link, not a complete application build; external dependencies may still be unresolved. `thinlto` links a host executable and does not execute it. The MLIR command remains an unverified preview if MLIR is unavailable.
 
@@ -62,4 +108,4 @@ The opt-in constant-macro path accepts compiler-expanded, side-effect-free integ
 
 ## Remaining work
 
-See ARCHITECTURE.md and validation/README.md for the full outstanding milestone list and current measured evidence. The universal managed/native emission pipeline, production-scale codebase migration, full effect/ownership modeling, Alive2, TableGen, lit/FileCheck, verified MLIR and Roslyn integration remain incomplete. No success on ten real repositories or a >10,000-line repository is claimed.
+See ARCHITECTURE.md and validation/README.md for the outstanding milestones and measured evidence. Open work includes a universal managed/native emission pipeline, production-scale codebase migration, general ownership and effect modeling, Alive2, TableGen, lit/FileCheck, and verified MLIR.

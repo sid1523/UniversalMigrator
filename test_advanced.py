@@ -235,7 +235,11 @@ def gc_stress(t):
 
 def main(argv=None):
     report_destination = report_path(argv)
-    with ThreadPoolExecutor(max_workers=4) as pool:rows=list(pool.map(case,[(n,t) for n in CASES for t in TEST_LANGS]));gc=list(pool.map(gc_stress,['c','cpp']))
+    from test_migrator import _DEFAULT_WORKERS
+    with ThreadPoolExecutor(max_workers=_DEFAULT_WORKERS) as pool:
+        rows_fut = pool.map(case, [(n, t) for n in CASES for t in TEST_LANGS])
+        gc_fut = pool.map(gc_stress, ['c', 'cpp'])
+        rows = list(rows_fut); gc = list(gc_fut)
     rejects=[]
     for n,s in REJECT.items():
         try:translate(s,'python','c',advanced=True);r={'case':n,'status':'fail'}
@@ -244,4 +248,14 @@ def main(argv=None):
     report={'migrations':rows,'gc_stress':gc,'rejections':rejects};save_test_report(report_destination, report)
     for key,rs in report.items():print(key,{x:sum(r['status']==x for r in rs) for x in ('pass','fail','skip')},flush=True);[print(r) for r in rs if r['status']=='fail']
     return int(any(r['status']=='fail' for rs in report.values() for r in rs))
+
+
+import unittest as _unittest
+
+
+class AdvancedSuiteTests(_unittest.TestCase):
+    def test_advanced_migrations_and_gc_stress(self):
+        self.assertEqual(main([]), 0)
+
+
 if __name__=='__main__':sys.exit(main())

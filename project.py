@@ -7,7 +7,7 @@ from pathlib import Path
 from dotnet import PROJECT_FILE, PROJECT_TEXT
 from frontend import Unsupported
 from migration_io import json_bytes, load_manifest, source_path, write_new_directory
-from rich import translate_modules
+from universal_migrator.portable import translate_modules
 
 EXT = {'python': 'main.py', 'c': 'main.c', 'cpp': 'main.cpp', 'java': 'Main.java',
        'rust': 'main.rs', 'csharp': 'Program.cs'}
@@ -84,9 +84,10 @@ def migrate_project(manifest, output, target, *, optimize_ir=True):
     root = manifest.parent.resolve()
     sources = {}
     paths = set()
+    from migration_io import read_bounded_bytes
     for name, relative in sorted(modules.items()):
         path = source_path(root, relative, {'.py'}, paths)
-        sources[name] = path.read_bytes()
+        sources[name] = read_bounded_bytes(path, 16 * 1024 * 1024)
     code = translate_modules({n: raw.decode('utf-8-sig') for n, raw in sources.items()}, entry, target,
                              optimize_ir=optimize_ir).encode('utf-8')
     return write_project_output(Path(output), target, code, {'source': 'python', 'entry': entry}, sources)

@@ -1,6 +1,7 @@
 """Bounded matrix, JSON and relational adapters; no implicit coercions."""
 from framework_extended import Operation, native, java, cs, rust
 from frontend import Unsupported
+from universal_migrator.frameworks.versions import PYTHON_WEB_DEPS, VERSIONS
 
 MATRIX = {
     'numpy': 'numpy.matmul(left.astype(numpy.int64), right.astype(numpy.int64))',
@@ -126,7 +127,7 @@ def migrate(text):
         if len(parts)>100000 or any(p.strip(" \\t\\r\\n") not in ("true","false") for p in parts):
             raise ValueError("outside migration domain")
     return flask.json.loads(text)
-''','requirements.txt':'Flask==3.1.2\n'}
+''','requirements.txt':PYTHON_WEB_DEPS['flask']+'\n'}
     if f=='json-c':
         return native('''#include <json-c/json.h>
 #include <stdbool.h>
@@ -185,7 +186,7 @@ public final class Migration {
     return new ObjectMapper().readValue(text,boolean[].class);
  }
 }
-''','com.fasterxml.jackson.core','jackson-databind','2.20.1')
+''','com.fasterxml.jackson.core','jackson-databind',VERSIONS['jackson'])
     if f=='serde':
         return rust(r'''fn valid(text: &str) -> bool {
  let ws=|c: char| matches!(c, ' '|'\t'|'\r'|'\n');
@@ -199,7 +200,7 @@ pub fn migrate(text: &str) -> Result<Vec<bool>, &'static str> {
  if text.len()>1000000||!valid(text){return Err("outside migration domain");}
  serde_json::from_str(text).map_err(|_|"invalid JSON")
 }
-''','serde_json="=1.0.145"')
+''',f'serde_json="{VERSIONS["serde_json"]}"')
     if f=='newtonsoft':
         return cs(r'''using Newtonsoft.Json;
 public static class Migration {
@@ -216,7 +217,7 @@ public static class Migration {
     return JsonConvert.DeserializeObject<bool[]>(text) ?? throw new System.ArgumentException();
  }
 }
-''',('Newtonsoft.Json','13.0.4'))
+''',('Newtonsoft.Json',VERSIONS['newtonsoft_json']))
     raise Unsupported('boolean JSON target unavailable')
 
 
@@ -261,7 +262,7 @@ public static class Migration {
     return values.Select(x=>checked((int)x)).ToArray();
  }
 }
-''',('Dapper','2.1.66'))
+''',('Dapper',VERSIONS['dapper']))
     raise Unsupported('SQL read target unavailable')
 
 EMITTERS8 = {'matmul_i32_bounded':lambda f:matrix(f,True), 'transpose_i32_copy':lambda f:matrix(f,False),

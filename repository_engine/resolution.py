@@ -8,9 +8,13 @@ from pathlib import PurePosixPath as P
 import re
 
 LOCK_SYSTEMS={'cargo-lock':'cargo','uv-lock':'pypi','poetry-lock':'pypi','nuget-lock':'nuget'}
+_PYPI_NORM_RE = re.compile(r'[-_.]+')
+_CARGO_REQ_RE = re.compile(r'\s*(\^|~|=|>=|<=|>|<)?\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?\s*')
+_SEMVER_RE = re.compile(r'(\d+)\.(\d+)\.(\d+)')
+_NUGET_EXACT_RE = re.compile(r'\[([0-9]+\.[0-9]+\.[0-9]+)\]')
 
 def normalize(ecosystem,name):
-    if ecosystem=='pypi': return re.sub(r'[-_.]+','-',name).lower()
+    if ecosystem=='pypi': return _PYPI_NORM_RE.sub('-',name).lower()
     if ecosystem=='nuget': return name.lower()
     return name
 
@@ -31,8 +35,8 @@ def compatible(ecosystem, requirement, version, raw=None):
     if ecosystem=='cargo':
         # Stable numeric Cargo comparator subset; pre-releases, wildcards and
         # intersections are deliberately not approximated.
-        m=re.fullmatch(r'\s*(\^|~|=|>=|<=|>|<)?\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?\s*',requirement)
-        v=re.fullmatch(r'(\d+)\.(\d+)\.(\d+)',version)
+        m=_CARGO_REQ_RE.fullmatch(requirement)
+        v=_SEMVER_RE.fullmatch(version)
         if not m or not v: return None
         op=m[1] or '^'; precision=1+int(m[3] is not None)+int(m[4] is not None)
         low=tuple(int(x or 0) for x in m.groups()[1:]); actual=tuple(map(int,v.groups()))
@@ -48,8 +52,8 @@ def compatible(ecosystem, requirement, version, raw=None):
         return low<=actual<upper
     if ecosystem=='nuget':
         # Only exact [version] pins; floating, bare minimum and ranges are not exact.
-        m=re.fullmatch(r'\[([0-9]+\.[0-9]+\.[0-9]+)\]',requirement)
-        return m[1]==version if m and re.fullmatch(r'\d+\.\d+\.\d+',version) else None
+        m=_NUGET_EXACT_RE.fullmatch(requirement)
+        return m[1]==version if m and _SEMVER_RE.fullmatch(version) else None
     return None
 
 
@@ -122,13 +126,14 @@ def enrich(graph):
             graph.diag(ident,code,owner)
     # Cross-package Bazel labels with literal local workspace coordinates.
     bazel=defaultdict(list)
+    bazel_label_re = re.compile(r'//([\w./-]*)(?::([\w./+-]+))?')
     for owner, ts in targets.items():
         p=nodes[owner]
         if p.get('system')=='bazel' and P(p['manifest']).name in ('BUILD','BUILD.bazel'):
             for t in ts: bazel[(p['root'],nodes[t]['name'])].append(t)
     for ident,n in sorted(nodes.items()):
         if n.get('ecosystem')!='bazel-label': continue
-        m=re.fullmatch(r'//([\w./-]*)(?::([\w./+-]+))?',n['name'])
+        m=bazel_label_re.fullmatch(n['name'])
         if not m or '..' in P(m[1]).parts: continue
         package=m[1] or '.'; name=m[2] or P(package).name
         found=bazel.get((package,name),[])

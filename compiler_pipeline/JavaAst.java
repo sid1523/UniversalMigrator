@@ -15,14 +15,15 @@ class JavaAst {
     static String encode(String s) {
         return Base64.getEncoder().encodeToString(s.getBytes(StandardCharsets.UTF_8));
     }
-    public static void main(String[] args) throws Exception {
-        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
-        if (compiler == null) throw new IllegalStateException("JDK required");
+    static String decode(String s) {
+        return new String(Base64.getDecoder().decode(s), StandardCharsets.UTF_8);
+    }
+    static int analyzeOne(JavaCompiler compiler, String filePath, String classPath, boolean sourceText, List<String> out, StringBuilder err) throws Exception {
         DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
         try (StandardJavaFileManager files = compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8)) {
-            Iterable<? extends JavaFileObject> sources = files.getJavaFileObjectsFromStrings(List.of(args[0]));
-            if (args.length == 3 && args[2].equals("--source-text")) {
-                String source = Files.readString(Path.of(args[0]), StandardCharsets.UTF_8);
+            Iterable<? extends JavaFileObject> sources = files.getJavaFileObjectsFromStrings(List.of(filePath));
+            if (sourceText) {
+                String source = Files.readString(Path.of(filePath), StandardCharsets.UTF_8);
                 sources = List.of(new SimpleJavaFileObject(URI.create("string:///Source.java"), JavaFileObject.Kind.SOURCE) {
                     @Override public CharSequence getCharContent(boolean ignoreEncodingErrors) { return source; }
                     @Override public boolean isNameCompatible(String name, JavaFileObject.Kind kind) {
@@ -31,17 +32,19 @@ class JavaAst {
                 });
             }
             JavacTask task = (JavacTask) compiler.getTask(null, files, diagnostics,
-                List.of("-proc:none", "-implicit:none", "-classpath", args[1], "-sourcepath", args[1]), null,
+                List.of("-proc:none", "-implicit:none", "-classpath", classPath, "-sourcepath", classPath), null,
                 sources);
             List<CompilationUnitTree> units = new ArrayList<>();
             task.parse().forEach(units::add);
             task.analyze();
+            boolean hasError = false;
             for (Diagnostic<?> d : diagnostics.getDiagnostics()) {
                 if (d.getKind() == Diagnostic.Kind.ERROR) {
-                    System.err.println(d.getLineNumber() + ": " + d.getMessage(Locale.ROOT));
+                    hasError = true;
+                    err.append(d.getLineNumber()).append(": ").append(d.getMessage(Locale.ROOT)).append('\n');
                 }
             }
-            if (diagnostics.getDiagnostics().stream().anyMatch(d -> d.getKind() == Diagnostic.Kind.ERROR)) System.exit(2);
+            if (hasError) return 2;
             Trees trees = Trees.instance(task);
             for (CompilationUnitTree unit : units) {
                 new TreePathScanner<Void,Void>() {
@@ -76,7 +79,7 @@ class JavaAst {
                                 : tree instanceof VariableTree variable ? variable.getModifiers() : null;
                             String flags = modifiers == null ? "" : modifiers.getFlags().toString();
                             int id = nextId++;
-                            System.out.println(tree.getKind() + "\t" + begin + "\t" + end + "\t"
+                            out.add(tree.getKind() + "\t" + begin + "\t" + end + "\t"
                                 + encode(Objects.toString(type, "")) + "\t" + id + "\t" + parent
                                 + "\t" + encode(name) + "\t" + encode(literal) + "\t" + encode(binding)
                                 + "\t" + encode(signature) + "\t" + encode(selectedType) + "\t" + encode(flags));
@@ -87,6 +90,48 @@ class JavaAst {
                     }
                 }.scan(unit, null);
             }
+            return 0;
         }
+    }
+    public static void main(String[] args) throws Exception {
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        if (compiler == null) throw new IllegalStateException("JDK required");
+        if (args.length == 1 && args[0].equals("--server")) {
+            BufferedReader reader = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+            BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(System.out, StandardCharsets.UTF_8));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                String[] parts = line.split("\t", -1);
+                if (parts.length != 3) {
+                    writer.write("ERR\t" + encode("invalid request") + "\n");
+                    writer.flush();
+                    continue;
+                }
+                List<String> out = new ArrayList<>();
+                StringBuilder err = new StringBuilder();
+                try {
+                    int rc = analyzeOne(compiler, decode(parts[0]), decode(parts[1]), parts[2].equals("1"), out, err);
+                    if (rc != 0) {
+                        writer.write("ERR\t" + encode(err.toString()) + "\n");
+                    } else {
+                        writer.write("OK\t" + out.size() + "\n");
+                        for (String row : out) {
+                            writer.write(row);
+                            writer.write('\n');
+                        }
+                    }
+                } catch (Throwable t) {
+                    writer.write("ERR\t" + encode(String.valueOf(t)) + "\n");
+                }
+                writer.flush();
+            }
+            return;
+        }
+        List<String> out = new ArrayList<>();
+        StringBuilder err = new StringBuilder();
+        int rc = analyzeOne(compiler, args[0], args[1], args.length == 3 && args[2].equals("--source-text"), out, err);
+        if (err.length() > 0) System.err.print(err);
+        if (rc != 0) System.exit(rc);
+        for (String row : out) System.out.println(row);
     }
 }

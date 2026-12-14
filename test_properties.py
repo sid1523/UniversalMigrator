@@ -95,4 +95,11 @@ def main(argv=None):
         with ThreadPoolExecutor(max_workers=8) as pool:repro=list(pool.map(check,itertools.product(TEST_LANGS,TEST_LANGS)))
     report={'domain':list(DOMAIN),'expressions':count,'optimizer_checks':count*2,'optimizer_failures':bad,'process_reproducibility':repro}
     save_test_report(report_destination, report);print('bounded checks:',count*2,'failures:',len(bad));print('process reproducibility:',sum(x['status']=='pass' for x in repro),'/',len(repro));return int(bool(bad or any(x['status']=='fail' for x in repro)))
+
+
+class ProcessReproducibilityTests(unittest.TestCase):
+    def test_hashseed_reproducibility_and_bounded_properties(self):
+        self.assertEqual(main([]), 0)
+
+
 if __name__=='__main__':sys.exit(main())

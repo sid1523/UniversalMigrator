@@ -45,18 +45,21 @@ def role(path, build):
     if parts & {'vendor','vendored','third_party','third-party','external','deps'}: return 'vendored'
     if parts & {'generated','gen','obj','target','dist'} or name.endswith(('.g.cs','.generated.cs','.designer.cs')): return 'generated-candidate'
     if parts & {'test','tests','testing','testdata','__tests__'} or name.startswith('test_') or name.endswith(('_test.py','test.java','tests.cs')): return 'test'
-    if parts & {'bench','benches','benchmark','benchmarks'} or name.startswith('bench_'): return 'benchmark'
+    if parts & {'bench','benches','benchmark','benchmarks'} or name.startswith('bench_') or name == 'bench.rs': return 'benchmark'
     if parts & {'example','examples','sample','samples','demo','demos'}: return 'example'
     if parts & {'doc','docs','documentation'}: return 'documentation'
-    if parts & {'tools','scripts','build-aux'}: return 'build-utility'
+    if parts & {'tools','scripts','script','build-aux','ci','fuzz','contrib'} or name == 'build.py': return 'build-utility'
     return 'production-candidate'
 
 
-def read_regular(path, max_bytes):
+def read_regular(path, max_bytes, *, _lstat=None):
     # O_NOFOLLOW prevents terminal symlink substitution on POSIX. Repository is
     # assumed quiescent: this is not a defense against concurrent parent swaps.
-    if is_linked(os.lstat(path)):
+    info_lstat = _lstat if _lstat is not None else os.lstat(path)
+    if is_linked(info_lstat):
         raise ValueError('linked input')
+    if not stat.S_ISREG(info_lstat.st_mode) or info_lstat.st_size > max_bytes:
+        raise ValueError('nonregular or oversized input')
     fd = os.open(path, os.O_RDONLY | getattr(os,'O_NOFOLLOW',0) | getattr(os,'O_NONBLOCK',0) | getattr(os,'O_BINARY',0))
     with os.fdopen(fd,'rb') as f:
         info = os.fstat(f.fileno())
@@ -76,41 +79,67 @@ def inventory(root, graph, limits):
     count, total = 0, 0
     graph.node('repository','repository')
     def onerror(exc): graph.diag('repository','WALK_ERROR',str(exc.errno))
-    for base, dirs, names in os.walk(root, topdown=True, followlinks=False, onerror=onerror):
-        base = Path(base)
-        for name in sorted(dirs):
-            p = base/name
-            if name in SKIP:
-                dirs.remove(name)
-                if name in {'.venv','node_modules'}: graph.diag('repository','DEPENDENCY_TREE_EXCLUDED',p.relative_to(root).as_posix())
-            else:
-                try:
-                    if not is_linked(p.lstat()):
-                        continue
-                except OSError as exc:
+    stack = [(root, '')]
+    while stack:
+        base, rel_prefix = stack.pop()
+        try:
+            with os.scandir(base) as it:
+                entries = list(it)
+        except OSError as exc:
+            onerror(exc)
+            continue
+        entries.sort(key=lambda e: e.name)
+        subdirs = []
+        files = []
+        for entry in entries:
+            name = entry.name
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError as exc:
+                if entry.is_dir(follow_symlinks=False):
                     onerror(exc)
+                    continue
+                files.append((name, entry.path, None, exc))
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                if name in SKIP:
+                    if name in {'.venv','node_modules'}:
+                        graph.diag('repository','DEPENDENCY_TREE_EXCLUDED',f'{rel_prefix}{name}')
+                elif is_linked(info):
+                    graph.diag('repository','SYMLINK_SKIPPED',f'{rel_prefix}{name}')
                 else:
-                    graph.diag('repository','SYMLINK_SKIPPED',p.relative_to(root).as_posix())
-                dirs.remove(name)
-        dirs.sort()
-        for name in sorted(names):
+                    subdirs.append((Path(entry.path), f'{rel_prefix}{name}/'))
+            elif is_linked(info) and entry.is_dir(follow_symlinks=True):
+                if name in SKIP:
+                    if name in {'.venv','node_modules'}:
+                        graph.diag('repository','DEPENDENCY_TREE_EXCLUDED',f'{rel_prefix}{name}')
+                else:
+                    graph.diag('repository','SYMLINK_SKIPPED',f'{rel_prefix}{name}')
+            else:
+                files.append((name, entry.path, info, None))
+        for name, full_path, info, stat_err in files:
             count += 1
             if count > limits.files:
                 graph.diag('repository','FILE_LIMIT','inventory truncated'); return
-            p = base/name; rel = p.relative_to(root); fid = 'file:'+rel.as_posix()
-            build = system(rel); lang = LANG.get(p.suffix)
+            rel_posix = f'{rel_prefix}{name}'
+            rel = Path(rel_posix)
+            fid = 'file:' + rel_posix
+            build = system(rel); lang = LANG.get(rel.suffix)
             try:
-                info = p.lstat()
+                if stat_err is not None:
+                    raise stat_err
                 if is_linked(info) or not stat.S_ISREG(info.st_mode):
-                    graph.diag('repository','NONREGULAR_SKIPPED',rel.as_posix()); continue
+                    graph.diag('repository','NONREGULAR_SKIPPED',rel_posix); continue
                 remaining = limits.total_bytes-total
                 if remaining <= 0:
                     graph.diag('repository','BYTE_LIMIT','inventory truncated'); return
-                data = read_regular(p,min(limits.file_bytes,remaining))
+                data = read_regular(full_path, min(limits.file_bytes,remaining), _lstat=info)
             except (OSError,ValueError) as exc:
-                graph.node(fid,'file',path=rel.as_posix(),language=lang,build_system=build,role=role(rel,build),sha256=None)
+                graph.node(fid,'file',path=rel_posix,language=lang,build_system=build,role=role(rel,build),sha256=None)
                 graph.diag(fid,'UNREADABLE_OR_LIMITED',type(exc).__name__); continue
             total += len(data)
-            graph.node(fid,'file',path=rel.as_posix(),language=lang,build_system=build,role=role(rel,build),
+            graph.node(fid,'file',path=rel_posix,language=lang,build_system=build,role=role(rel,build),
                        sha256=hashlib.sha256(data).hexdigest(),size=len(data))
             if lang or build: yield fid,data
+        for item in reversed(subdirs):
+            stack.append(item)

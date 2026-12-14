@@ -1,0 +1,708 @@
+"""Real-world Rust 2021 -> UIR frontend."""
+from __future__ import annotations
+
+from universal_migrator.uir.frontends.brace_base import BraceBaseParser
+from universal_migrator.uir.frontends.brace_tokens import tokenize
+from universal_migrator.uir.nodes import (
+    Assign, AugAssign, Binary, Cast, Decl, ExprStmt,
+    ForEach, ForRange, Intrinsic, Lit,
+    MethodCall, Print, Return, Switch, SwitchCase,
+    T_ANY, T_BOOL, T_BYTES, T_F64, T_I32, T_I64, T_STR, T_U8, T_U16,
+    T_U32, T_U64, T_VOID, UIRConst, UIREnum, UIRExpr,
+    UIRField, UIRFunc, UIRModule, UIRParam, UIRStmt, UIRStruct, UIRType,
+    While, t_dict, t_list, t_struct,
+)
+
+
+_RUST_PRIM: dict[str, UIRType] = {
+    "i8": T_I32, "i16": T_I32, "i32": T_I32, "i64": T_I64, "isize": T_I64, "i128": T_I64,
+    "u8": T_U8, "u16": T_U16, "u32": T_U32, "u64": T_U64, "usize": T_U64, "u128": T_U64,
+    "f32": T_F64, "f64": T_F64, "bool": T_BOOL, "char": T_I64,
+    "str": T_STR, "String": T_STR, "Self": T_ANY,
+}
+
+
+class RustFrontend(BraceBaseParser):
+    def __init__(self, text: str, module_name: str = "module") -> None:
+        super().__init__(tokenize(text, lang="rust"), "rust")
+        self.module_name = module_name
+
+    def _skip_attributes(self) -> list[str]:
+        attrs: list[str] = []
+        while self.peek() == "#":
+            self.pop()
+            self.take("!")
+            if self.peek() == "[":
+                start = self.i
+                self.skip_balanced("[", "]")
+                attrs.append("".join(t.text for t in self.tokens[start : self.i]))
+        return attrs
+
+    def _skip_vis(self) -> bool:
+        if not self.take("pub"):
+            return False
+        if self.peek() == "(":
+            self.skip_balanced("(", ")")
+        return True
+
+    def try_parse_type(self) -> UIRType | None:
+        saved = self.i
+        # References & / &mut / &'a and raw pointers *const / *mut
+        while self.peek() in ("&", "*"):
+            p = self.pop().text
+            if p == "&":
+                if self.peek_kind() == "LIFETIME":
+                    self.pop()
+                self.take("mut")
+            else:
+                if self.peek() in ("const", "mut"):
+                    self.pop()
+        while self.peek() in ("dyn", "impl"):
+            self.pop()
+        if self.peek() == "for" and self.peek(1) in ("<", "<<"):
+            self.pop()
+            self.skip_angles()
+        if self.peek() == "[":
+            self.pop()
+            et = self.try_parse_type() or T_U8
+            if self.take(";"):
+                while self.peek() != "]" and self.peek_kind() != "EOF":
+                    self.pop()
+            self.take("]")
+            return T_BYTES if et == T_U8 else t_list(et)
+        if self.peek() == "(":
+            if self.peek(1) == ")":
+                self.pop(); self.pop(); return T_VOID
+            self.skip_balanced("(", ")"); return T_ANY
+        if self.peek() in ("<", "<<"):
+            self.skip_angles()
+            while self.take("::") and self.peek_kind() == "IDENT":
+                self.pop()
+                if self.peek() in ("<", "<<"):
+                    self.skip_angles()
+            return T_ANY
+        if self.peek() == "!":
+            self.pop(); return T_VOID
+        if self.peek() == "_":
+            self.pop(); return T_ANY
+        if self.peek() == "fn" and self.peek(1) == "(":
+            self.pop()
+            self.skip_balanced("(", ")")
+            if self.take("->"):
+                self.try_parse_type()
+            return T_ANY
+
+        tok = self.peek()
+        ty = _RUST_PRIM.get(tok) if self.peek(1) != "::" else None
+        if ty is not None:
+            self.pop()
+            return ty
+        if tok == "Vec" and self.peek(1) != "::":
+            self.pop()
+            et = T_I64
+            if self.peek() in ("<", "<<"):
+                saved_a = self.i
+                self.pop()
+                et = self.try_parse_type() or T_I64
+                if not self.take(">"):
+                    self.i = saved_a
+                    self.skip_angles()
+            return T_BYTES if et == T_U8 else t_list(et)
+        if tok in ("HashMap", "BTreeMap") and self.peek(1) != "::":
+            self.pop()
+            kt, vt = T_STR, T_I64
+            if self.peek() in ("<", "<<"):
+                saved_a = self.i
+                self.pop()
+                kt = self.try_parse_type() or T_STR
+                self.take(",")
+                vt = self.try_parse_type() or T_I64
+                if not self.take(">"):
+                    self.i = saved_a
+                    self.skip_angles()
+            return t_dict(kt, vt)
+        if tok in ("Option", "Result") and self.peek(1) != "::":
+            self.pop()
+            inner = T_ANY
+            if self.peek() in ("<", "<<"):
+                saved_a = self.i
+                self.pop()
+                inner = self.try_parse_type() or T_ANY
+                self.i = saved_a
+                self.skip_angles()
+            return inner
+        if self.peek() == "::":
+            self.pop()
+        if self.peek_kind() == "IDENT":
+            name = self.pop().text
+            if name in ("Fn", "FnMut", "FnOnce") and self.peek() == "(":
+                self.skip_balanced("(", ")")
+                if self.take("->"):
+                    self.try_parse_type()
+                return T_ANY
+            while self.take("::") and self.peek_kind() == "IDENT":
+                name = self.pop().text
+                if name in ("Fn", "FnMut", "FnOnce") and self.peek() == "(":
+                    self.skip_balanced("(", ")")
+                    if self.take("->"):
+                        self.try_parse_type()
+                    return T_ANY
+            if self.peek() in ("<", "<<"):
+                self.skip_angles()
+                while self.take("::") and self.peek_kind() == "IDENT":
+                    name = self.pop().text
+                    if self.peek() in ("<", "<<"):
+                        self.skip_angles()
+            if name in self.struct_names:
+                return t_struct(name)
+            return T_ANY
+        self.i = saved
+        return None
+
+    def parse(self) -> UIRModule:
+        mod = UIRModule(name=self.module_name, source_lang="rust")
+        self._parse_items(mod)
+        return mod
+
+    def _parse_items(self, mod: UIRModule, end_tok: str = "<eof>") -> None:
+        while self.peek() != end_tok and self.peek_kind() != "EOF":
+            attrs = self._skip_attributes()
+            is_cfg_test = any("cfg(test)" in a for a in attrs)
+            self._skip_vis()
+            while self.peek() in ("const", "unsafe", "async", "extern") and self.peek(1) == "fn":
+                self.pop()
+            tok = self.peek()
+            if is_cfg_test:
+                # Skip #[cfg(test)] item cleanly!
+                self._skip_item()
+                continue
+            if tok == "macro_rules" and self.peek(1) == "!":
+                self.pop(); self.pop()
+                if self.peek_kind() == "IDENT":
+                    self.pop()
+                self._skip_macro_body()
+                continue
+            if self.peek_kind() == "IDENT" and self.peek(1) == "!":
+                self.pop(); self.pop()
+                self._skip_macro_body()
+                continue
+            if tok == "extern" and self.peek(1) != "fn":
+                self.pop()
+                if self.peek_kind() == "STR":
+                    self.pop()
+                if self.peek() == "{":
+                    self.skip_balanced("{", "}")
+                else:
+                    while self.peek() != ";" and self.peek_kind() != "EOF":
+                        self.pop()
+                    self.take(";")
+                continue
+            if tok == "use":
+                while self.peek() != ";" and self.peek_kind() != "EOF":
+                    self.pop()
+                self.take(";"); continue
+            if tok == "mod":
+                self.pop()
+                if self.peek_kind() == "IDENT":
+                    self.pop()
+                if self.take("{"):
+                    self._parse_items(mod, end_tok="}")
+                    self.take("}")
+                else:
+                    self.take(";")
+                continue
+            if tok in ("const", "static"):
+                self._parse_const(mod)
+                continue
+            if tok == "type":
+                while self.peek() != ";" and self.peek_kind() != "EOF":
+                    self.pop()
+                self.take(";"); continue
+            if tok == "struct":
+                self._parse_struct(mod)
+                continue
+            if tok == "enum":
+                self._parse_enum(mod)
+                continue
+            if tok == "impl":
+                self._parse_impl(mod)
+                continue
+            if tok == "trait":
+                self._skip_item()
+                continue
+            if tok == "fn":
+                fn = self._parse_fn()
+                if fn.name == "main":
+                    mod.main_body.extend(fn.body)
+                else:
+                    mod.functions.append(fn)
+                continue
+            self.pop()
+
+    def _skip_macro_body(self) -> None:
+        tok = self.peek()
+        if tok in ("{", "(", "["):
+            close = {"{": "}", "(": ")", "[": "]"}[tok]
+            self.skip_balanced(tok, close)
+            self.take("?")
+            if tok != "{":
+                self.take(";")
+        else:
+            self._skip_item()
+
+    def _skip_item(self) -> None:
+        while self.peek_kind() != "EOF":
+            t = self.peek()
+            if t == "{":
+                self.skip_balanced("{", "}")
+                return
+            if t == ";":
+                self.pop()
+                return
+            self.pop()
+
+    def _parse_const(self, mod: UIRModule) -> None:
+        self.pop()  # const/static
+        self.take("mut")
+        name = self.pop().text
+        ty = T_ANY
+        if self.take(":"):
+            ty = self.try_parse_type() or T_ANY
+        if self.take("="):
+            val = self.parse_expr()
+            mod.constants.append(UIRConst(name=name, ty=ty if ty != T_ANY else val.ty, value=val))
+        self.take(";")
+
+    def _parse_struct(self, mod: UIRModule) -> None:
+        self.need("struct")
+        name = self.pop().text
+        self.struct_names.add(name)
+        if self.peek() in ("<", "<<"):
+            self.skip_angles()
+        if self.peek() == "where":
+            while self.peek() not in ("{", "(", ";") and self.peek_kind() != "EOF":
+                self.pop()
+        fields: list[UIRField] = []
+        if self.take("{"):
+            while not self.take("}") and self.peek_kind() != "EOF":
+                self._skip_attributes()
+                self._skip_vis()
+                if self.peek_kind() == "IDENT":
+                    fname = self.pop().text
+                    self.need(":")
+                    fty = self.try_parse_type() or T_I64
+                    fields.append(UIRField(fname, fty))
+                self.take(",")
+        elif self.peek() == "(":
+            self.skip_balanced("(", ")")
+            self.take(";")
+        else:
+            self.take(";")
+        mod.structs.append(UIRStruct(name=name, fields=fields))
+
+    def _parse_enum(self, mod: UIRModule) -> None:
+        self.need("enum")
+        name = self.pop().text
+        self.enum_names.add(name)
+        if self.peek() in ("<", "<<"):
+            self.skip_angles()
+        if self.peek() == "where":
+            while self.peek() not in ("{", ";") and self.peek_kind() != "EOF":
+                self.pop()
+        variants: list[tuple[str, int]] = []
+        val = 0
+        if self.take("{"):
+            while not self.take("}") and self.peek_kind() != "EOF":
+                self._skip_attributes()
+                if self.peek_kind() == "IDENT":
+                    vname = self.pop().text
+                    if self.peek() == "(": self.skip_balanced("(", ")")
+                    elif self.peek() == "{": self.skip_balanced("{", "}")
+                    elif self.take("="):
+                        e = self.parse_expr()
+                        if isinstance(e, Lit) and isinstance(e.value, int):
+                            val = e.value
+                    variants.append((vname, val))
+                    val += 1
+                self.take(",")
+        mod.enums.append(UIREnum(name=name, variants=variants))
+
+    def _parse_impl(self, mod: UIRModule) -> None:
+        self.need("impl")
+        if self.peek() in ("<", "<<"):
+            self.skip_angles()
+        self.take("const")
+        if self.peek() == "unsafe":
+            self.pop()
+        if self.peek() == "::":
+            self.pop()
+        first = self.pop().text
+        while self.take("::") and self.peek_kind() == "IDENT":
+            first = self.pop().text
+        if self.peek() in ("<", "<<"):
+            self.skip_angles()
+        target_name = first
+        if self.take("for"):
+            if self.peek() == "&":
+                while self.peek() == "&":
+                    self.pop()
+                    if self.peek_kind() == "LIFETIME":
+                        self.pop()
+                    self.take("mut")
+            if self.peek() == "::":
+                self.pop()
+            if self.peek() == "(":
+                self.skip_balanced("(", ")")
+                target_name = ""
+            else:
+                target_name = self.pop().text
+                while self.take("::") and self.peek_kind() == "IDENT":
+                    target_name = self.pop().text
+                if self.peek() in ("<", "<<"):
+                    self.skip_angles()
+        if self.peek() == "where":
+            while self.peek() != "{" and self.peek_kind() != "EOF":
+                self.pop()
+        if not self.take("{"):
+            return
+        st = next((s for s in mod.structs if s.name == target_name), None)
+        if st is None and target_name and target_name in self.struct_names:
+            st = UIRStruct(name=target_name, fields=[])
+            mod.structs.append(st)
+        while not self.take("}") and self.peek_kind() != "EOF":
+            self._skip_attributes()
+            self._skip_vis()
+            while self.peek() in ("const", "unsafe", "async", "default") and self.peek(1) == "fn":
+                self.pop()
+            if self.peek() == "fn":
+                fn = self._parse_fn(owner_name=target_name)
+                if st is not None:
+                    has_self = any(p.name == "self" for p in fn.params)
+                    if has_self:
+                        st.methods.append(fn)
+                    else:
+                        fn.is_static = True
+                        st.static_methods.append(fn)
+                else:
+                    mod.functions.append(fn)
+            elif self.peek() in ("type", "const"):
+                while self.peek() != ";" and self.peek_kind() != "EOF":
+                    self.pop()
+                self.take(";")
+            elif self.peek_kind() == "IDENT" and self.peek(1) == "!":
+                self.pop(); self.pop()
+                self._skip_macro_body()
+            else:
+                self.pop()
+
+    def _parse_fn(self, owner_name: str = "") -> UIRFunc:
+        self.need("fn")
+        name = self.pop().text
+        if self.peek() in ("<", "<<"):
+            self.skip_angles()
+        self.need("(")
+        params: list[UIRParam] = []
+        if not self.take(")"):
+            while True:
+                self._skip_attributes()
+                # Handle &self, &mut self, mut self, self
+                if self.peek() == "&" and (self.peek(1) == "self" or (self.peek(1) == "mut" and self.peek(2) == "self") or (self.peek_kind(1) == "LIFETIME" and self.peek(2) in ("self", "mut"))):
+                    self.pop()
+                    if self.peek_kind() == "LIFETIME":
+                        self.pop()
+                    self.take("mut")
+                    self.take("self")
+                    params.append(UIRParam("self", t_struct(owner_name) if owner_name else T_ANY))
+                elif self.peek() == "self" or (self.peek() == "mut" and self.peek(1) == "self"):
+                    self.take("mut")
+                    self.pop()
+                    params.append(UIRParam("self", t_struct(owner_name) if owner_name else T_ANY))
+                else:
+                    self.take("mut")
+                    if self.peek() in ("(", "&"):
+                        while self.peek() not in (":", ")", ",") and self.peek_kind() != "EOF":
+                            if self.peek() == "(":
+                                self.skip_balanced("(", ")")
+                            else:
+                                self.pop()
+                        pname = f"_arg{len(params)}"
+                    else:
+                        pname = self.pop().text
+                    self.need(":")
+                    is_ref = self.peek() == "&" and self.peek(1) == "mut"
+                    pty = self.try_parse_type() or T_I64
+                    if pty == T_ANY and owner_name:
+                        pty = t_struct(owner_name)
+                    params.append(UIRParam(pname, pty, is_ref=is_ref))
+                if not self.take(","):
+                    break
+                if self.peek() == ")":
+                    break
+            self.need(")")
+        ret_ty = T_VOID
+        if self.take("->"):
+            ret_ty = self.try_parse_type() or T_ANY
+            if ret_ty == T_ANY and owner_name:
+                ret_ty = t_struct(owner_name)
+        if self.peek() == "where":
+            while self.peek() != "{" and self.peek_kind() != "EOF":
+                self.pop()
+        body = self._parse_rust_block(implicit_return=(ret_ty != T_VOID))
+        return UIRFunc(name=name, params=params, return_ty=ret_ty, body=body)
+
+    def parse_block(self) -> list[UIRStmt]:
+        return self._parse_rust_block()
+
+    def _parse_rust_block(self, implicit_return: bool = False) -> list[UIRStmt]:
+        self.need("{")
+        stmts: list[UIRStmt] = []
+        while not self.take("}") and self.peek_kind() != "EOF":
+            self._skip_attributes()
+            if self.peek() == "}":
+                self.pop(); break
+            if self.peek_kind() == "LIFETIME" and self.peek(1) == ":":
+                self.pop(); self.pop(); continue
+            tok = self.peek()
+            if tok == "{":
+                stmts.extend(self._parse_rust_block(implicit_return=implicit_return))
+                self.take(";")
+            elif tok == "macro_rules" and self.peek(1) == "!":
+                self.pop(); self.pop()
+                if self.peek_kind() == "IDENT":
+                    self.pop()
+                self._skip_macro_body()
+            elif tok in ("println", "print", "eprintln", "eprint") and self.peek(1) == "!":
+                m = self.pop().text
+                self.pop()  # !
+                args = self.parse_arg_list()
+                self.take("?")
+                self.take(";")
+                # Simple format string print support
+                if len(args) > 1 and isinstance(args[0], Lit) and args[0].ty == T_STR and "{}" in str(args[0].value):
+                    args = args[1:]
+                stmts.append(Print(args=args, newline=m.endswith("ln"), stderr=m.startswith("e")))
+            elif self.peek_kind() == "IDENT" and self.peek(1) == "!":
+                self.pop(); self.pop()
+                self._skip_macro_body()
+            elif tok == "unsafe" and self.peek(1) == "{":
+                self.pop()
+                stmts.extend(self._parse_rust_block(implicit_return=implicit_return))
+                self.take(";")
+            elif tok == "let":
+                stmts.extend(self._parse_let())
+            elif tok == "loop":
+                self.pop()
+                stmts.append(While(Lit(T_BOOL, True), self._parse_rust_block()))
+            elif tok == "for":
+                stmts.extend(self._parse_rust_for())
+            elif tok == "match":
+                stmts.append(self._parse_match(implicit_return=implicit_return))
+            elif tok in ("fn", "struct", "enum", "impl", "trait", "type", "const", "static", "use"):
+                if tok in ("struct", "enum", "impl", "trait", "fn"):
+                    self._skip_item()
+                else:
+                    while self.peek() != ";" and self.peek_kind() != "EOF":
+                        self.pop()
+                    self.take(";")
+            elif tok in ("if", "while", "return", "break", "continue"):
+                stmts.extend(self.parse_stmt())
+            else:
+                saved = self.i
+                lhs = self.parse_unary()
+                if self.take("="):
+                    val = self.parse_expr()
+                    self.take(";")
+                    stmts.append(Assign(lhs, val))
+                elif self.peek() in ("+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="):
+                    op = self.pop().text[:-1]
+                    val = self.parse_expr()
+                    self.take(";")
+                    stmts.append(AugAssign(lhs, op, val))
+                else:
+                    self.i = saved
+                    e = self.parse_expr()
+                    has_semi = self.take(";")
+                    pre = self._drain_pending()
+                    if pre:
+                        stmts.extend(pre)
+                    if not has_semi and self.peek() == "}" and implicit_return:
+                        stmts.append(Return(e))
+                    else:
+                        stmts.append(ExprStmt(e))
+        return stmts
+
+    def _parse_let(self) -> list[UIRStmt]:
+        self.need("let")
+        if self.peek() in ("(", "{") or (self.peek_kind() == "IDENT" and self.peek(1) in ("(", "{")):
+            if self.peek_kind() == "IDENT":
+                self.pop()
+            open_ch = self.pop().text
+            close_ch = ")" if open_ch == "(" else "}"
+            pnames: list[str] = []
+            depth = 1
+            while depth > 0 and self.peek_kind() != "EOF":
+                if self.peek() == open_ch:
+                    depth += 1; self.pop()
+                elif self.peek() == close_ch:
+                    depth -= 1; self.pop()
+                elif self.peek_kind() == "IDENT" and self.peek() not in ("mut", "ref") and self.peek(1) not in (":", "::", "("):
+                    nm = self.pop().text
+                    if nm != "_":
+                        pnames.append(nm)
+                else:
+                    self.pop()
+            ty = T_ANY
+            if self.take(":"):
+                ty = self.try_parse_type() or T_ANY
+            init = self.parse_expr() if self.take("=") else None
+            if self.peek() == "else":
+                self.pop()
+                if self.peek() == "{":
+                    self.skip_balanced("{", "}")
+            self.take(";")
+            pre = self._drain_pending()
+            out: list[UIRStmt] = [*pre] + [Decl(pn, T_ANY, Lit(T_ANY, None)) for pn in pnames]
+            if init is not None:
+                out.append(ExprStmt(init))
+            return out
+        self.take("mut")
+        self.take("ref")
+        name = self.pop().text
+        ty = T_ANY
+        if self.take(":"):
+            ty = self.try_parse_type() or T_ANY
+        init = self.parse_expr() if self.take("=") else None
+        if self.peek() == "else":
+            self.pop()
+            if self.peek() == "{":
+                self.skip_balanced("{", "}")
+        self.take(";")
+        pre = self._drain_pending()
+        return [*pre, Decl(name, ty if ty != T_ANY else (init.ty if init else T_I64), init)]
+
+    def _parse_rust_for(self) -> list[UIRStmt]:
+        self.need("for")
+        self.take("mut")
+        self.take("&")
+        unpack_names: list[str] = []
+        if self.peek() == "(":
+            self.pop()
+            depth = 1
+            while depth > 0 and self.peek_kind() != "EOF":
+                if self.peek() == "(":
+                    depth += 1; self.pop()
+                elif self.peek() == ")":
+                    depth -= 1; self.pop()
+                elif self.peek_kind() == "IDENT" and self.peek() not in ("mut", "ref"):
+                    nm = self.pop().text
+                    if nm != "_":
+                        unpack_names.append(nm)
+                else:
+                    self.pop()
+            vname = f"_um_rf_{len(unpack_names)}"
+        else:
+            vname = self.pop().text
+        self.need("in")
+        prev_ns = self._no_struct_lit
+        self._no_struct_lit = True
+        start = self.parse_expr()
+        if self.peek() in ("..", "..="):
+            inc = self.pop().text == "..="
+            stop = self.parse_expr()
+            self._no_struct_lit = prev_ns
+            body = self._parse_rust_block()
+            return [ForRange(vname, start.ty if start.ty.is_int else T_I64, start, stop, None, body, inclusive=inc)]
+        self._no_struct_lit = prev_ns
+        if self.peek() == "{":
+            body = self._parse_rust_block()
+        else:
+            while self.peek() != "{" and self.peek_kind() != "EOF":
+                self.pop()
+            body = self._parse_rust_block()
+        if unpack_names:
+            body = [Decl(nm, T_ANY, Lit(T_ANY, None)) for nm in unpack_names] + body
+        return [ForEach(vname, T_ANY, start, body)]
+
+    def _parse_match(self, implicit_return: bool = False) -> Switch:
+        self.need("match")
+        prev_ns = self._no_struct_lit
+        self._no_struct_lit = True
+        scrut = self.parse_expr()
+        self._no_struct_lit = prev_ns
+        self.need("{")
+        cases: list[SwitchCase] = []
+        while not self.take("}") and self.peek_kind() != "EOF":
+            vals: list[UIRExpr] = []
+            is_def = False
+            self.take("|")
+            if self.peek() == "_" and self.peek(1) in ("=>", "if"):
+                self.pop()
+                is_def = True
+            else:
+                saved_m = self.i
+                try:
+                    while True:
+                        vals.append(self.parse_expr())
+                        if not self.take("|"):
+                            break
+                        if self.peek() in ("=>", "if"):
+                            break
+                except ValueError:
+                    self.i = saved_m
+                    is_def = True
+            while self.peek() != "=>" and self.peek_kind() != "EOF":
+                self.pop()
+            self.need("=>")
+            if self.peek() == "{":
+                body = self._parse_rust_block(implicit_return=implicit_return)
+            else:
+                e = self.parse_expr()
+                body = [Return(e)] if implicit_return else [ExprStmt(e)]
+            self.take(",")
+            cases.append(SwitchCase([] if is_def else vals, body))
+        return Switch(scrut, cases)
+
+    def map_member_call(self, recv: UIRExpr, method: str, args: list[UIRExpr]) -> UIRExpr:
+        if method == "len" and not args:
+            return Intrinsic("auto_len", [recv], T_I64)
+        if method == "is_empty" and not args:
+            return Binary("==", Intrinsic("list_len" if recv.ty.kind == "list" else ("bytes_len" if recv.ty == T_BYTES else "str_len"), [recv], T_I64), Lit(T_I64, 0), T_BOOL)
+        if method == "wrapping_add" and len(args) == 1:
+            return Intrinsic("wrap_add32" if recv.ty in (T_U32, T_I32) else "wrap_add64", [recv, args[0]])
+        if method == "wrapping_sub" and len(args) == 1:
+            return Intrinsic("wrap_sub32" if recv.ty in (T_U32, T_I32) else "wrap_sub64", [recv, args[0]])
+        if method == "wrapping_mul" and len(args) == 1:
+            return Intrinsic("wrap_mul32" if recv.ty in (T_U32, T_I32) else "wrap_mul64", [recv, args[0]])
+        if method == "rotate_left" and len(args) == 1:
+            return Intrinsic("rotl32" if recv.ty in (T_U32, T_I32) else "rotl64", [recv, args[0]])
+        if method == "rotate_right" and len(args) == 1:
+            return Intrinsic("rotr32" if recv.ty in (T_U32, T_I32) else "rotr64", [recv, args[0]])
+        if method == "leading_zeros" and not args:
+            return Intrinsic("clz32" if recv.ty in (T_U32, T_I32) else "clz64", [recv], T_I64)
+        if method == "trailing_zeros" and not args:
+            return Intrinsic("ctz32" if recv.ty in (T_U32, T_I32) else "ctz64", [recv], T_I64)
+        if method == "count_ones" and not args:
+            return Intrinsic("popcount32" if recv.ty in (T_U32, T_I32) else "popcount64", [recv], T_I64)
+        if method == "swap_bytes" and not args:
+            return Intrinsic("bswap32" if recv.ty in (T_U32, T_I32) else "bswap64", [recv])
+        if method == "abs" and not args: return Intrinsic("abs", [recv], recv.ty)
+        if method == "min" and len(args) == 1: return Intrinsic("min", [recv, args[0]], recv.ty)
+        if method == "max" and len(args) == 1: return Intrinsic("max", [recv, args[0]], recv.ty)
+        if method == "clamp" and len(args) == 2: return Intrinsic("clamp", [recv, args[0], args[1]], recv.ty)
+        if method == "push" and len(args) == 1:
+            return Intrinsic("bytes_push" if recv.ty == T_BYTES else "list_push", [recv, args[0]], T_VOID)
+        if method == "as_bytes" and not args:
+            return Intrinsic("str_to_bytes", [recv], T_BYTES)
+        if method == "to_string" and not args:
+            return Cast(recv, T_STR)
+        if method == "clone" and not args:
+            return recv
+        if method == "iter" and not args:
+            return recv
+        if method == "copied" and not args:
+            return recv
+        return MethodCall(recv, method, args)
+
+
+def parse_rust_to_uir(source: str, module_name: str = "module") -> UIRModule:
+    return RustFrontend(source, module_name).parse()

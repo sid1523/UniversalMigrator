@@ -4,13 +4,17 @@ from advanced import AdvancedIR, Normalize, AdvancedEmit, pure_functions, requir
 from frontend import Unsupported
 import math,re
 
+_JAVA_FLOAT_RE = re.compile(r'(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
+_JAVA_IDENT_RE = re.compile(r'[A-Za-z_][A-Za-z_0-9]*')
+_JAVA_PRIM_MAP = {'long': 'int', 'double': 'float', 'boolean': 'bool'}
+
 class JavaParser(BraceParser):
     def __init__(self,text):
         super().__init__(text,'java');self.classes={};self.generic={};self.asyncs=set();self.asyncio=False;self.threadpool=False;self.main=None;self.method_names=set();self.active_for_vars=set();self.for_counter=0
     def name(self):
         n=super().name();require(not n.startswith('__mig_') and n!='self','reserved identifier');return n
     def typ(self):
-        if self.peek() in ('long','double','boolean'):return {'long':'int','double':'float','boolean':'bool'}[self.pop()]
+        if self.peek() in _JAVA_PRIM_MAP:return _JAVA_PRIM_MAP[self.pop()]
         return self.name()
     def expr(self,minimum=0):
         x=self.pop()
@@ -21,7 +25,7 @@ class JavaParser(BraceParser):
         elif x in ('true','false'):left=L(x=='true')
         elif x.startswith('"'):left=('literal','str',java_text(x))
         elif x.isdigit():require(int(x)<1<<63 and not(len(x)>1 and x.startswith('0')),'integer outside domain');self.need('L');left=L(int(x))
-        elif re.fullmatch(r'(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?',x):
+        elif _JAVA_FLOAT_RE.fullmatch(x):
             v=float(x);require(math.isfinite(v),'nonfinite literal');self.take('d');left=('literal','float',v)
         elif x=='new':n=self.name();self.need('(');left=('call',n,tuple(self.args()))
         elif x=='this':left=V('self')
@@ -46,7 +50,7 @@ class JavaParser(BraceParser):
             return ('if',condition,yes,no)
         if x in ('if','while','return','System'):return super().stmt()
         if x in ('break','continue'):self.pop();self.end();return (x,)
-        if x in ('long','double','boolean') or (re.fullmatch('[A-Za-z_][A-Za-z_0-9]*',x) and re.fullmatch('[A-Za-z_][A-Za-z_0-9]*',self.tokens[self.i+1].text)):
+        if x in _JAVA_PRIM_MAP or (_JAVA_IDENT_RE.fullmatch(x) and _JAVA_IDENT_RE.fullmatch(self.tokens[self.i+1].text)):
             t=self.typ();n=self.name();require(n not in self.active_for_vars,'local declaration shadows active for variable');self.need('=');v=self.expr();self.end();self.method_names.add(n);return ('decl',n,t,v)
         n='self' if self.take('this') else self.name()
         if self.take('.'):
@@ -69,7 +73,7 @@ class JavaParser(BraceParser):
         self.need('(');init=None;loop_name=None;declared=False
         if not self.take(';'):
             x=self.peek()
-            is_decl=x in ('long','double','boolean') or (re.fullmatch('[A-Za-z_][A-Za-z_0-9]*',x) and re.fullmatch('[A-Za-z_][A-Za-z_0-9]*',self.tokens[self.i+1].text))
+            is_decl=x in _JAVA_PRIM_MAP or (_JAVA_IDENT_RE.fullmatch(x) and _JAVA_IDENT_RE.fullmatch(self.tokens[self.i+1].text))
             if is_decl:
                 ty=self.typ();loop_name=self.name();require(loop_name not in self.method_names and loop_name not in self.active_for_vars,'for variable shadows an in-scope local');self.need('=');value=self.expr();declared=True
                 self.for_counter+=1;ir_name=f'__mig_for{self.for_counter}_{loop_name}';init=('decl',ir_name,ty,value)

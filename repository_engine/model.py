@@ -1,8 +1,10 @@
 """Versioned, JSON-friendly repository graph. Evidence is not a semantic proof."""
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 from collections import defaultdict, deque
 import hashlib
 import json
+from operator import attrgetter
+from universal_migrator.graph import cyclic_components
 
 SCHEMA = 'repository-intelligence-v1'
 STAGES = ('discovery', 'dependency_resolution', 'parsing', 'symbol_resolution',
@@ -21,6 +23,14 @@ class Diagnostic:
     owner: str
     code: str
     detail: str
+
+# The field order is part of the canonical graph and plan fingerprints.
+EDGE_ORDER = attrgetter('source', 'target', 'kind', 'evidence')
+DIAGNOSTIC_ORDER = attrgetter('owner', 'code', 'detail')
+_CYCLE_KINDS = frozenset((
+    'imports', 'includes', 'depends', 'module', 'links',
+    'project-reference', 'requirements-include', 'lock-candidate', 'lock-version-candidate',
+))
 
 @dataclass
 class Graph:
@@ -65,38 +75,14 @@ class Graph:
         return seen
 
     def scc(self, kinds):
-        """Iterative Kosaraju; no recursion limit for deep repositories."""
-        adj = self.adjacency(kinds)
-        reverse = defaultdict(list)
-        for n, dests in adj.items():
-            for d in dests: reverse[d].append(n)
-        seen, order = set(), []
-        for n in sorted(self.nodes):
-            if n in seen: continue
-            seen.add(n); stack = [(n, iter(adj.get(n, ())))]
-            while stack:
-                v, it = stack[-1]
-                d = next(it, None)
-                if d is None:
-                    stack.pop(); order.append(v)
-                elif d not in seen:
-                    seen.add(d); stack.append((d, iter(adj.get(d, ()))))
-        seen, groups = set(), []
-        for n in reversed(order):
-            if n in seen: continue
-            stack, group = [n], []
-            seen.add(n)
-            while stack:
-                v = stack.pop(); group.append(v)
-                for d in reverse.get(v, ()):
-                    if d not in seen: seen.add(d); stack.append(d)
-            if len(group) > 1 or n in adj.get(n, ()): groups.append(sorted(group))
-        return sorted(groups)
+        return sorted(sorted(group) for group in cyclic_components(self.nodes, self.adjacency(kinds)))
 
     def report(self):
         result = {'schema': SCHEMA, 'nodes': dict(sorted(self.nodes.items())),
-                  'edges': [asdict(e) for e in sorted(self.edges)],
-                  'diagnostics': [asdict(d) for d in sorted(self.diagnostics)],
-                  'cycles': self.scc({'imports', 'includes', 'depends', 'module', 'links', 'project-reference', 'requirements-include', 'lock-candidate', 'lock-version-candidate'})}
+                  'edges': [{'source': e.source, 'target': e.target, 'kind': e.kind, 'evidence': e.evidence}
+                            for e in sorted(self.edges, key=EDGE_ORDER)],
+                  'diagnostics': [{'owner': d.owner, 'code': d.code, 'detail': d.detail}
+                                  for d in sorted(self.diagnostics, key=DIAGNOSTIC_ORDER)],
+                  'cycles': self.scc(_CYCLE_KINDS)}
         result['digest'] = hashlib.sha256(json.dumps(result, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
         return result

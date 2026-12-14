@@ -34,5 +34,13 @@ def main():
     print('Java else-if regression passed')
 
 
+import unittest as _unittest
+
+
+class JavaLanguageGapTests(_unittest.TestCase):
+    def test_java_else_if_regression(self):
+        main()
+
+
 if __name__ == '__main__':
     main()

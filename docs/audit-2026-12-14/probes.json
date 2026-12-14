@@ -1,0 +1,578 @@
+{
+  "add-python": {
+    "language": "python",
+    "source": "def add_one(x: int) -> int:\n    return x + 1\nprint(add_one(41))\n",
+    "observations": {
+      "original": [
+        0,
+        "42",
+        ""
+      ],
+      "c": [
+        0,
+        "42",
+        ""
+      ],
+      "cpp": [
+        0,
+        "42",
+        ""
+      ],
+      "java": [
+        0,
+        "42",
+        ""
+      ],
+      "rust": [
+        0,
+        "42",
+        ""
+      ],
+      "csharp": "emitted"
+    }
+  },
+  "add-c": {
+    "language": "c",
+    "source": "#include <stdio.h>\n#include <stdint.h>\nint64_t add_one(int64_t x) { return x + 1; }\nint main(void) { printf(\"%lld\\n\", (long long)add_one(41)); return 0; }\n",
+    "observations": {
+      "original": [
+        0,
+        "42",
+        ""
+      ],
+      "python": [
+        0,
+        "42",
+        ""
+      ],
+      "cpp": [
+        0,
+        "42",
+        ""
+      ],
+      "java": [
+        0,
+        "42",
+        ""
+      ],
+      "rust": [
+        0,
+        "42",
+        ""
+      ],
+      "csharp": "emitted"
+    }
+  },
+  "add-cpp": {
+    "language": "cpp",
+    "source": "#include <iostream>\n#include <cstdint>\nint64_t add_one(int64_t x) { return x + 1; }\nint main() { std::cout << add_one(41) << \"\\n\"; return 0; }\n",
+    "observations": {
+      "original": [
+        0,
+        "42",
+        ""
+      ],
+      "python": [
+        0,
+        "42",
+        ""
+      ],
+      "c": [
+        0,
+        "42",
+        ""
+      ],
+      "java": [
+        0,
+        "42",
+        ""
+      ],
+      "rust": [
+        0,
+        "42",
+        ""
+      ],
+      "csharp": "emitted"
+    }
+  },
+  "add-java": {
+    "language": "java",
+    "source": "public class Main {\n    static long add_one(long x) { return x + 1L; }\n    public static void main(String[] args) {\n        System.out.println(add_one(41L));\n    }\n}\n",
+    "observations": {
+      "original": [
+        0,
+        "42",
+        ""
+      ],
+      "python": [
+        0,
+        "42",
+        ""
+      ],
+      "c": [
+        0,
+        "42",
+        ""
+      ],
+      "cpp": [
+        0,
+        "42",
+        ""
+      ],
+      "rust": [
+        0,
+        "42",
+        ""
+      ],
+      "csharp": "emitted"
+    }
+  },
+  "add-rust": {
+    "language": "rust",
+    "source": "fn add_one(x: i64) -> i64 { x + 1 }\nfn main() { println!(\"{}\", add_one(41)); }\n",
+    "observations": {
+      "original": [
+        0,
+        "42",
+        ""
+      ],
+      "python": [
+        0,
+        "42",
+        ""
+      ],
+      "c": [
+        0,
+        "42",
+        ""
+      ],
+      "cpp": [
+        0,
+        "42",
+        ""
+      ],
+      "java": [
+        0,
+        "42",
+        ""
+      ],
+      "csharp": "emitted"
+    }
+  },
+  "add-csharp": {
+    "language": "csharp",
+    "source": "using System;\nclass Program {\n    static long add_one(long x) { return x + 1L; }\n    static void Main(string[] args) {\n        Console.WriteLine(add_one(41L));\n    }\n}\n",
+    "observations": {
+      "original": "unavailable",
+      "python": [
+        0,
+        "42",
+        ""
+      ],
+      "c": [
+        0,
+        "42",
+        ""
+      ],
+      "cpp": [
+        0,
+        "42",
+        ""
+      ],
+      "java": [
+        0,
+        "42",
+        ""
+      ],
+      "rust": [
+        0,
+        "42",
+        ""
+      ]
+    }
+  },
+  "overflow-java": {
+    "language": "java",
+    "source": "public class Main {public static void main(String[] args){int x = 2147483647; x += 1; System.out.println(x);}}",
+    "observations": {
+      "original": [
+        0,
+        "-2147483648",
+        ""
+      ],
+      "strict": [
+        0,
+        "-2147483648",
+        ""
+      ],
+      "python": [
+        0,
+        "-2147483648",
+        ""
+      ]
+    }
+  },
+  "longdiv-java": {
+    "language": "java",
+    "source": "public class Main {public static void main(String[] args){long x = -7L; System.out.println(x / 3L); System.out.println(x % 3L);}}",
+    "observations": {
+      "original": [
+        0,
+        "-2\r\n-1",
+        ""
+      ],
+      "strict": [
+        0,
+        "-2\r\n-1",
+        ""
+      ],
+      "python": [
+        0,
+        "-2\r\n2",
+        ""
+      ]
+    }
+  },
+  "shift-java": {
+    "language": "java",
+    "source": "public class Main {public static void main(String[] args){int x = -1; System.out.println(x >>> 1);}}",
+    "observations": {
+      "original": [
+        0,
+        "2147483647",
+        ""
+      ],
+      "strict": [
+        0,
+        "2147483647",
+        ""
+      ],
+      "python": [
+        0,
+        "2147483647",
+        ""
+      ]
+    }
+  },
+  "lazy-java": {
+    "language": "java",
+    "source": "public class Main {public static void main(String[] args){int x=0; if (false && (1/x==0)) {System.out.println(2);} else {System.out.println(1);}}}",
+    "observations": {
+      "original": [
+        0,
+        "1",
+        ""
+      ],
+      "strict": [
+        0,
+        "1",
+        ""
+      ],
+      "python": [
+        0,
+        "1",
+        ""
+      ]
+    }
+  },
+  "loop-java": {
+    "language": "java",
+    "source": "public class Main {public static void main(String[] args){int x=0; while (x<3) {x++;} System.out.println(x);}}",
+    "observations": {
+      "original": [
+        0,
+        "3",
+        ""
+      ],
+      "strict": [
+        0,
+        "3",
+        ""
+      ],
+      "python": [
+        0,
+        "3",
+        ""
+      ]
+    }
+  },
+  "floor-python": {
+    "language": "python",
+    "source": "print(-7 // 3)\nprint(-7 % 3)\n",
+    "observations": {
+      "original": [
+        0,
+        "-3\r\n2",
+        ""
+      ],
+      "cpp": [
+        0,
+        "-3\r\n-1",
+        ""
+      ],
+      "java": [
+        0,
+        "-3\r\n-1",
+        ""
+      ],
+      "rust": [
+        0,
+        "-3\n-1",
+        ""
+      ],
+      "c": [
+        0,
+        "-3\r\n-1",
+        ""
+      ]
+    }
+  },
+  "lazy-python": {
+    "language": "python",
+    "source": "print(0 or 7)\nprint(2 and 3)\n",
+    "observations": {
+      "original": [
+        0,
+        "7\r\n3",
+        ""
+      ],
+      "cpp": [
+        0,
+        "true\r\ntrue",
+        ""
+      ],
+      "java": [
+        0,
+        "true\r\ntrue",
+        ""
+      ],
+      "rust": [
+        0,
+        "true\ntrue",
+        ""
+      ],
+      "c": [
+        0,
+        "true\r\ntrue",
+        ""
+      ]
+    }
+  },
+  "loopelse-python": {
+    "language": "python",
+    "source": "for i in range(2):\n    print(i)\nelse:\n    print(99)\n",
+    "observations": {
+      "original": [
+        0,
+        "0\r\n1\r\n99",
+        ""
+      ],
+      "cpp": [
+        0,
+        "0\r\n1",
+        ""
+      ],
+      "java": "BUILD ~\\Main.java:106: error: variable i is already defined in method main(String[])\r\n        for (long i = 0L; i < 2L; i += 1) {\r\n                  ^\r\n1 error\r\n",
+      "rust": [
+        0,
+        "0\n1",
+        ""
+      ],
+      "c": [
+        0,
+        "0\r\n1",
+        ""
+      ]
+    }
+  },
+  "unicode-python": {
+    "language": "python",
+    "source": "print(len(\"😀\"))\n",
+    "observations": {
+      "original": [
+        0,
+        "1",
+        ""
+      ],
+      "cpp": [
+        0,
+        "1",
+        ""
+      ],
+      "java": [
+        0,
+        "1",
+        ""
+      ],
+      "rust": [
+        0,
+        "1",
+        ""
+      ],
+      "c": [
+        0,
+        "1",
+        ""
+      ]
+    }
+  },
+  "alias-python": {
+    "language": "python",
+    "source": "xs = [1,2]\nys = xs\nys.append(3)\nprint(len(xs))\n",
+    "observations": {
+      "original": [
+        0,
+        "3",
+        ""
+      ],
+      "cpp": [
+        0,
+        "2",
+        ""
+      ],
+      "java": [
+        0,
+        "3",
+        ""
+      ],
+      "rust": "BUILD error[E0425]: cannot find value `ys` in this scope\n  --> ~\\demo.rs:71:6\n   |\n71 |     (ys).push(3i64);\n   |      ^^ not found in this scope\n\nerror: aborting due to 1 previous error\n\nFor more information about this error, try `rustc --explain E0425`.\n",
+      "c": "BUILD ~\\demo.c: In function 'main':\n~\\demo.c:542:22: error: lvalue required as unary '&' operand\n  542 |     _um_vec_i64_push(&(_um_const_ys()), 3LL);\n      |                      ^\n"
+    }
+  },
+  "extra-c": {
+    "language": "c",
+    "source": "#include <stdio.h>\nint main(void){long long a=-7; printf(\"%lld\\n\",a%3);return 0;}",
+    "observations": {
+      "original": [
+        0,
+        "-1",
+        ""
+      ],
+      "python": [
+        0,
+        "2",
+        ""
+      ]
+    }
+  },
+  "extra-cpp": {
+    "language": "cpp",
+    "source": "#include <iostream>\nint main(){long long a=-7;std::cout << a%3 << \"\\n\";return 0;}",
+    "observations": {
+      "original": [
+        0,
+        "-1",
+        ""
+      ],
+      "python": [
+        0,
+        "2",
+        ""
+      ]
+    }
+  },
+  "extra-rust": {
+    "language": "rust",
+    "source": "fn main() { let s = \"é\"; println!(\"{}\", s.len()); }",
+    "observations": {
+      "original": [
+        0,
+        "2",
+        ""
+      ],
+      "python": [
+        0,
+        "1",
+        ""
+      ]
+    }
+  },
+  "extra-java": {
+    "language": "java",
+    "source": "public class Main {public static void main(String[] args){long x=-9223372036854775807L; System.out.println(x / 3L);}}",
+    "observations": {
+      "original": [
+        0,
+        "-3074457345618258602",
+        ""
+      ],
+      "python": [
+        0,
+        "-3074457345618258432",
+        ""
+      ]
+    }
+  },
+  "extra-csharp": {
+    "language": "csharp",
+    "source": "using System; class Program {static void Main() {long a=-7L; Console.WriteLine(a%3L);}}",
+    "observations": {
+      "original": "unavailable",
+      "python": [
+        0,
+        "2",
+        ""
+      ]
+    }
+  },
+  "length-parameter": {
+    "language": "python",
+    "source": "def count(s: str) -> int:\n    return len(s)\nprint(count(\"😀\"))\n",
+    "observations": {
+      "original": [
+        0,
+        "1",
+        ""
+      ],
+      "c": [
+        0,
+        "4",
+        ""
+      ],
+      "cpp": [
+        0,
+        "4",
+        ""
+      ],
+      "java": [
+        0,
+        "2",
+        ""
+      ],
+      "rust": [
+        0,
+        "1",
+        ""
+      ]
+    }
+  },
+  "reserved-name": {
+    "language": "python",
+    "source": "def f(default: int, um_default: int) -> int:\n    return default - um_default\nprint(f(5,1))\n",
+    "observations": {
+      "original": [
+        0,
+        "4",
+        ""
+      ],
+      "cpp": "BUILD duplicate um_default",
+      "java": "BUILD duplicate um_default"
+    }
+  },
+  "optimizer": {
+    "language": "python",
+    "source": "def f(x: int) -> int:\n    return (x + 1) * 0\nprint(f(9223372036854775807))\n",
+    "observations": {
+      "rust": [
+        0,
+        "0",
+        ""
+      ],
+      "rust_no_opt": [
+        101,
+        "",
+        "integer overflow"
+      ]
+    }
+  }
+}

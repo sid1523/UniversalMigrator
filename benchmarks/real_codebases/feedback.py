@@ -6,6 +6,7 @@ translator and target compile checks; use only in an isolated trusted environmen
 import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from heapq import nsmallest
 import json
 from pathlib import Path
 import re
@@ -37,7 +38,7 @@ def load_records(paths):
     return sorted(records, key=lambda r: (r['language'], r['repo'].casefold()))
 
 
-def worklist(results):
+def _call_ranks(results):
     groups = defaultdict(list)
     for result in results:
         for row in result.get('scan', {}).get('api_rank', []):
@@ -54,7 +55,24 @@ def worklist(results):
                       'catalog_candidates': sample['catalog_candidates'],
                       'review_status': 'CATALOG_CONTRACT_REVIEW' if sample['catalog_candidates'] else 'BINDING_AND_SUPPORT_REVIEW',
                       'evidence': [{'repo': repo, 'files': row.get('examples', [])} for repo, row in rows]})
-    return sorted(ranks, key=lambda r: (-r['repository_count'], -r['call_count'], r['language'], r['mode'], r['binding'], r['symbol']))
+    return ranks
+
+
+def _call_rank_key(row):
+    return (-row['repository_count'], -row['call_count'], row['language'],
+            row['mode'], row['binding'], row['symbol'])
+
+
+def worklist(results):
+    return sorted(_call_ranks(results), key=_call_rank_key)
+
+
+def _top_calls_by_language(ranks):
+    by_language = defaultdict(list)
+    for row in ranks:
+        by_language[row['language']].append(row)
+    return {language: nsmallest(50, by_language[language], key=_call_rank_key)
+            for language in LANGUAGES}
 
 
 def feature_worklist(results):
@@ -205,7 +223,7 @@ def record_target_stages(result):
 
 
 def run(records, cache, *, network=False, compile_discovery=False, max_files=2000, jobs=1, workloads=None,
-        scan_inventory=True, progress=False, embedded_python=False, generate_discovery=False):
+        scan_inventory=True, progress=False, embedded_python=False, generate_discovery=False, work_directory=None):
     cache = cache.resolve()
     def one(record):
         name, rev = identity(record)
@@ -217,7 +235,7 @@ def run(records, cache, *, network=False, compile_discovery=False, max_files=200
             if not archive.is_file() or sha256(archive) != record['archive_sha256']:
                 raise ValueError('missing or checksum-mismatched pinned archive')
             result['archive_verified'] = True
-            with tempfile.TemporaryDirectory(prefix='um-feedback-') as td:
+            with tempfile.TemporaryDirectory(prefix='um-feedback-', dir=work_directory) as td:
                 work = Path(td)
                 result['status'] = 'VERIFIED'
                 if scan_inventory:
@@ -259,12 +277,11 @@ def run(records, cache, *, network=False, compile_discovery=False, max_files=200
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         results = list(pool.map(one, records))
-    ranks = worklist(results)
-    by_language = {lang: [r for r in ranks if r['language'] == lang][:50] for lang in LANGUAGES}
+    ranks = _call_ranks(results)
     return {'schema': 2, 'repositories_requested': len(records),
             'archives_verified': sum(r['archive_verified'] for r in results),
             'repositories_scanned': sum(bool(r.get('scan', {}).get('scanned')) for r in results),
-            'repositories': results, 'top_50_per_language': by_language,
+            'repositories': results, 'top_50_per_language': _top_calls_by_language(ranks),
             'feature_worklist': feature_worklist(results), 'operation_worklist': operation_worklist(ranks),
             'discovery_blockers': blocker_worklist(results),
             'stages': stage_totals(results),
@@ -300,6 +317,7 @@ def main():
     p.add_argument('--behavior', type=Path, help='pinned workload definitions for entry selection and optional execution')
     p.add_argument('--max-files-per-repo', type=int, default=2000)
     p.add_argument('--jobs', type=int, default=1)
+    p.add_argument('--work-directory', type=Path, help='existing directory for isolated per-repository work trees')
     a = p.parse_args()
     if a.output.exists() or a.max_files_per_repo < 1 or a.jobs < 1:
         p.error('output must be new, file cap and jobs must be positive')
@@ -307,6 +325,8 @@ def main():
         p.error('--behavior and --stages-only require --compile-discovery or --generate-discovery')
     if a.embedded_python and not a.compile_discovery:
         p.error('--embedded-python requires --compile-discovery')
+    if a.work_directory is not None and not a.work_directory.is_dir():
+        p.error('--work-directory must be an existing directory')
     records = load_records(a.manifest or DEFAULTS)
     if a.fetch_only:
         if not a.network:
@@ -320,7 +340,7 @@ def main():
                  compile_discovery=a.compile_discovery, max_files=a.max_files_per_repo, jobs=a.jobs,
                  workloads=json.loads(a.behavior.read_text(encoding='utf-8')) if a.behavior else None,
                  scan_inventory=not a.stages_only, progress=True, embedded_python=a.embedded_python,
-                 generate_discovery=a.generate_discovery)
+                 generate_discovery=a.generate_discovery, work_directory=a.work_directory)
     with a.output.open('x', encoding='utf-8') as f:
         json.dump(report, f, indent=2, sort_keys=True)
         f.write('\n')

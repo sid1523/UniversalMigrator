@@ -17,6 +17,8 @@ CALLS = {'CallExpr', 'CXXMemberCallExpr', 'CXXOperatorCallExpr', 'CUDAKernelCall
 SCOPES = {'NamespaceDecl', 'RecordDecl', 'CXXRecordDecl', 'ClassTemplateSpecializationDecl'}
 BODIES = {'CompoundStmt', 'CXXTryStmt', 'CoroutineBodyStmt'}
 OUTPUT_LIMIT = 32 * 1024 * 1024
+_DEP_ENTRY_RE = re.compile(r'(?:\\[ #:\t\\]|[^\s])+')
+_DEP_UNESCAPE_RE = re.compile(r'\\([ #:\t\\])')
 
 
 def bounded_clang(command, *, cwd, timeout):
@@ -55,21 +57,23 @@ def bounded_clang(command, *, cwd, timeout):
 
 
 def _dep_paths(depfile, root):
-    text = depfile.read_text(encoding='utf-8').replace('\\\n',' ')
+    from migration_io import read_bounded_bytes
+    text = read_bounded_bytes(depfile, 1024 * 1024, error_cls=ValueError).decode('utf-8').replace('\\\n',' ')
     prefix, sep, dependencies = text.partition(':')
     if prefix.strip() != 'inventory' or not sep:
         raise ValueError('invalid compiler dependency target')
-    entries = re.findall(r'(?:\\[ #:\t\\]|[^\s])+',dependencies)
-    names = [re.sub(r'\\([ #:\t\\])',r'\1',item).replace('$$','$') for item in entries]
+    entries = _DEP_ENTRY_RE.findall(dependencies)
+    names = [_DEP_UNESCAPE_RE.sub(r'\1', item).replace('$$', '$') for item in entries]
     return sorted({str((root / item).resolve()) for item in names})
 
 
 def inventory(path, language, *, trusted=False, include_dirs=(), defines=(), timeout=30):
     if not trusted or language not in ('c', 'cpp'):
         raise ValueError('trusted C/C++ source required')
-    path = Path(path).resolve()
-    if path.stat().st_size>4*1024*1024: raise ValueError("source size limit")
-    data = path.read_bytes()
+    from migration_io import read_bounded_bytes
+    raw_path = Path(path)
+    data = read_bounded_bytes(raw_path, 4 * 1024 * 1024, reject_links=True, error_cls=ValueError)
+    path = raw_path.resolve()
     tool = shutil.which('clang' if language == 'c' else 'clang++')
     if not tool:
         raise ValueError('Clang unavailable')
@@ -85,7 +89,7 @@ def inventory(path, language, *, trusted=False, include_dirs=(), defines=(), tim
         if status:
             return {'status':'COMPILER_REJECTED','diagnostics':errors.decode(errors='replace'),'calls':[],'features':{}}
         ast=json.loads(output)
-        if not depfile.is_file() or depfile.stat().st_size>1024*1024:
+        if not depfile.is_file():
             raise ValueError('dependency inventory unavailable or oversized')
         paths=_dep_paths(depfile,path.parent)
         if not paths or str(path) not in paths or len(paths)>10000:
@@ -94,14 +98,15 @@ def inventory(path, language, *, trusted=False, include_dirs=(), defines=(), tim
         for item in paths:
             source=Path(item)
             if not source.is_file(): raise ValueError('dependency unavailable: '+item)
-            total_bytes+=source.stat().st_size
-            if total_bytes>128*1024*1024: raise ValueError('dependency byte budget exceeded')
             h=hashlib.sha256()
             with source.open('rb') as stream:
-                for chunk in iter(lambda:stream.read(65536),b''): h.update(chunk)
+                for chunk in iter(lambda:stream.read(65536),b''):
+                    total_bytes += len(chunk)
+                    if total_bytes>128*1024*1024: raise ValueError('dependency byte budget exceeded')
+                    h.update(chunk)
             dependency_hashes[item]=h.hexdigest()
     version=subprocess.run([tool,'--version'],capture_output=True,timeout=5,check=True).stdout.decode(errors='replace')[:4000]
-    if path.read_bytes() != data:
+    if read_bounded_bytes(path, 4 * 1024 * 1024, error_cls=ValueError) != data:
         raise ValueError('source changed')
     count=0; stack=[(ast,0)]
     while stack:

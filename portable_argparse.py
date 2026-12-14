@@ -11,6 +11,9 @@ from frontend import Unsupported
 
 
 INTEGER_LIMIT_TEXT = '4300' if sys.version_info < (3, 11) else '4300 digits'
+_FLAG_NAME_RE = re.compile(r'-[A-Za-z]|--[A-Za-z][A-Za-z0-9_-]*')
+_HELP_PCT_RE = re.compile(r'%(?!%|\((?:prog|default|dest|metavar)\)s)')
+_USAGE_PCT_RE = re.compile(r'%(?!\(prog\)s)')
 
 
 @dataclass(frozen=True)
@@ -155,14 +158,13 @@ class Bindings(ast.NodeTransformer):
         for call in declarations:
             names = [literal(arg, (str,)) for arg in call.args]
             if not 1 <= len(names) <= 8 or any(
-                    not re.fullmatch(r'-[A-Za-z]|--[A-Za-z][A-Za-z0-9_-]*', name) for name in names):
+                    not _FLAG_NAME_RE.fullmatch(name) for name in names):
                 fail(call, 'requires one-character short options or named long options')
             settings_arg = call_arguments(call, {
                 'action': (str,), 'default': (str, bool, type(None)), 'dest': (str,),
                 'help': (str, type(None)), 'metavar': (str,), 'required': (bool,),
             }, suppress_names=self.aliases)
-            if isinstance(settings_arg.get('help'), str) and re.search(
-                    r'%(?!%|\((?:prog|default|dest|metavar)\)s)',
+            if isinstance(settings_arg.get('help'), str) and _HELP_PCT_RE.search(
                     settings_arg['help'].replace('%%', '')):
                 fail(call, 'unsupported help interpolation')
             action = settings_arg.get('action', 'store')
@@ -203,7 +205,7 @@ class Bindings(ast.NodeTransformer):
                 labels.append('')
             labels.append('/'.join(names))
         usage_template = settings.get('usage')
-        if usage_template and re.search(r'%(?!\(prog\)s)', usage_template.replace('%%', '')):
+        if usage_template and _USAGE_PCT_RE.search(usage_template.replace('%%', '')):
             fail(constructor, 'unsupported usage interpolation')
         try:
             usage, help_text = parser.format_usage(), parser.format_help()

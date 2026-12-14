@@ -8,8 +8,8 @@ from collections import defaultdict
 import heapq
 from pathlib import Path
 import sys
+from universal_migrator.graph import cyclic_components
 from .engine import plan
-from .model import Graph
 from .impact import restore
 from .inventory import read_manifest
 from migration_io import json_bytes, write_new_file
@@ -17,28 +17,43 @@ from migration_io import json_bytes, write_new_file
 
 def dependency_components(dependencies):
     """Return strongly connected groups in dependency order, with parallel waves."""
-    wanted=set(dependencies)
-    tg=Graph()
-    for t in sorted(wanted): tg.node(t,'target')
-    for t in sorted(wanted):
-        for d in sorted(dependencies[t]&wanted): tg.edge(t,d,'requires')
-    groups=tg.scc({'requires'}); assigned={t for g in groups for t in g}
-    groups=sorted(groups+[[t] for t in wanted-assigned]); owner={t:i for i,g in enumerate(groups) for t in g}
-    needs=[set() for _ in groups]; users=defaultdict(set)
-    for e in tg.edges:
-        a,b=owner[e.source],owner[e.target]
-        if a!=b: needs[a].add(b); users[b].add(a)
-    original_needs=[set(n) for n in needs]
-    queue=[i for i,n in enumerate(needs) if not n]; heapq.heapify(queue)
-    order=[]; level={}
+    wanted = set(dependencies)
+    adjacency = {target: required & wanted for target, required in dependencies.items()}
+    groups = [sorted(group) for group in cyclic_components(wanted, adjacency)]
+    assigned = {target for group in groups for target in group}
+    groups.extend([target] for target in wanted - assigned)
+    groups.sort()
+    owner = {target: index for index, group in enumerate(groups) for target in group}
+
+    needs = [set() for _ in groups]
+    for target, required in adjacency.items():
+        component = owner[target]
+        for dependency in required:
+            parent = owner[dependency]
+            if component != parent:
+                needs[component].add(parent)
+    users = defaultdict(list)
+    for component, required in enumerate(needs):
+        for parent in required:
+            users[parent].append(component)
+
+    remaining = [len(required) for required in needs]
+    queue = [index for index, count in enumerate(remaining) if count == 0]
+    heapq.heapify(queue)
+    waves = [0] * len(groups)
+    order = []
     while queue:
-        i=heapq.heappop(queue); order.append(i); level[i]=max((level[j]+1 for j in original_needs[i]),default=0)
-        for j in sorted(users[i]):
-            needs[j].remove(i)
-            if not needs[j]: heapq.heappush(queue,j)
-    if len(order)!=len(groups): raise RuntimeError('component condensation failed')
-    return [{'component':i,'members':groups[i],'requires_components':sorted(original_needs[i]),
-             'parallel_wave':level[i]} for i in order]
+        component = heapq.heappop(queue)
+        order.append(component)
+        for user in users.get(component, ()):
+            waves[user] = max(waves[user], waves[component] + 1)
+            remaining[user] -= 1
+            if remaining[user] == 0:
+                heapq.heappush(queue, user)
+    if len(order) != len(groups):
+        raise RuntimeError('component condensation failed')
+    return [{'component': i, 'members': groups[i], 'requires_components': sorted(needs[i]),
+             'parallel_wave': waves[i]} for i in order]
 
 
 def schedule(graph, selected=None, *, before=None):

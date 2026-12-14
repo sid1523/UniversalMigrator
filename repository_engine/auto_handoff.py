@@ -13,6 +13,8 @@ from .inventory import read_regular
 from semantic_core import ident
 from flow_engine import selection_name
 
+_OPERATOR_SYM_RE = re.compile(r'(?:^|::)operator(?:[^A-Za-z0-9_]|$)')
+
 
 def propose(graph,root,target_id,target_profile):
     root=Path(root).resolve(); target=graph.nodes.get(target_id,{})
@@ -44,7 +46,7 @@ def propose(graph,root,target_id,target_profile):
         for fn in defs:
             name=fn['symbol']; mangled=fn.get('mangled')
             if not isinstance(name,str) or not name: raise ValueError('invalid observed symbol name: '+repr(name))
-            if re.search(r'(?:^|::)operator(?:[^A-Za-z0-9_]|$)',name): raise ValueError('operator symbol requires explicit migration review: '+name)
+            if _OPERATOR_SYM_RE.search(name): raise ValueError('operator symbol requires explicit migration review: '+name)
             if '<' in name or '>' in name: raise ValueError('template symbol requires explicit migration review: '+name)
             if mangled is not None and mangled in all_mangled: raise ValueError('duplicate mangled symbol: '+mangled)
             ident(name.rsplit('::',1)[-1])

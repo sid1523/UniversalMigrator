@@ -110,7 +110,12 @@ def cli_exit_message(message):
         if (index == 0) return Environment.GetCommandLineArgs()[0];
         return cli_arguments[index - 1];
     }
-    private static long file_size(string path) => new System.IO.FileInfo(path).Length;
+    private static long file_size(string path) {
+        var info = new System.IO.FileInfo(path);
+        if (!info.Exists || (info.Attributes & System.IO.FileAttributes.Directory) != 0)
+            throw new System.IO.FileNotFoundException("regular file required", path);
+        return info.Length;
+    }
     private static void cli_exit(long status) {
         if (status < 0 || status > 255) throw new ArgumentOutOfRangeException(nameof(status));
         Environment.Exit((int)status);

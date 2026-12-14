@@ -14,6 +14,7 @@ _COMMANDS={
     'ninja-collect':(None,'ninja_collect_main'), 'java-collect':(None,'java_collect_main'),
     'corpus':('.corpus','main'), 'snapshot':('.verification','snapshot_main'),
     'observe':('.verification','observe_main'), 'verify':('.verification','main'),
+    'verify-suite':('.suite','main'), 'discover-suite':('.suite','discover_main'),
     'schedule':('.schedule','main'), 'impact':('.impact','main'),
     'auto-handoff':(None,'auto_handoff_main'), 'handoff':(None,'handoff_main'),
 }
@@ -25,7 +26,12 @@ def main(argv=None):
         module, name = _COMMANDS[argv[0]]
         handler = globals()[name] if module is None else getattr(import_module(module,__package__),name)
         return handler(argv[1:])
-    p=argparse.ArgumentParser(prog='migrator.py repository',description=__doc__)
+    p=argparse.ArgumentParser(
+        prog='umig repository',
+        description=__doc__,
+        epilog='Subcommands (run "umig repository <command> --help"):\n  ' + ', '.join(sorted(_COMMANDS)),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     p.add_argument('root',type=Path); p.add_argument('output',type=Path)
     p.add_argument('--cmake-reply',type=Path,action='append',default=[],help='existing CMake File API index JSON; no CMake execution')
     p.add_argument('--cargo-metadata',type=Path,action='append',default=[],help='existing Cargo metadata --format-version 1 JSON')
@@ -82,7 +88,7 @@ def main(argv=None):
         r=report(graph,a.to)
         write_new_directory(a.output,{'repository-report.json':json_bytes(r)})
         print(json.dumps(r['summary'],sort_keys=True)); return 0
-    except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError,RecursionError,sqlite3.Error) as exc:
+    except (ImportError,OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError,RecursionError,sqlite3.Error) as exc:
         print('repository analysis rejected: '+str(exc),file=sys.stderr); return 2
 
 

@@ -59,10 +59,15 @@ def translate_extension(source, target, *, module_name=None):
     source = Path(source)
     if source.suffix != '.py':
         raise Unsupported('Cython extension mode requires a .py source file')
+    require_unlinked(source)
     if module_name is None:
         module_name = source.resolve().parent.name if source.stem == '__init__' else source.stem
     check_mode(target, module_name)
-    return compile_source(source.read_bytes(), target, module_name, package_init=source.stem == '__init__')
+    with source.open('rb') as stream:
+        data = stream.read(4 * 1024 * 1024 + 1)
+    if len(data) > 4 * 1024 * 1024:
+        raise Unsupported('Cython source exceeds 4 MiB bound')
+    return compile_source(data, target, module_name, package_init=source.stem == '__init__')
 
 
 def translate_script(source, target, *, module_name=None):

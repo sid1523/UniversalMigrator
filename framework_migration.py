@@ -11,6 +11,7 @@ from framework_catalog import LIBRARIES, inventory
 from framework_web import WEB, ALL_WEB_SOURCE, lower_web
 from framework_checksums import CRC_APIS, emit_crc
 from framework_extended import EXTRA as EXTRA5, EMITTERS as EMITTERS5, native, java, cs, rust
+from universal_migrator.frameworks.versions import PYTHON_WEB_DEPS, VERSIONS
 from framework_round6 import EXTRA6, EMITTERS6
 
 from framework_round7 import EXTRA7, EMITTERS7
@@ -71,7 +72,7 @@ def recognize(framework, fragment, value_type):
 def _python_json(f,t):
     imports={'fastapi':'from fastapi.responses import JSONResponse','flask':'import flask.json','django':'from django.core.serializers.json import DjangoJSONEncoder'}
     checks={'i32':'type(value) is int and -(2**31) <= value < 2**31','bool':'type(value) is bool','ascii':'type(value) is str and all(32 <= ord(c) <= 126 for c in value)'}
-    return {'migration.py':f'{imports[f]}\n\ndef migrate(value):\n    if not ({checks[t]}):\n        raise ValueError("outside migration domain")\n    return {JSON_APIS[f]}\n','requirements.txt':{'fastapi':'fastapi==0.128.2','flask':'Flask==3.1.2','django':'Django==5.2.8'}[f]+'\n'}
+    return {'migration.py':f'{imports[f]}\n\ndef migrate(value):\n    if not ({checks[t]}):\n        raise ValueError("outside migration domain")\n    return {JSON_APIS[f]}\n','requirements.txt':PYTHON_WEB_DEPS[f]+'\n'}
 
 def _native_json(f,t):
     if f=='json-c':
@@ -101,15 +102,15 @@ char *migrate({typ} value) {{
     if f=='jackson':
         typ={'i32':'int','bool':'boolean','ascii':'String'}[t]
         check='if (value == null || !value.chars().allMatch(c -> c >= 32 && c <= 126)) throw new IllegalArgumentException("outside migration domain");' if t=='ascii' else ''
-        return java(f'import com.fasterxml.jackson.databind.ObjectMapper;\npublic final class Migration {{\n public static String migrate({typ} value) throws com.fasterxml.jackson.core.JsonProcessingException {{ {check} return new ObjectMapper().writeValueAsString(value); }}\n}}\n', 'com.fasterxml.jackson.core', 'jackson-databind', '2.20.1')
+        return java(f'import com.fasterxml.jackson.databind.ObjectMapper;\npublic final class Migration {{\n public static String migrate({typ} value) throws com.fasterxml.jackson.core.JsonProcessingException {{ {check} return new ObjectMapper().writeValueAsString(value); }}\n}}\n', 'com.fasterxml.jackson.core', 'jackson-databind', VERSIONS['jackson'])
     if f=='serde':
         typ={'i32':'i32','bool':'bool','ascii':'&str'}[t]
         check='assert!(value.bytes().all(|c| (32..=126).contains(&c)), "outside migration domain");' if t=='ascii' else ''
-        return rust(f'pub fn migrate(value: {typ}) -> String {{ {check} serde_json::to_string(&value).unwrap() }}\n', 'serde_json=\"=1.0.145\"')
+        return rust(f'pub fn migrate(value: {typ}) -> String {{ {check} serde_json::to_string(&value).unwrap() }}\n', f'serde_json="{VERSIONS["serde_json"]}"')
     if f=='newtonsoft':
         typ={'i32':'int','bool':'bool','ascii':'string'}[t]
         check='if (value == null || !System.Linq.Enumerable.All(value, c => c >= 32 && c <= 126)) throw new System.ArgumentException("outside migration domain");' if t=='ascii' else ''
-        return cs(f'using Newtonsoft.Json;\npublic static class Migration {{ public static string Migrate({typ} value) {{ {check} return JsonConvert.SerializeObject(value); }} }}\n', ('Newtonsoft.Json', '13.0.4'), nullable=False)
+        return cs(f'using Newtonsoft.Json;\npublic static class Migration {{ public static string Migrate({typ} value) {{ {check} return JsonConvert.SerializeObject(value); }} }}\n', ('Newtonsoft.Json', VERSIONS['newtonsoft_json']), nullable=False)
     raise Unsupported('no JSON emitter')
 
 def _sum(f):
@@ -173,6 +174,9 @@ def operation_catalog():
             for name,apis in OPERATIONS.items()]
 
 
+_JOB_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
+
+
 def batch(manifest_path):
     """All-or-nothing batch compilation to isolated target project directories.
 
@@ -191,7 +195,7 @@ def batch(manifest_path):
         if mode not in ('lower','function','web','web-dynamic') or set(job)!=fields or not all(type(x) is str for x in job.values()):
             raise Unsupported('invalid job fields or mode')
         ident=job['id']
-        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}',ident) or ident.lower() in ids:
+        if not _JOB_ID_RE.fullmatch(ident) or ident.lower() in ids:
             raise Unsupported('invalid or duplicate job id')
         ids.add(ident.lower())
         s=job['source_framework']; t=job['target_framework']

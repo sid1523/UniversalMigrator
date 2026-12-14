@@ -7,7 +7,7 @@ import shutil
 from urllib.error import URLError
 import importlib.util
 
-from test_migrator import NATIVE_ABI
+from test_migrator import NATIVE_ABI, available
 import semantic_core as core
 import flow_engine as flow
 from compiler_pipeline import mir, corpus, collect, mapping_tests, mixed
@@ -15,6 +15,15 @@ from compiler_pipeline.api_inventory import inventory
 
 CLANG = bool(shutil.which('clang') and shutil.which('clang++'))
 PYGMENTS = bool(importlib.util.find_spec('pygments'))
+
+
+class RustCollectionMappingTests(unittest.TestCase):
+    @unittest.skipUnless((shutil.which('g++') or shutil.which('clang++')) and available('rust'),
+                         'C++ and Rust compilers with native linker required')
+    def test_rust_collection_mapping_fixtures(self):
+        report = mapping_tests.run_collections(trusted=True)
+        self.assertEqual(report['status'], 'TESTED', report)
+        self.assertEqual(report['observations']['rust'], ['1', '8', '-2', '1', '1', '0', '1', '1', '0', '0'])
 
 
 @unittest.skipUnless(CLANG, 'Clang required')

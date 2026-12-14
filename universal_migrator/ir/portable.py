@@ -17,6 +17,67 @@ def _parsed_library(source):
     return RichParser(source).program()
 
 
+@lru_cache(maxsize=2)
+def _compiled_library_table(argparse_runtime):
+    """Precompile static portable library functions, locals, deps, and runtime flags once."""
+    program = _parsed_library(LIBRARY_SOURCE + (CLI_LIBRARY_SOURCE if argparse_runtime else ''))
+    ir = TypedIR.__new__(TypedIR)
+    ir.sigs = {}
+    ir.funcs = []
+    ir.locals = {}
+    ir.maps = {}
+    ir.loop_depth = 0
+    ir.argparse_runtime = argparse_runtime
+    mapping = {}
+    for n, a, t, _ in program.funcs:
+        q = _qualify_name(LIBRARY_MODULE, n)
+        mapping[n] = q
+        ir.sigs[q] = (tuple(x[1] for x in a), t)
+    ir.maps[LIBRARY_MODULE] = mapping
+    ir.names = mapping
+    ir.source_lang = program.lang
+    ir.synthetic_prefix = program.synthetic_prefix
+    ir.library_internal = True
+    declarations = {mapping[f[0]]: f for f in program.funcs}
+    table = {}
+    for q, func in declarations.items():
+        ir.file_runtime = False
+        ir.cli_runtime = False
+        ir.float_conversion = False
+        ir.collection_runtime = False
+        typed = ir.type_function(LIBRARY_MODULE, func)
+        deps = set()
+        _collect_library_refs(typed[3], declarations, deps)
+        deps.discard(q)
+        flags = (ir.file_runtime, ir.cli_runtime, ir.float_conversion, ir.collection_runtime)
+        table[q] = (typed, ir.locals[q], tuple(sorted(deps)), flags)
+    return tuple(declarations.keys()), table
+
+
+@lru_cache(maxsize=512)
+def _qualify_name(mod, n):
+    if '.' in mod:
+        qualified = ''.join(f'{len(part)}_{part}' for part in mod.split('.'))
+        return f'p{len(qualified)}_{qualified}_{n}'
+    return f'{len(mod)}_{mod}_{n}'
+
+
+def _collect_library_refs(root, declarations, needed, pending=None):
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node:
+            if node[0] in ('library_op', 'call') and node[1] in declarations:
+                dep = node[1]
+                if dep not in needed:
+                    needed.add(dep)
+                    if pending is not None:
+                        pending.append(dep)
+            for child in reversed(node):
+                if isinstance(child, (tuple, list)):
+                    stack.append(child)
+
+
 class TypedIR:
     # Specialized IRs inherit the default even when they supply their own initializer.
     library_internal = False
@@ -109,40 +170,35 @@ class TypedIR:
         return qualified, args, result, typed
 
     def type_library(self, program):
-        self.names = self.maps[LIBRARY_MODULE]
-        self.source_lang = program.lang
-        self.synthetic_prefix = program.synthetic_prefix
-        self.library_internal = True
-        declarations = {self.names[f[0]]: f for f in program.funcs}
-
-        def references(node):
-            if isinstance(node, (tuple, list)):
-                if node and node[0] in ('library_op', 'call') and node[1] in declarations:
-                    yield node[1]
-                for child in node:
-                    yield from references(child)
-
-        needed = set(references(self.main))
+        order, table = _compiled_library_table(self.argparse_runtime)
+        needed = set()
+        _collect_library_refs(self.main, table, needed)
         for _, _, _, body in self.funcs:
-            needed.update(references(body))
-        pending = sorted(needed, reverse=True)
-        compiled = {}
+            _collect_library_refs(body, table, needed)
+        pending = list(needed)
         while pending:
             name = pending.pop()
-            typed = self.type_function(LIBRARY_MODULE, declarations[name])
-            compiled[name] = typed
-            for dependency in references(typed[3]):
-                if dependency not in needed:
-                    needed.add(dependency)
-                    pending.append(dependency)
-        self.library_internal = False
-        return [compiled[name] for name in declarations if name in compiled]
-    @staticmethod
-    def q(mod, n):
-        if '.' in mod:
-            qualified = ''.join(f'{len(part)}_{part}' for part in mod.split('.'))
-            return f'p{len(qualified)}_{qualified}_{n}'
-        return f'{len(mod)}_{mod}_{n}'
+            for dep in table[name][2]:
+                if dep not in needed:
+                    needed.add(dep)
+                    pending.append(dep)
+        out = []
+        for name in order:
+            if name in needed:
+                typed, loc, _, (f_rt, c_rt, fl_conv, col_rt) = table[name]
+                self.locals[name] = loc.copy()
+                if f_rt:
+                    self.file_runtime = True
+                if c_rt:
+                    self.cli_runtime = True
+                if fl_conv:
+                    self.float_conversion = True
+                if col_rt:
+                    self.collection_runtime = True
+                out.append(typed)
+        return out
+
+    q = staticmethod(_qualify_name)
 
     def function_call(self, name, types, args):
         q = self.names.get(name)
@@ -274,8 +330,9 @@ class TypedIR:
             return 'str', ('library_op', self.q(LIBRARY_MODULE,'csv_row'), (value,))
         if k in ('file_read','file_write'):
             typed = [self.expr(a, env) for a in e[1:]]
+            arg_types = tuple(t for t, _ in typed)
             required = ('str','bool') if k == 'file_read' else ('str','str','bool')
-            if tuple(t for t,_ in typed) != required: raise Unsupported('file context requires Unicode text')
+            if arg_types != required: raise Unsupported('file context requires Unicode text')
             self.file_runtime = True
             return ('str' if k == 'file_read' else 'int'), ('file_op', 'file_read_utf8' if k == 'file_read' else 'file_write_utf8', tuple(v for _,v in typed))
         if k == 'regex_fullmatch':
@@ -285,9 +342,16 @@ class TypedIR:
             return 'bool', ('library_op', self.q(LIBRARY_MODULE, 'regex_match'), tuple(v for _,v in typed))
         if k == 'library_call':
             _, module, member, operands = e
-            typed = [self.expr(a, env) for a in operands]
-            types = tuple(t for t, _ in typed)
-            args = tuple(v for _, v in typed)
+            if not operands:
+                types = args = ()
+            elif len(operands) == 1:
+                t0, v0 = self.expr(operands[0], env)
+                types = (t0,)
+                args = (v0,)
+            else:
+                typed = [self.expr(a, env) for a in operands]
+                types = tuple(t for t, _ in typed)
+                args = tuple(v for _, v in typed)
             result, helper = resolve_library(module, member, types)
             return result, ('library_op', self.q(LIBRARY_MODULE, helper), args)
         if k == 'json_load':
@@ -335,20 +399,30 @@ class TypedIR:
             return result, node
         if k == 'portable_method':
             receiver, value = self.expr(e[1], env)
-            typed = [self.expr(arg, env) for arg in e[3]]
+            operands = e[3]
+            if not operands:
+                arg_types = arg_vals = ()
+            elif len(operands) == 1:
+                t0, v0 = self.expr(operands[0], env)
+                arg_types = (t0,)
+                arg_vals = (v0,)
+            else:
+                typed = [self.expr(arg, env) for arg in operands]
+                arg_types = tuple(t for t, _ in typed)
+                arg_vals = tuple(v for _, v in typed)
             if e[2] in STRING_TRIM:
-                if receiver != 'str' or tuple(t for t, _ in typed) not in ((), ('str',)):
+                if receiver != 'str' or arg_types not in ((), ('str',)):
                     raise Unsupported('text trimming accepts zero or one string argument')
                 method = e[2]
-                chars = typed[0][1] if typed else ('literal', 'str', '')
+                chars = arg_vals[0] if arg_vals else ('literal', 'str', '')
                 return 'str', ('library_op', self.q(LIBRARY_MODULE, 'trim_text'),
-                               (value, chars, ('literal', 'bool', not typed),
+                               (value, chars, ('literal', 'bool', not arg_vals),
                                 ('literal', 'bool', method != 'rstrip'),
                                 ('literal', 'bool', method != 'lstrip')))
-            helper, result = resolve_method(receiver, e[2], tuple(t for t, _ in typed))
+            helper, result = resolve_method(receiver, e[2], arg_types)
             self.collection_runtime = True
-            return result, ('portable_op', helper, (value, *(v for _, v in typed)),
-                            (receiver, *(t for t, _ in typed)))
+            return result, ('portable_op', helper, (value, *arg_vals),
+                            (receiver, *arg_types))
         if k == 'portable_slice':
             receiver, value = self.expr(e[1], env)
             if receiver not in ('str', 'list'):

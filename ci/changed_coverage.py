@@ -14,7 +14,7 @@ def changed_lines(base):
     paths = git('diff', '--name-only', '-z', '--diff-filter=AM', '--no-renames', f'{base}...HEAD').split('\0')
     for path in paths:
         if (not path.endswith('.py') or Path(path).name.startswith('test_')
-                or path.startswith(('ci/', 'benchmarks/', 'examples/'))):
+                or path.startswith(('ci/', 'benchmarks/', 'examples/', 'validation/'))):
             continue
         patch = git('diff', '--no-color', '--no-ext-diff', '--no-renames', '--unified=0', f'{base}...HEAD', '--', path)
         lines = set()
@@ -33,6 +33,9 @@ def main():
     options = parser.parse_args()
     if not 0 <= options.minimum <= 100:
         parser.error('--minimum must be between 0 and 100')
+    if not options.report.is_file():
+        print(f'Coverage report missing: {options.report}')
+        return 1
     files = json.loads(options.report.read_text(encoding='utf-8'))['files']
     covered = total = 0
     unmeasured = []

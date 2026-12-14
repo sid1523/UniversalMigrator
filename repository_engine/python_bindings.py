@@ -6,55 +6,121 @@ import symtable
 import sys
 
 
+_NON_BODY_COMP = frozenset((ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp))
+_DEF_NODES = frozenset((ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+_SKIP_IN_FN_BODY = frozenset((
+    ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
+    ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp,
+))
+_UNSAFE_BUILTINS = frozenset(('exec', 'eval', 'globals', 'locals', 'vars', 'setattr', 'delattr', '__import__'))
+_STORE_DEL = (ast.Store, ast.Del)
+
+
 def binding_facts(tree,text):
     from .sources import dotted
-    table=symtable.symtable(text,'<repository>','exec')
     direct={}; counts=Counter(); unsafe=False
-    # Record all possible module writes, including conditional statements; do not
-    # confuse assignments local to functions/classes with module assignments.
-    stack=list(tree.body)
+    ast_cls = ast.AST
+    list_cls = list
+    # Single combined walk for module writes + nested global/mutation/dynamic checks.
+    stack = [(stmt, True, False) for stmt in tree.body]
     while stack:
-        n=stack.pop()
-        if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):
-            counts[n.name]+=1
-            # Defaults, annotations, decorators and class bases are evaluated
-            # outside the new body scope. Include their possible module writes.
-            body_ids={id(child) for child in n.body}
-            stack.extend(child for child in ast.iter_child_nodes(n) if id(child) not in body_ids)
+        n, in_mod, in_comp = stack.pop()
+        cls = type(n)
+        if cls is ast.Global:
+            counts.update(n.names)
+        elif cls is ast.Attribute or cls is ast.Subscript:
+            if isinstance(n.ctx, _STORE_DEL):
+                name = dotted(n if cls is ast.Attribute else n.value)
+                if name:
+                    counts[name.partition('.')[0]] += 1
+        elif cls is ast.Call:
+            if dotted(n.func) in _UNSAFE_BUILTINS:
+                unsafe = True
+        elif in_comp and not unsafe and cls is ast.NamedExpr:
+            unsafe = True
+
+        if cls in _DEF_NODES:
+            if in_mod:
+                counts[n.name] += 1
+            d = n.__dict__
+            for fname in cls._fields:
+                val = d.get(fname)
+                if fname == 'body':
+                    if val:
+                        for item in val:
+                            stack.append((item, False, in_comp))
+                elif type(val) is list_cls:
+                    for item in val:
+                        if isinstance(item, ast_cls):
+                            stack.append((item, in_mod, in_comp))
+                elif isinstance(val, ast_cls):
+                    stack.append((val, in_mod, in_comp))
             continue
-        if isinstance(n,(ast.Lambda,ast.ListComp,ast.SetComp,ast.DictComp,ast.GeneratorExp)):
-            # Walrus expressions in comprehensions can bind an enclosing scope.
-            if any(isinstance(x,ast.NamedExpr) for x in ast.walk(n)): unsafe=True
+
+        if in_mod and cls in _NON_BODY_COMP:
+            d = n.__dict__
+            for fname in cls._fields:
+                val = d.get(fname)
+                if type(val) is list_cls:
+                    for item in val:
+                        if isinstance(item, ast_cls):
+                            stack.append((item, False, True))
+                elif isinstance(val, ast_cls):
+                    stack.append((val, False, True))
             continue
-        if isinstance(n,(ast.Import,ast.ImportFrom)):
-            for a in n.names:
-                if a.name=='*': unsafe=True
-                else: counts[a.asname or (a.name.split('.')[0] if isinstance(n,ast.Import) else a.name)]+=1
-        if isinstance(n,ast.Name) and isinstance(n.ctx,(ast.Store,ast.Del)): counts[n.id]+=1
-        if isinstance(n,(ast.ExceptHandler,ast.MatchAs,ast.MatchStar)) and n.name: counts[n.name]+=1
-        if isinstance(n,ast.MatchMapping) and n.rest: counts[n.rest]+=1
-        stack.extend(ast.iter_child_nodes(n))
-    # Explicit global writes in any nested scope make candidate binding unstable.
-    for n in ast.walk(tree):
-        if isinstance(n,ast.Global): counts.update(n.names)
-        # Explicit member mutation invalidates a static alias chain. A nested
-        # scope might shadow the name; conservatively suppress that candidate
-        # rather than claim the old member survives a possible write.
-        if isinstance(n,(ast.Attribute,ast.Subscript)) and isinstance(n.ctx,(ast.Store,ast.Del)):
-            name=dotted(n if isinstance(n,ast.Attribute) else n.value)
-            if name: counts[name.split('.')[0]]+=1
-        if isinstance(n,ast.Call) and dotted(n.func) in ('exec','eval','globals','locals','vars','setattr','delattr','__import__'): unsafe=True
+
+        if in_mod:
+            if cls is ast.Import:
+                for a in n.names:
+                    if a.name == '*':
+                        unsafe = True
+                    else:
+                        counts[a.asname or a.name.partition('.')[0]] += 1
+            elif cls is ast.ImportFrom:
+                for a in n.names:
+                    if a.name == '*':
+                        unsafe = True
+                    else:
+                        counts[a.asname or a.name] += 1
+            elif cls is ast.Name:
+                if isinstance(n.ctx, _STORE_DEL):
+                    counts[n.id] += 1
+            elif cls is ast.ExceptHandler or cls is ast.MatchAs or cls is ast.MatchStar:
+                if n.name:
+                    counts[n.name] += 1
+            elif cls is ast.MatchMapping:
+                if n.rest:
+                    counts[n.rest] += 1
+
+        fields = cls._fields
+        if fields:
+            d = n.__dict__
+            for fname in fields:
+                val = d.get(fname)
+                if type(val) is list_cls:
+                    for item in val:
+                        if isinstance(item, ast_cls):
+                            stack.append((item, in_mod, in_comp))
+                elif isinstance(val, ast_cls):
+                    stack.append((val, in_mod, in_comp))
+
     if not unsafe:
         for n in tree.body:
             if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and not n.decorator_list and counts[n.name]==1:
                 direct[n.name]={'kind':'function','line':n.lineno}
-            elif isinstance(n,(ast.Import,ast.ImportFrom)):
+            elif isinstance(n,ast.Import):
                 for a in n.names:
-                    alias=a.asname or (a.name.split('.')[0] if isinstance(n,ast.Import) else a.name)
+                    alias=a.asname or a.name.partition('.')[0]
                     if counts[alias]!=1 or a.name=='*': continue
-                    if isinstance(n,ast.Import):
-                        direct[alias]={'kind':'module','module':a.name if a.asname else a.name.split('.')[0],'level':0}
-                    else: direct[alias]={'kind':'from','module':n.module or '', 'level':n.level,'name':a.name}
+                    direct[alias]={'kind':'module','module':a.name if a.asname else a.name.partition('.')[0],'level':0}
+            elif isinstance(n,ast.ImportFrom):
+                for a in n.names:
+                    alias=a.asname or a.name
+                    if counts[alias]!=1 or a.name=='*': continue
+                    direct[alias]={'kind':'from','module':n.module or '', 'level':n.level,'name':a.name}
+    if not direct:
+        return {'bindings': direct, 'global_calls': []}
+    table=symtable.symtable(text,'<repository>','exec')
     calls=[]
     children={(t.get_name(),t.get_lineno()):t for t in table.get_children() if t.get_type()=='function'}
     for fn in tree.body:
@@ -64,16 +130,28 @@ def binding_facts(tree,text):
         stack=list(reversed(fn.body))
         while stack:
             n=stack.pop()
-            if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef,ast.Lambda,ast.ListComp,ast.SetComp,ast.DictComp,ast.GeneratorExp)): continue
-            if isinstance(n,ast.Call):
+            cls = type(n)
+            if cls in _SKIP_IN_FN_BODY: continue
+            if cls is ast.Call:
                 name=dotted(n.func)
                 if name:
-                    base=name.split('.')[0]
-                    try: symbol=scope.lookup(base)
-                    except KeyError: symbol=None
-                    if symbol and symbol.is_global() and not symbol.is_assigned() and base in direct:
-                        calls.append({'name':name,'line':n.lineno,'column':n.col_offset,'caller':fn.name,'caller_line':fn.lineno})
-            stack.extend(reversed(list(ast.iter_child_nodes(n))))
+                    base=name.partition('.')[0]
+                    if base in direct:
+                        try: symbol=scope.lookup(base)
+                        except KeyError: symbol=None
+                        if symbol and symbol.is_global() and not symbol.is_assigned():
+                            calls.append({'name':name,'line':n.lineno,'column':n.col_offset,'caller':fn.name,'caller_line':fn.lineno})
+            fields = cls._fields
+            if fields:
+                d = n.__dict__
+                for fname in reversed(fields):
+                    val = d.get(fname)
+                    if type(val) is list_cls:
+                        for item in reversed(val):
+                            if isinstance(item, ast_cls):
+                                stack.append(item)
+                    elif isinstance(val, ast_cls):
+                        stack.append(val)
     return {'bindings':direct,'global_calls':calls}
 
 

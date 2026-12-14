@@ -1,11 +1,11 @@
 """Rust-only grammar and generated-code regression checks."""
-import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 from brace import lex
+from compiler_pipeline.native_tools import rust_linker_available
 from migrator import translate_legacy as translate
 from rich import string
 
@@ -17,7 +17,7 @@ class RustLanguageGapTests(unittest.TestCase):
         self.assertEqual([string(token.text) for token in strings], ['firstsecond', 'third\nfourth'])
         self.assertEqual([token.line for token in tokens if token.text == ';'], [3, 5])
 
-    @unittest.skipUnless(shutil.which('rustc'), 'rustc unavailable')
+    @unittest.skipUnless(rust_linker_available(), 'rustc native linker unavailable')
     def test_else_if_chain_lowers_and_executes(self):
         source = '''fn main() {
     let x: i64 = 2i64;

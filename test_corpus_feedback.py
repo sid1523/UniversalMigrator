@@ -23,6 +23,23 @@ finally:
 
 
 class FeedbackTests(unittest.TestCase):
+    def test_file_arguments_are_independent_and_included_in_observations(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            original = [sys.executable, '-c',
+                        'import sys; from pathlib import Path; p = Path(sys.argv[1]); '
+                        'print(p.stat().st_size); p.write_bytes(b"changed")']
+            migrated = [sys.executable, '-c',
+                        'import sys; from pathlib import Path; print(Path(sys.argv[1]).stat().st_size)']
+            workload = {'cases': [['file:input'], ['file:input']], 'file_sizes': {'input': 2}}
+            cases = run_cases(root, root, 'python', original, migrated, workload)
+            self.assertEqual([case['status'] for case in cases], ['mismatch', 'mismatch'])
+            for case in cases:
+                self.assertEqual(case['differing_paths'], ['fixtures/input'])
+                self.assertNotIn('original_stdout', case)
+            for index in range(2):
+                self.assertEqual((root / f'migrated-run-{index}/fixtures/input').read_bytes(), b'\0\0')
+
     def test_empty_workload_and_different_file_effects_cannot_pass(self):
         execution, equivalence = behavior_stages([])
         self.assertEqual((execution['status'], equivalence['status']), ('skipped', 'incomplete'))
@@ -72,9 +89,13 @@ path.write_text('changed at runtime', encoding='utf-8')
             record = {'repo': repo, 'commit': rev, 'language': 'python',
                       'archive_sha256': hashlib.sha256(archive.read_bytes()).hexdigest()}
             workloads = {repo: {'commit': rev, 'entry': 'main.py', 'entry_discovery': True}}
+            scratch = cache / 'scratch'
+            scratch.mkdir()
             with patch('stages.build', side_effect=AssertionError('unexpected build')), \
                  patch('feedback.run_original', side_effect=AssertionError('unexpected original execution')):
-                report = run([record], cache, generate_discovery=True, scan_inventory=False, workloads=workloads)
+                report = run([record], cache, generate_discovery=True, scan_inventory=False, workloads=workloads,
+                             work_directory=scratch)
+            self.assertEqual(list(scratch.iterdir()), [])
             for key in ('stages', 'entry_discovery_stages'):
                 target = report[key]['target_stages']
                 self.assertEqual(target['translation'], {'passed': 5})
@@ -103,6 +124,34 @@ path.write_text('changed at runtime', encoding='utf-8')
             self.assertEqual((first['symbol'], first['repository_count'], first['call_count']), ('print', 2, 3))
             self.assertEqual(first['evidence'][0]['files'][0]['path'], 'b/main.py')
             self.assertTrue(any(row['feature'] == 'import:os' and row['repository_count'] == 2 for row in report['feature_worklist']))
+
+    def test_top_calls_tie_breaking_and_full_operation_coverage(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td)
+            repo, revision = 'owner/example', 'a' * 40
+            archive = cache / repo / (revision + '.zip')
+            archive.parent.mkdir(parents=True)
+            with zipfile.ZipFile(archive, 'w') as contents:
+                contents.writestr('example/main.py', 'pass\n')
+            record = {'repo': repo, 'commit': revision, 'language': 'python',
+                      'archive_sha256': hashlib.sha256(archive.read_bytes()).hexdigest()}
+            calls = [{'language': 'python', 'mode': 'ast', 'binding': 'candidate',
+                      'symbol': f'call_{i:02}', 'count': 1,
+                      'catalog_candidates': [{'operation': 'last_operation'}] if i == 50 else []}
+                     for i in range(50, -1, -1)]
+            scan = {'api_rank': calls, 'failed': 0, 'attempted': 1, 'scanned': 1}
+
+            with patch('feedback.scan_entries', return_value=scan):
+                report = run([record], cache)
+
+            leaders = report['top_50_per_language']
+            self.assertEqual([row['symbol'] for row in leaders['python']],
+                             [f'call_{i:02}' for i in range(50)])
+            self.assertEqual(leaders['java'], [])
+            self.assertEqual(report['operation_worklist'], [
+                {'operation': 'last_operation', 'repository_count': 1,
+                 'call_candidate_count': 1, 'repositories': [repo]},
+            ])
 
     @unittest.skipUnless(importlib.util.find_spec('Cython') and shutil.which('gcc') and shutil.which('g++'),
                          'Cython and C/C++ compilers are required')
@@ -143,7 +192,10 @@ class PortablePythonIntTests(unittest.TestCase):
                   '1__2', '_1', '1_', '+_1', '1 2', '', '  ', '+', '9223372036854775808', '-9223372036854775809']
         commands = {'python': (None, 'main.py'), 'c': ('gcc', 'main.c'), 'cpp': ('g++', 'main.cpp'),
                     'java': ('javac', 'Main.java'), 'rust': ('rustc', 'main.rs')}
+        from compiler_pipeline.native_tools import rust_linker_available
         for target, (tool, filename) in commands.items():
+            if target == 'rust' and not rust_linker_available():
+                continue
             if tool and not shutil.which(tool):
                 continue
             with self.subTest(target=target), tempfile.TemporaryDirectory() as td:

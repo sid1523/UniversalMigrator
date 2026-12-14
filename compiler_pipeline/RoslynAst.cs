@@ -16,7 +16,8 @@ static class RoslynAst
         var assemblies = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
             .Split(Path.PathSeparator)
             .Select(path => MetadataReference.CreateFromFile(path));
-        var output = tree.GetCompilationUnitRoot().Members.Any(member => member is GlobalStatementSyntax)
+        var output = args.Contains("--executable") ||
+            tree.GetCompilationUnitRoot().Members.Any(member => member is GlobalStatementSyntax)
             ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary;
         var compilation = CSharpCompilation.Create("migration_source", new[] { tree }, assemblies,
             new CSharpCompilationOptions(output, checkOverflow: false));
@@ -30,7 +31,35 @@ static class RoslynAst
         }
 
         var model = compilation.GetSemanticModel(tree);
+        var entry = compilation.GetEntryPoint(default);
+        var concreteTypes = tree.GetCompilationUnitRoot().Members.OfType<ClassDeclarationSyntax>()
+            .Where(_ => args.Contains("--executable"))
+            .Select(node => model.GetDeclaredSymbol(node)!).Where(type => !type.IsAbstract)
+            .Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default).Take(65).ToArray();
         var count = 0;
+
+        string Signature(ISymbol symbol) => symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+
+        IMethodSymbol? Implementation(INamedTypeSymbol concrete, IMethodSymbol method)
+        {
+            if (method.ContainingType.TypeKind == TypeKind.Interface)
+            {
+                var implementation = concrete.FindImplementationForInterfaceMember(method) as IMethodSymbol;
+                return implementation?.ContainingType.TypeKind == TypeKind.Class
+                    ? Implementation(concrete, implementation)
+                    : implementation;
+            }
+            for (INamedTypeSymbol? type = concrete; type != null; type = type.BaseType)
+            {
+                if (SymbolEqualityComparer.Default.Equals(type, method.ContainingType))
+                    return method;
+                foreach (var candidate in type.GetMembers(method.Name).OfType<IMethodSymbol>())
+                    for (var slot = candidate.OverriddenMethod; slot != null; slot = slot.OverriddenMethod)
+                        if (SymbolEqualityComparer.Default.Equals(slot, method))
+                            return candidate;
+            }
+            return null;
+        }
 
         object Visit(SyntaxNode node, int depth)
         {
@@ -40,6 +69,13 @@ static class RoslynAst
             var type = expression == null ? default : model.GetTypeInfo(expression);
             var symbol = model.GetDeclaredSymbol(node) ?? (expression == null ? null : model.GetSymbolInfo(expression).Symbol);
             var constant = expression == null ? default : model.GetConstantValue(expression);
+            var namedType = symbol as INamedTypeSymbol;
+            var local = symbol as ILocalSymbol;
+            var dispatch = node is InvocationExpressionSyntax && symbol is IMethodSymbol call &&
+                !call.IsStatic && !call.IsGenericMethod && call.Parameters.Length == 0 && concreteTypes.Length <= 64
+                ? concreteTypes.Select(type => (type, method: Implementation(type, call)))
+                    .Where(item => item.method != null).ToDictionary(item => Signature(item.type), item => Signature(item.method!))
+                : null;
             return new
             {
                 kind = node.Kind().ToString(),
@@ -48,8 +84,23 @@ static class RoslynAst
                 type = type.Type?.ToDisplayString(),
                 converted_type = type.ConvertedType?.ToDisplayString(),
                 literal = constant.HasValue ? constant.Value : null,
+                has_directives = node.ContainsDirectives,
                 name = symbol?.Name,
                 binding_kind = symbol?.Kind.ToString(),
+                local_type = local?.Type.ToDisplayString(),
+                local_id = local?.Locations.FirstOrDefault()?.SourceSpan.Start,
+                declared_type = namedType == null ? null : Signature(namedType),
+                base_type = namedType?.BaseType?.ToDisplayString(),
+                interfaces = namedType?.Interfaces.Select(Signature).ToArray(),
+                instance_method = symbol is IMethodSymbol instance && !instance.IsStatic,
+                abstract_method = symbol is IMethodSymbol abstractMethod && abstractMethod.IsAbstract,
+                dispatch,
+                is_entry = entry != null && SymbolEqualityComparer.Default.Equals(entry, symbol),
+                console_print = symbol is IMethodSymbol method && method.IsStatic &&
+                    method.ContainingType.ToDisplayString() == "System.Console" &&
+                    method.Name is "Write" or "WriteLine" &&
+                    method.Parameters.All(parameter => parameter.Type.SpecialType is
+                        SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_Boolean),
                 signature = symbol?.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
                 children = node.ChildNodes().Select(child => Visit(child, depth + 1)).ToArray()
             };

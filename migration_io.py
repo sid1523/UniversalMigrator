@@ -17,20 +17,33 @@ def is_linked(info):
     )
 
 
-def read_bounded_text(path, limit):
-    """Bound the actual bytes read, not only the initial file stat."""
-    path = Path(path)
-    if not path.is_file():
-        raise Unsupported(f'expected a regular input file: {path.name}')
-    with path.open('rb') as stream:
+def read_bounded_bytes(path, limit=16 * 1024 * 1024, *, reject_links=False, error_cls=Unsupported):
+    """Bound the actual bytes read, optionally rejecting symlinks/junctions."""
+    raw_path = Path(path)
+    if reject_links:
+        try:
+            st = raw_path.lstat()
+        except OSError as exc:
+            raise error_cls(f'expected a regular unlinked input file: {raw_path.name}') from exc
+        if is_linked(st):
+            raise error_cls(f'linked input file is rejected: {raw_path.name}')
+    if not raw_path.is_file():
+        raise error_cls(f'expected a regular input file: {raw_path.name}')
+    with raw_path.open('rb') as stream:
         data = stream.read(limit + 1)
     if len(data) > limit:
-        raise Unsupported(f'input exceeds {limit} byte size bound: {path.name}')
+        raise error_cls(f'input exceeds {limit} byte size bound: {raw_path.name}')
+    return data
+
+
+def read_bounded_text(path, limit, *, reject_links=False):
+    """Bound the actual bytes read, not only the initial file stat."""
+    data = read_bounded_bytes(path, limit, reject_links=reject_links)
     return data.decode('utf-8-sig').replace('\r\n','\n').replace('\r','\n')
 
 
-def load_manifest(path):
-    return parse_manifest(path.read_text(encoding='utf-8-sig'))
+def load_manifest(path, limit=32 * 1024 * 1024):
+    return parse_manifest(read_bounded_text(path, limit))
 
 
 def parse_manifest(text):

@@ -10,11 +10,12 @@ from advanced import require
 from migration_io import is_linked, source_path
 from project import MODULE_NAME
 from repository_engine.engine import analyze
-from repository_engine.inventory import role, system
+from repository_engine.inventory import SKIP as _INVENTORY_SKIP, role, system
 from workspace import (SUFFIX, _migrate_workspace, native_include_dirs, package_initializers, python_imports,
                        read_unit, rust_module_files)
 
 LANGUAGE_BY_SUFFIX = {suffix: lang for lang, suffixes in SUFFIX.items() for suffix in suffixes}
+_DEFINE_INT_RE = re.compile(r'[+-]?(?:0|[1-9][0-9]*)')
 
 
 def _source_root(root):
@@ -57,18 +58,31 @@ def _find_entry(units, lang):
 
 
 def _source_files(root):
+    skip = _INVENTORY_SKIP | {'build', 'target'}
     for base, dirs, names in os.walk(root, onerror=_walk_error, followlinks=False):
         base = Path(base)
-        dirs[:] = sorted(name for name in dirs if name not in {'.git', '__pycache__'})
-        for name in dirs:
-            require(not is_linked((base / name).lstat()), f'linked directory unsupported: {name}')
+        kept = []
+        for name in sorted(dirs):
+            if name in skip:
+                continue
+            rel_dir = (base / name).relative_to(root)
+            if is_linked((base / name).lstat()):
+                if role(rel_dir / '_probe', system(rel_dir)) == 'production-candidate':
+                    require(False, f'linked directory unsupported: {name}')
+                continue
+            kept.append(name)
+        dirs[:] = kept
         for filename in sorted(names):
             path = base / filename
             language = LANGUAGE_BY_SUFFIX.get(path.suffix)
             if language is None:
                 continue
-            require(not is_linked(path.lstat()) and path.is_file(), f'source must be a regular non-linked file: {filename}')
-            yield path.relative_to(root), language
+            relative = path.relative_to(root)
+            if is_linked(path.lstat()) or not path.is_file():
+                if role(relative, system(relative)) == 'production-candidate':
+                    require(False, f'source must be a regular non-linked file: {filename}')
+                continue
+            yield relative, language
 
 
 def _production_scope(root, paths, lang, entry):
@@ -107,7 +121,7 @@ def _production_scope(root, paths, lang, entry):
         if graph.nodes[target].get('target_type') == 'entry-candidate':
             continue
         entries = {path for path in sources if files[path] == lang and
-                   graph.nodes['file:' + path].get('entry_candidate')}
+                   graph.nodes.get('file:' + path, {}).get('entry_candidate')}
         if explicit is not None:
             selected = explicit in entries
         else:
@@ -216,8 +230,9 @@ def _java_dependencies(root, files, chosen):
 
 def _python_main_guard(path):
     try:
-        tree = ast.parse(path.read_bytes())
-    except (SyntaxError, ValueError, RecursionError):
+        from migration_io import read_bounded_bytes
+        tree = ast.parse(read_bounded_bytes(path, 16 * 1024 * 1024, error_cls=ValueError))
+    except (SyntaxError, ValueError, RecursionError, OSError):
         return False
     for statement in tree.body:
         if not isinstance(statement, ast.If) or not isinstance(statement.test, ast.Compare):
@@ -251,7 +266,7 @@ def _native_unit(root, relative, lang, headers, directories):
         for define in context.defines:
             name, has_value, value = define.partition('=')
             value = value if has_value else '1'
-            require(re.fullmatch(r'[+-]?(?:0|[1-9][0-9]*)', value),
+            require(_DEFINE_INT_RE.fullmatch(value),
                     f'{relative}: unsupported portable build definition {define!r}')
             replacement = (value[0], value[1:]) if value.startswith(('-', '+')) else (value,)
             require(name not in macros or macros[name] == replacement,

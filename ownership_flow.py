@@ -49,8 +49,11 @@ def analyze(blocks, entry, *, state_limit=10000):
                 if e.op=='alloc':
                     if not e.dest or not e.site or e.site in ('@null','@unknown') or not e.family: raise s.SemanticError('OWNERSHIP_EVENT_INVALID',repr(e))
                     if e.site in a:
-                        # Site abstraction cannot distinguish old dangling aliases from a new generation.
-                        issue(name,i,'ALLOCATION_SITE_REVISITED',e.site); incomplete=True; continue
+                        surviving_alias = any(pointer != e.dest and target == e.site for pointer,target in p.items())
+                        if a[e.site][1] != 'freed' or surviving_alias:
+                            # A new generation must not share a site with a live object or a dangling alias.
+                            issue(name,i,'ALLOCATION_SITE_REVISITED',e.site); incomplete=True; continue
+                        del a[e.site]
                     # Allocation can fail: both success and null paths must be explored.
                     pn={**p,e.dest:'@null'}
                     for k,(_,status) in a.items():
@@ -98,4 +101,4 @@ def analyze(blocks, entry, *, state_limit=10000):
             else:
                 for successor in sorted(set(block.successors)): work.append((successor,st))
     diagnostics=[{'block':b,'event':i,'code':c,'detail':d} for b,i,c,d in sorted(issues)]
-    return {'status':'MANUAL_REVIEW_REQUIRED' if issues or incomplete or not terminal else 'NO_ISSUE_IN_MODELED_EVENTS','states_explored':len(seen),'terminal_states':terminal,'visited_blocks':sorted(visited),'complete_state_exploration':not incomplete,'diagnostics':diagnostics,'emission_authorized':False,'limitations':['input CFG must contain every relevant pointer operation and branch constraint','no pointer arithmetic, field-sensitive aliasing, concurrency, realloc, destructor or interprocedural extraction','allocation failure paths included, site reuse rejected','no ownership equivalence proof']}
+    return {'status':'MANUAL_REVIEW_REQUIRED' if issues or incomplete or not terminal else 'NO_ISSUE_IN_MODELED_EVENTS','states_explored':len(seen),'terminal_states':terminal,'visited_blocks':sorted(visited),'complete_state_exploration':not incomplete,'diagnostics':diagnostics,'emission_authorized':False,'limitations':['input CFG must contain every relevant pointer operation and branch constraint','no pointer arithmetic, field-sensitive aliasing, concurrency, realloc, destructor or interprocedural extraction','site reuse requires deallocation and no surviving aliases, including on allocation failure','no ownership equivalence proof']}

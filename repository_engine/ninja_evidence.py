@@ -6,6 +6,7 @@ trusted-only because Ninja can read included files outside the repository.
 """
 from pathlib import Path
 import hashlib
+import os
 import re
 import shlex
 import shutil
@@ -14,6 +15,7 @@ from .trusted_tools import run as run_tool
 from .evaluated import begin, commit, ensure_capacity, seq, stable, string
 
 SCHEMA='repository-ninja-inputs-v1'
+_VERSION_RE = re.compile(r'(\d+)\.(\d+)')
 
 
 def _path(value):
@@ -36,15 +38,22 @@ def collect(root, build_dir, targets, *, trusted=False, timeout=15):
         if result.returncode: raise ValueError('Ninja observation rejected: '+result.stderr[:8000].decode(errors='replace'))
         return result.stdout.decode('utf-8')
     version=run(['--version']).strip(); records=[]
-    match = re.match(r'(\d+)\.(\d+)', version)
+    match = _VERSION_RE.match(version)
     if not match or tuple(map(int, match.groups())) < (1, 12):
         raise ValueError('Ninja input observations require Ninja 1.12 or newer')
     for target in sorted(targets):
         inputs=[]
         for line in run(['-t','inputs',_path(target)]).splitlines():
-            parts=shlex.split(line,posix=True)
-            if len(parts)!=1: raise ValueError('unexpected Ninja input line')
-            inputs.append(_path(parts[0]))
+            if not line: continue
+            if os.name == 'nt':
+                item = line.strip()
+                if len(item) >= 2 and item[0] == item[-1] and item[0] in ('"', "'"):
+                    item = item[1:-1]
+                inputs.append(_path(item))
+            else:
+                parts=shlex.split(line,posix=True)
+                if len(parts)!=1: raise ValueError('unexpected Ninja input line')
+                inputs.append(_path(parts[0]))
         if len(inputs)>100000: raise ValueError('Ninja input count budget')
         records.append({'target':target,'inputs':sorted(set(inputs))})
     if hashlib.sha256(read_regular(manifest,8*1024*1024)).hexdigest()!=digest: raise ValueError('Ninja manifest changed')

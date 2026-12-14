@@ -184,6 +184,10 @@ def compile_objects(artifacts, *, source, signed_wrap=False, include_dirs=(), de
             linking.extend([[cxx,'-std=c++20','-c','migrated.cpp','-o','migrated.o'],
                             [cxx,'-shared' if os.name=='nt' else '-r','retained.o','migrated.o','-o',
                              'mixed.dll' if os.name=='nt' else 'mixed.o']])
+        elif os.name == 'nt':
+            # Match the DLL link contract on Windows so baseline checks do not
+            # silently pass with unresolved externals that later fail linking.
+            linking.append([cc, *c_target, '-shared', 'retained.o', '-o', 'mixed.dll'])
         commands = [[cc,*c_target,'-std=c17',*flags,'-c','retained.c','-o','retained.o'],*linking]
         for command in commands:
             result = subprocess.run(command,cwd=tmp,capture_output=True,timeout=timeout)
@@ -238,10 +242,33 @@ def automatic(path, *, trusted=False, signed_wrap=False, include_dirs=(), define
     result = None
     components = dependency_components(graph)
     ordered = [component['members'] for component in components]
-    pending=ordered
+    pending = ordered
+    if len(ordered) > 1:
+        # A fully supported unit needs just one extraction and lowering.
+        # Keep the component order for build bisection and rejection evidence.
+        names = [name for group in ordered for name in group]
+        try:
+            result = _generate(unit, names, **opts)
+        except ValueError:
+            pass
+        else:
+            selected = names
+            accepted = [tuple(group) for group in ordered]
+            pending = []
+    failed_names = set()
     while pending:
         retry=[]
+        progressed = False
         for group in pending:
+            group_set = set(group)
+            blocked_deps = sorted({callee_name for name in group for callee_name in graph[name]
+                                   if callee_name not in group_set and callee_name in failed_names})
+            if blocked_deps:
+                reason = 'blocked by rejected callee(s): ' + ', '.join(blocked_deps)
+                for name in group:
+                    rejected[name] = reason
+                failed_names.update(group)
+                continue
             try:
                 candidate=_generate(unit,selected+list(group),**opts)
             except ValueError as error:
@@ -250,8 +277,11 @@ def automatic(path, *, trusted=False, signed_wrap=False, include_dirs=(), define
             else:
                 selected.extend(group); result=candidate
                 accepted.append(tuple(group))
+                progressed = True
                 for name in group: rejected.pop(name,None)
-        if len(retry)==len(pending): break
+        if not progressed:
+            failed_names.update(name for group in retry for name in group)
+            break
         pending=retry
     if result is None:
         raise ValueError('no eligible independent scalar functions: '+str(rejected))
@@ -267,6 +297,8 @@ def automatic(path, *, trusted=False, signed_wrap=False, include_dirs=(), define
             return results[groups][2]['status'] == 'OBJECTS_LINKED'
         prefix = tuple(accepted)
         if not verify(prefix):
+            if not verify(()):
+                raise ValueError(f'baseline retained C unit failed host build check: {results[()][2]}')
             length, group = bisect_failure(accepted,verify)
             if not length:
                 raise ValueError(f'first migration group {group} rejected by the build: {results[(group,)][2]}')

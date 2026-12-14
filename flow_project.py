@@ -6,8 +6,16 @@ import rust_flow
 import semantic_core as semantic
 
 
-def migrate(root, config, destination, *, trusted=False, compile_target=False, allow_uncompiled_rust=False, smt_optimize=False):
+def migrate(root, config, destination, *, trusted=False, compile_target=False, allow_uncompiled_rust=False, smt_optimize=False, ruler_rules=None):
     root, destination = project.project_paths(root, destination, trusted=trusted)
+    extra_rules = ()
+    if ruler_rules is not None:
+        if not smt_optimize:
+            raise semantic.SemanticError('SMT_OPTIMIZE_REQUIRED', '--ruler-rules requires --smt-optimize')
+        from pathlib import Path
+        from compiler_pipeline.egraph import load_ruler_rules
+        from repository_engine.inventory import read_manifest
+        extra_rules = load_ruler_rules(read_manifest(Path(ruler_rules), 4 * 1024 * 1024))
     target, selections = project.configuration(config)
     functions = []
     contexts = []
@@ -43,7 +51,7 @@ def migrate(root, config, destination, *, trusted=False, compile_target=False, a
                               linked_selectors=linked_selectors,source_interfaces=interfaces,**options))
 
     program = flow_engine.Program(tuple(functions))
-    report = flow_engine.lower(program, target, smt_optimize=smt_optimize)
+    report = flow_engine.lower(program, target, smt_optimize=smt_optimize, extra_rules=extra_rules)
     code = report.pop('code')
     report['build_contexts'] = contexts
     report['source_symbols'] = {name:{'qualified':value['symbol'],'mangled':value['mangled']}

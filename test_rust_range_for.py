@@ -1,5 +1,4 @@
 """Focused Rust bounded range-for migration regressions."""
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -120,8 +119,9 @@ class RustRangeForTests(unittest.TestCase):
     def test_ranges_compile_and_match_on_native_rust_and_cross_targets(self):
         for target in ('python', 'c', 'cpp', 'java', 'rust'):
             with self.subTest(target=target):
-                if target == 'rust' and not shutil.which('rustc'):
-                    self.skipTest('rustc unavailable')
+                from compiler_pipeline.native_tools import rust_linker_available
+                if target == 'rust' and not rust_linker_available():
+                    self.skipTest('rustc native linker unavailable')
                 self.assertEqual(run_target(target, SOURCE), EXPECTED)
 
     def test_unsupported_iterator_patterns_and_open_ranges_are_diagnostic(self):

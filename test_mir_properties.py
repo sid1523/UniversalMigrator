@@ -32,6 +32,41 @@ def reachable(graph, start):
 
 
 class MIRProperties(unittest.TestCase):
+    def test_lowering_uses_mir_reachability_for_loop_steps(self):
+        from flow_engine import Call, Program, lower
+
+        typ = core.IntegerType(32, False)
+        span = core.Span('source.c', 0, 1)
+        one = Value(core.Expr('literal', typ, value=1))
+        unresolved = Value(core.Expr('parameter', typ, value='v4call1'),
+                           (Call('v4call1', 'absent', 'unsigned int (void)', (), typ),))
+        initialize = Statement('let', span, 'x', typ, one)
+        step = Statement('assign', span, 'x', typ, unresolved)
+        loop = Statement('while', span, value=one, body=(Statement('break', span),), step=(step,))
+        result = Statement('return', span, value=Value(core.Expr('parameter', typ, value='x')))
+        function = Function('run', 'unsigned int (void)', (), typ, (initialize, loop, result),
+                            core.SemanticProfile('c'), span, '')
+        report = lower(Program((function,)), core.SemanticProfile('cpp'))
+        self.assertEqual(report['call_graph'], {'run': []})
+        self.assertNotIn('absent', report['code'])
+
+    def test_lowering_reuses_validated_cfg_for_loop_ranges(self):
+        from flow_engine import Program, lower
+
+        typ = core.IntegerType(32, False)
+        span = core.Span('source.c', 0, 1)
+        value = Value(core.Expr('literal', typ, value=1))
+        loop = Statement('while', span, value=value, body=(Statement('break', span),))
+        function = Function('f', 'unsigned int (void)', (), typ,
+                            (loop, Statement('return', span, value=value)),
+                            core.SemanticProfile('c'), span, '')
+        program = Program((function,))
+        with patch.object(mir, 'cfg', wraps=mir.cfg) as cfg:
+            report = lower(program, core.SemanticProfile('cpp'))
+        self.assertEqual(cfg.call_count, 1)
+        self.assertIn('while', report['code'])
+        self.assertEqual(report['analysis']['mir'], mir.summarize(program))
+
     def test_mir_version_and_legacy_derivation(self):
         from flow_engine import Program
 
@@ -81,12 +116,14 @@ class MIRProperties(unittest.TestCase):
 
                 with self.subTest(graph=graph, unsupported=unsupported), patch(
                     'flow_engine.prepare_clang_unit', return_value=unit
-                ), patch.object(mixed, '_generate', side_effect=generate):
+                ), patch.object(mixed, '_generate', side_effect=generate) as generate_candidate:
                     if not expected:
                         with self.assertRaisesRegex(ValueError, 'no eligible'):
                             mixed.automatic('unused.c', trusted=True)
                         continue
                     _, report = mixed.automatic('unused.c', trusted=True)
+                    if not unsupported:
+                        generate_candidate.assert_called_once()
                     selection = report['automatic_selection']
                     self.assertEqual(set(selection['selected']), expected)
                     groups = selection['dependency_groups']

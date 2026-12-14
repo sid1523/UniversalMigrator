@@ -13,6 +13,9 @@ from migration_io import json_bytes, write_new_file
 
 SCALAR = frozenset(('add','sub','mul','sdiv','udiv','srem','urem','shl','lshr','ashr','and','or','xor',
                     'icmp','select','phi','br','ret','switch','zext','sext','trunc','freeze','unreachable'))
+_LLVM_SYM_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+_LLVM_INT_TY_RE = re.compile(r'i[0-9]+')
+_LLVM_ATTR_SUFFIX_RE = re.compile(r' #\d+ \{$')
 
 
 def _compile(source, language, directory, label, timeout):
@@ -38,7 +41,7 @@ def _compile(source, language, directory, label, timeout):
 
 
 def _signature(module, symbol, llvm):
-    if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',symbol):
+    if not _LLVM_SYM_RE.fullmatch(symbol):
         raise ValueError('expected one unmangled C ABI symbol')
     target = llvm.Target.from_triple(module.triple).create_target_machine()
     with llvm.create_pass_builder(target,llvm.PipelineTuningOptions(2)) as builder:
@@ -51,7 +54,7 @@ def _signature(module, symbol, llvm):
     if function.is_declaration:
         raise ValueError(f'missing LLVM definition: {symbol}')
     ftype = function.global_value_type
-    if ftype.is_function_vararg or any(not re.fullmatch(r'i[0-9]+',str(t)) for t in
+    if ftype.is_function_vararg or any(not _LLVM_INT_TY_RE.fullmatch(str(t)) for t in
                                       (*ftype.get_function_parameters(),ftype.get_function_return())):
         raise ValueError('LLVM comparison requires an integer-only scalar interface')
     for number,arg in enumerate(function.arguments):
@@ -65,7 +68,7 @@ def _signature(module, symbol, llvm):
                 inst.name = f'um_value_{number}_{index}'
     text = str(function).splitlines()
     header = next(line for line in text if line.startswith('define '))
-    header = re.sub(r' #\d+ \{$',' {',header).replace('@'+symbol+'(', '@selected(')
+    header = _LLVM_ATTR_SUFFIX_RE.sub(' {',header).replace('@'+symbol+'(', '@selected(')
     instructions = [header]
     for block in function.blocks:
         instructions.append(block.name + ':')

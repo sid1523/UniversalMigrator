@@ -6,7 +6,7 @@ import sys
 import unittest
 import pytest
 from migrator import LANGS, translate, translate_legacy, Unsupported
-from test_migrator import execute, available
+from test_migrator import execute, execute_many, available
 from test_capability_expansion import java_main
 from portable_regex import compile_fullmatch
 from rich import translate_modules
@@ -130,12 +130,19 @@ System.out.println(b ? n : 0); System.out.println(a); System.out.println(!b);'''
 
 class RoundTwo(unittest.TestCase):
     def differential(self, source, **opts):
-        expected = execute('python', source)
+        jobs = [('ref', 'python', source)]
         for target in LANGS:
             with self.subTest(target=target):
                 code = translate_legacy(source, 'python', target, **opts)
                 self.assertEqual(code, translate_legacy(source, 'python', target, **opts))
-                if available(target): self.assertEqual(execute(target, code), expected)
+                if available(target):
+                    jobs.append((target, target, code))
+        results = execute_many(jobs)
+        expected = results['ref']
+        for target, actual in results.items():
+            if target != 'ref':
+                with self.subTest(target=target):
+                    self.assertEqual(actual, expected)
     def test_library(self): self.differential(LIBRARY, rich=True)
     def test_files_csv(self): self.differential(FILES, rich=True)
 
@@ -185,10 +192,15 @@ print(product([-9223372036854775808, 1]))
             with self.subTest(body=body), self.assertRaises(Unsupported): translate(java_main(body),'java','python')
     def test_linked_library_and_optimization(self):
         sources = {'main':'from util import get\nprint(get(12))\n', 'util':'import math\ndef get(x: int) -> int:\n    return math.gcd(x, 8)\n'}
+        jobs = []
         for target in LANGS:
             for optimize in (False, True):
                 code = translate_modules(sources,'main',target,optimize_ir=optimize)
-                if available(target): self.assertEqual(execute(target,code),'4\n')
+                if available(target):
+                    jobs.append(((target, optimize), target, code))
+        for (target, optimize), actual in execute_many(jobs).items():
+            with self.subTest(target=target, optimize=optimize):
+                self.assertEqual(actual, '4\n')
         with self.assertRaises(Unsupported): translate_modules({'main':'import math\nprint(math.gcd(1,2))\n','math':'def gcd(x: int,y: int) -> int:\n    return x\n'},'main','python')
 
 if __name__ == '__main__': unittest.main()

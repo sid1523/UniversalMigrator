@@ -4,12 +4,18 @@ The target remains lossless source -> HIR -> MIR -> LIR -> target lowering -> ve
 
 | Layer | Actual boundary |
 |---|---|
-| Source | Clang AST, narrow native/Rust parsers, javac attributed trees for strict Java-to-Python, and explicit Roslyn inspection. |
+| Source | Clang AST, narrow native/Rust parsers, and compiler-attributed javac and Roslyn trees for strict managed console programs. |
 | HIR | Typed scalar/native structured flow and explicit source profiles. Legacy object/reference/managed engines remain separate. |
-| MIR | Validated scalar CFG/SSA, conservative interval fixed point, call dependency graph, bounded expression e-graph. Actual LLVM analyses on separate compiler-generated IR. General memory/ownership/effects and exception edges not unified. |
-| LIR | Existing native type and arithmetic lowering, separate compiler-generated LLVM inspection, experimental MLIR textual preview. No common authoritative emission LIR. |
-| Lowering | Strict native scalar/flow and narrow Java-to-Python; selected mixed C/C++ wrapper migration. No automatic unproven fallback. |
-| Verification | Hash domains, native compilation and finite differential checks, Z3 total-expression checks; no general equivalence proof. |
+| MIR | Validated minimal-IDF scalar CFG/SSA (`scalar-mir-v1`) plus `scalar-mir-v2` (explicit external effects, exceptional CFG edges, and ownership annotations), conservative interval fixed point with parameter bounds, call dependency graph, and bounded expression e-graph with Ruler rule ingestion. Actual LLVM analyses run on separate compiler-generated IR. |
+| LIR | Existing native type and arithmetic lowering, separate compiler-generated LLVM inspection, interval-aware LLVM IR and MLIR (`func`/`arith`/`cf`) export with CFG-branching `select`. No common authoritative emission LIR yet. |
+| Lowering | Strict native scalar/flow, shared Java and C# scalar emission to Python, safe Rust for local C allocations (direct `Option<Box<[c_int]>>` for single-owner sites and indexed storage for aliased sites), and selected mixed C/C++ wrapper migration. |
+| Verification | Hash domains, native compilation and finite differential checks, Z3 total-expression checks, and signed certificates replaying `finite_proof`, `affine_proof`, `native_finite_proof`, `smt_proof`, and `semantic_artifact` digests; no general whole-program equivalence proof. |
+
+## Known Gaps
+
+- The portable Python frontend, typed program and emitter live in `universal_migrator/` with `rich.py` as an in-repo compatibility shim (excluded from built wheels). Native and portable lowering still use separate IR models.
+- `scalar-mir-v2` validates external effect contracts, exceptional edges, and ownership annotations, but end-to-end interprocedural heap/exception lowering across all frontends remains future work.
+- Certificate verification checks the supplied Ed25519 key, referenced artifact bytes, optional signed `semantic_artifact` digest, and replayed `finite_proof`/`affine_proof`/`native_finite_proof`/`smt_proof` claims; claims without attached proof artifacts remain signer attestations.
 
 ## v0.12 milestone inventory
 
@@ -29,10 +35,10 @@ The target remains lossless source -> HIR -> MIR -> LIR -> target lowering -> ve
 | Effect system | Restricted metadata; no full effect contracts or tracking. |
 | SMT translation validation | Z3 total-expression disequality checks; no whole-program validation. |
 | E-graphs/equality saturation | Bounded typed congruence closure and cost extraction, optional SMT gating. |
-| Counterexample-guided refinement | Counterexamples returned; automatic refinement of rules remains pending. |
+| Counterexample-guided refinement | Ruler can restrict candidate rules to domains that Z3 proves. |
 | Semantic dependency graphs | Native scalar function fingerprints/closure; no large-project orchestration. |
 | Language-specific profiles | Existing native integer profiles and narrow Java integer contract; managed and object semantics incomplete. |
-| Compiler-backed Java and C# | Strict Java-to-Python lowers javac trees directly. C# Roslyn inspection and the compiler-checked managed command are explicit and require the .NET 10 SDK. |
+| Compiler-backed Java and C# | Strict Java and C# console programs lower through a shared scalar IR to Python. Roslyn inspection and C# lowering require the .NET 10 SDK. |
 | Library/dependency mappings | Eight declarative native rules, two executable; LLVM libcall analysis independent. No universal dependency registry. |
 | Incremental migration via FFI | Explicit mixed C/C++ body replacement with retained source and C ABI wrappers, compiled and executed on selected examples. No automatic arbitrary-repository FFI or safe Rust inference. |
 | Ten real repositories | Not achieved. Two small installed selected-function probes matched; one is a four-line CMake toolchain control. |
@@ -79,7 +85,7 @@ entry point uses explicit operation-specific bindings and type contracts. See
 - Scalar and flow Rust extraction share type checking of the parsed source
   snapshot. Native build and differential verification use the same profile
   flags and pointer-width criterion.
-- MIR summary construction uses one CFG per function for SSA and call edges.
+- MIR summary construction uses one CFG per function for SSA, call edges, and the loop block identities used by native lowering.
   Invalidation follows callers in the union of the old and new dependency
   graphs, which covers removed functions and changed edges.
 - Repository evidence readers share bounded manifest parsing. Each caller

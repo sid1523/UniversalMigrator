@@ -59,4 +59,14 @@ def main(argv=None):
         try:certify(l,r,d,**opts);out.append({'case':n,'status':'fail'})
         except Unsupported as e:out.append({'case':n,'status':'pass','diagnostic':str(e)})
     save_test_report(report_destination, out);print({s:sum(r['status']==s for r in out) for s in ('pass','fail')});[print(r) for r in out if r['status']=='fail'];return int(any(r['status']=='fail' for r in out))
+
+
+import unittest as _unittest
+
+
+class FiniteDomainProofTests(_unittest.TestCase):
+    def test_finite_domain_proofs(self):
+        self.assertEqual(main([]), 0)
+
+
 if __name__=='__main__':sys.exit(main())

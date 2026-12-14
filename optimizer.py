@@ -1,5 +1,17 @@
 """Conservative source-aware folding; never evaluate a trapping constant at compile time."""
+import operator
+
 LO,HI=-(1<<63),(1<<63)-1
+_BINARY_TO_FOLD = {'+': 'add', '-': 'sub', '*': 'mul', '//': 'div', '%': 'mod'}
+_TYPED_ARITH_OPS = frozenset(('+', '-', '*', '//', '%', 'tdiv', 'tmod'))
+_CMP_OPS = {
+    '==': operator.eq,
+    '!=': operator.ne,
+    '<': operator.lt,
+    '<=': operator.le,
+    '>': operator.gt,
+    '>=': operator.ge,
+}
 
 def fold(n):
     k=n[0]
@@ -43,7 +55,7 @@ def block(stmts):
             c=fold(n[1]);
             if c!=('bool',False):out.append((k,c,block(n[2])))
         else:out.append(n)
-        if k=='return':break
+        if k in ('return', 'return_void'):break
     return out
 
 def optimize(ir):
@@ -56,6 +68,18 @@ def fold_typed(e):
     if k=='call':return (k,e[1],tuple(fold_typed(a) for a in e[2]))
     if k in ('cli_arg', 'file_size', 'float_to_int', 'int_to_float', 'parse_python_i64'):
         return k, fold_typed(e[1])
+    if k == 'text':
+        return (k, e[1], fold_typed(e[2]))
+    if k == 'narrow_i32':
+        a = fold_typed(e[1])
+        if a[0] == 'literal' and a[1] == 'int' and -(1 << 31) <= a[2] < (1 << 31):
+            return ('literal', 'int32', a[2])
+        return (k, a)
+    if k == 'widen_i32':
+        a = fold_typed(e[1])
+        if a[0] == 'literal' and a[1] == 'int32':
+            return ('literal', 'int', a[2])
+        return (k, a)
     if k=='intrinsic':return (k,e[1],e[2],tuple(fold_typed(a) for a in e[3]))
     if k in ('portable_op','library_op','file_op'):return (k,e[1],tuple(fold_typed(a) for a in e[2]),*e[3:])
     if k=='list':return (k,tuple(fold_typed(a) for a in e[1]))
@@ -84,8 +108,11 @@ def fold_typed(e):
         return ('literal','bool',a[2]==b[2]) if a[0]==b[0]=='literal' and a[1]==b[1]=='str' else (k,a,b)
     if k=='string_replace':
         value,old,new=map(fold_typed,e[1:])
-        if value[0]==old[0]==new[0]=='literal' and value[1]==old[1]==new[1]=='str':
-            return ('literal','str',value[2].replace(old[2],new[2]))
+        if value[0]==old[0]==new[0]=='literal' and value[1]==old[1]==new[1]=='str' and old[2]:
+            count = value[2].count(old[2])
+            projected = len(value[2]) + count * (len(new[2]) - len(old[2]))
+            if projected <= 65536:
+                return ('literal','str',value[2].replace(old[2],new[2]))
         return (k,value,old,new)
     if k in ('string_contains','string_starts_with','string_ends_with','string_index_of','string_last_index_of'):
         a,b=map(fold_typed,e[1:])
@@ -98,29 +125,34 @@ def fold_typed(e):
             result=-1 if index<0 else len(left[:index].encode('utf-16-le','surrogatepass'))//2
             return ('literal','int',result)
         return (k,a,b)
-    if k=='unary':
+    if k in ('unary', 'checked_unary'):
         _,op,t,a=e;a=fold_typed(a)
         if a[0]=='literal':
             if op=='not':return ('literal','bool',not a[2])
             if t=='int' and LO<=-a[2]<=HI:return ('literal','int',-a[2])
+            if k=='checked_unary' and t=='int32' and -(1<<31)<=-a[2]<(1<<31):return ('literal','int32',-a[2])
         return (k,op,t,a)
     if k=='conditional':
         _,condition,yes,no=e;condition=fold_typed(condition)
         if condition[0]=='literal' and condition[1]=='bool':return fold_typed(yes if condition[2] else no)
         return (k,condition,fold_typed(yes),fold_typed(no))
-    if k=='binary':
+    if k in ('binary', 'checked_binary'):
         _,op,t,a,b=e;a=fold_typed(a)
         if op in ('and','or') and a[0]=='literal':
             if (op=='and' and not a[2]) or (op=='or' and a[2]):return a
             return fold_typed(b)
         b=fold_typed(b);out=(k,op,t,a,b)
         if a[0]!='literal' or b[0]!='literal':return out
-        if t=='int' and op in ('+','-','*','//','%','tdiv','tmod'):
-            result=fold(({'+':'add','-':'sub','*':'mul','//':'div','%':'mod'}.get(op,op),('lit',a[2]),('lit',b[2])))
+        if t=='int' and op in _TYPED_ARITH_OPS:
+            result=fold((_BINARY_TO_FOLD.get(op,op),('lit',a[2]),('lit',b[2])))
             if result[0]=='lit':return ('literal','int',result[1])
-        if t in ('int','bool','str') and op in ('==','!=','<','<=','>','>='):
-            import operator
-            return ('literal','bool',{'==':operator.eq,'!=':operator.ne,'<':operator.lt,'<=':operator.le,'>':operator.gt,'>=':operator.ge}[op](a[2],b[2]))
+        if t in ('int','bool','str'):
+            cmp_fn = _CMP_OPS.get(op)
+            if cmp_fn is not None:
+                # UTF-16 (Java/C#) and Unicode scalar (Python/Rust) ordering diverge above U+FFFF.
+                if t == 'str' and op not in ('==', '!=') and not (a[2].isascii() and b[2].isascii()):
+                    return out
+                return ('literal','bool',cmp_fn(a[2],b[2]))
         return out
     return e
 
@@ -141,8 +173,24 @@ def typed_block(stmts):
             if cond!=('literal','bool',False):out.append((k,cond,typed_block(n[2])))
         elif k=='do_while':out.append((k,fold_typed(n[1]),typed_block(n[2])))
         else:out.append(n)
-        if k=='return':break
+        if k in ('return', 'return_void'):break
     return out
 
+_OPTIMIZED_LIB_BODIES = {}
+
+
 def optimize_typed(ir):
-    ir.funcs=[(n,a,t,typed_block(b)) for n,a,t,b in ir.funcs];ir.main=typed_block(ir.main);return ir
+    out_funcs = []
+    for n, a, t, b in ir.funcs:
+        if n.startswith('10__um_stdlib_'):
+            key = (n, id(b))
+            opt_b = _OPTIMIZED_LIB_BODIES.get(key)
+            if opt_b is None:
+                opt_b = typed_block(b)
+                _OPTIMIZED_LIB_BODIES[key] = opt_b
+            out_funcs.append((n, a, t, opt_b))
+        else:
+            out_funcs.append((n, a, t, typed_block(b)))
+    ir.funcs = out_funcs
+    ir.main = typed_block(ir.main)
+    return ir

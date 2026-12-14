@@ -1,0 +1,615 @@
+"""End-to-end UIR migration pipeline (single-file, multi-file, and repository migration)."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import sys
+from typing import Any
+
+from frontend import Unsupported
+from migration_io import is_linked, json_bytes, read_bounded_bytes
+from universal_migrator.uir.artifacts import check_path, publish, reserve
+from universal_migrator.uir.check import check_target
+from universal_migrator.cache import TRANSLATION_CACHE, content_digest
+from universal_migrator.uir.closure import prune_to_exports, validate_project_calls
+from universal_migrator.uir.emitters import EMITTERS, emit_target
+from universal_migrator.uir.frontends import parse_to_uir
+from universal_migrator.uir.nodes import UIRModule, UIRStmt
+from universal_migrator.uir.optimizer import optimize_uir
+from universal_migrator.uir.typecheck import infer_types
+
+LANGS = tuple(EMITTERS)
+MAX_SOURCE_BYTES = 8 * 1024 * 1024
+MAX_TOTAL_SOURCE_BYTES = 64 * 1024 * 1024
+SKIP_DIRS = frozenset({
+    ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__",
+    ".pytest_cache", ".ruff_cache", ".mypy_cache", "build", "dist", "target", "bin", "obj",
+})
+EXT_BY_LANG = {
+    "python": (".py",),
+    "javascript": (".js", ".mjs"),
+    "typescript": (".ts", ".mts"),
+    "c": (".c", ".h"),
+    "cpp": (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h"),
+    "java": (".java",),
+    "rust": (".rs",),
+    "csharp": (".cs",),
+}
+TARGET_EXT_BY_LANG = {
+    "python": ".py",
+    "javascript": ".mjs",
+    "typescript": ".ts",
+    "c": ".c",
+    "cpp": ".cpp",
+    "java": ".java",
+    "rust": ".rs",
+    "csharp": ".cs",
+}
+OUT_FILE_BY_LANG = {
+    "python": "migrated.py",
+    "javascript": "migrated.mjs",
+    "typescript": "migrated.ts",
+    "c": "migrated.c",
+    "cpp": "migrated.cpp",
+    "java": "Main.java",
+    "rust": "migrated.rs",
+    "csharp": "Program.cs",
+}
+
+
+def _merge_unique(dst: list, seen: dict[str, object], items: list, kind: str) -> None:
+    for item in items:
+        existing = seen.get(item.name)
+        if existing is not None:
+            if existing != item:
+                raise ValueError(f"conflicting duplicate {kind} definition in merge: {item.name}")
+            continue
+        seen[item.name] = item
+        dst.append(item)
+
+
+def merge_modules(modules: list[UIRModule], name: str, source_lang: str) -> UIRModule:
+    merged = UIRModule(name=name, source_lang=source_lang)
+    seen_consts: dict[str, object] = {}
+    seen_enums: dict[str, object] = {}
+    seen_structs: dict[str, object] = {}
+    seen_funcs: dict[str, object] = {}
+    for m in modules:
+        merged.source_files.extend(m.source_files)
+        _merge_unique(merged.constants, seen_consts, m.constants, "constant")
+        _merge_unique(merged.enums, seen_enums, m.enums, "enum")
+        _merge_unique(merged.structs, seen_structs, m.structs, "struct")
+        _merge_unique(merged.functions, seen_funcs, m.functions, "function")
+        merged.main_body.extend(m.main_body)
+        merged.uses_cli |= m.uses_cli
+        merged.uses_files |= m.uses_files
+        merged.uses_math |= m.uses_math
+        merged.uses_regex |= m.uses_regex
+        merged.uses_json |= m.uses_json
+    return merged
+
+
+def migrate_source(
+    source: str,
+    source_lang: str,
+    target_lang: str,
+    *,
+    module_name: str = "module",
+    include_dirs: list[pathlib.Path] | None = None,
+    defines: dict[str, str] | None = None,
+    current_file: pathlib.Path | None = None,
+    include_main: bool = True,
+    optimize: bool = True,
+    use_cache: bool = True,
+) -> str:
+    if len(source.encode("utf-8")) > MAX_SOURCE_BYTES:
+        raise ValueError(f"source exceeds {MAX_SOURCE_BYTES} byte limit")
+
+    def _compute() -> str:
+        mod = parse_to_uir(
+            source,
+            source_lang,
+            module_name=module_name,
+            include_dirs=include_dirs,
+            defines=defines,
+            current_file=current_file,
+        )
+        infer_types(mod)
+        if optimize:
+            optimize_uir(mod)
+        return emit_target(mod, target_lang, include_main=include_main, _infer=False)
+
+    if use_cache and source_lang not in ("javascript", "typescript") and current_file is None and not include_dirs:
+        key_payload = json.dumps(
+            [
+                "uir-pipeline-v2",
+                source_lang,
+                target_lang,
+                module_name,
+                sorted((defines or {}).items()),
+                bool(include_main),
+                bool(optimize),
+            ],
+            separators=(",", ":"),
+        )
+        key = content_digest(source, key_payload)
+        return TRANSLATION_CACHE.get_or_compute(key, _compute)
+    return _compute()
+
+
+def _reader(digests: dict[str, str] | None = None, root: pathlib.Path | None = None):
+    total = 0
+
+    def read(path: pathlib.Path) -> str:
+        nonlocal total
+        if root is not None and not check_path(path).is_relative_to(root):
+            raise ValueError(f"source outside project: {path}")
+        data = read_bounded_bytes(path, MAX_SOURCE_BYTES, reject_links=True, error_cls=ValueError)
+        total += len(data)
+        if total > MAX_TOTAL_SOURCE_BYTES:
+            raise ValueError(f"total source bytes exceed {MAX_TOTAL_SOURCE_BYTES} byte limit")
+        if digests is not None:
+            digests[path.as_posix()] = hashlib.sha256(data).hexdigest()
+        return data.decode("utf-8-sig")
+
+    return read
+
+
+def _select_exports(mod: UIRModule, exports: list[str]) -> UIRModule:
+    selected = prune_to_exports(mod, exports)
+    declarations = [*selected.functions, *selected.constants, *selected.enums, *selected.structs]
+    requested = {s.split(".")[0] for s in exports}
+    if missing := requested.difference(d.name for d in declarations):
+        raise ValueError("missing library export: " + ", ".join(sorted(missing)))
+    for decl in declarations:
+        decl.is_public = decl.name in requested
+    return selected
+
+
+def migrate_project(
+    root: pathlib.Path, entry: str | pathlib.Path, target_lang: str, *,
+    source_lang: str | None = None, include_main: bool = True, optimize: bool = True,
+    exports: list[str] | None = None, source_digests: dict[str, str] | None = None,
+    include_dirs: list[pathlib.Path] | None = None, defines: dict[str, str] | None = None,
+) -> tuple[UIRModule, str]:
+    """Compile a selected local import graph as one self-contained target."""
+    root = check_path(pathlib.Path(root))
+    entry = pathlib.Path(entry)
+    if not root.is_dir() or entry.anchor or ".." in entry.parts:
+        raise ValueError("entry must be a project-relative file")
+    path = check_path(root / entry)
+    lang = source_lang or _detect([path])
+    if path.suffix not in EXT_BY_LANG.get(lang, ()):
+        raise ValueError(f"entry extension does not match {lang}: {entry}")
+    if lang not in ("c", "cpp") and (defines or include_dirs):
+        raise ValueError("preprocessor options require C or C++ input")
+    digests = source_digests if source_digests is not None else {}
+    read = _reader(digests, root)
+    if lang == "python":
+        from universal_migrator.uir.python_project import link_python
+        mod = link_python(root, path, read, exports)
+    elif lang in ("typescript", "javascript"):
+        from universal_migrator.uir.frontends.ecma import link_ecma
+        mod = link_ecma(root, path, read)
+    elif lang in ("java", "csharp", "rust"):
+        from universal_migrator.uir.static_project import link_static
+        mod = link_static(path, lang, read)
+    elif lang in ("c", "cpp"):
+        from universal_migrator.uir.frontends.c_cpp_fe import CCppFrontend
+        includes = [check_path(root / d) for d in (include_dirs or [])]
+        if any(not d.is_relative_to(root) for d in includes):
+            raise ValueError("include directories must be inside the project")
+        mod = CCppFrontend(read(path), lang, path.stem, [*includes, root, root / "include"],
+                           defines, path, read_include=read).parse()
+        mod.source_files = list(digests)
+    else:
+        raise ValueError(f"unsupported project language: {lang}")
+    if exports:
+        mod = _select_exports(mod, exports)
+    if not (mod.main_body or mod.functions or mod.structs or mod.constants or mod.enums):
+        raise ValueError("entry produced no declarations or executable statements")
+    infer_types(mod)
+    validate_project_calls(mod)
+    if optimize:
+        optimize_uir(mod)
+    return mod, emit_target(mod, target_lang, include_main=include_main, _infer=False)
+
+
+def _detect(sources: list[pathlib.Path]) -> str:
+    candidates = {lang for lang, exts in EXT_BY_LANG.items() if all(p.suffix in exts for p in sources)}
+    if len(candidates) != 1:
+        raise ValueError("cannot infer a unique language, specify --from or a project --entry")
+    return candidates.pop()
+
+
+def migrate_files(
+    files: list[pathlib.Path],
+    source_lang: str,
+    target_lang: str,
+    *,
+    module_name: str = "module",
+    include_dirs: list[pathlib.Path] | None = None,
+    defines: dict[str, str] | None = None,
+    include_main: bool = True,
+    exports: list[str] | None = None,
+    extra_main: list[UIRStmt] | None = None,
+    source_digests: dict[str, str] | None = None,
+    optimize: bool = True,
+) -> tuple[UIRModule, str]:
+    if not files:
+        raise ValueError("no matching source files")
+    inc = list(dict.fromkeys([*(include_dirs or []), *(pathlib.Path(f).parent for f in files)]))
+    read = _reader(source_digests)
+    mods: list[UIRModule] = []
+    for f in files:
+        p = pathlib.Path(f)
+        m = parse_to_uir(
+            read(p), source_lang, module_name=p.stem, include_dirs=inc,
+            defines=defines, current_file=p,
+        )
+        m.source_files.append(p.as_posix())
+        mods.append(m)
+    merged = merge_modules(mods, module_name, source_lang)
+    if exports:
+        merged = _select_exports(merged, exports) if not include_main else prune_to_exports(merged, exports)
+    if extra_main:
+        merged.main_body = list(extra_main)
+    infer_types(merged)
+    if optimize:
+        optimize_uir(merged)
+    code = emit_target(merged, target_lang, include_main=include_main, _infer=False)
+    return merged, code
+
+
+def _collect_source_files(sources: list[pathlib.Path], source_lang: str) -> list[pathlib.Path]:
+    exts = EXT_BY_LANG[source_lang]
+    files: list[pathlib.Path] = []
+    for src in sources:
+        if is_linked(src.lstat()):
+            raise ValueError(f"symbolic link source rejected: {src}")
+        if src.is_dir():
+            root_resolved = src.resolve()
+            for dirpath, dirnames, filenames in os.walk(root_resolved, followlinks=False):
+                folder = pathlib.Path(dirpath)
+                kept: list[str] = []
+                for d in sorted(dirnames):
+                    if d in SKIP_DIRS:
+                        continue
+                    dp = folder / d
+                    try:
+                        if not is_linked(dp.lstat()):
+                            kept.append(d)
+                    except OSError:
+                        continue
+                dirnames[:] = kept
+                for name in sorted(filenames):
+                    child = folder / name
+                    if child.suffix not in exts:
+                        continue
+                    try:
+                        if is_linked(child.lstat()) or not child.is_file():
+                            continue
+                        if not child.resolve().is_relative_to(root_resolved):
+                            continue
+                    except OSError:
+                        continue
+                    files.append(child)
+        else:
+            files.append(src)
+    return files
+
+
+def _repo_include_dirs(root: pathlib.Path, files: list[pathlib.Path], extra: list[pathlib.Path] | None) -> list[pathlib.Path]:
+    inc: list[pathlib.Path] = []
+    seen: set[pathlib.Path] = set()
+    candidates = [
+        root,
+        root / "include",
+        root / "src",
+        root / "src" / "include",
+        root / "single_include",
+        *(extra or []),
+        *(f.parent for f in files),
+    ]
+    for cand in candidates:
+        try:
+            res = cand.resolve()
+        except OSError:
+            continue
+        if res not in seen and res.is_dir():
+            seen.add(res)
+            inc.append(res)
+    return inc
+
+
+def _map_repo_output_paths(root: pathlib.Path, files: list[pathlib.Path], target_lang: str) -> dict[pathlib.Path, pathlib.Path]:
+    ext = TARGET_EXT_BY_LANG[target_lang]
+    grouped: dict[tuple[pathlib.Path, str], list[pathlib.Path]] = {}
+    rels: dict[pathlib.Path, pathlib.Path] = {}
+    for f in files:
+        rel = f.resolve().relative_to(root)
+        rels[f] = rel
+        grouped.setdefault((rel.parent, rel.stem), []).append(f)
+
+    out_map: dict[pathlib.Path, pathlib.Path] = {}
+    header_suffixes = {".h", ".hpp", ".hh", ".inl"}
+    for f in files:
+        rel = rels[f]
+        siblings = grouped[(rel.parent, rel.stem)]
+        if len(siblings) == 1:
+            out_map[f] = rel.with_suffix(ext)
+        elif f.suffix.lower() in header_suffixes:
+            tag = f.suffix.lstrip(".").lower()
+            out_map[f] = rel.with_name(f"{rel.stem}_{tag}{ext}")
+        else:
+            non_hdr = [s for s in siblings if s.suffix.lower() not in header_suffixes]
+            if len(non_hdr) == 1:
+                out_map[f] = rel.with_suffix(ext)
+            else:
+                tag = f.suffix.lstrip(".").lower()
+                out_map[f] = rel.with_name(f"{rel.stem}_{tag}{ext}")
+
+    seen_targets: dict[str, pathlib.Path] = {}
+    for f, rel_out in out_map.items():
+        norm = rel_out.as_posix().casefold()
+        prev = seen_targets.get(norm)
+        if prev is not None:
+            raise ValueError(
+                f"output path collision: {rels[prev].as_posix()} and {rels[f].as_posix()} both map to {rel_out.as_posix()}"
+            )
+        seen_targets[norm] = f
+    return out_map
+
+
+def migrate_file_to_uir_result(
+    file_path: pathlib.Path,
+    source_lang: str,
+    target_lang: str,
+    *,
+    include_dirs: list[pathlib.Path] | None = None,
+    defines: dict[str, str] | None = None,
+    include_main: bool = True,
+    optimize: bool = True,
+    reader=None,
+) -> tuple[UIRModule, str]:
+    text = (reader or _reader())(file_path)
+    mod = parse_to_uir(
+        text,
+        source_lang,
+        module_name=file_path.stem,
+        include_dirs=include_dirs,
+        defines=defines,
+        current_file=file_path,
+    )
+    mod.source_files.append(file_path.as_posix())
+    infer_types(mod)
+    if optimize:
+        optimize_uir(mod)
+    code = emit_target(mod, target_lang, include_main=include_main, _infer=False)
+    return mod, code
+
+
+def migrate_repository(
+    source_dir: pathlib.Path,
+    output_dir: pathlib.Path,
+    source_lang: str,
+    target_lang: str,
+    *,
+    files: list[pathlib.Path] | None = None,
+    include_dirs: list[pathlib.Path] | None = None,
+    defines: dict[str, str] | None = None,
+    include_main: bool = True,
+    optimize: bool = True,
+    overwrite: bool = False,
+    report_path: pathlib.Path | None = None,
+    check: bool = False,
+) -> dict[str, Any]:
+    """Migrate a repository file tree file-by-file into mirrored relative paths."""
+    root = check_path(pathlib.Path(source_dir))
+    out_root = check_path(pathlib.Path(output_dir))
+    if out_root == root or out_root.is_relative_to(root) or root.is_relative_to(out_root):
+        raise ValueError(f"output directory must not overlap source directory: {output_dir}")
+
+    src_files = sorted(
+        (check_path(pathlib.Path(f)) for f in files) if files is not None else _collect_source_files([root], source_lang)
+    )
+    if not src_files:
+        raise ValueError("no matching source files")
+
+    inc_dirs = _repo_include_dirs(root, src_files, include_dirs)
+    out_rel_map = _map_repo_output_paths(root, src_files, target_lang)
+
+    destinations = [out_root / out_rel_map[src] for src in src_files]
+    if report_path is not None:
+        destinations.append(report_path)
+    reserve(destinations, [root], overwrite)
+    digests: dict[str, str] = {}
+    reader = _reader(digests)
+    staged: list[tuple[pathlib.Path, bytes]] = []
+    file_results: list[dict[str, Any]] = []
+    for src_file in src_files:
+        rel_src = src_file.relative_to(root).as_posix()
+        rel_out = out_rel_map[src_file]
+        out_path = out_root / rel_out
+        rec: dict[str, Any] = {
+            "source_file": rel_src,
+            "output_file": rel_out.as_posix(),
+            "output_path": str(out_path),
+            "status": "failed",
+            "error": None,
+            "constants": 0,
+            "enums": 0,
+            "structs": 0,
+            "functions": 0,
+            "main_stmts": 0,
+        }
+        try:
+            file_inc = [src_file.parent, *(d for d in inc_dirs if d != src_file.parent)]
+            mod, code = migrate_file_to_uir_result(
+                src_file,
+                source_lang,
+                target_lang,
+                include_dirs=file_inc,
+                defines=defines,
+                include_main=include_main,
+                optimize=optimize,
+                reader=reader,
+            )
+            if check:
+                rec["check"] = check_target(code, target_lang, library=not (include_main and mod.main_body))
+            rec["source_digest"] = digests[src_file.as_posix()]
+            rec["output_digest"] = hashlib.sha256(code.encode("utf-8")).hexdigest()
+            staged.append((out_path, code.encode("utf-8")))
+            rec["status"] = "migrated"
+            rec["constants"] = len(mod.constants)
+            rec["enums"] = len(mod.enums)
+            rec["structs"] = len(mod.structs)
+            rec["functions"] = len(mod.functions)
+            rec["main_stmts"] = len(mod.main_body)
+        except Exception as exc:
+            rec["error"] = f"{type(exc).__name__}: {exc}"
+        file_results.append(rec)
+
+    failed_count = len(file_results) - len(staged)
+    if failed_count:
+        staged.clear()
+        for row in file_results:
+            if row["status"] == "migrated":
+                row["status"] = "withheld"
+    rep_doc = {
+        "schema": "uir-repo-report-v1",
+        "source_dir": str(root),
+        "output_dir": str(out_root),
+        "source_language": source_lang,
+        "target_language": target_lang,
+        "total_files": len(file_results),
+        "fidelity": "unverified",
+        "migrated_files": len(staged),
+        "failed_files": failed_count,
+        "withheld_files": len(file_results) - len(staged) - failed_count,
+        "files": file_results,
+    }
+    if report_path is not None and not failed_count:
+        staged.append((report_path, json_bytes(rep_doc)))
+    publish(staged, overwrite)
+    return rep_doc
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(
+        prog="umig universal",
+        description="Universal IR migrator (experimental; equivalence not verified)",
+    )
+    p.add_argument("source", type=pathlib.Path, nargs="+", help="Source file(s) or repository directory")
+    p.add_argument("-o", "--output", type=pathlib.Path, required=True, help="Output file or directory")
+    p.add_argument("--from", dest="source_lang", choices=LANGS, help="Infer from file or --entry extension if omitted")
+    p.add_argument("--entry", type=pathlib.Path, help="Link local dependencies starting from this project-relative file")
+    p.add_argument("--export", dest="exports", action="append", help="Only emit this symbol and its dependencies (repeatable, requires --library)")
+    p.add_argument("--to", dest="target_lang", required=True, choices=LANGS)
+    p.add_argument("--include-dir", action="append", default=[], help="Header include search directory")
+    p.add_argument("--define", action="append", default=[], help="Preprocessor define NAME or NAME=VAL")
+    p.add_argument("--library", action="store_true", help="Emit library without main()")
+    p.add_argument("--check", action="store_true", help="Require a target compiler or syntax check before publishing")
+    p.add_argument("--no-opt", action="store_true", help="Disable UIR optimization pass")
+    p.add_argument("--repo-tree", action="store_true", help="Migrate directory file-by-file preserving relative layout")
+    p.add_argument("--force", action="store_true", help="Overwrite an existing regular output file")
+    p.add_argument("--report", type=pathlib.Path, help="Write optional JSON migration report (fidelity: unverified)")
+    a = p.parse_args(argv)
+
+    defines: dict[str, str] = {}
+    for d in a.define:
+        if "=" in d:
+            k, v = d.split("=", 1)
+            defines[k] = v
+        else:
+            defines[d] = "1"
+    inc_dirs = [pathlib.Path(d) for d in a.include_dir]
+
+    try:
+        if a.entry and (a.repo_tree or len(a.source) != 1 or not a.source[0].is_dir()):
+            raise ValueError("--entry requires one project directory and cannot be combined with --repo-tree")
+        if a.exports and (not a.library or a.repo_tree):
+            raise ValueError("--export requires --library without --repo-tree")
+        if not a.source_lang:
+            a.source_lang = _detect([a.entry] if a.entry else a.source)
+        if a.repo_tree:
+            if len(a.source) != 1 or not a.source[0].is_dir():
+                raise ValueError("--repo-tree requires a single source directory")
+            rep = migrate_repository(
+                a.source[0],
+                a.output,
+                a.source_lang,
+                a.target_lang,
+                include_dirs=inc_dirs,
+                defines=defines,
+                include_main=not a.library,
+                optimize=not a.no_opt,
+                overwrite=a.force,
+                report_path=a.report,
+                check=a.check,
+            )
+            for row in rep["files"]:
+                if row["error"]:
+                    print(f"{row['source_file']}: {row['error']}", file=sys.stderr)
+            return 0 if rep["failed_files"] == 0 else 2
+
+        out = a.output
+        if out.is_dir() or (not out.suffix and not out.exists()):
+            out = out / OUT_FILE_BY_LANG[a.target_lang]
+        reserve([out] + ([a.report] if a.report else []), a.source, a.force)
+        source_digests: dict[str, str] = {}
+        if a.entry or (a.exports and a.source_lang == "python" and len(a.source) == 1 and a.source[0].is_file()):
+            mod, code = migrate_project(
+                a.source[0] if a.entry else a.source[0].parent, a.entry or a.source[0].name,
+                a.target_lang, source_lang=a.source_lang,
+                include_main=not a.library, optimize=not a.no_opt, exports=a.exports,
+                source_digests=source_digests, include_dirs=inc_dirs, defines=defines,
+            )
+        else:
+            files = _collect_source_files(a.source, a.source_lang)
+            mod, code = migrate_files(
+                files, a.source_lang, a.target_lang, include_dirs=inc_dirs, defines=defines,
+                include_main=not a.library, optimize=not a.no_opt, exports=a.exports,
+                source_digests=source_digests,
+            )
+        if not (mod.functions or mod.structs or mod.constants or mod.enums or (not a.library and mod.main_body)):
+            raise ValueError("no declarations or executable statements to emit")
+        if a.entry and not a.library and not mod.main_body:
+            raise ValueError("entry has no executable statements, use --library for definitions")
+        # Extraction of a single file may also have discovered local imports.
+        if a.exports and not a.entry:
+            reserve([out] + ([a.report] if a.report else []), [pathlib.Path(f) for f in source_digests], a.force)
+        validation = check_target(code, a.target_lang, library=a.library or not mod.main_body) if a.check else None
+        payload = code.encode("utf-8")
+        staged = [(out, payload)]
+        if a.report is not None:
+            rep = {
+                "schema": "uir-report-v1",
+                "fidelity": "unverified",
+                "experimental": True,
+                "source_language": a.source_lang,
+                "target_language": a.target_lang,
+                "entry": a.entry.as_posix() if a.entry else None,
+                "exports": a.exports,
+                "check": validation,
+                "source_files": sorted(source_digests),
+                "source_digests": source_digests,
+                "functions": [f.name for f in mod.functions],
+                "output_file": out.as_posix(),
+                "output_digest": hashlib.sha256(payload).hexdigest(),
+                "include_main": not a.library,
+                "optimized": not a.no_opt,
+            }
+            staged.append((a.report, json_bytes(rep)))
+        publish(staged, a.force)
+    except (OSError, ValueError, RecursionError, SyntaxError, Unsupported) as exc:
+        print(f"universal migration rejected: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

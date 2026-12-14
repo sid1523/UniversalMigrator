@@ -1,0 +1,38 @@
+# Universal Migrator — Roadmap & Milestone Progress (v0.15)
+
+Replaces the legacy binary `ROADMAP_PROGRESS.docx` tracker with a diffable Markdown record.
+
+## Completed Milestones (Phases A–E)
+
+### Phase A — Correctness, Security & Platform Bug Remediation
+- **Compiler pipeline & IR:** Fixed Roslyn `AndAssignmentExpression`/`OrAssignmentExpression` compound-assignment mapping and two-pass forward class dispatch (with cycle rejection) in `compiler_pipeline/csharp_scalar_frontend.py`; restricted `ruler.py` 8/16-bit synthesis to Rust so sub-32-bit synthesis produces proven rules; added MSVC header recognition (`malloc.h`, `corecrt_malloc.h`) in `ownership_extract.py` and `(label, event_index)` store keys + branch validation in `compiler_pipeline/ownership_rust.py`; aligned Windows baseline linking in `compiler_pipeline/mixed.py`; fixed Windows binary suffix/`-lm` in `compiler_pipeline/mapping_tests.py`; added Z3 model refcounting in `compiler_pipeline/smt.py`; carried `Parameter.bounds` into `scalar-mir-v1` and `intervals.py`; fixed `WHILE_LOOP` active-guard and double-walk in `compiler_pipeline/managed_scalar_ir.py`.
+- **Repository engine, `cxx_port` & corpus harness:** Raised `repository_engine/suite.py` `ulimit -f` from 512 KiB to 128 MiB (`262144` blocks), added `chmod -R u+w`, `expected_exit_code`, timeout teardown guards, and comma/symlink validation in `verify()`; fixed case-insensitive NuGet lock edges, Poetry PEP-503 normalization, leading-whitespace requirement URL bypass, root `.` Maven/Ant prefixes, MSBuild case-insensitive `EnableDefaultCompileItems`/globs, CMake generator-expression partial link preservation, Windows `shlex` backslashes in `ninja_evidence.py`/`cxx_target.py`, inter-archive CMake linking, underscore `-D` defines (`_GNU_SOURCE`, `_POSIX_C_SOURCE`, `_CRT_SECURE_NO_WARNINGS`), renamed-keyword cast rewriting and directive protection in `cxx_port.py`, post-scope symlink filtering in `discover.py`, and `.resolve()` + implicit-dir case-collision checks in `benchmarks/real_codebases/benchmark.py` and `isolated_linux.sh`.
+- **Portable engine & PyO3:** Guarded C# unary `-` literal negation and chained relational comparisons; fixed C# `argparse` UTF-8 BOM (`UTF8Encoding(false)`); extended `optimizer.py` for `narrow_i32`/`widen_i32`/`checked_*`/`text`/`return_void`; fixed tab-indented `@staticmethod`, module `__builtins__`, `-2**63`, double-evaluated comparisons, and `rust-version = "1.84"` in `pyo3_backend.py`/`pyo3_structured.py`; added regular-file check to C# `file_size`.
+
+### Phase B — Test Discovery, Packaging, CLI & CI Hardening
+- Converted all 14 standalone `test_*.py` scripts (plus `test_properties.py` `PYTHONHASHSEED` checks and `test_corpus_pipeline.py`) into `unittest.TestCase` classes automatically executed by `pytest` and `unittest discover`.
+- Updated `pyproject.toml`: declared `pygments>=2.17`, optional dependency groups (`certificates`, `packaging`, `llvm`, `smt`, `wasm`, `cython`, `dev`, `all`), `readme`, MIT `LICENSE`, `[tool.coverage.run]`, and relaxed setuptools pin; removed top-level `rich` from wheel `py-modules`.
+- Exposed all 21 `umig` subcommands (adding `umig prove` / `umig verify-proof` and `umig --version`) and all 13 `umig repository` subcommands in `--help`; routed file/manifest reads through bounded regular-file readers.
+- Hardened `.github/workflows/ci.yml` and `.github/workflows/corpus.yml` (wheel install smoke test, non-root Docker user, Windows/macOS skip budgets, `needs: recheck` on image publish, safe `changed_coverage.py`, parameterized `corpus_trend.py`, tightened `.gitignore`/`.dockerignore`).
+
+### Phase C — Package Consolidation & Performance
+- Completed `universal_migrator/` consolidation (`universal_migrator/portable.py`, `frontends/brace.py`, `frontends/csharp.py`, `emit/advanced.py`, `frameworks/versions.py`) with zero inverted imports from `universal_migrator/` back to root shims.
+- Replaced fragile `code.index(...)` string splicing in `graph_v06.py` and `exceptions_v06.py` with structured `runtime_helpers()` emitter hooks.
+- Added `FrameworkBudgetError` and malformed `vcpkg.json` validation in `framework_catalog.py`, and deduplicated Maven POM generation in `framework_checksums.py`.
+- Cached compiled `JavaAst.class` and Roslyn `Analyzer.dll` helpers in `compiler_pipeline/managed_frontend.py`, pruned rejected-callee SCC retries in `compiler_pipeline/mixed.py`, and memoized equal-cost tie-break digests in `compiler_pipeline/egraph.py`.
+
+### Phase D — Island Wiring, Library Targets & Hardened Frontends
+- Hardened `rust_frontend.py` and `rust_flow.py` with a proper Rust lexer (strings, raw strings, char/byte literals, lifetimes, nested block comments, attributes, item skipping) and `Expr('let', ...)` operand binding in `min`/`max`/`abs`/`signum`.
+- Expanded `adapter_catalogs/library_rules.json`, `preconditions.py`, and `compiler_pipeline/library.py` with checked constant compiler builtins (`__builtin_labs`, `__builtin_llabs`, `__builtin_popcount`, `__builtin_clz`, `__builtin_ctz`, `__builtin_bswap16/32/64`) and `catalog_lower_operation()`.
+- Added Python library-target generation (`generate_library` / `module:<name>`) in `repository_engine/generate.py`, expanded safe CMake compile/link flags in `repository_engine/cxx_target.py`, and added strict compiler-backed Python target support to `managed_bridge.py`.
+
+### Phase E — Compiler Architecture, Verification & Target Lowering
+- **Minimal IDF SSA & complete provenance:** Implemented exact dominator-tree and Iterated-Dominance-Frontier (IDF) minimal phi placement in `compiler_pipeline/mir.py`; recorded provenance for `select`, `sequence`, `CMP`, `BIT`, and `SHIFTS` with function-body-scoped byte offsets in `compiler_pipeline/scalar_lowering.py`.
+- **`scalar-mir-v2` & idiomatic safe Rust ownership:** Added `build_v2`, `validate_v2`, and `summarize_v2` in `compiler_pipeline/mir.py` with explicit `external_effects`, `exceptional_targets` (validated in predecessor/reachability/dominance/SSA checks), and `ownership` annotations; upgraded `compiler_pipeline/ownership_rust.py` + `ownership_extract.py` to emit direct `Option<Box<[std::ffi::c_int]>>` for single-owner allocations alongside `(void)*p;` read tracking.
+- **Expanded e-graph, Ruler wiring & proof replay:** Added bitvector constant folding, idempotence (`&`/`|`), absorbing-zero (`*`/`&`), bounded right-associativity, and `load_ruler_rules()` custom-rule saturation in `compiler_pipeline/egraph.py` + `rewrite.py`; extended `compiler_pipeline/certificate.py` to validate signed `semantic_artifact` digests and replay `affine_proof`, `native_finite_proof`, and `smt_proof` claims alongside `finite_proof`.
+- **Interval-aware MLIR/LLVM export, escape-only boxing & scoped C arena:** Added interval-guided `check_operation`, branch-condition interval refinement, and CFG-branching `select` lowering to `compiler_pipeline/mlir_export.py` and `compiler_pipeline/llvm_export.py`; switched `references.py` to escape-only boxing for unaddressed `int` locals; added `mem_mark()`/`mem_release()` scoped arena helpers to `universal_migrator/emit/runtime.py`.
+
+## Future Horizons
+
+- Unifying `universal_migrator` portable TypedIR with strict scalar/native MIR into a single LIR backend across all target languages.
+- Interprocedural heap/ownership proofs, full managed exception dispatch lowering, Alive2/TableGen/lit integration, and multi-repository (>10 kLOC) end-to-end migration benchmarks.

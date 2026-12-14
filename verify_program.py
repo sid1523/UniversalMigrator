@@ -252,16 +252,17 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
+        from migration_io import read_bounded_bytes, read_bounded_text
         if args.command == 'verify':
-            ok = verify(read_proof_json(args.certificate.read_text(encoding='utf-8')))
+            ok = verify(read_proof_json(read_bounded_text(args.certificate, 4 * 1024 * 1024)))
             print('valid' if ok else 'invalid')
             return 0 if ok else 2
         left = {
-            'source': args.left.read_text(encoding='utf-8'), 'language': args.left_lang,
+            'source': read_bounded_bytes(args.left, 4 * 1024 * 1024).decode('utf-8'), 'language': args.left_lang,
             'function': args.left_fn, 'optimized': args.optimize_left,
         }
         right = {
-            'source': args.right.read_text(encoding='utf-8'), 'language': args.right_lang,
+            'source': read_bounded_bytes(args.right, 4 * 1024 * 1024).decode('utf-8'), 'language': args.right_lang,
             'function': args.right_fn, 'optimized': args.optimize_right,
         }
         cert = certify(left, right, read_proof_json(args.domains), budget=args.budget, max_cases=args.max_cases)

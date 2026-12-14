@@ -1,6 +1,6 @@
 """CRC-32/ISO-HDLC over an explicit bounded byte sequence."""
 from frontend import Unsupported
-from framework_extended import native
+from universal_migrator.frameworks.versions import VERSIONS, java_project, native_project as native
 CRC_APIS={
  'zlib':'crc32(0L, values, length)',
  'boost':'boost::crc<32, 0x04C11DB7, 0xFFFFFFFF, 0xFFFFFFFF, true, true>(values, length)',
@@ -32,12 +32,12 @@ std::uint32_t migrate(const std::vector<unsigned char>& values) {
 }
 ''', 'CXX', 'find_package(Boost REQUIRED)', 'Boost::boost')
     if framework=='guava':
-        return {'src/main/java/Migration.java':'''import com.google.common.hash.Hashing;
+        return java_project('''import com.google.common.hash.Hashing;
 public final class Migration {
  public static long migrate(byte[] values) {
   if (values == null || values.length > 1000000) throw new IllegalArgumentException("outside migration domain");
   return Hashing.crc32().hashBytes(values).padToLong();
  }
 }
-''','pom.xml':'<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>migration</groupId><artifactId>migration</artifactId><version>1.0.0</version><properties><maven.compiler.source>17</maven.compiler.source><maven.compiler.target>17</maven.compiler.target></properties><dependencies><dependency><groupId>com.google.guava</groupId><artifactId>guava</artifactId><version>33.5.0-jre</version></dependency></dependencies></project>\n'}
+''', 'com.google.guava', 'guava', VERSIONS['guava'])
     raise Unsupported('no CRC emitter')

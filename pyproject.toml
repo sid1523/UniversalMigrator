@@ -1,23 +1,42 @@
 [build-system]
-requires = ["setuptools>=80,<81"]
+requires = ["setuptools>=75"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "universal-migrator"
-version = "0.14.0"
+version = "0.15.0"
 description = "Deterministic multi-language source-to-source migrator and compiler verification lab"
+readme = "README.md"
+license = {file = "LICENSE"}
 requires-python = ">=3.12"
+dependencies = ["pygments>=2.17"]
 
 [project.scripts]
 umig = "migrator:main"
 
 [project.optional-dependencies]
 certificates = ["cryptography>=46,<47"]
+packaging = ["packaging>=24"]
+llvm = ["llvmlite>=0.43"]
+smt = ["z3-solver>=4.12"]
+wasm = ["wasmtime>=25"]
+cython = ["cython>=3.0"]
+dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.16", "pyright>=1.1"]
+all = [
+    "cryptography>=46,<47",
+    "packaging>=24",
+    "llvmlite>=0.43",
+    "z3-solver>=4.12",
+    "wasmtime>=25",
+    "cython>=3.0",
+]
 
 [tool.setuptools]
 packages = [
     "adapter_catalogs", "compiler_pipeline", "repository_engine", "universal_migrator",
     "universal_migrator.frontends", "universal_migrator.ir", "universal_migrator.emit",
+    "universal_migrator.frameworks", "universal_migrator.uir",
+    "universal_migrator.uir.frontends", "universal_migrator.uir.emitters",
 ]
 py-modules = [
     "adapter_runtime", "advanced", "backend", "brace",
@@ -34,7 +53,7 @@ py-modules = [
     "portable_cli_algorithms", "portable_collections", "portable_files", "portable_inference",
     "portable_library", "portable_regex", "project", "project_migration",
     "proof", "pyo3_backend", "pyo3_structured", "python_runtime",
-    "python_scalar_ast", "record_layout", "references", "rich",
+    "python_scalar_ast", "record_layout", "references",
     "rust_adapter", "rust_flow", "rust_frontend", "semantic",
     "semantic_core", "verify_program", "workspace",
 ]
@@ -43,11 +62,17 @@ py-modules = [
 adapter_catalogs = ["*.json"]
 compiler_pipeline = ["*.java", "*.cs"]
 repository_engine = ["*.java"]
+universal_migrator = ["data/*.json"]
+"universal_migrator.uir.frontends" = ["*.cjs"]
 
 [tool.pytest.ini_options]
 testpaths = ["."]
 python_files = ["test_*.py"]
-markers = ["network: requires local socket access"]
+markers = [
+    "network: requires local socket access",
+    "slow: long-running verification or stress tests",
+    "toolchain: requires external compiler or analyzer toolchains",
+]
 norecursedirs = [
     ".git",
     ".mypy_cache",
@@ -57,8 +82,22 @@ norecursedirs = [
     "__pycache__",
     "benchmark-cache",
     "benchmarks",
+    "build",
+    "dist",
+    "ci-results",
     "examples",
     "validation",
+]
+
+[tool.coverage.run]
+source = ["."]
+omit = [
+    "test_*.py",
+    "tests/*",
+    "benchmarks/*",
+    "ci/*",
+    "examples/*",
+    "validation/*",
 ]
 
 [tool.ruff]

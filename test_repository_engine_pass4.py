@@ -1,5 +1,6 @@
 """Pass 4: compiler-backed Java attribution and evaluated model regressions."""
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -78,7 +79,9 @@ class Pass4(unittest.TestCase):
         build=self.work/'build'; query=build/'.cmake/api/v1/query'; query.mkdir(parents=True); (query/'codemodel-v2').touch(); reply=build/'.cmake/api/v1/reply'
         def configure(value):
             self.put('CMakeLists.txt','cmake_minimum_required(VERSION 3.15)\nproject(x C)\nadd_library(x STATIC x.c)\ntarget_compile_definitions(x PRIVATE X='+str(value)+')\n')
-            subprocess.run(['cmake','-S',str(self.root),'-B',str(build)],check=True,capture_output=True,timeout=30)
+            generator = ['-G', 'MinGW Makefiles'] if os.name == 'nt' and shutil.which('mingw32-make') else []
+            subprocess.run(['cmake','-S',str(self.root),'-B',str(build),*generator],
+                           check=True,capture_output=True,timeout=60)
             return next(reply.glob('index-*.json'))
 
         first=configure(1)

@@ -10,17 +10,37 @@ from python_runtime import CLI_FINISH, CLI_RUNTIME, FLOAT_TO_INT
 from universal_migrator.emit.runtime import C_EXTRA, CPP_EXTRA, CSHARP_EXTRA, JAVA_EXTRA, PY_EXTRA, RUST_EXTRA
 
 
+_OCTAL_BYTES = tuple(f'\\{b:03o}' for b in range(256))
+_RUST_STR_ESC = {'\n': '\\n', '\r': '\\r', '\t': '\\t', '\\': '\\\\', '"': '\\"'}
+_RUST_ASCII_TABLE = str.maketrans({
+    i: _RUST_STR_ESC.get(chr(i), f'\\u{{{i:x}}}' if i < 32 or i == 127 else chr(i))
+    for i in range(128)
+    if i < 32 or i == 127 or chr(i) in _RUST_STR_ESC
+})
+_SHARED_TYPE_ALIASES = {'argv_view': 'int', 'cli_namespace': 'list'}
+_CS_TYPES = {'int': 'long', 'int32': 'int', 'float': 'double', 'bool': 'bool', 'str': 'string', 'list': 'long[]'}
+_TARGET_TYPES = {
+    'python': {'int': 'int', 'int32': 'int', 'float': 'float', 'bool': 'bool', 'str': 'str', 'list': 'list[int]'},
+    'java': {'int': 'long', 'int32': 'int', 'float': 'double', 'bool': 'boolean', 'str': 'String', 'list': 'long[]'},
+    'rust': {'int': 'i64', 'int32': 'i32', 'float': 'f64', 'bool': 'bool', 'str': 'String', 'list': 'Arr'},
+    'c': {'int': 'int64_t', 'int32': 'int32_t', 'float': 'double', 'bool': 'int', 'str': 'const char *', 'list': 'Arr'},
+}
+
+
+_LIB_EMIT_CACHE: dict[tuple[str, str, int], list[str]] = {}
+
+
 class RichEmit:
     def __init__(self,target):
         self.t=target;self.py=target=='python';self.j=target=='java';self.r=target=='rust';self.c=target in ('c','cpp');self.cs=target=='csharp';self.legacy=Emit(target)
         self.class_target = self.j or self.cs
+        self._types = _CS_TYPES if self.cs else _TARGET_TYPES.get(target, _TARGET_TYPES['c'])
         self.argument_types = {}
     def typ(self,t):
-        t = {'argv_view': 'int', 'cli_namespace': 'list'}.get(t, t)
+        t = _SHARED_TYPE_ALIASES.get(t, t)
         if t == 'void':
             return '()' if self.r else 'void'
-        if self.cs:return {'int':'long','int32':'int','float':'double','bool':'bool','str':'string','list':'long[]'}[t]
-        return {'int':('int','long','i64','int64_t'),'int32':('int','int','i32','int32_t'),'float':('float','double','f64','double'),'bool':('bool','boolean','bool','int'),'str':('str','String','String','const char *'),'list':('list[int]','long[]','Arr','Arr')}[t][0 if self.py else 1 if self.j else 2 if self.r else 3]
+        return self._types[t]
     def text(self, ty, value):
         if self.py:
             return f'str({value})'
@@ -90,8 +110,11 @@ class RichEmit:
             if t=='bool':return str(v) if self.py else self.legacy.expr(('bool',v))
             if t=='float':return repr(v)+('f64' if self.r else '')
             if t=='str':
-                if self.c:return '"'+''.join('\\%03o'%b for b in v.encode('utf8'))+'"'
-                if self.r:return 'String::from("'+''.join({'\n':'\\n','\r':'\\r','\t':'\\t','\\':'\\\\','"':'\\"'}.get(c,('\\u{%x}'%ord(c)) if ord(c)<32 or ord(c)==127 else c) for c in v)+'")'
+                if self.c:return '"'+''.join(_OCTAL_BYTES[b] for b in v.encode('utf8'))+'"'
+                if self.r:
+                    if v.isascii():
+                        return 'String::from("'+v.translate(_RUST_ASCII_TABLE)+'")'
+                    return 'String::from("'+''.join(_RUST_STR_ESC.get(c,('\\u{%x}'%ord(c)) if ord(c)<32 or ord(c)==127 else c) for c in v)+'")'
                 return repr(v) if self.py else json.dumps(v,ensure_ascii=True)
         if k=='widen_i32':
             value=self.expr(e[1])
@@ -315,6 +338,31 @@ class RichEmit:
         self.argument_types = {name: tuple(ty for _, ty in args) for name, args, _, _ in ir.funcs}
         if self.c:lines.extend(self.sig(n,a,t)+';' for n,a,t,_ in ir.funcs)
         for n,a,t,b in ir.funcs+[(None,[],None,ir.main)]:
+            if n is not None and n.startswith('10__um_stdlib_'):
+                cache_key = (self.t, n, id(b))
+                cached_lines = _LIB_EMIT_CACHE.get(cache_key)
+                if cached_lines is not None:
+                    lines.extend(cached_lines)
+                    continue
+                fn_lines = []
+                self.env=ir.locals[n];sig=self.sig(n,a,t)
+                fn_lines.append(p+sig+('' if self.py else ' {'))
+                q=p+'    '
+                if not self.py:
+                    arg_names = {v for v, _ in a}
+                    for v,ty in sorted(self.env.items()):
+                        if v in arg_names or ty == 'void_value':continue
+                        ty = {'optional_int': 'int', 'argv_view': 'int', 'cli_namespace': 'list'}.get(ty, ty)
+                        init={'int':'0L','int32':'0','float':'0.0','bool':'false','str':'string.Empty','list':'Array.Empty<long>()'}[ty] if self.cs else {'int':'0','int32':'0','float':'0.0','bool':'false' if self.j or self.r else '0','str':'String::new()' if self.r else 'null' if self.j else 'NULL','list':'Rc::new(RefCell::new(Vec::new()))' if self.r else 'null' if self.j else '{0,NULL}'}[ty]
+                        fn_lines.append(q+('let mut v_'+v+': '+self.typ(ty)+' = '+init if self.r else self.typ(ty)+' v_'+v+' = '+init)+';')
+                self.argument_temporaries = []
+                body = self.stmts(b, d + 1)
+                fn_lines.extend(q + declaration for declaration in self.argument_temporaries)
+                fn_lines.extend(body)
+                if not self.py:fn_lines.append(p+'}')
+                _LIB_EMIT_CACHE[cache_key] = fn_lines
+                lines.extend(fn_lines)
+                continue
             self.env=ir.locals[n or 'entry'];sig=self.sig(n,a,t) if n else self.entry_signature()
             if n is None and self.c and cli_runtime:sig='int main(int argc, char **argv)'
             lines.append(p+sig+('' if self.py else ' {'))
@@ -327,7 +375,7 @@ class RichEmit:
                     if self.c:
                         lines.append(q+'cli_use_unicode_argv();')
                     elif self.cs:
-                        lines.append(q+'Console.OutputEncoding = System.Text.Encoding.UTF8;')
+                        lines.append(q+'Console.OutputEncoding = new System.Text.UTF8Encoding(false);')
                     elif self.j:
                         for stream in ('Out', 'Err'):
                             lines.append(q+f'System.set{stream}(new java.io.PrintStream(System.{stream.lower()}, true, java.nio.charset.StandardCharsets.UTF_8));')

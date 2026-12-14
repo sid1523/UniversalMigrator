@@ -33,10 +33,10 @@ def download(entry, cache, *, max_bytes=100*1024*1024, opener=urlopen):
             raise ValueError('cached archive is unverified or differs from recorded checksum')
         return dest,expected
     url=f'https://codeload.github.com/{name}/zip/{rev}'
-    part = tempfile.NamedTemporaryFile(dir=dest.parent, delete=False)
-    tmp = Path(part.name)
+    tmp = None
     try:
-        with part:
+        with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as part:
+            tmp = Path(part.name)
             size=0
             with opener(Request(url,headers={'User-Agent':'migrator-corpus'}),timeout=45) as response:
                 while chunk:=response.read(65536):
@@ -50,13 +50,14 @@ def download(entry, cache, *, max_bytes=100*1024*1024, opener=urlopen):
         tmp.replace(dest)
         return dest,digest
     finally:
-        tmp.unlink(missing_ok=True)
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
 def archive_entries(manifest,cache, *, max_bytes=512000, max_entries=100000, in_memory=False):
     """Yield temporary regular source files from hash-verified archives, never extract arbitrary paths."""
-    import json
-    payload=json.loads(Path(manifest).read_text())
+    from migration_io import is_linked, load_manifest
+    payload=load_manifest(manifest)
     identities=set()
     for entry in payload['entries']:
         name,rev=identity(entry); key=(name.lower(),rev)
@@ -66,7 +67,7 @@ def archive_entries(manifest,cache, *, max_bytes=512000, max_entries=100000, in_
         name,rev=identity(entry)
         dest=Path(cache)/name/(rev+'.zip')
         expected=entry.get('archive_sha256')
-        if not expected or not dest.is_file() or sha256(dest)!=expected:
+        if not expected or not dest.is_file() or is_linked(dest.lstat()) or sha256(dest)!=expected:
             raise ValueError('missing or unverified archive: '+name)
         with zipfile.ZipFile(dest) as z, (nullcontext() if in_memory else tempfile.TemporaryDirectory()) as temp:
             infos=z.infolist()

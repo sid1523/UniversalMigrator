@@ -4,9 +4,13 @@ bindings. Rust to C/C++: user builds original Rust library with explicit C ABI.
 Does not translate internals, exceptions, allocation or pointer lifetimes.
 """
 from __future__ import annotations
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 import re, hashlib
 import semantic_core as s
+
+_FFI_LIB_RE = re.compile(r'[A-Za-z][A-Za-z0-9_]*')
+_FFI_HDR_RE = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_./-]*\.(h|hpp|hh|hxx)')
+_FFI_CPP_IMPL_RE = re.compile(r'(?:[A-Za-z][A-Za-z0-9_]*::)*[A-Za-z][A-Za-z0-9_]*')
 
 @dataclass(frozen=True)
 class Export:
@@ -22,11 +26,11 @@ _R={**{k:k for k in _C if k not in ('void','const_void_ptr','mut_void_ptr')},'vo
 def generate(exports, *, source_language, target_language, library='migrated_native', headers=(), no_unwind=False, abi_confirmed=False):
     if source_language not in ('c','cpp','rust') or target_language not in ('c','cpp','rust') or source_language==target_language: raise s.SemanticError('FFI_LANGUAGE_PAIR_UNSUPPORTED',str((source_language,target_language)))
     if no_unwind is not True or abi_confirmed is not True: raise s.SemanticError('FFI_CONTRACT_REQUIRED','explicit no-unwind and ABI agreement required; no safety proof inferred')
-    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*',library): raise s.SemanticError('FFI_LIBRARY_INVALID',library)
+    if not _FFI_LIB_RE.fullmatch(library): raise s.SemanticError('FFI_LIBRARY_INVALID',library)
     exports=tuple(exports); headers=tuple(headers)
     if not exports or len({e.symbol for e in exports})!=len(exports): raise s.SemanticError('FFI_EXPORTS_INVALID','empty or duplicate symbols')
     for h in headers:
-        if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_./-]*\.(h|hpp|hh|hxx)',h) or any(x in ('..','.') for x in h.split('/')): raise s.SemanticError('FFI_HEADER_INVALID',h)
+        if not _FFI_HDR_RE.fullmatch(h) or any(x in ('..','.') for x in h.split('/')): raise s.SemanticError('FFI_HEADER_INVALID',h)
     def native(t,lang):
         if t not in _C: raise s.SemanticError('FFI_TYPE_UNSUPPORTED',t)
         return (_R if lang=='rust' else _C)[t]
@@ -36,7 +40,7 @@ def generate(exports, *, source_language, target_language, library='migrated_nat
         if e.symbol.startswith('migffi_') or 'void' in e.parameters: raise s.SemanticError('FFI_EXPORTS_INVALID',e.symbol)
         implementation=e.implementation or e.symbol
         if source_language=='cpp':
-            if not headers or not re.fullmatch(r'(?:[A-Za-z][A-Za-z0-9_]*::)*[A-Za-z][A-Za-z0-9_]*',implementation): raise s.SemanticError('FFI_CPP_IMPLEMENTATION_INVALID',implementation)
+            if not headers or not _FFI_CPP_IMPL_RE.fullmatch(implementation): raise s.SemanticError('FFI_CPP_IMPLEMENTATION_INVALID',implementation)
             bridge='migffi_'+e.symbol
         else:
             if e.implementation is not None: raise s.SemanticError('FFI_IMPLEMENTATION_UNSUPPORTED',implementation)
@@ -57,5 +61,5 @@ def generate(exports, *, source_language, target_language, library='migrated_nat
     files={'bridge.h':header}
     if target_language=='rust': files['bindings.rs']=bindings
     if source_language=='cpp': files['bridge.cpp']='#include "bridge.h"\n'+'\n'.join(f'#include "{h}"' for h in headers)+'\n'+'\n'.join(cpp)+'\n'
-    report={'status':'RETAINED_SOURCE_FFI_NOT_NATIVE_TRANSLATION','source':source_language,'target':target_language,'library':library,'exports':[asdict(e) for e in exports],'bridge_symbols':bridge_symbols,'contracts':['Caller verifies exact source symbol signature, platform C ABI and library linkage','No exceptions or Rust panics may cross the boundary; C++ wrapper terminates on violation','Pointer validity, ownership, lifetime, alignment and synchronization remain caller obligations','Original library and runtime dependencies must be built and linked externally; C++ runtime may be required','Floating point ABI agreement does not prove floating point equivalence'],'native_proof':False,'files':{k:hashlib.sha256(v.encode()).hexdigest() for k,v in files.items()}}
+    report={'status':'RETAINED_SOURCE_FFI_NOT_NATIVE_TRANSLATION','source':source_language,'target':target_language,'library':library,'exports':[{'symbol': e.symbol, 'returns': e.returns, 'parameters': e.parameters, 'implementation': e.implementation} for e in exports],'bridge_symbols':bridge_symbols,'contracts':['Caller verifies exact source symbol signature, platform C ABI and library linkage','No exceptions or Rust panics may cross the boundary; C++ wrapper terminates on violation','Pointer validity, ownership, lifetime, alignment and synchronization remain caller obligations','Original library and runtime dependencies must be built and linked externally; C++ runtime may be required','Floating point ABI agreement does not prove floating point equivalence'],'native_proof':False,'files':{k:hashlib.sha256(v.encode()).hexdigest() for k,v in files.items()}}
     return files,report

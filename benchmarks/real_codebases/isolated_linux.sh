@@ -3,22 +3,34 @@
 # Usage: [UM_ISOLATED_DOTNET_SDK=/path/to/sdk] bash isolated_linux.sh ENGINE ARCHIVES {probe,development,holdout,custom} [feedback options]
 set -euo pipefail
 if [[ ${1:-} == --container ]]; then
-    if [[ $# -ne 4 || ! -d $3 || ! -d $4 ]]; then
-        printf '%s\n' 'Usage: isolated_linux.sh --container IMAGE ENGINE ARCHIVES' >&2
+    if [[ $# -lt 4 || ! -d $3 || ! -d $4 ]]; then
+        printf '%s\n' 'Usage: isolated_linux.sh --container IMAGE ENGINE ARCHIVES [feedback options...]' >&2
+        exit 2
+    fi
+    image=$2
+    engine_path=$(realpath "$3")
+    archives_path=$(realpath "$4")
+    shift 4
+    if [[ $engine_path == *,* || $archives_path == *,* ]]; then
+        printf '%s\n' 'Mount paths cannot contain commas.' >&2
         exit 2
     fi
     exec docker run --rm --network none --read-only --cap-drop ALL \
         --security-opt no-new-privileges --user 65534:65534 --pids-limit 256 \
         --memory 4g --cpus 2 --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=2g \
-        --mount "type=bind,src=$(realpath "$3"),dst=/engine,readonly" \
-        --mount "type=bind,src=$(realpath "$4"),dst=/archives,readonly" \
+        --mount "type=bind,src=$engine_path,dst=/engine,readonly" \
+        --mount "type=bind,src=$archives_path,dst=/archives,readonly" \
         -e HOME=/tmp -e DOTNET_CLI_HOME=/tmp -e PYTHONPATH=/engine \
-        "$2" bash -ec '
-            python /engine/benchmarks/real_codebases/feedback.py /archives /tmp/results.json \
-                --compile-discovery --stages-only --jobs 2 \
-                --behavior /engine/benchmarks/real_codebases/discovery-workloads.json >&2
+        "$image" bash -ec '
+            XDG_RUNTIME_DIR=$(mktemp -d)
+            export XDG_RUNTIME_DIR
+            if [[ $# -eq 0 ]]; then
+                set -- --compile-discovery --stages-only --jobs 2 \
+                    --behavior /engine/benchmarks/real_codebases/discovery-workloads.json
+            fi
+            python /engine/benchmarks/real_codebases/feedback.py /archives /tmp/results.json "$@" >&2
             cat /tmp/results.json
-        '
+        ' umig-container "$@"
 fi
 if [[ ${1:-} != __namespace ]]; then
     if [[ $# -lt 3 || $(id -u) -ne 0 ]]; then
@@ -99,7 +111,12 @@ done
 mount -t proc -o nosuid,nodev,noexec proc "$jail/proc"
 printf 'nobody:x:65534:65534:nobody:/tmp:/bin/bash\n' > "$jail/etc/passwd"
 cd "$jail"
-ulimit -v 2500000
+# The .NET runtime reserves address space beyond its bounded managed heap.
+if [[ -n ${UM_ISOLATED_DOTNET_SDK:-} ]]; then
+    ulimit -v 5000000
+else
+    ulimit -v 2500000
+fi
 ulimit -f 262144
 ulimit -n 256
 ulimit -u 256

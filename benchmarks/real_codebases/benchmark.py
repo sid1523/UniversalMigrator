@@ -32,6 +32,7 @@ MANAGED_BUILD_TIMEOUT = 120
 
 def materialize(archive_pathname, destination, *, max_files=100000, max_bytes=512*1024*1024):
     """Copy regular archive members byte-for-byte, then restore internal links."""
+    destination = Path(destination).resolve()
     files, links = [], []
     with ZipFile(archive_pathname) as archive:
         infos = archive.infolist()
@@ -39,6 +40,7 @@ def materialize(archive_pathname, destination, *, max_files=100000, max_bytes=51
             raise ValueError('archive budget exceeded')
         roots = set()
         seen = set()
+        dir_cases = {}
         total_written = 0
         for member in infos:
             if '\x00' in member.filename:
@@ -54,6 +56,13 @@ def materialize(archive_pathname, destination, *, max_files=100000, max_bytes=51
                     raise ValueError(f'file at archive root {name!r}')
                 continue
             relative = PurePosixPath(*pieces[1:])
+            prefix = ''
+            for part in relative.parts[:-1]:
+                prefix = f'{prefix}/{part}' if prefix else part
+                folded = prefix.casefold()
+                if folded in dir_cases and dir_cases[folded] != prefix:
+                    raise ValueError(f'case-colliding archive directory {prefix!r}')
+                dir_cases[folded] = prefix
             key = str(relative).casefold()
             if key in seen:
                 raise ValueError(f'duplicate archive member {str(relative)!r}')

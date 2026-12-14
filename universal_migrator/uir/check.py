@@ -1,0 +1,63 @@
+"""Optional target compiler checks, without running the generated application."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+def _tool(*names: str) -> str:
+    for name in names:
+        if path := shutil.which(name):
+            return path
+    raise ValueError("target check requires " + " or ".join(names))
+
+
+def check_target(code: str, target: str, *, library: bool = False) -> dict[str, str]:
+    """Run a bounded compiler front end. This check never asserts equivalence."""
+    if target == "python":
+        compile(code, "<generated>", "exec", dont_inherit=True)
+        return {"status": "passed", "tool": f"Python {sys.version.split()[0]}", "scope": "bytecode compilation"}
+    with TemporaryDirectory(prefix="umig-check-") as tmp:
+        work = Path(tmp)
+        try:
+            if target == "csharp":
+                from compiler_pipeline.managed_frontend import csharp_ast
+                src = work / "Program.cs"
+                src.write_bytes(code.encode())
+                result = csharp_ast(src, trusted=True, timeout=45, executable=not library)
+                if result["status"] != "CSHARP_TYPED_AST":
+                    raise ValueError("C# check failed: " + str(result.get("reason") or result.get("diagnostics")))
+                return {"status": "passed", "tool": "Roslyn", "scope": "type check"}
+            if target == "c":
+                cmd = [_tool("gcc", "clang"), "-std=c11", "-fsyntax-only", "-Werror=implicit-function-declaration", "app.c"]
+            elif target == "cpp":
+                cmd = [_tool("g++", "clang++"), "-std=c++17", "-fsyntax-only", "app.cpp"]
+            elif target == "rust":
+                cmd = [_tool("rustc"), "--edition=2021", "--emit=metadata", "--crate-type",
+                       "lib" if library else "bin", "app.rs"]
+            elif target == "java":
+                cmd = [_tool("javac"), "-proc:none", "-encoding", "UTF-8", "--release", "17", "Main.java"]
+            elif target == "javascript":
+                cmd = [_tool("node"), "--check", "app.mjs"]
+            elif target == "typescript":
+                from universal_migrator.uir.frontends.ecma import typescript_path
+                cmd = [_tool("node"), str(typescript_path().with_name("tsc.js")), "--strict", "--noEmit",
+                       "--target", "es2020", "--typeRoots", "./empty", "--skipLibCheck", "app.ts"]
+            else:
+                raise ValueError(f"unknown target for compiler check: {target}")
+            (work / cmd[-1]).write_bytes(code.encode())
+            proc = subprocess.run(
+                cmd, cwd=work, stdin=subprocess.DEVNULL, capture_output=True, timeout=45,
+                env={k: v for k, v in os.environ.items() if k.upper() not in {"NODE_OPTIONS", "CLASSPATH"}},
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError(f"{target} compiler check timed out") from exc
+        if proc.returncode:
+            diagnostics = (proc.stderr + proc.stdout)[:4096].decode("utf-8", "replace").strip()
+            raise ValueError(f"{target} compiler check failed: {diagnostics}")
+        return {"status": "passed", "tool": "tsc" if target == "typescript" else Path(cmd[0]).name,
+                "scope": "syntax" if target == "javascript" else "compiler front end"}

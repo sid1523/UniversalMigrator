@@ -3,7 +3,7 @@ Conservative C/C++ extraction and C/C++/Rust lowering. Trusted local sources onl
 Not a general C++ object model, termination proof, or native-code equivalence proof.
 """
 from __future__ import annotations
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 from pathlib import Path
 import hashlib, json, re
 import semantic_core as s
@@ -378,16 +378,17 @@ def extract_clang_unit(unit, names, *, source_interfaces=None, allow_constant_ma
     return tuple(out)
 
 
-def lower(program, target, *, smt_optimize=False):
+def lower(program, target, *, smt_optimize=False, extra_rules=()):
     """Closed call graph; all scalar arithmetic is checked by v3 lowering.
     Loop bounds come from the validated MIR interval analysis.
     """
     funcs={f.name:f for f in program.functions}
     if not funcs or len(funcs)!=len(program.functions): fail('DUPLICATE_OR_EMPTY_PROGRAM','functions')
     from compiler_pipeline.pipeline import analyze
-    analysis=analyze(program)
+    loop_blocks={}
+    analysis=analyze(program,loop_blocks=loop_blocks)
     if len({f.source for f in program.functions})!=1: fail('MIXED_SOURCE_PROFILE_UNSUPPORTED','closed call graph requires one profile')
-    lang=target.language; helpers={}; definitions=[]; provenance=[]; rewrite_evidence=[]; graph={n:set() for n in funcs}; seq=[0]
+    lang=target.language; helpers={}; definitions=[]; provenance=[]; rewrite_evidence=[]; seq=[0]
     if lang=='rust' and (target.rust_overflow_checks is None or target.rust_panic is None): fail('BUILD_PROFILE_REQUIRED','Rust target')
     def nt(t): return s._native_type(t,lang)
     def sig(f):
@@ -396,17 +397,11 @@ def lower(program, target, *, smt_optimize=False):
         return f'{nt(f.returns)} {f.name}({ps or ("void" if lang=="c" else "")})'
     for f in program.functions:
         _name(f.name); types={p.name:p.type for p in f.parameters}
-        from compiler_pipeline.mir import cfg
-        loop_blocks={}
-        cfg(f,loop_blocks=loop_blocks)
         analyzed=analysis['mir']['functions'][f.name]['blocks']
         ranges=analysis['intervals'][f.name].get('ranges',{})
         def emitval(v,env):
             callargs={}; calltypes={}
             for call in v.calls:
-                callee=funcs.get(call.symbol)
-                if not callee or callee.signature!=call.signature or callee.returns!=call.type or tuple(a.core.type for a in call.args)!=tuple(p.type for p in callee.parameters): fail('CALL_TARGET_UNRESOLVED',call.symbol)
-                graph[f.name].add(call.symbol)
                 callargs[call.slot]=call.symbol+'('+', '.join(emitval(a,env)[0] for a in call.args)+')'; calltypes[call.slot]=call.type
             refs=s.expression_refs(v.core)
             ps=[]; args=[]
@@ -423,7 +418,7 @@ def lower(program, target, *, smt_optimize=False):
             if smt_optimize and not v.calls:
                 from compiler_pipeline.rewrite import optimize
                 from dataclasses import replace
-                candidate,evidence=optimize(v.core,tuple(ps),f.source)
+                candidate,evidence=optimize(v.core,tuple(ps),f.source,extra_rules=extra_rules)
                 if evidence is not None:
                     evidence['function']=f.name
                     if evidence['selected']:
@@ -435,7 +430,8 @@ def lower(program, target, *, smt_optimize=False):
                     rewrite_evidence.append(evidence)
             helpers.update(r['helpers'])
             helpers[name]=r['definition']
-            provenance.append({'function':f.name,'helper':name,'source_span':asdict(v.core.span) if v.core.span else None,'rules':r['provenance'],'domain':r['domain']})
+            sp = v.core.span
+            provenance.append({'function':f.name,'helper':name,'source_span':{'file':sp.file,'start':sp.start,'end':sp.end} if sp is not None else None,'rules':r['provenance'],'domain':r['domain']})
             return name+'('+', '.join(args)+')',tuple(r['result_bounds'])
         def loop_ranges(label, env):
             if label not in analyzed:
@@ -476,13 +472,15 @@ def lower(program, target, *, smt_optimize=False):
                     term=at and bt
                     env={n:be[n] if at else ae[n] if bt else (min(ae[n][0],be[n][0]),max(ae[n][1],be[n][1])) for n in env}
                 elif k=='while':
-                    head,step,done=loop_blocks[id(st)]
+                    head,step,done=loop_blocks[f.name][id(st)]
                     changed=assigned(st.body + st.step)
                     base={n:(types[n].lo,types[n].hi) if n in changed else bounds for n,bounds in env.items()}
                     invariant=loop_ranges(head,dict(base)); cond,_=emitval(st.value,invariant); put(f'while ({cond} != 0) {{' if lang!='rust' else f'while {cond} != 0 {{')
                     refined=s._refine(st.value.core,invariant,True) if not st.value.calls else invariant
                     # A for-loop step is emitted using full ranges, also before each continue.
-                    step_lines,_,_=block(st.step,loop_ranges(step,dict(base)),indent+1,None)
+                    step_lines=[]
+                    if step in analyzed:
+                        step_lines,_,_=block(st.step,loop_ranges(step,dict(base)),indent+1,None)
                     body_lines,_,body_term=block(st.body,dict(refined if refined is not None else invariant),indent+1,tuple(line.lstrip() for line in step_lines)); lines.extend(body_lines)
                     if not body_term: lines.extend(step_lines)
                     put('}'); env=loop_ranges(done,base)
@@ -501,4 +499,6 @@ def lower(program, target, *, smt_optimize=False):
     imports='' if lang=='rust' else '#include <stdint.h>\n' if lang=='c' else '#include <cstdint>\n'
     declarations='' if lang=='rust' else '\n'.join(sig(f)+';' for f in program.functions)+'\n'
     code=imports+declarations+'\n'+'\n'.join(helpers.values())+'\n'+'\n'.join(definitions)
-    return {'analysis':analysis,'rewrite_validation':rewrite_evidence,'library_rules':{f.name:list(f.library_rules) for f in program.functions},'status':'MODEL_ONLY_UNCOMPILED_SOURCE' if any(f.source_validation=='rust_subset_parsed_not_compiled' for f in program.functions) else 'LOWERED_DEFINED_SCALAR_OPERATIONS','source_validation':{f.name:f.source_validation for f in program.functions},'code':code,'target_profile':target.describe(),'call_graph':{n:sorted(v) for n,v in graph.items()},'source_digests':{f.span.file:f.source_digest for f in program.functions},'provenance':provenance,'ir_digest':s.semantic_digest(program),'semantic_digest':s.semantic_digest(program),'provenance_digest':s.provenance_digest(program,provenance),'artifact_digest':s.artifact_digest({'code':hashlib.sha256(code.encode()).hexdigest()}),'code_digest':hashlib.sha256(code.encode()).hexdigest(),'proof':False,'limitations':['no termination, resource, native compiler or whole-program equivalence proof','closed scalar call graph only; no globals, addressable memory, exceptions or external calls','full-width loop invariants may reject otherwise safe code','generated interfaces use fixed-width types, not original ABI signatures']}
+    prog_digest = s.semantic_digest(program)
+    code_digest = hashlib.sha256(code.encode()).hexdigest()
+    return {'analysis':analysis,'rewrite_validation':rewrite_evidence,'library_rules':{f.name:list(f.library_rules) for f in program.functions},'status':'MODEL_ONLY_UNCOMPILED_SOURCE' if any(f.source_validation=='rust_subset_parsed_not_compiled' for f in program.functions) else 'LOWERED_DEFINED_SCALAR_OPERATIONS','source_validation':{f.name:f.source_validation for f in program.functions},'code':code,'target_profile':target.describe(),'call_graph':analysis['mir']['call_graph'],'source_digests':{f.span.file:f.source_digest for f in program.functions},'provenance':provenance,'ir_digest':prog_digest,'semantic_digest':prog_digest,'provenance_digest':s.provenance_digest(program,provenance),'artifact_digest':s.artifact_digest({'code':code_digest}),'code_digest':code_digest,'proof':False,'limitations':['no termination, resource, native compiler or whole-program equivalence proof','closed scalar call graph only; no globals, addressable memory, exceptions or external calls','full-width loop invariants may reject otherwise safe code','generated interfaces use fixed-width types, not original ABI signatures']}

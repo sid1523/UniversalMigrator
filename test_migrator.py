@@ -1,13 +1,18 @@
 """Differential execution against original programs; no third-party libraries."""
-import argparse, os, shutil, subprocess, sys, tempfile
+import argparse, os, shutil, subprocess, sys, tempfile, threading
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import c_long, c_void_p, sizeof
 from functools import lru_cache
 from pathlib import Path
 from compiler_pipeline.managed_frontend import jdk_launcher
+from compiler_pipeline.native_tools import rust_linker_available
 from dotnet import PROJECT_FILE, PROJECT_TEXT
 from migrator import translate_legacy as translate, LANGS, Unsupported
 from migration_io import json_bytes, write_new_file
+
+_EXEC_CACHE: dict[tuple[str, str], str] = {}
+_EXEC_CACHE_LOCK = threading.Lock()
+_DEFAULT_WORKERS = min(4, max(2, (os.cpu_count() or 4)))
 
 NATIVE_ABI = ('ILP32' if sizeof(c_void_p) == 4 else
               'LP64' if sizeof(c_long) == 8 else 'LLP64')
@@ -66,6 +71,8 @@ def csharp_compiler():
 def available(lang):
     if lang == 'csharp':
         return csharp_sdk_available() or csharp_compiler() is not None
+    if lang == 'rust':
+        return rust_linker_available()
     if not all(shutil.which(tool) for tool in TOOLS[lang]):
         return False
     return True
@@ -97,7 +104,12 @@ def sanitizer_flags(lang, *sanitizers):
         return flags if tested.returncode == 0 else ()
 
 
-def execute(lang,text):
+def execute(lang, text):
+    cache_key = (lang, text)
+    with _EXEC_CACHE_LOCK:
+        cached = _EXEC_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
     with tempfile.TemporaryDirectory() as td:
         directory = Path(td)
         name = SOURCE_NAMES[lang]
@@ -115,8 +127,8 @@ def execute(lang,text):
         if lang == 'python':
             command = [sys.executable, name]
         elif lang == 'java':
-            build(['javac', '-encoding', 'UTF-8', name])
-            command = [jdk_launcher() or 'java', '-Dfile.encoding=UTF-8', '-cp', td, 'Main']
+            build(['javac', '-J-Xmx128m', '-encoding', 'UTF-8', name])
+            command = [jdk_launcher() or 'java', '-Xmx64m', '-XX:TieredStopAtLevel=1', '-Dfile.encoding=UTF-8', '-cp', td, 'Main']
         elif lang == 'csharp':
             if csharp_sdk_available():
                 (directory / PROJECT_FILE).write_text(PROJECT_TEXT, encoding='utf-8')
@@ -128,13 +140,32 @@ def execute(lang,text):
                 command = [str(program)]
         else:
             program = native_program(directory)
-            flags = ['-C', 'overflow-checks=yes'] if lang == 'rust' else [STANDARDS[lang], '-O2', *sanitizer_flags(lang, 'undefined')]
+            san = sanitizer_flags(lang, 'undefined') if lang != 'rust' else ()
+            opt_flag = '-O1' if san else '-O0'
+            flags = ['-C', 'overflow-checks=yes'] if lang == 'rust' else [STANDARDS[lang], opt_flag, *san]
             build([TOOLS[lang][0], *flags, name, '-o', str(program)])
             command = [str(program)]
         result = run(command)
         if result.returncode:
             raise RuntimeError('run: ' + result.stderr)
-        return result.stdout
+        out = result.stdout
+    with _EXEC_CACHE_LOCK:
+        if len(_EXEC_CACHE) < 1024:
+            _EXEC_CACHE[cache_key] = out
+    return out
+
+
+def execute_many(jobs):
+    """Execute (key, lang, text) triples in parallel and return {key: stdout}."""
+    items = list(jobs)
+    if not items:
+        return {}
+    if len(items) == 1:
+        k, lang, text = items[0]
+        return {k: execute(lang, text)}
+    with ThreadPoolExecutor(max_workers=min(_DEFAULT_WORKERS, len(items))) as pool:
+        futs = [(k, pool.submit(execute, lang, text)) for k, lang, text in items]
+        return {k: fut.result() for k, fut in futs}
 
 def one(job):
     s,t,c,ref=job;res={'source':s,'target':t,'case':c}
@@ -163,12 +194,22 @@ def save_test_report(path, report):
 def main(argv=None):
     report_destination = report_path(argv)
     refs={};errors=[]
-    for s in TEST_LANGS:
-        for c in PY_CASES:
-            try:refs[s,c]=execute(s,source(s,c)) if available(s) else None
-            except Exception as e:refs[s,c]=None;errors.append({'source':s,'case':c,'error':str(e)})
-    jobs=[(s,t,c,refs[s,c]) for s in TEST_LANGS for t in TEST_LANGS if s!=t for c in PY_CASES]
-    with ThreadPoolExecutor(max_workers=4) as p:results=list(p.map(one,jobs))
+    ref_jobs = [(s, c) for s in TEST_LANGS for c in PY_CASES]
+    def _run_ref(item):
+        s, c = item
+        if not available(s):
+            return s, c, None, None
+        try:
+            return s, c, execute(s, source(s, c)), None
+        except Exception as e:
+            return s, c, None, {'source': s, 'case': c, 'error': str(e)}
+    with ThreadPoolExecutor(max_workers=_DEFAULT_WORKERS) as p:
+        for s, c, val, err in p.map(_run_ref, ref_jobs):
+            refs[s, c] = val
+            if err is not None:
+                errors.append(err)
+        jobs=[(s,t,c,refs[s,c]) for s in TEST_LANGS for t in TEST_LANGS if s!=t for c in PY_CASES]
+        results=list(p.map(one,jobs))
     rejections=[]
     for lang,code in REJECT:
         try:translate(code,lang,'python',scalar=True);ok=False
@@ -180,4 +221,14 @@ def main(argv=None):
     for r in results:
         if r['status']=='fail':print(r)
     return int(bool(errors or any(r['status']=='fail' for r in results+rejections)))
+
+
+import unittest as _unittest
+
+
+class MigratorMatrixTests(_unittest.TestCase):
+    def test_scalar_differential_matrix(self):
+        self.assertEqual(main([]), 0)
+
+
 if __name__=='__main__':sys.exit(main())
