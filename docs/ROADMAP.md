@@ -32,7 +32,27 @@ Replaces the legacy binary `ROADMAP_PROGRESS.docx` tracker with a diffable Markd
 - **Expanded e-graph, Ruler wiring & proof replay:** Added bitvector constant folding, idempotence (`&`/`|`), absorbing-zero (`*`/`&`), bounded right-associativity, and `load_ruler_rules()` custom-rule saturation in `compiler_pipeline/egraph.py` + `rewrite.py`; extended `compiler_pipeline/certificate.py` to validate signed `semantic_artifact` digests and replay `affine_proof`, `native_finite_proof`, and `smt_proof` claims alongside `finite_proof`.
 - **Interval-aware MLIR/LLVM export, escape-only boxing & scoped C arena:** Added interval-guided `check_operation`, branch-condition interval refinement, and CFG-branching `select` lowering to `compiler_pipeline/mlir_export.py` and `compiler_pipeline/llvm_export.py`; switched `references.py` to escape-only boxing for unaddressed `int` locals; added `mem_mark()`/`mem_release()` scoped arena helpers to `universal_migrator/emit/runtime.py`.
 
+### Phase F — Unified Native/Managed LIR, Memory-Model Equivalence & IR Transformation Verification
+- **Unified LIR (`compiler_pipeline/lir.py`):** Added `umig-lir-v1` SSA/CFG representation with explicit `SemanticContract`, region/ownership-typed `ptr`/`ref` handles, CHK/Euler-tour validator, canonical semantic digest, adapters from `scalar-mir-v1`/`v2`, `UIRModule`, `ownership_flow`, and managed scalar ASTs, sound contract-aware optimizer, and target lowering.
+- **Memory-model equivalence (`compiler_pipeline/memory_model.py`):** Combined Andersen points-to with bounded path-sensitive ownership, borrow, lifetime, nullability, bounds, and object-mutation analysis to verify `pointers`, `ownership`, `aliasing`, `lifetimes`, and `object_mutation` across source -> target lowerings (`umig-memory-equivalence-v1`).
+- **IR transformation verification (`compiler_pipeline/ir_verify.py`):** Added pure-Python semantic-variant matrix, normalized symbolic DAG equivalence, automatic Z3 `QF_BV` SMT escalation, deterministic reference LIR interpreter, and multi-stage `verify_pipeline` (`umig-ir-verification-v1`).
+- **Integration:** Wired `umig verify-ir` (`compiler_pipeline/lir_cli.py`), `umig universal --verify-lir`, `lir_equivalence_proof` certificate replay, JSON schemas (`universal_migrator/schemas.py`), and `docs/IR.md`.
+
+## Active Roadmap & P0 Freeze (P0–P5)
+
+- **P0 — Lock the ground (`v0.16.0`):** Commit v0.16 and Phase F cleanly, tag `v0.16.0`, run full multi-OS CI (Linux, Windows, macOS) with `.NET 10` and `Clang` and zero tool-missing skips, track the [14 Dec 2026 audit P0/P1 status table](audit-2026-12-14/STATUS.md), and enforce the freeze via `ci/freeze_check.py`.
+- **P1 — Make LIR the only engine:** Lower UIR frontends, strict javac/Roslyn, and `scalar-mir-v2` into `umig-lir-v1`; replace per-language UIR emitters with LIR emitters; add a per-node disposition ledger (`lowered`, `retained`, `rejected`, `approximated`); deprecate legacy portable behind `--legacy-portable`; fold `framework_roundN` and `*_v06` modules into the framework registry.
+- **P2 — Oracle at scale:** Build random program generators per supported subset on top of `compiler_pipeline/fuzzing.py`, compare optimizer on/off, shrink mismatches into `validation/uir-stability.json`, and run nightly in CI.
+- **P3 — Flagship migrations:** Migrate real pinned repos (Apache Commons Codec Java → Python, small C library → Rust, `python-semver` Python → C++/Rust) gated by upstream suites in offline containers with signed certificates.
+- **P4 — Strangler product:** `assess` → `strangle-plan` → SCC-by-SCC migration with FFI/wrapper bridge → `verify-suite` gate → certificate; fix remaining component/suite binding gaps in `strangle_plan.py`.
+- **P5 — Scale and publish:** Run the 1,200-repo stratified corpus with holdout and publish the versioned reach and reliability matrix.
+
+### Active P0 Freeze
+- No new languages beyond the 8 frozen languages (`python`, `c`, `cpp`, `java`, `rust`, `csharp`, `javascript`, `typescript`) before P3 exits.
+- No new `*_roundN`, `*_vNN`, or `*_passN` files (enforced against the frozen historical allowlist by `ci/freeze_check.py`).
+- No new IR engines beyond the frozen IR schemas (`scalar-mir-v1`, `scalar-mir-v2`, `umig-lir-v1`).
+
 ## Future Horizons
 
-- Unifying `universal_migrator` portable TypedIR with strict scalar/native MIR into a single LIR backend across all target languages.
-- Interprocedural heap/ownership proofs, full managed exception dispatch lowering, Alive2/TableGen/lit integration, and multi-repository (>10 kLOC) end-to-end migration benchmarks.
+- Replacing per-language UIR emitters with direct code generation from `umig-lir-v1` across all target languages.
+- Interprocedural heap/ownership proofs, concurrency/atomics memory ordering, Alive2/TableGen/lit integration, and multi-repository (>10 kLOC) end-to-end migration benchmarks.

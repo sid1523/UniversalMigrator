@@ -2,6 +2,15 @@
 
 This file preserves the v0.6–v0.14 release history moved from `README.md`. See [docs/ROADMAP.md](docs/ROADMAP.md) for the v0.15 Phases A–E milestone ledger.
 
+## v0.16.0 (working tree)
+
+- Added an optimizer-on/off regression suite with 46 source observations and a native C++ bounds driver.
+- Updated Python sequence, mutation and numeric lowering, Java arithmetic, Rust formatting, selected C print conversions and simple namespace calls.
+- Made identifier corrections opt-in. Added transitive header evidence, compiler output limits and earlier rejections for unsupported constructs.
+- Replaced two incompatible mapping templates for C++17 and Java 17. Catalog completeness now explicitly describes template presence.
+
+See the [stability report](validation/V016.md) for test results, known coverage regressions and outstanding checks.
+
 ## v0.14
 
 See [AUDIT_REMEDIATION.md](AUDIT_REMEDIATION.md) for the disposition of all 17 reported audit symptoms and outstanding release gates. This release restricts memory compatibility, hardens keyword and budget checks, adds deterministic ownership analysis and MIR derivation replay, corrects API inventory and corpus accounting, and introduces dependency-ordered SCC selection. It does not complete the original migration coverage targets. The audit source and fresh test evidence are in `validation/`.

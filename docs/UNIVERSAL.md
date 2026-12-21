@@ -16,6 +16,50 @@ The first command emits Rust source. Build it with `rustc --edition=2021 invoice
 
 Choose an explicit entry for a project. Without one, passing several files or a directory merges declarations and concatenates top-level bodies in file order. Tree mode translates each file separately and does not link imports. Repeat `--export` for several library symbols. For a Python entry, library extraction selects referenced definitions before lowering and excludes top-level execution. It assumes those definitions do not depend on import-time side effects.
 
+## Verify function contracts
+
+The universal route borrows the idea of checking function contracts at the intermediate representation from [Anthropic's Rattle](https://github.com/anthropics/rattle/blob/main/rattle/README.md). It uses the existing optional Z3 solver. Source files and generated signatures stay unchanged.
+
+Try the [invoice contract](../examples/uir_project/pricing.contracts.json) on the [pricing function](../examples/uir_project/pricing.py).
+
+```sh
+python -m pip install -e ".[smt]"
+umig universal examples/uir_project/pricing.py --library --export total --to rust -o pricing.rs --contracts examples/uir_project/pricing.contracts.json --check --report pricing.json
+```
+
+The contract covers quantities from 0 to 1,000 and prices from 0 to 10,000 cents. It checks the full price below ten units and a 10% discount rounded down to whole cents otherwise. Change the price bound to allow arbitrary positive 64-bit inputs and the solver can find an overflowing subtotal.
+
+Choose one verification mode.
+
+| Option | Functions checked |
+|---|---|
+| `--verify-uir` | All top-level UIR functions with their full inferred input domains. Tree mode applies this to each file. An empty set or unsupported function fails the check. |
+| `--contracts FILE` | Each named function in a linked or merged module, under its own preconditions. Use UIR names after linking or export selection, including `Class.method` for static methods. |
+
+Both modes follow direct calls within checked functions. Each caller must establish its callee's preconditions. The checker examines the callee body even without a contract. Other callers, instance methods and top-level execution are outside the proof. To check a caller without extra assumptions, include it with an empty object.
+
+```json
+{
+  "inc": {
+    "requires": ["x < 9223372036854775807"],
+    "ensures": ["result == x + 1"]
+  },
+  "caller": {}
+}
+```
+
+Each list of predicates is a conjunction. Names refer to original parameter values. Postconditions can also use `result`. Predicates allow integer and boolean literals, comparisons including chains, `+`, `-`, `*`, `and`, `or`, `not`, parentheses and `len(xs)` on read-only lists. Arithmetic in predicates uses mathematical integers. The checker parses a restricted expression tree without running Python code. Use a nonempty JSON object up to 64 KiB and ASCII predicates up to 1,024 characters. Unknown names, duplicate keys and contradictory assumptions fail the check.
+
+### What the solver checks
+
+- Every reachable path must return a scalar. Integer values must fit their UIR types, including intermediate arithmetic, conversions and returns. Overflow fails even for languages with wrapping arithmetic. Integer divisors must be nonzero. Python floor division and native truncating division have separate models.
+- Branches, short-circuit conditions, scalar local assignments and acyclic calls are supported. A read from an integer list requires `0 <= i < len(xs)`. Lists are read-only. The checker rejects unsupported constructs such as mutation of a list, loops, recursion, external calls, I/O, floating point, reference parameters and guessed identifiers.
+- The checker repeats the obligations after optimization and compares each selected return value with the original under the same inputs. `--no-opt` checks only the original. A counterexample, unsupported operation, solver timeout or inconclusive answer stops publication. Limits include 32 call levels, 10,000 steps per root per pass, three seconds per solver query and a 30-second module budget checked between steps.
+
+The report's `verification` section records types, assumptions, callees, check counts and solver version. The surrounding report includes input and output digests and a contract digest when supplied. This is a record of the solver run. Re-run the command to recheck. The model trusts UIR parsing, type inference, the symbolic translation and Z3. It cannot catch source constructs lost during parsing, target arithmetic differences, runtime library bugs or machine-code errors. `fidelity` stays `unverified`. Add `--check` for a separate target compiler check.
+
+The Python pipeline accepts `contracts={}` for automatic checks or a contract mapping for named functions. Omitting `contracts` keeps verification disabled. Verified requests bypass the translation cache. APIs that return a module expose the report as `mod.verification`.
+
 ## Project dependencies
 
 Use a project-relative entry. The input language is inferred from the extension when unambiguous. Supply `--from` for directories without an entry and for ambiguous headers.
@@ -30,11 +74,99 @@ Use a project-relative entry. The input language is inferred from the extension 
 
 Each frontend lowers a subset of source constructs. Results can differ for dynamic typing, aliases, integer overflow, exceptions, Unicode slicing, platform libraries and calls with side effects. The C-family and Rust token parsers can still skip unfamiliar constructs. Review generated code and compare behavior with the source using representative tests before adopting any translation. Use the [repository engine](../REPOSITORY_ENGINE.md) for build discovery and isolated suite comparison.
 
+### Supported source patterns
+
+- Python supports starred unpacking such as `first, *middle, last = [1, 2, 3]` on literal lists and tuples. For dynamic sequences, put the starred target last. Two-name `enumerate` loops accept a signed 64-bit integer literal as the second argument or as `start=`. Chained assignments to simple names evaluate the right-hand side once.
+- C and C++ support macro-expanded header names within the configured include roots, plus `#elifdef` and `#elifndef`. C++ conditionals recognize boolean literals and alternative operators such as `and`, `or` and `not`.
+- JavaScript and TypeScript preserve block-local names across branches and repeated loops. Use `let` for an incrementing loop counter and `let` or `const` in a `for...of` loop. The frontend rejects function-scoped `var` loop declarations.
+
 ### JavaScript and TypeScript
 
 Input requires Node.js and the TypeScript compiler API. Install TypeScript with `npm install --global typescript` or set `UMIG_TYPESCRIPT` to the absolute path of a trusted `typescript/lib/typescript.js`. The parser reads source from stdin. No project configuration or source module is executed. Check availability with `umig doctor`.
 
 JS/TS input uses an integer-oriented numeric model. Keep literals and intermediate integer values within the JavaScript safe-integer range. Fractional literals are rejected. The frontend does not perform full TypeScript type checking. Use consistent types and avoid implicit coercions. JavaScript output uses ES2020 modules. TypeScript output targets ES2020. When translating other languages into JS/TS, integer values are represented with BigInt and floating-point values with Number. String length distinguishes Python code points, UTF-8 byte counts and UTF-16 code units.
+
+## How the engine chooses a call
+
+### Identifier corrections
+
+The universal engine first looks for an exact binding. From v0.16, the default
+is to stop and suggest a correction when a unique plausible spelling is found.
+Use `umig universal ... --allow-corrections --report report.json` to opt in,
+or pass `allow_corrections=True` to the UIR pipeline functions. This setting
+is part of the translation cache key. For an unresolved direct call, recovery
+can correct one missing, extra, substituted or transposed character.
+Both spellings must be ASCII identifiers of 4 to 80 characters, excluding names
+beginning with `__`. Only one candidate in the visible scope may fit the
+argument count, defaults and available type evidence. If nearby names are
+ambiguous or incompatible, migration stops with a diagnostic.
+
+For example, given `def multiply(amount, scale=2)`, the engine can bind
+`mutliply(21)` to `multiply(21)` and `multiply(21, scael=2)` to
+`multiply(21, scale=2)`. It rejects `multiply(21, amount=7)` because the
+same argument would be passed twice.
+
+* Python supports direct calls, local reads, named arguments and a limited set
+  of math calls. When several Python files are merged without linking, function
+  and local name recovery is disabled because a later file can define the exact
+  spelling.
+* JS and TS resolve direct calls in the current module and its explicit imports.
+  For Java, C#, Rust, C and C++, direct call recovery runs in linked entry mode.
+  Module paths and requested export names must be exact.
+* Inspect `resolutions` in the migration report for `identifier_correction`
+  entries. Each records the original spelling, chosen name, kind and location.
+  Source files stay unchanged. Corrections are unverified guesses about intent.
+  Compare the generated behavior with your expected results before adopting it.
+
+### Type inference and library calls
+
+Type inference follows dependencies between callers, callees and constants. It
+propagates argument types forward and return types back until signatures stop
+changing. Recursive groups can use a concrete base case. The engine checks
+that assumption against the resolved recursive calls before emitting code.
+Conflicting call sites can leave a dynamic type, which some targets cannot express.
+
+For a small example, save this as `angles.py`.
+
+```python
+from math import degrees as angle
+
+def convert(value):
+    return angle(value)
+
+print(convert(3.141592653589793))
+```
+
+Run `umig universal angles.py --to java -o Main.java --check --report angles.json`.
+The generated program calls `java.lang.Math.toDegrees`. Look in the report's
+`resolutions` array to see how the engine chose that method.
+
+* Built-in IR operations keep their existing lowering rules. They do not need a runtime probe.
+* For an unfamiliar numeric call in Python's `math` or Java's `Math`, the engine
+  inspects the local Python built-ins or reflects over public static JDK methods.
+  It considers fixed arities of one or two with double-precision results. Java
+  discovery requires a JDK 17+ with `javac` on PATH, including for Java input.
+* A `differential` match compares candidates on 11 search cases and 11 separate
+  validation cases. These include negative zero, infinities, NaN and domain
+  boundaries. Finite results must agree within three units in the last place.
+  An exception, missing signature, or ambiguous match stops discovery. For
+  example, Python can raise a domain error where Java returns NaN.
+* A `catalog_contract` uses a unique pure floating-point expression from the
+  shared catalog for C, C++, Rust or C#. Its validation count is zero. A
+  `runtime_identity` keeps a supported call in the same runtime.
+
+Discovery uses fixed samples and trusted local tools. It never imports a project
+module or runs the input program. The JDK probe runs once per cached toolchain
+in a process. Observations cannot prove equivalence for every input. Test the
+generated application with real data, especially floating-point boundary cases.
+Stateful operations, I/O and checked arithmetic need explicit semantics.
+
+## v0.16 behavior and limits
+
+* Python to C++17 supports checked list indexing, signed slice steps on lists and strings, code-point indexing on UTF-8 text, and selected mutations of container arguments passed through direct functions. Unsupported dynamic operations, unresolved external symbols and ambiguous mutation with rebinding can prevent emission. Python integers are limited to signed 64 bits on this route. The generated runtime checks selected addition, subtraction and multiplication operations. It does not implement arbitrary precision.
+* JavaScript and TypeScript outputs preserve negative list indices and support stepped Python string and sequence slices. The JS/TS and C++ emitters handle selected Python floating floor division, remainder and single-argument ties-to-even rounding. Library calls, exceptions, invalid encodings and mixed dynamic types still need independent testing.
+* Java to Python uses 32-bit unsuffixed integer literals and 64-bit long literals, with specific handling for floating division by zero, square root domain errors and nonfinite console output. Rust printing supports literal text, simple captured identifiers, empty fields and escaped braces. C to Python supports a bounded subset of integer print formats.
+* C and C++ reports record the local headers actually read, including transitive includes. These hashes do not describe a system SDK or prove that a build configuration was complete. The entry, merge and tree modes have different include and linking scopes.
 
 ## Checks and artifacts
 
