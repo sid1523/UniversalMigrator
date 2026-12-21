@@ -75,6 +75,11 @@ def api_driver(workload):
     return source_path(root, path, {'.c'}, set())
 
 
+def python_api_driver(workload):
+    root = Path(__file__).resolve().with_name('native_cases')
+    return source_path(root, workload['python_api_driver'], {'.py'}, set())
+
+
 def build_original(source, language, work, workload):
     """Build a trusted workload from the original archive files, leaving them intact."""
     if 'cmake' in workload:
@@ -101,6 +106,14 @@ def build_original(source, language, work, workload):
         if len(files) != 1:
             raise ValueError('Python workloads use one script entry')
         result = compile_generated(Path(files[0]), 'python')
+        if 'python_api_driver' in workload:
+            package = Path(files[0])
+            if package.name != '__init__.py':
+                raise ValueError('Python API workload requires a package initializer')
+            driver = python_api_driver(workload)
+            return result, [sys.executable, '-X', 'utf8', '-I', '-B', '-c',
+                            'import sys, runpy; sys.path.insert(0, sys.argv[1]); runpy.run_path(sys.argv[2])',
+                            str(package.parent.parent), str(driver)]
         return result, [sys.executable, '-X', 'utf8', '-E', '-s', '-B', files[0]]
     work.mkdir()
     executable = work / 'original.exe'
@@ -498,6 +511,21 @@ def measure(source, language, work, workload=None, *, original=None, entry=None,
     stages['scope']['entry_path'] = files[manifest['entry']]
     if workload and (files[manifest['entry']] != workload['entry'] or workload.get('rust_tests')):
         original = None
+    elif workload and 'python_api_driver' in workload:
+        # Bind the test client only after automatic discovery has selected a package.
+        # No source, entry override or implementation comes from the workload.
+        from workspace import read_unit
+        package = units[manifest['entry']][1]
+        path = python_api_driver(workload)
+        _, client = read_unit(path, 'python')
+        exports = getattr(package, 'package_metadata', {}).get('__all__', [])
+        owner = Path(workload['entry']).parent.name
+        if (language != 'python' or not exports or client.funcs or not client.main or client.guarded_main
+                or client.imports != {name: (owner, name) for name in exports}):
+            stages['link'] = failure('API driver must import the complete discovered package interface')
+            return stages
+        package.main = client.main
+        stages['scope']['api_driver_sha256'] = sha256(path)
     for row in stages['targets']:
         target = row['target']
         output = work / target

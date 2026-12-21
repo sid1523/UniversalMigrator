@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
+import re
 from string import Formatter
 from typing import Mapping
 
@@ -55,17 +56,17 @@ class StdlibOp:
 # (op_id, params, returns, contract | (contract, effect[, form]), (py, c, cpp, java, rust, csharp))
 # Each language entry is (template, symbol_or_tuple[, import_or_tuple]).
 _OP_SPECS: tuple[tuple[object, ...], ...] = (
-    ('bitwise.bit_length', ('x',), 'i64', 'B', (('({x}).bit_length()', 'int.bit_length'), ('((uint64_t)({x}) == 0 ? 0 : 64 - __builtin_clzll((unsigned long long)({x})))', 'bit_length'), ('std::bit_width((uint64_t)({x}))', 'std::bit_width', 'bit'), ('(64 - Long.numberOfLeadingZeros({x}))', 'bit_length'), ('(64 - ({x}).leading_zeros()) as i64', 'bit_length'), ('(64 - BitOperations.LeadingZeroCount((ulong)({x})))', 'bit_length', 'System.Numerics'))),
+    ('bitwise.bit_length', ('x',), 'i64', 'B', (('({x}).bit_length()', 'int.bit_length'), ('((uint64_t)({x}) == 0 ? 0 : 64 - __builtin_clzll((unsigned long long)({x})))', 'bit_length'), ('([](std::uint64_t v) {{ int r = 0; while (v) {{ ++r; v >>= 1; }} return r; }}({x}))', 'std::bit_width', 'cstdint'), ('(64 - Long.numberOfLeadingZeros({x}))', 'bit_length'), ('(64 - ({x}).leading_zeros()) as i64', 'bit_length'), ('(64 - BitOperations.LeadingZeroCount((ulong)({x})))', 'bit_length', 'System.Numerics'))),
     ('bitwise.bswap16', ('x',), 'u16', 'B', (('int.from_bytes((({x}) & 0xFFFF).to_bytes(2, "big"), "little")', 'bswap16'), ('__builtin_bswap16((uint16_t)({x}))', '__builtin_bswap16', 'stdint.h'), ('__builtin_bswap16((uint16_t)({x}))', '__builtin_bswap16', 'cstdint'), ('Short.reverseBytes((short)({x}))', 'Short.reverseBytes'), ('(({x}) as u16).swap_bytes()', 'u16::swap_bytes'), ('BinaryPrimitives.ReverseEndianness((ushort)({x}))', 'BinaryPrimitives.ReverseEndianness', 'System.Buffers.Binary'))),
     ('bitwise.bswap32', ('x',), 'u32', 'B', (('int.from_bytes((({x}) & 0xFFFFFFFF).to_bytes(4, "big"), "little")', 'bswap32'), ('__builtin_bswap32((uint32_t)({x}))', '__builtin_bswap32', 'stdint.h'), ('__builtin_bswap32((uint32_t)({x}))', '__builtin_bswap32', 'cstdint'), ('Integer.reverseBytes((int)({x}))', 'Integer.reverseBytes'), ('(({x}) as u32).swap_bytes()', 'u32::swap_bytes'), ('BinaryPrimitives.ReverseEndianness((uint)({x}))', 'BinaryPrimitives.ReverseEndianness', 'System.Buffers.Binary'))),
     ('bitwise.bswap64', ('x',), 'u64', 'B', (('int.from_bytes((({x}) & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "big"), "little")', 'bswap64'), ('__builtin_bswap64((uint64_t)({x}))', '__builtin_bswap64', 'stdint.h'), ('__builtin_bswap64((uint64_t)({x}))', '__builtin_bswap64', 'cstdint'), ('Long.reverseBytes({x})', 'Long.reverseBytes'), ('(({x}) as u64).swap_bytes()', 'u64::swap_bytes'), ('BinaryPrimitives.ReverseEndianness((ulong)({x}))', 'BinaryPrimitives.ReverseEndianness', 'System.Buffers.Binary'))),
-    ('bitwise.clz', ('x',), 'i64', 'B', (('(64 - (({x}) & 0xFFFFFFFFFFFFFFFF).bit_length())', 'clz64'), ('((uint64_t)({x}) == 0 ? 64 : __builtin_clzll((unsigned long long)({x})))', '__builtin_clzll'), ('std::countl_zero((uint64_t)({x}))', 'std::countl_zero', 'bit'), ('Long.numberOfLeadingZeros({x})', 'Long.numberOfLeadingZeros'), ('({x}).leading_zeros() as i64', 'u64::leading_zeros'), ('BitOperations.LeadingZeroCount((ulong)({x}))', 'BitOperations.LeadingZeroCount', 'System.Numerics'))),
-    ('bitwise.ctz', ('x',), 'i64', 'B', (('(64 if (({x}) & 0xFFFFFFFFFFFFFFFF) == 0 else ((({x}) & -({x})).bit_length() - 1))', 'ctz64'), ('((uint64_t)({x}) == 0 ? 64 : __builtin_ctzll((unsigned long long)({x})))', '__builtin_ctzll'), ('std::countr_zero((uint64_t)({x}))', 'std::countr_zero', 'bit'), ('Long.numberOfTrailingZeros({x})', 'Long.numberOfTrailingZeros'), ('({x}).trailing_zeros() as i64', 'u64::trailing_zeros'), ('BitOperations.TrailingZeroCount((ulong)({x}))', 'BitOperations.TrailingZeroCount', 'System.Numerics'))),
-    ('bitwise.popcount', ('x',), 'i64', 'B', (('(({x}) & 0xFFFFFFFFFFFFFFFF).bit_count()', 'int.bit_count'), ('__builtin_popcountll((unsigned long long)({x}))', '__builtin_popcountll'), ('std::popcount((uint64_t)({x}))', 'std::popcount', 'bit'), ('Long.bitCount({x})', 'Long.bitCount'), ('({x}).count_ones() as i64', 'u64::count_ones'), ('BitOperations.PopCount((ulong)({x}))', 'BitOperations.PopCount', 'System.Numerics'))),
-    ('bitwise.rotl32', ('x', 'n'), 'u32', 'B', (('(((({x}) & 0xFFFFFFFF) << (({n}) & 31)) | ((({x}) & 0xFFFFFFFF) >> ((32 - (({n}) & 31)) & 31))) & 0xFFFFFFFF', 'rotl32'), ('(((uint32_t)({x}) << (({n}) & 31)) | ((uint32_t)({x}) >> ((32 - (({n}) & 31)) & 31)))', 'rotl32', 'stdint.h'), ('std::rotl((uint32_t)({x}), (int)({n}))', 'std::rotl', 'bit'), ('Integer.rotateLeft((int)({x}), (int)({n}))', 'Integer.rotateLeft'), ('(({x}) as u32).rotate_left(({n}) as u32)', 'u32::rotate_left'), ('BitOperations.RotateLeft((uint)({x}), (int)({n}))', 'BitOperations.RotateLeft', 'System.Numerics'))),
-    ('bitwise.rotl64', ('x', 'n'), 'u64', 'B', (('(((({x}) & 0xFFFFFFFFFFFFFFFF) << (({n}) & 63)) | ((({x}) & 0xFFFFFFFFFFFFFFFF) >> ((64 - (({n}) & 63)) & 63))) & 0xFFFFFFFFFFFFFFFF', 'rotl64'), ('(((uint64_t)({x}) << (({n}) & 63)) | ((uint64_t)({x}) >> ((64 - (({n}) & 63)) & 63)))', 'rotl64', 'stdint.h'), ('std::rotl((uint64_t)({x}), (int)({n}))', 'std::rotl', 'bit'), ('Long.rotateLeft({x}, (int)({n}))', 'Long.rotateLeft'), ('(({x}) as u64).rotate_left(({n}) as u32)', 'u64::rotate_left'), ('BitOperations.RotateLeft((ulong)({x}), (int)({n}))', 'BitOperations.RotateLeft', 'System.Numerics'))),
-    ('bitwise.rotr32', ('x', 'n'), 'u32', 'B', (('(((({x}) & 0xFFFFFFFF) >> (({n}) & 31)) | ((({x}) & 0xFFFFFFFF) << ((32 - (({n}) & 31)) & 31))) & 0xFFFFFFFF', 'rotr32'), ('(((uint32_t)({x}) >> (({n}) & 31)) | ((uint32_t)({x}) << ((32 - (({n}) & 31)) & 31)))', 'rotr32', 'stdint.h'), ('std::rotr((uint32_t)({x}), (int)({n}))', 'std::rotr', 'bit'), ('Integer.rotateRight((int)({x}), (int)({n}))', 'Integer.rotateRight'), ('(({x}) as u32).rotate_right(({n}) as u32)', 'u32::rotate_right'), ('BitOperations.RotateRight((uint)({x}), (int)({n}))', 'BitOperations.RotateRight', 'System.Numerics'))),
-    ('bitwise.rotr64', ('x', 'n'), 'u64', 'B', (('(((({x}) & 0xFFFFFFFFFFFFFFFF) >> (({n}) & 63)) | ((({x}) & 0xFFFFFFFFFFFFFFFF) << ((64 - (({n}) & 63)) & 63))) & 0xFFFFFFFFFFFFFFFF', 'rotr64'), ('(((uint64_t)({x}) >> (({n}) & 63)) | ((uint64_t)({x}) << ((64 - (({n}) & 63)) & 63)))', 'rotr64', 'stdint.h'), ('std::rotr((uint64_t)({x}), (int)({n}))', 'std::rotr', 'bit'), ('Long.rotateRight({x}, (int)({n}))', 'Long.rotateRight'), ('(({x}) as u64).rotate_right(({n}) as u32)', 'u64::rotate_right'), ('BitOperations.RotateRight((ulong)({x}), (int)({n}))', 'BitOperations.RotateRight', 'System.Numerics'))),
+    ('bitwise.clz', ('x',), 'i64', 'B', (('(64 - (({x}) & 0xFFFFFFFFFFFFFFFF).bit_length())', 'clz64'), ('((uint64_t)({x}) == 0 ? 64 : __builtin_clzll((unsigned long long)({x})))', '__builtin_clzll'), ('([](std::uint64_t v) {{ int r = 64; while (v) {{ --r; v >>= 1; }} return r; }}({x}))', 'std::countl_zero', 'cstdint'), ('Long.numberOfLeadingZeros({x})', 'Long.numberOfLeadingZeros'), ('({x}).leading_zeros() as i64', 'u64::leading_zeros'), ('BitOperations.LeadingZeroCount((ulong)({x}))', 'BitOperations.LeadingZeroCount', 'System.Numerics'))),
+    ('bitwise.ctz', ('x',), 'i64', 'B', (('(64 if (({x}) & 0xFFFFFFFFFFFFFFFF) == 0 else ((({x}) & -({x})).bit_length() - 1))', 'ctz64'), ('((uint64_t)({x}) == 0 ? 64 : __builtin_ctzll((unsigned long long)({x})))', '__builtin_ctzll'), ('([](std::uint64_t v) {{ int r = 0; if (!v) return 64; while (!(v & 1)) {{ ++r; v >>= 1; }} return r; }}({x}))', 'std::countr_zero', 'cstdint'), ('Long.numberOfTrailingZeros({x})', 'Long.numberOfTrailingZeros'), ('({x}).trailing_zeros() as i64', 'u64::trailing_zeros'), ('BitOperations.TrailingZeroCount((ulong)({x}))', 'BitOperations.TrailingZeroCount', 'System.Numerics'))),
+    ('bitwise.popcount', ('x',), 'i64', 'B', (('(({x}) & 0xFFFFFFFFFFFFFFFF).bit_count()', 'int.bit_count'), ('__builtin_popcountll((unsigned long long)({x}))', '__builtin_popcountll'), ('std::bitset<64>((unsigned long long)({x})).count()', 'std::popcount', 'bitset'), ('Long.bitCount({x})', 'Long.bitCount'), ('({x}).count_ones() as i64', 'u64::count_ones'), ('BitOperations.PopCount((ulong)({x}))', 'BitOperations.PopCount', 'System.Numerics'))),
+    ('bitwise.rotl32', ('x', 'n'), 'u32', 'B', (('(((({x}) & 0xFFFFFFFF) << (({n}) & 31)) | ((({x}) & 0xFFFFFFFF) >> ((32 - (({n}) & 31)) & 31))) & 0xFFFFFFFF', 'rotl32'), ('(((uint32_t)({x}) << (({n}) & 31)) | ((uint32_t)({x}) >> ((32 - (({n}) & 31)) & 31)))', 'rotl32', 'stdint.h'), ('([](std::uint32_t v, unsigned n) {{ n &= 31; return (v << n) | (v >> ((0u - n) & 31)); }}({x}, {n}))', 'std::rotl', 'cstdint'), ('Integer.rotateLeft((int)({x}), (int)({n}))', 'Integer.rotateLeft'), ('(({x}) as u32).rotate_left(({n}) as u32)', 'u32::rotate_left'), ('BitOperations.RotateLeft((uint)({x}), (int)({n}))', 'BitOperations.RotateLeft', 'System.Numerics'))),
+    ('bitwise.rotl64', ('x', 'n'), 'u64', 'B', (('(((({x}) & 0xFFFFFFFFFFFFFFFF) << (({n}) & 63)) | ((({x}) & 0xFFFFFFFFFFFFFFFF) >> ((64 - (({n}) & 63)) & 63))) & 0xFFFFFFFFFFFFFFFF', 'rotl64'), ('(((uint64_t)({x}) << (({n}) & 63)) | ((uint64_t)({x}) >> ((64 - (({n}) & 63)) & 63)))', 'rotl64', 'stdint.h'), ('([](std::uint64_t v, unsigned n) {{ n &= 63; return (v << n) | (v >> ((0u - n) & 63)); }}({x}, {n}))', 'std::rotl', 'cstdint'), ('Long.rotateLeft({x}, (int)({n}))', 'Long.rotateLeft'), ('(({x}) as u64).rotate_left(({n}) as u32)', 'u64::rotate_left'), ('BitOperations.RotateLeft((ulong)({x}), (int)({n}))', 'BitOperations.RotateLeft', 'System.Numerics'))),
+    ('bitwise.rotr32', ('x', 'n'), 'u32', 'B', (('(((({x}) & 0xFFFFFFFF) >> (({n}) & 31)) | ((({x}) & 0xFFFFFFFF) << ((32 - (({n}) & 31)) & 31))) & 0xFFFFFFFF', 'rotr32'), ('(((uint32_t)({x}) >> (({n}) & 31)) | ((uint32_t)({x}) << ((32 - (({n}) & 31)) & 31)))', 'rotr32', 'stdint.h'), ('([](std::uint32_t v, unsigned n) {{ n &= 31; return (v >> n) | (v << ((0u - n) & 31)); }}({x}, {n}))', 'std::rotr', 'cstdint'), ('Integer.rotateRight((int)({x}), (int)({n}))', 'Integer.rotateRight'), ('(({x}) as u32).rotate_right(({n}) as u32)', 'u32::rotate_right'), ('BitOperations.RotateRight((uint)({x}), (int)({n}))', 'BitOperations.RotateRight', 'System.Numerics'))),
+    ('bitwise.rotr64', ('x', 'n'), 'u64', 'B', (('(((({x}) & 0xFFFFFFFFFFFFFFFF) >> (({n}) & 63)) | ((({x}) & 0xFFFFFFFFFFFFFFFF) << ((64 - (({n}) & 63)) & 63))) & 0xFFFFFFFFFFFFFFFF', 'rotr64'), ('(((uint64_t)({x}) >> (({n}) & 63)) | ((uint64_t)({x}) << ((64 - (({n}) & 63)) & 63)))', 'rotr64', 'stdint.h'), ('([](std::uint64_t v, unsigned n) {{ n &= 63; return (v >> n) | (v << ((0u - n) & 63)); }}({x}, {n}))', 'std::rotr', 'cstdint'), ('Long.rotateRight({x}, (int)({n}))', 'Long.rotateRight'), ('(({x}) as u64).rotate_right(({n}) as u32)', 'u64::rotate_right'), ('BitOperations.RotateRight((ulong)({x}), (int)({n}))', 'BitOperations.RotateRight', 'System.Numerics'))),
     ('bitwise.saturating_add', ('a', 'b'), 'i64', 'B', (('max(-(1 << 63), min((1 << 63) - 1, ({a}) + ({b})))', 'saturating_add'), ('_um_sat_add_i64({a}, {b})', '_um_sat_add_i64', 'stdint.h'), ('_um_sat_add_i64({a}, {b})', '_um_sat_add_i64', 'cstdint'), ('_umSatAddI64({a}, {b})', '_umSatAddI64'), ('({a}).saturating_add({b})', 'i64::saturating_add'), ('_UmSatAddI64({a}, {b})', '_UmSatAddI64'))),
     ('bitwise.saturating_mul', ('a', 'b'), 'i64', 'B', (('max(-(1 << 63), min((1 << 63) - 1, ({a}) * ({b})))', 'saturating_mul'), ('_um_sat_mul_i64({a}, {b})', '_um_sat_mul_i64', 'stdint.h'), ('_um_sat_mul_i64({a}, {b})', '_um_sat_mul_i64', 'cstdint'), ('_umSatMulI64({a}, {b})', '_umSatMulI64'), ('({a}).saturating_mul({b})', 'i64::saturating_mul'), ('_UmSatMulI64({a}, {b})', '_UmSatMulI64'))),
     ('bitwise.saturating_sub', ('a', 'b'), 'i64', 'B', (('max(-(1 << 63), min((1 << 63) - 1, ({a}) - ({b})))', 'saturating_sub'), ('_um_sat_sub_i64({a}, {b})', '_um_sat_sub_i64', 'stdint.h'), ('_um_sat_sub_i64({a}, {b})', '_um_sat_sub_i64', 'cstdint'), ('_umSatSubI64({a}, {b})', '_umSatSubI64'), ('({a}).saturating_sub({b})', 'i64::saturating_sub'), ('_UmSatSubI64({a}, {b})', '_UmSatSubI64'))),
@@ -125,7 +126,7 @@ _OP_SPECS: tuple[tuple[object, ...], ...] = (
     ('math.f64.atanh', ('x',), 'f64', 'F', (('math.atanh({x})', 'math.atanh', 'math'), ('atanh({x})', 'atanh', 'math.h'), ('std::atanh({x})', ('std::atanh', 'atanh'), 'cmath'), ('(0.5 * Math.log((1.0 + ({x})) / (1.0 - ({x}))))', 'atanh', 'java.lang.Math'), ('({x}).atanh()', ('f64::atanh', 'atanh')), ('Math.Atanh({x})', 'Math.Atanh', 'System'))),
     ('math.f64.cbrt', ('x',), 'f64', 'F', (('math.cbrt({x})', 'math.cbrt', 'math'), ('cbrt({x})', 'cbrt', 'math.h'), ('std::cbrt({x})', ('std::cbrt', 'cbrt'), 'cmath'), ('Math.cbrt({x})', 'Math.cbrt', 'java.lang.Math'), ('({x}).cbrt()', ('f64::cbrt', 'cbrt')), ('Math.Cbrt({x})', 'Math.Cbrt', 'System'))),
     ('math.f64.ceil', ('x',), 'f64', 'F', (('math.ceil({x})', 'math.ceil', 'math'), ('ceil({x})', 'ceil', 'math.h'), ('std::ceil({x})', ('std::ceil', 'ceil'), 'cmath'), ('Math.ceil({x})', 'Math.ceil', 'java.lang.Math'), ('({x}).ceil()', ('f64::ceil', 'ceil')), ('Math.Ceiling({x})', 'Math.Ceiling', 'System'))),
-    ('math.f64.clamp', ('x', 'lo', 'hi'), 'f64', 'F', (('max({lo}, min({hi}, {x}))', 'clamp_f64'), ('fmax({lo}, fmin({hi}, {x}))', 'fclamp', 'math.h'), ('std::clamp({x}, {lo}, {hi})', 'std::clamp', 'algorithm'), ('Math.clamp({x}, {lo}, {hi})', 'Math.clamp', 'java.lang.Math'), ('({x}).clamp({lo}, {hi})', 'f64::clamp'), ('Math.Clamp({x}, {lo}, {hi})', 'Math.Clamp', 'System'))),
+    ('math.f64.clamp', ('x', 'lo', 'hi'), 'f64', 'F', (('max({lo}, min({hi}, {x}))', 'clamp_f64'), ('fmax({lo}, fmin({hi}, {x}))', 'fclamp', 'math.h'), ('std::clamp({x}, {lo}, {hi})', 'std::clamp', 'algorithm'), ('Math.max({lo}, Math.min({hi}, {x}))', 'Math.clamp', 'java.lang.Math'), ('({x}).clamp({lo}, {hi})', 'f64::clamp'), ('Math.Clamp({x}, {lo}, {hi})', 'Math.Clamp', 'System'))),
     ('math.f64.copysign', ('a', 'b'), 'f64', 'F', (('math.copysign({a}, {b})', 'math.copysign', 'math'), ('copysign({a}, {b})', 'copysign', 'math.h'), ('std::copysign({a}, {b})', ('std::copysign', 'copysign'), 'cmath'), ('Math.copySign({a}, {b})', 'Math.copySign', 'java.lang.Math'), ('({a}).copysign({b})', 'f64::copysign'), ('Math.CopySign({a}, {b})', 'Math.CopySign', 'System'))),
     ('math.f64.cos', ('x',), 'f64', 'F', (('math.cos({x})', 'math.cos', 'math'), ('cos({x})', 'cos', 'math.h'), ('std::cos({x})', ('std::cos', 'cos'), 'cmath'), ('Math.cos({x})', 'Math.cos', 'java.lang.Math'), ('({x}).cos()', ('f64::cos', 'cos')), ('Math.Cos({x})', 'Math.Cos', 'System'))),
     ('math.f64.cosh', ('x',), 'f64', 'F', (('math.cosh({x})', 'math.cosh', 'math'), ('cosh({x})', 'cosh', 'math.h'), ('std::cosh({x})', ('std::cosh', 'cosh'), 'cmath'), ('Math.cosh({x})', 'Math.cosh', 'java.lang.Math'), ('({x}).cosh()', ('f64::cosh', 'cosh')), ('Math.Cosh({x})', 'Math.Cosh', 'System'))),
@@ -160,7 +161,7 @@ _OP_SPECS: tuple[tuple[object, ...], ...] = (
     ('math.f64.tau', (), 'f64', 'F', (('math.tau', 'math.tau', 'math'), ('6.28318530717958647692', 'M_TAU', 'math.h'), ('6.28318530717958647692', 'M_TAU', 'cmath'), ('(2.0 * Math.PI)', 'Math.TAU', 'java.lang.Math'), ('std::f64::consts::TAU', 'std::f64::consts::TAU'), ('Math.Tau', 'Math.Tau', 'System'))),
     ('math.f64.trunc', ('x',), 'f64', 'F', (('math.trunc({x})', 'math.trunc', 'math'), ('trunc({x})', 'trunc', 'math.h'), ('std::trunc({x})', ('std::trunc', 'trunc'), 'cmath'), ('(({x}) >= 0.0 ? Math.floor({x}) : Math.ceil({x}))', 'trunc', 'java.lang.Math'), ('({x}).trunc()', ('f64::trunc', 'trunc')), ('Math.Truncate({x})', 'Math.Truncate', 'System'))),
     ('math.int.abs', ('x',), 'i64', 'I', (('abs({x})', 'abs'), ('llabs({x})', 'llabs', 'stdlib.h'), ('std::llabs({x})', ('std::llabs', 'std::abs'), 'cstdlib'), ('Math.abs({x})', 'Math.abs', 'java.lang.Math'), ('({x}).abs()', 'i64::abs'), ('Math.Abs({x})', 'Math.Abs', 'System'))),
-    ('math.int.clamp', ('x', 'lo', 'hi'), 'i64', 'I', (('max({lo}, min({hi}, {x}))', 'clamp_i64'), ('(({x}) < ({lo}) ? ({lo}) : (({x}) > ({hi}) ? ({hi}) : ({x})))', 'clamp_i64'), ('std::clamp({x}, {lo}, {hi})', 'std::clamp', 'algorithm'), ('Math.clamp({x}, {lo}, {hi})', 'Math.clamp', 'java.lang.Math'), ('({x}).clamp({lo}, {hi})', 'i64::clamp'), ('Math.Clamp({x}, {lo}, {hi})', 'Math.Clamp', 'System'))),
+    ('math.int.clamp', ('x', 'lo', 'hi'), 'i64', 'I', (('max({lo}, min({hi}, {x}))', 'clamp_i64'), ('(({x}) < ({lo}) ? ({lo}) : (({x}) > ({hi}) ? ({hi}) : ({x})))', 'clamp_i64'), ('std::clamp({x}, {lo}, {hi})', 'std::clamp', 'algorithm'), ('Math.max({lo}, Math.min({hi}, {x}))', 'Math.clamp', 'java.lang.Math'), ('({x}).clamp({lo}, {hi})', 'i64::clamp'), ('Math.Clamp({x}, {lo}, {hi})', 'Math.Clamp', 'System'))),
     ('math.int.divmod', ('a', 'b'), 'tuple_i64_i64', 'I', (('divmod({a}, {b})', 'divmod'), ('lldiv({a}, {b})', 'lldiv', 'stdlib.h'), ('std::lldiv({a}, {b})', 'std::lldiv', 'cstdlib'), ('new long[]{{Math.floorDiv({a}, {b}), Math.floorMod({a}, {b})}}', 'Math.floorDiv'), ('(({a}).div_euclid({b}), ({a}).rem_euclid({b}))', 'i64::div_euclid'), ('Math.DivRem({a}, {b})', 'Math.DivRem', 'System'))),
     ('math.int.gcd', ('a', 'b'), 'i64', 'I', (('math.gcd({a}, {b})', 'math.gcd', 'math'), ('_um_gcd({a}, {b})', '_um_gcd'), ('std::gcd({a}, {b})', 'std::gcd', 'numeric'), ('_umGcd({a}, {b})', '_umGcd'), ('_um_gcd({a}, {b})', '_um_gcd'), ('_UmGcd({a}, {b})', '_UmGcd'))),
     ('math.int.isqrt', ('x',), 'i64', 'I', (('math.isqrt({x})', 'math.isqrt', 'math'), ('_um_isqrt({x})', '_um_isqrt'), ('_um_isqrt({x})', '_um_isqrt'), ('_umIsqrt({x})', '_umIsqrt'), ('({x}).isqrt()', 'i64::isqrt'), ('_UmIsqrt({x})', '_UmIsqrt'))),
@@ -226,6 +227,8 @@ def _to_tuple(val: str | tuple[str, ...]) -> tuple[str, ...]:
 def _build_registry() -> dict[str, StdlibOp]:
     registry: dict[str, StdlibOp] = {}
     for op_id, params, returns, meta, specs in _OP_SPECS:
+        if op_id in registry:
+            raise ValueError(f"duplicate standard operation: {op_id}")
         if isinstance(meta, str):
             req, effect, form = _CONTRACTS[meta], 'pure', 'expression'
         elif len(meta) == 2:
@@ -233,7 +236,7 @@ def _build_registry() -> dict[str, StdlibOp]:
         else:
             req, effect, form = _CONTRACTS[meta[0]], meta[1], meta[2]
         langs = {}
-        for lang, raw in zip(LANGUAGES, specs):
+        for lang, raw in zip(LANGUAGES, specs, strict=True):
             tmpl = raw[0]
             syms = _to_tuple(raw[1])
             imps = _to_tuple(raw[2]) if len(raw) > 2 else ()
@@ -266,9 +269,28 @@ def resolve_symbol(language: str, symbol: str) -> tuple[str, ...]:
 
 
 @lru_cache(maxsize=512)
-def _template_fields(template: str) -> tuple[tuple[str, ...], frozenset[str]]:
+def template_fields(template: str) -> tuple[tuple[str, ...], frozenset[str]]:
     fields = sorted({field for _, field, _, _ in Formatter().parse(template) if field is not None})
     return tuple(fields), frozenset(fields)
+
+
+@lru_cache(maxsize=512)
+def repeated_fields(template: str) -> tuple[str, ...]:
+    names = [key for _, key, _, _ in Formatter().parse(template) if key is not None]
+    return tuple(sorted({key for key in names if names.count(key) > 1}))
+
+
+_SIMPLE_VALUE = re.compile(r"(?:[a-zA-Z_]\w*|[+-]?(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\.[0-9]*)?)(?:[uUlLfF]+)?)")
+
+
+def render_template(template: str, arguments: Mapping[str, str]) -> str:
+    """Require a stable binding wherever a template may read an input twice."""
+    if any(not isinstance(v, str) or not v.strip() for v in arguments.values()):
+        raise ValueError("expected nonempty argument expressions")
+    for field in repeated_fields(template):
+        if not _SIMPLE_VALUE.fullmatch(arguments[field].strip()):
+            raise ValueError(f"bind {field} to a temporary before repeated evaluation")
+    return template.format(**arguments)
 
 
 def translate_call(
@@ -283,13 +305,15 @@ def translate_call(
     op = REGISTRY.get(symbol_or_op)
     if op is None:
         matches = resolve_symbol(source_lang, symbol_or_op)
+        if len(matches) > 1 and isinstance(arguments, Mapping):
+            matches = tuple(key for key in matches if arguments.keys() == set(REGISTRY[key].parameters))
         if len(matches) != 1:
             raise KeyError(
                 f'unresolved or ambiguous stdlib symbol {symbol_or_op!r} for {source_lang}->{target_lang}: {matches}'
             )
         op = REGISTRY[matches[0]]
     dst = op.langs[target_lang]
-    expected_list, expected_set = _template_fields(dst.template)
+    expected_list, expected_set = template_fields(dst.template)
     if not isinstance(arguments, Mapping) or arguments.keys() != expected_set:
         raise ValueError(f'{op.op_id}: expected arguments {list(expected_list)}, got {sorted(arguments)}')
     return {
@@ -297,7 +321,8 @@ def translate_call(
         'category': op.category,
         'source_language': source_lang,
         'target_language': target_lang,
-        'target_expression': dst.template.format(**arguments),
+        'target_expression': render_template(dst.template, arguments),
+        'repeated_parameters': list(repeated_fields(dst.template)),
         'target_imports': list(dst.imports),
         'preconditions': list(dst.requirements),
         'effect': dst.effect,
@@ -330,7 +355,7 @@ def as_adapter_operations(language: str) -> dict[str, dict[str, object]]:
 
 
 def coverage_report() -> dict[str, object]:
-    """Return coverage statistics verifying 100% 6-language completeness."""
+    """Count declared templates only. Execution requires independent evidence."""
     by_category: dict[str, int] = {}
     missing: list[tuple[str, str]] = []
     for op_id, entry in REGISTRY.items():
@@ -342,6 +367,7 @@ def coverage_report() -> dict[str, object]:
         'languages': list(LANGUAGES),
         'total_operations': len(REGISTRY),
         'categories': dict(sorted(by_category.items())),
+        'scope': 'template_presence_only',
         'complete_6x6': not missing,
         'missing': missing,
     }

@@ -36,6 +36,17 @@ SIGNATURES = {
 # reparsed from the original user program. Explicit helper names are private to
 # a distinct linked module. Keep loops in the checked-i64 domain.
 SOURCE = r'''
+def upper_text(text: str, keys: str, values: str) -> str:
+    result = ""
+    for i in range(len(text)):
+        char = text[i]
+        offset = keys.find(char)
+        if offset < 0:
+            result = result + char
+        else:
+            result = result + values[offset * 3:offset * 3 + 3].rstrip(" ")
+    return result
+
 def trim_space(char: str) -> bool:
     code = ord(char)
     return (code >= 9 and code <= 13) or (code >= 28 and code <= 32) or code == 133 or code == 160 or code == 5760 or (code >= 8192 and code <= 8202) or code == 8232 or code == 8233 or code == 8239 or code == 8287 or code == 12288

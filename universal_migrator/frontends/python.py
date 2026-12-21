@@ -135,6 +135,89 @@ def unshadowed_builtins(text, tokens):
         scopes.extend(scope.get_children())
     return candidates
 
+
+def simplify_parameter_checks(text):
+    """Discharge leading type guards implied by the checked portable signature."""
+    try:
+        tree = ast.parse(text)
+        scopes = [symtable.symtable(text, '<migration-input>', 'exec')]
+    except (SyntaxError, ValueError, RecursionError) as exc:
+        raise Unsupported(f'invalid Python parameter guard: {exc}') from exc
+    while scopes:
+        scope = scopes.pop()
+        for symbol in scope.get_symbols():
+            if (symbol.get_name() in {'isinstance', 'int', 'str', 'bool', '__builtins__'}
+                    and (symbol.is_assigned() or symbol.is_imported() or symbol.is_parameter())):
+                return text
+        scopes.extend(scope.get_children())
+    changed = False
+    for fn in tree.body:
+        if not isinstance(fn, ast.FunctionDef) or fn.decorator_list:
+            continue
+        types = {a.arg: a.annotation.id for a in fn.args.args
+                 if isinstance(a.annotation, ast.Name) and a.annotation.id in ('int', 'str', 'bool')}
+        start = int(ast.get_docstring(fn) is not None)
+        while len(fn.body) > start + 1:
+            guard = fn.body[start]
+            if not (isinstance(guard, ast.If) and not guard.orelse and len(guard.body) == 1
+                    and isinstance(guard.body[0], ast.Raise)):
+                break
+            test = guard.test
+            checks = test.values if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or) else [test]
+            for check in checks:
+                match check:
+                    case ast.UnaryOp(op=ast.Not(), operand=ast.Call(
+                        func=ast.Name(id='isinstance'), args=[ast.Name(id=name), ast.Name(id=kind)], keywords=[]
+                    )) if types.get(name) == kind:
+                        continue
+                break
+            else:
+                del fn.body[start]
+                changed = True
+                continue
+            break
+    return ast.unparse(tree) + '\n' if changed else text
+
+def _owned_appends(text):
+    """Only grow fresh function-local lists whose identity cannot escape."""
+    tree = ast.parse(text)
+    allowed = set()
+    for fn in tree.body:
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        parents = {child: node for node in ast.walk(fn) for child in ast.iter_child_nodes(node)}
+        for call in ast.walk(fn):
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                    and call.func.attr == 'append' and isinstance(call.func.value, ast.Name)):
+                continue
+            name = call.func.value.id
+            if any(a.arg == name for a in fn.args.args):
+                continue
+            writes = []
+            for ref, parent in parents.items():
+                if not isinstance(ref, ast.Name) or ref.id != name:
+                    continue
+                if isinstance(ref.ctx, ast.Store):
+                    if not (isinstance(parent, (ast.Assign, ast.AnnAssign))
+                            and isinstance(parent.value, ast.List) and parent in fn.body):
+                        break
+                    writes.append(parent)
+                elif isinstance(parent, ast.Return):
+                    continue
+                elif isinstance(parent, ast.Subscript) and parent.value is ref:
+                    continue
+                elif isinstance(parent, ast.Attribute) and parent.attr == 'append':
+                    continue
+                elif isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name) and parent.func.id == 'len':
+                    continue
+                else:
+                    break
+            else:
+                if len(writes) == 1 and writes[0].lineno < call.lineno:
+                    allowed.add((name, call.lineno))
+    return allowed
+
+
 def string(s):
     out=[];i=1;esc={'n':'\n','r':'\r','t':'\t','\\':'\\','"':'"',"'":"'"}
     while i<len(s)-1:
@@ -148,6 +231,8 @@ def string(s):
 
 class RichParser(Parser):
     def __init__(self,text, *, program_name='main.py'):
+        if 'isinstance' in text and 'raise' in text and type(self) is RichParser:
+            text = simplify_parameter_checks(text)
         self.tokens=lex(text);self.i=0;self.lang='python';self.py=True;self.funcs=[];self.main=[];self.guarded_main=None;self.imports={};self.cmain=False
         self.runtime_imports = {}
         self.runtime_functions = {}
@@ -175,6 +260,7 @@ class RichParser(Parser):
                 self.tokens = lex(text)
                 self.library_requests = True
                 self.runtime_imports['@argparse'] = 'argparse'
+        self.owned_appends = _owned_appends(text) if 'append' in text and type(self) is RichParser else set()
     def name(self):
         n=self.peek()
         if not _IDENT_FULL_RE.fullmatch(n) or keyword.iskeyword(n) or n in _RESERVED_PY_NAMES or n in self.runtime_imports or n in self.runtime_functions or n in self.module_imports:self.err('unsupported identifier')
@@ -269,7 +355,7 @@ class RichParser(Parser):
                 self.pop(); member = self.pop()
                 if member not in METHOD_NAMES: self.err('unsupported portable method')
                 self.need('('); left = ('portable_method', left, member, tuple(self.args()))
-                self.library_requests |= member in STRING_TRIM
+                self.library_requests |= member in STRING_TRIM or member == 'upper'
                 continue
             if minimum <= 40 and self.take('is'):
                 if compared or left[0] != 'var':
@@ -413,6 +499,13 @@ class RichParser(Parser):
             return ('call_statement', *call)
         n=self.name()
         if self.take('.'):
+            if self.peek() == 'append' and (n, self.tokens[self.i].line) in self.owned_appends:
+                self.pop()
+                self.need('(')
+                value = self.expr()
+                self.need(')')
+                self.end()
+                return ('set', n, None, ('portable_array', 'list_appended', (('var', n), value)))
             method = self.pop()
             if method not in ('sort', 'reverse'): self.err('unsupported portable mutation')
             self.need('(');self.need(')');self.end()

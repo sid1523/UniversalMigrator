@@ -191,21 +191,23 @@ def cli_finish(status, out, error):
 ''',
     'java': '''
     static void cli_finish(long status, String out, String error) {
-        System.out.print(out);
-        System.err.print(error);
+        System.out.print(out.replace("\\n", System.lineSeparator()));
+        System.err.print(error.replace("\\n", System.lineSeparator()));
         System.exit((int)status);
     }
 ''',
     'csharp': '''
     private static void cli_finish(long status, string output, string error) {
-        Console.Out.Write(output);
-        Console.Error.Write(error);
+        Console.Out.Write(output.Replace("\\n", Environment.NewLine));
+        Console.Error.Write(error.Replace("\\n", Environment.NewLine));
         Environment.Exit((int)status);
     }
 ''',
     'rust': '''
 fn cli_finish(status: i64, out: String, error: String) -> ! {
     use std::io::{self, Write};
+    #[cfg(windows)]
+    let (out, error) = (out.replace('\\n', "\\r\\n"), error.replace('\\n', "\\r\\n"));
     let mut stdout = io::stdout().lock();
     stdout.write_all(out.as_bytes()).expect("stdout unavailable");
     stdout.flush().expect("stdout unavailable");

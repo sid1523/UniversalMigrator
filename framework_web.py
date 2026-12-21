@@ -18,10 +18,6 @@ _PYTHON_WEB_SETUP = {
 }
 
 
-def _same(a,b):
-    return ast.dump(a,include_attributes=False)==ast.dump(b,include_attributes=False)
-
-
 def _stmt(s): return ast.parse(s).body[0]
 
 

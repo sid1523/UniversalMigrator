@@ -162,6 +162,11 @@ def collect_report() -> dict[str, object]:
             "ready": True,
             "requires": ["python>=3.12"],
         },
+        "unified_lir_verification": {
+            "ready": True,
+            "requires": ["python>=3.12"],
+            "smt_escalation": bool(packages["z3"]["available"]),
+        },
     }
 
     return {

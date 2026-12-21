@@ -99,7 +99,7 @@ def _render_strangle_plan_md(data: dict) -> list[str]:
 
 
 def _render_uir_md(data: dict) -> list[str]:
-    return [
+    lines = [
         "# UIR Experimental Migration Report",
         "",
         f"- **Fidelity:** `{data.get('fidelity', 'unverified')}`",
@@ -108,6 +108,70 @@ def _render_uir_md(data: dict) -> list[str]:
         f"- **Output file:** `{data.get('output_file', '')}`",
         f"- **Output SHA-256:** `{data.get('output_digest', '')}`",
     ]
+    lir_ver = data.get("lir_verification")
+    if isinstance(lir_ver, dict):
+        lines.extend([
+            "",
+            "## LIR Transformation Verification",
+            "",
+            f"- **Status:** `{lir_ver.get('status', '')}`",
+            f"- **Chain continuous:** `{lir_ver.get('chain_continuous', '')}`",
+            f"- **Stages:** `{lir_ver.get('stage_count', len(lir_ver.get('stages', [])))}`",
+        ])
+    return lines
+
+
+def _render_memory_equiv_md(data: dict) -> list[str]:
+    lines = [
+        "# Memory-Model Equivalence Report",
+        "",
+        f"- **Status:** `{data.get('status', '')}`",
+        f"- **Proof level:** `{data.get('proof_level', '')}`",
+        "",
+        "| Dimension | Status | Violations |",
+        "| --- | --- | ---: |",
+    ]
+    for dim, info in sorted(data.get("dimensions", {}).items()):
+        lines.append(f"| `{dim}` | `{info.get('status', '')}` | {len(info.get('violations', []))} |")
+    return lines
+
+
+def _render_ir_verify_md(data: dict) -> list[str]:
+    lines = [
+        "# IR Transformation Verification Report",
+        "",
+        f"- **Status:** `{data.get('status', '')}`",
+    ]
+    if "chain_continuous" in data:
+        lines.append(f"- **Chain continuous:** `{data.get('chain_continuous')}`")
+    stages = data.get("stages")
+    if isinstance(stages, list) and stages:
+        lines.extend(["", "| Stage | Status | Chain | Memory |", "| --- | --- | --- | --- |"])
+        for st in stages:
+            mem_status = (st.get("memory_equivalence") or {}).get("status", "")
+            lines.append(
+                f"| `{st.get('stage', '')}` | `{st.get('status', '')}` "
+                f"| `{st.get('chain_continuity', 'OK')}` | `{mem_status}` |"
+            )
+    elif isinstance(data.get("semantic_variants"), dict):
+        lines.extend(["", "| Semantic Variant | Status |", "| --- | --- |"])
+        for name, info in sorted(data["semantic_variants"].items()):
+            lines.append(f"| `{name}` | `{info.get('status', '')}` |")
+    return lines
+
+
+def _render_lir_md(data: dict) -> list[str]:
+    sc = data.get("source_contract", {})
+    tc = data.get("target_contract", {})
+    lines = [
+        "# Unified Native/Managed LIR Summary",
+        "",
+        f"- **Module:** `{data.get('name', '')}`",
+        f"- **Direction:** `{sc.get('language', '')}` (`{sc.get('runtime_model', '')}`) -> `{tc.get('language', '')}` (`{tc.get('runtime_model', '')}`)",
+        f"- **Semantic digest:** `{data.get('semantic_digest', '')}`",
+        f"- **Functions:** `{len(data.get('functions', {}))}`",
+    ]
+    return lines
 
 
 def _render_generic_md(data: object) -> list[str]:
@@ -148,6 +212,12 @@ def render_markdown(data: object) -> str:
             lines = _render_strangle_plan_md(data)
         elif schema == "uir-report-v1":
             lines = _render_uir_md(data)
+        elif schema == "umig-ir-verification-v1":
+            lines = _render_ir_verify_md(data)
+        elif schema == "umig-memory-equivalence-v1":
+            lines = _render_memory_equiv_md(data)
+        elif schema == "umig-lir-v1":
+            lines = _render_lir_md(data)
         else:
             lines = _render_generic_md(data)
     else:

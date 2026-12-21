@@ -10,20 +10,9 @@ from migration_io import write_new_directory, json_bytes, parse_manifest, source
 from framework_catalog import LIBRARIES, inventory
 from framework_web import WEB, ALL_WEB_SOURCE, lower_web
 from framework_checksums import CRC_APIS, emit_crc
-from framework_extended import EXTRA as EXTRA5, EMITTERS as EMITTERS5, native, java, cs, rust
+from framework_extended import native, java, cs, rust
 from universal_migrator.frameworks.versions import PYTHON_WEB_DEPS, VERSIONS
-from framework_round6 import EXTRA6, EMITTERS6
-
-from framework_round7 import EXTRA7, EMITTERS7
-from framework_round8 import EXTRA8, EMITTERS8
-
-EXTRA = {}
-EMITTERS = {}
-for registry, emitters in ((EXTRA5, EMITTERS5), (EXTRA6, EMITTERS6), (EXTRA7, EMITTERS7), (EXTRA8, EMITTERS8)):
-    if EXTRA.keys() & registry.keys() or registry.keys() != emitters.keys():
-        raise RuntimeError('invalid framework operation registry')
-    EXTRA.update(registry)
-    EMITTERS.update(emitters)
+from universal_migrator.frameworks.registry import EXTRA, EMITTERS, operation_index
 from framework_dynamic_web import lower_dynamic
 from framework_functions import lower_function
 
@@ -45,8 +34,12 @@ SUM_APIS = {
 }
 OPERATIONS={'json_scalar':JSON_APIS,'sum_i32':SUM_APIS,'crc32':CRC_APIS}
 TYPES={'json_scalar':('i32','bool','ascii'),'sum_i32':('i32_vector',),'crc32':('bytes',)}
+if EXTRA.keys() & OPERATIONS.keys():
+    raise RuntimeError("framework extension shadows a core operation")
 OPERATIONS.update({key: op.apis for key,op in EXTRA.items()})
 TYPES.update({key: op.types for key,op in EXTRA.items()})
+
+INDEX = operation_index(OPERATIONS, TYPES, LIBRARIES)
 
 def _match_fragment(language, actual, expected):
     if language=='python':
@@ -60,8 +53,8 @@ def recognize(framework, fragment, value_type):
     if framework not in LIBRARIES: raise Unsupported('unknown framework')
     if len(fragment)>250000: raise Unsupported('framework fragment exceeds size bound')
     matches = []
-    for operation,apis in OPERATIONS.items():
-        if framework in apis and value_type in TYPES[operation] and _match_fragment(LIBRARIES[framework].language,fragment,apis[framework]):
+    for operation in INDEX.get((framework, value_type), ()):
+        if _match_fragment(LIBRARIES[framework].language,fragment,OPERATIONS[operation][framework]):
             matches.append(operation)
     if len(matches) == 1:
         return matches[0]
