@@ -1,7 +1,6 @@
 """TypeScript compiler AST adapter for the integer-oriented JS/TS subset."""
 from __future__ import annotations
 
-from dataclasses import fields, is_dataclass
 import json
 import os
 from pathlib import Path
@@ -10,6 +9,8 @@ import subprocess
 from typing import Callable
 
 from universal_migrator.uir import nodes as ir
+from universal_migrator.uir.binding import recover_call
+from universal_migrator.uir.closure import walk_ir
 
 
 def typescript_path() -> Path:
@@ -70,17 +71,7 @@ def _parse(source: str, filename: str) -> dict:
     return json.loads(result.stdout, object_hook=_decode)
 
 
-def _walk(node):
-    if isinstance(node, list):
-        for item in node:
-            yield from _walk(item)
-    elif is_dataclass(node) and not isinstance(node, ir.UIRType):
-        yield node
-        for field in fields(node):
-            yield from _walk(getattr(node, field.name))
-
-
-def _bind(data: dict, imports: dict[str, str], prefix: str) -> dict[str, str]:
+def _bind(data: dict, imports: dict[str, str], prefix: str, mod: ir.UIRModule, functions: dict, location: str) -> dict[str, str]:
     """Qualify private globals and statically bind direct references and calls."""
     names = dict(imports)
     exports = {}
@@ -91,22 +82,81 @@ def _bind(data: dict, imports: dict[str, str], prefix: str) -> dict[str, str]:
         if decl.is_public:
             exports[decl.name] = names[decl.name]
         decl.name = names[decl.name]
-    for body, params in [(f.body, f.params) for f in data["functions"]] + [(data["main"], []), (data["constants"], [])]:
-        locals_ = {p.name for p in params}
-        for item in _walk(body):
-            if isinstance(item, (ir.Decl, ir.ForEach, ir.ForRange)):
-                local = item.name if isinstance(item, ir.Decl) else item.var
-                if local in names or local in locals_:
-                    raise ValueError(f"unsupported shadowed JS/TS binding: {local}")
-                locals_.add(local)
-            elif isinstance(item, ir.Call):
-                if item.callee not in names or item.callee in locals_:
+    functions.update((f.name, f) for f in data["functions"])
+    def bind_expr(expr, locals_):
+        for item in walk_ir(expr):
+            if isinstance(item, ir.Call):
+                if item.callee not in names and item.callee not in locals_:
+                    item.callee = recover_call(item.callee, item.args, names, functions, locals_,
+                                               mod.resolutions, location)
+                if item.callee in locals_ or names.get(item.callee) not in functions:
                     raise ValueError(f"unresolved JS/TS function: {item.callee}")
                 item.callee = names[item.callee]
-            elif isinstance(item, ir.Var) and item.name not in locals_:
-                if item.name not in names:
+            elif isinstance(item, ir.Var):
+                resolved = locals_.get(item.name, names.get(item.name))
+                if resolved is None:
                     raise ValueError(f"unresolved JS/TS name: {item.name}")
-                item.name = names[item.name]
+                item.name = resolved
+
+    # Some targets have function scope only. Give every block binding its
+    # own emitted name while resolving references in its lexical scope.
+    globals_ = set(names.values())
+
+    def fresh(key):
+        candidate = key
+        serial = len(used)
+        while candidate in used or candidate in globals_:
+            candidate = f"um_local_{serial}_{key}"
+            serial += 1
+        used.add(candidate)
+        return candidate
+
+    def block(body, outer, params=()):
+        scope = outer.copy()
+        declared = set()
+        for param in params:
+            if param.name in declared:
+                raise ValueError(f"duplicate JS/TS parameter: {param.name}")
+            declared.add(param.name)
+            scope[param.name] = fresh(param.name)
+            param.name = scope[param.name]
+        # A let/const declaration hides outer names even before initialization.
+        for stmt in body:
+            if isinstance(stmt, ir.Decl):
+                if stmt.name in declared or (body is data["main"] and stmt.name in names):
+                    raise ValueError(f"duplicate JS/TS binding: {stmt.name}")
+                declared.add(stmt.name)
+                scope[stmt.name] = None
+        for stmt in body:
+            if isinstance(stmt, ir.Decl):
+                bind_expr(stmt.init, scope)
+                scope[stmt.name] = fresh(stmt.name)
+                stmt.name = scope[stmt.name]
+            elif isinstance(stmt, (ir.If, ir.While)):
+                bind_expr(stmt.cond, scope)
+                if isinstance(stmt, ir.If):
+                    block(stmt.then_body, scope)
+                    block(stmt.else_body, scope)
+                else:
+                    block(stmt.body, scope)
+            elif isinstance(stmt, (ir.ForEach, ir.ForRange)):
+                loop = {**scope, stmt.var: None}
+                if isinstance(stmt, ir.ForEach):
+                    bind_expr(stmt.iterable, loop)
+                else:
+                    bind_expr(stmt.start, loop)
+                    bind_expr(stmt.stop, loop)
+                    bind_expr(stmt.step, loop)
+                loop[stmt.var] = fresh(stmt.var)
+                stmt.var = loop[stmt.var]
+                block(stmt.body, loop)
+            else:
+                bind_expr(stmt, scope)
+
+    bind_expr(data["constants"], {})
+    for body, params in [(f.body, f.params) for f in data["functions"]] + [(data["main"], [])]:
+        used = set()
+        block(body, {}, params)
     return exports
 
 
@@ -114,14 +164,16 @@ def parse_ecma(source: str, lang: str, name: str) -> ir.UIRModule:
     data = _parse(source, name + (".ts" if lang == "typescript" else ".js"))
     if data["imports"]:
         raise ValueError("use --entry to resolve JS/TS imports")
-    _bind(data, {}, "")
-    return ir.UIRModule(name, lang, constants=data["constants"], functions=data["functions"], main_body=data["main"])
+    mod = ir.UIRModule(name, lang, constants=data["constants"], functions=data["functions"], main_body=data["main"])
+    _bind(data, {}, "", mod, {}, name)
+    return mod
 
 
 def link_ecma(root: Path, entry: Path, read: Callable[[Path], str]) -> ir.UIRModule:
     lang = "typescript" if entry.suffix in (".ts", ".mts") else "javascript"
     mod = ir.UIRModule(entry.stem, lang)
     loaded: dict[Path, dict[str, str]] = {}
+    functions = {}
     visiting: set[Path] = set()
 
     def load(path: Path) -> dict[str, str]:
@@ -155,7 +207,8 @@ def link_ecma(root: Path, entry: Path, read: Callable[[Path], str]) -> ir.UIRMod
                 imports[alias] = available[symbol]
         if path != entry and data["main"]:
             raise ValueError(f"unsupported import-time statements in {path}")
-        exports = _bind(data, imports, "" if path == entry else f"um_m{len(loaded)}_")
+        prefix = "" if path == entry else f"um_m{len(loaded)}_"
+        exports = _bind(data, imports, prefix, mod, functions, path.relative_to(root).as_posix())
         if path != entry:
             for decl in [*data["functions"], *data["constants"]]:
                 decl.is_public = False

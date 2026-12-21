@@ -279,16 +279,7 @@ class CSharpEmitter(BaseUIREmitter):
             elif isinstance(st, Switch):
                 out.extend(self._emit_brace_switch(st, indent, "var"))
             elif isinstance(st, TryCatch):
-                out.append(f"{pad}try {{")
-                out.extend(self.stmts(st.try_body, indent + 1))
-                out.append(f"{pad}}} catch (Exception _um_e) {{")
-                if st.catch_var:
-                    out.append(f"{pad}    string {self.id(st.catch_var)} = _um_e.Message;")
-                out.extend(self.stmts(st.catch_body, indent + 1))
-                if st.finally_body:
-                    out.append(f"{pad}}} finally {{")
-                    out.extend(self.stmts(st.finally_body, indent + 1))
-                out.append(f"{pad}}}")
+                out.extend(self._emit_brace_try_catch(st, indent, "string {var} = _um_e.Message;"))
             elif isinstance(st, Throw):
                 out.append(f"{pad}throw new Exception(_um_to_str({self.expr(st.message)}));")
             elif (simple := self._emit_brace_simple(st, pad)) is not None:
@@ -386,12 +377,13 @@ class CSharpEmitter(BaseUIREmitter):
                 return f"({self.expr(e.receiver)})[{self.expr(e.index)}]"
             return f"({self.expr(e.receiver)})[(int)({self.expr(e.index)})]"
         if isinstance(e, Slice):
+            recv = self.expr(e.receiver)
             lo = self.expr(e.start) if e.start is not None else "0L"
             if e.receiver.ty == T_STR:
-                hi = self.expr(e.stop) if e.stop is not None else f"(long)({self.expr(e.receiver)}).Length"
-                return f"_um_str_slice({self.expr(e.receiver)}, {lo}, {hi})"
-            hi = self.expr(e.stop) if e.stop is not None else f"(long)({self.expr(e.receiver)}).Count"
-            return f"_um_list_slice({self.expr(e.receiver)}, {lo}, {hi})"
+                hi = self.expr(e.stop) if e.stop is not None else f"(long)({recv}).Length"
+                return f"_um_str_slice({recv}, {lo}, {hi})"
+            hi = self.expr(e.stop) if e.stop is not None else f"(long)({recv}).Count"
+            return f"_um_list_slice({recv}, {lo}, {hi})"
         if isinstance(e, ListLit):
             if e.elem_ty in (T_U8, T_U16, T_I32, T_U32, T_U64):
                 et = self.cs_type(e.elem_ty)
@@ -406,7 +398,7 @@ class CSharpEmitter(BaseUIREmitter):
             return f"new {self.id(e.struct_name)}({', '.join(self.expr(a) for a in e.args)})"
         if isinstance(e, Intrinsic):
             return self.emit_intrinsic(e)
-        return "null"
+        raise ValueError(f"unsupported csharp expression: {type(e).__name__}")
 
     _INTRINSIC_TEMPLATES = {
         "wrap_add32": "unchecked((uint)({0}) + (uint)({1}))", "wrap_sub32": "unchecked((uint)({0}) - (uint)({1}))",

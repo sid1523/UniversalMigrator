@@ -10,8 +10,46 @@ from universal_migrator.uir.nodes import (
     T_ANY, T_BOOL, T_BYTES, T_F64, T_I32, T_I64, T_STR, T_U8, T_U16,
     T_U32, T_U64, T_VOID, UIRConst, UIREnum, UIRExpr,
     UIRField, UIRFunc, UIRModule, UIRParam, UIRStmt, UIRStruct, UIRType,
-    While, t_dict, t_list, t_struct,
+    Var, While, t_dict, t_list, t_struct,
 )
+
+
+def _format_parts(args):
+    """Preserve literal text, positional fields and simple captured identifiers."""
+    if not args:
+        return []
+    if not isinstance(args[0], Lit) or args[0].ty != T_STR:
+        raise ValueError("Rust print requires a literal format string")
+    fmt = args[0].value
+    parts, index = [], 1
+    i = 0
+    while i < len(fmt):
+        if fmt.startswith(("{{", "}}"), i):
+            parts.append(Lit(T_STR, fmt[i]))
+            i += 2
+        elif fmt[i] == "{":
+            end = fmt.find("}", i + 1)
+            key = fmt[i + 1:end]
+            if end < 0:
+                raise ValueError("unclosed Rust format field")
+            if not key and index < len(args):
+                parts.append(args[index])
+                index += 1
+            elif key.isidentifier():
+                parts.append(Var(key))
+            else:
+                raise ValueError(f"unsupported Rust format field {{{key}}}")
+            i = end + 1
+        elif fmt[i] == "}":
+            raise ValueError("unmatched Rust format brace")
+        else:
+            start = i
+            while i < len(fmt) and fmt[i] not in "{}":
+                i += 1
+            parts.append(Lit(T_STR, fmt[start:i]))
+    if index != len(args):
+        raise ValueError("unused Rust format argument")
+    return parts
 
 
 _RUST_PRIM: dict[str, UIRType] = {
@@ -477,10 +515,7 @@ class RustFrontend(BraceBaseParser):
                 args = self.parse_arg_list()
                 self.take("?")
                 self.take(";")
-                # Simple format string print support
-                if len(args) > 1 and isinstance(args[0], Lit) and args[0].ty == T_STR and "{}" in str(args[0].value):
-                    args = args[1:]
-                stmts.append(Print(args=args, newline=m.endswith("ln"), stderr=m.startswith("e")))
+                stmts.append(Print(args=_format_parts(args), sep="", newline=m.endswith("ln"), stderr=m.startswith("e")))
             elif self.peek_kind() == "IDENT" and self.peek(1) == "!":
                 self.pop(); self.pop()
                 self._skip_macro_body()

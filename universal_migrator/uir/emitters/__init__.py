@@ -47,8 +47,10 @@ def emit_target(mod: UIRModule, target: str, *, include_main: bool = True, _infe
             if (mod.source_lang in ("python", "javascript", "typescript")
                     and isinstance(value, Var) and value.ty.kind in ("list", "dict", "struct")):
                 raise ValueError(f"unsupported mutable alias of {value.name} for {target}")
+    from universal_migrator.uir.contracts import validate_lowering
+    validate_lowering(mod, target)
     emitter = EMITTERS[target]()
-    emitter.reserve_names(mod, include_main)
+    emitter.prepare(mod, include_main)
     return emitter.emit(mod, include_main=include_main)
 
 

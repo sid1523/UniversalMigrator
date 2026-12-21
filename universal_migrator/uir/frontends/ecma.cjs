@@ -88,10 +88,15 @@ function stmt(n) {
     if (ts.isWhileStatement(n)) return [tag("While", expr(n.expression), body(n.statement))];
     if (ts.isBreakStatement(n) && !n.label) return [tag("Break")];
     if (ts.isContinueStatement(n) && !n.label) return [tag("Continue")];
-    if (ts.isForOfStatement(n) && !n.awaitModifier && ts.isVariableDeclarationList(n.initializer))
+    if (ts.isForOfStatement(n) && !n.awaitModifier && ts.isVariableDeclarationList(n.initializer)) {
+        if (!(n.initializer.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) ||
+            n.initializer.declarations.length !== 1 || n.initializer.declarations[0].initializer)
+            reject(n, "expected a single block-scoped let or const loop binding");
         return [tag("ForEach", ident(n.initializer.declarations[0].name), "any", expr(n.expression), body(n.statement))];
+    }
     if (ts.isForStatement(n) && n.initializer && ts.isVariableDeclarationList(n.initializer) &&
         n.initializer.declarations.length === 1 && n.condition && ts.isBinaryExpression(n.condition) && n.incrementor) {
+        if (!(n.initializer.flags & ts.NodeFlags.Let)) reject(n, "expected a mutable let loop binding");
         const decl = n.initializer.declarations[0], name = ident(decl.name);
         const op = n.condition.operatorToken.getText();
         const inc = n.incrementor;

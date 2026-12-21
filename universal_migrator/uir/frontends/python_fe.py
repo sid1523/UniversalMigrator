@@ -2,7 +2,12 @@
 from __future__ import annotations
 
 import ast
+import builtins
+import math
+from dataclasses import dataclass
 
+from universal_migrator.uir.binding import compatible, recover
+from universal_migrator.uir.math_ops import PYTHON_MATH
 from universal_migrator.uir.nodes import (
     Assign, AugAssign, Binary, Break, Call, Cast, Continue, Decl, DictLit,
     ExprStmt, FieldAccess, ForEach, ForRange, If, Index, Intrinsic, ListLit,
@@ -34,12 +39,6 @@ _ANN_PRIM_MAP: dict[str, UIRType] = {
     "bytes": T_BYTES, "bytearray": T_BYTES, "None": T_VOID,
     "list": t_list(T_I64), "dict": t_dict(T_STR, T_I64), "Any": T_ANY,
 }
-
-_MATH_FUNCS = frozenset({
-    "sqrt", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan",
-    "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
-    "floor", "ceil", "fabs", "fmod", "isnan", "isinf", "gcd", "lcm", "isqrt",
-})
 
 _STR_METHOD_MAP: dict[str, str] = {
     "lower": "str_lower", "upper": "str_upper", "strip": "str_strip",
@@ -158,6 +157,24 @@ def _ann_to_type(node: ast.AST | None, struct_names: set[str]) -> UIRType:
     return T_ANY
 
 
+@dataclass
+class _Signature:
+    positional: list[str]
+    positional_only: set[str]
+    parameters: dict[str, tuple[ast.arg, ast.expr | None]]
+    variadic: bool
+
+    @classmethod
+    def collect(cls, args: ast.arguments, skip_self: bool = False):
+        pos = args.posonlyargs + args.args
+        defaults = [None] * (len(pos) - len(args.defaults)) + args.defaults
+        if skip_self and pos and pos[0].arg in ("self", "cls"):
+            pos, defaults = pos[1:], defaults[1:]
+        params = {a.arg: (a, d) for a, d in zip(pos + args.kwonlyargs, defaults + args.kw_defaults)}
+        return cls([a.arg for a in pos], {a.arg for a in args.posonlyargs}, params,
+                   bool(args.vararg or args.kwarg))
+
+
 class PythonFrontend:
     def __init__(self, source: str, module_name: str = "module") -> None:
         self.source = source
@@ -177,24 +194,13 @@ class PythonFrontend:
         self.imported_aliases: dict[str, str] = {}
         self.from_imports: dict[str, tuple[str, str]] = {}
         self.tuple_tables: dict[str, tuple[int, list[UIRType]]] = {}
-        self.var_types: dict[str, UIRType] = {}
-        self.func_params: dict[str, tuple[list[str], list[ast.expr | None]]] = {}
-
-    def _collect_func_sig_meta(self, fname: str, fn_node: ast.FunctionDef | ast.AsyncFunctionDef, skip_self: bool = False) -> None:
-        pos_only = list(getattr(fn_node.args, "posonlyargs", ()))
-        args = pos_only + list(fn_node.args.args)
-        defaults = [None] * (len(args) - len(fn_node.args.defaults)) + list(fn_node.args.defaults)
-        names: list[str] = []
-        defs: list[ast.expr | None] = []
-        for idx, (a, d) in enumerate(zip(args, defaults)):
-            if idx == 0 and skip_self and a.arg in ("self", "cls"):
-                continue
-            names.append(a.arg)
-            defs.append(d)
-        for ka, kd in zip(fn_node.args.kwonlyargs, fn_node.args.kw_defaults):
-            names.append(ka.arg)
-            defs.append(kd)
-        self.func_params[fname] = (names, defs)
+        self.func_params: dict[str, _Signature] = {}
+        self.records: list[dict] = []
+        self.call_scopes: dict[ast.Call, tuple[dict[str, str], set[str], str]] = {}
+        self.linked = False
+        self.recover_names = True
+        self._function_locals = set()
+        self._param_types = {}
 
     def _tmp(self, prefix: str = "t") -> str:
         while True:
@@ -209,8 +215,18 @@ class PythonFrontend:
 
     def parse(self) -> UIRModule:
         mod = UIRModule(name=self.module_name, source_lang="python")
-        self._reserved = {n.id for n in ast.walk(self.tree) if isinstance(n, ast.Name)}
-        self._reserved.update(n.arg for n in ast.walk(self.tree) if isinstance(n, ast.arg))
+        self._bound = set()
+        for n in ast.walk(self.tree):
+            if isinstance(n, ast.Name):
+                self._reserved.add(n.id)
+                if isinstance(n.ctx, ast.Store):
+                    self._bound.add(n.id)
+            elif isinstance(n, ast.arg):
+                self._reserved.add(n.arg)
+            elif isinstance(n, ast.alias):
+                self._bound.add(n.asname or n.name.split(".")[0])
+                if n.name == "*":
+                    self.recover_names = False
         global_reads = {n.id for item in self.tree.body if isinstance(item, (ast.ClassDef, ast.FunctionDef))
                         for n in ast.walk(item) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
         has_script = any(isinstance(n, (ast.If, ast.For, ast.While, ast.AugAssign)) or (
@@ -221,9 +237,9 @@ class PythonFrontend:
                 self.struct_names.add(node.name)
                 for item in node.body:
                     if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == "__init__":
-                        self._collect_func_sig_meta(node.name, item, skip_self=True)
+                        self.func_params[node.name] = _Signature.collect(item.args, skip_self=True)
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                self._collect_func_sig_meta(node.name, node, skip_self=False)
+                self.func_params[node.name] = _Signature.collect(node.args)
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     self.imported_aliases[alias.asname or alias.name] = alias.name
@@ -232,6 +248,10 @@ class PythonFrontend:
                 for alias in node.names:
                     self.from_imports[alias.asname or alias.name] = (mname, alias.name)
 
+        self._bound.update(self.func_params)
+        self._bound.update(self.struct_names)
+        self._user_bindings = self._bound.copy()
+        self._bound.update(vars(builtins))
         # Main body nodes collected so module-level block assignments can be hoisted
         seen_const_names: set[str] = set()
         main_nodes: list[ast.stmt] = []
@@ -315,6 +335,7 @@ class PythonFrontend:
             mod.main_body.extend(self._stmts(main_nodes))
             self.declared_stack.pop()
 
+        mod.resolutions.extend(self.records)
         mod.uses_cli = self.uses_cli
         mod.uses_files = self.uses_files
         mod.uses_math = self.uses_math
@@ -509,46 +530,23 @@ class PythonFrontend:
             self._reject(node, "async or generator function")
         if any(not isinstance(d, ast.Name) or d.id not in ("staticmethod", "classmethod") for d in node.decorator_list):
             self._reject(node, "decorators")
-        pos_only = list(getattr(node.args, "posonlyargs", ()))
-        args = pos_only + list(node.args.args)
-        defaults = [None] * (len(args) - len(node.args.defaults)) + list(node.args.defaults)
-        params: list[UIRParam] = []
-        scope: set[str] = set()
-        for idx, (a, d) in enumerate(zip(args, defaults)):
-            if idx == 0 and is_method and a.arg in ("self", "cls"):
-                scope.add(a.arg)
-                continue
-            ty = _ann_to_type(a.annotation, self.struct_names)
-            if ty == T_VOID:
-                ty = T_ANY
-            dv = self._expr(d) if d is not None else None
-            if ty == T_ANY and dv is not None:
-                ty = dv.ty
-            params.append(UIRParam(name=a.arg, ty=ty, default=dv))
-            scope.add(a.arg)
-        if node.args.vararg is not None:
-            va = node.args.vararg.arg
-            params.append(UIRParam(name=va, ty=T_ANY, default=Lit(T_ANY, None)))
-            scope.add(va)
-        for ka, kd in zip(node.args.kwonlyargs, node.args.kw_defaults):
-            ty = _ann_to_type(ka.annotation, self.struct_names)
-            if ty == T_VOID:
-                ty = T_ANY
-            dv = self._expr(kd) if kd is not None else Lit(T_ANY, None)
-            if ty == T_ANY and dv is not None and dv.ty != T_ANY:
-                ty = dv.ty
-            params.append(UIRParam(name=ka.arg, ty=ty, default=dv))
-            scope.add(ka.arg)
-        if node.args.kwarg is not None:
-            kwa = node.args.kwarg.arg
-            params.append(UIRParam(name=kwa, ty=T_ANY, default=Lit(T_ANY, None)))
-            scope.add(kwa)
-        saw_default = False
-        for p in params:
-            if p.default is not None:
-                saw_default = True
-            elif saw_default:
-                p.default = Lit(T_ANY, None)
+        sig = _Signature.collect(node.args, is_method)
+        params = []
+        scope = {a.arg for a in ast.walk(node.args) if isinstance(a, ast.arg)}
+        seen_default = False
+        for name, (arg, default) in sig.parameters.items():
+            ty = _ann_to_type(arg.annotation, self.struct_names)
+            dv = self._expr(default) if default is not None else None
+            if ty in (T_ANY, T_VOID):
+                ty = dv.ty if dv else T_ANY
+            # Keyword-only arguments are flattened into positional slots.
+            if seen_default and dv is None:
+                dv = Lit(T_ANY, None)
+            seen_default |= dv is not None
+            params.append(UIRParam(name, ty, dv))
+        for rest in (node.args.vararg, node.args.kwarg):
+            if rest:
+                params.append(UIRParam(rest.arg, T_ANY, Lit(T_ANY, None)))
         body_nodes = list(node.body)
         if body_nodes and isinstance(body_nodes[0], ast.Expr) and isinstance(body_nodes[0].value, ast.Constant) and isinstance(body_nodes[0].value.value, str):
             body_nodes = body_nodes[1:]
@@ -557,8 +555,17 @@ class PythonFrontend:
         hoisted_decls = [Decl(hn, T_ANY, None) for hn in hoisted_names]
         scope.update(hoisted_names)
         self.declared_stack.append(scope)
-        body = hoisted_decls + self._stmts(body_nodes)
-        self.declared_stack.pop()
+        self._function_locals = scope
+        self._param_types = {p.name: p.ty for p in params}
+        outer_aliases, outer_imports = self.imported_aliases, self.from_imports
+        self.imported_aliases, self.from_imports = outer_aliases.copy(), outer_imports.copy()
+        try:
+            body = hoisted_decls + self._stmts(body_nodes)
+        finally:
+            self.imported_aliases, self.from_imports = outer_aliases, outer_imports
+            self.declared_stack.pop()
+            self._function_locals = set()
+            self._param_types = {}
         return UIRFunc(name=node.name, params=params, return_ty=ret_ty, body=body, is_ctor=is_ctor)
 
     def _is_declared(self, name: str) -> bool:
@@ -589,7 +596,7 @@ class PythonFrontend:
         if isinstance(node, ast.Expr):
             if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
                 return []
-            if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and node.value.func.id == "print":
+            if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and node.value.func.id == "print" and "print" not in self.func_params:
                 return [self._print_call(node.value)]
             return [ExprStmt(self._expr(node.value))]
         if isinstance(node, ast.Return):
@@ -610,8 +617,8 @@ class PythonFrontend:
                 return [Decl(node.target.id, ty if ty != T_ANY else (val.ty if val else T_ANY), val)]
             return [Assign(Var(node.target.id), val)] if val is not None else []
         if isinstance(node, ast.Assign):
-            if len(node.targets) > 1:
-                self._reject(node, "chained assignment")
+            if len(node.targets) > 1 and not all(isinstance(t, ast.Name) for t in node.targets):
+                self._reject(node, "chained assignment requires simple names")
             return self._assign(node)
         if isinstance(node, ast.AugAssign):
             if type(node.op) not in _BINOP_MAP:
@@ -636,10 +643,17 @@ class PythonFrontend:
                 return [Decl(flag, T_BOOL, Lit(T_BOOL, True)), *loop, If(Var(flag, T_BOOL), self._stmts(node.orelse))]
             return loop
         if isinstance(node, ast.Try):
-            if node.orelse or len(node.handlers) != 1 or node.handlers[0].type is not None:
-                self._reject(node, "only a single bare except without else is supported")
+            if node.orelse or len(node.handlers) != 1:
+                self._reject(node, "only a single except without else is supported")
             handler = node.handlers[0]
-            return [TryCatch(self._stmts(node.body), handler.name, None,
+            exc = None
+            if handler.type is not None:
+                if (not isinstance(handler.type, ast.Name) or handler.name
+                        or handler.type.id not in {"IndexError", "ValueError", "ZeroDivisionError"}
+                        or self._is_declared(handler.type.id) or handler.type.id in self._user_bindings):
+                    self._reject(handler, "unsupported typed exception handler")
+                exc = handler.type.id
+            return [TryCatch(self._stmts(node.body), handler.name, exc,
                              self._stmts(handler.body), self._stmts(node.finalbody))]
         if isinstance(node, ast.Raise):
             if (not isinstance(node.exc, ast.Call) or not isinstance(node.exc.func, ast.Name)
@@ -656,19 +670,34 @@ class PythonFrontend:
         # Handle tuple unpacking: a, b = x, y  or  q, r = divmod(a, b)
         if len(node.targets) == 1 and isinstance(node.targets[0], (ast.Tuple, ast.List)):
             elts = node.targets[0].elts
-            if isinstance(node.value, (ast.Tuple, ast.List)) and len(node.value.elts) == len(elts):
+            stars = [i for i, elt in enumerate(elts) if isinstance(elt, ast.Starred)]
+            if len(stars) > 1:
+                self._reject(node, "multiple starred targets")
+            if isinstance(node.value, (ast.Tuple, ast.List)):
+                extra = len(node.value.elts) - len(elts)
+                if (not stars and extra != 0) or extra < -1:
+                    self._reject(node, "unpacking length mismatch")
                 out: list[UIRStmt] = []
-                tmps = []
+                tmps: list[UIRExpr] = []
                 for val_node in node.value.elts:
                     tname = self._tmp("u")
                     ve = self._expr(val_node)
                     out.append(Decl(tname, ve.ty, ve))
-                    tmps.append((tname, ve.ty))
-                for tgt, (tname, tty) in zip(elts, tmps):
-                    out.extend(self._bind_target(tgt, Var(tname, tty)))
+                    tmps.append(Var(tname, ve.ty))
+                if stars:
+                    # Materialize the capture after evaluating every RHS, before binding any target.
+                    start = stars[0]
+                    stop = start + extra + 1
+                    items = tmps[start:stop]
+                    ty = items[0].ty if items and all(x.ty == items[0].ty for x in items) else T_ANY
+                    tmps[start:stop] = [ListLit(ty, items)]
+                for tgt, value in zip(elts, tmps):
+                    out.extend(self._bind_target(tgt.value if isinstance(tgt, ast.Starred) else tgt, value))
                 return out
+            if stars and stars[0] != len(elts) - 1:
+                self._reject(node, "nonfinal starred target requires a literal sequence")
             if (isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name)
-                    and node.value.func.id == "divmod" and len(node.value.args) == 2 and len(elts) == 2):
+                    and not stars and node.value.func.id == "divmod" and len(node.value.args) == 2 and len(elts) == 2):
                 a_e = self._expr(node.value.args[0])
                 b_e = self._expr(node.value.args[1])
                 ta, tb = self._tmp("da"), self._tmp("db")
@@ -678,6 +707,11 @@ class PythonFrontend:
                 return out
         val = self._expr(node.value)
         out = []
+        if len(node.targets) > 1:
+            # Evaluate once before any target can mutate the source binding.
+            temp = self._tmp("chain")
+            out.append(Decl(temp, val.ty, val))
+            val = Var(temp, val.ty)
         for tgt in node.targets:
             out.extend(self._bind_target(tgt, val))
         return out
@@ -693,6 +727,8 @@ class PythonFrontend:
             out: list[UIRStmt] = [Decl(tmp_var, val.ty, val)]
             for idx, elt in enumerate(tgt.elts):
                 if isinstance(elt, ast.Starred):
+                    if idx != len(tgt.elts) - 1:
+                        self._reject(elt, "nonfinal starred target requires a literal sequence")
                     out.extend(self._bind_target(elt.value, Slice(Var(tmp_var, val.ty), Lit(T_I64, idx), None, None)))
                 else:
                     elem_ty = val.ty.params[idx] if (val.ty.kind == "tuple" and idx < len(val.ty.params)) else T_ANY
@@ -753,7 +789,7 @@ class PythonFrontend:
                 self.declared_stack.pop()
                 return [ForRange(idx_var, T_I64, Lit(T_I64, 0), Intrinsic("list_len", [col0_var], T_I64), None, body)]
         # for i, x in enumerate(seq)
-        if (isinstance(node.target, ast.Tuple) and len(node.target.elts) == 2
+        if (isinstance(node.target, (ast.Tuple, ast.List)) and len(node.target.elts) == 2
                 and all(isinstance(e, ast.Name) for e in node.target.elts)
                 and isinstance(node.iter, ast.Call) and isinstance(node.iter.func, ast.Name)
                 and node.iter.func.id == "enumerate" and node.iter.args):
@@ -763,11 +799,23 @@ class PythonFrontend:
             self.declared_stack.append({idx_name, var_name})
             body = self._stmts(node.body)
             self.declared_stack.pop()
-            if len(node.iter.args) != 1 or node.iter.keywords:
-                self._reject(node, "enumerate start")
+            offsets = node.iter.args[1:] + [kw.value for kw in node.iter.keywords]
+            if len(offsets) > 1 or any(kw.arg != "start" for kw in node.iter.keywords):
+                self._reject(node, "invalid enumerate arguments")
             var, idx = self._tmp("item"), self._tmp("index")
-            body[:0] = [Assign(Var(idx_name), Var(idx, T_I64)), Assign(Var(var_name), Var(var))]
-            return [ForEach(var, T_ANY, it_expr, body, index_var=idx)]
+            index: UIRExpr = Var(idx, T_I64)
+            if offsets:
+                try:
+                    offset = ast.literal_eval(offsets[0])
+                except (ValueError, TypeError):
+                    offset = None
+                if type(offset) is not int or not -(1 << 63) <= offset < (1 << 63):
+                    self._reject(node, "enumerate start requires a signed 64-bit integer literal")
+                index = Binary("+", index, Lit(T_I64, offset), T_I64)
+            # Advance before the user body so continue cannot skip the increment.
+            body[:0] = [Assign(Var(idx_name), index), Assign(Var(var_name), Var(var)),
+                        AugAssign(Var(idx, T_I64), "+", Lit(T_I64, 1))]
+            return [Decl(idx, T_I64, Lit(T_I64, 0)), ForEach(var, T_ANY, it_expr, body)]
         # for x in seq
         if isinstance(node.target, ast.Name):
             it_expr = self._expr(node.iter)
@@ -823,7 +871,13 @@ class PythonFrontend:
             if isinstance(v, bytes): return Lit(T_BYTES, v)
             return Lit(T_ANY, v)
         if isinstance(node, ast.Name):
-            return Var(node.id)
+            name = node.id
+            if (self.recover_names and self.declared_stack and isinstance(node.ctx, ast.Load)
+                    and name not in self._bound and not self._is_declared(name)):
+                name = recover(name, self.declared_stack[-1], self.records, kind="local",
+                               location=f"{self.module_name}:{node.lineno}",
+                               accepts=lambda key: key not in self.func_params and key not in self.struct_names)
+            return Var(name)
         if isinstance(node, ast.UnaryOp):
             op = _UNARY_OP_MAP.get(type(node.op), "-")
             return Unary(op, self._expr(node.operand))
@@ -907,13 +961,33 @@ class PythonFrontend:
             return Index(recv, self._expr(node.slice))
         if isinstance(node, ast.Attribute):
             # sys.argv -> cli_arg handling etc.
-            if isinstance(node.value, ast.Name) and node.value.id == "math":
+            if (isinstance(node.value, ast.Name) and self.imported_aliases.get(node.value.id) == "math"
+                    and not self._is_declared(node.value.id)):
                 if node.attr == "pi": return Lit(T_F64, 3.141592653589793)
                 if node.attr == "e": return Lit(T_F64, 2.718281828459045)
             return FieldAccess(self._expr(node.value), node.attr)
         if isinstance(node, ast.Call):
             return self._call(node)
         self._reject(node)
+
+    def _math_call(self, node: ast.Call, name: str, args: list[UIRExpr]) -> UIRExpr:
+        self.uses_math = True
+        if node.keywords:
+            self._reject(node, "math keyword arguments")
+        if name not in vars(math):
+            name = recover(name, PYTHON_MATH, self.records, kind="math function",
+                           location=f"{self.module_name}:{node.lineno}",
+                           accepts=lambda key: PYTHON_MATH[key] == len(args)
+                           and all(a.ty == T_ANY or a.ty.is_numeric for a in args))
+        if name not in PYTHON_MATH:
+            return Intrinsic("math." + name, args, T_F64)
+        if name == "log" and len(args) == 2:
+            x, base = (Intrinsic("log", [Cast(a, T_F64)], T_F64) for a in args)
+            return Binary("/", x, base, T_F64)
+        arity = PYTHON_MATH[name]
+        if len(args) != arity:
+            self._reject(node, f"math.{name} requires {arity} arguments in UIR")
+        return Intrinsic(name, args)
 
     def _call(self, node: ast.Call) -> UIRExpr:
         if isinstance(node.func, ast.Name) and node.func.id == "len" and len(node.args) == 1 and self._argv(node.args[0]):
@@ -922,15 +996,25 @@ class PythonFrontend:
         is_join_gen = (isinstance(node.func, ast.Attribute) and node.func.attr == "join"
                        and len(node.args) == 1 and isinstance(node.args[0], ast.GeneratorExp))
         args = [] if is_join_gen else [self._expr(a) for a in node.args]
+        if isinstance(node.func, ast.Attribute) and node in self.call_scopes:
+            key = self._recover_call(node, node.func.attr, args)
+            if key == node.func.attr:
+                self._reject(node, f"unresolved module member {ast.unparse(node.func)}")
+            bound = self._bind_args(node, key, args)
+            return NewStruct(key, bound) if key in self.struct_names else Call(key, bound)
         if isinstance(node.func, ast.Name):
             name = node.func.id
-            if name in self.from_imports:
+            if self.recover_names and name not in self._bound and not self._is_declared(name):
+                name = self._recover_call(node, name, args)
+            if name in self._function_locals and name in self.func_params:
+                self._reject(node, f"shadowed function {name}")
+            if name in self.func_params:
+                bound = self._bind_args(node, name, args)
+                return NewStruct(name, bound) if name in self.struct_names else Call(name, bound)
+            if name in self.from_imports and not self._is_declared(name):
                 fmod, fname = self.from_imports[name]
-                if fmod == "math" and fname in _MATH_FUNCS:
-                    self.uses_math = True
-                    if fname == "log" and len(args) == 2:
-                        return Binary("/", Intrinsic("log", [Cast(args[0], T_F64)], T_F64), Intrinsic("log", [Cast(args[1], T_F64)], T_F64), T_F64)
-                    return Intrinsic(fname, args)
+                if fmod == "math":
+                    return self._math_call(node, fname, args)
             if name == "len" and len(args) == 1:
                 if args[0].ty == T_STR: return Intrinsic("str_len", args, T_I64)
                 if args[0].ty == T_BYTES: return Intrinsic("bytes_len", args, T_I64)
@@ -967,7 +1051,8 @@ class PythonFrontend:
                 return Cast(args[0], T_F64)
             if name == "str" and len(args) == 1: return Cast(args[0], T_STR)
             if name == "bool" and len(args) == 1: return Cast(args[0], T_BOOL)
-            if name == "round" and len(args) in (1, 2): return Intrinsic("round", [args[0]], T_F64)
+            if name == "round" and len(args) in (1, 2):
+                return Intrinsic("round", args, T_I64 if len(args) == 1 else T_F64)
             if name == "pow" and len(args) == 2: return Intrinsic("pow", args, T_F64)
             if name == "super":
                 return Lit(T_ANY, None)
@@ -1011,22 +1096,39 @@ class PythonFrontend:
                 if isinstance(args[0], ListLit): return ListLit(T_U8, [Cast(it, T_U8) if it.ty != T_U8 else it for it in args[0].items])
                 if args[0].ty.kind == "list": return Intrinsic("bytes_new", [Lit(T_I64, 0)], T_BYTES)
                 return Intrinsic("bytes_copy", [args[0]], T_BYTES)
-            if name in self.struct_names:
-                return NewStruct(name, self._resolve_kw_args(name, args, node.keywords))
-            return Call(name, self._resolve_kw_args(name, args, node.keywords))
+            if node.keywords:
+                self._reject(node, f"cannot bind keywords without a signature for {name}")
+            return NewStruct(name, args) if name in self.struct_names else Call(name, args)
 
         if isinstance(node.func, ast.Attribute):
             meth = node.func.attr
             if meth == "__init__":
                 return Lit(T_ANY, None)
             # Module calls: math.sqrt, sys.exit, os.path.getsize
+            recv_node = node.func.value
+            if meth == "from_bytes" and isinstance(recv_node, ast.Name) and recv_node.id == "int":
+                if self._is_declared("int") or "int" in self._user_bindings or len(args) not in (1, 2):
+                    self._reject(node, "unsupported int.from_bytes binding")
+                order = node.args[1] if len(args) == 2 else ast.Constant(value="big")
+                if node.keywords:
+                    if len(args) != 1 or len(node.keywords) != 1 or node.keywords[0].arg != "byteorder":
+                        self._reject(node, "only unsigned int.from_bytes is supported")
+                    order = node.keywords[0].value
+                if not isinstance(order, ast.Constant) or order.value not in ("big", "little"):
+                    self._reject(node, "int.from_bytes requires a literal byte order")
+                return Intrinsic("int_from_bytes", [args[0], Lit(T_BOOL, order.value == "little")], T_I64)
+            if (meth == "getsize" and isinstance(recv_node, ast.Attribute) and recv_node.attr == "path"
+                    and isinstance(recv_node.value, ast.Name)
+                    and self.imported_aliases.get(recv_node.value.id) == "os"):
+                if self._is_declared(recv_node.value.id) or len(args) != 1 or node.keywords:
+                    self._reject(node, "ambiguous os.path.getsize call")
+                return Intrinsic("file_size", args, T_I64)
             if isinstance(node.func.value, ast.Name):
                 mod_name = self.imported_aliases.get(node.func.value.id, node.func.value.id)
-                if mod_name == "math" and meth in _MATH_FUNCS:
-                    self.uses_math = True
-                    if meth == "log" and len(args) == 2:
-                        return Binary("/", Intrinsic("log", [Cast(args[0], T_F64)], T_F64), Intrinsic("log", [Cast(args[1], T_F64)], T_F64), T_F64)
-                    return Intrinsic(meth, args)
+                if mod_name == "math" and node.func.value.id in self.imported_aliases:
+                    if self._is_declared(node.func.value.id):
+                        self._reject(node, "shadowed math import")
+                    return self._math_call(node, meth, args)
                 if mod_name == "sys" and meth == "exit":
                     self.uses_cli = True
                     return Intrinsic("cli_exit", args or [Lit(T_I64, 0)], T_VOID)
@@ -1115,38 +1217,76 @@ class PythonFrontend:
             return MethodCall(recv, meth, args + [self._expr(kw.value) for kw in node.keywords if kw.arg is not None])
         self._reject(node, "indirect call")
 
-    def _resolve_kw_args(self, fname: str, pos_args: list[UIRExpr], keywords: list[ast.keyword]) -> list[UIRExpr]:
-        if not keywords:
-            return pos_args
-        kw_map = {kw.arg: self._expr(kw.value) for kw in keywords if kw.arg is not None}
-        if fname in self.func_params:
-            pnames, pdefs = self.func_params[fname]
-            slots: list[UIRExpr] = list(pos_args)
-            max_idx = len(slots) - 1
-            kw_indices: dict[int, UIRExpr] = {}
-            extra: list[UIRExpr] = []
-            for kname, kval in kw_map.items():
-                if kname in pnames:
-                    idx = pnames.index(kname)
-                    kw_indices[idx] = kval
-                    if idx > max_idx:
-                        max_idx = idx
-                else:
-                    extra.append(kval)
-            while len(slots) <= max_idx:
-                idx = len(slots)
-                if idx in kw_indices:
-                    slots.append(kw_indices[idx])
-                elif idx < len(pdefs) and pdefs[idx] is not None:
-                    slots.append(self._expr(pdefs[idx]))
-                else:
-                    slots.append(Lit(T_ANY, None))
-            for idx, kval in kw_indices.items():
-                if idx < len(slots):
-                    slots[idx] = kval
-            return slots + extra
-        return pos_args + [self._expr(kw.value) for kw in keywords if kw.arg is not None]
+    def _recover_call(self, node: ast.Call, name: str, args: list[UIRExpr]) -> str:
+        if self.linked and node not in self.call_scopes:
+            return name
+        scope, hidden, origin = self.call_scopes.get(node, (None, set(), self.module_name))
+        keywords = {kw.arg for kw in node.keywords}
+
+        def accepts(key):
+            sig = self.func_params.get(scope[key] if scope is not None else key)
+            if (key in hidden or not sig or sig.variadic or len(args) > len(sig.positional)
+                    or (not self.linked and key in self._function_locals)):
+                return False
+            supplied = dict(zip(sig.positional, args))
+            if (keywords.intersection(supplied) or keywords.intersection(sig.positional_only)
+                    or not keywords.issubset(sig.parameters)):
+                return False
+            for param, (arg, default) in sig.parameters.items():
+                if param in supplied:
+                    value = supplied[param]
+                    actual = self._param_types.get(value.name, value.ty) if isinstance(value, Var) else value.ty
+                    if not compatible(_ann_to_type(arg.annotation, self.struct_names), actual):
+                        return False
+                elif param not in keywords and default is None:
+                    return False
+            return True
+
+        match = recover(name, scope if scope is not None else self.func_params, self.records,
+                        kind="function", location=f"{origin}:{node.lineno}", accepts=accepts)
+        return scope[match] if scope is not None and match != name else match
+
+    def _bind_args(self, node: ast.Call, name: str, args: list[UIRExpr]) -> list[UIRExpr]:
+        sig = self.func_params[name]
+        if len(args) > len(sig.positional):
+            self._reject(node, f"argument count for {name}, expected at most {len(sig.positional)}")
+        if not node.keywords and len(args) == len(sig.parameters):
+            return args
+        supplied = dict(zip(sig.positional, args))
+        for kw in node.keywords:
+            if kw.arg is None:
+                self._reject(node, "keyword unpacking")
+            key = kw.arg
+            value = self._expr(kw.value)
+            if key not in sig.parameters and not sig.variadic:
+                key = recover(key, sig.parameters, self.records, kind="keyword",
+                              location=f"{self.module_name}:{node.lineno} ({name})",
+                              accepts=lambda k: k not in supplied and k not in sig.positional_only
+                              and compatible(_ann_to_type(sig.parameters[k][0].annotation, self.struct_names), value.ty))
+            if key not in sig.parameters or key in sig.positional_only:
+                self._reject(node, f"unexpected keyword {key!r} for {name}")
+            if key in supplied:
+                self._reject(node, f"duplicate argument {key!r} for {name}")
+            supplied[key] = value
+
+        # Positional emission must not reverse the evaluation of keyword calls.
+        ordered = [k for k in sig.parameters if k in supplied]
+        if list(supplied) != ordered and any(not isinstance(k.value, (ast.Constant, ast.Name)) for k in node.keywords):
+            self._reject(node, f"keyword evaluation order for {name}")
+        result = []
+        for key, (_, default) in sig.parameters.items():
+            if key in supplied:
+                result.append(supplied.pop(key))
+            elif default is None:
+                self._reject(node, f"argument count for {name}, missing {key!r}")
+            elif supplied:
+                if not isinstance(default, ast.Constant):
+                    self._reject(node, f"cannot reorder nonliteral default {key!r} in {name}")
+                result.append(self._expr(default))
+        return result
 
 
-def parse_python_to_uir(source: str, module_name: str = "module") -> UIRModule:
-    return PythonFrontend(source, module_name).parse()
+def parse_python_to_uir(source: str, module_name: str = "module", *, recover_names: bool = True) -> UIRModule:
+    frontend = PythonFrontend(source, module_name)
+    frontend.recover_names = recover_names
+    return frontend.parse()

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from universal_migrator.uir.frontends.brace_base import BraceBaseParser
 from universal_migrator.uir.frontends.brace_tokens import tokenize
+from universal_migrator.uir.math_ops import SHARED_MATH
 from universal_migrator.uir.nodes import (
     Binary, Cast, Intrinsic, Lit,
     MethodCall, Print, T_ANY, T_BOOL, T_BYTES, T_F64,
@@ -24,9 +25,18 @@ _JAVA_PRIM: dict[str, UIRType] = {
 
 
 class JavaFrontend(BraceBaseParser):
-    def __init__(self, text: str, module_name: str = "module") -> None:
+    def __init__(self, text: str, module_name: str = "module", *, sibling_math: bool = False) -> None:
         super().__init__(tokenize(text, lang="java"), "java")
         self.module_name = module_name
+        self.local_math = sibling_math
+        for i, tok in enumerate(self.tokens[:-1]):
+            if tok.text != "Math" or self.tokens[i + 1].text == ".":
+                continue
+            # A single-type import takes precedence over a sibling class.
+            prefix = [t.text for t in self.tokens[max(i - 5, 0):i]]
+            self.local_math = prefix != ["import", "java", ".", "lang", "."]
+            if self.local_math:
+                break
 
     def _skip_annotations(self) -> None:
         while self.peek() == "@":
@@ -290,10 +300,7 @@ class JavaFrontend(BraceBaseParser):
             return [Print(args=args, newline=nl, stderr=is_err)]
         return super().parse_stmt()
 
-    _JAVA_MATH_F64 = frozenset({
-        "sqrt", "pow", "exp", "log", "log10", "sin", "cos", "tan",
-        "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "floor", "ceil", "round",
-    })
+    _MATH_ARITY = {**SHARED_MATH, "round": 1, "min": 2, "max": 2, "abs": 1}
     _JAVA_STATIC_MAP = {
         ("Math", "floorDiv"): ("fdiv", T_I64), ("Math", "floorMod"): ("fmod_py", T_I64),
         ("Integer", "numberOfLeadingZeros"): ("clz32", T_I64), ("Integer", "numberOfTrailingZeros"): ("ctz32", T_I64),
@@ -321,13 +328,19 @@ class JavaFrontend(BraceBaseParser):
     def map_member_call(self, recv: UIRExpr, method: str, args: list[UIRExpr]) -> UIRExpr:
         if isinstance(recv, Var):
             r = recv.name
+            if r == "Math" and self.local_math:
+                return MethodCall(recv, method, args)
             if (spec := self._JAVA_STATIC_MAP.get((r, method))) is not None:
                 return Intrinsic(spec[0], args, spec[1])
             if r == "Math":
-                if method in ("abs", "min", "max"): return Intrinsic(method, args, args[0].ty)
-                if method in self._JAVA_MATH_F64: return Intrinsic(method, args, T_F64)
-                exact = {"addExact": "+", "subtractExact": "-", "multiplyExact": "*"}.get(method)
-                if exact: return Binary(exact, args[0], args[1])
+                if method.endswith("Exact"):
+                    raise ValueError(f"Math.{method}: checked overflow cannot be lowered to plain arithmetic")
+                if method in self._MATH_ARITY:
+                    arity = self._MATH_ARITY[method]
+                    if len(args) != arity:
+                        raise ValueError(f"Math.{method}: expected {arity} arguments")
+                    return Intrinsic(method, args, args[0].ty if method in ("abs", "min", "max") else T_F64)
+                return Intrinsic("Math." + method, args, T_F64)
             if r in ("Integer", "Long"):
                 if method in ("parseInt", "parseLong"):
                     return Intrinsic("str_to_int_base" if len(args) == 2 else "str_to_int", args, T_I64)

@@ -278,7 +278,16 @@ class BraceBaseParser:
             self.pop()
             if self.lang == "rust" and self.peek() == "mut":
                 self.pop()
-            return self.parse_unary()
+            inner = self.parse_unary()
+            cursors = getattr(self, "_char_cursors", ())
+            if tok == "*" and cursors:
+                advance = isinstance(inner, Intrinsic) and inner.name == "post_inc"
+                ptr = inner.args[0] if advance else inner
+                if isinstance(ptr, Var) and ptr.name in cursors:
+                    return Intrinsic("c_char_next" if advance else "c_char_peek", [ptr], T_I32)
+            if isinstance(inner, Intrinsic) and inner.name in ("post_inc", "post_dec"):
+                raise ValueError("unsupported pointer increment inside expression")
+            return inner
         if kind == "IDENT" and tok == "typename" and self.lang == "cpp":
             self.pop()
             return self.parse_unary()
@@ -491,8 +500,10 @@ class BraceBaseParser:
                 else:
                     expr = FieldAccess(expr, member)
             elif allow_inc and kind == "OP" and tok in ("++", "--"):
+                if not isinstance(expr, (Var, Index, FieldAccess)) or self.lang == "cpp":
+                    raise ValueError(f"unsupported postfix {tok} inside expression: side effect would be lost")
                 self.pop()
-                # Postfix ++/-- inside expression; keep value
+                expr = Intrinsic("post_inc" if tok == "++" else "post_dec", [expr])
             elif kind == "OP" and tok == "!" and self.lang == "rust" and isinstance(expr, (Var, FieldAccess)) and self.peek(1) in ("(", "[", "{"):
                 self.pop()
                 mname = expr.name if isinstance(expr, Var) else expr.field_name
@@ -621,6 +632,13 @@ class BraceBaseParser:
             self.pop()
             val, hint = parse_int_literal(t.text)
             ty = {"u8": T_U8, "u16": T_U16, "i32": T_I32, "u32": T_U32, "i64": T_I64, "u64": T_U64}.get(hint, T_I64)
+            if self.lang == "java":
+                width = 64 if t.text.endswith(("L", "l")) else 32
+                ty = T_I64 if width == 64 else T_I32
+                if t.text.startswith("0") and val >= (1 << (width - 1)):
+                    if val >= 1 << width:
+                        raise ValueError("Java integer literal exceeds its declared width")
+                    val -= 1 << width
             return Lit(ty, val)
         if t.kind == "FLOAT":
             self.pop()
@@ -858,6 +876,13 @@ class BraceBaseParser:
         self.need("new")
         if self.lang == "csharp" and self.peek() in ("(", "{", "["):
             ty = T_ANY
+            if self.peek() == "(":
+                # In new (T, U)[n] the parentheses are the element type,
+                # not constructor arguments followed by an index operation.
+                start = self.i
+                self.skip_balanced("(", ")")
+                if self.peek() != "[":
+                    self.i = start
         else:
             ty = self.try_parse_type()
         if self.peek() == "[":
@@ -1017,8 +1042,20 @@ class BraceBaseParser:
             self.take(";")
             return []
         if self.lang in ("c", "cpp", "java") and self.peek_kind() == "IDENT" and self.peek(1) == ":":
+            label = self.peek()
             self.pop(); self.pop()
-            return self.parse_stmt()
+            start = self.i
+            body = self.parse_stmt()
+            if self.lang == "java" and self.tokens[start].text == "{":
+                words = [t.text for t in self.tokens[start:self.i]]
+                if any(a == "break" and b == label for a, b in zip(words, words[1:])):
+                    # A one-shot loop supplies the block's exit. Never retarget
+                    # a transfer that may cross another loop or switch.
+                    if ({"for", "while", "do", "switch", "continue"} & set(words)
+                            or any(a == "break" and b != label for a, b in zip(words, words[1:]))):
+                        raise ValueError(f"unsupported nested transfer in labeled block {label}")
+                    return [DoWhile(body, Lit(T_BOOL, False))]
+            return body
         stmts = self.parse_decl_or_expr_stmt()
         pre = self._drain_pending()
         return [*pre, *stmts] if pre else stmts
@@ -1295,8 +1332,15 @@ class BraceBaseParser:
                         if arr_len is None:
                             arr_len = cur_len
                         vty = T_BYTES if vty == T_U8 else t_list(vty)
+                    update = None
                     if self.take("="):
-                        init = self.parse_expr()
+                        if (self.lang in ("c", "java") and self.peek_kind() == "IDENT"
+                                and self.peek(1) in ("++", "--") and self.peek(2) in (";", ",")):
+                            init = Var(self.pop().text)
+                            op = "+" if self.pop().text == "++" else "-"
+                            update = AugAssign(Var(init.name), op, Lit(T_I32, 1))
+                        else:
+                            init = self.parse_expr()
                     elif self.lang == "cpp" and self.peek() == "{":
                         init = self.parse_brace_init()
                         if self.peek() == "(":
@@ -1306,6 +1350,8 @@ class BraceBaseParser:
                     else:
                         init = None
                     decls.append(Decl(name, vty, init, is_const=is_const))
+                    if update is not None:
+                        decls.append(update)
                     if not self.take(","):
                         break
                 if consume_semi:

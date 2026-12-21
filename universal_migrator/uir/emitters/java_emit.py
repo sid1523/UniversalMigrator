@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from universal_migrator.uir.emitters.base import BaseUIREmitter, emit_c_style_char_intrinsic
 from universal_migrator.uir.emitters.common import escape_json_str
+from universal_migrator.uir.math_ops import SHARED_MATH
 from universal_migrator.uir.nodes import (
     Assign, AugAssign, Binary, Call, Cast, Decl, DictLit,
     DoWhile, FieldAccess, ForEach, ForRange, If, Index, Intrinsic,
@@ -199,7 +200,12 @@ class JavaEmitter(BaseUIREmitter):
             cv = self._cast_val(self.expr(c.value), c.ty) if c.ty in (T_I32, T_U8, T_U16, T_U32) else self.expr(c.value)
             lines.append(f"        public static final {self.java_type(c.ty)} {self.id(c.name)} = {cv};")
         for f in st.fields:
-            dv = self.expr(f.default) if f.default is not None else self.default_val(f.ty)
+            if f.default is not None:
+                dv = self.expr(f.default)
+                if f.ty in (T_I32, T_U8, T_U16, T_U32):
+                    dv = self._cast_val(dv, f.ty)
+            else:
+                dv = self.default_val(f.ty)
             lines.append(f"        public {self.java_type(f.ty)} {self.id(f.name)} = {dv};")
         has_ctor = any(m.is_ctor for m in st.methods)
         if not has_ctor:
@@ -257,8 +263,8 @@ class JavaEmitter(BaseUIREmitter):
                         v = f"((int)(({v}) & 0xFFL))"
                     elif st.target.receiver.ty.kind == "list" and st.target.receiver.ty.params:
                         et = st.target.receiver.ty.params[0]
-                        if et == T_U32:
-                            v = f"((long)(({v}) & 0xFFFFFFFFL))"
+                        if et in (T_I32, T_U8, T_U16, T_U32):
+                            v = self._cast_val(v, et)
                         elif et in (T_I64, T_U64):
                             v = f"((long)({v}))"
                     out.append(f"{pad}({self.expr(st.target.receiver)}).set((int)({self.expr(st.target.index)}), {v});")
@@ -273,21 +279,30 @@ class JavaEmitter(BaseUIREmitter):
                 if isinstance(st.target, Index):
                     recv = self.expr(st.target.receiver)
                     idx = self.expr(st.target.index)
-                    cur = f"({recv}).get((int)({idx}))"
                     rhs = self.expr(st.value)
-                    nv = f"({cur} {st.op} {rhs})"
-                    if st.target.receiver.ty == T_BYTES:
-                        nv = f"((int)(({nv}) & 0xFFL))"
-                    elif st.target.receiver.ty.kind == "list" and st.target.receiver.ty.params and st.target.receiver.ty.params[0] == T_U32:
-                        nv = f"(({nv}) & 0xFFFFFFFFL)"
-                    out.append(f"{pad}({recv}).set((int)({idx}), {nv});")
+                    if st.target.receiver.ty.kind == "dict":
+                        cur = f"({recv}).get({idx})"
+                        nv = f"Math.floorDiv({cur}, {rhs})" if st.op == "//" else f"({cur} {st.op} {rhs})"
+                        out.append(f"{pad}({recv}).put({idx}, {nv});")
+                    else:
+                        cur = f"({recv}).get((int)({idx}))"
+                        nv = f"Math.floorDiv({cur}, {rhs})" if st.op == "//" else f"({cur} {st.op} {rhs})"
+                        if st.target.receiver.ty == T_BYTES:
+                            nv = f"((int)(({nv}) & 0xFFL))"
+                        elif st.target.receiver.ty.kind == "list" and st.target.receiver.ty.params:
+                            et = st.target.receiver.ty.params[0]
+                            if et in (T_I32, T_U8, T_U16, T_U32):
+                                nv = self._cast_val(nv, et)
+                            elif et in (T_I64, T_U64):
+                                nv = f"((long)({nv}))"
+                        out.append(f"{pad}({recv}).set((int)({idx}), {nv});")
                 else:
                     lhs = self.expr(st.target)
                     rhs = self.expr(st.value)
                     if st.op == "//":
                         out.append(f"{pad}{lhs} = Math.floorDiv({lhs}, {rhs});")
-                    elif st.target.ty == T_U32:
-                        out.append(f"{pad}{lhs} = (({lhs} {st.op} {rhs}) & 0xFFFFFFFFL);")
+                    elif st.target.ty in (T_U8, T_U16, T_U32):
+                        out.append(f"{pad}{lhs} = {self._cast_val(f'({lhs} {st.op} {rhs})', st.target.ty)};")
                     else:
                         out.append(f"{pad}{lhs} {st.op}= {rhs};")
             elif isinstance(st, If):
@@ -323,16 +338,7 @@ class JavaEmitter(BaseUIREmitter):
                 cmp_fn = (lambda s, v: f"{s}.equals({v})") if st.expr.ty == T_STR else None
                 out.extend(self._emit_brace_switch(st, indent, self.java_type(st.expr.ty), cmp_fn))
             elif isinstance(st, TryCatch):
-                out.append(f"{pad}try {{")
-                out.extend(self.stmts(st.try_body, indent + 1))
-                out.append(f"{pad}}} catch (Exception _um_e) {{")
-                if st.catch_var:
-                    out.append(f"{pad}    String {self.id(st.catch_var)} = String.valueOf(_um_e.getMessage());")
-                out.extend(self.stmts(st.catch_body, indent + 1))
-                if st.finally_body:
-                    out.append(f"{pad}}} finally {{")
-                    out.extend(self.stmts(st.finally_body, indent + 1))
-                out.append(f"{pad}}}")
+                out.extend(self._emit_brace_try_catch(st, indent, "String {var} = String.valueOf(_um_e.getMessage());"))
             elif isinstance(st, Throw):
                 out.append(f"{pad}throw new RuntimeException(String.valueOf({self.expr(st.message)}));")
             elif (simple := self._emit_brace_simple(st, pad)) is not None:
@@ -450,17 +456,20 @@ class JavaEmitter(BaseUIREmitter):
                 return f"({self.expr(e.receiver)}).get({self.expr(e.index)})"
             return f"({self.expr(e.receiver)}).get((int)({self.expr(e.index)}))"
         if isinstance(e, Slice):
+            recv = self.expr(e.receiver)
             lo = self.expr(e.start) if e.start is not None else "0L"
             if e.receiver.ty == T_STR:
-                hi = self.expr(e.stop) if e.stop is not None else f"(long)({self.expr(e.receiver)}).length()"
-                return f"_um_str_slice({self.expr(e.receiver)}, {lo}, {hi})"
-            hi = self.expr(e.stop) if e.stop is not None else f"(long)({self.expr(e.receiver)}).size()"
-            return f"_um_list_slice({self.expr(e.receiver)}, {lo}, {hi})"
+                hi = self.expr(e.stop) if e.stop is not None else f"(long)({recv}).length()"
+                return f"_um_str_slice({recv}, {lo}, {hi})"
+            hi = self.expr(e.stop) if e.stop is not None else f"(long)({recv}).size()"
+            return f"_um_list_slice({recv}, {lo}, {hi})"
         if isinstance(e, ListLit):
             if not e.items:
                 return f"new ArrayList<{self.java_type(e.elem_ty, boxed=True)}>()"
             if e.elem_ty in (T_I32, T_U8, T_U16, T_U32):
                 items = ", ".join(self._cast_val(self.expr(x), e.elem_ty) for x in e.items)
+            elif e.elem_ty in (T_I64, T_U64):
+                items = ", ".join(f"((long)({self.expr(x)}))" for x in e.items)
             else:
                 items = ", ".join(self.expr(x) for x in e.items)
             return f"new ArrayList<>(Arrays.asList({items}))"
@@ -475,7 +484,7 @@ class JavaEmitter(BaseUIREmitter):
             return f"new {self.id(e.struct_name)}({', '.join(self.expr(a) for a in e.args)})"
         if isinstance(e, Intrinsic):
             return self.emit_intrinsic(e)
-        return "null"
+        raise ValueError(f"unsupported java expression: {type(e).__name__}")
 
     _INTRINSIC_TEMPLATES = {
         "wrap_add32": "((({0}) + ({1})) & 0xFFFFFFFFL)", "wrap_sub32": "((({0}) - ({1})) & 0xFFFFFFFFL)",
@@ -497,14 +506,14 @@ class JavaEmitter(BaseUIREmitter):
         "str_contains": "({0}).contains({1})", "str_starts": "({0}).startsWith({1})", "str_ends": "({0}).endsWith({1})",
         "str_replace": "({0}).replace({1}, {2})", "str_join": "String.join({0}, {1})",
         "str_lower": "({0}).toLowerCase(Locale.ROOT)", "str_upper": "({0}).toUpperCase(Locale.ROOT)",
-        "str_from_int": "String.valueOf({0})", "str_from_uint": "String.valueOf({0})",
+        "str_from_int": "String.valueOf({0})", "str_from_uint": "Long.toUnsignedString({0})",
         "str_from_float": "String.valueOf({0})", "str_from_bool": "String.valueOf({0})",
-        "str_from_char": "String.valueOf((char)(long)({0}))", "chr": "String.valueOf((char)(long)({0}))",
+        "str_from_char": "Character.toString((int)(long)({0}))", "chr": "Character.toString((int)(long)({0}))",
         "str_to_int": "Long.parseLong(({0}).trim())", "str_to_int_base": "Long.parseLong(({0}).trim(), (int)({1}))",
         "str_to_float": "Double.parseDouble(({0}).trim())", "str_hex_lower": "Long.toHexString({0})",
         "str_hex_upper": "Long.toHexString({0}).toUpperCase(Locale.ROOT)",
         "str_to_chars": "_um_str_to_chars({0})", "str_filter_not_in": "_um_str_filter_not_in({0}, {1})",
-        "str_dedup": "_um_str_dedup({0})", "ord": "(long)({0}).charAt(0)",
+        "str_dedup": "_um_str_dedup({0})", "ord": "(long)({0}).codePointAt(0)",
         "c_str_byte": "((({1}) >= 0 && ({1}) < ({0}).length()) ? (long)({0}).charAt((int)({1})) : 0L)",
         "bytes_len": "(long)({0}).size()", "bytes_get": "({0}).get((int)({1}))",
         "bytes_set": "({0}).set((int)({1}), (int)(({2}) & 0xFFL))", "bytes_push": "({0}).add((int)(({1}) & 0xFFL))",
@@ -528,10 +537,7 @@ class JavaEmitter(BaseUIREmitter):
             "gcd", "lcm", "isqrt", "str_to_bytes", "bytes_to_str", "bytes_new", "bytes_to_hex",
             "file_read", "file_write", "file_exists", "file_size", "stdin_read",
         }), "_um_"),
-        (frozenset({
-            "sqrt", "pow", "exp", "log", "log10", "sin", "cos", "tan",
-            "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "floor", "ceil",
-        }), "Math."),
+        (frozenset(SHARED_MATH), "Math."),
     )
 
     def emit_intrinsic(self, e: Intrinsic) -> str:

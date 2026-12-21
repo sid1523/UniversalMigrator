@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from universal_migrator.uir.emitters.common import safe_ident
+from universal_migrator.uir.math_ops import SHARED_MATH
 
 # Canonical list of UIR intrinsics that every emitter (Python, C, C++, Java, Rust, C#)
 # must support for complete 6x6 translation parity.
@@ -16,9 +17,8 @@ CANONICAL_INTRINSICS: frozenset[str] = frozenset({
     # Math
     "fdiv", "fmod_py", "gcd", "lcm", "isqrt",
     "abs", "min", "max", "clamp",
-    "sqrt", "cbrt", "pow", "exp", "expm1", "log", "log1p", "log2", "log10",
-    "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
-    "floor", "ceil", "round", "trunc", "fabs", "fmod", "hypot", "copysign",
+    *SHARED_MATH, "cbrt", "expm1", "log1p", "log2",
+    "round", "trunc", "fabs", "fmod", "hypot", "copysign",
     "isnan", "isinf", "isfinite",
     # String
     "str_len", "str_utf16_len", "str_byte_len", "str_char_at", "str_byte_at",
@@ -78,28 +78,30 @@ class BaseUIREmitter:
     _INTRINSIC_TEMPLATES: dict[str, str] = {}
     _INTRINSIC_PREFIX_GROUPS: tuple[tuple[frozenset[str], str], ...] = ()
 
-    def reserve_names(self, mod, include_main: bool) -> None:
-        """Keep each source spelling distinct after keyword and identifier escaping."""
-        from dataclasses import fields, is_dataclass
-        from universal_migrator.uir.nodes import UIRType
+    def prepare(self, mod, include_main: bool) -> None:
+        """Reserve identifiers and resolve surviving external calls in one walk."""
+        from universal_migrator.uir.closure import walk_ir
+        from universal_migrator.uir.discovery import resolve
+        from universal_migrator.uir.nodes import Intrinsic
 
         names: set[str] = set()
-        stack = [mod]
-        while stack:
-            item = stack.pop()
-            if isinstance(item, (list, tuple)):
-                stack.extend(item)
-            elif isinstance(item, dict):
-                stack.extend(item.values())
-            elif is_dataclass(item) and not isinstance(item, UIRType):
-                for field in fields(item):
-                    value = getattr(item, field.name)
-                    if field.name in {"name", "var", "index_var", "catch_var", "field_name"} and value:
-                        names.add(value)
-                    elif not isinstance(value, str):
-                        stack.append(value)
+        external = []
+        for item in walk_ir(mod):
+            if isinstance(item, Intrinsic):
+                if item.name.startswith(("math.", "Math.")):
+                    external.append(item)
+                continue
+            for field in ("name", "var", "index_var", "catch_var", "field_name"):
+                if value := getattr(item, field, None):
+                    names.add(value)
+        # A module can be emitted for several targets. Retain source binding
+        # decisions, replacing only target-specific discovery results.
+        mod.resolutions[:] = [r for r in mod.resolutions if r["method"] == "identifier_correction"]
+        if external:
+            templates = resolve(mod, self.LANG, external)
+            self._INTRINSIC_TEMPLATES = {**self._INTRINSIC_TEMPLATES, **templates}
         self._identifiers = {}
-        taken = set()
+        taken = {"_um_math"} if self.LANG == "python" else {"java", "Math"} if self.LANG == "java" else set()
         if include_main and mod.main_body and self.LANG in ("python", "c", "rust", "cpp"):
             taken.add("main")
         # Allocate escaped keywords first to retain stable spellings for old clients.
@@ -215,3 +217,15 @@ class BaseUIREmitter:
         if isinstance(st, ExprStmt):
             return f"{pad}{self.expr(st.expr)};"
         return None
+
+    def _emit_brace_try_catch(self, st, indent: int, catch_var_fmt: str) -> list[str]:
+        pad = "    " * indent
+        out = [f"{pad}try {{", *self.stmts(st.try_body, indent + 1), f"{pad}}} catch (Exception _um_e) {{"]
+        if st.catch_var:
+            out.append(f"{pad}    {catch_var_fmt.format(var=self.id(st.catch_var))}")
+        out.extend(self.stmts(st.catch_body, indent + 1))
+        if st.finally_body:
+            out.append(f"{pad}}} finally {{")
+            out.extend(self.stmts(st.finally_body, indent + 1))
+        out.append(f"{pad}}}")
+        return out

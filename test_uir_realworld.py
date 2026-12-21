@@ -122,7 +122,8 @@ class UIRRealWorldRegressions(unittest.TestCase):
             "    return int(pair[0]) + dict_loop({'a': 4})\n"
         )
         cpp = migrate_source(src, "python", "cpp", use_cache=False)
-        self.assertIn("_this =", cpp)
+        self.assertIn("_this,", cpp)
+        self.assertNotIn("_this =", cpp)  # required parameters cannot acquire a default
         self.assertIn("_um_user_main", cpp)
         self.assertIn("_um_dict_items", cpp)
         self.assertNotIn("before 'this'", cpp)

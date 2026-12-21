@@ -1,8 +1,12 @@
 """Type inference and normalization pass over UIR modules."""
 from __future__ import annotations
 
-from dataclasses import fields as dc_fields
+from collections import defaultdict
+from functools import reduce
 
+from universal_migrator.graph import cyclic_components
+from universal_migrator.uir.closure import local_names, rewrite_children, walk_ir
+from universal_migrator.uir.math_ops import SHARED_MATH
 from universal_migrator.uir.nodes import (
     Assign, AugAssign, Binary, Call, Cast, Decl, DictLit,
     DoWhile, ExprStmt, FieldAccess, ForEach, ForRange, If, Index, Intrinsic,
@@ -23,11 +27,9 @@ INTRINSIC_RETURN_TYPES: dict[str, UIRType] = {
     "bswap32": T_U32, "bswap64": T_U64,
     "ushr32": T_U32, "ushr64": T_U64,
     # Math
-    "sqrt": T_F64, "cbrt": T_F64, "pow": T_F64, "exp": T_F64, "expm1": T_F64,
-    "log": T_F64, "log1p": T_F64, "log2": T_F64, "log10": T_F64,
-    "sin": T_F64, "cos": T_F64, "tan": T_F64, "asin": T_F64, "acos": T_F64,
-    "atan": T_F64, "atan2": T_F64, "sinh": T_F64, "cosh": T_F64, "tanh": T_F64,
-    "floor": T_F64, "ceil": T_F64, "round": T_F64, "trunc": T_F64, "fabs": T_F64,
+    **dict.fromkeys(SHARED_MATH, T_F64),
+    "cbrt": T_F64, "expm1": T_F64, "log1p": T_F64, "log2": T_F64,
+    "round": T_F64, "trunc": T_F64, "fabs": T_F64,
     "fmod": T_F64, "hypot": T_F64, "copysign": T_F64,
     "isnan": T_BOOL, "isinf": T_BOOL, "isfinite": T_BOOL,
     "gcd": T_I64, "lcm": T_I64, "isqrt": T_I64,
@@ -93,21 +95,6 @@ def promote_numeric(a: UIRType, b: UIRType) -> UIRType:
     return T_I64
 
 
-_DC_FIELDS: dict[type, tuple[str, ...]] = {}
-
-
-def _dc_field_names(node) -> tuple[str, ...] | None:
-    cls = type(node)
-    names = _DC_FIELDS.get(cls)
-    if names is not None:
-        return names
-    if hasattr(cls, "__dataclass_fields__"):
-        names = tuple(f.name for f in dc_fields(cls))
-        _DC_FIELDS[cls] = names
-        return names
-    return None
-
-
 def _iter_stmts(body: list[UIRStmt]):
     """Iterate all statements in a UIR statement tree (depth-first)."""
     todo = list(body)
@@ -136,121 +123,51 @@ class TypeInferencer:
         self.enums: dict[str, set[str]] = {}
         self.structs: dict[str, UIRStruct] = {}
         self.funcs: dict[str, UIRFunc] = {}
+        self.methods = {}
+        self.statics = {}
+        self.members = {}
 
     def run(self) -> UIRModule:
         for e in self.mod.enums:
             self.enums[e.name] = {v for v, _ in e.variants}
         for s in self.mod.structs:
             self.structs[s.name] = s
+            for method in s.static_methods:
+                self.statics.setdefault((s.name, method.name), method)
+            for method in s.methods:
+                self.methods.setdefault((s.name, method.name), method)
+            for field in (*s.fields, *s.constants):
+                self.members.setdefault((s.name, field.name), field)
         for f in self.mod.functions:
             self.funcs[f.name] = f
-        for c in self.mod.constants:
-            inferred = self._infer_expr(c.value, {})
-            if c.ty == T_ANY and inferred != T_ANY:
-                c.ty = inferred
-            self.consts[c.name] = c.ty
+        self.consts.update((c.name, c.ty) for c in self.mod.constants)
 
         if self.mod.source_lang in ("c", "cpp"):
             self._promote_mutated_c_char_buffers()
         self._qualify_struct_members()
         self._normalize_const_lits()
-        funcs_with_any = {
-            name: fn for name, fn in self.funcs.items()
-            if any(p.ty == T_ANY for p in fn.params)
-        }
-        call_sites = self._collect_calls_to_funcs(funcs_with_any) if funcs_with_any else ()
-        all_funcs = list(self.mod.functions)
-        for s in self.mod.structs:
-            all_funcs.extend(s.methods)
-            all_funcs.extend(s.static_methods)
-        # Multiple passes so forward calls, call-site param types, and return types converge
-        call_arg_types: dict[tuple[int, int], set[UIRType]] = {}
-        for call_node, fn in call_sites:
-            for pidx, (p, a) in enumerate(zip(fn.params, call_node.args)):
-                if a.ty != T_ANY:
-                    call_arg_types.setdefault((id(fn), pidx), set()).add(a.ty)
-        for _ in range(4):
-            sig_changed = False
-            # Propagate argument types from call sites to unannotated (T_ANY) parameters
-            for call_node, fn in call_sites:
-                for pidx, (p, a) in enumerate(zip(fn.params, call_node.args)):
-                    if p.ty == T_ANY and a.ty != T_ANY:
-                        seen_types = call_arg_types.get((id(fn), pidx), set())
-                        if self.mod.source_lang == "python" and len(seen_types) > 1:
-                            continue
-                        p.ty = a.ty
-                        sig_changed = True
-            prev_ret = [f.return_ty for f in all_funcs]
-            prev_params = [[p.ty for p in f.params] for f in all_funcs]
-            for s in self.mod.structs:
-                s_consts: dict[str, UIRType] = {}
-                for c in s.constants:
-                    prev_cty = c.ty
-                    it = self._infer_expr(c.value, s_consts)
-                    if c.ty == T_ANY and it != T_ANY:
-                        c.ty = it
-                    if c.ty != prev_cty:
-                        sig_changed = True
-                    s_consts[c.name] = c.ty
-                for m in s.methods:
-                    self._infer_func(m, owner=s)
-                for m in s.static_methods:
-                    self._infer_func(m, owner=s, is_static=True)
-            for f in self.mod.functions:
-                self._infer_func(f)
-            main_env: dict[str, UIRType] = {}
-            self._infer_stmts(self.mod.main_body, main_env, None)
-            if not sig_changed:
-                for idx, f in enumerate(all_funcs):
-                    if f.return_ty != prev_ret[idx] or [p.ty for p in f.params] != prev_params[idx]:
-                        sig_changed = True
-                        break
-            if not sig_changed and not any(
-                p.ty == T_ANY and a.ty != T_ANY
-                and not (self.mod.source_lang == "python" and len(call_arg_types.get((id(fn), pidx), set())) > 1)
-                for call_node, fn in call_sites
-                for pidx, (p, a) in enumerate(zip(fn.params, call_node.args))
-            ):
-                break
+        jobs = [(fn, None, False) for fn in self.mod.functions]
+        for owner in self.mod.structs:
+            jobs.extend((fn, owner, False) for fn in owner.methods)
+            jobs.extend((fn, owner, True) for fn in owner.static_methods)
+        self._solve_signatures(jobs)
 
-        # Final fallback: replace any remaining T_ANY params with T_I64 (except Python where T_ANY maps dynamically in C++), then normalize
-        if self.mod.source_lang != "python":
-            for f in self.mod.functions:
-                for p in f.params:
-                    if p.ty == T_ANY:
-                        p.ty = T_I64
-            for s in self.mod.structs:
-                for m in s.methods:
-                    for p in m.params:
-                        if p.ty == T_ANY:
-                            p.ty = T_I64
-                for m in s.static_methods:
-                    for p in m.params:
-                        if p.ty == T_ANY:
-                            p.ty = T_I64
-        for c in self.mod.constants:
-            c.value = self._normalize_expr(c.value)
-        for f in self.mod.functions:
-            for p in f.params:
-                if p.default is not None:
-                    p.default = self._normalize_expr(p.default)
-            self._infer_func(f)
-            self._normalize_stmts(f.body, f.return_ty)
-        for s in self.mod.structs:
-            for c in s.constants:
-                c.value = self._normalize_expr(c.value)
-            for m in s.methods:
-                for p in m.params:
-                    if p.default is not None:
-                        p.default = self._normalize_expr(p.default)
-                self._infer_func(m, owner=s)
-                self._normalize_stmts(m.body, m.return_ty)
-            for m in s.static_methods:
-                for p in m.params:
-                    if p.default is not None:
-                        p.default = self._normalize_expr(p.default)
-                self._infer_func(m, owner=s, is_static=True)
-                self._normalize_stmts(m.body, m.return_ty)
+        # Dynamic Python values stay dynamic. Other targets need concrete defaults.
+        for fn, owner, static in jobs:
+            if self.mod.source_lang != "python":
+                for param in fn.params:
+                    if param.ty == T_ANY:
+                        param.ty = T_I64
+            for param in fn.params:
+                if param.default is not None:
+                    param.default = self._normalize_expr(param.default)
+            self._infer_func(fn, owner, static)
+            self._normalize_stmts(fn.body, fn.return_ty)
+        for const in self.mod.constants:
+            const.value = self._normalize_expr(const.value)
+        for owner in self.mod.structs:
+            for const in owner.constants:
+                const.value = self._normalize_expr(const.value)
         main_env = {}
         self._infer_stmts(self.mod.main_body, main_env, None)
         self._normalize_stmts(self.mod.main_body, T_VOID)
@@ -284,37 +201,14 @@ class TypeInferencer:
             if not st_methods and not st_consts:
                 continue
             for fn in (*s.methods, *s.static_methods):
-                local_names = {p.name for p in fn.params}
-                for st in _iter_stmts(fn.body):
-                    if type(st) is Decl:
-                        local_names.add(st.name)
+                locals_ = local_names(fn.body, fn.params)
 
                 def rewrite(node):
-                    if node is None:
-                        return node
-                    cls = type(node)
-                    if cls is Lit or cls is UIRType:
-                        return node
-                    if cls is Var:
-                        if node.name in st_consts and node.name not in local_names:
-                            return FieldAccess(Var(s.name, t_struct(s.name)), node.name, st_consts[node.name])
-                        return node
-                    if cls is Call and node.callee in st_methods:
-                        return StaticCall(s.name, node.callee, [rewrite(a) for a in node.args], node.ty)
-                    if cls is FieldAccess:
-                        # Don't rewrite field_name, only receiver
-                        node.receiver = rewrite(node.receiver)
-                        return node
-                    fnames = _dc_field_names(node)
-                    if fnames is not None:
-                        for fname in fnames:
-                            val = getattr(node, fname)
-                            vcls = type(val)
-                            if vcls is list:
-                                setattr(node, fname, [rewrite(x) for x in val])
-                            elif vcls is not UIRType and _dc_field_names(val) is not None:
-                                setattr(node, fname, rewrite(val))
-                    return node
+                    if isinstance(node, Var) and node.name in st_consts and node.name not in locals_:
+                        return FieldAccess(Var(s.name, t_struct(s.name)), node.name, st_consts[node.name])
+                    if isinstance(node, Call) and node.callee in st_methods and node.callee not in locals_:
+                        node = StaticCall(s.name, node.callee, node.args, node.ty)
+                    return rewrite_children(node, rewrite)
 
                 fn.body = [rewrite(st) for st in fn.body]
 
@@ -351,54 +245,119 @@ class TypeInferencer:
             for m in s.static_methods:
                 check_fn(m)
 
-    def _collect_calls_to_funcs(self, funcs_with_any: dict[str, UIRFunc]) -> list[tuple[Call, UIRFunc]]:
-        found: list[tuple[Call, UIRFunc]] = []
-        todo: list[object] = [
-            *(c.value for c in self.mod.constants),
-            *self.mod.functions,
-            *self.mod.structs,
-            *self.mod.main_body,
-        ]
-        while todo:
-            node = todo.pop()
-            if node is None:
-                continue
-            cls = type(node)
-            if cls is Lit or cls is Var or cls is UIRType:
-                continue
-            if cls is Call:
-                fn = funcs_with_any.get(node.callee)
-                if fn is not None:
-                    found.append((node, fn))
-            fnames = _dc_field_names(node)
-            if fnames is None:
-                continue
-            for fname in fnames:
-                val = getattr(node, fname)
-                vcls = type(val)
-                if vcls is list:
-                    for item in val:
-                        if type(item) is tuple:
-                            todo.extend(item)
-                        else:
-                            todo.append(item)
-                elif vcls is dict:
-                    todo.extend(val.values())
-                elif vcls is not UIRType and _dc_field_names(val) is not None:
-                    todo.append(val)
-        return found
+    def _solve_signatures(self, jobs: list[tuple[UIRFunc, UIRStruct | None, bool]]) -> None:
+        """Propagate argument evidence forward and return types back to callers.
 
-    def _propagate_call_sites(self) -> None:
-        funcs_with_any = {
-            name: fn for name, fn in self.funcs.items()
-            if any(p.ty == T_ANY for p in fn.params)
-        }
-        if not funcs_with_any:
-            return
-        for call_node, fn in self._collect_calls_to_funcs(funcs_with_any):
-            for p, a in zip(fn.params, call_node.args):
-                if p.ty == T_ANY and a.ty != T_ANY:
-                    p.ty = a.ty
+        Nonnegative indices identify functions, -1 is main and each initializer
+        has its own negative index. Revisit only readers of changed bindings.
+        """
+        callers = defaultdict(set)
+        targets = {fn.name: i for i, (fn, owner, _) in enumerate(jobs) if owner is None}
+        inputs = defaultdict(list)
+        outgoing = defaultdict(set)
+        edges = defaultdict(set)
+        initializers = [(const, self.consts) for const in self.mod.constants]
+        for owner in self.mod.structs:
+            env = {c.name: c.ty for c in owner.constants}
+            initializers.extend((c, env) for c in owner.constants)
+        first = -1 - len(initializers)
+        method_ids = {(owner.name, fn.name): i for i, (fn, owner, _) in enumerate(jobs) if owner}
+        for i in range(first, len(jobs)):
+            if i < -1:
+                root = initializers[i - first][0].value
+            else:
+                root = self.mod.main_body if i == -1 else jobs[i][0]
+            for node in walk_ir(root):
+                if isinstance(node, Call):
+                    j = targets.get(node.callee)
+                elif isinstance(node, StaticCall):
+                    j = method_ids.get((node.owner, node.method))
+                elif isinstance(node, MethodCall):
+                    receiver = node.receiver
+                    owner = receiver.ty.name
+                    if i >= 0 and jobs[i][1] and isinstance(receiver, Var) and receiver.name in ("self", "this"):
+                        owner = jobs[i][1].name
+                    j = method_ids.get((owner, node.method))
+                    if j is None:
+                        callers[node.method].add(i)
+                else:
+                    if isinstance(node, Var):
+                        callers[node.name].add(i)
+                    elif isinstance(node, FieldAccess):
+                        callers[node.field_name].add(i)
+                    continue
+                if j is None:
+                    continue
+                callers[j].add(i)
+                edges[i].add(j)
+                for k, (param, arg) in enumerate(zip(jobs[j][0].params, node.args)):
+                    if param.ty == T_ANY:
+                        inputs[j, k].append((i, arg))
+                        outgoing[i].add((j, k))
+
+        groups = {}
+        for component in cyclic_components(range(len(jobs)), edges):
+            members = frozenset(component)
+            groups.update(dict.fromkeys(members, members))
+        provisional = set()
+        pending = set(range(first, len(jobs)))
+        # Each signature slot can be refined once. A parameter widened by an
+        # assignment stays dynamic, preventing oscillation on recursive calls.
+        settled = set()
+        while pending:
+            current, pending = pending, set()
+            changed_inputs = set()
+            for i in sorted(current):
+                changed_inputs.update(outgoing.get(i, ()))
+                if i < -1:
+                    const, env = initializers[i - first]
+                    ty = self._infer_expr(const.value, env)
+                    if const.ty == T_ANY and ty != T_ANY:
+                        env[const.name] = const.ty = ty
+                        pending.update(callers.get(const.name, ()))
+                    continue
+                if i == -1:
+                    self._infer_stmts(self.mod.main_body, {}, None)
+                    continue
+                fn, owner, static = jobs[i]
+                old = fn.return_ty
+                returns = self._infer_func(fn, owner, static)
+                if i in groups and fn.return_ty == T_ANY:
+                    # Use a concrete base case to break a recursive return cycle.
+                    known = set(returns) - {T_ANY, T_VOID}
+                    if len(known) == 1 and T_ANY in returns and T_VOID not in returns:
+                        fn.return_ty = known.pop()
+                        provisional.add(i)
+                        pending.add(i)
+                if fn.return_ty != old:
+                    pending.update(callers.get(i, ()))
+                    if owner:
+                        pending.update(callers.get(fn.name, ()))
+            for j, k in sorted(changed_inputs - settled):
+                param = jobs[j][0].params[k]
+                types = {arg.ty for caller, arg in inputs[j, k]
+                         if arg.ty != T_ANY or caller not in groups.get(j, ())}
+                if T_ANY in types:
+                    continue
+                if not types:
+                    continue
+                settled.add((j, k))
+                if param.ty == T_ANY and len(types) == 1:
+                    param.ty = types.pop()
+                    pending.add(j)
+
+        # Re-check hypotheses against the resolved recursive edges. Guessing
+        # a stable type here could silently select a different target overload.
+        for i in sorted(provisional):
+            fn, owner, static = jobs[i]
+            if any(t != fn.return_ty for t in self._infer_func(fn, owner, static)):
+                raise ValueError(f"cannot infer recursive return type for {fn.name}, add an annotation")
+        for (j, k), arguments in inputs.items():
+            param = jobs[j][0].params[k]
+            if j in groups and param.ty != T_ANY and any(
+                caller in groups[j] and arg.ty != param.ty for caller, arg in arguments
+            ):
+                raise ValueError(f"inconsistent recursive argument for {jobs[j][0].name}.{param.name}")
 
     def _coerce_bool(self, e: UIRExpr) -> UIRExpr:
         if e.ty == T_BOOL or e.ty == T_ANY:
@@ -463,7 +422,7 @@ class TypeInferencer:
                 if e.right.ty == T_BOOL:
                     e.right = Ternary(e.right, Lit(T_I64, 1), Lit(T_I64, 0), T_I64)
                 e.ty = T_I64
-            if self.mod.source_lang == "python" and e.op == "%" and e.left.ty.is_int and e.right.ty.is_int:
+            if self.mod.source_lang == "python" and e.op == "%" and e.left.ty.is_numeric and e.right.ty.is_numeric:
                 return Intrinsic("fmod_py", [e.left, e.right], e.ty if e.ty != T_ANY else T_I64)
             return e
         if isinstance(e, Ternary):
@@ -490,6 +449,12 @@ class TypeInferencer:
             e.args = [self._normalize_expr(a) for a in e.args]
         elif isinstance(e, FieldAccess):
             e.receiver = self._normalize_expr(e.receiver)
+            if self.mod.source_lang == "csharp" and e.field_name == "Length":
+                ty = e.receiver.ty
+                if ty.kind == "list":
+                    return Intrinsic("list_len", [e.receiver], T_I64)
+                if ty in (T_BYTES, T_STR):
+                    return Intrinsic("bytes_len" if ty == T_BYTES else "str_utf16_len", [e.receiver], T_I64)
         elif isinstance(e, ListLit):
             e.items = [self._normalize_expr(it) for it in e.items]
         elif isinstance(e, DictLit):
@@ -607,23 +572,11 @@ class TypeInferencer:
                 st.args = [self._normalize_expr(a) for a in st.args]
 
     def _widen_vars_in_stmts(self, stmts: list[UIRStmt], widened: set[str]) -> None:
-        for st in stmts:
+        for st in _iter_stmts(stmts):
             if isinstance(st, Decl) and st.name in widened:
                 st.ty = T_ANY
-            elif isinstance(st, If):
-                self._widen_vars_in_stmts(st.then_body, widened)
-                self._widen_vars_in_stmts(st.else_body, widened)
-            elif isinstance(st, (While, DoWhile, ForRange, ForEach)):
-                self._widen_vars_in_stmts(st.body, widened)
-            elif isinstance(st, Switch):
-                for c in st.cases:
-                    self._widen_vars_in_stmts(c.body, widened)
-            elif isinstance(st, TryCatch):
-                self._widen_vars_in_stmts(st.try_body, widened)
-                self._widen_vars_in_stmts(st.catch_body, widened)
-                self._widen_vars_in_stmts(st.finally_body, widened)
 
-    def _infer_func(self, fn: UIRFunc, owner: UIRStruct | None = None, is_static: bool = False) -> None:
+    def _infer_func(self, fn: UIRFunc, owner: UIRStruct | None = None, is_static: bool = False) -> list[UIRType]:
         env: dict[str, UIRType] = {}
         self._widened_vars: set[str] = set()
         if owner is not None and not is_static:
@@ -646,8 +599,7 @@ class TypeInferencer:
             self._widen_vars_in_stmts(fn.body, self._widened_vars)
         if fn.return_ty == T_ANY:
             if self.mod.source_lang == "python" and any(t == T_ANY for t in ret_types):
-                fn.return_ty = T_ANY
-                return
+                return ret_types
             non_void = [t for t in ret_types if t != T_VOID and t != T_ANY]
             if non_void:
                 rt = non_void[0]
@@ -663,16 +615,19 @@ class TypeInferencer:
                 fn.return_ty = T_VOID if all(t == T_VOID for t in ret_types) else T_ANY
             else:
                 fn.return_ty = T_VOID
+        return ret_types
 
     @staticmethod
     def _merge_branch_env(parent: dict[str, UIRType], *branches: dict[str, UIRType]) -> None:
-        """Propagate newly bound branch variables back to parent env (Python/function-scoped vars)."""
-        for branch in branches:
-            for k, v in branch.items():
-                if k not in parent and v != T_ANY:
-                    parent[k] = v
-                elif k in parent and parent[k] == T_ANY and v != T_ANY:
-                    parent[k] = v
+        """Join branch evidence symmetrically so source order cannot select a type."""
+        for key in set().union(*branches):
+            types = {branch[key] for branch in branches if key in branch}
+            if len(types) == 1:
+                parent[key] = types.pop()
+            elif all(t.is_numeric for t in types):
+                parent[key] = reduce(promote_numeric, types)
+            else:
+                parent[key] = T_ANY
 
     def _infer_stmts(self, stmts: list[UIRStmt], env: dict[str, UIRType], ret_types: list[UIRType] | None) -> None:
         for st in stmts:
@@ -692,7 +647,9 @@ class TypeInferencer:
                         prev = env[st.target.name]
                         if prev == T_ANY:
                             env[st.target.name] = vt
-                        elif vt != T_ANY and prev != vt and not (prev.is_numeric and vt.is_numeric):
+                        elif prev.is_numeric and vt.is_numeric:
+                            env[st.target.name] = promote_numeric(prev, vt)
+                        elif vt != T_ANY and prev != vt:
                             env[st.target.name] = T_ANY
                             if hasattr(self, "_widened_vars"):
                                 self._widened_vars.add(st.target.name)
@@ -718,7 +675,7 @@ class TypeInferencer:
                 b_env = dict(env)
                 self._infer_stmts(st.body, b_env, ret_types)
                 if self.mod.source_lang == "python":
-                    self._merge_branch_env(env, b_env)
+                    self._merge_branch_env(env, env, b_env)
             elif isinstance(st, DoWhile):
                 b_env = dict(env)
                 self._infer_stmts(st.body, b_env, ret_types)
@@ -734,7 +691,7 @@ class TypeInferencer:
                 inner[st.var] = st.var_ty
                 self._infer_stmts(st.body, inner, ret_types)
                 if self.mod.source_lang == "python":
-                    self._merge_branch_env(env, inner)
+                    self._merge_branch_env(env, env, inner)
             elif isinstance(st, ForEach):
                 it_ty = self._infer_expr(st.iterable, env)
                 if st.var_ty == T_ANY:
@@ -754,7 +711,7 @@ class TypeInferencer:
                     inner[st.index_var] = T_I64
                 self._infer_stmts(st.body, inner, ret_types)
                 if self.mod.source_lang == "python":
-                    self._merge_branch_env(env, inner)
+                    self._merge_branch_env(env, env, inner)
             elif isinstance(st, Switch):
                 self._infer_expr(st.expr, env)
                 for c in st.cases:
@@ -768,10 +725,11 @@ class TypeInferencer:
                 if st.catch_var:
                     cenv[st.catch_var] = T_STR
                 self._infer_stmts(st.catch_body, cenv, ret_types)
-                f_env = dict(env)
-                self._infer_stmts(st.finally_body, f_env, ret_types)
                 if self.mod.source_lang == "python":
-                    self._merge_branch_env(env, t_env, cenv, f_env)
+                    self._merge_branch_env(env, t_env, cenv)
+                    self._infer_stmts(st.finally_body, env, ret_types)
+                else:
+                    self._infer_stmts(st.finally_body, dict(env), ret_types)
             elif isinstance(st, Throw):
                 self._infer_expr(st.message, env)
             elif isinstance(st, Return):
@@ -788,8 +746,12 @@ class TypeInferencer:
                     self._infer_expr(a, env)
         if self.mod.source_lang == "python":
             for st in stmts:
-                if isinstance(st, Decl) and st.init is None and st.ty == T_ANY:
-                    st.ty = env.get(st.name, T_ANY)
+                if isinstance(st, Decl):
+                    final_ty = env.get(st.name, T_ANY)
+                    if st.ty == T_ANY and st.init is None:
+                        st.ty = final_ty
+                    elif st.ty.is_numeric and final_ty.is_numeric:
+                        st.ty = promote_numeric(st.ty, final_ty)
 
     def _infer_expr(self, expr: UIRExpr, env: dict[str, UIRType]) -> UIRType:
         if isinstance(expr, Lit):
@@ -849,6 +811,8 @@ class TypeInferencer:
             et = self._infer_expr(expr.else_expr, env)
             if self.mod.source_lang == "python" and (tt == T_ANY or et == T_ANY or (tt != et and not (tt.is_numeric and et.is_numeric))):
                 expr.ty = T_ANY
+            elif tt.is_numeric and et.is_numeric:
+                expr.ty = promote_numeric(tt, et)
             else:
                 expr.ty = tt if tt != T_ANY else et
             return expr.ty
@@ -864,52 +828,24 @@ class TypeInferencer:
             elif expr.callee in self.structs:
                 expr.ty = t_struct(expr.callee)
             return expr.ty
-        if isinstance(expr, StaticCall):
-            for a in expr.args:
-                self._infer_expr(a, env)
-            s = self.structs.get(expr.owner)
-            if s:
-                for m in s.static_methods:
-                    if m.name == expr.method:
-                        expr.ty = m.return_ty
-                        return expr.ty
-                for m in s.methods:
-                    if m.name == expr.method:
-                        expr.ty = m.return_ty
-                        return expr.ty
-            return expr.ty
-        if isinstance(expr, MethodCall):
-            rt = self._infer_expr(expr.receiver, env)
-            for a in expr.args:
-                self._infer_expr(a, env)
-            if rt.kind == "struct" and rt.name in self.structs:
-                s = self.structs[rt.name]
-                for m in s.methods:
-                    if m.name == expr.method:
-                        expr.ty = m.return_ty
-                        return expr.ty
-                for m in s.static_methods:
-                    if m.name == expr.method:
-                        expr.ty = m.return_ty
-                        return expr.ty
+        if isinstance(expr, (StaticCall, MethodCall)):
+            if isinstance(expr, StaticCall):
+                key = (expr.owner, expr.method)
+                method = self.statics.get(key) or self.methods.get(key)
+            else:
+                rt = self._infer_expr(expr.receiver, env)
+                key = (rt.name, expr.method)
+                method = (self.methods.get(key) or self.statics.get(key)) if rt.kind == "struct" else None
+            for arg in expr.args:
+                self._infer_expr(arg, env)
+            if method:
+                expr.ty = method.return_ty
             return expr.ty
         if isinstance(expr, FieldAccess):
             rt = self._infer_expr(expr.receiver, env)
-            if rt.kind == "struct" and rt.name in self.structs:
-                for f in self.structs[rt.name].fields:
-                    if f.name == expr.field_name:
-                        expr.ty = f.ty
-                        return expr.ty
-                for c in self.structs[rt.name].constants:
-                    if c.name == expr.field_name:
-                        expr.ty = c.ty
-                        return expr.ty
-            if isinstance(expr.receiver, Var) and expr.receiver.name in self.structs:
-                for c in self.structs[expr.receiver.name].constants:
-                    if c.name == expr.field_name:
-                        expr.ty = c.ty
-                        return expr.ty
-            if isinstance(expr.receiver, Var) and expr.receiver.name in self.enums:
+            if rt.kind == "struct" and (member := self.members.get((rt.name, expr.field_name))):
+                expr.ty = member.ty
+            elif isinstance(expr.receiver, Var) and expr.receiver.name in self.enums:
                 expr.ty = T_I64
             return expr.ty
         if isinstance(expr, Index):
@@ -985,6 +921,10 @@ class TypeInferencer:
             return expr.ty
         if isinstance(expr, Intrinsic):
             arg_tys = [self._infer_expr(a, env) for a in expr.args]
+            if expr.name in ("post_inc", "post_dec"):
+                expr.ty = arg_tys[0]
+            if expr.name in ("fdiv", "fmod_py") and T_F64 in arg_tys:
+                expr.ty = T_F64
             if expr.ty == T_ANY:
                 if expr.name in INTRINSIC_RETURN_TYPES:
                     expr.ty = INTRINSIC_RETURN_TYPES[expr.name]

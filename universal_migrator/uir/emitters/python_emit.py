@@ -1,7 +1,10 @@
 """Idiomatic standalone Python 3 emitter from UIR."""
 from __future__ import annotations
 
+import math
+
 from universal_migrator.uir.emitters.base import BaseUIREmitter
+from universal_migrator.uir.math_ops import PYTHON_MATH
 from universal_migrator.uir.nodes import (
     Assign, AugAssign, Binary, Break, Call, Cast, Continue, Decl, DictLit,
     DoWhile, ExprStmt, FieldAccess, ForEach, ForRange, If, Index, Intrinsic,
@@ -17,6 +20,48 @@ import bisect as _um_bisect
 import math as _um_math
 import os as _um_os
 import sys as _um_sys
+
+class _um_CharCursor:
+    def __init__(self, value):
+        self.data = value.encode("ascii") if isinstance(value, str) else bytes(value)
+        self.pos = 0
+
+    def read(self, advance):
+        v = 0 if self.pos >= len(self.data) else self.data[self.pos]
+        if v > 127:
+            raise ValueError("plain C char signedness requires ASCII")
+        if advance:
+            self.pos += 1
+        return v
+
+def _um_postfix(obj, key, field, update):
+    if field:
+        old = getattr(obj, key)
+        setattr(obj, key, update(old))
+    else:
+        if key < 0:
+            raise IndexError(key)
+        old = obj[key]
+        obj[key] = update(old)
+    return old
+
+def _um_java_div(a, b):
+    if b != 0:
+        return a / b
+    if a == 0 or _um_math.isnan(a):
+        return _um_math.nan
+    return _um_math.copysign(_um_math.inf, a * _um_math.copysign(1.0, b))
+
+def _um_java_sqrt(x):
+    return _um_math.nan if x < 0 else _um_math.sqrt(x)
+
+def _um_java_display(x):
+    if isinstance(x, float):
+        if _um_math.isnan(x):
+            return "NaN"
+        if _um_math.isinf(x):
+            return "-Infinity" if x < 0 else "Infinity"
+    return x
 
 def _um_u8(x): return int(x) & 0xFF
 def _um_u16(x): return int(x) & 0xFFFF
@@ -66,11 +111,20 @@ def _um_tmod(a, b):
     return a - _um_tdiv(a, b) * b
 def _um_clamp(v, lo, hi):
     return lo if v < lo else (hi if v > hi else v)
+def _um_list_find(items, item):
+    try:
+        return items.index(item)
+    except ValueError:
+        return -1
+def _um_coalesce(value, fallback):
+    return fallback() if value is None else value
 def _um_str_slice(s, lo, hi):
     n = len(s)
     if lo < 0: lo = max(0, n + lo)
     if hi < 0: hi = max(0, n + hi)
     return s[lo:hi]
+def _um_str_dedup(s):
+    return "".join(c for i, c in enumerate(s) if i == 0 or c != s[i - 1])
 def _um_assert(b):
     if not b:
         raise AssertionError("assertion failed")
@@ -138,6 +192,14 @@ class PythonEmitter(BaseUIREmitter):
 
         return "\n".join(lines)
 
+    @staticmethod
+    def _is_mutable_default(ty: UIRType, default_expr: UIRExpr | None) -> bool:
+        if default_expr is None:
+            return ty == T_BYTES or ty.kind in ("list", "dict")
+        return isinstance(default_expr, (ListLit, DictLit)) or (
+            isinstance(default_expr, Lit) and default_expr.ty == T_BYTES
+        )
+
     def emit_struct(self, st: UIRStruct) -> list[str]:
         base = f"({self.id(st.base)})" if st.base else ""
         lines = [f"class {self.id(st.name)}{base}:"]
@@ -155,8 +217,12 @@ class PythonEmitter(BaseUIREmitter):
                     pname = f"{pname}_"
                 seen_f.add(pname)
                 dv = self.expr(f.default) if f.default is not None else self.default_for(f.ty)
-                params.append(f"{pname}={dv}")
-                assigns.append(f"        self.{fid} = {pname}")
+                if self._is_mutable_default(f.ty, f.default):
+                    params.append(f"{pname}=None")
+                    assigns.append(f"        self.{fid} = {dv} if {pname} is None else {pname}")
+                else:
+                    params.append(f"{pname}={dv}")
+                    assigns.append(f"        self.{fid} = {pname}")
             lines.append(f"    def __init__({', '.join(params)}):")
             lines.extend(assigns if assigns else ["        pass"])
         prev = self.in_struct
@@ -215,6 +281,11 @@ class PythonEmitter(BaseUIREmitter):
             else:
                 params.append(pname)
         lines = [f"{pad}def {fname}({', '.join(params)}):"]
+        if self.source_lang == "c":
+            from universal_migrator.uir.closure import walk_ir
+            for name in sorted({n.args[0].name for n in walk_ir(fn.body)
+                                if isinstance(n, Intrinsic) and n.name in ("c_char_next", "c_char_peek")}):
+                lines.append(f"{pad}    {self.id(name)} = _um_CharCursor({self.id(name)})")
         body = self.stmts(fn.body, indent + 1)
         lines.extend(body if body else [f"{pad}    pass"])
         return lines
@@ -251,7 +322,7 @@ class PythonEmitter(BaseUIREmitter):
                 out.append(f"{pad}{self.id(st.name)} = {val}")
             elif isinstance(st, Assign):
                 val = self.expr(st.value)
-                if st.target.ty.is_int and st.target.ty != T_I64:
+                if st.target.ty.is_int:
                     val = self._wrap_cast(val, st.target.ty)
                 if isinstance(st.target, Index) and st.target.receiver.ty == T_STR:
                     r_expr = self.expr(st.target.receiver)
@@ -281,16 +352,16 @@ class PythonEmitter(BaseUIREmitter):
                     if op == "??":
                         out.append(f"{pad}if {lhs} is None:")
                         out.append(f"{pad}    {lhs} = {rhs}")
-                    elif op == ">>>":
-                        mask = 0xFFFFFFFF if st.target.ty in (T_I32, T_U32) else 0xFFFFFFFFFFFFFFFF
-                        out.append(f"{pad}{lhs} = (({lhs} & {hex(mask)}) >> {rhs})")
+                    elif op == ">>>" or (op in ("<<", ">>") and self.source_lang in ("java", "csharp")):
+                        shifted = self._shift(lhs, op, rhs, st.target.ty, st.target.ty)
+                        out.append(f"{pad}{lhs} = {shifted}")
+                    elif op == "/" and self.source_lang == "java" and st.target.ty == T_F64:
+                        out.append(f"{pad}{lhs} = _um_java_div({lhs}, {rhs})")
                     elif op == "/" and st.target.ty.is_int and self.source_lang != "python":
                         quotient = self._wrap_cast(f"_um_tdiv({lhs}, {rhs})", st.target.ty)
                         out.append(f"{pad}{lhs} = {quotient}")
                     elif op == "%" and st.target.ty.is_int and (self.source_lang != "python" or st.target.ty != T_I64):
-                        tmod_expr = f"_um_tmod({lhs}, {rhs})"
-                        if st.target.ty != T_I64:
-                            tmod_expr = self._wrap_cast(tmod_expr, st.target.ty)
+                        tmod_expr = self._wrap_cast(f"_um_tmod({lhs}, {rhs})", st.target.ty)
                         out.append(f"{pad}{lhs} = {tmod_expr}")
                     else:
                         py_op = op
@@ -374,14 +445,16 @@ class PythonEmitter(BaseUIREmitter):
                 out.append(f"{pad}try:")
                 out.extend(self.stmts(st.try_body, indent + 1) or [f"{pad}    pass"])
                 bind = f" as {self.id(st.catch_var)}" if st.catch_var else ""
-                out.append(f"{pad}except Exception{bind}:")
+                exc = st.catch_type if self.source_lang == "python" else "Exception"
+                clause = f" {exc}" if exc else ""
+                out.append(f"{pad}except{clause}{bind}:")
                 out.extend(self.stmts(st.catch_body, indent + 1) or [f"{pad}    pass"])
                 if st.finally_body:
                     out.append(f"{pad}finally:")
                     out.extend(self.stmts(st.finally_body, indent + 1) or [f"{pad}    pass"])
             elif isinstance(st, Throw):
                 exc = st.exc_type if self.source_lang == "python" and st.exc_type in {
-                    "ValueError", "TypeError", "RuntimeError", "IndexError", "KeyError", "AssertionError"
+                    "ValueError", "TypeError", "RuntimeError", "IndexError", "KeyError", "AssertionError", "ZeroDivisionError"
                 } else "ValueError"
                 out.append(f"{pad}raise {exc}({self.expr(st.message)})")
             elif isinstance(st, Return):
@@ -396,7 +469,10 @@ class PythonEmitter(BaseUIREmitter):
             elif isinstance(st, ExprStmt):
                 out.append(f"{pad}{self.expr(st.expr)}")
             elif isinstance(st, Print):
-                args = ", ".join(self.expr(a) for a in st.args)
+                values = [self.expr(a) for a in st.args]
+                if self.source_lang == "java":
+                    values = [f"_um_java_display({v})" if a.ty == T_F64 else v for a, v in zip(st.args, values)]
+                args = ", ".join(values)
                 extra = []
                 if st.sep != " ":
                     extra.append(f"sep={st.sep!r}")
@@ -423,10 +499,25 @@ class PythonEmitter(BaseUIREmitter):
             return f"_um_i32({expr_str})"
         return expr_str
 
+    def _shift(self, left: str, op: str, right: str, operand: UIRType, result: UIRType) -> str:
+        managed = self.source_lang in ("java", "csharp")
+        width = 32 if operand in (T_I32, T_U32) or (managed and operand in (T_U8, T_U16)) else 64
+        if managed:
+            right = f"({right} & {width - 1})"
+        if op == ">>>":
+            shifted = f"(({left} & {hex((1 << width) - 1)}) >> {right})"
+            return self._wrap_cast(shifted, result) if managed else shifted
+        shifted = f"({left} {op} {right})"
+        return self._wrap_cast(shifted, result) if op == "<<" else shifted
+
     def expr(self, e: UIRExpr) -> str:
         if isinstance(e, Lit):
             if e.value is None:
                 return "None"
+            if isinstance(e.value, float) and not math.isfinite(e.value):
+                if math.isnan(e.value):
+                    return "_um_math.nan"
+                return "_um_math.inf" if e.value > 0 else "(-_um_math.inf)"
             if e.ty == T_BOOL:
                 return "True" if e.value else "False"
             if e.ty == T_STR:
@@ -445,14 +536,16 @@ class PythonEmitter(BaseUIREmitter):
             if e.op == "!":
                 return f"(not {val})"
             if e.op == "~":
-                return self._wrap_cast(f"(~{val})", e.ty) if e.ty.is_unsigned or e.ty == T_I32 else f"(~{val})"
+                return self._wrap_cast(f"(~{val})", e.ty) if e.ty.is_int else f"(~{val})"
+            if e.op == "-" and e.ty.is_int:
+                return self._wrap_cast(f"(-{val})", e.ty)
             return f"({e.op}{val})"
         if isinstance(e, Binary):
             l = self.expr(e.left)
             r = self.expr(e.right)
             op = e.op
             if op == "??":
-                return f"({l} if {l} is not None else {r})"
+                return f"_um_coalesce({l}, lambda: {r})"
             if op == "&&":
                 return f"({l} and {r})"
             if op == "||":
@@ -461,20 +554,20 @@ class PythonEmitter(BaseUIREmitter):
                 return f"({l} in {r})"
             if op == "not_in":
                 return f"({l} not in {r})"
-            if op == ">>>":
-                mask = 0xFFFFFFFF if e.left.ty in (T_I32, T_U32) else 0xFFFFFFFFFFFFFFFF
-                return f"(({l} & {hex(mask)}) >> {r})"
+            if op in ("<<", ">>", ">>>"):
+                return self._shift(l, op, r, e.left.ty, e.ty)
+            if op == "/" and self.source_lang == "java" and e.ty == T_F64:
+                return f"_um_java_div({l}, {r})"
             if op == "/" and e.left.ty.is_int and e.right.ty.is_int and not (self.source_lang == "python" and e.ty == T_F64):
                 return self._wrap_cast(f"_um_tdiv({l}, {r})", e.ty)
             if op == "%" and e.left.ty.is_int and e.right.ty.is_int and (self.source_lang != "python" or e.ty != T_I64):
-                tmod_expr = f"_um_tmod({l}, {r})"
-                return self._wrap_cast(tmod_expr, e.ty) if e.ty != T_I64 else tmod_expr
+                return self._wrap_cast(f"_um_tmod({l}, {r})", e.ty)
             if op == "+" and (e.left.ty == T_STR or e.right.ty == T_STR):
                 ls = l if e.left.ty == T_STR else f"str({l})"
                 rs = r if e.right.ty == T_STR else f"str({r})"
                 return f"({ls} + {rs})"
             res = f"({l} {op} {r})"
-            if op in ("+", "-", "*", "<<") and e.ty.is_int:
+            if op in ("+", "-", "*") and e.ty.is_int:
                 return self._wrap_cast(res, e.ty)
             return res
         if isinstance(e, Ternary):
@@ -493,7 +586,7 @@ class PythonEmitter(BaseUIREmitter):
             if t == T_I32:
                 return f"_um_i32({val})"
             if t == T_I64:
-                return f"int({val})"
+                return f"_um_i64({val})" if self.source_lang in ("java", "csharp") else f"int({val})"
             if t == T_F64:
                 return f"float({val})"
             if t == T_BOOL:
@@ -538,7 +631,7 @@ class PythonEmitter(BaseUIREmitter):
             return f"{self.id(e.struct_name)}({', '.join(args)})"
         if isinstance(e, Intrinsic):
             return self.emit_intrinsic(e)
-        return "None"
+        raise ValueError(f"unsupported Python expression: {type(e).__name__}")
 
     _INTRINSIC_TEMPLATES = {
         "wrap_add32": "_um_u32({0} + {1})", "wrap_sub32": "_um_u32({0} - {1})", "wrap_mul32": "_um_u32({0} * {1})",
@@ -567,7 +660,7 @@ class PythonEmitter(BaseUIREmitter):
         "char_to_upper": "({0} - 32 if 97 <= {0} <= 122 else {0})",
         "str_to_chars": "list({0})",
         "str_filter_not_in": "''.join(c for c in {0} if c not in {1})",
-        "str_dedup": "''.join(c for i, c in enumerate({0}) if i == 0 or c != ({0})[i - 1])",
+        "str_dedup": "_um_str_dedup({0})",
         "c_str_byte": "(ord(({0})[{1}]) if 0 <= ({1}) < len({0}) else 0)",
         "ord": "ord({0})", "chr": "chr({0})",
         "str_to_bytes": "bytearray(({0}).encode('utf-8'))", "bytes_to_str": "bytes({0}).decode('utf-8')",
@@ -580,7 +673,7 @@ class PythonEmitter(BaseUIREmitter):
         "list_push": "({0}).append({1})", "list_slice": "({0})[{1}:{2}]",
         "list_concat": "(list({0}) + list({1}))", "list_copy": "list({0})",
         "list_sort": "({0}).sort()", "list_reverse": "({0}).reverse()",
-        "list_contains": "({1} in {0})", "list_find": "(({0}).index({1}) if {1} in {0} else -1)",
+        "list_contains": "({1} in {0})", "list_find": "_um_list_find({0}, {1})",
         "list_zeros": "([0] * {0})", "list_fill": "([{1}] * {0})", "list_clear": "({0}).clear()", "list_extend": "({0}).extend({1})",
         "dict_len": "len({0})", "dict_get": "({0})[{1}]", "dict_get_or": "({0}).get({1}, {2})",
         "dict_set": "({0}).__setitem__({1}, {2})", "dict_has": "({1} in {0})",
@@ -594,16 +687,43 @@ class PythonEmitter(BaseUIREmitter):
             "rotl32", "rotr32", "rotl64", "rotr64", "clz32", "ctz32", "clz64", "ctz64",
             "popcount32", "popcount64", "bswap32", "bswap64",
         }), "_um_"),
-        (frozenset({
-            "sqrt", "exp", "log", "log2", "log10", "sin", "cos", "tan",
-            "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
-            "floor", "ceil", "fabs", "fmod", "isnan", "isinf", "gcd", "lcm", "isqrt",
-        }), "_um_math."),
+        (frozenset(PYTHON_MATH) - {"pow"}, "_um_math."),
     )
 
     def emit_intrinsic(self, e: Intrinsic) -> str:
         n = e.name
         a = [self.expr(x) for x in e.args]
+        if n == "int_from_bytes":
+            order = "little" if e.args[1].value else "big"
+            return f"int.from_bytes({a[0]}, {order!r})"
+        if n in ("c_char_next", "c_char_peek"):
+            return f"{a[0]}.read({n == 'c_char_next'})"
+        if n in ("post_inc", "post_dec"):
+            operand = e.args[0]
+            if not isinstance(operand, (Var, FieldAccess, Index)) or not operand.ty.is_int:
+                raise ValueError("postfix increment requires a known integer variable")
+            op = "+" if n == "post_inc" else "-"
+            if isinstance(operand, (FieldAccess, Index)):
+                field = isinstance(operand, FieldAccess)
+                key = repr(self.id(operand.field_name)) if field else self.expr(operand.index)
+                update = self._wrap_cast(f"v {op} 1", operand.ty)
+                return f"_um_postfix({self.expr(operand.receiver)}, {key}, {field}, lambda v: {update})"
+            updated = self._wrap_cast(f"{a[0]} {op} 1", operand.ty)
+            # Tuple evaluation reads the old value first and updates only when reached.
+            return f"({a[0]}, ({a[0]} := {updated}))[0]"
+        if n == "printf_integer":
+            value = f"({a[1]} & 0xffffffff)" if e.args[0].value[-1] in "oxX" else a[1]
+            return f"({a[0]} % {value})"
+        if n == "sqrt" and self.source_lang == "java":
+            return f"_um_java_sqrt({a[0]})"
+        if n == "round" and self.source_lang == "python":
+            return f"round({', '.join(a)})"
+        if n == "list_zeros" and self.source_lang == "csharp" and e.ty.kind == "list" and e.ty.params:
+            # C# initializes each slot to default(T). All three defaults are
+            # immutable, so repetition preserves the original allocation cost.
+            default = {T_BOOL: "False", T_F64: "0.0", T_STR: "None"}.get(e.ty.params[0])
+            if default is not None:
+                return f"([{default}] * {a[0]})"
         res = self._dispatch_intrinsic(n, a)
         if res is not None:
             return res

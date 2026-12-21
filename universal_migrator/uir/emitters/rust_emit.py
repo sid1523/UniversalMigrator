@@ -1,6 +1,8 @@
 """Idiomatic standalone Rust 2021 emitter from UIR (zero unsafe)."""
 from __future__ import annotations
 
+import math
+
 from universal_migrator.uir.emitters.base import BaseUIREmitter
 from universal_migrator.uir.emitters.common import escape_rust_str
 from universal_migrator.uir.nodes import (
@@ -81,9 +83,19 @@ fn _um_cli_arg(i: i64) -> String {
 }
 '''
 
+_UNSIGNED_TYPES = (T_U8, T_U16, T_U32, T_U64)
+
 
 def _is_clone_type(ty: UIRType) -> bool:
+    if ty.kind == "opt" and ty.params:
+        return _is_clone_type(ty.params[0])
     return ty in (T_STR, T_BYTES) or ty.kind in ("list", "dict", "struct", "tuple")
+
+
+def _needs_debug_fmt(ty: UIRType) -> bool:
+    if ty.kind == "opt" and ty.params:
+        return _needs_debug_fmt(ty.params[0])
+    return ty in (T_BYTES, T_VOID) or ty.kind in ("list", "dict", "struct", "tuple")
 
 
 class RustEmitter(BaseUIREmitter):
@@ -93,9 +105,21 @@ class RustEmitter(BaseUIREmitter):
         self.source_lang: str = ""
         self.const_names: set[str] = set()
         self.struct_names: set[str] = set()
+        self.struct_fn_consts: set[tuple[str, str]] = set()
         self.enum_names: set[str] = set()
         self.func_ref_params: dict[str, list[bool]] = {}
+        self.func_param_types: dict[str, list[UIRType]] = {}
+        self.static_ref_params: dict[tuple[str, str], list[bool]] = {}
+        self.static_param_types: dict[tuple[str, str], list[UIRType]] = {}
+        self.method_ref_params: dict[tuple[str, str], list[bool]] = {}
+        self.method_param_types: dict[tuple[str, str], list[UIRType]] = {}
+        self.ctor_ref_params: dict[str, list[bool]] = {}
+        self.ctor_param_types: dict[str, list[UIRType]] = {}
+        self.zero_arg_ctors: set[str] = set()
         self._in_ctor: bool = False
+        self._in_method: bool = False
+        self._ref_params: set[str] = set()
+        self._cur_ret_ty: UIRType | None = None
 
     def _int_arith(self, op: str, lhs: str, rhs: str, ty: UIRType) -> str:
         rt = self.rs_type(ty)
@@ -105,11 +129,22 @@ class RustEmitter(BaseUIREmitter):
         meth = {"+": "wrapping_add", "-": "wrapping_sub", "*": "wrapping_mul"}[op]
         return f"(({lhs}) as {rt}).{meth}(({rhs}) as {rt})"
 
+    def _var_ref(self, name: str) -> str:
+        if name in ("self", "this"):
+            if self._in_ctor:
+                return "self_obj"
+            if self._in_method:
+                return "self"
+        ident = self.id(name)
+        if name in self._ref_params:
+            return f"(*{ident})"
+        return ident
+
     def expr_borrow(self, e: UIRExpr) -> str:
         if isinstance(e, Var):
             if e.name in self.const_names and not (e.ty.is_numeric or e.ty == T_BOOL):
                 return f"_um_const_{self.id(e.name)}()"
-            return self.id(e.name)
+            return self._var_ref(e.name)
         return self.expr(e)
 
     def rs_type(self, ty: UIRType) -> str:
@@ -132,11 +167,15 @@ class RustEmitter(BaseUIREmitter):
             v = self.rs_type(ty.params[1]) if len(ty.params) >= 2 else "i64"
             return f"BTreeMap<{k}, {v}>"
         if ty.kind == "tuple":
+            if len(ty.params) == 1:
+                return f"({self.rs_type(ty.params[0])},)"
             return "(" + ", ".join(self.rs_type(p) for p in ty.params) + ")"
         if ty.kind == "opt":
             return self.rs_type(ty.params[0]) if ty.params else "i64"
-        if ty.kind in ("struct", "enum"):
+        if ty.kind == "struct":
             return self.id(ty.name)
+        if ty.kind == "enum":
+            return "i64"
         return "i64"
 
     def default_val(self, ty: UIRType) -> str:
@@ -151,6 +190,12 @@ class RustEmitter(BaseUIREmitter):
         if ty == T_STR: return "String::new()"
         if ty == T_BYTES or ty.kind == "list": return "Vec::new()"
         if ty.kind == "dict": return "BTreeMap::new()"
+        if ty.kind == "tuple":
+            if len(ty.params) == 1:
+                return f"({self.default_val(ty.params[0])},)"
+            return "(" + ", ".join(self.default_val(p) for p in ty.params) + ")"
+        if ty.kind == "opt":
+            return self.default_val(ty.params[0]) if ty.params else "0i64"
         if ty.kind == "struct": return f"{self.id(ty.name)}::default()"
         return "0i64"
 
@@ -158,18 +203,51 @@ class RustEmitter(BaseUIREmitter):
         self.source_lang = mod.source_lang
         self.const_names = {c.name for c in mod.constants}
         self.struct_names = {s.name for s in mod.structs}
-        self.struct_fn_consts: set[tuple[str, str]] = set()
+        self.struct_fn_consts = set()
         for s in mod.structs:
             for c in s.constants:
                 if not (c.ty.is_numeric or c.ty == T_BOOL):
                     self.struct_fn_consts.add((s.name, c.name))
         self.enum_names = {e.name for e in mod.enums}
         self.func_ref_params = {f.name: [p.is_ref for p in f.params] for f in mod.functions}
-        self.func_param_types: dict[str, list[UIRType]] = {f.name: [p.ty for p in f.params] for f in mod.functions}
-        self.static_param_types: dict[tuple[str, str], list[UIRType]] = {}
+        self.func_param_types = {f.name: [p.ty for p in f.params] for f in mod.functions}
+        self.static_ref_params = {}
+        self.static_param_types = {}
+        self.method_ref_params = {}
+        self.method_param_types = {}
+        self.ctor_ref_params = {}
+        self.ctor_param_types = {}
+        self.zero_arg_ctors = set()
         for s in mod.structs:
+            has_custom_ctor = False
+            for m in s.methods:
+                mparams = [p for p in m.params if p.name not in ("self", "this")]
+                if m.is_ctor or m.name == "new":
+                    has_custom_ctor = True
+                    self.ctor_ref_params[s.name] = [p.is_ref for p in mparams]
+                    self.ctor_param_types[s.name] = [p.ty for p in mparams]
+                    if not mparams:
+                        self.zero_arg_ctors.add(s.name)
+                else:
+                    self.method_ref_params[(s.name, m.name)] = [p.is_ref for p in mparams]
+                    self.method_param_types[(s.name, m.name)] = [p.ty for p in mparams]
             for m in s.static_methods:
+                self.static_ref_params[(s.name, m.name)] = [p.is_ref for p in m.params]
                 self.static_param_types[(s.name, m.name)] = [p.ty for p in m.params]
+                if m.is_ctor or m.name == "new":
+                    has_custom_ctor = True
+                    self.ctor_ref_params[s.name] = [p.is_ref for p in m.params]
+                    self.ctor_param_types[s.name] = [p.ty for p in m.params]
+                    if not m.params:
+                        self.zero_arg_ctors.add(s.name)
+            if not has_custom_ctor:
+                self.ctor_ref_params[s.name] = [False for _ in s.fields]
+                self.ctor_param_types[s.name] = [f.ty for f in s.fields]
+        self._in_ctor = False
+        self._in_method = False
+        self._ref_params = set()
+        self._cur_ret_ty = None
+
         lines: list[str] = [RUST_RUNTIME]
 
         for enum in mod.enums:
@@ -180,8 +258,10 @@ class RustEmitter(BaseUIREmitter):
             lines.append("")
 
         for c in mod.constants:
-            if c.ty.is_numeric or c.ty == T_BOOL:
-                lines.append(f"const {self.id(c.name)}: {self.rs_type(c.ty)} = {self.expr(c.value)};")
+            if c.ty.is_numeric:
+                lines.append(f"const {self.id(c.name)}: {self.rs_type(c.ty)} = ({self.expr(c.value)}) as {self.rs_type(c.ty)};")
+            elif c.ty == T_BOOL:
+                lines.append(f"const {self.id(c.name)}: bool = {self.expr(c.value)};")
             else:
                 # Non-const-evaluable containers become helper functions
                 lines.append(f"fn _um_const_{self.id(c.name)}() -> {self.rs_type(c.ty)} {{ {self.expr(c.value)} }}")
@@ -232,33 +312,95 @@ class RustEmitter(BaseUIREmitter):
     def emit_func(self, fn: UIRFunc, indent: int, is_method: bool = False, struct_name: str = "") -> list[str]:
         pad = "    " * indent
         params: list[str] = []
+        ref_params: set[str] = set()
         if is_method and not fn.is_ctor:
             params.append("&mut self")
         for p in fn.params:
             if p.name in ("self", "this") and is_method:
                 continue
+            if p.is_ref:
+                ref_params.add(p.name)
             pt = f"&mut {self.rs_type(p.ty)}" if p.is_ref else self.rs_type(p.ty)
             params.append(f"mut {self.id(p.name)}: {pt}")
-        if fn.is_ctor:
-            sig = f"pub fn new({', '.join(params)}) -> Self"
+        prev_ctor = self._in_ctor
+        prev_method = self._in_method
+        prev_refs = self._ref_params
+        prev_ret = self._cur_ret_ty
+        try:
+            self._in_ctor = fn.is_ctor
+            self._in_method = is_method and not fn.is_ctor
+            self._ref_params = ref_params
+            self._cur_ret_ty = None if fn.is_ctor else fn.return_ty
+            if fn.is_ctor:
+                sig = f"pub fn new({', '.join(params)}) -> Self"
+                lines = [f"{pad}{sig} {{"]
+                lines.append(f"{pad}    let mut self_obj = Self::default();")
+                lines.extend(self.stmts(fn.body, indent + 1))
+                lines.append(f"{pad}    self_obj")
+                lines.append(f"{pad}}}")
+                return lines
+            ret = f" -> {self.rs_type(fn.return_ty)}" if fn.return_ty != T_VOID else ""
+            sig = f"pub fn {self.id(fn.name)}({', '.join(params)}){ret}"
             lines = [f"{pad}{sig} {{"]
-            lines.append(f"{pad}    let mut self_obj = Self::default();")
-            # Emit body using self_obj via a simple rewrite helper? Actually we bind `self` as mut local? No, Rust reserves `self`.
             lines.extend(self.stmts(fn.body, indent + 1))
-            lines.append(f"{pad}    self_obj")
             lines.append(f"{pad}}}")
             return lines
-        ret = f" -> {self.rs_type(fn.return_ty)}" if fn.return_ty != T_VOID else ""
-        sig = f"pub fn {self.id(fn.name)}({', '.join(params)}){ret}"
-        lines = [f"{pad}{sig} {{"]
-        lines.extend(self.stmts(fn.body, indent + 1))
-        lines.append(f"{pad}}}")
-        return lines
+        finally:
+            self._in_ctor = prev_ctor
+            self._in_method = prev_method
+            self._ref_params = prev_refs
+            self._cur_ret_ty = prev_ret
 
     def _cast_rs(self, expr_s: str, ty: UIRType) -> str:
         if ty.is_numeric:
             return f"(({expr_s}) as {self.rs_type(ty)})"
         return expr_s
+
+    def _format_args(self, args: list[UIRExpr], refs: list[bool], ptypes: list[UIRType]) -> str:
+        cargs: list[str] = []
+        for idx, a in enumerate(args):
+            if idx < len(refs) and refs[idx]:
+                cargs.append(f"&mut {self.expr_place(a)}")
+            elif idx < len(ptypes) and ptypes[idx].is_numeric and a.ty != ptypes[idx]:
+                cargs.append(f"(({self.expr(a)}) as {self.rs_type(ptypes[idx])})")
+            else:
+                cargs.append(self.expr(a))
+        return ", ".join(cargs)
+
+    def _emit_aug_assign(
+        self, pad: str, lhs: str, rhs: str, target_ty: UIRType, rhs_ty: UIRType, op: str, *, prebound_rhs: bool = False
+    ) -> str:
+        if op == "+" and target_ty == T_STR:
+            if prebound_rhs:
+                if rhs_ty != T_STR:
+                    return f"{pad}{lhs}.push_str(&({rhs}).to_string());"
+                return f"{pad}{lhs}.push_str(&({rhs}));"
+            if rhs_ty != T_STR:
+                return f"{pad}{{ let _um_rhs = ({rhs}).to_string(); {lhs}.push_str(&_um_rhs); }}"
+            return f"{pad}{{ let _um_rhs = {rhs}; {lhs}.push_str(&_um_rhs); }}"
+        if op == "*" and target_ty == T_STR:
+            return f"{pad}{lhs} = ({lhs}).repeat((({rhs}) as i64).max(0) as usize);"
+        if op == "+" and (target_ty.kind == "list" or target_ty == T_BYTES):
+            if prebound_rhs:
+                return f"{pad}{lhs}.extend({rhs});"
+            return f"{pad}{{ let _um_rhs = {rhs}; {lhs}.extend(_um_rhs); }}"
+        if op == "**":
+            if target_ty.is_int:
+                return f"{pad}{lhs} = ((({lhs}) as f64).powf(({rhs}) as f64)) as {self.rs_type(target_ty)};"
+            return f"{pad}{lhs} = (({lhs}) as f64).powf(({rhs}) as f64);"
+        if op == ">>>":
+            ut = "u32" if target_ty in (T_I32, T_U32) else "u64"
+            return f"{pad}{lhs} = ((({lhs}) as {ut}).wrapping_shr(({rhs}) as u32)) as {self.rs_type(target_ty)};"
+        if op == "//":
+            if target_ty == T_F64:
+                return f"{pad}{lhs} = ((({lhs}) as f64) / (({rhs}) as f64)).floor();"
+            return f"{pad}{lhs} = _um_fdiv(({lhs}) as i64, ({rhs}) as i64) as {self.rs_type(target_ty)};"
+        if op in ("+", "-", "*") and target_ty.is_int:
+            return f"{pad}{lhs} = {self._int_arith(op, lhs, rhs, target_ty)};"
+        if op in ("<<", ">>") and target_ty.is_int:
+            meth = "wrapping_shl" if op == "<<" else "wrapping_shr"
+            return f"{pad}{lhs} = ({lhs}).{meth}(({rhs}) as u32);"
+        return f"{pad}{lhs} {op}= {self._cast_rs(rhs, target_ty) if target_ty.is_numeric else rhs};"
 
     def stmts(self, body: list[UIRStmt], indent: int) -> list[str]:
         pad = "    " * indent
@@ -271,29 +413,42 @@ class RustEmitter(BaseUIREmitter):
                 out.append(f"{pad}let mut {self.id(st.name)}: {self.rs_type(st.ty)} = {val};")
             elif isinstance(st, Assign):
                 val = self.expr(st.value)
-                if st.target.ty.is_numeric and st.value.ty != st.target.ty:
-                    val = self._cast_rs(val, st.target.ty)
+                target_ty = st.target.ty
+                if isinstance(st.target, Index):
+                    if st.target.receiver.ty == T_BYTES and target_ty == T_ANY:
+                        target_ty = T_U8
+                    elif st.target.receiver.ty.kind == "list" and st.target.receiver.ty.params and target_ty == T_ANY:
+                        target_ty = st.target.receiver.ty.params[0]
+                    elif st.target.receiver.ty.kind == "dict" and len(st.target.receiver.ty.params) >= 2 and target_ty == T_ANY:
+                        target_ty = st.target.receiver.ty.params[1]
+                if target_ty.is_numeric and st.value.ty != target_ty:
+                    val = self._cast_rs(val, target_ty)
                 if isinstance(st.target, Index) and st.target.receiver.ty.kind == "dict":
-                    out.append(f"{pad}({self.expr_place(st.target.receiver)}).insert({self.expr(st.target.index)}, {val});")
+                    key = self.expr(st.target.index)
+                    if st.target.receiver.ty.params:
+                        kty = st.target.receiver.ty.params[0]
+                        if kty.is_numeric and st.target.index.ty != kty:
+                            key = self._cast_rs(key, kty)
+                    out.append(f"{pad}({self.expr_place(st.target.receiver)}).insert({key}, {val});")
                 else:
                     out.append(f"{pad}{self.expr_place(st.target)} = {val};")
             elif isinstance(st, AugAssign):
-                lhs = self.expr_place(st.target)
                 rhs = self.expr(st.value)
-                if st.op == "+" and st.target.ty == T_STR:
-                    out.append(f"{pad}{lhs}.push_str(&({rhs}));")
-                elif st.op == ">>>":
-                    ut = "u32" if st.target.ty in (T_I32, T_U32) else "u64"
-                    out.append(f"{pad}{lhs} = ((({lhs}) as {ut}).wrapping_shr(({rhs}) as u32)) as {self.rs_type(st.target.ty)};")
-                elif st.op == "//":
-                    out.append(f"{pad}{lhs} = _um_fdiv({lhs} as i64, {rhs} as i64) as {self.rs_type(st.target.ty)};")
-                elif st.op in ("+", "-", "*") and st.target.ty.is_int:
-                    out.append(f"{pad}{lhs} = {self._int_arith(st.op, lhs, rhs, st.target.ty)};")
-                elif st.op in ("<<", ">>") and st.target.ty.is_int:
-                    meth = "wrapping_shl" if st.op == "<<" else "wrapping_shr"
-                    out.append(f"{pad}{lhs} = ({lhs}).{meth}(({rhs}) as u32);")
+                if isinstance(st.target, Index) and st.target.receiver.ty.kind == "dict":
+                    key = self.expr_borrow(st.target.index)
+                    if st.target.receiver.ty.params:
+                        kty = st.target.receiver.ty.params[0]
+                        if kty.is_numeric and st.target.index.ty != kty:
+                            key = self._cast_rs(key, kty)
+                    val_ty = st.target.ty
+                    if val_ty == T_ANY and len(st.target.receiver.ty.params) >= 2:
+                        val_ty = st.target.receiver.ty.params[1]
+                    out.append(f"{pad}{{ let _um_rhs = {rhs}; let _um_entry = ({self.expr_place(st.target.receiver)}).get_mut(&({key})).expect(\"dict key\");")
+                    out.append(self._emit_aug_assign(pad + "    ", "(*_um_entry)", "_um_rhs", val_ty, st.value.ty, st.op, prebound_rhs=True))
+                    out.append(f"{pad}}}")
                 else:
-                    out.append(f"{pad}{lhs} {st.op}= {self._cast_rs(rhs, st.target.ty) if st.target.ty.is_numeric else rhs};")
+                    lhs = self.expr_place(st.target)
+                    out.append(self._emit_aug_assign(pad, lhs, rhs, st.target.ty, st.value.ty, st.op))
             elif isinstance(st, If):
                 out.append(f"{pad}if {self.expr(st.cond)} {{")
                 out.extend(self.stmts(st.then_body, indent + 1))
@@ -325,19 +480,22 @@ class RustEmitter(BaseUIREmitter):
                 vt = self.rs_type(st.var_ty)
                 if st.step is None:
                     op = "..=" if st.inclusive else ".."
-                    out.append(f"{pad}for {v} in ({self.expr(st.start)} as {vt}){op}({self.expr(st.stop)} as {vt}) {{")
+                    out.append(f"{pad}for mut {v} in (({self.expr(st.start)}) as {vt}){op}(({self.expr(st.stop)}) as {vt}) {{")
                     out.extend(self.stmts(st.body, indent + 1))
                     out.append(f"{pad}}}")
                 else:
+                    next_v = f"_um_next_{indent}"
+                    cur_v = f"_um_cur_{indent}"
                     stop_v = f"_um_stop_{indent}"
                     step_v = f"_um_step_{indent}"
-                    out.append(f"{pad}{{ let mut {v}: {vt} = ({self.expr(st.start)}) as {vt}; let {stop_v}: {vt} = ({self.expr(st.stop)}) as {vt}; let {step_v}: {vt} = ({self.expr(st.step)}) as {vt};")
+                    out.append(f"{pad}{{ let mut {next_v}: Option<{vt}> = Some(({self.expr(st.start)}) as {vt}); let {stop_v}: {vt} = ({self.expr(st.stop)}) as {vt}; let {step_v}: {vt} = ({self.expr(st.step)}) as {vt};")
                     cmp = "<=" if st.inclusive else "<"
                     rcmp = ">=" if st.inclusive else ">"
-                    out.append(f"{pad}while (if {step_v} > 0 {{ {v} {cmp} {stop_v} }} else {{ {v} {rcmp} {stop_v} }}) {{")
-                    # Advance a separate cursor before the body so continue cannot skip the step.
-                    out.append(f"{pad}    let _um_current = {v}; {v} = {v}.wrapping_add({step_v});")
-                    out.append(f"{pad}    let {v} = _um_current;")
+                    out.append(f"{pad}while let Some({cur_v}) = {next_v} {{")
+                    out.append(f"{pad}    if !(if {step_v} > 0 {{ {cur_v} {cmp} {stop_v} }} else {{ {cur_v} {rcmp} {stop_v} }}) {{ break; }}")
+                    # Advance cursor before body so continue cannot skip the step and bounds cannot wrap into an infinite loop.
+                    out.append(f"{pad}    {next_v} = {cur_v}.checked_add({step_v});")
+                    out.append(f"{pad}    let mut {v}: {vt} = {cur_v};")
                     out.extend(self.stmts(st.body, indent + 1))
                     out.append(f"{pad}}} }}")
             elif isinstance(st, ForEach):
@@ -346,22 +504,28 @@ class RustEmitter(BaseUIREmitter):
                 if st.iterable.ty == T_STR:
                     if st.index_var:
                         iv = self.id(st.index_var)
-                        out.append(f"{pad}for ({iv}_u, _um_ch) in ({it}).chars().enumerate() {{")
-                        out.append(f"{pad}    let {iv}: i64 = {iv}_u as i64;")
-                        out.append(f"{pad}    let {v}: String = _um_ch.to_string();")
+                        iu = f"_um_idx_{indent}"
+                        out.append(f"{pad}for ({iu}, _um_ch) in ({it}).chars().enumerate() {{")
+                        out.append(f"{pad}    let mut {iv}: i64 = {iu} as i64;")
+                        out.append(f"{pad}    let mut {v}: String = _um_ch.to_string();")
                     else:
                         out.append(f"{pad}for _um_ch in ({it}).chars() {{")
-                        out.append(f"{pad}    let {v}: String = _um_ch.to_string();")
+                        out.append(f"{pad}    let mut {v}: String = _um_ch.to_string();")
                     out.extend(self.stmts(st.body, indent + 1))
                     out.append(f"{pad}}}")
                 else:
-                    iter_s = f"({self.expr_borrow(st.iterable)}).keys().cloned()" if st.iterable.ty.kind == "dict" else f"({it}).into_iter()"
+                    if st.iterable.ty.kind == "dict":
+                        src = self.expr_borrow(st.iterable) if isinstance(st.iterable, Var) else it
+                        iter_s = f"({src}).keys().cloned().collect::<Vec<_>>().into_iter()"
+                    else:
+                        iter_s = f"({it}).into_iter()"
                     if st.index_var:
                         iv = self.id(st.index_var)
-                        out.append(f"{pad}for ({iv}_u, {v}) in {iter_s}.enumerate() {{")
-                        out.append(f"{pad}    let {iv}: i64 = {iv}_u as i64;")
+                        iu = f"_um_idx_{indent}"
+                        out.append(f"{pad}for ({iu}, mut {v}) in {iter_s}.enumerate() {{")
+                        out.append(f"{pad}    let mut {iv}: i64 = {iu} as i64;")
                     else:
-                        out.append(f"{pad}for {v} in {iter_s} {{")
+                        out.append(f"{pad}for mut {v} in {iter_s} {{")
                     out.extend(self.stmts(st.body, indent + 1))
                     out.append(f"{pad}}}")
             elif isinstance(st, Switch):
@@ -373,7 +537,13 @@ class RustEmitter(BaseUIREmitter):
                     if not c.values:
                         default_c = c
                         continue
-                    cond = " || ".join(f"({scrut} == {self.expr(v)})" for v in c.values)
+                    cond_parts = []
+                    for v in c.values:
+                        ve = self.expr(v)
+                        if st.expr.ty.is_numeric and v.ty != st.expr.ty:
+                            ve = self._cast_rs(ve, st.expr.ty)
+                        cond_parts.append(f"({scrut} == {ve})")
+                    cond = " || ".join(cond_parts)
                     kw = "if" if first else "else if"
                     first = False
                     out.append(f"{pad}{kw} {cond} {{")
@@ -394,7 +564,13 @@ class RustEmitter(BaseUIREmitter):
             elif isinstance(st, Throw):
                 out.append(f'{pad}panic!("{{}}", {self.expr(st.message)});')
             elif isinstance(st, Return):
-                out.append(f"{pad}return;" if st.value is None else f"{pad}return {self.expr(st.value)};")
+                if st.value is None:
+                    out.append(f"{pad}return self_obj;" if self._in_ctor else f"{pad}return;")
+                else:
+                    val = self.expr(st.value)
+                    if self._cur_ret_ty is not None and self._cur_ret_ty.is_numeric and st.value.ty != self._cur_ret_ty:
+                        val = self._cast_rs(val, self._cur_ret_ty)
+                    out.append(f"{pad}return {val};")
             elif isinstance(st, Break):
                 out.append(f"{pad}break;")
             elif isinstance(st, Continue):
@@ -406,29 +582,45 @@ class RustEmitter(BaseUIREmitter):
                 if not st.args:
                     out.append(f'{pad}{macro}("");')
                 else:
-                    fmt = st.sep.join("{}" for _ in st.args)
+                    sep = st.sep.replace("{", "{{").replace("}", "}}")
+                    fmt = sep.join("{:?}" if _needs_debug_fmt(a.ty) else "{}" for a in st.args)
                     args = ", ".join(self.expr_borrow(a) for a in st.args)
                     out.append(f'{pad}{macro}({escape_rust_str(fmt)}, {args});')
         return out
 
     def expr_place(self, e: UIRExpr) -> str:
         if isinstance(e, Var):
-            return self.id(e.name)
+            if e.name in self.const_names and not (e.ty.is_numeric or e.ty == T_BOOL):
+                return f"_um_const_{self.id(e.name)}()"
+            return self._var_ref(e.name)
         if isinstance(e, FieldAccess):
             return f"({self.expr_place(e.receiver)}).{self.id(e.field_name)}"
         if isinstance(e, Index):
+            if e.receiver.ty.kind == "tuple" and isinstance(e.index, Lit) and isinstance(e.index.value, int):
+                return f"({self.expr_place(e.receiver)}).{e.index.value}"
+            if e.receiver.ty.kind == "dict":
+                key = self.expr_borrow(e.index)
+                if e.receiver.ty.params:
+                    kty = e.receiver.ty.params[0]
+                    if kty.is_numeric and e.index.ty != kty:
+                        key = self._cast_rs(key, kty)
+                return f"(*({self.expr_place(e.receiver)}).get_mut(&({key})).expect(\"dict key\"))"
             return f"({self.expr_place(e.receiver)})[({self.expr(e.index)}) as usize]"
         return self.expr(e)
 
     def expr(self, e: UIRExpr) -> str:
         if isinstance(e, Lit):
-            if e.value is None: return "0i64"
+            if e.value is None: return self.default_val(e.ty)
             if e.ty == T_BOOL: return "true" if e.value else "false"
             if e.ty == T_STR: return f"String::from({escape_rust_str(str(e.value))})"
             if e.ty == T_CHAR:
-                return f"{ord(e.value)}i64" if isinstance(e.value, str) else f"{e.value}i64"
+                if isinstance(e.value, str):
+                    return f"{ord(e.value) if len(e.value) == 1 else 0}i64"
+                return f"{e.value}i64"
             if e.ty == T_BYTES:
                 bs = list(e.value) if isinstance(e.value, (bytes, bytearray)) else list(str(e.value).encode("utf-8"))
+                if not bs:
+                    return "Vec::<u8>::new()"
                 return "vec![" + ", ".join(f"{b}u8" for b in bs) + "]"
             if e.ty == T_I64:
                 if e.value == -(1 << 63): return "i64::MIN"
@@ -436,55 +628,93 @@ class RustEmitter(BaseUIREmitter):
             if e.ty == T_I32:
                 if e.value == -(1 << 31): return "i32::MIN"
                 return f"{e.value}i32"
-            if e.ty in (T_U8, T_U16, T_U32, T_U64):
+            if e.ty in _UNSIGNED_TYPES:
                 return f"{e.value}{e.ty.kind}"
             if e.ty == T_F64:
-                import math
                 fv = float(e.value)
                 if math.isnan(fv): return "f64::NAN"
                 if math.isinf(fv): return "f64::NEG_INFINITY" if fv < 0 else "f64::INFINITY"
                 return f"{repr(fv)}f64"
+            if e.ty == T_ANY and isinstance(e.value, int) and not isinstance(e.value, bool):
+                if e.value == -(1 << 63): return "i64::MIN"
+                return f"{e.value}i64"
             return str(e.value)
         if isinstance(e, Var):
             if e.name in self.const_names and not (e.ty.is_numeric or e.ty == T_BOOL):
                 return f"_um_const_{self.id(e.name)}()"
-            name = self.id(e.name)
+            name = self._var_ref(e.name)
             if _is_clone_type(e.ty) and e.name not in ("self", "this"):
                 return f"{name}.clone()"
             return name
         if isinstance(e, Unary):
+            if e.op == "-" and isinstance(e.operand, Lit):
+                if e.ty == T_I64 and e.operand.value == (1 << 63):
+                    return "i64::MIN"
+                if e.ty == T_I32 and e.operand.value == (1 << 31):
+                    return "i32::MIN"
             val = self.expr(e.operand)
+            if e.op == "+":
+                if e.ty.is_numeric and e.operand.ty != e.ty:
+                    return self._cast_rs(val, e.ty)
+                return f"({val})"
             if e.op == "~": return f"(!({val}))"
+            if e.op == "not": return f"(!({val}))"
             if e.op == "-" and e.ty.is_int:
+                rt = self.rs_type(e.ty)
                 if self.source_lang == "python" and e.ty in (T_I64, T_I32):
-                    return f"({val}).checked_neg().expect(\"integer overflow\")"
-                return f"({val}).wrapping_neg()"
+                    return f"(({val}) as {rt}).checked_neg().expect(\"integer overflow\")"
+                return f"(({val}) as {rt}).wrapping_neg()"
             return f"({e.op}({val}))"
         if isinstance(e, Binary):
             l = self.expr(e.left)
             r = self.expr(e.right)
             op = e.op
-            if op == "//": return f"_um_fdiv(({l}) as i64, ({r}) as i64)"
-            if op == "**": return f"(({l}) as f64).powf(({r}) as f64)"
+            if op == "//":
+                if e.ty == T_F64:
+                    return f"((({l}) as f64) / (({r}) as f64)).floor()"
+                res = f"_um_fdiv(({l}) as i64, ({r}) as i64)"
+                if e.ty.is_int and e.ty != T_I64:
+                    return f"({res} as {self.rs_type(e.ty)})"
+                return res
+            if op == "**":
+                res = f"(({l}) as f64).powf(({r}) as f64)"
+                if e.ty.is_int:
+                    return f"({res} as {self.rs_type(e.ty)})"
+                return res
             if op == ">>>":
                 ut = "u32" if e.left.ty in (T_I32, T_U32) else "u64"
                 return f"((({l}) as {ut}).wrapping_shr(({r}) as u32) as {self.rs_type(e.ty)})"
-            if op == "in":
-                lb, rb = self.expr_borrow(e.left), self.expr_borrow(e.right)
-                if e.right.ty == T_STR: return f"({rb}).contains(({lb}).as_str())"
-                if e.right.ty.kind == "dict": return f"({rb}).contains_key(&({lb}))"
-                return f"(_um_vec_find(&({rb}), &({lb})) >= 0)"
-            if op == "not_in":
-                lb, rb = self.expr_borrow(e.left), self.expr_borrow(e.right)
-                if e.right.ty == T_STR: return f"(!({rb}).contains(({lb}).as_str()))"
-                if e.right.ty.kind == "dict": return f"(!({rb}).contains_key(&({lb})))"
-                return f"(_um_vec_find(&({rb}), &({lb})) < 0)"
+            if op in ("in", "not_in"):
+                lb = self.expr_borrow(e.left) if isinstance(e.left, Var) else l
+                rb = self.expr_borrow(e.right) if isinstance(e.right, Var) else r
+                if e.right.ty == T_STR:
+                    inner = f"({rb}).contains(({lb}).as_str())"
+                    return inner if op == "in" else f"(!{inner})"
+                if e.right.ty.kind == "dict":
+                    if e.right.ty.params and e.right.ty.params[0].is_numeric and e.left.ty != e.right.ty.params[0]:
+                        lb = self._cast_rs(lb, e.right.ty.params[0])
+                    inner = f"({rb}).contains_key(&({lb}))"
+                    return inner if op == "in" else f"(!{inner})"
+                if e.right.ty == T_BYTES and e.left.ty != T_U8:
+                    lb = self._cast_rs(lb, T_U8)
+                elif e.right.ty.kind == "list" and e.right.ty.params and e.right.ty.params[0].is_numeric and e.left.ty != e.right.ty.params[0]:
+                    lb = self._cast_rs(lb, e.right.ty.params[0])
+                cmp = ">= 0" if op == "in" else "< 0"
+                return f"(_um_vec_find(&({rb}), &({lb})) {cmp})"
             if op == "+" and (e.left.ty == T_STR or e.right.ty == T_STR):
-                return f'format!("{{}}{{}}", {self.expr_borrow(e.left)}, {self.expr_borrow(e.right)})'
+                lb = self.expr_borrow(e.left) if isinstance(e.left, Var) else l
+                rb = self.expr_borrow(e.right) if isinstance(e.right, Var) else r
+                return f'format!("{{}}{{}}", {lb}, {rb})'
             if op == "+" and (e.left.ty.kind == "list" or e.left.ty == T_BYTES):
-                return f"_um_vec_concat(&({self.expr_borrow(e.left)}), &({self.expr_borrow(e.right)}))"
+                lb = self.expr_borrow(e.left) if isinstance(e.left, Var) else l
+                rb = self.expr_borrow(e.right) if isinstance(e.right, Var) else r
+                return f"_um_vec_concat(&({lb}), &({rb}))"
             if op == "*" and e.left.ty == T_STR:
-                return f"({self.expr_borrow(e.left)}).repeat(({r}).max(0) as usize)"
+                lb = self.expr_borrow(e.left) if isinstance(e.left, Var) else l
+                return f"({lb}).repeat((({r}) as i64).max(0) as usize)"
+            if op == "*" and e.right.ty == T_STR:
+                rb = self.expr_borrow(e.right) if isinstance(e.right, Var) else r
+                return f"({rb}).repeat((({l}) as i64).max(0) as usize)"
             if op in ("+", "-", "*") and e.ty.is_int:
                 return self._int_arith(op, l, r, e.ty)
             if op in ("<<", ">>") and e.ty.is_int:
@@ -497,41 +727,66 @@ class RustEmitter(BaseUIREmitter):
             if op in ("+", "-", "*", "/", "%") and e.ty == T_F64:
                 return f"((({l}) as f64) {op} (({r}) as f64))"
             if op in ("==", "!=", "<", "<=", ">", ">=") and e.left.ty.is_numeric and e.right.ty.is_numeric and e.left.ty != e.right.ty:
-                ct = "f64" if (e.left.ty == T_F64 or e.right.ty == T_F64) else "i64"
+                if e.left.ty == T_F64 or e.right.ty == T_F64:
+                    ct = "f64"
+                elif e.left.ty in _UNSIGNED_TYPES and e.right.ty in _UNSIGNED_TYPES:
+                    ct = "u64"
+                else:
+                    ct = "i64"
                 return f"((({l}) as {ct}) {op} (({r}) as {ct}))"
             return f"(({l}) {op} ({r}))"
         if isinstance(e, Ternary):
-            return f"(if {self.expr(e.cond)} {{ {self.expr(e.then_expr)} }} else {{ {self.expr(e.else_expr)} }})"
+            th = self.expr(e.then_expr)
+            el = self.expr(e.else_expr)
+            if e.ty.is_numeric:
+                if e.then_expr.ty != e.ty:
+                    th = self._cast_rs(th, e.ty)
+                if e.else_expr.ty != e.ty:
+                    el = self._cast_rs(el, e.ty)
+            return f"(if {self.expr(e.cond)} {{ {th} }} else {{ {el} }})"
         if isinstance(e, Cast):
             val = self.expr(e.expr)
-            if e.target_ty == T_STR: return f"({val}).to_string()"
-            if e.target_ty == T_BOOL: return f"(({val}) != 0)"
+            if e.target_ty == T_STR:
+                if _needs_debug_fmt(e.expr.ty):
+                    return f'format!("{{:?}}", {val})'
+                return f"({val}).to_string()"
+            if e.target_ty == T_BOOL:
+                if e.expr.ty == T_BOOL:
+                    return f"({val})"
+                if e.expr.ty == T_F64:
+                    return f"(({val}) != 0.0f64)"
+                if e.expr.ty in (T_STR, T_BYTES) or e.expr.ty.kind in ("list", "dict"):
+                    return f"(!({val}).is_empty())"
+                return f"(({val}) != 0)"
+            if e.target_ty.is_numeric and e.expr.ty == T_STR:
+                if e.target_ty == T_F64:
+                    return f'({val}).trim().parse::<f64>().expect("str_to_float")'
+                return f'(({val}).trim().parse::<i64>().expect("str_to_int") as {self.rs_type(e.target_ty)})'
+            if e.target_ty == T_F64 and e.expr.ty == T_BOOL:
+                return f"((({val}) as i64) as f64)"
             return f"(({val}) as {self.rs_type(e.target_ty)})"
         if isinstance(e, Call):
             if e.callee in self.struct_names:
-                return f"{self.id(e.callee)}::new({', '.join(self.expr(a) for a in e.args)})"
+                refs = self.ctor_ref_params.get(e.callee, [])
+                ptypes = self.ctor_param_types.get(e.callee, [])
+                if not e.args and ptypes and e.callee not in self.zero_arg_ctors:
+                    return f"{self.id(e.callee)}::default()"
+                return f"{self.id(e.callee)}::new({self._format_args(e.args, refs, ptypes)})"
             refs = self.func_ref_params.get(e.callee, [])
             ptypes = self.func_param_types.get(e.callee, [])
-            cargs = []
-            for idx, a in enumerate(e.args):
-                if idx < len(refs) and refs[idx]:
-                    cargs.append(f"&mut {self.expr_place(a)}")
-                elif idx < len(ptypes) and ptypes[idx].is_numeric and a.ty != ptypes[idx]:
-                    cargs.append(f"(({self.expr(a)}) as {self.rs_type(ptypes[idx])})")
-                else:
-                    cargs.append(self.expr(a))
-            return f"{self.id(e.callee)}({', '.join(cargs)})"
+            return f"{self.id(e.callee)}({self._format_args(e.args, refs, ptypes)})"
         if isinstance(e, StaticCall):
+            refs = self.static_ref_params.get((e.owner, e.method), [])
             ptypes = self.static_param_types.get((e.owner, e.method), [])
-            cargs = []
-            for idx, a in enumerate(e.args):
-                if idx < len(ptypes) and ptypes[idx].is_numeric and a.ty != ptypes[idx]:
-                    cargs.append(f"(({self.expr(a)}) as {self.rs_type(ptypes[idx])})")
-                else:
-                    cargs.append(self.expr(a))
-            return f"{self.id(e.owner)}::{self.id(e.method)}({', '.join(cargs)})"
+            return f"{self.id(e.owner)}::{self.id(e.method)}({self._format_args(e.args, refs, ptypes)})"
         if isinstance(e, MethodCall):
-            return f"({self.expr_place(e.receiver)}).{self.id(e.method)}({', '.join(self.expr(a) for a in e.args)})"
+            refs: list[bool] = []
+            ptypes: list[UIRType] = []
+            if e.receiver.ty.kind == "struct":
+                key = (e.receiver.ty.name, e.method)
+                refs = self.method_ref_params.get(key, [])
+                ptypes = self.method_param_types.get(key, [])
+            return f"({self.expr_place(e.receiver)}).{self.id(e.method)}({self._format_args(e.args, refs, ptypes)})"
         if isinstance(e, FieldAccess):
             if isinstance(e.receiver, Var) and e.receiver.name in self.enum_names:
                 return f"{self.id(e.receiver.name)}::{self.id(e.field_name)}"
@@ -544,19 +799,28 @@ class RustEmitter(BaseUIREmitter):
         if isinstance(e, Index):
             recv_b = self.expr_borrow(e.receiver)
             if e.receiver.ty == T_STR:
+                if e.ty == T_CHAR:
+                    return f"(({recv_b}).chars().nth(({self.expr(e.index)}) as usize).unwrap() as i64)"
+                if e.ty == T_U8:
+                    return f"({recv_b}).as_bytes()[({self.expr(e.index)}) as usize]"
                 return f"({recv_b}).chars().nth(({self.expr(e.index)}) as usize).unwrap().to_string()"
             if e.receiver.ty.kind == "dict":
-                return f"({recv_b})[&({self.expr_borrow(e.index)})].clone()"
+                key = self.expr_borrow(e.index)
+                if e.receiver.ty.params and e.receiver.ty.params[0].is_numeric and e.index.ty != e.receiver.ty.params[0]:
+                    key = self._cast_rs(key, e.receiver.ty.params[0])
+                return f"({recv_b})[&({key})].clone()"
+            if e.receiver.ty.kind == "tuple" and isinstance(e.index, Lit) and isinstance(e.index.value, int):
+                val = f"({recv_b}).{e.index.value}"
+                return f"{val}.clone()" if _is_clone_type(e.ty) else val
             val = f"({recv_b})[({self.expr(e.index)}) as usize]"
             return f"{val}.clone()" if _is_clone_type(e.ty) else val
         if isinstance(e, Slice):
             recv_b = self.expr_borrow(e.receiver)
             lo = self.expr(e.start) if e.start is not None else "0i64"
+            hi = self.expr(e.stop) if e.stop is not None else "i64::MAX"
             if e.receiver.ty == T_STR:
-                hi = self.expr(e.stop) if e.stop is not None else f"({recv_b}).chars().count() as i64"
-                return f"_um_str_slice(&({recv_b}), {lo} as i64, {hi} as i64)"
-            hi = self.expr(e.stop) if e.stop is not None else f"({recv_b}).len() as i64"
-            return f"_um_vec_slice(&({recv_b}), {lo} as i64, {hi} as i64)"
+                return f"_um_str_slice(&({recv_b}), ({lo}) as i64, ({hi}) as i64)"
+            return f"_um_vec_slice(&({recv_b}), ({lo}) as i64, ({hi}) as i64)"
         if isinstance(e, ListLit):
             if not e.items:
                 return f"Vec::<{self.rs_type(e.elem_ty)}>::new()"
@@ -564,19 +828,29 @@ class RustEmitter(BaseUIREmitter):
         if isinstance(e, DictLit):
             if not e.pairs:
                 return f"BTreeMap::<{self.rs_type(e.key_ty)}, {self.rs_type(e.val_ty)}>::new()"
-            items = ", ".join(f"({self.expr(k)}, {self.expr(v)})" for k, v in e.pairs)
+            items = ", ".join(
+                f"({self._cast_rs(self.expr(k), e.key_ty) if e.key_ty.is_numeric else self.expr(k)}, "
+                f"{self._cast_rs(self.expr(v), e.val_ty) if e.val_ty.is_numeric else self.expr(v)})"
+                for k, v in e.pairs
+            )
             return f"BTreeMap::from([{items}])"
         if isinstance(e, TupleLit):
+            if len(e.items) == 1:
+                return f"({self.expr(e.items[0])},)"
             return "(" + ", ".join(self.expr(x) for x in e.items) + ")"
         if isinstance(e, NewStruct):
             if not e.args:
+                if e.struct_name in self.zero_arg_ctors:
+                    return f"{self.id(e.struct_name)}::new()"
                 return f"{self.id(e.struct_name)}::default()"
-            return f"{self.id(e.struct_name)}::new({', '.join(self.expr(a) for a in e.args)})"
+            refs = self.ctor_ref_params.get(e.struct_name, [])
+            ptypes = self.ctor_param_types.get(e.struct_name, [])
+            return f"{self.id(e.struct_name)}::new({self._format_args(e.args, refs, ptypes)})"
         if isinstance(e, Intrinsic):
             return self.emit_intrinsic(e)
-        return "0i64"
+        raise ValueError(f"unsupported rust expression: {type(e).__name__}")
 
-    _RS_A_TEMPLATES = {
+    _INTRINSIC_TEMPLATES = {
         "wrap_add32": "(({0}) as u32).wrapping_add(({1}) as u32)", "wrap_sub32": "(({0}) as u32).wrapping_sub(({1}) as u32)",
         "wrap_mul32": "(({0}) as u32).wrapping_mul(({1}) as u32)", "wrap_add64": "(({0}) as u64).wrapping_add(({1}) as u64)",
         "wrap_sub64": "(({0}) as u64).wrapping_sub(({1}) as u64)", "wrap_mul64": "(({0}) as u64).wrapping_mul(({1}) as u64)",
@@ -593,12 +867,12 @@ class RustEmitter(BaseUIREmitter):
         "fmod": "((({0}) as f64) % (({1}) as f64))", "isnan": "(({0}) as f64).is_nan()", "isinf": "(({0}) as f64).is_infinite()",
         "str_from_char": "char::from_u32(({0}) as u32).unwrap().to_string()", "chr": "char::from_u32(({0}) as u32).unwrap().to_string()",
         "str_hex_lower": 'format!("{{:x}}", {0})', "str_hex_upper": 'format!("{{:X}}", {0})',
-        "char_is_digit": "({0} >= 48 && {0} <= 57)",
-        "char_is_alpha": "(({0} >= 65 && {0} <= 90) || ({0} >= 97 && {0} <= 122))",
-        "char_is_alnum": "(({0} >= 48 && {0} <= 57) || ({0} >= 65 && {0} <= 90) || ({0} >= 97 && {0} <= 122))",
-        "char_is_space": "({0} == 32 || ({0} >= 9 && {0} <= 13))",
-        "char_to_lower": "(if {0} >= 65 && {0} <= 90 {{ {0} + 32 }} else {{ {0} }})",
-        "char_to_upper": "(if {0} >= 97 && {0} <= 122 {{ {0} - 32 }} else {{ {0} }})",
+        "char_is_digit": "{{ let _um_c = ({0}); _um_c >= 48 && _um_c <= 57 }}",
+        "char_is_alpha": "{{ let _um_c = ({0}); (_um_c >= 65 && _um_c <= 90) || (_um_c >= 97 && _um_c <= 122) }}",
+        "char_is_alnum": "{{ let _um_c = ({0}); (_um_c >= 48 && _um_c <= 57) || (_um_c >= 65 && _um_c <= 90) || (_um_c >= 97 && _um_c <= 122) }}",
+        "char_is_space": "{{ let _um_c = ({0}); _um_c == 32 || (_um_c >= 9 && _um_c <= 13) }}",
+        "char_to_lower": "{{ let _um_c = ({0}); if _um_c >= 65 && _um_c <= 90 {{ _um_c + 32 }} else {{ _um_c }} }}",
+        "char_to_upper": "{{ let _um_c = ({0}); if _um_c >= 97 && _um_c <= 122 {{ _um_c - 32 }} else {{ _um_c }} }}",
         "bytes_to_str": 'String::from_utf8({0}).expect("utf8")', "bytes_new": "vec![0u8; ({0}) as usize]",
         "list_fill": "vec![{1}; ({0}) as usize]",
         "assert": "assert!({0})", "cli_argc": "_um_cli_argc()", "cli_arg": "_um_cli_arg(({0}) as i64)",
@@ -612,8 +886,8 @@ class RustEmitter(BaseUIREmitter):
         "str_slice": "_um_str_slice(&({b0}), ({a1}) as i64, ({a2}) as i64)",
         "str_concat": 'format!("{{}}{{}}", {b0}, {b1})',
         "str_repeat": "({b0}).repeat((({a1}) as i64).max(0) as usize)",
-        "str_find": "({b0}).find(({b1}).as_str()).map(|i| ({b0})[..i].chars().count() as i64).unwrap_or(-1)",
-        "str_rfind": "({b0}).rfind(({b1}).as_str()).map(|i| ({b0})[..i].chars().count() as i64).unwrap_or(-1)",
+        "str_find": "{{ let _um_s: &str = &({b0}); _um_s.find(({b1}).as_str()).map(|i| _um_s[..i].chars().count() as i64).unwrap_or(-1) }}",
+        "str_rfind": "{{ let _um_s: &str = &({b0}); _um_s.rfind(({b1}).as_str()).map(|i| _um_s[..i].chars().count() as i64).unwrap_or(-1) }}",
         "str_contains": "({b0}).contains(({b1}).as_str())",
         "str_starts": "({b0}).starts_with(({b1}).as_str())", "str_ends": "({b0}).ends_with(({b1}).as_str())",
         "str_replace": "({b0}).replace(({b1}).as_str(), ({b2}).as_str())", "str_join": "({b1}).join(({b0}).as_str())",
@@ -630,7 +904,7 @@ class RustEmitter(BaseUIREmitter):
         "str_to_bytes": "({b0}).as_bytes().to_vec()",
         "bytes_len": "(({b0}).len() as i64)", "bytes_get": "({b0})[({a1}) as usize]",
         "bytes_set": "({p0})[({a1}) as usize] = ({a2}) as u8", "bytes_push": "({p0}).push(({a1}) as u8)",
-        "bytes_append": "({p0}).extend_from_slice(&({b1}))",
+        "bytes_append": "{{ let _um_rhs = {a1}; ({p0}).extend_from_slice(&_um_rhs); }}",
         "bytes_slice": "_um_vec_slice(&({b0}), ({a1}) as i64, ({a2}) as i64)", "bytes_eq": "(({b0}) == ({b1}))",
         "bytes_to_hex": "_um_bytes_to_hex(&({b0}))", "bytes_concat": "_um_vec_concat(&({b0}), &({b1}))",
         "list_len": "(({b0}).len() as i64)", "list_get": "({b0})[({a1}) as usize].clone()",
@@ -640,7 +914,7 @@ class RustEmitter(BaseUIREmitter):
         "list_concat": "_um_vec_concat(&({b0}), &({b1}))",
         "list_sort": "({p0}).sort()", "list_reverse": "({p0}).reverse()",
         "list_contains": "(_um_vec_find(&({b0}), &({b1})) >= 0)", "list_find": "_um_vec_find(&({b0}), &({b1}))",
-        "list_clear": "({p0}).clear()", "list_extend": "({p0}).extend({a1})",
+        "list_clear": "({p0}).clear()", "list_extend": "{{ let _um_rhs = {a1}; ({p0}).extend(_um_rhs); }}",
         "dict_len": "(({b0}).len() as i64)", "dict_get": "({b0})[&({b1})].clone()",
         "dict_get_or": "({b0}).get(&({b1})).cloned().unwrap_or({a2})",
         "dict_set": "({p0}).insert({a1}, {a2})", "dict_has": "({b0}).contains_key(&({b1}))",
@@ -656,14 +930,43 @@ class RustEmitter(BaseUIREmitter):
     def emit_intrinsic(self, e: Intrinsic) -> str:
         n = e.name
         a = [self.expr(x) for x in e.args]
-        tmpl = self._RS_A_TEMPLATES.get(n)
-        if tmpl is not None:
-            return tmpl.format(*a)
+        if n in ("min", "max", "clamp"):
+            tgt = e.ty if e.ty.is_numeric else (T_F64 if any(x.ty == T_F64 for x in e.args) else None)
+            if tgt is not None:
+                a = [self._cast_rs(v, tgt) if x.ty != tgt else v for x, v in zip(e.args, a)]
+        elif n == "list_fill" and len(a) >= 2 and e.ty.kind == "list" and e.ty.params:
+            et = e.ty.params[0]
+            if et.is_numeric and e.args[1].ty != et:
+                a[1] = self._cast_rs(a[1], et)
+        rendered = self._dispatch_intrinsic(n, a)
+        if rendered is not None:
+            return rendered
         if n in self._RS_F64_METHODS:
             return f"(({a[0]}) as f64).{n}()"
         if n in ("fdiv", "fmod_py", "gcd", "lcm", "isqrt"):
             return f"_um_{n}({', '.join(f'({x}) as i64' for x in a)})"
-        ab = [self.expr_borrow(x) for x in e.args]
+        ab = [self.expr_borrow(x) if isinstance(x, Var) else v for x, v in zip(e.args, a)]
+        if n == "str_char_at" and e.ty == T_CHAR:
+            return f"(({ab[0]}).chars().nth(({a[1]}) as usize).unwrap() as i64)"
+        if n == "list_sort" and e.args and e.args[0].ty.kind == "list" and e.args[0].ty.params and e.args[0].ty.params[0] == T_F64:
+            return f"({self.expr_place(e.args[0])}).sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))"
+        if n in ("list_set", "list_push", "list_contains", "list_find") and e.args and e.args[0].ty.kind == "list" and e.args[0].ty.params:
+            et = e.args[0].ty.params[0]
+            if et.is_numeric:
+                val_idx = 2 if n == "list_set" else 1
+                if len(e.args) > val_idx and e.args[val_idx].ty != et:
+                    a[val_idx] = self._cast_rs(a[val_idx], et)
+                    ab[val_idx] = self._cast_rs(ab[val_idx], et)
+        if n in ("dict_get", "dict_get_or", "dict_set", "dict_has", "dict_del") and e.args and e.args[0].ty.kind == "dict" and e.args[0].ty.params:
+            kty = e.args[0].ty.params[0]
+            if kty.is_numeric and len(e.args) > 1 and e.args[1].ty != kty:
+                a[1] = self._cast_rs(a[1], kty)
+                ab[1] = self._cast_rs(ab[1], kty)
+            if len(e.args[0].ty.params) >= 2 and n in ("dict_set", "dict_get_or") and len(e.args) > 2:
+                vty = e.args[0].ty.params[1]
+                if vty.is_numeric and e.args[2].ty != vty:
+                    a[2] = self._cast_rs(a[2], vty)
+                    ab[2] = self._cast_rs(ab[2], vty)
         mt = self._RS_MIXED_TEMPLATES.get(n)
         if mt is not None:
             ctx = {f"a{i}": v for i, v in enumerate(a)}

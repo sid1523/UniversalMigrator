@@ -4,7 +4,13 @@ from __future__ import annotations
 import math
 
 from universal_migrator.uir.emitters.base import BaseUIREmitter, emit_c_style_char_intrinsic
-from universal_migrator.uir.emitters.common import escape_c_str
+from universal_migrator.uir.emitters.common import (
+    C_CPP_BITOPS_RUNTIME,
+    C_SCALAR_TYPE_MAP,
+    C_STD_MATH_INTRINSICS,
+    C_WRAP_USHR_TEMPLATES,
+    escape_c_str,
+)
 from universal_migrator.uir.nodes import (
     Assign, AugAssign, Binary, Call, Cast, Decl, DictLit,
     DoWhile, FieldAccess, ForEach, ForRange, If, Index, Intrinsic,
@@ -71,29 +77,7 @@ static inline int64_t _um_text_length(const char *s, int utf16) {
     }
     return count;
 }
-static inline uint32_t _um_rotl32(uint32_t x, int n) { n &= 31; return n ? ((x << n) | (x >> (32 - n))) : x; }
-static inline uint32_t _um_rotr32(uint32_t x, int n) { n &= 31; return n ? ((x >> n) | (x << (32 - n))) : x; }
-static inline uint64_t _um_rotl64(uint64_t x, int n) { n &= 63; return n ? ((x << n) | (x >> (64 - n))) : x; }
-static inline uint64_t _um_rotr64(uint64_t x, int n) { n &= 63; return n ? ((x >> n) | (x << (64 - n))) : x; }
-#if defined(__GNUC__) || defined(__clang__)
-static inline int64_t _um_clz32(uint32_t x) { return x ? (int64_t)__builtin_clz(x) : 32; }
-static inline int64_t _um_ctz32(uint32_t x) { return x ? (int64_t)__builtin_ctz(x) : 32; }
-static inline int64_t _um_clz64(uint64_t x) { return x ? (int64_t)__builtin_clzll(x) : 64; }
-static inline int64_t _um_ctz64(uint64_t x) { return x ? (int64_t)__builtin_ctzll(x) : 64; }
-static inline int64_t _um_popcount32(uint32_t x) { return (int64_t)__builtin_popcount(x); }
-static inline int64_t _um_popcount64(uint64_t x) { return (int64_t)__builtin_popcountll(x); }
-static inline uint32_t _um_bswap32(uint32_t x) { return __builtin_bswap32(x); }
-static inline uint64_t _um_bswap64(uint64_t x) { return __builtin_bswap64(x); }
-#else
-static inline int64_t _um_clz32(uint32_t x) { if (!x) return 32; int64_t n = 0; while (!(x & 0x80000000u)) { n++; x <<= 1; } return n; }
-static inline int64_t _um_ctz32(uint32_t x) { if (!x) return 32; int64_t n = 0; while (!(x & 1u)) { n++; x >>= 1; } return n; }
-static inline int64_t _um_clz64(uint64_t x) { if (!x) return 64; int64_t n = 0; while (!(x & 0x8000000000000000ULL)) { n++; x <<= 1; } return n; }
-static inline int64_t _um_ctz64(uint64_t x) { if (!x) return 64; int64_t n = 0; while (!(x & 1ULL)) { n++; x >>= 1; } return n; }
-static inline int64_t _um_popcount32(uint32_t x) { int64_t c = 0; while (x) { x &= x - 1; c++; } return c; }
-static inline int64_t _um_popcount64(uint64_t x) { int64_t c = 0; while (x) { x &= x - 1; c++; } return c; }
-static inline uint32_t _um_bswap32(uint32_t x) { return ((x & 0xFFu) << 24) | ((x & 0xFF00u) << 8) | ((x >> 8) & 0xFF00u) | ((x >> 24) & 0xFFu); }
-static inline uint64_t _um_bswap64(uint64_t x) { uint64_t r = 0; for (int i = 0; i < 8; ++i) { r = (r << 8) | (x & 0xFFu); x >>= 8; } return r; }
-#endif
+''' + C_CPP_BITOPS_RUNTIME + r'''
 static inline int64_t _um_fdiv(int64_t a, int64_t b) {
     if (b == 0) { fprintf(stderr, "division by zero\n"); exit(1); }
     if (a == INT64_MIN && b == -1) return INT64_MIN;
@@ -574,14 +558,8 @@ class CEmitter(BaseUIREmitter):
         self.struct_fn_consts: set[tuple[str, str]] = set()
 
     def c_type(self, ty: UIRType) -> str:
-        if ty == T_I64 or ty == T_ANY or ty == T_CHAR: return "int64_t"
-        if ty == T_I32: return "int32_t"
-        if ty == T_U8: return "uint8_t"
-        if ty == T_U16: return "uint16_t"
-        if ty == T_U32: return "uint32_t"
-        if ty == T_U64: return "uint64_t"
-        if ty == T_F64: return "double"
-        if ty == T_BOOL: return "bool"
+        if ty == T_ANY: return "int64_t"
+        if mapped := C_SCALAR_TYPE_MAP.get(ty.kind): return mapped
         if ty == T_STR: return "const char*"
         if ty == T_BYTES: return "_um_bytes"
         if ty == T_VOID: return "void"
@@ -706,8 +684,9 @@ class CEmitter(BaseUIREmitter):
         params = [f"{self.c_type(p.ty)} {self.id(p.name)}" for p in m.params]
         return f"static {self.c_type(m.return_ty)} {self.id(s.name)}_{self.id(m.name)}({', '.join(params) or 'void'})"
 
-    def _to_c_str(self, e: UIRExpr) -> str:
-        ev = self.expr(e)
+    def _to_c_str(self, e: UIRExpr, ev: str | None = None) -> str:
+        if ev is None:
+            ev = self.expr(e)
         if e.ty == T_STR:
             return ev
         if e.ty == T_BOOL:
@@ -859,7 +838,7 @@ class CEmitter(BaseUIREmitter):
                 cmp = f"(strcmp({l}, {r}) == 0)"
                 return cmp if op == "==" else f"(!{cmp})"
             if op == "+" and (e.left.ty == T_STR or e.right.ty == T_STR):
-                return f"_um_str_concat({self._to_c_str(e.left)}, {self._to_c_str(e.right)})"
+                return f"_um_str_concat({self._to_c_str(e.left, l)}, {self._to_c_str(e.right, r)})"
             if op == "+" and e.left.ty == T_BYTES:
                 return f"_um_bytes_concat({l}, {r})"
             if op == "+" and e.left.ty.kind == "list":
@@ -872,7 +851,7 @@ class CEmitter(BaseUIREmitter):
         if isinstance(e, Cast):
             val = self.expr(e.expr)
             if e.target_ty == T_STR:
-                return self._to_c_str(e.expr)
+                return self._to_c_str(e.expr, val)
             return f"(({self.c_type(e.target_ty)})({val}))"
         if isinstance(e, Call):
             return f"{self.id(e.callee)}({', '.join(self.expr(a) for a in e.args)})"
@@ -903,15 +882,16 @@ class CEmitter(BaseUIREmitter):
                 return f"_um_dict_si_get({self.expr(e.receiver)}, {self.expr(e.index)})"
             return f"({self.expr(e.receiver)}).data[{self.expr(e.index)}]"
         if isinstance(e, Slice):
+            recv = self.expr(e.receiver)
             lo = self.expr(e.start) if e.start is not None else "0"
             if e.receiver.ty == T_BYTES:
-                hi = self.expr(e.stop) if e.stop is not None else f"({self.expr(e.receiver)}).len"
-                return f"_um_bytes_slice({self.expr(e.receiver)}, {lo}, {hi})"
+                hi = self.expr(e.stop) if e.stop is not None else f"({recv}).len"
+                return f"_um_bytes_slice({recv}, {lo}, {hi})"
             if e.receiver.ty.kind == "list":
-                hi = self.expr(e.stop) if e.stop is not None else f"({self.expr(e.receiver)}).len"
-                return f"{self._vec_prefix(e.receiver.ty)}_slice({self.expr(e.receiver)}, {lo}, {hi})"
-            hi = self.expr(e.stop) if e.stop is not None else f"(int64_t)strlen({self.expr(e.receiver)})"
-            return f"_um_str_slice({self.expr(e.receiver)}, {lo}, {hi})"
+                hi = self.expr(e.stop) if e.stop is not None else f"({recv}).len"
+                return f"{self._vec_prefix(e.receiver.ty)}_slice({recv}, {lo}, {hi})"
+            hi = self.expr(e.stop) if e.stop is not None else f"(int64_t)strlen({recv})"
+            return f"_um_str_slice({recv}, {lo}, {hi})"
         if isinstance(e, ListLit):
             pfx = self._vec_prefix(e.ty)
             if not e.items:
@@ -926,16 +906,10 @@ class CEmitter(BaseUIREmitter):
             return f"({self.id(e.struct_name)}){{{args or '0'}}}"
         if isinstance(e, Intrinsic):
             return self.emit_intrinsic(e)
-        return "0"
+        raise ValueError(f"unsupported c expression: {type(e).__name__}")
 
     _INTRINSIC_TEMPLATES = {
-        "wrap_add32": "(uint32_t)((uint32_t)({0}) + (uint32_t)({1}))",
-        "wrap_sub32": "(uint32_t)((uint32_t)({0}) - (uint32_t)({1}))",
-        "wrap_mul32": "(uint32_t)((uint32_t)({0}) * (uint32_t)({1}))",
-        "wrap_add64": "(uint64_t)((uint64_t)({0}) + (uint64_t)({1}))",
-        "wrap_sub64": "(uint64_t)((uint64_t)({0}) - (uint64_t)({1}))",
-        "wrap_mul64": "(uint64_t)((uint64_t)({0}) * (uint64_t)({1}))",
-        "ushr32": "((uint32_t)({0}) >> (({1}) & 31))", "ushr64": "((uint64_t)({0}) >> (({1}) & 63))",
+        **C_WRAP_USHR_TEMPLATES,
         "isnan": "(isnan((double)({0})) != 0)", "isinf": "(isinf((double)({0})) != 0)", "isfinite": "(isfinite((double)({0})) != 0)",
         "str_len": "_um_text_length({0}, 0)", "str_utf16_len": "_um_text_length({0}, 1)", "str_byte_len": "(int64_t)strlen({0})",
         "str_char_at": "_um_str_char_at({0}, {1})", "str_byte_at": "(uint8_t)({0})[{1}]",
@@ -977,11 +951,7 @@ class CEmitter(BaseUIREmitter):
             "bytes_slice", "bytes_concat", "bytes_copy",
             "file_read", "file_write", "file_exists", "file_size",
         }), "_um_"),
-        (frozenset({
-            "sqrt", "cbrt", "pow", "exp", "expm1", "log", "log1p", "log2", "log10",
-            "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
-            "floor", "ceil", "round", "trunc", "fabs", "fmod", "hypot", "copysign",
-        }), ""),
+        (C_STD_MATH_INTRINSICS, ""),
     )
 
     def emit_intrinsic(self, e: Intrinsic) -> str:

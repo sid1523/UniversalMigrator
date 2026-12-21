@@ -64,9 +64,9 @@ class CCppFrontend(BraceBaseParser):
     def __init__(self, text: str, lang: str = "c", module_name: str = "module",
                  include_dirs: list[pathlib.Path] | None = None,
                  defines: dict[str, str] | None = None,
-                 current_file: pathlib.Path | None = None, *, read_include=None) -> None:
+                 current_file: pathlib.Path | None = None, *, read_include=None, linked=False) -> None:
         pp = CPreprocessor(include_dirs=include_dirs, defines=defines, is_cpp=(lang == "cpp"),
-                           emit_includes=(lang != "cpp" or read_include is not None), read_include=read_include)
+                           emit_includes=(lang != "cpp" or linked), read_include=read_include)
         expanded = pp.process(text, current_file=current_file)
         tokens = tokenize(expanded, lang=lang)
         super().__init__(tokens, lang)
@@ -220,7 +220,22 @@ class CCppFrontend(BraceBaseParser):
 
     def parse(self) -> UIRModule:
         mod = UIRModule(name=self.module_name, source_lang=self.lang)
+        self._namespace_members: set[tuple[str, str]] = set()
         self._parse_top_items(mod)
+        if self._namespace_members:
+            from collections import Counter
+            from universal_migrator.uir.closure import rewrite_children
+
+            counts = Counter(fn.name for fn in mod.functions)
+            def bind(node):
+                node = rewrite_children(node, bind)
+                if isinstance(node, StaticCall) and (node.owner, node.method) in self._namespace_members:
+                    if counts[node.method] != 1:
+                        raise ValueError(f"ambiguous C++ namespace function: {node.owner}::{node.method}")
+                    return Call(node.method, node.args)
+                return node
+
+            bind(mod)
         return mod
 
     def _parse_template_header(self) -> None:
@@ -265,13 +280,17 @@ class CCppFrontend(BraceBaseParser):
                 self.take(";"); continue
             if tok == "namespace":
                 self.pop()
+                path = []
                 while self.peek_kind() == "IDENT":
-                    self.pop()
+                    path.append(self.pop().text)
                     if not self.take("::"):
                         break
                 if self.take("{"):
+                    start = len(mod.functions)
                     self._parse_top_items(mod, end_tok="}")
                     self.take("}")
+                    if len(path) == 1 and end_tok == "<eof>":
+                        self._namespace_members.update((path[0], f.name) for f in mod.functions[start:])
                 continue
             if tok == "template":
                 self._parse_template_header()
@@ -496,14 +515,7 @@ class CCppFrontend(BraceBaseParser):
                 if self.peek(1) == "~" and self.peek(2) == name:
                     self.pop()
             if self.peek() == "~" and self.peek(1) == name:
-                # Destructor - skip
-                while self.peek() not in ("{", ";") and self.peek_kind() != "EOF":
-                    self.pop()
-                if self.peek() == "{":
-                    self.skip_balanced("{", "}")
-                else:
-                    self.take(";")
-                continue
+                raise ValueError(f"unsupported C++ destructor for {name}: cleanup effects require lowering")
             # Constructor (possibly with explicit/inline/constexpr)
             saved_ctor = self.i
             while self.peek() in ("explicit", "inline", "constexpr"):
@@ -591,12 +603,15 @@ class CCppFrontend(BraceBaseParser):
     def _parse_params(self) -> list[UIRParam]:
         self.need("(")
         params: list[UIRParam] = []
+        self._const_chars = set()
         if not self.take(")"):
             if self.peek() == "void" and self.peek(1) == ")":
                 self.pop(); self.pop(); return []
             while True:
                 is_ref = False
+                type_start = self.i
                 ty = self.try_parse_type()
+                param_type = [t.text for t in self.tokens[type_start:self.i]]
                 if ty is None and self.lang == "cpp":
                     saved_up = self.i
                     while self.peek() in ("const", "volatile", "typename"):
@@ -655,11 +670,23 @@ class CCppFrontend(BraceBaseParser):
                     self.take("]")
                     ty = T_BYTES if ty == T_U8 else t_list(ty)
                 dv = self.parse_expr() if self.take("=") else None
+                if self.lang == "c" and param_type in (["const", "char", "*"], ["char", "const", "*"]):
+                    self._const_chars.add(pname)
                 params.append(UIRParam(pname, ty, dv, is_ref=is_ref))
                 if not self.take(","):
                     break
             self.need(")")
         return params
+
+    @staticmethod
+    def _check_cursors(body):
+        from universal_migrator.uir.closure import walk_ir
+        reads = {id(n.args[0]): n.args[0].name for n in walk_ir(body)
+                 if isinstance(n, Intrinsic) and n.name in ("c_char_peek", "c_char_next")}
+        names = set(reads.values())
+        for n in walk_ir(body):
+            if isinstance(n, Var) and n.name in names and id(n) not in reads:
+                raise ValueError(f"unsupported pointer increment or alias of {n.name}")
 
     def _parse_func_or_global(self, mod: UIRModule) -> None:
         # Check out-of-line C++ constructor/destructor: Class::Class(...) or Class::~Class(...)
@@ -722,7 +749,24 @@ class CCppFrontend(BraceBaseParser):
             params = self._parse_params()
             self._skip_cpp_method_tail()
             if self.peek() == "{":
-                body = self.parse_block()
+                # A private, read-only char cursor cannot alias writable memory
+                # through this parameter. Prove all uses are direct reads.
+                self._char_cursors = set()
+                if self._const_chars:
+                    depth = 0
+                    for i in range(self.i, len(self.tokens)):
+                        tok = self.tokens[i].text
+                        depth += (tok == "{") - (tok == "}")
+                        if depth == 0:
+                            break
+                        if tok == "++" and self.tokens[i - 2].text == "*" and self.tokens[i - 1].text in self._const_chars:
+                            self._char_cursors.add(self.tokens[i - 1].text)
+                try:
+                    body = self.parse_block()
+                    if self._char_cursors:
+                        self._check_cursors(body)
+                finally:
+                    self._char_cursors = set()
                 if name == "main" and owner is None:
                     mod.main_body.extend(self._lower_main_returns(body, mod, top_level=True))
                 elif owner is not None:
@@ -793,6 +837,8 @@ class CCppFrontend(BraceBaseParser):
                 pos = 0
                 ok = True
                 for m in _PRINTF_SPEC_RE.finditer(body):
+                    if "%" in body[pos:m.start()]:
+                        raise ValueError("unsupported printf field")
                     if m.start() > pos:
                         parts.append(Lit(T_STR, body[pos:m.start()]))
                     tok = m.group(0)
@@ -802,13 +848,20 @@ class CCppFrontend(BraceBaseParser):
                         if arg_idx >= len(val_args):
                             ok = False
                             break
-                        parts.append(val_args[arg_idx])
+                        value = val_args[arg_idx]
+                        if re.fullmatch(r"%(?:ll|hh|[hljzt])?[dius]", tok):
+                            parts.append(value)
+                        elif re.fullmatch(r"%0?[1-9]?[0-9]{0,2}[dioxX]", tok):
+                            parts.append(Intrinsic("printf_integer", [Lit(T_STR, tok), value], T_STR))
+                        else:
+                            raise ValueError(f"unsupported printf conversion {tok}: format would be lost")
                         arg_idx += 1
                     pos = m.end()
-                if ok and arg_idx == len(val_args):
-                    if pos < len(body):
-                        parts.append(Lit(T_STR, body[pos:]))
-                    return Print(args=parts, newline=nl, stderr=is_err, sep="")
+                if "%" in body[pos:] or not ok or arg_idx != len(val_args):
+                    raise ValueError("unsupported printf field or argument count")
+                if pos < len(body):
+                    parts.append(Lit(T_STR, body[pos:]))
+                return Print(args=parts, newline=nl, stderr=is_err, sep="")
         if self.lang == "cpp" and isinstance(expr, Binary) and expr.op == "<<":
             chunks: list[UIRExpr] = []
             cur: UIRExpr = expr

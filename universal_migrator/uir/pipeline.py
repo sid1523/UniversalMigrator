@@ -10,9 +10,10 @@ import sys
 from typing import Any
 
 from frontend import Unsupported
-from migration_io import is_linked, json_bytes, read_bounded_bytes
+from migration_io import is_linked, json_bytes, parse_manifest, read_bounded_bytes
 from universal_migrator.uir.artifacts import check_path, publish, reserve
 from universal_migrator.uir.check import check_target
+from universal_migrator.uir.discovery import jdk_key
 from universal_migrator.cache import TRANSLATION_CACHE, content_digest
 from universal_migrator.uir.closure import prune_to_exports, validate_project_calls
 from universal_migrator.uir.emitters import EMITTERS, emit_target
@@ -79,6 +80,7 @@ def merge_modules(modules: list[UIRModule], name: str, source_lang: str) -> UIRM
     seen_funcs: dict[str, object] = {}
     for m in modules:
         merged.source_files.extend(m.source_files)
+        merged.resolutions.extend(m.resolutions)
         _merge_unique(merged.constants, seen_consts, m.constants, "constant")
         _merge_unique(merged.enums, seen_enums, m.enums, "enum")
         _merge_unique(merged.structs, seen_structs, m.structs, "struct")
@@ -92,6 +94,37 @@ def merge_modules(modules: list[UIRModule], name: str, source_lang: str) -> UIRM
     return merged
 
 
+def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, linked=False,
+            allow_corrections=False, contracts=None, verify_lir=False) -> str:
+    if not allow_corrections:
+        for record in mod.resolutions:
+            if record["method"] == "identifier_correction":
+                raise ValueError(f"{record['location']} unresolved {record['kind']} {record['source']!r}, "
+                                 f"did you mean {record['target']!r}? Use --allow-corrections to opt in")
+    infer_types(mod)
+    if linked:
+        validate_project_calls(mod)
+    source_lir = None
+    if verify_lir:
+        from compiler_pipeline.ir_verify import verify_uir_pipeline
+        from compiler_pipeline.lir import contract_for_language, from_uir
+        source_lir = from_uir(mod, source_contract=contract_for_language(mod.source_lang))
+    if contracts is not None:
+        try:
+            from universal_migrator.uir.verification import verify_uir
+        except ImportError as exc:
+            raise ValueError("UIR verification requires z3-solver, install universal-migrator[smt]") from exc
+        mod.verification = verify_uir(mod, contracts, optimize=optimize)
+    elif optimize:
+        optimize_uir(mod)
+    if verify_lir and source_lir is not None:
+        rep, _ = verify_uir_pipeline(source_lir, target, post_opt_mod=mod if optimize else None, optimize=optimize)
+        mod.lir_verification = rep
+        if rep["status"] not in ("VERIFIED", "BOUNDED_VERIFIED"):
+            raise ValueError(f"LIR transformation verification failed: {rep['status']}")
+    return emit_target(mod, target, include_main=include_main, _infer=False)
+
+
 def migrate_source(
     source: str,
     source_lang: str,
@@ -103,7 +136,10 @@ def migrate_source(
     current_file: pathlib.Path | None = None,
     include_main: bool = True,
     optimize: bool = True,
+    allow_corrections: bool = False,
     use_cache: bool = True,
+    contracts: dict | None = None,
+    verify_lir: bool = False,
 ) -> str:
     if len(source.encode("utf-8")) > MAX_SOURCE_BYTES:
         raise ValueError(f"source exceeds {MAX_SOURCE_BYTES} byte limit")
@@ -117,15 +153,15 @@ def migrate_source(
             defines=defines,
             current_file=current_file,
         )
-        infer_types(mod)
-        if optimize:
-            optimize_uir(mod)
-        return emit_target(mod, target_lang, include_main=include_main, _infer=False)
+        return _finish(mod, target_lang, include_main, optimize, allow_corrections=allow_corrections,
+                       contracts=contracts, verify_lir=verify_lir)
 
-    if use_cache and source_lang not in ("javascript", "typescript") and current_file is None and not include_dirs:
+    if (contracts is None and not verify_lir and use_cache and source_lang not in ("javascript", "typescript")
+            and current_file is None and not include_dirs):
         key_payload = json.dumps(
             [
-                "uir-pipeline-v2",
+                "uir-pipeline-v5", bool(allow_corrections),
+                jdk_key() if "java" in (source_lang, target_lang) and ("math" in source or "Math" in source) else None,
                 source_lang,
                 target_lang,
                 module_name,
@@ -172,6 +208,10 @@ def _select_exports(mod: UIRModule, exports: list[str]) -> UIRModule:
 def migrate_project(
     root: pathlib.Path, entry: str | pathlib.Path, target_lang: str, *,
     source_lang: str | None = None, include_main: bool = True, optimize: bool = True,
+    allow_corrections: bool = False,
+    console_function: str | None = None,
+    contracts: dict | None = None,
+    verify_lir: bool = False,
     exports: list[str] | None = None, source_digests: dict[str, str] | None = None,
     include_dirs: list[pathlib.Path] | None = None, defines: dict[str, str] | None = None,
 ) -> tuple[UIRModule, str]:
@@ -188,9 +228,22 @@ def migrate_project(
         raise ValueError("preprocessor options require C or C++ input")
     digests = source_digests if source_digests is not None else {}
     read = _reader(digests, root)
+    if console_function is not None and (lang != "python" or target_lang != "cpp" or exports or not include_main):
+        raise ValueError("console linking requires a Python to C++ executable")
     if lang == "python":
         from universal_migrator.uir.python_project import link_python
-        mod = link_python(root, path, read, exports)
+        mod = link_python(root, path, read, exports, console=console_function is not None)
+        if console_function is not None:
+            from universal_migrator.uir.nodes import Call, ExprStmt, Return, T_I64, T_VOID
+            candidates = [f for f in mod.functions if f.is_public and f.name == console_function]
+            if len(candidates) != 1 or candidates[0].params:
+                raise ValueError("console entry must be a declared zero-argument function")
+            fn = candidates[0]
+            infer_types(mod)
+            if fn.return_ty not in (T_VOID, T_I64):
+                raise ValueError("console entry must return None or an integer exit status")
+            call = Call(fn.name, [], fn.return_ty)
+            mod.main_body.append(Return(call) if fn.return_ty == T_I64 else ExprStmt(call))
     elif lang in ("typescript", "javascript"):
         from universal_migrator.uir.frontends.ecma import link_ecma
         mod = link_ecma(root, path, read)
@@ -198,24 +251,23 @@ def migrate_project(
         from universal_migrator.uir.static_project import link_static
         mod = link_static(path, lang, read)
     elif lang in ("c", "cpp"):
+        from universal_migrator.uir.binding import bind_c_project
         from universal_migrator.uir.frontends.c_cpp_fe import CCppFrontend
         includes = [check_path(root / d) for d in (include_dirs or [])]
         if any(not d.is_relative_to(root) for d in includes):
             raise ValueError("include directories must be inside the project")
         mod = CCppFrontend(read(path), lang, path.stem, [*includes, root, root / "include"],
-                           defines, path, read_include=read).parse()
+                           defines, path, read_include=read, linked=True).parse()
         mod.source_files = list(digests)
+        bind_c_project(mod)
     else:
         raise ValueError(f"unsupported project language: {lang}")
     if exports:
         mod = _select_exports(mod, exports)
     if not (mod.main_body or mod.functions or mod.structs or mod.constants or mod.enums):
         raise ValueError("entry produced no declarations or executable statements")
-    infer_types(mod)
-    validate_project_calls(mod)
-    if optimize:
-        optimize_uir(mod)
-    return mod, emit_target(mod, target_lang, include_main=include_main, _infer=False)
+    return mod, _finish(mod, target_lang, include_main, optimize, linked=True,
+                        allow_corrections=allow_corrections, contracts=contracts, verify_lir=verify_lir)
 
 
 def _detect(sources: list[pathlib.Path]) -> str:
@@ -236,8 +288,11 @@ def migrate_files(
     include_main: bool = True,
     exports: list[str] | None = None,
     extra_main: list[UIRStmt] | None = None,
+    contracts: dict | None = None,
+    verify_lir: bool = False,
     source_digests: dict[str, str] | None = None,
     optimize: bool = True,
+    allow_corrections: bool = False,
 ) -> tuple[UIRModule, str]:
     if not files:
         raise ValueError("no matching source files")
@@ -246,10 +301,13 @@ def migrate_files(
     mods: list[UIRModule] = []
     for f in files:
         p = pathlib.Path(f)
-        m = parse_to_uir(
-            read(p), source_lang, module_name=p.stem, include_dirs=inc,
-            defines=defines, current_file=p,
-        )
+        if source_lang == "python" and len(files) > 1:
+            # A different translation unit may provide the exact spelling.
+            from universal_migrator.uir.frontends.python_fe import parse_python_to_uir
+            m = parse_python_to_uir(read(p), p.stem, recover_names=False)
+        else:
+            m = parse_to_uir(read(p), source_lang, module_name=p.stem, include_dirs=inc,
+                             defines=defines, current_file=p, read_include=read)
         m.source_files.append(p.as_posix())
         mods.append(m)
     merged = merge_modules(mods, module_name, source_lang)
@@ -257,11 +315,8 @@ def migrate_files(
         merged = _select_exports(merged, exports) if not include_main else prune_to_exports(merged, exports)
     if extra_main:
         merged.main_body = list(extra_main)
-    infer_types(merged)
-    if optimize:
-        optimize_uir(merged)
-    code = emit_target(merged, target_lang, include_main=include_main, _infer=False)
-    return merged, code
+    return merged, _finish(merged, target_lang, include_main, optimize, allow_corrections=allow_corrections,
+                           contracts=contracts, verify_lir=verify_lir)
 
 
 def _collect_source_files(sources: list[pathlib.Path], source_lang: str) -> list[pathlib.Path]:
@@ -305,16 +360,15 @@ def _collect_source_files(sources: list[pathlib.Path], source_lang: str) -> list
 def _repo_include_dirs(root: pathlib.Path, files: list[pathlib.Path], extra: list[pathlib.Path] | None) -> list[pathlib.Path]:
     inc: list[pathlib.Path] = []
     seen: set[pathlib.Path] = set()
-    candidates = [
-        root,
-        root / "include",
-        root / "src",
-        root / "src" / "include",
-        root / "single_include",
-        *(extra or []),
-        *(f.parent for f in files),
-    ]
-    for cand in candidates:
+    public = (root / "include", root / "src" / "include", root / "single_include")
+    candidates = [root, public[0], root / "src", *public[1:], *(extra or [])]
+    # Do not flatten a public include hierarchy into the global search path.
+    # A nested compatibility shim such as compat/stdint.h must not intercept
+    # <stdint.h>. Quoted includes still search the including file's directory.
+    for parent in dict.fromkeys(f.parent for f in files):
+        if not any(parent.is_relative_to(base) for base in public):
+            candidates.append(parent)
+    for cand in dict.fromkeys(candidates):
         try:
             res = cand.resolve()
         except OSError:
@@ -373,7 +427,10 @@ def migrate_file_to_uir_result(
     defines: dict[str, str] | None = None,
     include_main: bool = True,
     optimize: bool = True,
+    allow_corrections: bool = False,
     reader=None,
+    contracts: dict | None = None,
+    verify_lir: bool = False,
 ) -> tuple[UIRModule, str]:
     text = (reader or _reader())(file_path)
     mod = parse_to_uir(
@@ -383,13 +440,11 @@ def migrate_file_to_uir_result(
         include_dirs=include_dirs,
         defines=defines,
         current_file=file_path,
+        read_include=reader,
     )
     mod.source_files.append(file_path.as_posix())
-    infer_types(mod)
-    if optimize:
-        optimize_uir(mod)
-    code = emit_target(mod, target_lang, include_main=include_main, _infer=False)
-    return mod, code
+    return mod, _finish(mod, target_lang, include_main, optimize, allow_corrections=allow_corrections,
+                        contracts=contracts, verify_lir=verify_lir)
 
 
 def migrate_repository(
@@ -403,9 +458,12 @@ def migrate_repository(
     defines: dict[str, str] | None = None,
     include_main: bool = True,
     optimize: bool = True,
+    allow_corrections: bool = False,
     overwrite: bool = False,
     report_path: pathlib.Path | None = None,
     check: bool = False,
+    verify_uir: bool = False,
+    verify_lir: bool = False,
 ) -> dict[str, Any]:
     """Migrate a repository file tree file-by-file into mirrored relative paths."""
     root = check_path(pathlib.Path(source_dir))
@@ -419,7 +477,7 @@ def migrate_repository(
     if not src_files:
         raise ValueError("no matching source files")
 
-    inc_dirs = _repo_include_dirs(root, src_files, include_dirs)
+    inc_dirs = _repo_include_dirs(root, src_files, include_dirs) if source_lang in ("c", "cpp") else []
     out_rel_map = _map_repo_output_paths(root, src_files, target_lang)
 
     destinations = [out_root / out_rel_map[src] for src in src_files]
@@ -430,6 +488,7 @@ def migrate_repository(
     reader = _reader(digests)
     staged: list[tuple[pathlib.Path, bytes]] = []
     file_results: list[dict[str, Any]] = []
+    file_inc: list[pathlib.Path] = []
     for src_file in src_files:
         rel_src = src_file.relative_to(root).as_posix()
         rel_out = out_rel_map[src_file]
@@ -447,7 +506,9 @@ def migrate_repository(
             "main_stmts": 0,
         }
         try:
-            file_inc = [src_file.parent, *(d for d in inc_dirs if d != src_file.parent)]
+            parent = src_file.parent
+            if inc_dirs and (not file_inc or parent != file_inc[0]):
+                file_inc = [parent, *(d for d in inc_dirs if d != parent)]
             mod, code = migrate_file_to_uir_result(
                 src_file,
                 source_lang,
@@ -456,13 +517,22 @@ def migrate_repository(
                 defines=defines,
                 include_main=include_main,
                 optimize=optimize,
+                allow_corrections=allow_corrections,
                 reader=reader,
+                contracts={} if verify_uir else None,
+                verify_lir=verify_lir,
             )
+            if mod.verification is not None:
+                rec["verification"] = mod.verification
+            if mod.lir_verification is not None:
+                rec["lir_verification"] = mod.lir_verification
             if check:
                 rec["check"] = check_target(code, target_lang, library=not (include_main and mod.main_body))
+            rec["resolutions"] = mod.resolutions
             rec["source_digest"] = digests[src_file.as_posix()]
-            rec["output_digest"] = hashlib.sha256(code.encode("utf-8")).hexdigest()
-            staged.append((out_path, code.encode("utf-8")))
+            payload = code.encode("utf-8")
+            rec["output_digest"] = hashlib.sha256(payload).hexdigest()
+            staged.append((out_path, payload))
             rec["status"] = "migrated"
             rec["constants"] = len(mod.constants)
             rec["enums"] = len(mod.enums)
@@ -486,12 +556,17 @@ def migrate_repository(
         "source_language": source_lang,
         "target_language": target_lang,
         "total_files": len(file_results),
+        "source_digests": digests,
+        "defines": defines or {},
+        "include_dirs": [str(p) for p in inc_dirs],
         "fidelity": "unverified",
         "migrated_files": len(staged),
         "failed_files": failed_count,
         "withheld_files": len(file_results) - len(staged) - failed_count,
         "files": file_results,
     }
+    if report_path is not None:
+        reserve([report_path], [pathlib.Path(p) for p in digests], overwrite)
     if report_path is not None and not failed_count:
         staged.append((report_path, json_bytes(rep_doc)))
     publish(staged, overwrite)
@@ -513,6 +588,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--define", action="append", default=[], help="Preprocessor define NAME or NAME=VAL")
     p.add_argument("--library", action="store_true", help="Emit library without main()")
     p.add_argument("--check", action="store_true", help="Require a target compiler or syntax check before publishing")
+    verification = p.add_mutually_exclusive_group()
+    verification.add_argument("--verify-uir", action="store_true",
+                              help="Prove safety of all top-level UIR functions (requires Z3)")
+    verification.add_argument("--contracts", type=pathlib.Path,
+                              help="Prove safety and JSON contracts for named UIR functions (requires Z3)")
+    p.add_argument("--verify-lir", action="store_true",
+                   help="Verify unified LIR semantic variants and memory-model equivalence across transformations")
+    p.add_argument("--allow-corrections", action="store_true", help="Allow unverified one-edit identifier corrections")
     p.add_argument("--no-opt", action="store_true", help="Disable UIR optimization pass")
     p.add_argument("--repo-tree", action="store_true", help="Migrate directory file-by-file preserving relative layout")
     p.add_argument("--force", action="store_true", help="Overwrite an existing regular output file")
@@ -536,6 +619,8 @@ def main(argv: list[str] | None = None) -> int:
         if not a.source_lang:
             a.source_lang = _detect([a.entry] if a.entry else a.source)
         if a.repo_tree:
+            if a.contracts:
+                raise ValueError("--contracts requires a single linked or merged module")
             if len(a.source) != 1 or not a.source[0].is_dir():
                 raise ValueError("--repo-tree requires a single source directory")
             rep = migrate_repository(
@@ -546,10 +631,12 @@ def main(argv: list[str] | None = None) -> int:
                 include_dirs=inc_dirs,
                 defines=defines,
                 include_main=not a.library,
-                optimize=not a.no_opt,
+                optimize=not a.no_opt, allow_corrections=a.allow_corrections,
                 overwrite=a.force,
                 report_path=a.report,
                 check=a.check,
+                verify_uir=a.verify_uir,
+                verify_lir=a.verify_lir,
             )
             for row in rep["files"]:
                 if row["error"]:
@@ -559,28 +646,41 @@ def main(argv: list[str] | None = None) -> int:
         out = a.output
         if out.is_dir() or (not out.suffix and not out.exists()):
             out = out / OUT_FILE_BY_LANG[a.target_lang]
-        reserve([out] + ([a.report] if a.report else []), a.source, a.force)
+        protected = a.source + ([a.contracts] if a.contracts else [])
+        reserve([out] + ([a.report] if a.report else []), protected, a.force)
+        contracts = {} if a.verify_uir else None
+        contracts_digest = None
+        if a.contracts:
+            raw = read_bounded_bytes(check_path(a.contracts), 65536, reject_links=True, error_cls=ValueError)
+            contracts_digest = hashlib.sha256(raw).hexdigest()
+            contracts = parse_manifest(raw.decode("utf-8-sig"))
+            if not isinstance(contracts, dict) or not contracts:
+                raise ValueError("--contracts expects a nonempty JSON object keyed by function")
         source_digests: dict[str, str] = {}
         if a.entry or (a.exports and a.source_lang == "python" and len(a.source) == 1 and a.source[0].is_file()):
             mod, code = migrate_project(
                 a.source[0] if a.entry else a.source[0].parent, a.entry or a.source[0].name,
                 a.target_lang, source_lang=a.source_lang,
-                include_main=not a.library, optimize=not a.no_opt, exports=a.exports,
+                include_main=not a.library, optimize=not a.no_opt, allow_corrections=a.allow_corrections, exports=a.exports,
                 source_digests=source_digests, include_dirs=inc_dirs, defines=defines,
+                contracts=contracts,
+                verify_lir=a.verify_lir,
             )
         else:
             files = _collect_source_files(a.source, a.source_lang)
             mod, code = migrate_files(
                 files, a.source_lang, a.target_lang, include_dirs=inc_dirs, defines=defines,
-                include_main=not a.library, optimize=not a.no_opt, exports=a.exports,
+                include_main=not a.library, optimize=not a.no_opt, allow_corrections=a.allow_corrections, exports=a.exports,
                 source_digests=source_digests,
+                contracts=contracts,
+                verify_lir=a.verify_lir,
             )
         if not (mod.functions or mod.structs or mod.constants or mod.enums or (not a.library and mod.main_body)):
             raise ValueError("no declarations or executable statements to emit")
         if a.entry and not a.library and not mod.main_body:
             raise ValueError("entry has no executable statements, use --library for definitions")
         # Extraction of a single file may also have discovered local imports.
-        if a.exports and not a.entry:
+        if not a.entry:
             reserve([out] + ([a.report] if a.report else []), [pathlib.Path(f) for f in source_digests], a.force)
         validation = check_target(code, a.target_lang, library=a.library or not mod.main_body) if a.check else None
         payload = code.encode("utf-8")
@@ -595,14 +695,23 @@ def main(argv: list[str] | None = None) -> int:
                 "entry": a.entry.as_posix() if a.entry else None,
                 "exports": a.exports,
                 "check": validation,
+                "resolutions": mod.resolutions,
                 "source_files": sorted(source_digests),
                 "source_digests": source_digests,
+                "defines": defines,
+                "include_dirs": a.include_dir,
                 "functions": [f.name for f in mod.functions],
                 "output_file": out.as_posix(),
                 "output_digest": hashlib.sha256(payload).hexdigest(),
                 "include_main": not a.library,
                 "optimized": not a.no_opt,
             }
+            if mod.verification is not None:
+                rep["verification"] = mod.verification
+                if contracts_digest is not None:
+                    rep["contracts_digest"] = contracts_digest
+            if mod.lir_verification is not None:
+                rep["lir_verification"] = mod.lir_verification
             staged.append((a.report, json_bytes(rep)))
         publish(staged, a.force)
     except (OSError, ValueError, RecursionError, SyntaxError, Unsupported) as exc:

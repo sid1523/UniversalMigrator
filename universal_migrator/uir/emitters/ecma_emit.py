@@ -73,6 +73,77 @@ class JavaScriptEmitter(BaseUIREmitter):
                 "    return process.argv[i + 1];",
                 "}",
             ])
+        if "py_float" in self.helpers:
+            ty = ": number" if self.typed else ""
+            preamble.extend([
+                f"function _um_float(x{ty}) {{",
+                '    if (!Number.isFinite(x)) return Number.isNaN(x) ? "nan" : x < 0 ? "-inf" : "inf";',
+                '    if (Object.is(x, -0)) return "-0.0";',
+                "    if (x && (Math.abs(x) < 1e-4 || Math.abs(x) >= 1e16))",
+                '        return x.toExponential().replace(/e([+-])([0-9])$/, "e$10$2");',
+                '    return String(x) + (Number.isInteger(x) ? ".0" : "");',
+                "}",
+            ])
+        if "py_divmod" in self.helpers:
+            ty = ": number" if self.typed else ""
+            flag = ": boolean" if self.typed else ""
+            preamble.extend([
+                f"function _um_divmod(a{ty}, b{ty}, remainder{flag}) {{",
+                '    if (b === 0) throw new RangeError("division by zero");',
+                "    let r = a % b, q = (a - r) / b;",
+                "    if (r !== 0 && (r < 0) !== (b < 0)) { r += b; q -= 1; }",
+                "    if (remainder) return r === 0 ? (b < 0 ? -0 : 0) : r;",
+                "    if (q === 0) return Math.sign(a / b) * 0;",
+                "    return Math.round(q);",
+                "}",
+            ])
+        if "py_index" in self.helpers:
+            index_ty = ": bigint" if self.typed else ""
+            seq_ty = ": ArrayLike<unknown>" if self.typed else ""
+            preamble.extend([
+                f"function _um_index(xs{seq_ty}, i{index_ty}) {{",
+                "    const n = BigInt(xs.length);",
+                "    if (i < 0n) i += n;",
+                '    if (i < 0n || i >= n) throw new RangeError("sequence index out of range");',
+                "    return Number(i);",
+                "}",
+            ])
+        if "py_slice" in self.helpers:
+            params = ("xs: any, a: bigint | null, b: bigint | null, step: bigint"
+                      if self.typed else "xs, a, b, step")
+            ty = ": bigint" if self.typed else ""
+            preamble.extend([
+                f"function _um_slice({params}) {{",
+                '    if (!step) throw new RangeError("slice step cannot be zero");',
+                "    const n = BigInt(xs.length), rev = step < 0n;",
+                "    const lo = rev ? -1n : 0n, hi = rev ? n - 1n : n;",
+                f"    function bound(i{ty}) {{",
+                "        if (i < 0n) i += n;",
+                "        return i < lo ? lo : i > hi ? hi : i;",
+                "    }",
+                "    let i = a === null ? (rev ? hi : lo) : bound(a);",
+                "    const end = b === null ? (rev ? lo : hi) : bound(b);",
+                "    const result = [];",
+                "    for (; rev ? i > end : i < end; i += step) result.push(xs[Number(i)]);",
+                "    return result;",
+                "}",
+            ])
+        if "py_ord" in self.helpers:
+            ty = ": string" if self.typed else ""
+            preamble.extend([
+                f"function _um_ord(s{ty}) {{",
+                '    if (Array.from(s).length !== 1) throw new RangeError("ord requires one code point");',
+                "    return BigInt(s.codePointAt(0)" + ("!" if self.typed else "") + ");",
+                "}",
+            ])
+        if "py_round" in self.helpers:
+            ty = ": number" if self.typed else ""
+            preamble.extend([
+                f"function _um_round(x{ty}) {{",
+                "    const base = Math.floor(x), fraction = x - base;",
+                "    return BigInt(fraction > .5 || (fraction === .5 && base % 2 !== 0) ? base + 1 : base);",
+                "}",
+            ])
         if "fdiv" in self.helpers:
             ty = self.annotation(ir.T_I64)
             preamble.extend([
@@ -97,6 +168,15 @@ class JavaScriptEmitter(BaseUIREmitter):
                     if isinstance(st, ir.AugAssign):
                         raise ValueError("JS/TS compound dictionary assignment")
                     lines.append(f"{pad}{self.expr(st.target.receiver)}.set({self.expr(st.target.index)}, {self.expr(st.value)});")
+                elif self.python and isinstance(st.target, ir.Index):
+                    if not isinstance(st.target.receiver, ir.Var) or st.target.receiver.ty.kind not in ("list", "bytes"):
+                        raise ValueError("indexed assignment requires a mutable sequence variable")
+                    seq, idx = self.expr(st.target.receiver), self.expr(st.target.index)
+                    self.helpers.add("py_index")
+                    op = st.op if isinstance(st, ir.AugAssign) else ""
+                    if op in ("//", "%"):
+                        raise ValueError("unsupported indexed compound division")
+                    lines.append(f"{pad}{seq}[_um_index({seq}, {idx})] {op}= {self.expr(st.value)};")
                 elif isinstance(st, ir.AugAssign) and st.op == "//":
                     if not isinstance(st.target, ir.Var):
                         raise ValueError("JS/TS compound floor division requires a local variable")
@@ -139,6 +219,9 @@ class JavaScriptEmitter(BaseUIREmitter):
                 values = [self.expr(a) for a in st.args]
                 if self.python:
                     values = [f'({v} ? "True" : "False")' if a.ty == ir.T_BOOL else v for a, v in zip(st.args, values)]
+                    if any(a.ty == ir.T_F64 for a in st.args):
+                        self.helpers.add("py_float")
+                        values = [f"_um_float({v})" if a.ty == ir.T_F64 else v for a, v in zip(st.args, values)]
                 text = f"[{', '.join(values)}].map(String).join({json.dumps(st.sep)})"
                 if st.newline:
                     lines.append(f"{pad}console.{'error' if st.stderr else 'log'}({text});")
@@ -213,10 +296,29 @@ class JavaScriptEmitter(BaseUIREmitter):
                 return f"({recv}).get({idx})" + ("!" if self.typed else "")
             if self.python and e.receiver.ty == ir.T_STR:
                 recv = f"Array.from({recv})"
+            if self.python:
+                self.helpers.add("py_index")
+                arg = "xs: any, i: bigint" if self.typed else "xs, i"
+                result = f"(({arg}) => xs[_um_index(xs, i)])({recv}, {idx})"
+                return self.integer(result) if e.receiver.ty == ir.T_BYTES else result
             return f"({recv})[Number({idx})]"
+        if isinstance(e, ir.Slice) and self.python and e.step is not None:
+            if e.receiver.ty.kind not in ("str", "list", "bytes"):
+                raise ValueError("unsupported stepped slice receiver")
+            self.helpers.add("py_slice")
+            recv = self.expr(e.receiver)
+            if e.receiver.ty == ir.T_STR:
+                recv = f"Array.from({recv})"
+            a, b = (self.expr(x) if x is not None else "null" for x in (e.start, e.stop))
+            result = f"_um_slice({recv}, {a}, {b}, {self.expr(e.step)})"
+            if e.receiver.ty == ir.T_STR:
+                return f'{result}.join("")'
+            return f"Uint8Array.from({result})" if e.receiver.ty == ir.T_BYTES else result
         if isinstance(e, ir.Slice) and e.step is None:
             start = f"Number({self.expr(e.start)})" if e.start else "0"
             end = f", Number({self.expr(e.stop)})" if e.stop else ""
+            if self.python and e.receiver.ty == ir.T_STR:
+                return f'Array.from({self.expr(e.receiver)}).slice({start}{end}).join("")'
             return f"({self.expr(e.receiver)}).slice({start}{end})"
         if isinstance(e, ir.Intrinsic):
             return self.intrinsic(e)
@@ -233,6 +335,10 @@ class JavaScriptEmitter(BaseUIREmitter):
                 return f"_um_arg(Number({args[0]}))"
             return f"process.exit(Number({args[0]}))"
         if n in ("fdiv", "fmod_py"):
+            if self.python and e.ty == ir.T_F64:
+                self.helpers.add("py_divmod")
+                flag = "true" if n == "fmod_py" else "false"
+                return f"_um_divmod(Number({args[0]}), Number({args[1]}), {flag})"
             self.helpers.add("fdiv")
             return f"_um_{'fdiv' if n == 'fdiv' else 'mod'}({', '.join(args)})"
         if not args:
@@ -268,6 +374,14 @@ class JavaScriptEmitter(BaseUIREmitter):
             if n == "str_find":
                 return self.integer(value)
             return value
+        if n == "ord" and self.python:
+            self.helpers.add("py_ord")
+            return f"_um_ord({x})"
+        if n == "round" and self.python:
+            if e.args[0].ty.is_int:
+                return x
+            self.helpers.add("py_round")
+            return f"_um_round(Number({x}))"
         if n in ("abs", "max", "min") and self.big and e.ty.is_int:
             ty = self.annotation(e.ty)
             if n == "abs":

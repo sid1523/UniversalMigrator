@@ -152,3 +152,57 @@ def escape_rust_str(s: str) -> str:
 
 def escape_json_str(s: str) -> str:
     return json.dumps(s, ensure_ascii=True)
+
+
+C_CPP_BITOPS_RUNTIME = r'''static inline uint32_t _um_rotl32(uint32_t x, int n) { n &= 31; return n ? ((x << n) | (x >> (32 - n))) : x; }
+static inline uint32_t _um_rotr32(uint32_t x, int n) { n &= 31; return n ? ((x >> n) | (x << (32 - n))) : x; }
+static inline uint64_t _um_rotl64(uint64_t x, int n) { n &= 63; return n ? ((x << n) | (x >> (64 - n))) : x; }
+static inline uint64_t _um_rotr64(uint64_t x, int n) { n &= 63; return n ? ((x >> n) | (x << (64 - n))) : x; }
+#if defined(__GNUC__) || defined(__clang__)
+static inline int64_t _um_clz32(uint32_t x) { return x ? (int64_t)__builtin_clz(x) : 32; }
+static inline int64_t _um_ctz32(uint32_t x) { return x ? (int64_t)__builtin_ctz(x) : 32; }
+static inline int64_t _um_clz64(uint64_t x) { return x ? (int64_t)__builtin_clzll(x) : 64; }
+static inline int64_t _um_ctz64(uint64_t x) { return x ? (int64_t)__builtin_ctzll(x) : 64; }
+static inline int64_t _um_popcount32(uint32_t x) { return (int64_t)__builtin_popcount(x); }
+static inline int64_t _um_popcount64(uint64_t x) { return (int64_t)__builtin_popcountll(x); }
+static inline uint32_t _um_bswap32(uint32_t x) { return __builtin_bswap32(x); }
+static inline uint64_t _um_bswap64(uint64_t x) { return __builtin_bswap64(x); }
+#else
+static inline int64_t _um_clz32(uint32_t x) { if (!x) return 32; int64_t n = 0; while (!(x & 0x80000000u)) { n++; x <<= 1; } return n; }
+static inline int64_t _um_ctz32(uint32_t x) { if (!x) return 32; int64_t n = 0; while (!(x & 1u)) { n++; x >>= 1; } return n; }
+static inline int64_t _um_clz64(uint64_t x) { if (!x) return 64; int64_t n = 0; while (!(x & 0x8000000000000000ULL)) { n++; x <<= 1; } return n; }
+static inline int64_t _um_ctz64(uint64_t x) { if (!x) return 64; int64_t n = 0; while (!(x & 1ULL)) { n++; x >>= 1; } return n; }
+static inline int64_t _um_popcount32(uint32_t x) { int64_t c = 0; while (x) { x &= x - 1; c++; } return c; }
+static inline int64_t _um_popcount64(uint64_t x) { int64_t c = 0; while (x) { x &= x - 1; c++; } return c; }
+static inline uint32_t _um_bswap32(uint32_t x) { return ((x & 0xFFu) << 24) | ((x & 0xFF00u) << 8) | ((x >> 8) & 0xFF00u) | ((x >> 24) & 0xFFu); }
+static inline uint64_t _um_bswap64(uint64_t x) { uint64_t r = 0; for (int i = 0; i < 8; ++i) { r = (r << 8) | (x & 0xFFu); x >>= 8; } return r; }
+#endif'''
+
+C_SCALAR_TYPE_MAP: dict[str, str] = {
+    "i64": "int64_t",
+    "i32": "int32_t",
+    "u8": "uint8_t",
+    "u16": "uint16_t",
+    "u32": "uint32_t",
+    "u64": "uint64_t",
+    "f64": "double",
+    "bool": "bool",
+    "char": "int64_t",
+}
+
+C_WRAP_USHR_TEMPLATES: dict[str, str] = {
+    "wrap_add32": "(uint32_t)((uint32_t)({0}) + (uint32_t)({1}))",
+    "wrap_sub32": "(uint32_t)((uint32_t)({0}) - (uint32_t)({1}))",
+    "wrap_mul32": "(uint32_t)((uint32_t)({0}) * (uint32_t)({1}))",
+    "wrap_add64": "(uint64_t)((uint64_t)({0}) + (uint64_t)({1}))",
+    "wrap_sub64": "(uint64_t)((uint64_t)({0}) - (uint64_t)({1}))",
+    "wrap_mul64": "(uint64_t)((uint64_t)({0}) * (uint64_t)({1}))",
+    "ushr32": "((uint32_t)({0}) >> (({1}) & 31))",
+    "ushr64": "((uint64_t)({0}) >> (({1}) & 63))",
+}
+
+C_STD_MATH_INTRINSICS: frozenset[str] = frozenset({
+    "sqrt", "cbrt", "pow", "exp", "expm1", "log", "log1p", "log2", "log10",
+    "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
+    "floor", "ceil", "round", "trunc", "fabs", "fmod", "hypot", "copysign",
+})

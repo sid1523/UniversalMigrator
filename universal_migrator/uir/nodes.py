@@ -431,3 +431,6 @@ class UIRModule:
     uses_regex: bool = False
     uses_json: bool = False
     source_files: list[str] = field(default_factory=list)
+    resolutions: list[dict[str, object]] = field(default_factory=list)
+    verification: dict[str, Any] | None = field(default=None, compare=False, repr=False)
+    lir_verification: dict[str, Any] | None = field(default=None, compare=False, repr=False)

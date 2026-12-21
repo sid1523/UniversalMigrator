@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import ast
+import builtins
 from pathlib import Path
 from typing import Callable
 
+from universal_migrator.uir.binding import nearby_names
 from universal_migrator.uir.frontends.python_fe import PythonFrontend
 from universal_migrator.uir.nodes import UIRModule
 
@@ -12,10 +14,11 @@ from universal_migrator.uir.nodes import UIRModule
 class _Bindings(ast.NodeTransformer):
     """Rewrite module globals, respecting function-local shadowing."""
 
-    def __init__(self, names: dict[str, str], modules: dict[str, dict[str, str]], path: Path):
+    def __init__(self, names: dict[str, str], modules: dict[str, dict[str, str]], path: Path, frontend: PythonFrontend):
         self.names = names
         self.modules = modules
         self.path = path
+        self.frontend = frontend
         self.locals: set[str] = set()
 
     def visit_Name(self, node: ast.Name):
@@ -28,6 +31,21 @@ class _Bindings(ast.NodeTransformer):
                 return ast.copy_location(ast.Attribute(ast.Name(module, ast.Load()), member, ast.Load()), node)
             node.id = target
         return node
+
+    def visit_Call(self, node: ast.Call):
+        # Preserve the original lexical scope for unresolved direct calls.
+        fn = node.func
+        if (isinstance(fn, ast.Name) and fn.id not in self.locals and fn.id not in self.names
+                and fn.id not in vars(builtins)):
+            self.frontend.call_scopes[node] = (self.names, self.locals, str(self.path))
+        elif isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name):
+            prefix = fn.value.id
+            if prefix in self.modules and prefix not in self.locals and fn.attr not in self.modules[prefix]:
+                self.frontend.call_scopes[node] = (self.modules[prefix], set(), f"{self.path} ({prefix})")
+                node.args = [self.visit(arg) for arg in node.args]
+                node.keywords = [self.visit(kw) for kw in node.keywords]
+                return node
+        return self.generic_visit(node)
 
     def visit_Attribute(self, node: ast.Attribute):
         parts = [node.attr]
@@ -97,11 +115,16 @@ def _library_slice(tree: ast.Module, exports: list[str]) -> list[ast.stmt]:
         for node in definitions.get(key, ()):
             if node not in selected:
                 selected.add(node)
-                needed.update(n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load))
+                for ref in ast.walk(node):
+                    if isinstance(ref, ast.Name) and isinstance(ref.ctx, ast.Load):
+                        needed.add(ref.id)
+                    elif isinstance(ref, ast.Call) and isinstance(ref.func, ast.Name) and ref.func.id not in vars(builtins):
+                        # Keep candidates until parameter and type evidence is available.
+                        needed.update(nearby_names(ref.func.id, definitions))
     return [node for node in tree.body if node in selected]
 
 
-def link_python(root: Path, entry: Path, read: Callable[[Path], str], exports: list[str] | None = None) -> UIRModule:
+def link_python(root: Path, entry: Path, read: Callable[[Path], str], exports: list[str] | None = None, *, console=False) -> UIRModule:
     """Load an acyclic package closure in dependency order, retaining source locations."""
     complete: dict[Path, dict[str, str]] = {}
     visiting: list[Path] = []
@@ -138,7 +161,7 @@ def link_python(root: Path, entry: Path, read: Callable[[Path], str], exports: l
                 load(init)
         for node in tree.body:
             if isinstance(node, ast.If) and PythonFrontend._is_main_guard(node):
-                body.extend(node.body if path == entry else node.orelse)
+                body.extend(node.body if path == entry and not console else node.orelse)
                 continue
             if not isinstance(node, (ast.Import, ast.ImportFrom)):
                 body.append(node)
@@ -157,9 +180,7 @@ def link_python(root: Path, entry: Path, read: Callable[[Path], str], exports: l
                 dependency = locate(base) if package else None
                 if not dependency and not level and package in ("__future__", "math", "typing", "sys"):
                     # Global import aliases would leak across merged modules. Resolve them here.
-                    if package == "math" and is_from:
-                        names[alias] = "math." + item.name
-                    elif package in ("math", "sys"):
+                    if package in ("math", "sys"):
                         names[alias] = package if not is_from else package + "." + item.name
                     continue
                 if is_from:
@@ -186,7 +207,7 @@ def link_python(root: Path, entry: Path, read: Callable[[Path], str], exports: l
             elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
                 key = stmt.target.id
             else:
-                if path != entry and not (isinstance(stmt, ast.Pass) or (
+                if (path != entry or console) and not (isinstance(stmt, ast.Pass) or (
                     isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str)
                 )):
                     raise ValueError(f"{rel}:{stmt.lineno}: unsupported import-time statement {type(stmt).__name__}")
@@ -209,10 +230,12 @@ def link_python(root: Path, entry: Path, read: Callable[[Path], str], exports: l
         return names
 
     load(entry)
-    for rel, body, names, modules in deferred:
-        rewrite = _Bindings(names, modules, rel)
-        linked.extend(rewrite.visit(stmt) for stmt in body)
     frontend = PythonFrontend("", entry.stem)
+    frontend.linked = True
+    for rel, body, names, modules in deferred:
+        rewrite = _Bindings(names, modules, rel, frontend)
+        linked.extend(rewrite.visit(stmt) for stmt in body)
+    frontend.imported_aliases["math"] = "math"
     frontend.tree = ast.Module(body=linked, type_ignores=[])
     result = frontend.parse()
     for decl in [*result.functions, *result.constants, *result.structs]:

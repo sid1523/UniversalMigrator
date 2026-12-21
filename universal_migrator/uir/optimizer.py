@@ -54,7 +54,7 @@ from universal_migrator.uir.nodes import (
 _MAX_FOLD_STR = 65536
 _I64_MIN = -(1 << 63)
 _I64_MAX = (1 << 63) - 1
-_PURE_DISALLOWED_OPS = frozenset(("/", "//", "%", "+", "-", "*", "<<", ">>"))
+_PURE_BINARY_OPS = frozenset(("==", "!=", "<", "<=", ">", ">=", "&&", "||", "&", "|", "^"))
 _INT_FITS_BOUNDS = {
     "i64": (_I64_MIN, _I64_MAX),
     "i32": (-(1 << 31), (1 << 31) - 1),
@@ -83,7 +83,7 @@ def _is_pure_expr(e: UIRExpr) -> bool:
             return e.operand.ty == T_F64 and _is_pure_expr(e.operand)
         return _is_pure_expr(e.operand)
     if isinstance(e, Binary):
-        return e.op not in _PURE_DISALLOWED_OPS and _is_pure_expr(e.left) and _is_pure_expr(e.right)
+        return e.op in _PURE_BINARY_OPS and _is_pure_expr(e.left) and _is_pure_expr(e.right)
     if isinstance(e, Ternary):
         return _is_pure_expr(e.cond) and _is_pure_expr(e.then_expr) and _is_pure_expr(e.else_expr)
     return False
@@ -116,6 +116,10 @@ def _fold_expr(e: UIRExpr) -> UIRExpr:
 
     if isinstance(e, Binary):
         e.left = _fold_expr(e.left)
+        if isinstance(e.left, Lit) and (
+            (e.op == "&&" and e.left.value is False) or (e.op == "||" and e.left.value is True)
+        ):
+            return Lit(T_BOOL, e.left.value)
         e.right = _fold_expr(e.right)
         op = e.op
         l, r = e.left, e.right
@@ -145,6 +149,12 @@ def _fold_expr(e: UIRExpr) -> UIRExpr:
                     res = lv & rv if op == "&" else (lv | rv if op == "|" else lv ^ rv)
                     if _fits_int_type(res, e.ty):
                         return Lit(e.ty, res)
+                elif op in ("<<", ">>") and e.ty == l.ty and 0 <= rv < l.ty.bit_width:
+                    # Avoid signed right-shift differences and overflowing left shifts.
+                    if lv >= 0 and _fits_int_type(lv, l.ty):
+                        res = lv << rv if op == "<<" else lv >> rv
+                        if _fits_int_type(res, e.ty):
+                            return Lit(e.ty, res)
                 else:
                     cmp_fn = _CMP_OPS.get(op)
                     if cmp_fn is not None:
@@ -158,7 +168,7 @@ def _fold_expr(e: UIRExpr) -> UIRExpr:
                     return Lit(T_BOOL, lv != rv)
             elif (
                 op == "*" and isinstance(lv, str) and isinstance(rv, int)
-                and not isinstance(rv, bool) and 0 <= rv and len(lv) * rv <= _MAX_FOLD_STR
+                and not isinstance(rv, bool) and 0 <= rv <= _MAX_FOLD_STR and len(lv) * rv <= _MAX_FOLD_STR
             ):
                 return Lit(T_STR, lv * rv)
 
@@ -181,12 +191,8 @@ def _fold_expr(e: UIRExpr) -> UIRExpr:
             return l
         if op == "&&" and isinstance(l, Lit) and l.value is True:
             return r
-        if op == "&&" and isinstance(l, Lit) and l.value is False:
-            return Lit(T_BOOL, False)
         if op == "||" and isinstance(l, Lit) and l.value is False:
             return r
-        if op == "||" and isinstance(l, Lit) and l.value is True:
-            return Lit(T_BOOL, True)
         if op == "+" and isinstance(r, Lit) and r.value == "" and l.ty == T_STR:
             return l
         if op == "+" and isinstance(l, Lit) and l.value == "" and r.ty == T_STR:
@@ -195,10 +201,10 @@ def _fold_expr(e: UIRExpr) -> UIRExpr:
 
     if isinstance(e, Ternary):
         e.cond = _fold_expr(e.cond)
+        if isinstance(e.cond, Lit) and isinstance(e.cond.value, bool):
+            return _fold_expr(e.then_expr if e.cond.value else e.else_expr)
         e.then_expr = _fold_expr(e.then_expr)
         e.else_expr = _fold_expr(e.else_expr)
-        if isinstance(e.cond, Lit) and isinstance(e.cond.value, bool):
-            return e.then_expr if e.cond.value else e.else_expr
         return e
 
     if isinstance(e, Cast):
@@ -207,9 +213,7 @@ def _fold_expr(e: UIRExpr) -> UIRExpr:
             return e.expr
         return e
 
-    if isinstance(e, Call):
-        e.args = [_fold_expr(a) for a in e.args]
-    elif isinstance(e, StaticCall):
+    if isinstance(e, (Call, StaticCall)):
         e.args = [_fold_expr(a) for a in e.args]
     elif isinstance(e, MethodCall):
         e.receiver = _fold_expr(e.receiver)
@@ -227,12 +231,10 @@ def _fold_expr(e: UIRExpr) -> UIRExpr:
             e.stop = _fold_expr(e.stop)
         if e.step is not None:
             e.step = _fold_expr(e.step)
-    elif isinstance(e, ListLit):
+    elif isinstance(e, (ListLit, TupleLit)):
         e.items = [_fold_expr(it) for it in e.items]
     elif isinstance(e, DictLit):
         e.pairs = [(_fold_expr(k), _fold_expr(v)) for k, v in e.pairs]
-    elif isinstance(e, TupleLit):
-        e.items = [_fold_expr(it) for it in e.items]
     elif isinstance(e, NewStruct):
         e.args = [_fold_expr(a) for a in e.args]
         e.named_args = {k: _fold_expr(v) for k, v in e.named_args.items()}
@@ -241,7 +243,11 @@ def _fold_expr(e: UIRExpr) -> UIRExpr:
         if e.name == "str_len" and len(e.args) == 1 and isinstance(e.args[0], Lit) and isinstance(e.args[0].value, str):
             return Lit(T_I64, len(e.args[0].value))
         if e.name == "str_byte_len" and len(e.args) == 1 and isinstance(e.args[0], Lit) and isinstance(e.args[0].value, str):
-            return Lit(T_I64, len(e.args[0].value.encode("utf-8")))
+            try:
+                return Lit(T_I64, len(e.args[0].value.encode("utf-8")))
+            except UnicodeEncodeError:
+                # A lone surrogate should fail only if this operation actually runs.
+                return e
     return e
 
 
@@ -252,28 +258,30 @@ def _opt_stmts(stmts: list[UIRStmt]) -> list[UIRStmt]:
             if st.init is not None:
                 st.init = _fold_expr(st.init)
             out.append(st)
-        elif isinstance(st, Assign):
-            st.target = _fold_expr(st.target)
-            st.value = _fold_expr(st.value)
-            out.append(st)
-        elif isinstance(st, AugAssign):
+        elif isinstance(st, (Assign, AugAssign)):
             st.target = _fold_expr(st.target)
             st.value = _fold_expr(st.value)
             out.append(st)
         elif isinstance(st, If):
             st.cond = _fold_expr(st.cond)
+            if isinstance(st.cond, Lit) and isinstance(st.cond.value, bool):
+                selected = _opt_stmts(st.then_body if st.cond.value else st.else_body)
+                if any(isinstance(item, Decl) for item in selected):
+                    # Keep the lexical scope of declarations that may shadow outer names.
+                    out.append(If(Lit(T_BOOL, True), selected))
+                else:
+                    out.extend(selected)
+                if selected and isinstance(selected[-1], (Return, Throw, Break, Continue)):
+                    break
+                continue
             st.then_body = _opt_stmts(st.then_body)
             st.else_body = _opt_stmts(st.else_body)
-            if isinstance(st.cond, Lit) and isinstance(st.cond.value, bool):
-                chosen = st.then_body if st.cond.value else st.else_body
-                out.extend(chosen)
-            else:
-                out.append(st)
+            out.append(st)
         elif isinstance(st, While):
             st.cond = _fold_expr(st.cond)
-            st.body = _opt_stmts(st.body)
             if isinstance(st.cond, Lit) and st.cond.value is False:
                 continue
+            st.body = _opt_stmts(st.body)
             out.append(st)
         elif isinstance(st, DoWhile):
             st.body = _opt_stmts(st.body)
@@ -330,15 +338,16 @@ def optimize_uir(mod: UIRModule) -> UIRModule:
     """Run constant folding, algebraic simplification, and dead-code elimination on a UIRModule."""
     for c in mod.constants:
         c.value = _fold_expr(c.value)
+    functions = list(mod.functions)
     for s in mod.structs:
+        for field in s.fields:
+            if field.default is not None:
+                field.default = _fold_expr(field.default)
         for c in s.constants:
             c.value = _fold_expr(c.value)
-        for m in s.methods + s.static_methods:
-            for p in m.params:
-                if p.default is not None:
-                    p.default = _fold_expr(p.default)
-            m.body = _opt_stmts(m.body)
-    for f in mod.functions:
+        functions.extend(s.methods)
+        functions.extend(s.static_methods)
+    for f in functions:
         for p in f.params:
             if p.default is not None:
                 p.default = _fold_expr(p.default)
