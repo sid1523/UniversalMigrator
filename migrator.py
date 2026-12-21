@@ -6,7 +6,7 @@ from pathlib import Path
 from frontend import Unsupported
 from migration_io import read_bounded_bytes, write_new_file
 
-__version__ = '0.15.0'
+__version__ = '0.16.0'
 LANGS=('python','c','cpp','java','rust','csharp')
 UNIVERSAL_LANGS = (*LANGS, 'javascript', 'typescript')
 _COMMAND_MODULES = {
@@ -25,6 +25,7 @@ _COMMAND_MODULES = {
     'pyo3': 'pyo3_backend',
     'managed': 'managed_bridge',
     'analyze': 'compiler_pipeline.cli',
+    'verify-ir': 'compiler_pipeline.lir_cli',
     'native': 'native_cli',
     'universal': 'universal_migrator.uir.pipeline',
     'doctor': 'universal_migrator.doctor',
@@ -85,7 +86,7 @@ def _translate_advanced(source, source_lang, target):
 
 
 def translate_universal(source, source_lang, target, *, include_main=True,
-                        module_name='module', optimize=True, use_cache=True):
+                        module_name='module', optimize=True, use_cache=True, verify_lir=False):
     """Translate a supported source subset through the Unified IR (UIR)."""
     if source_lang not in UNIVERSAL_LANGS or target not in UNIVERSAL_LANGS:
         raise Unsupported('unknown language')
@@ -99,6 +100,7 @@ def translate_universal(source, source_lang, target, *, include_main=True,
         include_main=include_main,
         optimize=optimize,
         use_cache=use_cache,
+        verify_lir=verify_lir,
     )
 
 

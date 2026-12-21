@@ -63,14 +63,33 @@ def invalidated(previous, current):
     return sorted(changed)
 
 
-def analyze(program, *, loop_blocks=None):
+def analyze(program, *, loop_blocks=None, include_lir=False):
     program_digest = core.semantic_digest(program)
-    manager = PassManager((Pass('mir', (), lambda p, _: mir.summarize(p, loop_blocks=loop_blocks)),
-                           Pass('dependencies', ('mir',), dependency_graph),
-                           Pass('intervals', ('mir',), lambda p,d: {n: intervals.analyze(f, _validate=False) for n,f in d['mir']['functions'].items()})))
+    passes = [
+        Pass('mir', (), lambda p, _: mir.summarize(p, loop_blocks=loop_blocks)),
+        Pass('dependencies', ('mir',), dependency_graph),
+        Pass('intervals', ('mir',), lambda p, d: {n: intervals.analyze(f, _validate=False) for n, f in d['mir']['functions'].items()}),
+    ]
+    if include_lir:
+        from compiler_pipeline import lir, memory_model
+
+        passes.append(Pass('lir', ('mir',), lambda p, d: lir.from_scalar_mir(d['mir'])))
+        passes.append(Pass('memory', ('lir',), lambda p, d: {
+            n: memory_model.analyze_lir_memory(fn) for n, fn in d['lir']['functions'].items()
+        }))
+    manager = PassManager(tuple(passes))
     graph = manager.require('dependencies', program, _digest=program_digest)
     report = manager.require('mir', program, _digest=program_digest)
     ranges = manager.require('intervals', program, _digest=program_digest)
-    return {'intervals': ranges, 'mir': report, 'dependencies': graph, 'passes': manager.executed,
-            'hir_digest': program_digest, 'mir_digest': core.digest(report),
-            'role': 'validated control flow, call graph and intervals for structured native emission'}
+    result = {
+        'intervals': ranges, 'mir': report, 'dependencies': graph, 'passes': manager.executed,
+        'hir_digest': program_digest, 'mir_digest': core.digest(report),
+        'role': 'validated control flow, call graph and intervals for structured native emission',
+    }
+    if include_lir:
+        lir_mod = manager.require('lir', program, _digest=program_digest)
+        mem = manager.require('memory', program, _digest=program_digest)
+        result['lir'] = lir_mod
+        result['lir_digest'] = lir_mod['semantic_digest']
+        result['memory'] = mem
+    return result

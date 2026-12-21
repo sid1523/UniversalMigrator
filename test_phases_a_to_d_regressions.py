@@ -316,7 +316,7 @@ class PhaseBToDTests(unittest.TestCase):
                 load_manifest(big, limit=2)
         run = subprocess.run([sys.executable, 'migrator.py', '--version'], capture_output=True, text=True, timeout=15)
         self.assertEqual(run.returncode, 0)
-        self.assertIn('0.15.0', run.stdout)
+        self.assertIn(pyproject['project']['version'], run.stdout)
         help_run = subprocess.run([sys.executable, 'migrator.py', '--help'], capture_output=True, text=True, timeout=15)
         for sub in ('repository', 'sign-cert', 'verify-cert', 'strangle', 'prove', 'verify-proof'):
             self.assertIn(sub, help_run.stdout)

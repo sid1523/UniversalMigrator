@@ -22,6 +22,7 @@ _EVIDENCE_ALL = _EVIDENCE_REQUIRED | frozenset(('semantic_artifact',))
 _FINITE_PROOF_KEYS = frozenset(('certificate', 'left_source', 'right_source'))
 _AFFINE_MIN_KEYS = frozenset(('certificate',))
 _AFFINE_ALL_KEYS = frozenset(('certificate', 'left_source', 'right_source'))
+_PROOF_CLAIM_KEYS = frozenset(('finite_proof', 'affine_proof', 'native_finite_proof', 'smt_proof', 'lir_equivalence_proof'))
 
 
 def _artifact_paths(root, names):
@@ -90,7 +91,7 @@ def _validate_evidence(evidence):
             if type(count) is not int or count < 1:
                 raise ValueError(f'positive bound required for {name}')
         elif status == 'proved':
-            if not any(k in claim for k in ('finite_proof', 'affine_proof', 'native_finite_proof', 'smt_proof')):
+            if not any(k in claim for k in _PROOF_CLAIM_KEYS):
                 raise ValueError(f'proved status requires verifiable proof payload for {name}')
         elif status not in ('tested-only', 'unverified'):
             raise ValueError(f'invalid verification status for {name}')
@@ -171,7 +172,8 @@ def _replay_finite_proofs(evidence, root, artifacts):
     affine_claims = [(name, claim) for name, claim in evidence['functions'].items() if 'affine_proof' in claim]
     native_claims = [(name, claim) for name, claim in evidence['functions'].items() if 'native_finite_proof' in claim]
     smt_claims = [(name, claim) for name, claim in evidence['functions'].items() if 'smt_proof' in claim]
-    total = len(finite_claims) + len(affine_claims) + len(native_claims) + len(smt_claims)
+    lir_claims = [(name, claim) for name, claim in evidence['functions'].items() if 'lir_equivalence_proof' in claim]
+    total = len(finite_claims) + len(affine_claims) + len(native_claims) + len(smt_claims) + len(lir_claims)
     if not total:
         return
     if total > _MAX_FINITE_PROOFS:
@@ -249,6 +251,31 @@ def _replay_finite_proofs(evidence, root, artifacts):
             if result['status'] != 'equivalent':
                 raise ValueError(f'SMT proof replay failed for {name}: {result["status"]}')
 
+    if lir_claims:
+        from compiler_pipeline.ir_verify import verify_lir_transformation
+        from compiler_pipeline.memory_model import verify_memory_equivalence
+
+        for name, claim in lir_claims:
+            reference = claim['lir_equivalence_proof']
+            if (claim['status'] not in ('proved', 'bounded') or not isinstance(reference, dict)
+                    or set(reference) != {'left_lir', 'right_lir'}):
+                raise ValueError(f'invalid LIR equivalence proof reference for {name}')
+            left_lir = read_proof_json(read_bound_artifact(reference['left_lir']))
+            right_lir = read_proof_json(read_bound_artifact(reference['right_lir']))
+            mem_res = verify_memory_equivalence(left_lir, right_lir)
+            if mem_res['status'] != 'EQUIVALENT':
+                raise ValueError(f'LIR memory equivalence replay failed for {name}: {mem_res["status"]}')
+            res = verify_lir_transformation(left_lir, right_lir)
+            if claim['status'] == 'proved':
+                if res['status'] != 'PROVED':
+                    raise ValueError(f'LIR equivalence proof replay failed for {name}: {res["status"]}')
+            else:
+                fn_res = res['functions'].get(name) if name in res['functions'] else next(iter(res['functions'].values()), None)
+                if (res['status'] not in ('PROVED', 'PROVED_BOUNDED', 'BOUNDED_MATCH')
+                        or fn_res is None
+                        or (res['status'] != 'PROVED' and fn_res.get('cases_tested', 0) < claim['bound'])):
+                    raise ValueError(f'LIR bounded equivalence replay failed for {name}: {res["status"]}')
+
 
 def sign(evidence, artifact_root, artifact_names, private_key):
     _validate_evidence(evidence)
@@ -305,7 +332,7 @@ def main(argv=None, *, verify_only=False):
             statement = verify(data, options.artifact_root, key)
             print(f"Verified signature and {len(statement['artifacts'])} artifact digests.")
             proofs = sum(
-                any(k in claim for k in ('finite_proof', 'affine_proof', 'native_finite_proof', 'smt_proof'))
+                any(k in claim for k in _PROOF_CLAIM_KEYS)
                 for claim in statement['evidence']['functions'].values()
             )
             if proofs:

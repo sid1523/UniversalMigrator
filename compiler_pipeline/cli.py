@@ -9,7 +9,7 @@ from migration_io import json_bytes, write_new_directory
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog='migrator.py analyze')
-    p.add_argument('mode', choices=['llvm','llvm-analyses','llvm-export','clang','api','java','csharp','rust','mlir'])
+    p.add_argument('mode', choices=['llvm','llvm-analyses','llvm-export','clang','api','java','csharp','rust','mlir','lir'])
     p.add_argument('source', type=Path)
     p.add_argument('output', type=Path)
     p.add_argument('--language', choices=['c','cpp'], default='c')
@@ -78,6 +78,19 @@ def main(argv=None):
                         report={'status':'LLVM_VERIFIED_IR','proof':False}
                     except ImportError:
                         report={'status':'UNAVAILABLE','reason':'llvmlite required'}
+                elif args.mode == 'lir':
+                    from compiler_pipeline import lir, memory_model, mir
+                    summary = mir.summarize(program)
+                    lir_mod = lir.from_scalar_mir(summary, name=args.source.stem)
+                    mem = {n: memory_model.analyze_lir_memory(fn) for n, fn in lir_mod['functions'].items()}
+                    artifacts['module.lir.json'] = json_bytes(lir_mod)
+                    artifacts['module.lir.txt'] = lir.render_lir_text(lir_mod).encode('utf-8')
+                    report = {
+                        'status': 'LIR_VERIFIED',
+                        'schema': lir_mod['schema'],
+                        'semantic_digest': lir_mod['semantic_digest'],
+                        'memory': mem,
+                    }
                 else:
                     from compiler_pipeline.mlir_export import export, validate_and_convert
                     text=export(program)

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "universal-migrator"
-version = "0.15.0"
+version = "0.16.0"
 description = "Deterministic multi-language source-to-source migrator and compiler verification lab"
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -63,6 +63,7 @@ adapter_catalogs = ["*.json"]
 compiler_pipeline = ["*.java", "*.cs"]
 repository_engine = ["*.java"]
 universal_migrator = ["data/*.json"]
+"universal_migrator.uir" = ["*.java"]
 "universal_migrator.uir.frontends" = ["*.cjs"]
 
 [tool.pytest.ini_options]

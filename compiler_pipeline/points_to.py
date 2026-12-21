@@ -90,10 +90,6 @@ def solve(constraints, *, escapes=(), limit=1000):
             heappush(current if index > position else following, index)
             queued.add(index)
 
-    def scheduled():
-        while current:
-            yield heappop(current)
-
     def add_points(value: str, mask: int) -> bool:
         old = points[value]
         new = old | mask
@@ -160,119 +156,67 @@ def solve(constraints, *, escapes=(), limit=1000):
         decode_cache[mask] = tuple(out)
         return out
 
+    def evaluate_position(pos: int) -> bool:
+        nonlocal escape_memory_mask
+        queued.discard(pos)
+        if pos == escape_step:
+            return propagate_escapes()
+        op, a, b = encoded[pos]
+        if op == 'addr':
+            return add_points(a, b)
+        if op == 'copy':
+            return add_points(a, points[b])
+        if op == 'load':
+            pm = points[b]
+            sites = all_mask if (pm & unknown_bit) else pm
+            new_sites = sites & ~load_seen_sites[pos]
+            if new_sites:
+                load_seen_sites[pos] |= new_sites
+                rem = new_sites
+                while rem:
+                    lsb = rem & -rem
+                    rem ^= lsb
+                    memory_loads[lsb.bit_length() - 1].add(pos)
+            acc = unknown_bit if (sites & (unknown_bit | escaped_mask)) else 0
+            rem = sites
+            while rem:
+                lsb = rem & -rem
+                rem ^= lsb
+                sidx = lsb.bit_length() - 1
+                memory_touched[sidx] = True
+                acc |= memory[sidx]
+            return add_points(a, acc) if acc else False
+        stored = unknown_bit if op == 'clobber' else points[b]
+        pm = points[a]
+        sites = all_mask if (pm & unknown_bit) else pm
+        step_changed = False
+        rem = sites
+        while rem:
+            lsb = rem & -rem
+            rem ^= lsb
+            sidx = lsb.bit_length() - 1
+            memory_touched[sidx] = True
+            old_m = memory[sidx]
+            new_m = old_m | stored
+            if new_m != old_m:
+                memory[sidx] = new_m
+                step_changed = True
+                for index in memory_loads[sidx]:
+                    wake(index)
+                if lsb & (unknown_bit | escaped_mask):
+                    escape_memory_mask |= lsb
+                    wake(escape_step)
+        return step_changed
+
     for iteration in range(1, limit + 1):
         changed = False
         if dense:
             for position in range(escape_step + 1):
-                queued.discard(position)
-                if position == escape_step:
-                    changed |= propagate_escapes()
-                    continue
-                op, a, b = encoded[position]
-                if op == 'addr':
-                    changed |= add_points(a, b)
-                elif op == 'copy':
-                    changed |= add_points(a, points[b])
-                elif op == 'load':
-                    pm = points[b]
-                    sites = all_mask if (pm & unknown_bit) else pm
-                    new_sites = sites & ~load_seen_sites[position]
-                    if new_sites:
-                        load_seen_sites[position] |= new_sites
-                        rem = new_sites
-                        while rem:
-                            lsb = rem & -rem
-                            rem ^= lsb
-                            sidx = lsb.bit_length() - 1
-                            memory_loads[sidx].add(position)
-                    acc = 0
-                    if sites & (unknown_bit | escaped_mask):
-                        acc |= unknown_bit
-                    rem = sites
-                    while rem:
-                        lsb = rem & -rem
-                        rem ^= lsb
-                        sidx = lsb.bit_length() - 1
-                        memory_touched[sidx] = True
-                        acc |= memory[sidx]
-                    if acc:
-                        changed |= add_points(a, acc)
-                else:
-                    stored = unknown_bit if op == 'clobber' else points[b]
-                    pm = points[a]
-                    sites = all_mask if (pm & unknown_bit) else pm
-                    rem = sites
-                    while rem:
-                        lsb = rem & -rem
-                        rem ^= lsb
-                        sidx = lsb.bit_length() - 1
-                        memory_touched[sidx] = True
-                        old_m = memory[sidx]
-                        new_m = old_m | stored
-                        if new_m != old_m:
-                            memory[sidx] = new_m
-                            changed = True
-                            for index in memory_loads[sidx]:
-                                wake(index)
-                            if lsb & (unknown_bit | escaped_mask):
-                                escape_memory_mask |= lsb
-                                wake(escape_step)
+                changed |= evaluate_position(position)
         else:
             while current:
                 position = wake_heap_pop(current)
-                queued.discard(position)
-                if position == escape_step:
-                    changed |= propagate_escapes()
-                    continue
-                op, a, b = encoded[position]
-                if op == 'addr':
-                    changed |= add_points(a, b)
-                elif op == 'copy':
-                    changed |= add_points(a, points[b])
-                elif op == 'load':
-                    pm = points[b]
-                    sites = all_mask if (pm & unknown_bit) else pm
-                    new_sites = sites & ~load_seen_sites[position]
-                    if new_sites:
-                        load_seen_sites[position] |= new_sites
-                        rem = new_sites
-                        while rem:
-                            lsb = rem & -rem
-                            rem ^= lsb
-                            sidx = lsb.bit_length() - 1
-                            memory_loads[sidx].add(position)
-                    acc = 0
-                    if sites & (unknown_bit | escaped_mask):
-                        acc |= unknown_bit
-                    rem = sites
-                    while rem:
-                        lsb = rem & -rem
-                        rem ^= lsb
-                        sidx = lsb.bit_length() - 1
-                        memory_touched[sidx] = True
-                        acc |= memory[sidx]
-                    if acc:
-                        changed |= add_points(a, acc)
-                else:
-                    stored = unknown_bit if op == 'clobber' else points[b]
-                    pm = points[a]
-                    sites = all_mask if (pm & unknown_bit) else pm
-                    rem = sites
-                    while rem:
-                        lsb = rem & -rem
-                        rem ^= lsb
-                        sidx = lsb.bit_length() - 1
-                        memory_touched[sidx] = True
-                        old_m = memory[sidx]
-                        new_m = old_m | stored
-                        if new_m != old_m:
-                            memory[sidx] = new_m
-                            changed = True
-                            for index in memory_loads[sidx]:
-                                wake(index)
-                            if lsb & (unknown_bit | escaped_mask):
-                                escape_memory_mask |= lsb
-                                wake(escape_step)
+                changed |= evaluate_position(position)
         if not changed:
             mem_out = {
                 sorted_objects[idx]: decode_mask(memory[idx])
