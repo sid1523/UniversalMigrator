@@ -5,7 +5,7 @@ import json
 import math
 
 from universal_migrator.uir import nodes as ir
-from universal_migrator.uir.emitters.base import BaseUIREmitter
+from compiler_pipeline.lir_emit.base import BaseUIREmitter
 
 
 class JavaScriptEmitter(BaseUIREmitter):

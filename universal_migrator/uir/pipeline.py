@@ -17,7 +17,7 @@ from universal_migrator.uir.discovery import jdk_key
 from universal_migrator.cache import TRANSLATION_CACHE, content_digest
 from universal_migrator.uir.closure import prune_to_exports, validate_project_calls
 from universal_migrator.uir.disposition import enforce_dispositions, summarize_dispositions
-from universal_migrator.uir.emitters import EMITTERS, emit_target
+from universal_migrator.uir.emitters import EMITTERS
 from universal_migrator.uir.frontends import parse_to_uir
 from universal_migrator.uir.nodes import UIRModule, UIRStmt
 from universal_migrator.uir.optimizer import optimize_uir
@@ -107,25 +107,43 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
     infer_types(mod)
     if linked:
         validate_project_calls(mod)
-    source_lir = None
-    if verify_lir:
-        from compiler_pipeline.ir_verify import verify_uir_pipeline
-        from compiler_pipeline.lir import contract_for_language, from_uir
-        source_lir = from_uir(mod, source_contract=contract_for_language(mod.source_lang))
+    from compiler_pipeline.ir_verify import verify_lir_transformation, verify_uir_pipeline
+    from compiler_pipeline.lir import contract_for_language, from_uir, lower_lir_for_target, optimize_lir
+    from compiler_pipeline.lir_emit import _check_target_constraints, emit_lir
+    from compiler_pipeline.memory_model import verify_memory_equivalence
+
+    _check_target_constraints(mod, target)
+    source_lir = from_uir(mod, source_contract=contract_for_language(mod.source_lang))
     if contracts is not None:
         try:
             from universal_migrator.uir.verification import verify_uir
         except ImportError as exc:
             raise ValueError("UIR verification requires z3-solver, install universal-migrator[smt]") from exc
         mod.verification = verify_uir(mod, contracts, optimize=optimize)
+        opt_lir = from_uir(mod, source_contract=contract_for_language(mod.source_lang)) if optimize else source_lir
     elif optimize:
         optimize_uir(mod)
-    if verify_lir and source_lir is not None:
+        opt_lir = optimize_lir(from_uir(mod, source_contract=contract_for_language(mod.source_lang)))
+    else:
+        opt_lir = source_lir
+    target_lir = lower_lir_for_target(opt_lir, contract_for_language(target))
+    if verify_lir:
         rep, _ = verify_uir_pipeline(source_lir, target, post_opt_mod=mod if optimize else None, optimize=optimize)
         mod.lir_verification = rep
         if rep["status"] not in ("VERIFIED", "BOUNDED_VERIFIED"):
             raise ValueError(f"LIR transformation verification failed: {rep['status']}")
-    return emit_target(mod, target, include_main=include_main, _infer=False)
+    else:
+        mem = verify_memory_equivalence(opt_lir, target_lir)
+        ver = verify_lir_transformation(opt_lir, target_lir, use_smt=False, finite_limit=64)
+        ver["memory_equivalence"] = mem
+        mod.lir_verification = ver
+        if mem["status"] in ("UNSOUND_LOWERING", "MISMATCH"):
+            raise ValueError(f"LIR memory-model verification failed: {mem['status']}")
+        if ver["status"] in ("COUNTEREXAMPLE", "MISMATCH", "UNSOUND_LOWERING"):
+            raise ValueError(f"LIR transformation verification failed: {ver['status']}")
+    code = emit_lir(target_lir, target, include_main=include_main)
+    mod.resolutions[:] = target_lir.get("module_flags", {}).get("resolutions", mod.resolutions)
+    return code
 
 
 def migrate_source(
@@ -163,7 +181,7 @@ def migrate_source(
             and current_file is None and not include_dirs):
         key_payload = json.dumps(
             [
-                "uir-pipeline-v5", bool(allow_corrections),
+                "lir-pipeline-v6", bool(allow_corrections),
                 jdk_key() if "java" in (source_lang, target_lang) and ("math" in source or "Math" in source) else None,
                 source_lang,
                 target_lang,

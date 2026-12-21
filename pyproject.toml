@@ -33,7 +33,7 @@ all = [
 
 [tool.setuptools]
 packages = [
-    "adapter_catalogs", "compiler_pipeline", "repository_engine", "universal_migrator",
+    "adapter_catalogs", "compiler_pipeline", "compiler_pipeline.lir_emit", "repository_engine", "universal_migrator",
     "universal_migrator.frontends", "universal_migrator.ir", "universal_migrator.emit",
     "universal_migrator.frameworks", "universal_migrator.uir",
     "universal_migrator.uir.frontends", "universal_migrator.uir.emitters",

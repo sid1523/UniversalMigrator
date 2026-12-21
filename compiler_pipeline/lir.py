@@ -1417,7 +1417,9 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
             'type': _uir_type_to_lir(c.ty, contract),
             'is_public': bool(c.is_public),
         }
-        if ok:
+        if isinstance(c.value, ir.Var):
+            c_rec['ref'] = c.value.name
+        elif ok:
             c_rec['value'] = val
         constants.append(c_rec)
         const_map[c.name] = c
@@ -1459,8 +1461,12 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
             if p.is_ref and not is_handle_type(lt):
                 lt = ptr_type(lt, region='stack', mutability='mut', nullable=False, ownership='borrowed_mut')
                 own = 'borrowed_mut'
+            elif is_handle_type(lt):
+                own = lt['ownership']
+            elif is_reference_like_type(lt):
+                own = 'gc_shared' if contract['runtime_model'] == 'managed' else 'shared'
             else:
-                own = lt['ownership'] if is_handle_type(lt) else 'value'
+                own = 'value'
             var_types[p.name] = lt
             param_names.add(p.name)
             params.append((p.name, lt, None, bool(p.is_ref), own))
@@ -1473,7 +1479,10 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
             et = _uir_type_to_lir(e.ty, contract)
             if isinstance(e, ir.Lit):
                 dst = fresh()
-                blk.instructions.append(make_inst(dst, 'const', et, (), {'value': e.value}))
+                if isinstance(e.value, bytes):
+                    raw_blocks[cur].instructions.append(make_inst(dst, 'const', et, (), {'value': e.value.hex(), 'encoding': 'bytes_hex'}))
+                else:
+                    raw_blocks[cur].instructions.append(make_inst(dst, 'const', et, (), {'value': e.value}))
                 return dst, cur
             if isinstance(e, ir.Var):
                 if e.name in var_ref_set:
@@ -1496,11 +1505,15 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                     preserve_operand = et['kind'] != 'bool'
                     res_ty = et if preserve_operand else scalar_type('bool')
                     var_types[tmp_var] = res_ty
+                    sc_attrs = {
+                        'short_circuit': e.op, 'result_var': tmp_var,
+                        'join_block': join_b, 'short_block': short_b, 'rhs_block': rhs_b,
+                    }
                     if e.op == '&&':
                         raw_blocks[cur].terminator = {
                             'kind': 'branch', 'targets': [rhs_b, short_b],
                             'exceptional_targets': [exc_target] if exc_target else [],
-                            'value': left, 'attrs': {},
+                            'value': left, 'attrs': sc_attrs,
                         }
                         if preserve_operand:
                             raw_blocks[short_b].instructions.append(make_inst(f'$var:{tmp_var}', 'copy', res_ty, [left]))
@@ -1510,7 +1523,7 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                         raw_blocks[cur].terminator = {
                             'kind': 'branch', 'targets': [short_b, rhs_b],
                             'exceptional_targets': [exc_target] if exc_target else [],
-                            'value': left, 'attrs': {},
+                            'value': left, 'attrs': sc_attrs,
                         }
                         if preserve_operand:
                             raw_blocks[short_b].instructions.append(make_inst(f'$var:{tmp_var}', 'copy', res_ty, [left]))
@@ -1546,7 +1559,8 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                 raw_blocks[cur].terminator = {
                     'kind': 'branch', 'targets': [yes_b, no_b],
                     'exceptional_targets': [exc_target] if exc_target else [],
-                    'value': cond, 'attrs': {},
+                    'value': cond,
+                    'attrs': {'ternary': True, 'result_var': tmp_var, 'join_block': join_b},
                 }
                 yv, ye = lower_expr(e.then_expr, yes_b, exc_target)
                 raw_blocks[ye].instructions.append(make_inst(f'$var:{tmp_var}', 'copy', et, [yv]))
@@ -1564,16 +1578,21 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                 ))
                 return dst, cur
             if isinstance(e, (ir.Call, ir.StaticCall)):
-                callee = e.callee if isinstance(e, ir.Call) else f'{e.owner}.{e.method}'
+                is_static = isinstance(e, ir.StaticCall)
+                callee = e.callee if not is_static else f'{e.owner}.{e.method}'
                 arg_ids = []
                 for a in e.args:
                     aid, cur = lower_expr(a, cur, exc_target)
                     arg_ids.append(aid)
                 dst = fresh()
-                raw_blocks[cur].instructions.append(make_inst(
-                    dst, 'call', et, arg_ids,
-                    {'callee': callee, 'signature': '', 'external': callee not in known_funcs},
-                ))
+                call_attrs: dict[str, Any] = {
+                    'callee': callee, 'signature': '', 'external': callee not in known_funcs,
+                    'call_kind': 'static' if is_static else 'func',
+                }
+                if is_static:
+                    call_attrs['owner'] = e.owner
+                    call_attrs['method'] = e.method
+                raw_blocks[cur].instructions.append(make_inst(dst, 'call', et, arg_ids, call_attrs))
                 return dst, cur
             if isinstance(e, ir.MethodCall):
                 recv, cur = lower_expr(e.receiver, cur, exc_target)
@@ -1584,7 +1603,7 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                 dst = fresh()
                 raw_blocks[cur].instructions.append(make_inst(
                     dst, 'call', et, [recv, *arg_ids],
-                    {'callee': f'.{e.method}', 'signature': '', 'external': True},
+                    {'callee': f'.{e.method}', 'signature': '', 'external': True, 'call_kind': 'method', 'method': e.method},
                 ))
                 return dst, cur
             if isinstance(e, ir.FieldAccess):
@@ -1637,6 +1656,7 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                 raw_blocks[cur].instructions.append(make_inst(
                     dst, 'alloc', et, item_ids,
                     {
+                        'alloc_kind': 'list',
                         'site': fresh_site('list'),
                         'region': region,
                         'family': 'gc' if region == 'gc_heap' else 'vec',
@@ -1659,9 +1679,11 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                 raw_blocks[cur].instructions.append(make_inst(
                     dst, 'alloc', et, pair_ids,
                     {
+                        'alloc_kind': 'dict',
                         'site': fresh_site('dict'),
                         'region': region,
                         'family': 'gc' if region == 'gc_heap' else 'map',
+                        'key_type': _uir_type_to_lir(e.key_ty, contract),
                         'elem_type': _uir_type_to_lir(e.val_ty, contract),
                         'count': len(e.pairs),
                         'ownership': own,
@@ -1691,6 +1713,8 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                 raw_blocks[cur].instructions.append(make_inst(
                     dst, 'alloc', et, arg_ids,
                     {
+                        'alloc_kind': 'struct',
+                        'struct_name': e.struct_name,
                         'site': fresh_site(f'struct_{e.struct_name}'),
                         'region': region,
                         'family': 'gc' if region == 'gc_heap' else 'struct',
@@ -1733,11 +1757,13 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                 if isinstance(st, ir.Decl):
                     dt = _uir_type_to_lir(st.ty, contract)
                     var_types[st.name] = dt
+                    decl_attrs = {'decl': True, 'is_const': bool(st.is_const), 'had_init': st.init is not None}
                     if st.init is not None:
                         val_id, cur = lower_expr(st.init, cur, exc_target)
-                        raw_blocks[cur].instructions.append(make_inst(f'$var:{st.name}', 'copy', dt, [val_id]))
+                        raw_blocks[cur].instructions.append(make_inst(f'$var:{st.name}', 'copy', dt, [val_id], decl_attrs))
                     else:
-                        raw_blocks[cur].instructions.append(make_inst(f'$var:{st.name}', 'const', dt, (), {'value': None if is_handle_type(dt) else 0}))
+                        decl_attrs['value'] = None if is_handle_type(dt) else 0
+                        raw_blocks[cur].instructions.append(make_inst(f'$var:{st.name}', 'const', dt, (), decl_attrs))
                 elif isinstance(st, (ir.Assign, ir.AugAssign)):
                     if isinstance(st.target, ir.Var):
                         vt = var_types.get(st.target.name, _uir_type_to_lir(st.target.ty, contract))
@@ -1817,7 +1843,10 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                     cur = done_b
                 elif isinstance(st, ir.DoWhile):
                     body_b, cond_b, done_b = new_block(), new_block(), new_block()
-                    raw_blocks[cur].terminator = {'kind': 'jump', 'targets': [body_b], 'exceptional_targets': [], 'value': None, 'attrs': {}}
+                    raw_blocks[cur].terminator = {
+                        'kind': 'jump', 'targets': [body_b], 'exceptional_targets': [], 'value': None,
+                        'attrs': {'do_while_entry': True, 'body_block': body_b, 'cond_block': cond_b, 'done_block': done_b},
+                    }
                     body_end = lower_stmts(st.body, body_b, (done_b, cond_b), exc_target)
                     if body_end is not None:
                         raw_blocks[body_end].terminator = {'kind': 'jump', 'targets': [cond_b], 'exceptional_targets': [], 'value': None, 'attrs': {}}
@@ -1825,7 +1854,7 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                     raw_blocks[cond_end].terminator = {
                         'kind': 'branch', 'targets': [body_b, done_b],
                         'exceptional_targets': [exc_target] if exc_target else [],
-                        'value': cond, 'attrs': {},
+                        'value': cond, 'attrs': {'loop_kind': 'do_while', 'body_block': body_b},
                     }
                     cur = done_b
                 elif isinstance(st, ir.ForRange):
@@ -1857,14 +1886,18 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                     if st.step is not None and not isinstance(st.step, (ir.Lit, ir.Unary)):
                         cmp_attrs['step_mode'] = 'dynamic'
                     raw_blocks[head_b].instructions.append(make_inst(cmp_id, 'cmp', scalar_type('bool'), [f'$var:{st.var}', stop_id], cmp_attrs))
-                    raw_blocks[head_b].terminator = {'kind': 'branch', 'targets': [body_b, done_b], 'exceptional_targets': [], 'value': cmp_id, 'attrs': {}}
+                    raw_blocks[head_b].terminator = {
+                        'kind': 'branch', 'targets': [body_b, done_b], 'exceptional_targets': [],
+                        'value': cmp_id,
+                        'attrs': {'loop_kind': 'for_range', 'var': st.var, 'step_block': step_b, 'inclusive': bool(st.inclusive)},
+                    }
                     body_end = lower_stmts(st.body, body_b, (done_b, step_b), exc_target)
                     if body_end is not None:
                         raw_blocks[body_end].terminator = {'kind': 'jump', 'targets': [step_b], 'exceptional_targets': [], 'value': None, 'attrs': {}}
                     nxt_id = fresh()
                     raw_blocks[step_b].instructions.append(make_inst(nxt_id, 'binop', vt, [f'$var:{st.var}', step_id], {'operator': 'add', 'overflow': contract['signed_overflow']}))
                     raw_blocks[step_b].instructions.append(make_inst(f'$var:{st.var}', 'copy', vt, [nxt_id]))
-                    raw_blocks[step_b].terminator = {'kind': 'jump', 'targets': [head_b], 'exceptional_targets': [], 'value': None, 'attrs': {}}
+                    raw_blocks[step_b].terminator = {'kind': 'jump', 'targets': [head_b], 'exceptional_targets': [], 'value': None, 'attrs': {'latch_of': head_b}}
                     cur = done_b
                 elif isinstance(st, ir.ForEach):
                     iter_id, cur = lower_expr(st.iterable, cur, exc_target)
@@ -1881,7 +1914,11 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                     raw_blocks[cur].terminator = {'kind': 'jump', 'targets': [head_b], 'exceptional_targets': [], 'value': None, 'attrs': {}}
                     cmp_id = fresh()
                     raw_blocks[head_b].instructions.append(make_inst(cmp_id, 'cmp', scalar_type('bool'), [f'$var:{idx_name}', len_id], {'operator': 'lt', 'signed': True}))
-                    raw_blocks[head_b].terminator = {'kind': 'branch', 'targets': [body_b, done_b], 'exceptional_targets': [], 'value': cmp_id, 'attrs': {}}
+                    raw_blocks[head_b].terminator = {
+                        'kind': 'branch', 'targets': [body_b, done_b], 'exceptional_targets': [],
+                        'value': cmp_id,
+                        'attrs': {'loop_kind': 'for_each', 'var': st.var, 'index_var': st.index_var, 'step_block': step_b},
+                    }
                     elem_id = fresh()
                     raw_blocks[body_b].instructions.append(make_inst(elem_id, 'load', vt, [iter_id, f'$var:{idx_name}'], {'bounds_checked': True}))
                     raw_blocks[body_b].instructions.append(make_inst(f'$var:{st.var}', 'copy', vt, [elem_id]))
@@ -1891,9 +1928,9 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                     one_id = fresh()
                     nxt_id = fresh()
                     raw_blocks[step_b].instructions.append(make_inst(one_id, 'const', scalar_type('i64'), (), {'value': 1}))
-                    raw_blocks[step_b].instructions.append(make_inst(nxt_id, 'binop', scalar_type('i64'), [f'$var:{idx_name}', one_id], {'operator': 'add', 'overflow': 'wrapping'}))
+                    raw_blocks[step_b].instructions.append(make_inst(nxt_id, 'binop', scalar_type('i64'), [f'$var:{idx_name}', one_id], {'operator': 'add', 'overflow': contract['signed_overflow']}))
                     raw_blocks[step_b].instructions.append(make_inst(f'$var:{idx_name}', 'copy', scalar_type('i64'), [nxt_id]))
-                    raw_blocks[step_b].terminator = {'kind': 'jump', 'targets': [head_b], 'exceptional_targets': [], 'value': None, 'attrs': {}}
+                    raw_blocks[step_b].terminator = {'kind': 'jump', 'targets': [head_b], 'exceptional_targets': [], 'value': None, 'attrs': {'latch_of': head_b}}
                     cur = done_b
                 elif isinstance(st, ir.TryCatch):
                     try_b, catch_b, join_b = new_block(), new_block(), new_block()
@@ -1901,7 +1938,10 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                         var_types[st.catch_var] = scalar_type('str')
                     raw_blocks[cur].terminator = {
                         'kind': 'jump', 'targets': [try_b], 'exceptional_targets': [catch_b], 'value': None,
-                        'attrs': {'catch_type': st.catch_type, 'catch_var': st.catch_var},
+                        'attrs': {
+                            'try_catch': True, 'catch_type': st.catch_type, 'catch_var': st.catch_var,
+                            'join_block': join_b, 'has_finally': bool(st.finally_body),
+                        },
                     }
                     try_end = lower_stmts(st.try_body, try_b, loop_ctx, catch_b)
                     if st.catch_var:
@@ -1944,12 +1984,12 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                                 raw_blocks[case_cur].instructions.append(make_inst(or_id, 'binop', scalar_type('bool'), [cond_id, eq_id], {'operator': 'lor'}))
                                 cond_id = or_id
                         raw_blocks[case_cur].terminator = {'kind': 'branch', 'targets': [body_b, next_b], 'exceptional_targets': [], 'value': cond_id, 'attrs': {}}
-                        end_b = lower_stmts(case.body, body_b, (done_b, loop_ctx[1]) if loop_ctx else None, exc_target)
+                        end_b = lower_stmts(case.body, body_b, (done_b, loop_ctx[1] if loop_ctx else None), exc_target)
                         if end_b is not None:
                             raw_blocks[end_b].terminator = {'kind': 'jump', 'targets': [done_b], 'exceptional_targets': [], 'value': None, 'attrs': {}}
                         case_cur = next_b
                     if default_case is not None:
-                        end_b = lower_stmts(default_case.body, case_cur, (done_b, loop_ctx[1]) if loop_ctx else None, exc_target)
+                        end_b = lower_stmts(default_case.body, case_cur, (done_b, loop_ctx[1] if loop_ctx else None), exc_target)
                         if end_b is not None:
                             raw_blocks[end_b].terminator = {'kind': 'jump', 'targets': [done_b], 'exceptional_targets': [], 'value': None, 'attrs': {}}
                     else:
@@ -1962,10 +2002,13 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                     else:
                         raw_blocks[cur].terminator = {'kind': 'return', 'targets': [], 'exceptional_targets': [], 'value': None, 'attrs': {}}
                     cur = None
-                elif isinstance(st, ir.Break) and loop_ctx is not None:
-                    raw_blocks[cur].terminator = {'kind': 'jump', 'targets': [loop_ctx[0]], 'exceptional_targets': [], 'value': None, 'attrs': {}}
-                    cur = None
-                elif isinstance(st, ir.Continue) and loop_ctx is not None:
+                elif isinstance(st, ir.Break):
+                    if loop_ctx is not None and loop_ctx[0] is not None:
+                        raw_blocks[cur].terminator = {'kind': 'jump', 'targets': [loop_ctx[0]], 'exceptional_targets': [], 'value': None, 'attrs': {}}
+                        cur = None
+                    else:
+                        raw_blocks[cur].instructions.append(make_inst(None, 'intrinsic', scalar_type('void'), (), {'name': 'switch_break'}))
+                elif isinstance(st, ir.Continue) and loop_ctx is not None and loop_ctx[1] is not None:
                     raw_blocks[cur].terminator = {'kind': 'jump', 'targets': [loop_ctx[1]], 'exceptional_targets': [], 'value': None, 'attrs': {}}
                     cur = None
                 elif isinstance(st, ir.ExprStmt):
@@ -1995,32 +2038,36 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
         end = lower_stmts(ufn.body, init_cur, None, None)
         if end is not None:
             raw_blocks[end].terminator = {'kind': 'return', 'targets': [], 'exceptional_targets': [], 'value': None, 'attrs': {}}
-        # Seed any referenced module-level constants that are not shadowed by parameters or locals.
-        if not seed_constants and const_map:
-            defined_vars = set(param_names)
-            referenced_vars: set[str] = set()
-            for blk in raw_blocks.values():
-                for inst in blk.instructions:
-                    iid = inst['id']
-                    if iid and iid.startswith('$var:'):
-                        defined_vars.add(iid[5:])
-                    for a in inst['args']:
-                        if a.startswith('$var:'):
-                            referenced_vars.add(a[5:])
-                tv = blk.terminator.get('value')
-                if isinstance(tv, str) and tv.startswith('$var:'):
-                    referenced_vars.add(tv[5:])
-            missing_consts = sorted((referenced_vars - defined_vars) & const_map.keys())
-            if missing_consts:
-                saved_insts = raw_blocks[entry].instructions
-                raw_blocks[entry].instructions = []
-                for cn in missing_consts:
-                    c = const_map[cn]
+        # Seed any referenced module-level constants (or external/class symbols) not shadowed by params/locals.
+        defined_vars = set(param_names)
+        referenced_vars: set[str] = set()
+        for blk in raw_blocks.values():
+            for inst in blk.instructions:
+                iid = inst['id']
+                if iid and iid.startswith('$var:'):
+                    defined_vars.add(iid[5:])
+                for a in inst['args']:
+                    if a.startswith('$var:'):
+                        referenced_vars.add(a[5:])
+            tv = blk.terminator.get('value')
+            if isinstance(tv, str) and tv.startswith('$var:'):
+                referenced_vars.add(tv[5:])
+        missing_vars = sorted(referenced_vars - defined_vars)
+        if missing_vars:
+            saved_insts = raw_blocks[entry].instructions
+            raw_blocks[entry].instructions = []
+            for vn in missing_vars:
+                if not seed_constants and vn in const_map:
+                    c = const_map[vn]
                     ct = _uir_type_to_lir(c.ty, contract)
-                    var_types[cn] = ct
+                    var_types[vn] = ct
                     cid, _ = lower_expr(c.value, entry, None)
-                    raw_blocks[entry].instructions.append(make_inst(f'$var:{cn}', 'copy', ct, [cid]))
-                raw_blocks[entry].instructions.extend(saved_insts)
+                    raw_blocks[entry].instructions.append(make_inst(f'$var:{vn}', 'copy', ct, [cid], {'seeded_const': True}))
+                else:
+                    st_ty = var_types.get(vn, scalar_type('any'))
+                    var_types[vn] = st_ty
+                    raw_blocks[entry].instructions.append(make_inst(f'$var:{vn}', 'const', st_ty, (), {'symbol': vn}))
+            raw_blocks[entry].instructions.extend(saved_insts)
         fn_doc = _finalize_cfg_to_ssa(fn_name, params, ret_ty, contract, entry, raw_blocks, var_types)
         fn_doc['is_public'] = bool(getattr(ufn, 'is_public', True))
         fn_doc['is_static'] = bool(getattr(ufn, 'is_static', False))
@@ -2372,8 +2419,12 @@ def optimize_lir(lir_mod: dict[str, Any]) -> dict[str, Any]:
                     consts[iid] = (it, attrs.get('value'))
                 elif op == 'copy' and iid is not None and len(inst['args']) == 1:
                     src = inst['args'][0]
-                    # NEVER propagate pointer/reference provenance copies
-                    if not is_reference_like_type(it) and not is_reference_like_type(ssa_types.get(src, {})):
+                    # NEVER propagate pointer/reference provenance copies or named source variables
+                    # (mutating intrinsics like post_inc and structured loop/ternary emitters rely on them).
+                    is_named_var = ':v:' in iid
+                    if (not is_named_var
+                            and not is_reference_like_type(it)
+                            and not is_reference_like_type(ssa_types.get(src, {}))):
                         scalar_copies[iid] = src
                         if src in consts:
                             consts[iid] = consts[src]
@@ -2519,6 +2570,13 @@ def lower_lir_for_target(
         escaping = set(mem['escaping_sites'])
         mutated = set(mem['mutated_sites'])
 
+        for p in fn['parameters']:
+            if is_reference_like_type(p['type']):
+                if tc['runtime_model'] == 'managed':
+                    p['ownership'] = 'gc_shared'
+                elif p.get('ownership') in ('gc_shared', 'value'):
+                    p['ownership'] = 'shared'
+
         for blk in fn['blocks'].values():
             new_insts: list[dict[str, Any]] = []
             for inst in blk['instructions']:
@@ -2542,8 +2600,8 @@ def lower_lir_for_target(
                         attrs['shift_mode'] = sc['shift_semantics']
                     # Insert explicit overflow_check when source checks overflow and target defaults to wrapping/UB
                     tgt_ov = tc['signed_overflow'] if is_signed_int(it['kind']) else tc['unsigned_overflow']
-                    if bop in ('add', 'sub', 'mul') and src_ov == 'checked' and tgt_ov != 'checked':
-                        fail_mode = 'panic' if tc['runtime_model'] == 'native' else 'exception'
+                    if bop in ('add', 'sub', 'mul') and is_int_kind(it['kind']) and src_ov == 'checked' and tgt_ov != 'checked':
+                        fail_mode = 'panic' if tc['runtime_model'] == 'native' else ('trap' if sc['runtime_model'] == 'managed' else 'exception')
                         new_insts.append(make_inst(
                             None, 'overflow_check', scalar_type('void'), list(inst['args']),
                             {'operator': bop, 'on_fail': fail_mode},
@@ -2585,6 +2643,14 @@ def lower_lir_for_target(
                         attrs['bounds_checked'] = True
                         if sc['bounds_check'] == 'negative_wrap_then_exception':
                             attrs['negative_wrap'] = True
+                    inst = make_inst(inst['id'], op, it, inst['args'], attrs, inst['effects'])
+
+                elif op == 'clone' and tc['runtime_model'] == 'managed':
+                    attrs['region'] = 'gc_heap'
+                    attrs['ownership'] = 'gc_shared'
+                    if is_handle_type(it):
+                        it['region'] = 'gc_heap'
+                        it['ownership'] = 'gc_shared'
                     inst = make_inst(inst['id'], op, it, inst['args'], attrs, inst['effects'])
 
                 new_insts.append(inst)

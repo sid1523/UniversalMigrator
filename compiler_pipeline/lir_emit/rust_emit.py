@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import math
 
-from universal_migrator.uir.emitters.base import BaseUIREmitter
-from universal_migrator.uir.emitters.common import escape_rust_str
+from compiler_pipeline.lir_emit.base import BaseUIREmitter
+from compiler_pipeline.lir_emit.common import escape_rust_str
 from universal_migrator.uir.nodes import (
     Assign, AugAssign, Binary, Break, Call, Cast, Continue, Decl, DictLit,
     DoWhile, ExprStmt, FieldAccess, ForEach, ForRange, If, Index, Intrinsic,

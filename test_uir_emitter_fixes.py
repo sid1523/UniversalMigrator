@@ -2,7 +2,7 @@
 import math
 import unittest
 
-from universal_migrator.uir.emitters.python_emit import PY_RUNTIME, PythonEmitter
+from compiler_pipeline.lir_emit.python_emit import PY_RUNTIME, PythonEmitter
 from universal_migrator.uir.nodes import (
     AugAssign, Binary, Call, Intrinsic, Lit, T_F64, T_I32, T_I64, Var,
 )

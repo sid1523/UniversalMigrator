@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 
-from universal_migrator.uir.emitters.base import BaseUIREmitter
+from compiler_pipeline.lir_emit.base import BaseUIREmitter
 from universal_migrator.uir.math_ops import PYTHON_MATH
 from universal_migrator.uir.nodes import (
     Assign, AugAssign, Binary, Break, Call, Cast, Continue, Decl, DictLit,

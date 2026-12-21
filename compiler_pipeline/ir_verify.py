@@ -268,6 +268,8 @@ def eval_lir_function(
                         env[iid] = env[iargs[1]] if env[iargs[0]] else env[iargs[2]]
                 elif op == 'overflow_check':
                     a, b = env[iargs[0]], env[iargs[1]]
+                    if type(a) is not int or type(b) is not int:
+                        continue
                     bop = attrs.get('operator', 'add')
                     raw = a + b if bop == 'add' else (a - b if bop == 'sub' else a * b)
                     lo, hi = int_bounds('i64')

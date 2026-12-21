@@ -172,8 +172,8 @@ def _andersen_analysis(fn: dict[str, Any], handle_ids: set[str]) -> dict[str, An
                 if attrs.get('deep'):
                     site = attrs.get('site') or f'clone:{iid}'
                     constraints.append(('addr', iid, site))
-                    site_regions[site] = 'gc_heap' if fn['contract']['runtime_model'] == 'managed' else 'heap'
-                    site_ownership[site] = 'gc_shared' if site_regions[site] == 'gc_heap' else 'unique'
+                    site_regions[site] = attrs.get('region') or ('gc_heap' if fn['contract']['runtime_model'] == 'managed' else 'heap')
+                    site_ownership[site] = attrs.get('ownership') or ('gc_shared' if site_regions[site] == 'gc_heap' else 'unique')
                     cloned_sites.add(site)
                     site_aliases_via.setdefault(site, set()).add(iid)
                 else:
@@ -491,8 +491,8 @@ def analyze_lir_memory(lir_fn: dict[str, Any], *, state_limit: int = 10000) -> d
                     src_id = args[0]
                     if attrs.get('deep'):
                         site = attrs.get('site') or f'clone:{iid}'
-                        region = 'gc_heap' if managed else 'heap'
-                        own = 'gc_shared' if managed else 'unique'
+                        region = attrs.get('region') or ('gc_heap' if managed else 'heap')
+                        own = attrs.get('ownership') or ('gc_shared' if managed else 'unique')
                         if src_id in h:
                             src_site = h[src_id].site
                             if src_site in s and s[src_site].status == 'freed':

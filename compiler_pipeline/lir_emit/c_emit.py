@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import math
 
-from universal_migrator.uir.emitters.base import BaseUIREmitter, emit_c_style_char_intrinsic
-from universal_migrator.uir.emitters.common import (
+from compiler_pipeline.lir_emit.base import BaseUIREmitter, emit_c_style_char_intrinsic
+from compiler_pipeline.lir_emit.common import (
     C_CPP_BITOPS_RUNTIME,
     C_SCALAR_TYPE_MAP,
     C_STD_MATH_INTRINSICS,

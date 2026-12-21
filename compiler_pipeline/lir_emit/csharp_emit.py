@@ -1,8 +1,8 @@
 """Idiomatic standalone C# emitter from UIR (compatible with Roslyn csc & .NET 8/10)."""
 from __future__ import annotations
 
-from universal_migrator.uir.emitters.base import BaseUIREmitter, emit_c_style_char_intrinsic
-from universal_migrator.uir.emitters.common import escape_json_str
+from compiler_pipeline.lir_emit.base import BaseUIREmitter, emit_c_style_char_intrinsic
+from compiler_pipeline.lir_emit.common import escape_json_str
 from universal_migrator.uir.nodes import (
     Assign, AugAssign, Binary, Call, Cast, Decl, DictLit,
     DoWhile, FieldAccess, ForEach, ForRange, If, Index, Intrinsic,

@@ -191,7 +191,7 @@ class ProjectTests(unittest.TestCase):
         code = dest.read_text(encoding="utf-8")
         self.assertNotIn("def cli(", code)
         self.check(code + "\nprint(run(20))\n", "python", "41\n")
-        with patch("universal_migrator.uir.pipeline.emit_target", return_value="def broken(:"):
+        with patch("compiler_pipeline.lir_emit.emit_lir", return_value="def broken(:"):
             self.assertEqual(main([*args, "--force"]), 2)
         self.assertEqual(dest.read_text(encoding="utf-8"), code)
         with patch("universal_migrator.uir.check.shutil.which", return_value=None):

@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from universal_migrator.graph import reverse_postorder
 from universal_migrator.uir.closure import symbol_refs, walk_ir
-from universal_migrator.uir.emitters.base import BaseUIREmitter, emit_c_style_char_intrinsic
-from universal_migrator.uir.emitters.common import (
+from compiler_pipeline.lir_emit.base import BaseUIREmitter, emit_c_style_char_intrinsic
+from compiler_pipeline.lir_emit.common import (
     C_SCALAR_TYPE_MAP,
     C_STD_MATH_INTRINSICS,
     C_WRAP_USHR_TEMPLATES,
@@ -412,7 +412,7 @@ class CppEmitter(BaseUIREmitter):
 
         lines: list[str] = [CPP_RUNTIME]
         if mod.source_lang == "python":
-            from universal_migrator.uir.emitters.cpp_python import RUNTIME
+            from compiler_pipeline.lir_emit.cpp_python import RUNTIME
             lines.append(RUNTIME)
         for enum in mod.enums:
             lines.append(f"namespace {self.id(enum.name)} {{")

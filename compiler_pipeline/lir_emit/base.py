@@ -1,7 +1,7 @@
 """Shared helpers and canonical intrinsic contract for UIR emitters."""
 from __future__ import annotations
 
-from universal_migrator.uir.emitters.common import safe_ident
+from compiler_pipeline.lir_emit.common import safe_ident
 from universal_migrator.uir.math_ops import SHARED_MATH
 
 # Canonical list of UIR intrinsics that every emitter (Python, C, C++, Java, Rust, C#)
@@ -118,6 +118,16 @@ class BaseUIREmitter:
 
     def id(self, name: str) -> str:
         return getattr(self, "_identifiers", {}).get(name) or safe_ident(name, self.LANG)
+
+    def emit_lir(self, lir_mod, *, include_main: bool = True) -> str:
+        """Emit target source code directly from a validated umig-lir-v1 module."""
+        from compiler_pipeline.lir_emit.structure import lir_to_structured
+
+        structured = lir_to_structured(lir_mod)
+        self.prepare(structured, include_main)
+        flags = lir_mod.setdefault("module_flags", {})
+        flags["resolutions"] = list(structured.resolutions)
+        return self.emit(structured, include_main=include_main)
 
     def _dispatch_intrinsic(self, name: str, args: list[str], **extra: str) -> str | None:
         tmpl = self._INTRINSIC_TEMPLATES.get(name)
