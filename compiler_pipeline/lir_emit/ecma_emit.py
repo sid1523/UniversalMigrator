@@ -334,6 +334,18 @@ class JavaScriptEmitter(BaseUIREmitter):
                 self.helpers.add("argv")
                 return f"_um_arg(Number({args[0]}))"
             return f"process.exit(Number({args[0]}))"
+        if n == "java_integer_api" and len(e.args) >= 3:
+            api = str(e.args[0].value) if isinstance(e.args[0], ir.Lit) else ""
+            jargs = args[2:]
+            if api in ("abs", "min", "max"):
+                return self.intrinsic(ir.Intrinsic(api, e.args[2:], e.ty))
+            if api == "sum" and len(jargs) == 2:
+                return f"({jargs[0]} + {jargs[1]})"
+            if api == "signum" and len(jargs) == 1:
+                return self.integer(f"Math.sign(Number({jargs[0]}))")
+            if api == "compare" and len(jargs) == 2:
+                return self.integer(f"(({jargs[0]} > {jargs[1]}) ? 1 : ({jargs[0]} < {jargs[1]}) ? -1 : 0)")
+            raise ValueError(f"unsupported JS/TS java_integer_api: {api}")
         if n in ("fdiv", "fmod_py"):
             if self.python and e.ty == ir.T_F64:
                 self.helpers.add("py_divmod")

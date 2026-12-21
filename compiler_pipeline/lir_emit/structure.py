@@ -293,6 +293,12 @@ def _reconstruct_function(
             iname = attrs.get('name', '')
             if iname == 'tuple_make':
                 return ir.TupleLit(args, ty)
+            if iname == 'java_integer_api':
+                return ir.Intrinsic(
+                    'java_integer_api',
+                    [ir.Lit(ir.T_STR, attrs.get('api', '')), ir.Lit(ir.T_I32, int(attrs.get('width', 32))), *args],
+                    ty,
+                )
             return ir.Intrinsic(iname, args, ty)
         if op == 'alloc':
             ak = attrs.get('alloc_kind') or ty.kind

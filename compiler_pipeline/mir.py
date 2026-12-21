@@ -790,3 +790,26 @@ def summarize_v2(program, *, loop_blocks=None, external_effects=None, exceptiona
         'ir_version': IR_VERSION_V2,
         'functions': functions,
     }
+
+
+def to_lir(
+    program,
+    *,
+    loop_blocks=None,
+    external_effects=None,
+    exceptional_edges=None,
+    ownership=None,
+    source_contract=None,
+    name='mir_module',
+):
+    """Build scalar-mir-v2 for a program and lift it into a validated umig-lir-v1 module."""
+    from compiler_pipeline import lir
+
+    mir_v2 = summarize_v2(
+        program,
+        loop_blocks=loop_blocks,
+        external_effects=external_effects,
+        exceptional_edges=exceptional_edges,
+        ownership=ownership,
+    )
+    return lir.from_scalar_mir(mir_v2, source_contract=source_contract, name=name)

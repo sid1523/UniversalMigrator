@@ -15,7 +15,11 @@ _CONSTANTS = {'MIN_VALUE', 'MAX_VALUE', 'SIZE', 'BYTES'}
 
 
 class Lowering(ScalarLowering):
-    def program(self, roots):
+    def __init__(self):
+        super().__init__()
+        self.normalized_block = None
+
+    def extract_block(self, roots):
         if len(roots) != 1 or roots[0]['kind'] != 'COMPILATION_UNIT':
             self.fail('expected one compilation unit')
         classes = roots[0]['children']
@@ -30,7 +34,12 @@ class Lowering(ScalarLowering):
                 or set(method['modifiers']) != {'public', 'static'}
                 or [node['kind'] for node in children] != ['PRIMITIVE_TYPE', 'VARIABLE', 'BLOCK']):
             self.fail('expected public static void main(String[])')
-        self.block(children[-1])
+        return children[-1]
+
+    def program(self, roots):
+        block = self.extract_block(roots)
+        self.normalized_block = block
+        self.block(block)
         return self.render()
 
     def print_call(self, node):
@@ -91,23 +100,86 @@ class Lowering(ScalarLowering):
         return self.temporary(self.width(node), value, f'_java_integer_api({name!r}, {width}, {arguments_text})')
 
 
-def translate(source):
-    """Attribute an isolated source snapshot and lower the supported javac tree."""
+def _attribute(source):
     if len(source) > 100_000 or '\\u' in source:
         Lowering.fail('Unicode escapes or source size outside strict subset')
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / 'Source.java'
+        path.write_text(source, encoding='utf-8', newline='')
+        evidence = java_ast(path, trusted=True, source_text=True)
+    status = evidence['status']
+    if status == 'UNAVAILABLE':
+        raise Unsupported('JAVA_FRONTEND_UNAVAILABLE: ' + evidence['reason'])
+    if status != 'JAVA_TYPED_AST':
+        raise Unsupported('JAVA_FRONTEND_REJECTED: ' + evidence['diagnostics'])
+    if len(evidence['nodes']) > 12000:
+        Lowering.fail('compiler tree budget exceeded')
+    return evidence
+
+
+def _verify_java_lir(block_ast, target='python'):
+    from compiler_pipeline.ir_verify import verify_lir_transformation
+    from compiler_pipeline.lir import (
+        contract_for_language,
+        from_managed_scalar_ast,
+        lower_lir_for_target,
+        validate_lir_module,
+    )
+    from compiler_pipeline.memory_model import verify_memory_equivalence
+
+    src_lir = from_managed_scalar_ast(block_ast, language='java', func_name='__main__')
+    validate_lir_module(src_lir)
+    tgt_lir = lower_lir_for_target(src_lir, contract_for_language(target))
+    mem = verify_memory_equivalence(src_lir, tgt_lir)
+    if mem['status'] != 'EQUIVALENT':
+        raise Unsupported('LIR_MEMORY_VERIFICATION_FAILED: ' + mem['status'])
+    ver = verify_lir_transformation(src_lir, tgt_lir, use_smt=False, finite_limit=64)
+    if ver['status'] in ('MISMATCH', 'COUNTEREXAMPLE', 'UNSOUND_LOWERING'):
+        raise Unsupported('LIR_VERIFICATION_FAILED: ' + ver['status'])
+    return src_lir, tgt_lir, mem, ver
+
+
+def lower_to_lir(source):
+    """Attribute an isolated Java source snapshot and lower the strict subset to umig-lir-v1."""
     try:
-        with TemporaryDirectory() as temporary:
-            path = Path(temporary) / 'Source.java'
-            path.write_text(source, encoding='utf-8', newline='')
-            evidence = java_ast(path, trusted=True, source_text=True)
-        status = evidence['status']
-        if status == 'UNAVAILABLE':
-            raise Unsupported('JAVA_FRONTEND_UNAVAILABLE: ' + evidence['reason'])
-        if status != 'JAVA_TYPED_AST':
-            raise Unsupported('JAVA_FRONTEND_REJECTED: ' + evidence['diagnostics'])
-        if len(evidence['nodes']) > 12000:
-            Lowering.fail('compiler tree budget exceeded')
-        return Lowering().program(evidence['tree'])
+        evidence = _attribute(source)
+        lowering = Lowering()
+        lowering.program(evidence['tree'])
+        from compiler_pipeline.lir import from_managed_scalar_ast, validate_lir_module
+
+        lir_mod = from_managed_scalar_ast(lowering.normalized_block, language='java', func_name='__main__')
+        validate_lir_module(lir_mod)
+        return lir_mod
+    except TimeoutExpired as error:
+        raise Unsupported('JAVA_FRONTEND_TIMEOUT: javac attribution exceeded its time limit') from error
+    except RecursionError as error:
+        raise Unsupported('STRICT_JAVA_SUBSET_UNSUPPORTED: nesting limit') from error
+
+
+def translate_to_target(source, target='python'):
+    """Lower strict Java source through umig-lir-v1, verify, and emit target code."""
+    try:
+        evidence = _attribute(source)
+        lowering = Lowering()
+        lowering.program(evidence['tree'])
+        _src_lir, tgt_lir, _mem, _ver = _verify_java_lir(lowering.normalized_block, target=target)
+        from compiler_pipeline.lir_emit import emit_lir
+
+        return emit_lir(tgt_lir, target)
+    except TimeoutExpired as error:
+        raise Unsupported('JAVA_FRONTEND_TIMEOUT: javac attribution exceeded its time limit') from error
+    except RecursionError as error:
+        raise Unsupported('STRICT_JAVA_SUBSET_UNSUPPORTED: nesting limit') from error
+
+
+def translate(source):
+    """Attribute an isolated source snapshot, verify via LIR, and lower the supported javac tree."""
+    try:
+        evidence = _attribute(source)
+        lowering = Lowering()
+        rendered = lowering.program(evidence['tree'])
+        _verify_java_lir(lowering.normalized_block, target='python')
+        return rendered
     except TimeoutExpired as error:
         raise Unsupported('JAVA_FRONTEND_TIMEOUT: javac attribution exceeded its time limit') from error
     except RecursionError as error:

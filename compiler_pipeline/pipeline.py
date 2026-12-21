@@ -73,7 +73,8 @@ def analyze(program, *, loop_blocks=None, include_lir=False):
     if include_lir:
         from compiler_pipeline import lir, memory_model
 
-        passes.append(Pass('lir', ('mir',), lambda p, d: lir.from_scalar_mir(d['mir'])))
+        passes.append(Pass('mir_v2', (), lambda p, _: mir.summarize_v2(p, loop_blocks=loop_blocks)))
+        passes.append(Pass('lir', ('mir_v2',), lambda p, d: lir.from_scalar_mir(d['mir_v2'])))
         passes.append(Pass('memory', ('lir',), lambda p, d: {
             n: memory_model.analyze_lir_memory(fn) for n, fn in d['lir']['functions'].items()
         }))
@@ -87,8 +88,10 @@ def analyze(program, *, loop_blocks=None, include_lir=False):
         'role': 'validated control flow, call graph and intervals for structured native emission',
     }
     if include_lir:
+        mir_v2 = manager.require('mir_v2', program, _digest=program_digest)
         lir_mod = manager.require('lir', program, _digest=program_digest)
         mem = manager.require('memory', program, _digest=program_digest)
+        result['mir_v2'] = mir_v2
         result['lir'] = lir_mod
         result['lir_digest'] = lir_mod['semantic_digest']
         result['memory'] = mem

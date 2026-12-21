@@ -391,6 +391,14 @@ def eval_lir_function(
                         if vals[1] == 0:
                             raise _EvalTrap('exception', 'DIV_BY_ZERO')
                         res = vals[0] // vals[1] if name == 'fdiv' else vals[0] % vals[1]
+                    elif name == 'java_integer_api':
+                        from java_integer_ops import _java_integer_api
+                        try:
+                            res = _java_integer_api(attrs['api'], int(attrs['width']), *vals)
+                        except OverflowError:
+                            raise _EvalTrap('exception', 'JAVA_OVERFLOW')
+                        except ZeroDivisionError:
+                            raise _EvalTrap('exception', 'DIV_BY_ZERO')
                     else:
                         return {'status': 'unsupported', 'error_kind': f'INTRINSIC_{name}', 'value': None, 'steps': steps}
                     if iid is not None:

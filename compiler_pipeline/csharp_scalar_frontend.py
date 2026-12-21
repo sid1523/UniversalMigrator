@@ -45,12 +45,13 @@ class Lowering(ScalarLowering):
         self.methods = {}
         self.lowering_methods = set()
         self.objects = {}
+        self.normalized_block = None
 
     @staticmethod
     def fail(detail):
         raise Unsupported('STRICT_CSHARP_SUBSET_UNSUPPORTED: ' + detail)
 
-    def program(self, tree):
+    def extract_block(self, tree):
         if tree['kind'] != 'CompilationUnit' or tree['has_directives']:
             self.fail('expected a compilation unit without preprocessor directives')
         members = [node for node in tree['children'] if node['kind'] != 'UsingDirective']
@@ -85,7 +86,13 @@ class Lowering(ScalarLowering):
                     or signature[0]['type'] != 'void'):
                 self.fail('expected static void Main with a braced body')
             statements = signature[-1]['children']
-        self.block(self.node('BLOCK', [self.statement_node(node) for node in statements]))
+        return self.node('BLOCK', [self.statement_node(node) for node in statements])
+
+    def program(self, tree):
+        normalized = self.extract_block(tree)
+        self.normalized_block = normalized
+        self.block(normalized)
+        _verify_csharp_lir(normalized, target='python')
         return self.render().replace('# Java fixed-width integer semantics', '# Fixed-width integer semantics', 1)
 
     def collect_method(self, node):
@@ -217,18 +224,78 @@ class Lowering(ScalarLowering):
         self.lines.append(f'print({value.code}{ending})')
 
 
-def translate(source):
+def _attribute(source):
     if len(source) > 100_000:
         Lowering.fail('source size outside strict subset')
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / 'Program.cs'
+        path.write_text(source, encoding='utf-8', newline='')
+        evidence = csharp_ast(path, trusted=True, executable=True)
+    if evidence['status'] == 'UNAVAILABLE':
+        raise Unsupported('CSHARP_FRONTEND_UNAVAILABLE: ' + evidence['reason'])
+    if evidence['status'] != 'CSHARP_TYPED_AST':
+        raise Unsupported('CSHARP_FRONTEND_REJECTED: ' + evidence['diagnostics'])
+    return evidence
+
+
+def _verify_csharp_lir(block_ast, target='python'):
+    from compiler_pipeline.ir_verify import verify_lir_transformation
+    from compiler_pipeline.lir import (
+        contract_for_language,
+        from_managed_scalar_ast,
+        lower_lir_for_target,
+        validate_lir_module,
+    )
+    from compiler_pipeline.memory_model import verify_memory_equivalence
+
+    src_lir = from_managed_scalar_ast(block_ast, language='csharp', func_name='__main__')
+    validate_lir_module(src_lir)
+    tgt_lir = lower_lir_for_target(src_lir, contract_for_language(target))
+    mem = verify_memory_equivalence(src_lir, tgt_lir)
+    if mem['status'] != 'EQUIVALENT':
+        raise Unsupported('LIR_MEMORY_VERIFICATION_FAILED: ' + mem['status'])
+    ver = verify_lir_transformation(src_lir, tgt_lir, use_smt=False, finite_limit=64)
+    if ver['status'] in ('MISMATCH', 'COUNTEREXAMPLE', 'UNSOUND_LOWERING'):
+        raise Unsupported('LIR_VERIFICATION_FAILED: ' + ver['status'])
+    return src_lir, tgt_lir, mem, ver
+
+
+def lower_to_lir(source):
+    """Attribute an isolated C# source snapshot and lower the strict subset to umig-lir-v1."""
     try:
-        with TemporaryDirectory() as temporary:
-            path = Path(temporary) / 'Program.cs'
-            path.write_text(source, encoding='utf-8', newline='')
-            evidence = csharp_ast(path, trusted=True, executable=True)
-        if evidence['status'] == 'UNAVAILABLE':
-            raise Unsupported('CSHARP_FRONTEND_UNAVAILABLE: ' + evidence['reason'])
-        if evidence['status'] != 'CSHARP_TYPED_AST':
-            raise Unsupported('CSHARP_FRONTEND_REJECTED: ' + evidence['diagnostics'])
+        evidence = _attribute(source)
+        lowering = Lowering()
+        lowering.program(evidence['tree'])
+        from compiler_pipeline.lir import from_managed_scalar_ast, validate_lir_module
+
+        lir_mod = from_managed_scalar_ast(lowering.normalized_block, language='csharp', func_name='__main__')
+        validate_lir_module(lir_mod)
+        return lir_mod
+    except TimeoutExpired as error:
+        raise Unsupported('CSHARP_FRONTEND_TIMEOUT: Roslyn attribution exceeded its time limit') from error
+    except RecursionError as error:
+        raise Unsupported('STRICT_CSHARP_SUBSET_UNSUPPORTED: nesting limit') from error
+
+
+def translate_to_target(source, target='python'):
+    """Lower strict C# source through umig-lir-v1, verify, and emit target code."""
+    try:
+        evidence = _attribute(source)
+        lowering = Lowering()
+        lowering.program(evidence['tree'])
+        _src_lir, tgt_lir, _mem, _ver = _verify_csharp_lir(lowering.normalized_block, target=target)
+        from compiler_pipeline.lir_emit import emit_lir
+
+        return emit_lir(tgt_lir, target)
+    except TimeoutExpired as error:
+        raise Unsupported('CSHARP_FRONTEND_TIMEOUT: Roslyn attribution exceeded its time limit') from error
+    except RecursionError as error:
+        raise Unsupported('STRICT_CSHARP_SUBSET_UNSUPPORTED: nesting limit') from error
+
+
+def translate(source):
+    try:
+        evidence = _attribute(source)
         return Lowering().program(evidence['tree'])
     except TimeoutExpired as error:
         raise Unsupported('CSHARP_FRONTEND_TIMEOUT: Roslyn attribution exceeded its time limit') from error

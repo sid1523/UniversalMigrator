@@ -156,9 +156,11 @@ class PythonEmitter(BaseUIREmitter):
     def __init__(self) -> None:
         self.in_struct: str | None = None
         self.source_lang: str = ""
+        self._uses_java_integer_api: bool = False
 
     def emit(self, mod: UIRModule, *, include_main: bool = True) -> str:
         self.source_lang = mod.source_lang
+        self._uses_java_integer_api = False
         lines: list[str] = [PY_RUNTIME]
         for enum in mod.enums:
             lines.append(f"class {self.id(enum.name)}:")
@@ -189,6 +191,10 @@ class PythonEmitter(BaseUIREmitter):
             lines.append('if __name__ == "__main__":')
             lines.append("    main()")
             lines.append("")
+
+        if self._uses_java_integer_api:
+            from java_integer_ops import runtime_source
+            lines.insert(1, runtime_source())
 
         return "\n".join(lines)
 
@@ -693,6 +699,9 @@ class PythonEmitter(BaseUIREmitter):
     def emit_intrinsic(self, e: Intrinsic) -> str:
         n = e.name
         a = [self.expr(x) for x in e.args]
+        if n == "java_integer_api":
+            self._uses_java_integer_api = True
+            return f"_java_integer_api({', '.join(a)})"
         if n == "int_from_bytes":
             order = "little" if e.args[1].value else "big"
             return f"int.from_bytes({a[0]}, {order!r})"

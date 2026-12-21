@@ -2138,23 +2138,51 @@ def from_managed_scalar_ast(
     contract = contract_for_language(language)
     raw_blocks: dict[str, _RawBlock] = {}
     var_types: dict[str, dict[str, Any]] = {}
+    scope_stack: list[dict[str, str]] = [{}]
     tmp = 0
+    scope_counter = 0
 
     def new_block() -> str:
         b = f'b{len(raw_blocks)}'
         raw_blocks[b] = _RawBlock(b)
         return b
 
-    def fresh() -> str:
+    def fresh(prefix: str = '_j') -> str:
         nonlocal tmp
         tmp += 1
-        return f'_j{tmp}'
+        return f'{prefix}{tmp}'
+
+    def resolve_var(name: str) -> str:
+        for frame in reversed(scope_stack):
+            if name in frame:
+                return frame[name]
+        return name
+
+    def declare_var(name: str, vt: dict[str, Any]) -> str:
+        nonlocal scope_counter
+        if name in var_types:
+            scope_counter += 1
+            scoped = f'{name}__s{scope_counter}'
+        else:
+            scoped = name
+        scope_stack[-1][name] = scoped
+        var_types[scoped] = vt
+        return scoped
 
     def mtype(node: dict[str, Any]) -> dict[str, Any]:
         tname = node.get('type', 'int')
         if tname not in _MANAGED_TYPES:
             raise core.SemanticError('LIR_INVALID', f'unsupported managed scalar type: {tname!r}')
         return scalar_type(_MANAGED_TYPES[tname])
+
+    def _is_java_static_member(node: dict[str, Any], owner: str) -> bool:
+        children = node.get('children', [])
+        return (
+            node.get('kind') == 'MEMBER_SELECT'
+            and len(children) == 1
+            and children[0].get('binding_kind') == 'CLASS'
+            and children[0].get('type') == 'java.lang.' + owner
+        )
 
     def lower_expr(node: dict[str, Any], cur: str) -> tuple[str, str]:
         kind = node['kind']
@@ -2165,7 +2193,44 @@ def from_managed_scalar_ast(
             raw_blocks[cur].instructions.append(make_inst(dst, 'const', mtype(node), (), {'value': val}))
             return dst, cur
         if kind == 'IDENTIFIER':
-            return f'$var:{node["name"]}', cur
+            return f'$var:{resolve_var(node["name"])}', cur
+        if kind == 'MEMBER_SELECT' and node.get('name') in ('MIN_VALUE', 'MAX_VALUE', 'SIZE', 'BYTES'):
+            for owner, width in (('Integer', 32), ('Long', 64)):
+                if _is_java_static_member(node, owner):
+                    half = 1 << (width - 1)
+                    vals = {
+                        'MIN_VALUE': -half,
+                        'MAX_VALUE': half - 1,
+                        'SIZE': width,
+                        'BYTES': width // 8,
+                    }
+                    dst = fresh()
+                    raw_blocks[cur].instructions.append(make_inst(dst, 'const', mtype(node), (), {'value': vals[node['name']]}))
+                    return dst, cur
+            raise core.SemanticError('LIR_INVALID', f'unsupported managed member select: {node.get("name")!r}')
+        if kind == 'METHOD_INVOCATION' and language == 'java' and children:
+            method, *arguments = children
+            owner = next((name for name in ('Math', 'Integer', 'Long') if _is_java_static_member(method, name)), None)
+            if owner is not None:
+                from java_integer_ops import BOX_ARITIES, MATH_ARITIES
+                arities = MATH_ARITIES if owner == 'Math' else BOX_ARITIES
+                mname = method.get('name', '')
+                sel = node.get('selected_type', '')
+                params = [p for p in sel.partition(')')[0].removeprefix('(').split(',') if p]
+                if len(arguments) != arities.get(mname) or any(p not in ('int', 'long') for p in params):
+                    raise core.SemanticError('LIR_INVALID', f'unsupported Java integer call: {node.get("signature", mname)!r}')
+                arg_ids = []
+                for arg in arguments:
+                    aid, cur = lower_expr(arg, cur)
+                    arg_ids.append(aid)
+                width = 32 if mname == 'toIntExact' else max(32 if p == 'int' else 64 for p in params)
+                dst = fresh()
+                raw_blocks[cur].instructions.append(make_inst(
+                    dst, 'intrinsic', mtype(node), arg_ids,
+                    {'name': 'java_integer_api', 'api': mname, 'width': width},
+                ))
+                return dst, cur
+            raise core.SemanticError('LIR_INVALID', f'unsupported managed method invocation: {node.get("signature", "")!r}')
         if kind in ('PARENTHESIZED', 'UNARY_PLUS'):
             return lower_expr(children[0], cur)
         if kind in ('UNARY_MINUS', 'BITWISE_COMPLEMENT', 'LOGICAL_COMPLEMENT'):
@@ -2179,6 +2244,28 @@ def from_managed_scalar_ast(
             dst = fresh()
             raw_blocks[cur].instructions.append(make_inst(dst, 'cast', mtype(node), [val_id], {'checked': False}))
             return dst, cur
+        if kind in ('CONDITIONAL_AND', 'CONDITIONAL_OR'):
+            sc_op = '&&' if kind == 'CONDITIONAL_AND' else '||'
+            left, cur = lower_expr(children[0], cur)
+            rhs_b, short_b, join_b = new_block(), new_block(), new_block()
+            tv = fresh('sc_')
+            res_ty = scalar_type('bool')
+            var_types[tv] = res_ty
+            sc_attrs = {
+                'short_circuit': sc_op, 'result_var': tv,
+                'join_block': join_b, 'short_block': short_b, 'rhs_block': rhs_b,
+            }
+            if sc_op == '&&':
+                raw_blocks[cur].terminator = {'kind': 'branch', 'targets': [rhs_b, short_b], 'exceptional_targets': [], 'value': left, 'attrs': sc_attrs}
+                raw_blocks[short_b].instructions.append(make_inst(f'$var:{tv}', 'const', res_ty, (), {'value': False}))
+            else:
+                raw_blocks[cur].terminator = {'kind': 'branch', 'targets': [short_b, rhs_b], 'exceptional_targets': [], 'value': left, 'attrs': sc_attrs}
+                raw_blocks[short_b].instructions.append(make_inst(f'$var:{tv}', 'const', res_ty, (), {'value': True}))
+            raw_blocks[short_b].terminator = {'kind': 'jump', 'targets': [join_b], 'exceptional_targets': [], 'value': None, 'attrs': {}}
+            right, rhs_end = lower_expr(children[1], rhs_b)
+            raw_blocks[rhs_end].instructions.append(make_inst(f'$var:{tv}', 'copy', res_ty, [right]))
+            raw_blocks[rhs_end].terminator = {'kind': 'jump', 'targets': [join_b], 'exceptional_targets': [], 'value': None, 'attrs': {}}
+            return f'$var:{tv}', join_b
         if kind in _MANAGED_BINOPS:
             op = _MANAGED_BINOPS[kind]
             l_id, cur = lower_expr(children[0], cur)
@@ -2198,10 +2285,13 @@ def from_managed_scalar_ast(
         if kind == 'CONDITIONAL_EXPRESSION':
             c_id, cur = lower_expr(children[0], cur)
             y_b, n_b, j_b = new_block(), new_block(), new_block()
-            tv = fresh()
+            tv = fresh('ter_')
             vt = mtype(node)
             var_types[tv] = vt
-            raw_blocks[cur].terminator = {'kind': 'branch', 'targets': [y_b, n_b], 'exceptional_targets': [], 'value': c_id, 'attrs': {}}
+            raw_blocks[cur].terminator = {
+                'kind': 'branch', 'targets': [y_b, n_b], 'exceptional_targets': [], 'value': c_id,
+                'attrs': {'ternary': True, 'result_var': tv, 'join_block': j_b},
+            }
             yv, ye = lower_expr(children[1], y_b)
             raw_blocks[ye].instructions.append(make_inst(f'$var:{tv}', 'copy', vt, [yv]))
             raw_blocks[ye].terminator = {'kind': 'jump', 'targets': [j_b], 'exceptional_targets': [], 'value': None, 'attrs': {}}
@@ -2215,47 +2305,60 @@ def from_managed_scalar_ast(
         kind = node['kind']
         children = node.get('children', [])
         if kind == 'BLOCK':
-            for child in children:
-                cur = lower_stmt(child, cur)
+            scope_stack.append({})
+            try:
+                for child in children:
+                    cur = lower_stmt(child, cur)
+            finally:
+                scope_stack.pop()
             return cur
         if kind == 'VARIABLE':
             parts = [c for c in children if c['kind'] != 'MODIFIERS']
             vt = mtype(node)
-            var_types[node['name']] = vt
             val_id, cur = lower_expr(parts[-1], cur)
-            raw_blocks[cur].instructions.append(make_inst(f'$var:{node["name"]}', 'copy', vt, [val_id]))
+            vname = declare_var(node['name'], vt)
+            raw_blocks[cur].instructions.append(make_inst(f'$var:{vname}', 'copy', vt, [val_id], {'decl': True, 'had_init': True}))
             return cur
         if kind == 'EXPRESSION_STATEMENT':
             expr = children[0]
             ek = expr['kind']
             ech = expr.get('children', [])
             if ek == 'METHOD_INVOCATION':
+                if ech and ech[0].get('kind') == 'MEMBER_SELECT':
+                    mname = ech[0].get('name', 'println')
+                    arg_nodes = ech[1:]
+                else:
+                    mname = expr.get('name', 'WriteLine')
+                    arg_nodes = ech
                 args = []
-                for arg in ech:
-                    if arg.get('kind') in ('INT_LITERAL', 'LONG_LITERAL', 'BOOLEAN_LITERAL', 'IDENTIFIER', *_MANAGED_BINOPS):
-                        aid, cur = lower_expr(arg, cur)
-                        args.append(aid)
-                raw_blocks[cur].instructions.append(make_inst(None, 'print', scalar_type('void'), args, {'newline': True, 'stderr': False, 'sep': ''}))
+                for arg in arg_nodes:
+                    aid, cur = lower_expr(arg, cur)
+                    args.append(aid)
+                newline = mname in ('println', 'WriteLine')
+                raw_blocks[cur].instructions.append(make_inst(
+                    None, 'print', scalar_type('void'), args,
+                    {'newline': newline, 'stderr': False, 'sep': ''},
+                ))
                 return cur
             if ek == 'ASSIGNMENT':
-                name = ech[0]['name']
+                vname = resolve_var(ech[0]['name'])
                 val_id, cur = lower_expr(ech[1], cur)
-                raw_blocks[cur].instructions.append(make_inst(f'$var:{name}', 'copy', var_types[name], [val_id]))
+                raw_blocks[cur].instructions.append(make_inst(f'$var:{vname}', 'copy', var_types[vname], [val_id]))
                 return cur
             op_key = 'PLUS' if ek in ('PREFIX_INCREMENT', 'POSTFIX_INCREMENT') else (
                 'MINUS' if ek in ('PREFIX_DECREMENT', 'POSTFIX_DECREMENT') else ek.removesuffix('_ASSIGNMENT')
             )
             if op_key in _MANAGED_BINOPS:
-                name = ech[0]['name']
-                vt = var_types[name]
+                vname = resolve_var(ech[0]['name'])
+                vt = var_types[vname]
                 if len(ech) == 2:
                     rhs, cur = lower_expr(ech[1], cur)
                 else:
                     rhs = fresh()
                     raw_blocks[cur].instructions.append(make_inst(rhs, 'const', vt, (), {'value': 1}))
                 res = fresh()
-                raw_blocks[cur].instructions.append(make_inst(res, 'binop', vt, [f'$var:{name}', rhs], {'operator': _MANAGED_BINOPS[op_key], 'overflow': contract['signed_overflow']}))
-                raw_blocks[cur].instructions.append(make_inst(f'$var:{name}', 'copy', vt, [res]))
+                raw_blocks[cur].instructions.append(make_inst(res, 'binop', vt, [f'$var:{vname}', rhs], {'operator': _MANAGED_BINOPS[op_key], 'overflow': contract['signed_overflow']}))
+                raw_blocks[cur].instructions.append(make_inst(f'$var:{vname}', 'copy', vt, [res]))
                 return cur
             raise core.SemanticError('LIR_INVALID', f'unsupported managed expr statement: {ek!r}')
         if kind == 'IF':
@@ -2271,7 +2374,7 @@ def from_managed_scalar_ast(
             h_b, b_b, d_b = new_block(), new_block(), new_block()
             raw_blocks[cur].terminator = {'kind': 'jump', 'targets': [h_b], 'exceptional_targets': [], 'value': None, 'attrs': {}}
             cond, he = lower_expr(children[0], h_b)
-            raw_blocks[he].terminator = {'kind': 'branch', 'targets': [b_b, d_b], 'exceptional_targets': [], 'value': cond, 'attrs': {}}
+            raw_blocks[he].terminator = {'kind': 'branch', 'targets': [b_b, d_b], 'exceptional_targets': [], 'value': cond, 'attrs': {'loop_kind': 'while'}}
             be = lower_stmt(children[1], b_b)
             raw_blocks[be].terminator = {'kind': 'jump', 'targets': [h_b], 'exceptional_targets': [], 'value': None, 'attrs': {}}
             return d_b
