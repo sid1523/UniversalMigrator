@@ -22,7 +22,8 @@ jobs:
             export XDG_RUNTIME_DIR HOME
             python -m pytest -ra --junitxml=ci-results/linux.xml \
               --cov=. --cov-report=json:ci-results/coverage.json
-            python ci/test_report.py ci-results/linux.xml --max-skips 5
+            python ci/test_report.py ci-results/linux.xml --max-skips 5 --require-zero-tool-skips
+            python ci/uir_bounds.py --sanitize
             python ci/uir_matrix.py --require-all -o ci-results/uir-matrix.json
           '
       - name: Wheel build and installed CLI smoke check
@@ -30,20 +31,25 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/engine:ro" umig-ci sh -ec '
             work=$(mktemp -d)
             export HOME="$work"
-            mkdir "$work/src"
+            mkdir "$work/src" "$work/dist"
             cp -R *.py pyproject.toml README.md LICENSE adapter_catalogs compiler_pipeline repository_engine universal_migrator "$work/src"
             cd "$work"
-            python -m pip install --no-index --no-build-isolation --no-deps --target "$work/site" ./src
-            export PYTHONPATH="$work/site"
-            "$work/site/bin/umig" --version
-            "$work/site/bin/umig" --help >/dev/null
-            "$work/site/bin/umig" repository --help >/dev/null
-            python -c "import importlib.resources as r; assert (r.files(\"adapter_catalogs\") / \"library_rules.json\").is_file(); assert (r.files(\"compiler_pipeline\") / \"JavaAst.java\").is_file(); assert (r.files(\"compiler_pipeline\") / \"RoslynAst.cs\").is_file()"
+            python -m pip wheel --no-index --no-build-isolation --no-deps -w "$work/dist" ./src
+            python -m venv "$work/venv"
+            "$work/venv/bin/python" -m pip install --no-index --no-deps "$work/dist"/*.whl
+            "$work/venv/bin/umig" --version
+            "$work/venv/bin/umig" --help >/dev/null
+            "$work/venv/bin/umig" repository --help >/dev/null
+            "$work/venv/bin/python" -c "import importlib.resources as r; from universal_migrator.assess import _load_gap_descriptions; assert \"production_target_selection\" in _load_gap_descriptions(); assert (r.files(\"adapter_catalogs\") / \"library_rules.json\").is_file(); assert (r.files(\"compiler_pipeline\") / \"JavaAst.java\").is_file(); assert (r.files(\"compiler_pipeline\") / \"RoslynAst.cs\").is_file(); assert (r.files(\"universal_migrator.uir\") / \"MathProbe.java\").is_file(); assert (r.files(\"universal_migrator.uir.frontends\") / \"ecma.cjs\").is_file()"
             echo "function twice(x: number) { return x * 2; } console.log(twice(21));" > sample.ts
-            "$work/site/bin/umig" universal sample.ts --to python --check -o sample.py
+            "$work/venv/bin/umig" universal sample.ts --to python --check -o sample.py
             test "$(python sample.py)" = 42
+            printf "from math import degrees\nprint(degrees(3.141592653589793))\n" > angles.py
+            "$work/venv/bin/umig" universal angles.py --to java --check -o Main.java --report angles.json
+            grep -q "Math.toDegrees" Main.java
           '
       - name: Check changed-line coverage
+        shell: bash
         if: always() && github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -64,30 +70,119 @@ jobs:
       matrix:
         os: [windows-2025, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065b
         with:
           python-version: '3.13'
-      - run: python -m pip install -r ci/requirements.txt
-      - name: Windows MinGW suite
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install TypeScript compiler
+        run: npm install -g typescript
+      - name: Ensure LLVM/Clang toolchain (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          gcc --version
-          python -m pytest -ra --junitxml=host.xml
-          python ci/test_report.py host.xml --max-skips 130
-      - name: macOS smoke suite
+          $llvmBin = 'C:\Program Files\LLVM\bin'
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            if (-not (Test-Path "$llvmBin\clang.exe")) {
+              choco install llvm --no-progress -y
+            }
+            if (Test-Path "$llvmBin\clang.exe") {
+              Add-Content -Path $env:GITHUB_PATH -Value $llvmBin
+              $env:PATH = "$llvmBin;$env:PATH"
+            }
+          }
+          foreach ($tool in @('gcc','g++','clang','clang++','ld.lld','dotnet','javac','java','rustc','cmake','ninja','node','tsc')) {
+            if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+              Write-Error "Required toolchain binary missing on Windows runner: $tool"
+            }
+          }
+      - name: Ensure LLVM/Clang toolchain (macOS)
         if: runner.os == 'macOS'
+        shell: bash
         run: |
-          python -m pytest -ra --junitxml=host.xml test_migrator.py test_mir_properties.py test_release_regressions.py test_certificate.py
-          python ci/test_report.py host.xml --max-skips 15
+          brew install llvm cmake ninja pkg-config json-c
+          LLVM_BIN="$(brew --prefix llvm)/bin"
+          echo "$LLVM_BIN" >> "$GITHUB_PATH"
+          export PATH="$LLVM_BIN:$PATH"
+          for tool in clang clang++ gcc g++ dotnet javac java rustc cmake ninja node tsc; do
+            command -v "$tool" >/dev/null || { echo "Required toolchain binary missing on macOS runner: $tool" >&2; exit 1; }
+          done
+      - run: python -m pip install 'setuptools>=75' wheel -r ci/requirements.txt
+      - name: Windows full toolchain suite
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force ci-results | Out-Null
+          gcc --version
+          clang --version
+          dotnet --version
+          javac -version
+          python -m pytest -ra --junitxml=ci-results/windows.xml
+          python ci/test_report.py ci-results/windows.xml --max-skips 35 --require-zero-tool-skips
+          python ci/uir_bounds.py
+          python ci/uir_matrix.py --require-all -o ci-results/windows-uir-matrix.json
+          $work = Join-Path $env:TEMP ("umig-wheel-" + [guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Force "$work\src", "$work\dist" | Out-Null
+          Copy-Item -Recurse *.py, pyproject.toml, README.md, LICENSE, adapter_catalogs, compiler_pipeline, repository_engine, universal_migrator "$work\src"
+          Push-Location $work
+          try {
+            python -m pip wheel --no-index --no-build-isolation --no-deps -w "$work\dist" .\src
+            $whl = Get-ChildItem "$work\dist\*.whl" | Select-Object -First 1 -ExpandProperty FullName
+            python -m venv "$work\venv"
+            & "$work\venv\Scripts\python.exe" -m pip install --no-index --no-deps $whl
+            & "$work\venv\Scripts\umig.exe" --version
+            & "$work\venv\Scripts\umig.exe" --help | Out-Null
+            & "$work\venv\Scripts\umig.exe" repository --help | Out-Null
+            & "$work\venv\Scripts\python.exe" -c "from universal_migrator.assess import _load_gap_descriptions; assert 'production_target_selection' in _load_gap_descriptions()"
+            Set-Content -Path sample.ts -Value 'function twice(x: number) { return x * 2; } console.log(twice(21));' -Encoding utf8
+            & "$work\venv\Scripts\umig.exe" universal sample.ts --to python --check -o sample.py
+            if ((& python sample.py).Trim() -ne '42') { throw 'unexpected TS->Python output' }
+          } finally {
+            Pop-Location
+            Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+          }
+      - name: macOS full toolchain suite
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p ci-results
+          clang --version
+          dotnet --version
+          javac -version
+          python -m pytest -ra --junitxml=ci-results/macos.xml
+          python ci/test_report.py ci-results/macos.xml --max-skips 25 --require-zero-tool-skips
+          python ci/uir_bounds.py
+          python ci/uir_matrix.py --require-all -o ci-results/macos-uir-matrix.json
+          work=$(mktemp -d)
+          mkdir -p "$work/src" "$work/dist"
+          cp -R *.py pyproject.toml README.md LICENSE adapter_catalogs compiler_pipeline repository_engine universal_migrator "$work/src"
+          cd "$work"
+          python -m pip wheel --no-index --no-build-isolation --no-deps -w "$work/dist" ./src
+          python -m venv "$work/venv"
+          "$work/venv/bin/python" -m pip install --no-index --no-deps "$work/dist"/*.whl
+          "$work/venv/bin/umig" --version
+          "$work/venv/bin/umig" --help >/dev/null
+          "$work/venv/bin/umig" repository --help >/dev/null
+          "$work/venv/bin/python" -c "from universal_migrator.assess import _load_gap_descriptions; assert 'production_target_selection' in _load_gap_descriptions()"
+          echo "function twice(x: number) { return x * 2; } console.log(twice(21));" > sample.ts
+          "$work/venv/bin/umig" universal sample.ts --to python --check -o sample.py
+          test "$(python sample.py)" = 42
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: ${{ matrix.os }}-test-report
-          path: host.xml
+          name: ${{ matrix.os }}-test-reports
+          path: ci-results/
   lint:
     runs-on: ubuntu-24.04
     steps:
@@ -95,8 +190,9 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065b
         with:
           python-version: '3.13'
-      - run: python -m pip install -r ci/requirements.txt ruff==0.16.1 pyright==1.1.408
+      - run: python -m pip install 'setuptools>=75' wheel -r ci/requirements.txt ruff==0.16.1 pyright==1.1.408
       - run: ruff check --select E9,F
+      - run: python ci/freeze_check.py
       - name: Extended Ruff diagnostics
         continue-on-error: true
         run: ruff check --select ALL --ignore COM812,D206,D300,E111,E114,E117,E501,ISC001,ISC002,Q000,Q001,Q002,Q003,W191 compiler_pipeline repository_engine universal_migrator adapter_catalogs
