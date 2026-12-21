@@ -66,12 +66,14 @@ def eval_lir_function(
     *,
     max_steps: int = 10000,
     callees: dict[str, dict[str, Any]] | None = None,
+    _heap: dict[str, dict[str, Any]] | None = None,
+    _mutations: list[tuple[str, str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Deterministically execute a umig-lir-v1 function under its exact SemanticContract."""
     contract = fn['contract']
     env: dict[str, Any] = {}
-    heap: dict[str, dict[str, Any]] = {}
-    site_seq = 0
+    heap: dict[str, dict[str, Any]] = _heap if _heap is not None else {}
+    site_seq = len(heap)
 
     def new_obj_id(site: str) -> str:
         nonlocal site_seq
@@ -91,7 +93,7 @@ def eval_lir_function(
             env[p['id']] = val
 
     moved_vars: set[str] = set()
-    observable_mutations: list[tuple[str, str, Any]] = []
+    observable_mutations: list[tuple[str, str, Any]] = _mutations if _mutations is not None else []
     cur = fn['entry']
     prev: str | None = None
     steps = 0
@@ -207,7 +209,16 @@ def eval_lir_function(
                         if st != 'ok':
                             raise _EvalTrap(st, res)
                     elif bop == 'add':
-                        res = a + b
+                        if isinstance(a, str) or isinstance(b, str):
+                            def _js_str(val: Any) -> str:
+                                if isinstance(val, bool):
+                                    return 'true' if val else 'false'
+                                if val is None:
+                                    return 'null'
+                                return str(val)
+                            res = f'{_js_str(a)}{_js_str(b)}'
+                        else:
+                            res = a + b
                     elif bop == 'sub':
                         res = a - b
                     elif bop == 'mul':
@@ -385,7 +396,12 @@ def eval_lir_function(
                 elif op == 'call':
                     callee_name = attrs.get('callee', '')
                     if callees and callee_name in callees:
-                        cres = eval_lir_function(callees[callee_name], [env[a] for a in iargs], max_steps=max_steps - steps, callees=callees)
+                        cres = eval_lir_function(
+                            callees[callee_name], [env[a] for a in iargs],
+                            max_steps=max_steps - steps, callees=callees,
+                            _heap=heap, _mutations=observable_mutations,
+                        )
+                        steps += cres.get('steps', 0)
                         if cres['status'] != 'ok':
                             return cres
                         if iid is not None:
@@ -904,7 +920,7 @@ def _verify_function_pair(
             }
         s_mut = sr.get('observable_mutations', [])
         t_mut = tr.get('observable_mutations', [])
-        if tfn['contract']['memory_management'] == 'gc':
+        if sfn['contract']['memory_management'] == 'gc' or tfn['contract']['memory_management'] == 'gc':
             s_mut = [m for m in s_mut if m[1] != 'dealloc']
             t_mut = [m for m in t_mut if m[1] != 'dealloc']
         if s_mut != t_mut:

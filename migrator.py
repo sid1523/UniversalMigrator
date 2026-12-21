@@ -140,7 +140,9 @@ def _translate_legacy_uncached(source, source_lang, target, *, optimize_ir=True,
 
 
 def translate_legacy(source, source_lang, target, *, optimize_ir=True, rich=False, advanced=False, scalar=False, tasks=False, use_cache=True):
-    """Explicit compatibility API: portable checked-64 model; not source-equivalent."""
+    """Deprecated compatibility API: portable checked-64 model; not source-equivalent."""
+    import warnings
+    warnings.warn("legacy portable translation is deprecated; use umig universal / LIR instead", DeprecationWarning, stacklevel=2)
     if source_lang not in LANGS or target not in LANGS:
         raise Unsupported('unknown language')
     if sum((rich, advanced, scalar, tasks)) > 1:
@@ -230,7 +232,7 @@ def main(argv=None):
     p.add_argument('--universal', action='store_true',
                    help='use the Unified IR (UIR) engine, including javascript and typescript')
     p.add_argument('--legacy-portable', action='store_true',
-                   help='explicitly opt into unverified legacy translation semantics')
+                   help='(deprecated) explicitly opt into unverified legacy translation semantics')
     p.add_argument('--no-opt', action='store_true', help='disable scalar IR optimization')
     p.add_argument('--entry', help='entry module or relative source path for --discover')
     p.add_argument('--unit', action='append', default=[], help='project-relative source file in the discovered build target')
@@ -244,7 +246,7 @@ def main(argv=None):
         if a.universal and a.legacy_portable:
             raise Unsupported('cannot combine --universal and --legacy-portable')
         if a.legacy_portable:
-            print('warning: legacy portable semantics; source equivalence is not established', file=sys.stderr)
+            print('warning: --legacy-portable is deprecated; source equivalence is not established', file=sys.stderr)
         elif a.universal:
             if any((a.scalar, a.rich, a.advanced, a.project, a.workspace, a.discover, a.csharp_tasks,
                     a.cxx_port, a.cython, a.cython_package, a.cython_script)):

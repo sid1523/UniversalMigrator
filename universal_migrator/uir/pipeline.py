@@ -16,6 +16,7 @@ from universal_migrator.uir.check import check_target
 from universal_migrator.uir.discovery import jdk_key
 from universal_migrator.cache import TRANSLATION_CACHE, content_digest
 from universal_migrator.uir.closure import prune_to_exports, validate_project_calls
+from universal_migrator.uir.disposition import enforce_dispositions, summarize_dispositions
 from universal_migrator.uir.emitters import EMITTERS, emit_target
 from universal_migrator.uir.frontends import parse_to_uir
 from universal_migrator.uir.nodes import UIRModule, UIRStmt
@@ -81,6 +82,7 @@ def merge_modules(modules: list[UIRModule], name: str, source_lang: str) -> UIRM
     for m in modules:
         merged.source_files.extend(m.source_files)
         merged.resolutions.extend(m.resolutions)
+        merged.dispositions.extend(m.dispositions)
         _merge_unique(merged.constants, seen_consts, m.constants, "constant")
         _merge_unique(merged.enums, seen_enums, m.enums, "enum")
         _merge_unique(merged.structs, seen_structs, m.structs, "struct")
@@ -96,6 +98,7 @@ def merge_modules(modules: list[UIRModule], name: str, source_lang: str) -> UIRM
 
 def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, linked=False,
             allow_corrections=False, contracts=None, verify_lir=False) -> str:
+    enforce_dispositions(mod.dispositions, allow_partial=False)
     if not allow_corrections:
         for record in mod.resolutions:
             if record["method"] == "identifier_correction":
@@ -529,6 +532,8 @@ def migrate_repository(
             if check:
                 rec["check"] = check_target(code, target_lang, library=not (include_main and mod.main_body))
             rec["resolutions"] = mod.resolutions
+            rec["dispositions"] = mod.dispositions
+            rec["disposition_summary"] = summarize_dispositions(mod.dispositions)
             rec["source_digest"] = digests[src_file.as_posix()]
             payload = code.encode("utf-8")
             rec["output_digest"] = hashlib.sha256(payload).hexdigest()
@@ -696,6 +701,8 @@ def main(argv: list[str] | None = None) -> int:
                 "exports": a.exports,
                 "check": validation,
                 "resolutions": mod.resolutions,
+                "dispositions": mod.dispositions,
+                "disposition_summary": summarize_dispositions(mod.dispositions),
                 "source_files": sorted(source_digests),
                 "source_digests": source_digests,
                 "defines": defines,

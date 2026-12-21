@@ -198,8 +198,10 @@ class RustFrontend(BraceBaseParser):
         return None
 
     def parse(self) -> UIRModule:
+        self._dispositions: list[dict[str, str]] = []
         mod = UIRModule(name=self.module_name, source_lang="rust")
         self._parse_items(mod)
+        mod.dispositions.extend(self._dispositions)
         return mod
 
     def _parse_items(self, mod: UIRModule, end_tok: str = "<eof>") -> None:
@@ -212,12 +214,24 @@ class RustFrontend(BraceBaseParser):
             tok = self.peek()
             if is_cfg_test:
                 # Skip #[cfg(test)] item cleanly!
+                self._dispositions.append({
+                    "status": "retained",
+                    "kind": "cfg_test_item",
+                    "location": f"{self.module_name}:L{getattr(self.tokens[self.i], 'line', 0) if self.i < len(self.tokens) else 0}",
+                    "detail": tok,
+                })
                 self._skip_item()
                 continue
             if tok == "macro_rules" and self.peek(1) == "!":
+                m_line = getattr(self.tokens[self.i], "line", 0) if self.i < len(self.tokens) else 0
                 self.pop(); self.pop()
-                if self.peek_kind() == "IDENT":
-                    self.pop()
+                m_name = self.pop().text if self.peek_kind() == "IDENT" else "<anon>"
+                self._dispositions.append({
+                    "status": "retained",
+                    "kind": "macro_rules",
+                    "location": f"{self.module_name}:L{m_line}",
+                    "detail": m_name,
+                })
                 self._skip_macro_body()
                 continue
             if self.peek_kind() == "IDENT" and self.peek(1) == "!":
@@ -428,7 +442,14 @@ class RustFrontend(BraceBaseParser):
                     self.pop()
                 self.take(";")
             elif self.peek_kind() == "IDENT" and self.peek(1) == "!":
-                self.pop(); self.pop()
+                m_tok = self.pop()
+                self.pop()
+                self._dispositions.append({
+                    "status": "rejected",
+                    "kind": "macro_invocation",
+                    "location": f"{self.module_name}:L{getattr(m_tok, 'line', 0)}",
+                    "detail": f"{m_tok.text}!",
+                })
                 self._skip_macro_body()
             else:
                 self.pop()
@@ -517,7 +538,14 @@ class RustFrontend(BraceBaseParser):
                 self.take(";")
                 stmts.append(Print(args=_format_parts(args), sep="", newline=m.endswith("ln"), stderr=m.startswith("e")))
             elif self.peek_kind() == "IDENT" and self.peek(1) == "!":
-                self.pop(); self.pop()
+                m_tok = self.pop()
+                self.pop()
+                self._dispositions.append({
+                    "status": "rejected",
+                    "kind": "macro_invocation",
+                    "location": f"{self.module_name}:L{getattr(m_tok, 'line', 0)}",
+                    "detail": f"{m_tok.text}!",
+                })
                 self._skip_macro_body()
             elif tok == "unsafe" and self.peek(1) == "{":
                 self.pop()

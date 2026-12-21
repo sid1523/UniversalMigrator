@@ -20,6 +20,22 @@ SUFFIX_PATTERN = re.compile(r".*(_round\d+|_v\d{2,}|_pass\d+)\.py$")
 IR_SCHEMA_PATTERN = re.compile(r".*-(ir|mir|lir)-.*")
 SKIP_DIRS = frozenset({".git", ".venv", "build", "dist", "__pycache__", "benchmark-cache", "ci-results"})
 
+LEGACY_PORTABLE_MAX_LINES = 3535
+LEGACY_PORTABLE_FILES = (
+    "workspace.py",
+    "discover.py",
+    "project.py",
+    "portable_argparse.py",
+    "portable_cli_algorithms.py",
+    "portable_collections.py",
+    "portable_files.py",
+    "portable_inference.py",
+    "portable_library.py",
+    "portable_regex.py",
+    "universal_migrator/portable.py",
+    "universal_migrator/emit/portable.py",
+)
+
 # Existing historical files present at v0.16.0. Entries may be removed as they are folded in P1.
 FROZEN_SUFFIXED_FILES = frozenset({
     "benchmarks/capability_expansion_round2.py",
@@ -28,11 +44,6 @@ FROZEN_SUFFIXED_FILES = frozenset({
     "benchmarks/repository_stream3_pass2.py",
     "benchmarks/repository_stream3_pass3.py",
     "benchmarks/repository_stream3_pass4.py",
-    "exceptions_v06.py",
-    "framework_round6.py",
-    "framework_round7.py",
-    "framework_round8.py",
-    "graph_v06.py",
     "test_audit_v14.py",
     "test_capability_expansion_round2.py",
     "test_capability_expansion_round3.py",
@@ -81,6 +92,16 @@ def check_freeze(root: Path, *, check_imports: bool = True) -> list[str]:
             rel_posix = rel.as_posix()
             if rel_posix not in FROZEN_SUFFIXED_FILES:
                 violations.append(f"new version/round/pass-suffixed module forbidden during freeze: {rel_posix}")
+
+    legacy_lines = 0
+    for rel_str in LEGACY_PORTABLE_FILES:
+        lp = root_path / rel_str
+        if lp.is_file():
+            legacy_lines += len(lp.read_text(encoding="utf-8").splitlines())
+    if legacy_lines > LEGACY_PORTABLE_MAX_LINES:
+        violations.append(
+            f"legacy portable line count grew beyond freeze cap: {legacy_lines} > {LEGACY_PORTABLE_MAX_LINES}"
+        )
 
     return violations
 
