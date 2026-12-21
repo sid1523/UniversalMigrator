@@ -2,10 +2,9 @@
 from collections import defaultdict
 
 from framework_extended import EXTRA as EXTRA5, EMITTERS as EMITTERS5
-from framework_round6 import EXTRA6, EMITTERS6
-
-from framework_round7 import EXTRA7, EMITTERS7
-from framework_round8 import EXTRA8, EMITTERS8
+from universal_migrator.frameworks.extensions import (
+    EXTRA6, EMITTERS6, EXTRA7, EMITTERS7, EXTRA8, EMITTERS8,
+)
 
 
 def merge_extensions(*groups):

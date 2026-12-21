@@ -11,7 +11,7 @@ import unittest
 import zlib
 from pathlib import Path
 from frontend import Unsupported
-from framework_round6 import EXTRA6, EMITTERS6
+from universal_migrator.frameworks.registry import EXTRA6, EMITTERS6
 from framework_migration import OPERATIONS, lower
 from test_framework_migration import available, pkg, pyfunction
 from test_framework_round5 import gen, native, sqlite_api

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from frontend import Unsupported
-from framework_round8 import EXTRA8, EMITTERS8
+from universal_migrator.frameworks.registry import EXTRA8, EMITTERS8
 from framework_migration import lower, batch, main, OPERATIONS, TYPES
 from framework_functions import lower_function, PARAMETERS, FUNCTION_IMPORTS
 from test_framework_migration import available, pkg, pyfunction

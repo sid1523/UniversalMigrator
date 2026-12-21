@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from frontend import Unsupported
-from framework_round7 import EXTRA7, EMITTERS7
+from universal_migrator.frameworks.registry import EXTRA7, EMITTERS7
 from framework_migration import lower
 from test_framework_migration import available, pkg, pyfunction
 from test_framework_round5 import gen, native, sqlite_api
