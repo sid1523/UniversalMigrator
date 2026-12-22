@@ -1,0 +1,1175 @@
+"""YARPGen/Csmith-style random program generator, AST shrinker, and differential oracle."""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+import hashlib
+import json
+import os
+from pathlib import Path
+import random
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+from typing import Any, Callable
+
+ALL_LANGS = ("python", "c", "cpp", "java", "rust", "csharp", "javascript", "typescript")
+_CMP_OPS = ("==", "!=", "<", "<=", ">", ">=")
+_SAFE_DIVISORS = (2, 3, 5, 7, -2, -3, -5, -7)
+_SAFE_MASKS = (1, 3, 7, 15, 31, 63)
+_SAFE_SHIFTS = (0, 1, 2, 3)
+
+
+# ---------------------------------------------------------------------------
+# Typed UB-Free Oracle Program AST
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class OExpr:
+    pass
+
+
+@dataclass(frozen=True)
+class OInt(OExpr):
+    value: int
+
+
+@dataclass(frozen=True)
+class OVar(OExpr):
+    name: str
+
+
+@dataclass(frozen=True)
+class OBool(OExpr):
+    value: bool
+
+
+@dataclass(frozen=True)
+class OUnary(OExpr):
+    op: str  # "-", "!"
+    operand: OExpr
+
+
+@dataclass(frozen=True)
+class OBinary(OExpr):
+    op: str  # "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "&&", "||", cmp
+    left: OExpr
+    right: OExpr
+
+
+@dataclass(frozen=True)
+class OTernary(OExpr):
+    cond: OExpr
+    then_expr: OExpr
+    else_expr: OExpr
+
+
+@dataclass(frozen=True)
+class OCall(OExpr):
+    callee: str
+    args: tuple[OExpr, ...]
+
+
+@dataclass(frozen=True)
+class OStmt:
+    pass
+
+
+@dataclass(frozen=True)
+class ODecl(OStmt):
+    name: str
+    value: OExpr
+
+
+@dataclass(frozen=True)
+class OAssign(OStmt):
+    name: str
+    value: OExpr
+
+
+@dataclass(frozen=True)
+class OAugAssign(OStmt):
+    name: str
+    op: str  # "+", "-", "*"
+    value: OExpr
+
+
+@dataclass(frozen=True)
+class OIf(OStmt):
+    cond: OExpr
+    then_body: tuple[OStmt, ...]
+    else_body: tuple[OStmt, ...]
+
+
+@dataclass(frozen=True)
+class OWhile(OStmt):
+    counter: str
+    limit: int
+    body: tuple[OStmt, ...]
+
+
+@dataclass(frozen=True)
+class OForRange(OStmt):
+    var: str
+    start: int
+    stop: int
+    step: int
+    body: tuple[OStmt, ...]
+
+
+@dataclass(frozen=True)
+class OBreak(OStmt):
+    pass
+
+
+@dataclass(frozen=True)
+class OContinue(OStmt):
+    pass
+
+
+@dataclass(frozen=True)
+class OPrint(OStmt):
+    value: OExpr
+
+
+@dataclass(frozen=True)
+class OracleFunc:
+    name: str
+    params: tuple[str, ...]
+    body: tuple[OStmt, ...]
+    ret: OExpr
+
+
+@dataclass(frozen=True)
+class OracleProgram:
+    funcs: tuple[OracleFunc, ...]
+    main_stmts: tuple[OStmt, ...]
+    seed: int = 0
+
+
+# ---------------------------------------------------------------------------
+# Deterministic Random Generator (UB-Free Across All 8 Frozen Languages)
+# ---------------------------------------------------------------------------
+
+def _est_bound(expr: OExpr, bounds: dict[str, int]) -> int:
+    if isinstance(expr, OInt):
+        return abs(expr.value)
+    if isinstance(expr, OVar):
+        return bounds.get(expr.name, 40)
+    if isinstance(expr, OUnary):
+        return _est_bound(expr.operand, bounds)
+    if isinstance(expr, OBinary):
+        lb = _est_bound(expr.left, bounds)
+        rb = _est_bound(expr.right, bounds)
+        if expr.op in ("+", "-"):
+            return lb + rb
+        if expr.op == "*":
+            return lb * rb
+        if expr.op in ("/", "%"):
+            return max(lb, rb)
+        if expr.op in ("&", "|", "^"):
+            return max(lb, rb, 63)
+        if expr.op == "<<":
+            return lb * (1 << min(rb, 3))
+        if expr.op == ">>":
+            return lb
+        return 1
+    if isinstance(expr, OTernary):
+        return max(_est_bound(expr.then_expr, bounds), _est_bound(expr.else_expr, bounds))
+    if isinstance(expr, OCall):
+        return 1000
+    return 1
+
+
+def generate_program(seed: int, lang: str = "python", *, complexity: int = 2) -> OracleProgram:
+    """Generate a deterministic, terminating, UB-free scalar/control-flow program."""
+    if lang not in ALL_LANGS:
+        raise ValueError(f"unsupported language: {lang!r}")
+    rng = random.Random(seed)
+    complexity = max(1, min(4, complexity))
+    name_seq = 0
+
+    def fresh(prefix: str) -> str:
+        nonlocal name_seq
+        name_seq += 1
+        return f"{prefix}{name_seq}"
+
+    def gen_int(vars_list: list[str], bounds: dict[str, int], funcs: list[OracleFunc], depth: int) -> OExpr:
+        if depth <= 0 or (vars_list and rng.random() < 0.25):
+            if vars_list and rng.random() < 0.6:
+                return OVar(rng.choice(vars_list))
+            return OInt(rng.randint(-40, 40))
+
+        choice = rng.random()
+        if funcs and choice < 0.14:
+            fn = rng.choice(funcs)
+            args = tuple(gen_int(vars_list, bounds, funcs, depth - 1) for _ in fn.params)
+            return OCall(fn.name, args)
+        if choice < 0.24:
+            return OUnary("-", gen_int(vars_list, bounds, funcs, depth - 1))
+        if choice < 0.36:
+            c = gen_cond(vars_list, bounds, funcs, depth - 1)
+            t = gen_int(vars_list, bounds, funcs, depth - 1)
+            e = gen_int(vars_list, bounds, funcs, depth - 1)
+            return OTernary(c, t, e)
+        if choice < 0.48:
+            # Guarded division or modulo with non-zero divisor != -1 (positive or negative)
+            lhs = gen_int(vars_list, bounds, funcs, depth - 1)
+            d = rng.choice(_SAFE_DIVISORS)
+            op = rng.choice(("/", "%"))
+            return OBinary(op, lhs, OInt(d))
+        if choice < 0.60:
+            # Non-negative bitwise op or small shift
+            lhs = OBinary("&", gen_int(vars_list, bounds, funcs, depth - 1), OInt(rng.choice(_SAFE_MASKS)))
+            if rng.random() < 0.4:
+                return OBinary(rng.choice(("<<", ">>")), lhs, OInt(rng.choice(_SAFE_SHIFTS)))
+            rhs = OBinary("&", gen_int(vars_list, bounds, funcs, depth - 1), OInt(rng.choice(_SAFE_MASKS)))
+            return OBinary(rng.choice(("&", "|", "^")), lhs, rhs)
+
+        lhs = gen_int(vars_list, bounds, funcs, depth - 1)
+        rhs = gen_int(vars_list, bounds, funcs, depth - 1)
+        lb = _est_bound(lhs, bounds)
+        rb = _est_bound(rhs, bounds)
+        if lb * rb < 200_000 and rng.random() < 0.35:
+            return OBinary("*", lhs, rhs)
+        if lb + rb < 10_000_000:
+            return OBinary(rng.choice(("+", "-")), lhs, rhs)
+        return OBinary("/", lhs, OInt(rng.choice(_SAFE_DIVISORS)))
+
+    def gen_cond(vars_list: list[str], bounds: dict[str, int], funcs: list[OracleFunc], depth: int) -> OExpr:
+        if depth <= 0 or rng.random() < 0.55:
+            lhs = gen_int(vars_list, bounds, funcs, max(0, depth - 1))
+            rhs = gen_int(vars_list, bounds, funcs, max(0, depth - 1))
+            return OBinary(rng.choice(_CMP_OPS), lhs, rhs)
+        r = rng.random()
+        if r < 0.25:
+            return OUnary("!", gen_cond(vars_list, bounds, funcs, depth - 1))
+        lhs = gen_cond(vars_list, bounds, funcs, depth - 1)
+        rhs = gen_cond(vars_list, bounds, funcs, depth - 1)
+        return OBinary(rng.choice(("&&", "||")), lhs, rhs)
+
+    def gen_stmts(
+        count: int,
+        vars_list: list[str],
+        bounds: dict[str, int],
+        funcs: list[OracleFunc],
+        *,
+        in_loop: bool,
+        allow_control: bool,
+        allow_print: bool,
+        depth: int,
+    ) -> list[OStmt]:
+        out: list[OStmt] = []
+        for _ in range(count):
+            roll = rng.random()
+            if vars_list and roll < 0.28:
+                target = rng.choice(vars_list)
+                if rng.random() < 0.45 and bounds.get(target, 0) < 50_000:
+                    val = OInt(rng.randint(-12, 12))
+                    op = rng.choice(("+", "-"))
+                    out.append(OAugAssign(target, op, val))
+                    bounds[target] = bounds.get(target, 40) + 12
+                else:
+                    val = gen_int(vars_list, bounds, funcs, min(2, depth))
+                    out.append(OAssign(target, val))
+                    bounds[target] = min(1_000_000, _est_bound(val, bounds))
+            elif allow_control and depth > 0 and roll < 0.50:
+                cond = gen_cond(vars_list, bounds, funcs, 1 + complexity)  # deep enough for (a && b) || !(c && d)
+                tb = gen_stmts(rng.randint(1, 2), list(vars_list), dict(bounds), funcs,
+                               in_loop=in_loop, allow_control=depth > 1, allow_print=allow_print, depth=depth - 1)
+                eb = gen_stmts(rng.randint(0, 2), list(vars_list), dict(bounds), funcs,
+                               in_loop=in_loop, allow_control=depth > 1, allow_print=allow_print, depth=depth - 1)
+                out.append(OIf(cond, tuple(tb), tuple(eb)))
+            elif allow_control and not in_loop and depth > 0 and roll < 0.68:
+                if rng.random() < 0.5:
+                    # Strictly monotonic bounded while loop
+                    ctr = fresh("w")
+                    lim = rng.randint(1, 4)
+                    body = gen_stmts(rng.randint(1, 2), list(vars_list), dict(bounds), funcs,
+                                     in_loop=True, allow_control=False, allow_print=allow_print, depth=depth - 1)
+                    out.append(OWhile(ctr, lim, tuple(body)))
+                else:
+                    # Bounded for-range (both positive and negative steps!)
+                    lv = fresh("i")
+                    if rng.random() < 0.45:
+                        start = rng.randint(3, 7)
+                        stop = rng.randint(-1, 2)
+                        step = rng.choice((-1, -2))
+                    else:
+                        start = rng.randint(0, 2)
+                        stop = rng.randint(3, 7)
+                        step = rng.choice((1, 2))
+                    inner_vars = [*vars_list, lv]
+                    inner_bounds = {**bounds, lv: max(abs(start), abs(stop))}
+                    body = gen_stmts(rng.randint(1, 2), inner_vars, inner_bounds, funcs,
+                                     in_loop=True, allow_control=False, allow_print=allow_print, depth=depth - 1)
+                    out.append(OForRange(lv, start, stop, step, tuple(body)))
+            elif in_loop and vars_list and roll < 0.80:
+                cond = gen_cond(vars_list, bounds, funcs, complexity)
+                ctrl: OStmt = OBreak() if rng.random() < 0.5 else OContinue()
+                out.append(OIf(cond, (ctrl,), ()))
+            elif allow_print and vars_list and roll < 0.90:
+                out.append(OPrint(OVar(rng.choice(vars_list))))
+            else:
+                v = fresh("v")
+                val = gen_int(vars_list, bounds, funcs, min(2, depth))
+                out.append(ODecl(v, val))
+                vars_list.append(v)
+                bounds[v] = min(1_000_000, _est_bound(val, bounds))
+        return out
+
+    # Helper functions (0..2, strictly acyclic: each can only call earlier ones)
+    funcs: list[OracleFunc] = []
+    n_funcs = rng.randint(0, min(2, complexity))
+    for _ in range(n_funcs):
+        fname = fresh("fn")
+        n_params = rng.randint(1, 3)
+        params = tuple(fresh("p") for _ in range(n_params))
+        p_vars = list(params)
+        p_bounds = {p: 50 for p in params}
+        body = gen_stmts(rng.randint(1, 2 + complexity), p_vars, p_bounds, list(funcs),
+                         in_loop=False, allow_control=True, allow_print=False, depth=min(2, complexity))
+        ret = gen_int(p_vars, p_bounds, list(funcs), 1)
+        funcs.append(OracleFunc(fname, params, tuple(body), ret))
+
+    # Main statements with guaranteed observable output
+    m_vars: list[str] = []
+    m_bounds: dict[str, int] = {}
+    init_count = rng.randint(1, 2)
+    main_stmts: list[OStmt] = []
+    for _ in range(init_count):
+        v = fresh("v")
+        val = OInt(rng.randint(-30, 30))
+        main_stmts.append(ODecl(v, val))
+        m_vars.append(v)
+        m_bounds[v] = abs(val.value)
+    main_stmts.extend(gen_stmts(rng.randint(2, 3 + complexity), m_vars, m_bounds, funcs,
+                                in_loop=False, allow_control=True, allow_print=True, depth=min(2, complexity)))
+    # Always print final values of top-level vars so every program has deterministic output
+    for v in m_vars[:3]:
+        main_stmts.append(OPrint(OVar(v)))
+
+    return OracleProgram(tuple(funcs), tuple(main_stmts), seed=seed)
+
+
+# ---------------------------------------------------------------------------
+# Multi-Language Renderer (All 8 Frozen Languages)
+# ---------------------------------------------------------------------------
+
+def _render_expr(e: OExpr, lang: str) -> str:
+    if isinstance(e, OInt):
+        return f"({e.value})" if e.value < 0 else str(e.value)
+    if isinstance(e, OBool):
+        return ("True" if e.value else "False") if lang == "python" else ("true" if e.value else "false")
+    if isinstance(e, OVar):
+        return e.name
+    if isinstance(e, OUnary):
+        inner = _render_expr(e.operand, lang)
+        if e.op == "!":
+            return f"(not {inner})" if lang == "python" else f"(!{inner})"
+        return f"(-{inner})"
+    if isinstance(e, OBinary):
+        ls = _render_expr(e.left, lang)
+        rs = _render_expr(e.right, lang)
+        if e.op == "&&":
+            return f"({ls} and {rs})" if lang == "python" else f"({ls} && {rs})"
+        if e.op == "||":
+            return f"({ls} or {rs})" if lang == "python" else f"({ls} || {rs})"
+        if e.op == "/":
+            if lang == "python":
+                return f"({ls} // {rs})"
+            if lang in ("javascript", "typescript"):
+                return f"Math.trunc(({ls}) / ({rs}))"
+            return f"({ls} / {rs})"
+        if e.op in ("==", "!=") and lang in ("javascript", "typescript"):
+            return f"({ls} {e.op}= {rs})"
+        return f"({ls} {e.op} {rs})"
+    if isinstance(e, OTernary):
+        cs = _render_expr(e.cond, lang)
+        ts = _render_expr(e.then_expr, lang)
+        es = _render_expr(e.else_expr, lang)
+        if lang == "python":
+            return f"({ts} if {cs} else {es})"
+        if lang == "rust":
+            return f"(if {cs} {{ {ts} }} else {{ {es} }})"
+        return f"({cs} ? {ts} : {es})"
+    if isinstance(e, OCall):
+        args_s = ", ".join(_render_expr(a, lang) for a in e.args)
+        return f"{e.callee}({args_s})"
+    raise TypeError(f"unknown OExpr: {type(e)!r}")
+
+
+def _render_stmt(st: OStmt, lang: str, indent: int, *, in_while_ctr: str | None = None) -> list[str]:
+    pad = "    " * indent
+    if isinstance(st, ODecl):
+        vs = _render_expr(st.value, lang)
+        if lang == "python":
+            return [f"{pad}{st.name} = {vs}"]
+        if lang == "c":
+            return [f"{pad}int64_t {st.name} = {vs};"]
+        if lang == "cpp":
+            return [f"{pad}int64_t {st.name} = {vs};"]
+        if lang == "java":
+            return [f"{pad}long {st.name} = {vs};"]
+        if lang == "rust":
+            return [f"{pad}let mut {st.name}: i64 = {vs};"]
+        if lang == "csharp":
+            return [f"{pad}long {st.name} = {vs};"]
+        if lang == "javascript":
+            return [f"{pad}let {st.name} = {vs};"]
+        if lang == "typescript":
+            return [f"{pad}let {st.name}: number = {vs};"]
+    if isinstance(st, OAssign):
+        vs = _render_expr(st.value, lang)
+        return [f"{pad}{st.name} = {vs}" if lang == "python" else f"{pad}{st.name} = {vs};"]
+    if isinstance(st, OAugAssign):
+        vs = _render_expr(st.value, lang)
+        return [f"{pad}{st.name} {st.op}= {vs}" if lang == "python" else f"{pad}{st.name} {st.op}= {vs};"]
+    if isinstance(st, OBreak):
+        return [f"{pad}break" if lang == "python" else f"{pad}break;"]
+    if isinstance(st, OContinue):
+        return [f"{pad}continue" if lang == "python" else f"{pad}continue;"]
+    if isinstance(st, OPrint):
+        vs = _render_expr(st.value, lang)
+        if lang == "python":
+            return [f"{pad}print({vs})"]
+        if lang == "c":
+            return [f'{pad}printf("%lld\\n", (long long)({vs}));']
+        if lang == "cpp":
+            return [f"{pad}std::cout << (long long)({vs}) << '\\n';"]
+        if lang == "java":
+            return [f"{pad}System.out.println({vs});"]
+        if lang == "rust":
+            return [f'{pad}println!("{{}}", {vs});']
+        if lang == "csharp":
+            return [f"{pad}Console.WriteLine({vs});"]
+        return [f"{pad}console.log({vs});"]
+    if isinstance(st, OIf):
+        cs = _render_expr(st.cond, lang)
+        lines: list[str] = []
+        if lang == "python":
+            lines.append(f"{pad}if {cs}:")
+            tb = [ln for s in st.then_body for ln in _render_stmt(s, lang, indent + 1, in_while_ctr=in_while_ctr)]
+            lines.extend(tb or [f"{pad}    pass"])
+            if st.else_body:
+                lines.append(f"{pad}else:")
+                eb = [ln for s in st.else_body for ln in _render_stmt(s, lang, indent + 1, in_while_ctr=in_while_ctr)]
+                lines.extend(eb or [f"{pad}    pass"])
+            return lines
+        hdr = f"{pad}if {cs} {{" if lang == "rust" else f"{pad}if ({cs}) {{"
+        lines.append(hdr)
+        for s in st.then_body:
+            lines.extend(_render_stmt(s, lang, indent + 1, in_while_ctr=in_while_ctr))
+        if st.else_body:
+            lines.append(f"{pad}}} else {{")
+            for s in st.else_body:
+                lines.extend(_render_stmt(s, lang, indent + 1, in_while_ctr=in_while_ctr))
+        lines.append(f"{pad}}}")
+        return lines
+    if isinstance(st, OWhile):
+        lines = []
+        decl_ctr = ODecl(st.counter, OInt(0))
+        lines.extend(_render_stmt(decl_ctr, lang, indent))
+        inc_ctr = OAugAssign(st.counter, "+", OInt(1))
+        if lang == "python":
+            lines.append(f"{pad}while {st.counter} < {st.limit}:")
+            lines.extend(_render_stmt(inc_ctr, lang, indent + 1))
+            for s in st.body:
+                lines.extend(_render_stmt(s, lang, indent + 1, in_while_ctr=st.counter))
+            return lines
+        hdr = f"{pad}while {st.counter} < {st.limit} {{" if lang == "rust" else f"{pad}while ({st.counter} < {st.limit}) {{"
+        lines.append(hdr)
+        lines.extend(_render_stmt(inc_ctr, lang, indent + 1))
+        for s in st.body:
+            lines.extend(_render_stmt(s, lang, indent + 1, in_while_ctr=st.counter))
+        lines.append(f"{pad}}}")
+        return lines
+    if isinstance(st, OForRange):
+        lines = []
+        if lang == "python":
+            lines.append(f"{pad}for {st.var} in range({st.start}, {st.stop}, {st.step}):")
+            bb = [ln for s in st.body for ln in _render_stmt(s, lang, indent + 1)]
+            lines.extend(bb or [f"{pad}    pass"])
+            return lines
+        if lang == "rust":
+            if st.step > 0:
+                lines.append(f"{pad}for {st.var} in ({st.start}..{st.stop}).step_by({st.step}) {{")
+                for s in st.body:
+                    lines.extend(_render_stmt(s, lang, indent + 1))
+                lines.append(f"{pad}}}")
+            else:
+                lines.append(f"{pad}let mut {st.var}: i64 = {st.start};")
+                lines.append(f"{pad}while {st.var} > {st.stop} {{")
+                for s in st.body:
+                    lines.extend(_render_stmt(s, lang, indent + 1))
+                lines.append(f"{pad}    {st.var} += {st.step};")
+                lines.append(f"{pad}}}")
+            return lines
+        cmp_op = "<" if st.step > 0 else ">"
+        if lang in ("c", "cpp"):
+            vtype = "int64_t"
+        elif lang in ("java", "csharp"):
+            vtype = "long"
+        else:
+            vtype = "let"
+        lines.append(f"{pad}for ({vtype} {st.var} = {st.start}; {st.var} {cmp_op} {st.stop}; {st.var} += {st.step}) {{")
+        for s in st.body:
+            lines.extend(_render_stmt(s, lang, indent + 1))
+        lines.append(f"{pad}}}")
+        return lines
+    raise TypeError(f"unknown OStmt: {type(st)!r}")
+
+
+def render_program(prog: OracleProgram, lang: str) -> str:
+    """Render an OracleProgram into valid source code for any of the 8 frozen languages."""
+    if lang not in ALL_LANGS:
+        raise ValueError(f"unsupported language: {lang!r}")
+    lines: list[str] = []
+
+    if lang == "python":
+        for fn in prog.funcs:
+            ps = ", ".join(f"{p}: int" for p in fn.params)
+            lines.append(f"def {fn.name}({ps}) -> int:")
+            for s in fn.body:
+                lines.extend(_render_stmt(s, lang, 1))
+            lines.append(f"    return {_render_expr(fn.ret, lang)}")
+            lines.append("")
+        for s in prog.main_stmts:
+            lines.extend(_render_stmt(s, lang, 0))
+        return "\n".join(lines) + "\n"
+
+    if lang == "c":
+        lines.extend(["#include <stdint.h>", "#include <stdio.h>", ""])
+        for fn in prog.funcs:
+            ps = ", ".join(f"int64_t {p}" for p in fn.params)
+            lines.append(f"int64_t {fn.name}({ps}) {{")
+            for s in fn.body:
+                lines.extend(_render_stmt(s, lang, 1))
+            lines.append(f"    return {_render_expr(fn.ret, lang)};")
+            lines.append("}")
+            lines.append("")
+        lines.append("int main(void) {")
+        for s in prog.main_stmts:
+            lines.extend(_render_stmt(s, lang, 1))
+        lines.append("    return 0;")
+        lines.append("}")
+        return "\n".join(lines) + "\n"
+
+    if lang == "cpp":
+        lines.extend(["#include <cstdint>", "#include <iostream>", ""])
+        for fn in prog.funcs:
+            ps = ", ".join(f"int64_t {p}" for p in fn.params)
+            lines.append(f"int64_t {fn.name}({ps}) {{")
+            for s in fn.body:
+                lines.extend(_render_stmt(s, lang, 1))
+            lines.append(f"    return {_render_expr(fn.ret, lang)};")
+            lines.append("}")
+            lines.append("")
+        lines.append("int main() {")
+        for s in prog.main_stmts:
+            lines.extend(_render_stmt(s, lang, 1))
+        lines.append("    return 0;")
+        lines.append("}")
+        return "\n".join(lines) + "\n"
+
+    if lang == "java":
+        lines.append("public class Main {")
+        for fn in prog.funcs:
+            ps = ", ".join(f"long {p}" for p in fn.params)
+            lines.append(f"    static long {fn.name}({ps}) {{")
+            for s in fn.body:
+                lines.extend(_render_stmt(s, lang, 2))
+            lines.append(f"        return {_render_expr(fn.ret, lang)};")
+            lines.append("    }")
+        lines.append("    public static void main(String[] args) {")
+        for s in prog.main_stmts:
+            lines.extend(_render_stmt(s, lang, 2))
+        lines.append("    }")
+        lines.append("}")
+        return "\n".join(lines) + "\n"
+
+    if lang == "rust":
+        lines.append("#[allow(unused_variables, unused_mut, dead_code, unused_parens)]")
+        for fn in prog.funcs:
+            ps = ", ".join(f"mut {p}: i64" for p in fn.params)
+            lines.append(f"fn {fn.name}({ps}) -> i64 {{")
+            for s in fn.body:
+                lines.extend(_render_stmt(s, lang, 1))
+            lines.append(f"    {_render_expr(fn.ret, lang)}")
+            lines.append("}")
+            lines.append("")
+        lines.append("fn main() {")
+        for s in prog.main_stmts:
+            lines.extend(_render_stmt(s, lang, 1))
+        lines.append("}")
+        return "\n".join(lines) + "\n"
+
+    if lang == "csharp":
+        lines.extend(["using System;", "class Program {"])
+        for fn in prog.funcs:
+            ps = ", ".join(f"long {p}" for p in fn.params)
+            lines.append(f"    static long {fn.name}({ps}) {{")
+            for s in fn.body:
+                lines.extend(_render_stmt(s, lang, 2))
+            lines.append(f"        return {_render_expr(fn.ret, lang)};")
+            lines.append("    }")
+        lines.append("    static void Main() {")
+        for s in prog.main_stmts:
+            lines.extend(_render_stmt(s, lang, 2))
+        lines.append("    }")
+        lines.append("}")
+        return "\n".join(lines) + "\n"
+
+    if lang == "javascript":
+        for fn in prog.funcs:
+            ps = ", ".join(fn.params)
+            lines.append(f"function {fn.name}({ps}) {{")
+            for s in fn.body:
+                lines.extend(_render_stmt(s, lang, 1))
+            lines.append(f"    return {_render_expr(fn.ret, lang)};")
+            lines.append("}")
+            lines.append("")
+        for s in prog.main_stmts:
+            lines.extend(_render_stmt(s, lang, 0))
+        return "\n".join(lines) + "\n"
+
+    # typescript
+    for fn in prog.funcs:
+        ps = ", ".join(f"{p}: number" for p in fn.params)
+        lines.append(f"function {fn.name}({ps}): number {{")
+        for s in fn.body:
+            lines.extend(_render_stmt(s, lang, 1))
+        lines.append(f"    return {_render_expr(fn.ret, lang)};")
+        lines.append("}")
+        lines.append("")
+    for s in prog.main_stmts:
+        lines.extend(_render_stmt(s, lang, 0))
+    return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# AST & Line Shrinkers
+# ---------------------------------------------------------------------------
+
+def _expr_candidates(e: OExpr) -> list[OExpr]:
+    cands: list[OExpr] = []
+    if isinstance(e, OInt):
+        if e.value != 0:
+            cands.append(OInt(0))
+        if abs(e.value) > 1:
+            cands.append(OInt(e.value // 2))
+        if e.value < 0:
+            cands.append(OInt(-e.value))
+    elif isinstance(e, OUnary):
+        cands.append(e.operand)
+        for sub in _expr_candidates(e.operand):
+            cands.append(OUnary(e.op, sub))
+    elif isinstance(e, OBinary):
+        cands.extend([e.left, e.right])
+        if e.op in _CMP_OPS or e.op in ("&&", "||"):
+            cands.append(OBool(True))
+            cands.append(OBool(False))
+        else:
+            cands.append(OInt(0))
+        for sub in _expr_candidates(e.left):
+            cands.append(OBinary(e.op, sub, e.right))
+        for sub in _expr_candidates(e.right):
+            cands.append(OBinary(e.op, e.left, sub))
+    elif isinstance(e, OTernary):
+        cands.extend([e.then_expr, e.else_expr])
+        for sub in _expr_candidates(e.cond):
+            cands.append(OTernary(sub, e.then_expr, e.else_expr))
+        for sub in _expr_candidates(e.then_expr):
+            cands.append(OTernary(e.cond, sub, e.else_expr))
+        for sub in _expr_candidates(e.else_expr):
+            cands.append(OTernary(e.cond, e.then_expr, sub))
+    elif isinstance(e, OCall):
+        cands.extend(e.args)
+        cands.append(OInt(0))
+        for i, arg in enumerate(e.args):
+            for sub in _expr_candidates(arg):
+                cands.append(OCall(e.callee, (*e.args[:i], sub, *e.args[i + 1:])))
+    return cands
+
+
+def _stmt_shrink_variants(stmts: tuple[OStmt, ...]) -> list[tuple[OStmt, ...]]:
+    variants: list[tuple[OStmt, ...]] = []
+    n = len(stmts)
+    # Chunk deletion (ddmin style)
+    if n >= 2:
+        step = n // 2
+        while step >= 1:
+            for i in range(0, n, step):
+                cand = stmts[:i] + stmts[i + step:]
+                if cand:
+                    variants.append(cand)
+            if step == 1:
+                break
+            step //= 2
+    # Single-statement unwrapping & expression shrinking
+    for i, st in enumerate(stmts):
+        if isinstance(st, OIf):
+            variants.append(stmts[:i] + st.then_body + stmts[i + 1:])
+            if st.else_body:
+                variants.append(stmts[:i] + st.else_body + stmts[i + 1:])
+            for sub_tb in _stmt_shrink_variants(st.then_body)[:4]:
+                variants.append(stmts[:i] + (OIf(st.cond, sub_tb, st.else_body),) + stmts[i + 1:])
+            for sub_eb in _stmt_shrink_variants(st.else_body)[:4]:
+                variants.append(stmts[:i] + (OIf(st.cond, st.then_body, sub_eb),) + stmts[i + 1:])
+        elif isinstance(st, (OWhile, OForRange)):
+            variants.append(stmts[:i] + st.body + stmts[i + 1:])
+            for sub_b in _stmt_shrink_variants(st.body)[:4]:
+                if isinstance(st, OWhile):
+                    variants.append(stmts[:i] + (OWhile(st.counter, st.limit, sub_b),) + stmts[i + 1:])
+                else:
+                    variants.append(stmts[:i] + (OForRange(st.var, st.start, st.stop, st.step, sub_b),) + stmts[i + 1:])
+        elif isinstance(st, ODecl):
+            for sub in _expr_candidates(st.value):
+                variants.append(stmts[:i] + (ODecl(st.name, sub),) + stmts[i + 1:])
+        elif isinstance(st, OAssign):
+            for sub in _expr_candidates(st.value):
+                variants.append(stmts[:i] + (OAssign(st.name, sub),) + stmts[i + 1:])
+        elif isinstance(st, OAugAssign):
+            for sub in _expr_candidates(st.value):
+                variants.append(stmts[:i] + (OAugAssign(st.name, st.op, sub),) + stmts[i + 1:])
+        elif isinstance(st, OPrint):
+            for sub in _expr_candidates(st.value):
+                variants.append(stmts[:i] + (OPrint(sub),) + stmts[i + 1:])
+    return variants
+
+
+def shrink_program(
+    prog: OracleProgram,
+    lang: str,
+    predicate: Callable[[OracleProgram], bool],
+    *,
+    max_steps: int = 200,
+) -> tuple[OracleProgram, int]:
+    """Iteratively shrink an OracleProgram while `predicate(candidate)` remains True."""
+    best = prog
+    steps = 0
+
+    def try_cand(cand: OracleProgram) -> bool:
+        nonlocal best, steps
+        if steps >= max_steps:
+            return False
+        steps += 1
+        try:
+            # Ensure rendered source is still accepted as valid by the predicate
+            if predicate(cand):
+                best = cand
+                return True
+        except Exception:
+            return False
+        return False
+
+    improved = True
+    while improved and steps < max_steps:
+        improved = False
+        # 1. Drop helper functions
+        for i in range(len(best.funcs)):
+            cand = replace(best, funcs=best.funcs[:i] + best.funcs[i + 1:])
+            if try_cand(cand):
+                improved = True
+                break
+        if improved:
+            continue
+        # 2. Shrink main statements
+        for sub_main in _stmt_shrink_variants(best.main_stmts):
+            if try_cand(replace(best, main_stmts=sub_main)):
+                improved = True
+                break
+            if steps >= max_steps:
+                break
+        if improved:
+            continue
+        # 3. Shrink helper function bodies & return expressions
+        for i, fn in enumerate(best.funcs):
+            for sub_body in _stmt_shrink_variants(fn.body):
+                new_fn = replace(fn, body=sub_body)
+                if try_cand(replace(best, funcs=(*best.funcs[:i], new_fn, *best.funcs[i + 1:]))):
+                    improved = True
+                    break
+                if steps >= max_steps:
+                    break
+            if improved or steps >= max_steps:
+                break
+            for sub_ret in _expr_candidates(fn.ret):
+                new_fn = replace(fn, ret=sub_ret)
+                if try_cand(replace(best, funcs=(*best.funcs[:i], new_fn, *best.funcs[i + 1:]))):
+                    improved = True
+                    break
+                if steps >= max_steps:
+                    break
+            if improved or steps >= max_steps:
+                break
+    return best, steps
+
+
+# ---------------------------------------------------------------------------
+# Toolchain Execution (All 8 Frozen Languages, Sibling JDK Java Resolution)
+# ---------------------------------------------------------------------------
+
+def _sibling_java(javac_path: str | None) -> str | None:
+    if not javac_path:
+        return shutil.which("java")
+    jp = Path(javac_path)
+    sib = jp.with_name("java.exe" if jp.suffix.lower() == ".exe" else "java")
+    return str(sib) if sib.is_file() else shutil.which("java")
+
+
+def available_toolchains() -> dict[str, bool]:
+    """Report which language toolchains are usable in the current environment."""
+    node = shutil.which("node")
+    tsc = None
+    try:
+        from universal_migrator.uir.frontends.ecma import typescript_path
+        tsc = typescript_path().with_name("tsc.js")
+    except Exception:
+        tsc = None
+    javac = shutil.which("javac")
+    return {
+        "python": True,
+        "c": bool(shutil.which("gcc")),
+        "cpp": bool(shutil.which("g++")),
+        "java": bool(javac and _sibling_java(javac)),
+        "rust": bool(shutil.which("rustc")),
+        "csharp": bool(shutil.which("dotnet")),
+        "javascript": bool(node),
+        "typescript": bool(node and tsc),
+    }
+
+
+def observe_program(code: str, lang: str, *, timeout: int = 15) -> tuple[int, str, str]:
+    """Compile (if needed) and execute source code, returning (exit_code, stdout, stderr)."""
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        if lang == "python":
+            p = root / "prog.py"
+            p.write_text(code, encoding="utf-8")
+            proc = subprocess.run([sys.executable, str(p)], capture_output=True, text=True, timeout=timeout)
+            return proc.returncode, proc.stdout, proc.stderr
+        if lang in ("c", "cpp"):
+            is_cpp = lang == "cpp"
+            src = root / ("prog.cpp" if is_cpp else "prog.c")
+            exe = root / ("prog.exe" if os.name == "nt" else "prog")
+            src.write_text(code, encoding="utf-8")
+            compiler = shutil.which("g++" if is_cpp else "gcc")
+            if not compiler:
+                raise RuntimeError(f"missing compiler for {lang}")
+            cmd = [compiler, "-std=c++17" if is_cpp else "-std=c11", str(src), "-o", str(exe)]
+            if not is_cpp:
+                cmd.append("-lm")
+            built = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+            if built.returncode != 0:
+                raise RuntimeError((built.stdout + built.stderr)[:1200])
+            proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=timeout)
+            return proc.returncode, proc.stdout, proc.stderr
+        if lang == "java":
+            javac = shutil.which("javac")
+            java = _sibling_java(javac)
+            if not javac or not java:
+                raise RuntimeError("missing javac/java")
+            src = root / "Main.java"
+            src.write_text(code, encoding="utf-8")
+            built = subprocess.run([javac, str(src)], capture_output=True, text=True, timeout=45)
+            if built.returncode != 0:
+                raise RuntimeError((built.stdout + built.stderr)[:1200])
+            proc = subprocess.run([java, "-cp", str(root), "Main"], capture_output=True, text=True, timeout=timeout)
+            return proc.returncode, proc.stdout, proc.stderr
+        if lang == "rust":
+            src = root / "main.rs"
+            exe = root / ("app.exe" if os.name == "nt" else "app")
+            src.write_text(code, encoding="utf-8")
+            built = subprocess.run(["rustc", "--edition=2021", str(src), "-o", str(exe)],
+                                   capture_output=True, text=True, timeout=60)
+            if built.returncode != 0:
+                raise RuntimeError((built.stdout + built.stderr)[:1200])
+            proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=timeout)
+            return proc.returncode, proc.stdout, proc.stderr
+        if lang == "csharp":
+            from dotnet import PROJECT_FILE, PROJECT_TEXT
+            (root / PROJECT_FILE).write_text(PROJECT_TEXT, encoding="utf-8")
+            (root / "Program.cs").write_text(code, encoding="utf-8")
+            built = subprocess.run(
+                ["dotnet", "build", PROJECT_FILE, "--nologo", "-o", "out", "-p:NuGetAudit=false"],
+                cwd=root, capture_output=True, timeout=90,
+            )
+            if built.returncode != 0:
+                raise RuntimeError((built.stdout + built.stderr).decode(errors="replace")[:1200])
+            proc = subprocess.run(["dotnet", "out/UniversalMigrator.dll"], cwd=root,
+                                  capture_output=True, text=True, timeout=timeout)
+            return proc.returncode, proc.stdout, proc.stderr
+        if lang == "javascript":
+            node = shutil.which("node")
+            if not node:
+                raise RuntimeError("missing node")
+            src = root / "app.mjs"
+            src.write_text(code, encoding="utf-8")
+            proc = subprocess.run([node, str(src)], capture_output=True, text=True, timeout=timeout)
+            return proc.returncode, proc.stdout, proc.stderr
+        if lang == "typescript":
+            node = shutil.which("node")
+            from universal_migrator.uir.frontends.ecma import typescript_path
+            tsc = typescript_path().with_name("tsc.js")
+            if not node:
+                raise RuntimeError("missing node")
+            src = root / "app.ts"
+            src.write_text(code, encoding="utf-8")
+            built = subprocess.run(
+                [node, str(tsc), "--strict", "--target", "es2020", "--skipLibCheck", "--module", "commonjs", str(src)],
+                capture_output=True, text=True, timeout=45,
+            )
+            if built.returncode != 0:
+                raise RuntimeError((built.stdout + built.stderr)[:1200])
+            proc = subprocess.run([node, str(src.with_suffix(".js"))], capture_output=True, text=True, timeout=timeout)
+            return proc.returncode, proc.stdout, proc.stderr
+    raise ValueError(f"unsupported language: {lang!r}")
+
+
+# ---------------------------------------------------------------------------
+# Differential Oracle Runner (opt=False AND opt=True)
+# ---------------------------------------------------------------------------
+
+def _stability_entry(src: str, dst: str, source: str, expected: list[Any], seed: int) -> dict[str, Any]:
+    digest = hashlib.sha256(f"{src}:{dst}:{source}".encode("utf-8")).hexdigest()[:10]
+    return {
+        "id": f"oracle-{src}-{dst}-{digest}",
+        "source": source,
+        "src": src,
+        "dst": dst,
+        "expected": expected,
+        "reject": None,
+        "seed": seed,
+    }
+
+
+def _check_lir_once(source: str, src: str, dst: str) -> dict[str, Any]:
+    """Run LIR lowering + memory verification + dual-optimizer eval_lir_function."""
+    from compiler_pipeline.ir_verify import eval_lir_function
+    from compiler_pipeline.lir import contract_for_language, from_uir, lower_lir_for_target, optimize_lir
+    from compiler_pipeline.memory_model import verify_memory_equivalence
+    from universal_migrator.uir.disposition import enforce_dispositions
+    from universal_migrator.uir.frontends import parse_to_uir
+    from universal_migrator.uir.optimizer import optimize_uir
+    from universal_migrator.uir.typecheck import infer_types
+
+    try:
+        mod = parse_to_uir(source, src, module_name="oracle_mod")
+        enforce_dispositions(mod.dispositions, allow_partial=False)
+        infer_types(mod)
+        src_contract = contract_for_language(src)
+        tgt_contract = contract_for_language(dst)
+        src_lir = from_uir(mod, source_contract=src_contract)
+        tgt_off = lower_lir_for_target(src_lir, tgt_contract)
+        mem_off = verify_memory_equivalence(src_lir, tgt_off)
+        if mem_off["status"] in ("UNSOUND_LOWERING", "MISMATCH"):
+            return {"status": "runtime_mismatch", "detail": f"mem_off={mem_off['status']}"}
+
+        optimize_uir(mod)
+        opt_lir = optimize_lir(from_uir(mod, source_contract=src_contract))
+        tgt_on = lower_lir_for_target(opt_lir, tgt_contract)
+        mem_on = verify_memory_equivalence(opt_lir, tgt_on)
+        if mem_on["status"] in ("UNSOUND_LOWERING", "MISMATCH"):
+            return {"status": "runtime_mismatch", "detail": f"mem_on={mem_on['status']}"}
+    except Exception as exc:
+        return {"status": "rejected", "detail": str(exc)[:400]}
+
+    # Evaluate __main__ across source, opt=False target, and opt=True target
+    if "__main__" not in src_lir["functions"]:
+        return {"status": "rejected", "detail": "no __main__"}
+    s_res = eval_lir_function(src_lir["functions"]["__main__"], [], max_steps=5000, callees=src_lir["functions"])
+    t_off = eval_lir_function(tgt_off["functions"]["__main__"], [], max_steps=5000, callees=tgt_off["functions"])
+    t_on = eval_lir_function(tgt_on["functions"]["__main__"], [], max_steps=5000, callees=tgt_on["functions"])
+    if "unsupported" in (s_res["status"], t_off["status"], t_on["status"]):
+        return {"status": "rejected", "detail": f"eval unsupported: {s_res.get('error_kind') or t_off.get('error_kind') or t_on.get('error_kind')}"}
+    if s_res["status"] != "ok":
+        return {"status": "baseline_failed", "detail": f"source eval {s_res['status']}:{s_res.get('error_kind')}"}
+
+    s_key = (s_res["status"], s_res["value"], s_res.get("stdout", ""))
+    off_key = (t_off["status"], t_off["value"], t_off.get("stdout", ""))
+    on_key = (t_on["status"], t_on["value"], t_on.get("stdout", ""))
+    if off_key != on_key and off_key == s_key:
+        return {"status": "opt_divergence", "expected": [0, s_key[2], ""], "off": off_key, "on": on_key, "source": s_key}
+    if off_key != s_key or on_key != s_key:
+        return {"status": "runtime_mismatch", "expected": [0, s_key[2], ""], "off": off_key, "on": on_key, "source": s_key}
+    return {"status": "matched", "expected": [0, s_key[2], ""]}
+
+
+def _check_exec_once(source: str, src: str, dst: str, *, timeout: int = 15) -> dict[str, Any]:
+    """Run real source compiler/runtime vs migrate_source(opt=False & opt=True) on target toolchain."""
+    from universal_migrator.uir.pipeline import migrate_source
+
+    try:
+        baseline = list(observe_program(source, src, timeout=timeout))
+    except subprocess.TimeoutExpired:
+        return {"status": "baseline_failed", "detail": "source timeout"}
+    except Exception as exc:
+        return {"status": "baseline_failed", "detail": str(exc)[:400]}
+    if baseline[0] != 0:
+        return {"status": "baseline_failed", "detail": f"source rc={baseline[0]}: {baseline[2][:300]}"}
+
+    try:
+        code_off = migrate_source(source, src, dst, optimize=False, use_cache=False)
+        code_on = migrate_source(source, src, dst, optimize=True, use_cache=False)
+    except Exception as exc:
+        return {"status": "rejected", "detail": str(exc)[:400]}
+
+    try:
+        res_off = list(observe_program(code_off, dst, timeout=timeout))
+    except subprocess.TimeoutExpired:
+        return {"status": "timeout", "expected": baseline, "detail": "target opt=False timeout"}
+    except Exception as exc:
+        return {"status": "build_failed", "expected": baseline, "detail": f"opt=False: {str(exc)[:400]}"}
+
+    try:
+        res_on = list(observe_program(code_on, dst, timeout=timeout))
+    except subprocess.TimeoutExpired:
+        return {"status": "timeout", "expected": baseline, "detail": "target opt=True timeout"}
+    except Exception as exc:
+        return {"status": "build_failed", "expected": baseline, "detail": f"opt=True: {str(exc)[:400]}"}
+
+    if res_off == baseline and res_on != baseline:
+        return {"status": "opt_divergence", "expected": baseline, "off": res_off, "on": res_on}
+    if res_off != baseline or res_on != baseline:
+        return {"status": "runtime_mismatch", "expected": baseline, "off": res_off, "on": res_on}
+    return {"status": "matched", "expected": baseline}
+
+
+def run_direction_oracle(
+    src: str,
+    dst: str,
+    *,
+    count: int = 100,
+    exec_count: int = 0,
+    mode: str = "lir",
+    base_seed: int = 1,
+    complexity: int = 2,
+    max_shrink_cases: int = 5,
+    max_shrink_steps: int = 120,
+    timeout: int = 15,
+) -> dict[str, Any]:
+    """Run differential fuzzing for one direction and return fixed-denominator metrics."""
+    if src not in ALL_LANGS or dst not in ALL_LANGS or src == dst:
+        raise ValueError(f"invalid direction: {src!r} -> {dst!r}")
+    if mode not in ("lir", "exec", "hybrid"):
+        raise ValueError(f"invalid oracle mode: {mode!r}")
+
+    t0 = time.monotonic()
+    stats = {
+        "direction": f"{src}-{dst}",
+        "source": src,
+        "target": dst,
+        "mode": mode,
+        "generated": 0,
+        "baseline_ok": 0,
+        "accepted": 0,
+        "rejected": 0,
+        "matched_opt_off": 0,
+        "matched_opt_on": 0,
+        "matched": 0,
+        "build_failed": 0,
+        "timeout": 0,
+        "runtime_mismatch": 0,
+        "opt_divergence": 0,
+    }
+    mismatches: list[dict[str, Any]] = []
+    seen_shrink = 0
+
+    def record_result(prog: OracleProgram, seed: int, res: dict[str, Any], checker: Callable[[str], dict[str, Any]], label: str) -> None:
+        nonlocal seen_shrink
+        st = res["status"]
+        stats["generated"] += 1
+        if st == "baseline_failed":
+            return
+        stats["baseline_ok"] += 1
+        if st == "rejected":
+            stats["rejected"] += 1
+            return
+        stats["accepted"] += 1
+        if st == "matched":
+            stats["matched"] += 1
+            stats["matched_opt_off"] += 1
+            stats["matched_opt_on"] += 1
+            return
+        stats[st] += 1
+        if seen_shrink < max_shrink_cases:
+            seen_shrink += 1
+            def pred(cand: OracleProgram) -> bool:
+                cr = checker(render_program(cand, src))
+                return cr["status"] == st
+            shrunk_prog, shrink_steps = shrink_program(prog, src, pred, max_steps=max_shrink_steps)
+            shrunk_src = render_program(shrunk_prog, src)
+            shrunk_res = checker(shrunk_src)
+            entry = _stability_entry(src, dst, shrunk_src, shrunk_res.get("expected", res.get("expected", [0, "", ""])), seed)
+            mismatches.append({
+                "kind": st,
+                "layer": label,
+                "seed": seed,
+                "shrink_steps": shrink_steps,
+                "detail": res.get("detail") or f"off={res.get('off')} on={res.get('on')}",
+                "stability_case": entry,
+            })
+
+    if mode in ("lir", "hybrid"):
+        for i in range(count):
+            seed = base_seed + i
+            prog = generate_program(seed, src, complexity=complexity)
+            source = render_program(prog, src)
+            res = _check_lir_once(source, src, dst)
+            record_result(prog, seed, res, lambda s: _check_lir_once(s, src, dst), "lir")
+
+    exec_iters = count if mode == "exec" else (exec_count if mode == "hybrid" else 0)
+    if exec_iters > 0:
+        for i in range(exec_iters):
+            seed = base_seed + i
+            prog = generate_program(seed, src, complexity=complexity)
+            source = render_program(prog, src)
+            res = _check_exec_once(source, src, dst, timeout=timeout)
+            record_result(prog, seed, res, lambda s: _check_exec_once(s, src, dst, timeout=timeout), "exec")
+
+    elapsed = max(1e-6, time.monotonic() - t0)
+    acc = stats["accepted"]
+    gen = stats["generated"]
+    stats["reliability"] = (stats["matched"] / acc) if acc else None
+    stats["mismatch_rate"] = ((acc - stats["matched"]) / acc) if acc else None
+    stats["acceptance_rate"] = (acc / gen) if gen else None
+    stats["elapsed_s"] = round(elapsed, 3)
+    stats["programs_per_sec"] = round(gen / elapsed, 1)
+    stats["mismatches"] = mismatches
+    return stats
+
+
+# ---------------------------------------------------------------------------
+# Stability Corpus Appender (Idempotent)
+# ---------------------------------------------------------------------------
+
+def append_stability_cases(path: Path, cases: list[dict[str, Any]]) -> int:
+    """Append unique minimal oracle cases to validation/uir-stability.json."""
+    existing: list[dict[str, Any]] = []
+    if path.is_file():
+        existing = json.loads(path.read_text(encoding="utf-8"))
+    seen_ids = {row["id"] for row in existing}
+    seen_keys = {(row["src"], row["dst"], row["source"]) for row in existing}
+    added = 0
+    for item in cases:
+        case = item.get("stability_case", item)
+        key = (case["src"], case["dst"], case["source"])
+        if case["id"] in seen_ids or key in seen_keys:
+            continue
+        clean = {
+            "id": case["id"],
+            "source": case["source"],
+            "src": case["src"],
+            "dst": case["dst"],
+            "expected": case["expected"],
+            "reject": case.get("reject"),
+        }
+        existing.append(clean)
+        seen_ids.add(clean["id"])
+        seen_keys.add(key)
+        added += 1
+    if added:
+        path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+    return added
