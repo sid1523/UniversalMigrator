@@ -1388,6 +1388,16 @@ final class Emitter {
     void nestedTypes(ClassSymbol c, StringBuilder o) { for (ClassSymbol n : w.nested.getOrDefault(c, List.of())) if (w.live.contains(n)) { o.append('\n'); StringBuilder b = new StringBuilder(); type(n, b); o.append(indentAll(b.toString())); } }
     void javaName(ClassSymbol c, StringBuilder o) { o.append("[JavaName(").append(quote(World.flat(c))).append(")]\n"); }
 
+    /** Java's own modifiers and list of fields, for reflection. */
+    void listFields(ClassSymbol c, JCClassDecl d, StringBuilder o) {
+        if (w.readsModifiers) line(o, "[JavaModifiers(" + (c.flags() & (0x4000 | 0x2000 | Flags.PUBLIC | Flags.PRIVATE | Flags.PROTECTED | Flags.STATIC | Flags.FINAL | Flags.INTERFACE | Flags.ABSTRACT)) + ")]");
+        if (w.listsFields) {
+            boolean[] hidden = {w.isEnum(c) || hasOuter(c) || !captures(c).isEmpty()}; StringBuilder b = new StringBuilder();
+            new TreeScanner() { @Override public void visitAssert(JCAssert t) { hidden[0] = true; } @Override public void visitClassDef(JCClassDecl t) { if (t == d) super.visitClassDef(t); } }.scan(d);
+            for (JCTree t : d.defs) if (t instanceof JCVariableDecl v) b.append(", ").append(quote(v.name + " " + (v.sym.flags() & Flags.StandardFlags) + " " + fieldName(v.sym).replace("@", "")));
+            line(o, "[JavaFields(" + hidden[0] + b + ")]");
+        }
+    }
     void classType(ClassSymbol c, StringBuilder o) {
         JCClassDecl d = w.tree(c); if (d == null) throw new IllegalStateException("no source for " + World.flat(c) + ", reached through " + w.trail(c)); World.Plan plan = w.plan(c); boolean inst = w.inst.contains(c), ext = c == syms.stringType.tsym, abs = (c.flags() & Flags.ABSTRACT) != 0 || !inst && !ext;
         if (w.isEnum(c) && !abs) for (World.Slot s : plan.slots.values()) if (s.isAbstract) abs = true;
@@ -1410,12 +1420,7 @@ final class Emitter {
             }
             line(o, "[JavaConstructors(" + b + ")]");
         }
-        if (w.listsFields && w.isUser(c)) {
-            boolean[] hidden = {w.isEnum(c) || hasOuter(c) || !captures(c).isEmpty()}; StringBuilder b = new StringBuilder();
-            new TreeScanner() { @Override public void visitAssert(JCAssert t) { hidden[0] = true; } @Override public void visitClassDef(JCClassDecl t) { if (t == d) super.visitClassDef(t); } }.scan(d);
-            for (JCTree t : d.defs) if (t instanceof JCVariableDecl v) b.append(", ").append(quote(v.name + " " + (v.sym.flags() & Flags.StandardFlags) + " " + fieldName(v.sym).replace("@", "")));
-            line(o, "[JavaFields(" + hidden[0] + b + ")]");
-        }
+        listFields(c, d, o);
         line(o, mods + "partial class " + simple(c) + (bases.isEmpty() ? "" : " : " + String.join(", ", bases)) + " {");
         if (w.traced && w.frozen && w.isUser(c)) {
             TreeMap<String, String> names = new TreeMap<>(); for (JCTree t : d.defs) if (t instanceof JCVariableDecl v && !w.isStatic(v.sym)) names.put(v.name.toString(), fieldName(v.sym).replace("@", ""));
@@ -1521,6 +1526,7 @@ final class Emitter {
     void interfaceType(ClassSymbol c, StringBuilder o) {
         JCClassDecl d = w.tree(c); if (w.isUser(c) && w.units.get(c).docComments != null) docText(w.units.get(c).docComments.getCommentText(d), o);
         if (c.owner.kind == Kinds.Kind.TYP) javaName(c, o);
+        listFields(c, d, o);
         List<String> bases = new ArrayList<>(); for (Type i : types.interfaces(c.type)) bases.add(name((ClassSymbol) i.tsym, false));
         List<MethodSymbol> all = new ArrayList<>(); for (Symbol s : c.members().getSymbols()) if (s instanceof MethodSymbol m && w.reached.contains(m)) all.add(0, m);
         List<MethodSymbol> own = new ArrayList<>(); for (MethodSymbol m : all) if (World.isVirtual(m) && w.interfaceRoot(m) == m && !w.overridesObject(m)) own.add(m);

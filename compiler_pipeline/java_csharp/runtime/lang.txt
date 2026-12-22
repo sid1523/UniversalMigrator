@@ -81,7 +81,8 @@ public class Throwable : global::System.Exception {
     public virtual void printStackTrace(java.io.PrintWriter s) { s.println(ToString()); for (var c = getCause(); c != null; c = c.getCause()) s.println("Caused by: " + c); }
 }
 
-//@native java.lang.System uses java.io.PrintStream java.io.InputStream#<init>() java.io.InputStream#read() java.io.InputStream#read(byte[],int,int) java.io.OutputStream#<init>() java.io.OutputStream#write(int) java.io.OutputStream#write(byte[],int,int) java.io.OutputStream#flush() java.lang.ArrayIndexOutOfBoundsException#<init>(java.lang.String) java.lang.ArrayStoreException#<init>(java.lang.String)
+//@replace java.lang.System#getProperties() uses java.util.Properties#<init>() java.util.Properties#setProperty(java.lang.String,java.lang.String) java.util.Properties#getProperty(java.lang.String) java.util.Properties#remove(java.lang.Object)
+//@native java.lang.System uses java.io.PrintStream java.io.InputStream#<init>() java.io.InputStream#read() java.io.InputStream#read(byte[],int,int) java.io.OutputStream#<init>() java.io.OutputStream#write(int) java.io.OutputStream#write(byte[],int,int) java.io.OutputStream#flush() java.lang.ArrayIndexOutOfBoundsException#<init>(java.lang.String) java.lang.ArrayStoreException#<init>(java.lang.String) java.lang.IllegalArgumentException#<init>(java.lang.String)
 public static class JavaSystem {
     sealed class ConsoleOut : java.io.OutputStream {
         readonly global::System.IO.Stream s; public ConsoleOut(global::System.IO.Stream s) { this.s = new global::System.IO.BufferedStream(s, 8192); }
@@ -107,12 +108,39 @@ public static class JavaSystem {
     public static void exit(int code) { @out.flush(); err.flush(); if (JRT.FirstTrap != null) { global::System.Console.Error.WriteLine("umig: this run reached a member that was not translated: " + JRT.FirstTrap); code = 70; } global::System.Environment.Exit(code); }
     public static void gc() { }
     public static string getenv(string n) => global::System.Environment.GetEnvironmentVariable(n);
-    public static string getProperty(string n) {
-        switch (n) {
-            case "line.separator": return global::System.Environment.NewLine; case "file.separator": return global::System.IO.Path.DirectorySeparatorChar.ToString(); case "path.separator": return global::System.IO.Path.PathSeparator.ToString();
-            case "user.dir": return global::System.Environment.CurrentDirectory; case "java.io.tmpdir": return global::System.IO.Path.GetTempPath(); case "java.version": return "17.0.0"; case "java.specification.version": return "17";
-            case "file.encoding": return "UTF-8"; case "os.name": return "Windows"; case "user.name": return global::System.Environment.UserName; default: return null;
+    static global::System.Collections.Generic.Dictionary<string, string> props;
+    /// <summary>What Java sets before main: Java itself as it was when this program was translated, and this machine and run as they are now.</summary>
+    static global::System.Collections.Generic.Dictionary<string, string> Props() {
+        if (props != null) return props; var r = new global::System.Collections.Generic.Dictionary<string, string>();
+        foreach (var x in "$PROPERTIES$".Split('\n')) if (x.Length > 0) r[x.Substring(0, x.IndexOf('='))] = x.Substring(x.IndexOf('=') + 1);
+        string home = global::System.AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'), windows = global::System.Environment.GetFolderPath(global::System.Environment.SpecialFolder.Windows); bool wide = global::System.IntPtr.Size == 8; int page = global::System.Globalization.CultureInfo.CurrentCulture.TextInfo.ANSICodePage;
+        r["line.separator"] = global::System.Environment.NewLine; r["file.separator"] = global::System.IO.Path.DirectorySeparatorChar.ToString(); r["path.separator"] = global::System.IO.Path.PathSeparator.ToString();
+        r["user.dir"] = global::System.Environment.CurrentDirectory; r["user.name"] = global::System.Environment.UserName; r["user.home"] = global::System.Environment.GetFolderPath(global::System.Environment.SpecialFolder.UserProfile); r["user.language"] = "en"; r["user.country"] = "US"; r["user.script"] = r["user.variant"] = "";
+        r["java.io.tmpdir"] = global::System.IO.Path.GetTempPath(); r["file.encoding"] = "UTF-8"; r["native.encoding"] = r["sun.jnu.encoding"] = page == 65001 ? "UTF-8" : "Cp" + page;
+        r["os.arch"] = wide ? "amd64" : "x86"; r["sun.cpu.isalist"] = wide ? "amd64" : "pentium_pro+mmx pentium_pro pentium+mmx pentium i486 i386 i86"; r["sun.arch.data.model"] = wide ? "64" : "32"; r["sun.cpu.endian"] = "little"; r["sun.os.patch.level"] = "";
+        r["java.home"] = home; r["java.class.path"] = global::System.Reflection.Assembly.GetExecutingAssembly().Location; r["java.library.path"] = home + ";" + windows + "\\Sun\\Java\\bin;" + windows + "\\system32;" + windows + ";" + global::System.Environment.GetEnvironmentVariable("PATH") + ";.";
+        using (var k = global::Microsoft.Win32.RegistryKey.OpenBaseKey(global::Microsoft.Win32.RegistryHive.LocalMachine, wide ? global::Microsoft.Win32.RegistryView.Registry64 : global::Microsoft.Win32.RegistryView.Registry32).OpenSubKey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")) {
+            int build = int.Parse((string)k.GetValue("CurrentBuildNumber")); object major = k.GetValue("CurrentMajorVersionNumber"); if (major == null) { r["os.version"] = (string)k.GetValue("CurrentVersion"); r["os.name"] = r["os.version"] == "6.1" ? "Windows 7" : r["os.version"] == "6.2" ? "Windows 8" : "Windows 8.1"; }
+            else { r["os.version"] = major + "." + k.GetValue("CurrentMinorVersionNumber"); r["os.name"] = (string)k.GetValue("InstallationType") == "Client" ? build >= 22000 ? "Windows 11" : "Windows 10" : build > 26039 ? "Windows Server 2025" : build > 20347 ? "Windows Server 2022" : build > 17676 ? "Windows Server 2019" : "Windows Server 2016"; }
         }
+        return props = r;
+    }
+    static string key(string n) => n == null ? throw new NullPointerException("key can't be null") : n.Length == 0 ? throw new IllegalArgumentException("key can't be empty") : n;
+/*if java.lang.System#getProperties()*/    static java.util.Properties live; public static java.util.Properties getProperties() { lock (typeof(JavaSystem)) { if (live == null) { var r = new java.util.Properties(); foreach (var x in Props()) r.setProperty(x.Key, x.Value); live = r; } return live; } }
+    public static string getProperty(string n) {
+        key(n); if (n == "sun.java.command" || n == "sun.boot.library.path") throw JRT.Trap("the system property " + n);
+/*if java.lang.System#getProperties()*/        if (live != null) return live.getProperty(n);
+        lock (typeof(JavaSystem)) return Props().TryGetValue(n, out var v) ? v : null;
+    }
+    public static string setProperty(string n, string v) {
+        key(n); JRT.nonNull(v);
+/*if java.lang.System#getProperties()*/        if (live != null) return (string)live.setProperty(n, v);
+        string old = getProperty(n); lock (typeof(JavaSystem)) Props()[n] = v; return old;
+    }
+    public static string clearProperty(string n) {
+        key(n);
+/*if java.lang.System#getProperties()*/        if (live != null) return (string)live.remove(n);
+        string old = getProperty(n); lock (typeof(JavaSystem)) Props().Remove(n); return old;
     }
     public static string getProperty(string n, string d) => getProperty(n) ?? d;
     public static void arraycopy(object src, int sp, object dst, int dp, int n) {
@@ -136,7 +164,7 @@ public class PrintStream : FilterOutputStream {
     private void put(string s) {
         lock (this) {
             if (s.Length == 0) return; if (high != 0) { s = high + s; high = '\0'; } if (char.IsHighSurrogate(s[s.Length - 1])) { high = s[s.Length - 1]; s = s.Substring(0, s.Length - 1); }
-            sbyte[] b = java.nio.charset.StandardCharsets.UTF_8.encode(s); try { sink.write(b, 0, b.Length); } catch (IOException) { trouble = true; }
+            sbyte[] b = java.nio.charset.StandardCharsets.UTF_8.raw(s); try { sink.write(b, 0, b.Length); } catch (IOException) { trouble = true; }
         }
     }
     public override void write(int b) { try { sink.write(b); } catch (IOException) { trouble = true; } }
@@ -189,6 +217,19 @@ public sealed class Class : JavaObject {
         var a = (JavaFieldsAttribute)global::System.Attribute.GetCustomAttribute(type, typeof(JavaFieldsAttribute), false); if (a == null || a.Hidden) throw JRT.Trap("fields of " + getName() + " listed by reflection");
         var r = new global::java.lang.reflect.Field[a.Fields.Length]; for (int i = 0; i < r.Length; i++) { var p = a.Fields[i].Split(' '); r[i] = new global::java.lang.reflect.Field(type, p[0], int.Parse(p[1]), p[2]); } return r;
     }
+    /// <summary>A public field of this class, else of its interfaces, else of the class it extends.</summary>
+    public global::java.lang.reflect.Field getField(string n) => open(JRT.nonNull(n)) ?? throw new NoSuchFieldException(n);
+    global::java.lang.reflect.Field open(string n) {
+        if (type == typeof(object) || type.IsPrimitive || type.IsArray) return null; foreach (var f in getDeclaredFields()) if (f.getName() == n && (f.getModifiers() & 1) != 0) return f;
+        foreach (var i in type.GetInterfaces()) { bool direct = type.BaseType == null || !i.IsAssignableFrom(type.BaseType); foreach (var j in type.GetInterfaces()) direct &= j == i || !i.IsAssignableFrom(j); if (direct) { var f = of(i).open(n); if (f != null) return f; } }
+        var up = getSuperclass(); return up?.open(n);
+    }
+    public int getModifiers() {
+        if (type.IsPrimitive || type == typeof(void)) return 0x411; if (type == typeof(string)) return 0x11; if (type == typeof(object)) return 1; if (type.IsArray) return of(type.GetElementType()).getModifiers() & 7 | 0x410;
+        var a = (JavaModifiersAttribute)global::System.Attribute.GetCustomAttribute(type, typeof(JavaModifiersAttribute), false); return a != null ? a.Value : throw JRT.Trap("modifiers of " + getName());
+    }
+    /// <summary>Java gives such a class a number for a name.</summary>
+    public bool isAnonymousClass() { if (type.IsArray || type.DeclaringType == null) return false; string s = getName(); int i = s.LastIndexOf('$'); if (i < 0 || i + 1 == s.Length) return false; for (i++; i < s.Length; i++) if (s[i] < '0' || s[i] > '9') return false; return true; }
     public global::java.lang.reflect.Field getDeclaredField(string n) { foreach (var f in getDeclaredFields()) if (f.getName() == JRT.nonNull(n)) return f; throw new NoSuchFieldException(n); }
 /*if java.lang.Class#getResource(java.lang.String)*/    public java.net.URL getResource(string n) => getClassLoader().getResource(resource(n));
     string resource(string n) { if (n.StartsWith("/")) return n.Substring(1); string p = getName(); int i = p.LastIndexOf('.'); return i < 0 ? n : p.Substring(0, i + 1).Replace('.', '/') + n; }
@@ -509,10 +550,12 @@ public sealed class StringBuilder : AbstractStringBuilder, CharSequence, Compara
 //@replace java.lang.String#getBytes()
     public static sbyte[] getBytes(this string self) => JRT.bytes(new global::System.Text.UTF8Encoding(false).GetBytes(self));
 //@replace java.lang.String#getBytes(java.nio.charset.Charset)
-    public static sbyte[] getBytes(this string self, java.nio.charset.Charset c) => c.encode(self);
+    public static sbyte[] getBytes(this string self, java.nio.charset.Charset c) => c.raw(self);
 //@replace java.lang.String#getBytes(java.lang.String) uses java.nio.charset.Charset java.io.UnsupportedEncodingException#<init>(java.lang.String)
-    public static sbyte[] getBytes(this string self, string c) { if (!java.nio.charset.Charset.isSupported(c)) throw new java.io.UnsupportedEncodingException(c); return java.nio.charset.Charset.forName(c).encode(self); }
+    public static sbyte[] getBytes(this string self, string c) { if (!java.nio.charset.Charset.isSupported(c)) throw new java.io.UnsupportedEncodingException(c); return java.nio.charset.Charset.forName(c).raw(self); }
 
+//@replace java.nio.charset.Charset#encode(java.lang.String) uses java.nio.ByteBuffer#allocate(int) java.nio.ByteBuffer#put(byte[],int,int) java.nio.ByteBuffer#flip()
+//@replace java.nio.charset.Charset#decode(java.nio.ByteBuffer) uses java.nio.Buffer#remaining() java.nio.ByteBuffer#get(byte[],int,int) java.nio.CharBuffer#allocate(int) java.nio.CharBuffer#put(char[],int,int) java.nio.CharBuffer#flip()
 //@native java.nio.charset.Charset uses java.nio.charset.UnsupportedCharsetException#<init>(java.lang.String) java.nio.charset.IllegalCharsetNameException#<init>(java.lang.String) java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.Comparable java.util.SortedMap java.util.TreeMap#<init>(java.util.Comparator) java.util.TreeMap#put(java.lang.Object,java.lang.Object) java.util.Collections#unmodifiableSortedMap(java.util.SortedMap) java.lang.String#CASE_INSENSITIVE_ORDER
 public class Charset : JavaObject, java.lang.Comparable {
     readonly string n; readonly System.Text.Encoding e; Charset(string n, System.Text.Encoding e) { this.n = n; this.e = e; } internal Charset(string n, string[] aliases) { this.n = n; }
@@ -542,21 +585,24 @@ public class Charset : JavaObject, java.lang.Comparable {
     public string name() => n; public virtual string displayName() => n; public override string ToString() => n; public override int GetHashCode() => JRT.stringHash(n); public override bool Equals(object o) => o is Charset c && c.n == n; public virtual bool canEncode() => true;
     public int compareTo(Charset c) => string.CompareOrdinal(n.ToUpperInvariant(), c.n.ToUpperInvariant()); public int compareTo(object c) => compareTo((Charset)c);
     static string Single(string s) { var o = new System.Text.StringBuilder(); for (int i = 0; i < s.Length; i++) if (char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) { o.Append('?'); i++; } else o.Append(s[i]); return o.ToString(); }
-    internal sbyte[] encode(string s) { byte[] b = e.GetBytes(this == ascii || this == latin1 ? Single(s) : s); if (this == utf16 && b.Length > 0) { var x = new byte[b.Length + 2]; x[0] = 0xFE; x[1] = 0xFF; System.Array.Copy(b, 0, x, 2, b.Length); b = x; } return JRT.bytes(b); }
+    internal sbyte[] raw(string s) { byte[] b = e.GetBytes(this == ascii || this == latin1 ? Single(s) : s); if (this == utf16 && b.Length > 0) { var x = new byte[b.Length + 2]; x[0] = 0xFE; x[1] = 0xFF; System.Array.Copy(b, 0, x, 2, b.Length); b = x; } return JRT.bytes(b); }
     internal System.Text.Decoder decoder() => this == utf16 ? throw JRT.Trap("streaming UTF-16 decoder") : e.GetDecoder();
+    // The buffer Java allocates first, grown the way CharsetEncoder and CharsetDecoder grow it.
+    static int room(int first, int needed) { while (first < needed) first = 2 * first + 1; return first; }
+/*if java.nio.charset.Charset#encode(java.lang.String)*/    public java.nio.ByteBuffer encode(string s) { sbyte[] a = raw(s); if (a.Length == 0) return java.nio.ByteBuffer.allocate(0); var r = java.nio.ByteBuffer.allocate(room((int)(s.Length * (this == utf8 ? 1.1f : this == ascii || this == latin1 ? 1.0f : 2.0f)), a.Length)); r.put(a, 0, a.Length); r.flip(); return r; }
+/*if java.nio.charset.Charset#decode(java.nio.ByteBuffer)*/    public java.nio.CharBuffer decode(java.nio.ByteBuffer b) { var a = new sbyte[b.remaining()]; b.get(a, 0, a.Length); string s = decode(a, 0, a.Length); if (a.Length == 0) return java.nio.CharBuffer.allocate(0); var r = java.nio.CharBuffer.allocate(room((int)(a.Length * (this == utf8 || this == ascii || this == latin1 ? 1.0f : 0.5f)), s.Length)); r.put(s.ToCharArray(), 0, s.Length); r.flip(); return r; }
     internal string decode(sbyte[] a, int off, int n) { byte[] b = (byte[])(object)a; if (this == utf16 && n >= 2) { if (b[off] == 0xFE && b[off + 1] == 0xFF) { off += 2; n -= 2; } else if (b[off] == 0xFF && b[off + 1] == 0xFE) return le.e.GetString(b, off + 2, n - 2); } return e.GetString(b, off, n); }
 }
 //@native java.nio.charset.StandardCharsets uses java.nio.charset.Charset
 public static class StandardCharsets { public static readonly Charset US_ASCII = Charset.ascii, ISO_8859_1 = Charset.latin1, UTF_8 = Charset.utf8, UTF_16BE = Charset.be, UTF_16LE = Charset.le, UTF_16 = Charset.utf16; }
 
-//@native java.util.Locale uses java.lang.Enum#<init>(java.lang.String,int)
-public sealed class Locale : JavaObject {
-    readonly string tag; static Locale def; static string old(string l) { l = l.ToLowerInvariant(); return l == "iw" ? "he" : l == "in" ? "id" : l == "ji" ? "yi" : l; }
-    public Locale(string l) { tag = old(l); } public Locale(string l, string c) { tag = c.Length == 0 ? old(l) : old(l) + "_" + c.ToUpperInvariant(); }
-    public static readonly Locale ROOT = new Locale(""), ENGLISH = new Locale("en"), US = new Locale("en", "US"), UK = new Locale("en", "GB"), CANADA = new Locale("en", "CA"), GERMAN = new Locale("de"), FRENCH = new Locale("fr"), ITALIAN = new Locale("it"), JAPANESE = new Locale("ja"), GERMANY = new Locale("de", "DE"), FRANCE = new Locale("fr", "FR");
-    public static Locale getDefault() => def ?? US; public static Locale getDefault(Category c) => def ?? US; public static void setDefault(Locale l) { JRT.CaseLanguage = JRT.nonNull(l).getLanguage(); def = l; }
-    public sealed class Category : java.lang.Enum { Category(string n, int o) : base(n, o) { } public static readonly Category DISPLAY = new Category("DISPLAY", 0), FORMAT = new Category("FORMAT", 1); } public override string ToString() => tag; public override bool Equals(object o) => o is Locale l && l.tag == tag; public override int GetHashCode() => JRT.stringHash(tag); public string getLanguage() => tag.Split('_')[0]; public bool hasExtensions() => false; public string getUnicodeLocaleType(string k) { JRT.nonNull(k); return null; } public string getCountry() => tag.IndexOf('_') < 0 ? "" : tag.Split('_')[1];
-}
+//@allow sun.util.locale
+//@replace java.util.Locale#initDefault() uses java.util.Locale#getInstance(java.lang.String,java.lang.String,java.lang.String,java.lang.String,sun.util.locale.LocaleExtensions) java.lang.System#getProperty(java.lang.String,java.lang.String)
+    private static Locale initDefault() => getInstance(java.lang.JavaSystem.getProperty("user.language", "en"), java.lang.JavaSystem.getProperty("user.script", ""), java.lang.JavaSystem.getProperty("user.country", ""), java.lang.JavaSystem.getProperty("user.variant", ""), null);
+//@replace java.util.Locale#initDefault(java.util.Locale.Category) uses java.util.Locale#defaultLocale
+    private static Locale initDefault(Locale.Category c) => defaultLocale;
+//@replace java.util.Locale#setDefault(java.util.Locale) uses java.util.Locale#defaultLocale java.util.Locale#setDefault(java.util.Locale.Category,java.util.Locale) java.util.Locale$Category#DISPLAY java.util.Locale$Category#FORMAT java.util.Locale#getLanguage()
+    public static void setDefault(Locale l) { lock (typeof(Locale)) { setDefault(Locale.Category.DISPLAY, l); setDefault(Locale.Category.FORMAT, l); defaultLocale = l; JRT.CaseLanguage = l.getLanguage(); } }
 
 //@native java.lang.ThreadLocal uses java.util.function.Supplier#get()
 public class ThreadLocal : JavaObject {
@@ -801,7 +847,7 @@ public static class SharedSecrets {
 //@native jdk.internal.access.JavaLangAccess uses java.lang.Class java.lang.String#join(java.lang.String,java.lang.String,java.lang.String,java.lang.String[],int) java.nio.charset.Charset
 public class JavaLangAccess : JavaObject {
     public string join(string prefix, string suffix, string delimiter, string[] elements, int size) => java.lang.String.join(prefix, suffix, delimiter, elements, size);
-    public object[] getEnumConstantsShared(java.lang.Class c) => c.getEnumConstantsShared(); public string newStringNoRepl(sbyte[] b, java.nio.charset.Charset c) => c.decode(b, 0, b.Length); public sbyte[] getBytesNoRepl(string s, java.nio.charset.Charset c) => c.encode(s); public string newStringUnsafe(char[] c) => new string(c);
+    public object[] getEnumConstantsShared(java.lang.Class c) => c.getEnumConstantsShared(); public string newStringNoRepl(sbyte[] b, java.nio.charset.Charset c) => c.decode(b, 0, b.Length); public sbyte[] getBytesNoRepl(string s, java.nio.charset.Charset c) => c.raw(s); public string newStringUnsafe(char[] c) => new string(c);
     public string fastUUID(long lsb, long msb) { string a = ((ulong)msb).ToString("x16"), b = ((ulong)lsb).ToString("x16"); return a.Substring(0, 8) + "-" + a.Substring(8, 4) + "-" + a.Substring(12) + "-" + b.Substring(0, 4) + "-" + b.Substring(4); }
 }
 //@native jdk.internal.access.JavaUtilCollectionAccess uses java.util.ImmutableCollections#listFromTrustedArray(java.lang.Object[]) java.util.ImmutableCollections#listFromTrustedArrayNullsAllowed(java.lang.Object[])
@@ -837,7 +883,7 @@ public sealed class StreamEncoder : java.io.Writer {
     readonly global::System.IO.MemoryStream buffer = new global::System.IO.MemoryStream();
     void put(string s) {
         if (!open) throw new java.io.IOException("Stream closed"); if (s.Length == 0) return; if (high != 0) { s = high + s; high = '\0'; } if (char.IsHighSurrogate(s[s.Length - 1])) { high = s[s.Length - 1]; s = s.Substring(0, s.Length - 1); }
-        sbyte[] b = c.encode(s); int skip = began && c == java.nio.charset.Charset.utf16 && b.Length > 1 ? 2 : 0; if (b.Length > 0) began = true; buffer.Write((byte[])(object)b, skip, b.Length - skip); if (buffer.Length >= 8192) drain();
+        sbyte[] b = c.raw(s); int skip = began && c == java.nio.charset.Charset.utf16 && b.Length > 1 ? 2 : 0; if (b.Length > 0) began = true; buffer.Write((byte[])(object)b, skip, b.Length - skip); if (buffer.Length >= 8192) drain();
     }
     void drain() { if (buffer.Length == 0) return; var b = JRT.bytes(buffer.ToArray()); buffer.SetLength(0); o.write(b, 0, b.Length); }
     public override void write(int ch) => put(((char)ch).ToString()); public void write(object chars) => put(chars.ToString()); public override void write(string s, int off, int len) => put(s.Substring(off, len)); public override void write(char[] s, int off, int len) { if (off < 0 || len < 0 || off > s.Length - len) throw new java.lang.IndexOutOfBoundsException(); put(new string(s, off, len)); }
@@ -888,11 +934,14 @@ public sealed class ClassLoader : JavaObject {
 /*if java.lang.ClassLoader#getResource(java.lang.String)*/    public java.net.URL getResource(string n) { string p = resourcePath(n); return p == null ? null : new java.io.File(p).toURI().toURL(); }
     public static java.io.InputStream getSystemResourceAsStream(string n) => one.getResourceAsStream(n);
 }
-//@native java.lang.reflect.Field uses java.lang.Class
-/// <summary>A field of a migrated class. Reads references only; what Java's access checks might refuse is a trap.</summary>
+//@native java.lang.reflect.Field uses java.lang.Class java.lang.Integer#valueOf(int) java.lang.Long#valueOf(long) java.lang.Short#valueOf(short) java.lang.Byte#valueOf(byte) java.lang.Character#valueOf(char) java.lang.Boolean#valueOf(boolean) java.lang.Float#valueOf(float) java.lang.Double#valueOf(double)
+/// <summary>A field of a migrated class. What Java's access checks might refuse is a trap.</summary>
 public sealed class Field : JavaObject {
     readonly System.Type owner; readonly string name, real; readonly int mods; bool open; internal Field(System.Type owner, string name, int mods, string real) { this.owner = owner; this.name = name; this.mods = mods; this.real = real; }
-    System.Reflection.FieldInfo f => owner.GetField(real, System.Reflection.BindingFlags.DeclaredOnly | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic) ?? throw JRT.Trap("field " + name + " read by reflection");
+    // an interface keeps its constants in the class beside it
+    System.Reflection.FieldInfo f => (owner.IsInterface ? owner.Assembly.GetType(owner.FullName + "_") ?? owner : owner).GetField(real, System.Reflection.BindingFlags.DeclaredOnly | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic) ?? throw JRT.Trap("field " + name + " read by reflection");
     public string getName() => name; public int getModifiers() => mods; public java.lang.Class getType() => java.lang.Class.of(f.FieldType); public java.lang.Class getDeclaringClass() => java.lang.Class.of(owner); public void setAccessible(bool b) => open = b;
-    public object get(object o) { if ((mods & 1) == 0 && !open || f.FieldType.IsPrimitive) throw JRT.Trap("Field.get of a primitive or non-public field"); return f.GetValue((mods & 8) != 0 ? null : JRT.nonNull(o)); }
+    public object get(object o) { if ((mods & 1) == 0 && !open) throw JRT.Trap("Field.get of a non-public field"); object v = f.GetValue((mods & 8) != 0 ? null : JRT.nonNull(o));
+        switch (f.FieldType.IsPrimitive ? v : null) { case int x: return java.lang.Integer.valueOf(x); case long x: return java.lang.Long.valueOf(x); case short x: return java.lang.Short.valueOf(x); case sbyte x: return java.lang.Byte.valueOf(x); case char x: return java.lang.Character.valueOf(x); case bool x: return java.lang.Boolean.valueOf(x); case float x: return java.lang.Float.valueOf(x); case double x: return java.lang.Double.valueOf(x); default: return v; }
+    }
 }

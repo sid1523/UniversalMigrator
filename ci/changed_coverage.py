@@ -38,7 +38,7 @@ def main():
         return 1
     files = json.loads(options.report.read_text(encoding='utf-8'))['files']
     covered = total = 0
-    unmeasured = []
+    unmeasured, gaps = [], []
     for path, lines in changed_lines(options.base):
         if path not in files:
             unmeasured.append(path)
@@ -47,8 +47,13 @@ def main():
         missing = lines.intersection(files[path]['missing_lines'])
         covered += len(executed)
         total += len(executed | missing)
+        gaps.append((len(missing), len(executed | missing), path))
     percent = 100 * covered / total if total else 100
     print(f'Changed product line coverage: **{percent:.1f}%** ({covered}/{total} executable lines).')
+    if percent < options.minimum:
+        print('\nMost uncovered changed lines:\n')
+        for lost, lines, path in sorted(gaps, reverse=True)[:25]:
+            print(f'- {path}: {lost} of {lines}')
     if unmeasured:
         print('Missing coverage data for: ' + ', '.join(unmeasured))
     return int(bool(unmeasured) or percent < options.minimum)

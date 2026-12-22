@@ -27,7 +27,38 @@ public class Names {
     }
     class Outer { }
     @SuppressWarnings("static-access")
+    interface Limits { int LOW = -3; String NAME = "limits"; }
+    interface More extends Limits { long HIGH = 1L << 40; }
+    public static class Base { public static final char LETTER = 'q'; public static double ratio = 2.5; static int hidden = 1; public Object self = "me"; }
+    public static class Derived extends Base implements More { public static boolean on = true; public byte small = -7; private float secret = 1f; public static final String NAME = "derived"; }
+    static void fields() {
+        for (String n : new String[]{"LOW", "NAME", "HIGH", "LETTER", "ratio", "hidden", "self", "on", "small", "secret", "none"}) for (Class<?> c : new Class<?>[]{Derived.class, More.class, Base.class})
+            try { java.lang.reflect.Field f = c.getField(n); Object v = f.get(new Derived()); System.out.println(c.getSimpleName() + " " + f.getName() + " " + f.getDeclaringClass().getName() + " " + f.getModifiers() + " " + v.getClass().getName() + " " + v); } catch (ReflectiveOperationException e) { System.out.println(c.getSimpleName() + " " + e); }
+        Object plain = new Object() { }; class Local { } Runnable r = () -> { };
+        System.out.println(plain.getClass().isAnonymousClass() + " " + new Local().getClass().isAnonymousClass() + " " + Derived.class.isAnonymousClass() + " " + r.getClass().isAnonymousClass() + " " + int[].class.isAnonymousClass() + " " + String.class.isAnonymousClass() + " " + plain.getClass().getName());
+    }
+    static void properties() {
+        for (String n : new String[]{"java.version", "java.vendor", "java.vm.name", "java.specification.version", "java.class.version", "java.vm.info", "os.name", "os.version", "os.arch", "user.name", "user.home", "user.dir", "java.io.tmpdir", "file.separator", "line.separator", "path.separator", "file.encoding", "native.encoding", "sun.jnu.encoding", "user.language", "no.such.key"}) System.out.println(n + "=" + System.getProperty(n, "?").trim());
+        System.out.println(System.setProperty("umig.a", "1") + System.setProperty("umig.a", "2") + System.getProperties().getProperty("umig.a") + System.clearProperty("umig.a") + System.getProperty("umig.a") + System.getProperties().containsKey("os.name"));
+        System.getProperties().setProperty("umig.b", "x"); System.out.println(System.getProperty("umig.b") + System.getProperty("umig.c", "d"));
+        for (String n : new String[]{"", null}) try { System.getProperty(n); } catch (RuntimeException e) { System.out.println(e.getMessage()); }
+    }
+    static void locales() {
+        java.util.Set<java.util.Locale> all = new java.util.HashSet<>();
+        for (String[] p : new String[][]{{"en", "", ""}, {"EN", "gb", ""}, {"ja", "JP", "JP"}, {"iw", "IL", ""}, {"in", "", ""}, {"", "FR", ""}, {"fr", "CA", "xxx"}, {"es", "", "WIN"}, {"th", "TH", "TH"}, {"no", "NO", "NY"}}) { java.util.Locale l = new java.util.Locale(p[0], p[1], p[2]); all.add(l); System.out.println(l + " " + l.toLanguageTag() + " " + l.getLanguage() + "|" + l.getCountry() + "|" + l.getVariant() + "|" + l.getScript() + " " + l.hashCode() + " " + l.hasExtensions() + " " + l.equals(java.util.Locale.forLanguageTag(l.toLanguageTag()))); }
+        for (String s : new String[]{"en-US", "zh-Hant-TW", "de-DE-u-co-phonebk", "x-lvariant", "sr-Latn-RS", "bad_tag", "", "en-a-bbb-x-c"}) { java.util.Locale l = java.util.Locale.forLanguageTag(s); all.add(l); System.out.println(l + " " + l.toLanguageTag() + " " + l.getUnicodeLocaleKeys() + " " + l.stripExtensions()); }
+        System.out.println(all); System.out.println(java.util.Locale.CHINA + " " + java.util.Locale.GERMANY.getISO3Country() + " " + java.util.Locale.US.getISO3Language() + " " + java.util.Locale.getISOCountries().length + " " + java.util.Locale.getISOLanguages().length);
+        java.util.Locale was = java.util.Locale.getDefault(); java.util.Locale.setDefault(new java.util.Locale("tr", "TR")); System.out.println("TITLE i".toLowerCase() + " " + "title".toUpperCase() + " " + java.util.Locale.getDefault(java.util.Locale.Category.FORMAT)); java.util.Locale.setDefault(was);
+        try { new java.util.Locale.Builder().setLanguage("en").setRegion("nowhere"); } catch (java.util.IllformedLocaleException e) { System.out.println(e.getMessage()); }
+    }
+    static void buffers() {
+        for (java.nio.charset.Charset c : new java.nio.charset.Charset[]{java.nio.charset.StandardCharsets.UTF_8, java.nio.charset.StandardCharsets.ISO_8859_1, java.nio.charset.StandardCharsets.UTF_16, java.nio.charset.StandardCharsets.UTF_16LE, java.nio.charset.StandardCharsets.US_ASCII}) for (String s : new String[]{"", "a", "plain words", "\u00e9\u20ac", "\u20ac\u20ac\u20ac\u20ac", "\ud83d\ude00!"}) {
+            java.nio.ByteBuffer b = c.encode(s); int n = b.capacity(), m = b.remaining(); java.nio.CharBuffer d = c.decode(b); System.out.println(c + " " + n + " " + m + " " + b.remaining() + " " + d.capacity() + " " + d.length() + " " + d.toString().equals(s));
+        }
+        System.out.println(Derived.class.getModifiers() + " " + More.class.getModifiers() + " " + Names.class.getModifiers() + " " + int.class.getModifiers() + " " + String[].class.getModifiers() + " " + new Object() { }.getClass().getModifiers() + " " + Thread.State.class.getModifiers());
+    }
     public static void main(String[] args) throws Exception {
+        fields(); properties(); locales(); buffers();
         add("a").add("b").add(log.append("c").toString()).mark(add("d").count);
         none().mark(none().count + 1);
         System.out.println(log + " " + count);

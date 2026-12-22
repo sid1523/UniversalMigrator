@@ -23,7 +23,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 _PACKAGES = ("api", "code", "comp", "file", "main", "parser", "tree", "util")
 _EXPORTS = [flag for name in _PACKAGES for flag in ("--add-exports", f"jdk.compiler/com.sun.tools.javac.{name}=ALL-UNNAMED")]
-_MODULES = ("java.base", "java.desktop", "java.logging", "java.sql", "java.xml")   # sources the translator can read
+_MODULES = ("java.base", "java.desktop", "java.logging", "java.management", "java.naming", "java.scripting", "java.sql", "java.xml")
 _LOCALE_EXPORTS = ["--add-exports", "java.base/sun.util.locale.provider=ALL-UNNAMED"]
 _AGENT_EXPORTS = ["--add-exports", "java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED"]
 _JVM = ["-Xss16m", "-Xshare:auto", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1"]

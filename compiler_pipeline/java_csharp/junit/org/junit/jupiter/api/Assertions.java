@@ -23,21 +23,63 @@ public class Assertions {
     public static void assertSame(Object e, Object a) { if (e != a) differ(e, a, null); }
     public static void assertNotSame(Object e, Object a) { if (e == a) throw failure(null, "expected: not same"); }
     public static void assertEquals(byte e, byte a) { if (e != a) differ(e, a, null); }
+    public static void assertEquals(byte e, Byte a) { assertEquals((Object) e, (Object) a); }
+    public static void assertEquals(Byte e, byte a) { assertEquals((Object) e, (Object) a); }
+    public static void assertEquals(Byte e, Byte a) { assertEquals((Object) e, (Object) a); }
     public static void assertNotEquals(byte e, byte a) { if (e == a) throw failure(null, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(byte e, Byte a) { assertNotEquals((Object) e, (Object) a); }
+    public static void assertNotEquals(Byte e, byte a) { assertNotEquals((Object) e, (Object) a); }
+    public static void assertNotEquals(Byte e, Byte a) { assertNotEquals((Object) e, (Object) a); }
     public static void assertEquals(char e, char a) { if (e != a) differ(e, a, null); }
+    public static void assertEquals(char e, Character a) { assertEquals((Object) e, (Object) a); }
+    public static void assertEquals(Character e, char a) { assertEquals((Object) e, (Object) a); }
+    public static void assertEquals(Character e, Character a) { assertEquals((Object) e, (Object) a); }
     public static void assertNotEquals(char e, char a) { if (e == a) throw failure(null, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(char e, Character a) { assertNotEquals((Object) e, (Object) a); }
+    public static void assertNotEquals(Character e, char a) { assertNotEquals((Object) e, (Object) a); }
+    public static void assertNotEquals(Character e, Character a) { assertNotEquals((Object) e, (Object) a); }
     public static void assertEquals(short e, short a) { if (e != a) differ(e, a, null); }
+    public static void assertEquals(short e, Short a) { assertEquals((Object) e, (Object) a); }
+    public static void assertEquals(Short e, short a) { assertEquals((Object) e, (Object) a); }
+    public static void assertEquals(Short e, Short a) { assertEquals((Object) e, (Object) a); }
     public static void assertNotEquals(short e, short a) { if (e == a) throw failure(null, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(short e, Short a) { assertNotEquals((Object) e, (Object) a); }
+    public static void assertNotEquals(Short e, short a) { assertNotEquals((Object) e, (Object) a); }
+    public static void assertNotEquals(Short e, Short a) { assertNotEquals((Object) e, (Object) a); }
     public static void assertEquals(int e, int a) { if (e != a) differ(e, a, null); }
+    public static void assertEquals(int e, Integer a) { assertEquals((Object) e, (Object) a); }
+    public static void assertEquals(Integer e, int a) { assertEquals((Object) e, (Object) a); }
+    public static void assertEquals(Integer e, Integer a) { assertEquals((Object) e, (Object) a); }
     public static void assertNotEquals(int e, int a) { if (e == a) throw failure(null, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(int e, Integer a) { assertNotEquals((Object) e, (Object) a); }
+    public static void assertNotEquals(Integer e, int a) { assertNotEquals((Object) e, (Object) a); }
+    public static void assertNotEquals(Integer e, Integer a) { assertNotEquals((Object) e, (Object) a); }
     public static void assertEquals(long e, long a) { if (e != a) differ(e, a, null); }
+    public static void assertEquals(long e, Long a) { assertEquals((Object) e, (Object) a); }
+    public static void assertEquals(Long e, long a) { assertEquals((Object) e, (Object) a); }
+    public static void assertEquals(Long e, Long a) { assertEquals((Object) e, (Object) a); }
     public static void assertNotEquals(long e, long a) { if (e == a) throw failure(null, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(long e, Long a) { assertNotEquals((Object) e, (Object) a); }
+    public static void assertNotEquals(Long e, long a) { assertNotEquals((Object) e, (Object) a); }
+    public static void assertNotEquals(Long e, Long a) { assertNotEquals((Object) e, (Object) a); }
     public static void assertEquals(float e, float a) { if (Float.compare(e, a) != 0) differ(e, a, null); }
+    public static void assertEquals(float e, Float a) { assertEquals((Object) e, (Object) a); }
+    public static void assertEquals(Float e, float a) { assertEquals((Object) e, (Object) a); }
+    public static void assertEquals(Float e, Float a) { assertEquals((Object) e, (Object) a); }
     public static void assertEquals(float e, float a, float d) { if (Float.compare(e, a) != 0 && !(Math.abs(e - a) <= d)) differ(e, a, null); }
     public static void assertNotEquals(float e, float a) { if (Float.compare(e, a) == 0) throw failure(null, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(float e, Float a) { assertNotEquals((Object) e, (Object) a); }
+    public static void assertNotEquals(Float e, float a) { assertNotEquals((Object) e, (Object) a); }
+    public static void assertNotEquals(Float e, Float a) { assertNotEquals((Object) e, (Object) a); }
     public static void assertEquals(double e, double a) { if (Double.compare(e, a) != 0) differ(e, a, null); }
+    public static void assertEquals(double e, Double a) { assertEquals((Object) e, (Object) a); }
+    public static void assertEquals(Double e, double a) { assertEquals((Object) e, (Object) a); }
+    public static void assertEquals(Double e, Double a) { assertEquals((Object) e, (Object) a); }
     public static void assertEquals(double e, double a, double d) { if (Double.compare(e, a) != 0 && !(Math.abs(e - a) <= d)) differ(e, a, null); }
     public static void assertNotEquals(double e, double a) { if (Double.compare(e, a) == 0) throw failure(null, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(double e, Double a) { assertNotEquals((Object) e, (Object) a); }
+    public static void assertNotEquals(Double e, double a) { assertNotEquals((Object) e, (Object) a); }
+    public static void assertNotEquals(Double e, Double a) { assertNotEquals((Object) e, (Object) a); }
     public static void assertEquals(Object e, Object a) { if (!Objects.equals(e, a)) differ(e, a, null); }
     public static void assertNotEquals(Object e, Object a) { if (Objects.equals(e, a)) throw failure(null, "expected: not equal but was: <" + a + ">"); }
     public static void assertArrayEquals(boolean[] e, boolean[] a) { if (!Arrays.equals(e, a)) differ(Arrays.toString(e), Arrays.toString(a), null); }
@@ -61,21 +103,63 @@ public class Assertions {
     public static void assertSame(Object e, Object a, String m) { if (e != a) differ(e, a, m); }
     public static void assertNotSame(Object e, Object a, String m) { if (e == a) throw failure(m, "expected: not same"); }
     public static void assertEquals(byte e, byte a, String m) { if (e != a) differ(e, a, m); }
+    public static void assertEquals(byte e, Byte a, String m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Byte e, byte a, String m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Byte e, Byte a, String m) { assertEquals((Object) e, (Object) a, m); }
     public static void assertNotEquals(byte e, byte a, String m) { if (e == a) throw failure(m, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(byte e, Byte a, String m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Byte e, byte a, String m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Byte e, Byte a, String m) { assertNotEquals((Object) e, (Object) a, m); }
     public static void assertEquals(char e, char a, String m) { if (e != a) differ(e, a, m); }
+    public static void assertEquals(char e, Character a, String m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Character e, char a, String m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Character e, Character a, String m) { assertEquals((Object) e, (Object) a, m); }
     public static void assertNotEquals(char e, char a, String m) { if (e == a) throw failure(m, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(char e, Character a, String m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Character e, char a, String m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Character e, Character a, String m) { assertNotEquals((Object) e, (Object) a, m); }
     public static void assertEquals(short e, short a, String m) { if (e != a) differ(e, a, m); }
+    public static void assertEquals(short e, Short a, String m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Short e, short a, String m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Short e, Short a, String m) { assertEquals((Object) e, (Object) a, m); }
     public static void assertNotEquals(short e, short a, String m) { if (e == a) throw failure(m, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(short e, Short a, String m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Short e, short a, String m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Short e, Short a, String m) { assertNotEquals((Object) e, (Object) a, m); }
     public static void assertEquals(int e, int a, String m) { if (e != a) differ(e, a, m); }
+    public static void assertEquals(int e, Integer a, String m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Integer e, int a, String m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Integer e, Integer a, String m) { assertEquals((Object) e, (Object) a, m); }
     public static void assertNotEquals(int e, int a, String m) { if (e == a) throw failure(m, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(int e, Integer a, String m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Integer e, int a, String m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Integer e, Integer a, String m) { assertNotEquals((Object) e, (Object) a, m); }
     public static void assertEquals(long e, long a, String m) { if (e != a) differ(e, a, m); }
+    public static void assertEquals(long e, Long a, String m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Long e, long a, String m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Long e, Long a, String m) { assertEquals((Object) e, (Object) a, m); }
     public static void assertNotEquals(long e, long a, String m) { if (e == a) throw failure(m, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(long e, Long a, String m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Long e, long a, String m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Long e, Long a, String m) { assertNotEquals((Object) e, (Object) a, m); }
     public static void assertEquals(float e, float a, String m) { if (Float.compare(e, a) != 0) differ(e, a, m); }
+    public static void assertEquals(float e, Float a, String m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Float e, float a, String m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Float e, Float a, String m) { assertEquals((Object) e, (Object) a, m); }
     public static void assertEquals(float e, float a, float d, String m) { if (Float.compare(e, a) != 0 && !(Math.abs(e - a) <= d)) differ(e, a, m); }
     public static void assertNotEquals(float e, float a, String m) { if (Float.compare(e, a) == 0) throw failure(m, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(float e, Float a, String m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Float e, float a, String m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Float e, Float a, String m) { assertNotEquals((Object) e, (Object) a, m); }
     public static void assertEquals(double e, double a, String m) { if (Double.compare(e, a) != 0) differ(e, a, m); }
+    public static void assertEquals(double e, Double a, String m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Double e, double a, String m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Double e, Double a, String m) { assertEquals((Object) e, (Object) a, m); }
     public static void assertEquals(double e, double a, double d, String m) { if (Double.compare(e, a) != 0 && !(Math.abs(e - a) <= d)) differ(e, a, m); }
     public static void assertNotEquals(double e, double a, String m) { if (Double.compare(e, a) == 0) throw failure(m, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(double e, Double a, String m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Double e, double a, String m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Double e, Double a, String m) { assertNotEquals((Object) e, (Object) a, m); }
     public static void assertEquals(Object e, Object a, String m) { if (!Objects.equals(e, a)) differ(e, a, m); }
     public static void assertNotEquals(Object e, Object a, String m) { if (Objects.equals(e, a)) throw failure(m, "expected: not equal but was: <" + a + ">"); }
     public static void assertArrayEquals(boolean[] e, boolean[] a, String m) { if (!Arrays.equals(e, a)) differ(Arrays.toString(e), Arrays.toString(a), m); }
@@ -99,21 +183,63 @@ public class Assertions {
     public static void assertSame(Object e, Object a, Supplier<String> m) { if (e != a) differ(e, a, m); }
     public static void assertNotSame(Object e, Object a, Supplier<String> m) { if (e == a) throw failure(m, "expected: not same"); }
     public static void assertEquals(byte e, byte a, Supplier<String> m) { if (e != a) differ(e, a, m); }
+    public static void assertEquals(byte e, Byte a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Byte e, byte a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Byte e, Byte a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
     public static void assertNotEquals(byte e, byte a, Supplier<String> m) { if (e == a) throw failure(m, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(byte e, Byte a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Byte e, byte a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Byte e, Byte a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
     public static void assertEquals(char e, char a, Supplier<String> m) { if (e != a) differ(e, a, m); }
+    public static void assertEquals(char e, Character a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Character e, char a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Character e, Character a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
     public static void assertNotEquals(char e, char a, Supplier<String> m) { if (e == a) throw failure(m, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(char e, Character a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Character e, char a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Character e, Character a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
     public static void assertEquals(short e, short a, Supplier<String> m) { if (e != a) differ(e, a, m); }
+    public static void assertEquals(short e, Short a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Short e, short a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Short e, Short a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
     public static void assertNotEquals(short e, short a, Supplier<String> m) { if (e == a) throw failure(m, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(short e, Short a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Short e, short a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Short e, Short a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
     public static void assertEquals(int e, int a, Supplier<String> m) { if (e != a) differ(e, a, m); }
+    public static void assertEquals(int e, Integer a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Integer e, int a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Integer e, Integer a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
     public static void assertNotEquals(int e, int a, Supplier<String> m) { if (e == a) throw failure(m, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(int e, Integer a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Integer e, int a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Integer e, Integer a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
     public static void assertEquals(long e, long a, Supplier<String> m) { if (e != a) differ(e, a, m); }
+    public static void assertEquals(long e, Long a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Long e, long a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Long e, Long a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
     public static void assertNotEquals(long e, long a, Supplier<String> m) { if (e == a) throw failure(m, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(long e, Long a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Long e, long a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Long e, Long a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
     public static void assertEquals(float e, float a, Supplier<String> m) { if (Float.compare(e, a) != 0) differ(e, a, m); }
+    public static void assertEquals(float e, Float a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Float e, float a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Float e, Float a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
     public static void assertEquals(float e, float a, float d, Supplier<String> m) { if (Float.compare(e, a) != 0 && !(Math.abs(e - a) <= d)) differ(e, a, m); }
     public static void assertNotEquals(float e, float a, Supplier<String> m) { if (Float.compare(e, a) == 0) throw failure(m, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(float e, Float a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Float e, float a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Float e, Float a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
     public static void assertEquals(double e, double a, Supplier<String> m) { if (Double.compare(e, a) != 0) differ(e, a, m); }
+    public static void assertEquals(double e, Double a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Double e, double a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
+    public static void assertEquals(Double e, Double a, Supplier<String> m) { assertEquals((Object) e, (Object) a, m); }
     public static void assertEquals(double e, double a, double d, Supplier<String> m) { if (Double.compare(e, a) != 0 && !(Math.abs(e - a) <= d)) differ(e, a, m); }
     public static void assertNotEquals(double e, double a, Supplier<String> m) { if (Double.compare(e, a) == 0) throw failure(m, "expected: not equal but was: <" + a + ">"); }
+    public static void assertNotEquals(double e, Double a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Double e, double a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
+    public static void assertNotEquals(Double e, Double a, Supplier<String> m) { assertNotEquals((Object) e, (Object) a, m); }
     public static void assertEquals(Object e, Object a, Supplier<String> m) { if (!Objects.equals(e, a)) differ(e, a, m); }
     public static void assertNotEquals(Object e, Object a, Supplier<String> m) { if (Objects.equals(e, a)) throw failure(m, "expected: not equal but was: <" + a + ">"); }
     public static void assertArrayEquals(boolean[] e, boolean[] a, Supplier<String> m) { if (!Arrays.equals(e, a)) differ(Arrays.toString(e), Arrays.toString(a), m); }

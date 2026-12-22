@@ -130,7 +130,10 @@ def inventory(path, language, *, trusted=False, include_dirs=(), defines=(), tim
             semantic_scope=contexts.get(n.get('parentDeclContextId'),scope)
             previous=declarations.get(n.get('previousDecl'))
             qname = previous['symbol'] if previous else '::'.join((*semantic_scope, name or '<anonymous>'))
-            rec = {'symbol': qname, 'signature': n.get('type', {}).get('qualType'), 'mangled': n.get('mangledName'), 'declaration_file': str(file) if file else None, 'builtin': any(c.get('kind') == 'BuiltinAttr' for c in children(n))}
+            mangled = n.get('mangledName')
+            if language == 'c' and mangled == '_' + (name or ''):
+                mangled = name  # Apple's linker prefix, not part of the C name
+            rec = {'symbol': qname, 'signature': n.get('type', {}).get('qualType'), 'mangled': mangled, 'declaration_file': str(file) if file else None, 'builtin': any(c.get('kind') == 'BuiltinAttr' for c in children(n))}
             declarations[n.get('id')] = rec
             if file == path and not n.get('isImplicit') and 'includedFrom' not in effective and any(c.get('kind') in BODIES for c in children(n)):
                 definitions.append((n, rec))

@@ -66,6 +66,10 @@ public final class Translator {
         // Class.forName may say "not found" only for names that neither the JDK nor this program has
         TreeSet<String> compiled = new TreeSet<>(); for (JCCompilationUnit u : units) for (var d : u.defs) if (d instanceof JCClassDecl c && c.sym != null) compiled.add(World.flat(c.sym));
         Overrides.Section reflect = w.overrides.natives.get("java.lang.Class"); String known = reflect.text.toString().replace("$CLASSES$", cp.isBlank() ? String.join(" ", compiled) : "*"); reflect.text.setLength(0); reflect.text.append(known);
+        // properties that describe Java itself, not the machine or the run
+        Overrides.Section system = w.overrides.natives.get("java.lang.System"); StringBuilder values = new StringBuilder();
+        for (String n : new TreeSet<>(System.getProperties().stringPropertyNames())) if (n.matches("java\\.(class\\.version|runtime\\..*|specification\\..*|vendor.*|version.*|vm\\.(info|name|specification\\..*|vendor|version))|jdk\\.debug|sun\\.(io\\.unicode\\.encoding|java\\.launcher|management\\.compiler)")) values.append(n).append('=').append(n.equals("java.vm.info") ? "mixed mode, sharing" : System.getProperty(n)).append('\n');
+        String filled = system.text.toString().replace("\"$PROPERTIES$\"", Emitter.quote(values.toString())); system.text.setLength(0); system.text.append(filled);
         List<ClassSymbol> tops = new ArrayList<>();
         for (JCCompilationUnit u : units) if (own.contains(Path.of(u.sourcefile.getName()).toAbsolutePath().normalize().toString()))
             for (var d : u.defs) if (d instanceof JCClassDecl c && c.sym != null) { w.user.add(c.sym); tops.add(c.sym); }

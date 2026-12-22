@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 from collections import Counter
 import json
 from pathlib import Path
@@ -22,6 +23,27 @@ def java_files(paths) -> list[Path]:
             raise JavaCSharpError(f"no such file or directory: {path}")
         found += [path] if path.is_file() else sorted(path.rglob("*.java"))
     return [p for p in dict.fromkeys(found) if p.name not in ("module-info.java", "package-info.java")]
+
+
+def in_utf8(files, encoding, directory) -> list[Path]:
+    """The same sources, with a UTF-8 copy in place of each one that has other than ASCII text."""
+    try:
+        name = codecs.lookup(encoding).name
+    except LookupError:
+        raise JavaCSharpError(f"unknown source encoding: {encoding}") from None
+    result = []
+    for number, path in enumerate(files):
+        data = path.read_bytes()
+        if name != "utf-8" and not data.isascii():
+            try:
+                text = data.decode(name)
+            except UnicodeDecodeError as error:
+                raise JavaCSharpError(f"{path} is not {encoding}: {error}") from None
+            path = Path(directory) / str(number) / path.name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(text.encode("utf-8"))
+        result.append(path)
+    return result
 
 
 def differential(seeds, directory, *, timeout=300) -> dict:
@@ -60,6 +82,7 @@ def main(argv=None) -> int:
     parser.add_argument("--classpath", action="append", default=[], help="jar needed only to compile")
     parser.add_argument("--accept", action="append", default=[], metavar="CLASS#MEMBER", help="Java runtime member you agree to lose; reaching it stops the program")
     parser.add_argument("--keep", action="append", default=[], metavar="CLASS#MEMBER", help="Java runtime member to translate although only reflection reaches it, such as java.util.Date#<init>()")
+    parser.add_argument("--encoding", default="UTF-8", help="text encoding of the Java files, as javac's -encoding (default UTF-8)")
     parser.add_argument("--no-build", action="store_true", help="write C# without compiling it")
     parser.add_argument("--compare", action="append", metavar="ARGS", help="run on the JVM and as C# with these space-separated arguments and compare every method call; repeatable")
     parser.add_argument("--stdin", type=Path, help="file given to every compared run as standard input")
@@ -77,11 +100,13 @@ def main(argv=None) -> int:
             return 1 if result["different"] else 0
         if not options.sources:
             parser.error("give at least one Java file or directory")
-        sources, libraries = java_files(options.sources), java_files(options.library)
+        copies = options.out / "utf8"
+        shutil.rmtree(copies, ignore_errors=True)
+        sources, libraries, tests = (in_utf8(java_files(paths), options.encoding, copies / name) for name, paths in (("sources", options.sources), ("libraries", options.library), ("tests", options.tests)))
         resources = {f.relative_to(d).as_posix(): f for d in options.resources for f in sorted(d.rglob("*")) if f.is_file() and f.suffix != ".java"}
         shared = dict(main=options.main, libraries=libraries, classpath=options.classpath, accept=options.accept, keep=options.keep, resources=resources)
         if options.tests:
-            result = run_suite(sources, java_files(options.tests), options.out, libraries=libraries, classpath=options.classpath, accept=options.accept, keep=options.keep, resources=resources)
+            result = run_suite(sources, tests, options.out, libraries=libraries, classpath=options.classpath, accept=options.accept, keep=options.keep, resources=resources)
             (options.out / "tests.json").write_text(json.dumps({k: v for k, v in result.items() if k != "migration"}, indent=1, sort_keys=True), encoding="utf-8")
             print(f"{result['same']} of {result['tests']} tests give the same result ({result['passed_on_jvm']} pass on the JVM)")
             for name, item in list(result["different"].items())[:20]:

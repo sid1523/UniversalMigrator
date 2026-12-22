@@ -10,7 +10,7 @@ import subprocess
 
 JUNIT = Path(__file__).resolve().parent / "junit"
 _NOISE = re.compile(r'"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])+\'|/\*.*?\*/|//[^\n]*', re.S)
-_CLASS = re.compile(r"((?:(?:public|abstract|final|static|protected|private)\s+)*)class\s+(\w+)\s*(?:<[^{]*?>)?\s*(?:extends\s+([\w.]+))?[^{]*\{")
+_CLASS = re.compile(r"((?:(?:public|abstract|final|static|protected|private)\s+)*)class\s+(\w+)\s*(<(?:[^<>{]|<[^<>{]*>)*>)?\s*(?:extends\s+([\w.]+))?[^{]*\{")
 _METHOD = re.compile(r"((?:@\w+(?:\.\w+)*\s*(?:\([^()]*(?:\([^()]*\)[^()]*)*\))?\s*)+)((?:(?:public|protected|private|static|final|synchronized)\s+)*)(?:<[^>]*>\s*)?([\w.<>\[\]?, ]+?)\s+(\w+)\s*\(([^)]*)\)")
 _MARKS = {"Test": "test", "ParameterizedTest": "test", "BeforeEach": "before", "AfterEach": "after", "BeforeAll": "first", "AfterAll": "last"}
 
@@ -34,6 +34,7 @@ class _Class:
     abstract: bool
     disabled: bool
     imports: list[str]
+    generic: str = ""
     methods: list[_Method] = field(default_factory=list)
 
     @property
@@ -61,7 +62,7 @@ def _classes(path: Path) -> list[_Class]:
             level += {"{": 1, "}": -1}.get(plain[end], 0)
             end += 1
         head = plain[max(plain.rfind(";", 0, match.start()), plain.rfind("}", 0, match.start())) + 1:match.start()]
-        item = _Class(package.group(1) if package else "", match.group(2), match.group(3), "abstract" in match.group(1), "@Disabled" in head, imports)
+        item = _Class(package.group(1) if package else "", match.group(2), match.group(4), "abstract" in match.group(1), "@Disabled" in head, imports, match.group(3) or "")
         for m in _METHOD.finditer(plain, match.end(), end):
             if plain.count("{", match.end(), m.start()) != plain.count("}", match.end(), m.start()):
                 continue
@@ -168,7 +169,7 @@ def write_runner(tests, directory: Path) -> tuple[list[Path], int]:
             bodies = calls.setdefault(m.owner.package, [])
             name = f"t{len(bodies)}"
             casts = ", ".join(f"({_BOXES.get(p, _qualified(p, m.owner))}) a[{i}]" for i, p in enumerate(m.parameters))
-            bodies.append(f"    @SuppressWarnings(\"unchecked\") public static void {name}(Object t, Object[] a) throws Throwable {{ (({m.owner.full}) t).{m.name}({casts}); }}")
+            bodies.append(f"    @SuppressWarnings(\"unchecked\") public static {m.owner.generic + ' ' if m.owner.generic else ''}void {name}(Object t, Object[] a) throws Throwable {{ (({m.owner.full}) t).{m.name}({casts}); }}")
             helper = f"{m.owner.package + '.' if m.owner.package else ''}UmigCalls"
             if m.source:
                 owner, _, method = m.source.rpartition("#")
