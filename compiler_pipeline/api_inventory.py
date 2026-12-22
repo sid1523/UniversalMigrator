@@ -6,6 +6,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import os
 import re
@@ -27,7 +28,8 @@ def bounded_clang(command, *, cwd, timeout):
 
         def limits():
             resource.setrlimit(resource.RLIMIT_FSIZE,(OUTPUT_LIMIT,OUTPUT_LIMIT))
-            resource.setrlimit(resource.RLIMIT_AS,(1024*1024*1024,1024*1024*1024))
+            if sys.platform != 'darwin':  # macOS refuses this limit
+                resource.setrlimit(resource.RLIMIT_AS,(1024*1024*1024,1024*1024*1024))
 
         with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
             run = subprocess.run(command,stdout=output,stderr=errors,timeout=timeout,cwd=cwd,preexec_fn=limits)
@@ -58,7 +60,7 @@ def bounded_clang(command, *, cwd, timeout):
 
 def _dep_paths(depfile, root):
     from migration_io import read_bounded_bytes
-    text = read_bounded_bytes(depfile, 1024 * 1024, error_cls=ValueError).decode('utf-8').replace('\\\n',' ')
+    text = read_bounded_bytes(depfile, 1024 * 1024, error_cls=ValueError).decode('utf-8').replace('\r\n','\n').replace('\\\n',' ')
     prefix, sep, dependencies = text.partition(':')
     if prefix.strip() != 'inventory' or not sep:
         raise ValueError('invalid compiler dependency target')

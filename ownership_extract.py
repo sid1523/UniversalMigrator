@@ -30,7 +30,7 @@ def extract(path, function, *, trusted=False, state_limit=10000, literal_stores=
         if 'file' in loc: current=Path(loc['file']).resolve()
         if node.get('kind')!='FunctionDecl': continue
         name=node.get('name'); children=node.get('inner',[])
-        if name in ('malloc','free') and current and current.name in ('stdlib.h','malloc.h','corecrt_malloc.h') and 'includedFrom' in loc and any(c.get('kind')=='BuiltinAttr' for c in children):
+        if name in ('malloc','free') and current and current.name in ('stdlib.h','malloc.h','_malloc.h','corecrt_malloc.h') and 'includedFrom' in loc and any(c.get('kind')=='BuiltinAttr' for c in children):
             allocators[node['id']]=name
         if name in ('malloc','free') and any(c.get('kind')=='CompoundStmt' for c in children):
             raise SemanticError('OWNERSHIP_SOURCE_UNSUPPORTED','allocator definition requires review')

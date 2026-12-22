@@ -1,5 +1,6 @@
 """Export a closed scalar call graph as a C, C++, or Rust library."""
 import build_context
+from compiler_pipeline.scalar_ir import host_abi
 import flow_engine
 import project_migration as project
 import rust_flow
@@ -30,7 +31,7 @@ def migrate(root, config, destination, *, trusted=False, compile_target=False, a
         options = {}
         if 'compile_database' in entry:
             context = build_context.load(root, entry['file'], database=entry['compile_database'],
-                                         abi=entry.get('abi', 'LP64'))
+                                         abi=entry.get('abi', host_abi()))
             source_profile = context.profile
             options = {'include_dirs': context.include_dirs, 'defines': context.defines,
                        'flags': context.flags, 'directory': context.directory,

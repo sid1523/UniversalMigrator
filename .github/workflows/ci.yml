@@ -87,7 +87,7 @@ jobs:
         with:
           node-version: '22'
       - name: Install TypeScript compiler
-        run: npm install -g typescript
+        run: npm install -g typescript@5  # 7 has no typescript.js to call
       - name: Ensure LLVM/Clang toolchain (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -102,6 +102,8 @@ jobs:
               $env:PATH = "$llvmBin;$env:PATH"
             }
           }
+          # The runner's Visual C++ headers refuse Clang older than 22.
+          if ([int]((clang -dumpversion) -split '\.')[0] -lt 22) { choco upgrade llvm --no-progress -y }
           foreach ($tool in @('gcc','g++','clang','clang++','ld.lld','dotnet','javac','java','rustc','cmake','ninja','node','tsc')) {
             if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
               Write-Error "Required toolchain binary missing on Windows runner: $tool"

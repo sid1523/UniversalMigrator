@@ -6,6 +6,7 @@ import hashlib
 from .inventory import read_regular
 from .engine import plan
 from build_context import load
+from compiler_pipeline.scalar_ir import host_abi
 from project_migration import profile, selection_path
 from flow_engine import selection_name
 
@@ -40,7 +41,7 @@ def native_flow_manifest(graph, root, target_id, selections, target_profile):
             if not node.get('sha256') or hashlib.sha256(read_regular(candidate, max(node.get('size',0),1))).hexdigest()!=node['sha256']:
                 raise ValueError('snapshot changed: '+str(candidate.relative_to(root)))
         # Reuse the original strict flags/profile validation. This does not run clang.
-        context=load(root,rel,database=db,abi=entry.get('abi','LP64'))
+        context=load(root,rel,database=db,abi=entry.get('abi',host_abi()))
         if context.profile.language!=f['language']: raise ValueError('language mismatch: '+rel)
-        result.append({'file':rel,'functions':sorted(entry['functions']),'compile_database':db,'abi':entry.get('abi','LP64')})
+        result.append({'file':rel,'functions':sorted(entry['functions']),'compile_database':db,'abi':entry.get('abi',host_abi())})
     return {'target_profile':target_profile,'selections':sorted(result,key=lambda e:e['file'])}

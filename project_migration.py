@@ -4,6 +4,7 @@ No implicit build-script execution, dependency fetching, or full-project claim.
 from __future__ import annotations
 import hashlib, re, sys, tempfile
 from pathlib import Path
+from compiler_pipeline.scalar_ir import host_abi
 import semantic_core as s, c_adapter as c, cpp_adapter as cpp, rust_adapter as rust
 from migration_io import json_bytes, write_new_directory
 ADAPTERS={'c':c,'cpp':cpp,'rust':rust}
@@ -24,7 +25,7 @@ def project_paths(root, destination, *, trusted):
 def _sha(data): return hashlib.sha256(data).hexdigest()
 def profile(config):
     if not isinstance(config,dict): raise s.SemanticError('PROFILE_INVALID','expected object')
-    try: return s.SemanticProfile(**config)
+    try: return s.SemanticProfile(**{'abi': host_abi(), **config})
     except TypeError as exc: raise s.SemanticError('PROFILE_INVALID',str(exc)) from exc
 
 

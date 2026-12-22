@@ -554,7 +554,7 @@ class CPreprocessor:
                     continue
                 directory = raw_path.parent
                 if directory not in self._checked_dirs:
-                    if check_path(directory) != normalized.parent:
+                    if check_path(directory) != normalized.parent.resolve():
                         continue
                     self._checked_dirs.add(directory)
                 cand = normalized

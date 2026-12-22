@@ -3,10 +3,17 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unicodedata
 
 from migration_io import is_linked
+
+
+def _system_link(path: Path, info: os.stat_result) -> bool:
+    """MacOS itself links /var, /tmp and /etc into /private."""
+    return (sys.platform == "darwin" and info.st_uid == 0 and path.as_posix() in {"/var", "/tmp", "/etc"}  # noqa: S108
+            and path.resolve() == Path("/private") / path.name)
 
 
 def check_path(path: Path) -> Path:
@@ -17,7 +24,7 @@ def check_path(path: Path) -> Path:
             info = part.lstat()
         except FileNotFoundError:
             continue
-        if is_linked(info):
+        if is_linked(info) and not _system_link(part, info):
             raise ValueError(f"linked path rejected: {part}")
     return path.resolve()
 

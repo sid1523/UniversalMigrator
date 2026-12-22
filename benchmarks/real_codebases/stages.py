@@ -185,6 +185,7 @@ def runtime_directory(source, directory, workload):
     assets = workload['runtime_assets']
     if not isinstance(assets, dict):
         raise ValueError('runtime_assets must map working paths to archive paths')
+    source = Path(source).resolve()
     for destination, archived in sorted(assets.items()):
         relative = Path(destination)
         original = Path(archived)

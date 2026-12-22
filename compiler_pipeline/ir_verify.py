@@ -60,6 +60,10 @@ class _EvalTrap(Exception):
 # Reference LIR Interpreter (supports scalars, heap, aliasing, containers, exceptions)
 # ---------------------------------------------------------------------------
 
+# Each interpreted call uses one Python frame, and Python stops at about 1000.
+MAX_CALL_DEPTH = 400
+
+
 def eval_lir_function(
     fn: dict[str, Any],
     args: dict[str, Any] | list[Any] | tuple[Any, ...],
@@ -69,6 +73,7 @@ def eval_lir_function(
     _heap: dict[str, dict[str, Any]] | None = None,
     _mutations: list[tuple[str, str, Any]] | None = None,
     _stdout: list[str] | None = None,
+    _depth: int = 0,
 ) -> dict[str, Any]:
     """Deterministically execute a umig-lir-v1 function under its exact SemanticContract."""
     contract = fn['contract']
@@ -409,11 +414,13 @@ def eval_lir_function(
                 elif op == 'call':
                     callee_name = attrs.get('callee', '')
                     if callees and callee_name in callees:
+                        if _depth >= MAX_CALL_DEPTH:
+                            return {'status': 'step_limit', 'error_kind': 'STEP_LIMIT', 'value': None, 'steps': steps}
                         cres = eval_lir_function(
                             callees[callee_name], [env[a] for a in iargs],
                             max_steps=max_steps - steps, callees=callees,
                             _heap=heap, _mutations=observable_mutations,
-                            _stdout=stdout_buf,
+                            _stdout=stdout_buf, _depth=_depth + 1,
                         )
                         steps += cres.get('steps', 0)
                         if cres['status'] != 'ok':
@@ -919,9 +926,12 @@ def _verify_function_pair(
     if not vectors:
         return {'status': 'INCOMPLETE', 'backend': 'unsupported_domain', 'cases_tested': 0}
 
-    tested = 0
+    tested = undecided = 0
     for vec in vectors:
         sr = eval_lir_function(sfn, vec, callees=src_callees)
+        if sr['status'] == 'step_limit':
+            undecided += 1  # the source did not finish, so there is no result to compare
+            continue
         tr = eval_lir_function(tfn, vec, callees=tgt_callees)
         tested += 1
         if sr['status'] == 'unsupported' or tr['status'] == 'unsupported':
@@ -964,11 +974,16 @@ def _verify_function_pair(
                 'counterexample': {'inputs': vec, 'source_mutations': s_mut, 'target_mutations': t_mut},
             }
 
-    return {
-        'status': 'PROVED_BOUNDED' if exhaustive else 'BOUNDED_MATCH',
+    if undecided and not tested:
+        return {'status': 'INCOMPLETE', 'backend': 'reference_interpreter', 'cases_tested': 0, 'reason': 'STEP_LIMIT'}
+    result = {
+        'status': 'PROVED_BOUNDED' if exhaustive and not undecided else 'BOUNDED_MATCH',
         'backend': 'exhaustive_finite_interpreter' if exhaustive else 'boundary_differential_interpreter',
         'cases_tested': tested,
     }
+    if undecided:
+        result['cases_undecided'] = undecided
+    return result
 
 
 def verify_lir_transformation(

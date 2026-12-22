@@ -87,7 +87,7 @@ class FrameworkMigrationTests(unittest.TestCase):
             libc=ctypes.CDLL(None); libc.free.argtypes=[ctypes.c_void_p]; libc.free.restype=None
             for typ,ctype,values in [('i32',ctypes.c_int32,[-2**31,-1,0,1,2**31-1]),('bool',ctypes.c_bool,[True,False]),('ascii',ctypes.c_char_p,['','hello','"\\/',' '.join(chr(c) for c in range(32,127))])]:
                 files=lower('fastapi','json-c',OPERATIONS['json_scalar']['fastapi'],typ); path=root/typ;write_new_directory(path,files)
-                so=path/'migration.so'; flags=subprocess.check_output(['pkg-config','--cflags','--libs','json-c'],text=True).split()
+                so=path/'migration.so'; flags=subprocess.check_output([shutil.which('pkg-config') or 'pkg-config','--cflags','--libs','json-c'],text=True).split()
                 subprocess.run(['gcc','-shared','-fPIC','-Wall','-Wextra','-Werror',str(path/'migration.c'),'-o',str(so),*flags],check=True,capture_output=True)
                 c=ctypes.CDLL(str(so)); c.migrate.argtypes=[ctype];c.migrate.restype=ctypes.c_void_p
                 # Reverse-direction generated helper compared to native source output.

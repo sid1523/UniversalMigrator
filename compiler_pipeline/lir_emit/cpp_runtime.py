@@ -351,7 +351,9 @@ static inline int64_t _um_any_int(const _um_any& a) { return a.kind == _um_any::
 static inline _um_any operator-(const _um_any& a) { return a.kind == _um_any::K_DBL ? _um_any(-a.d) : _um_any(-a.i); }
 static inline _um_any operator+(const _um_any& a) { return a; }
 static inline _um_any operator~(const _um_any& a) { return _um_any(~_um_any_int(a)); }
-static inline bool operator!(const _um_any& a) { return !(bool)a; }
+// Only for _um_any itself: a type that merely converts to it keeps its own '!'.
+template <class T, std::enable_if_t<std::is_same<T, _um_any>::value, int> = 0>
+static inline bool operator!(const T& a) { return !(bool)a; }
 static inline _um_any operator+(const _um_any& a, const _um_any& b) {
     if (a.kind == _um_any::K_STR && b.kind == _um_any::K_STR) return _um_any(a.s + b.s);
     if (a.kind == _um_any::K_LIST && b.kind == _um_any::K_LIST) {
