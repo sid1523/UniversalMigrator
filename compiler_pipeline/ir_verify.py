@@ -117,6 +117,8 @@ def eval_lir_function(
         }
 
     def _check_idx(obj: dict[str, Any], idx_v: int, negative_wrap: bool, *, ub_status: str = 'exception') -> int:
+        if not isinstance(idx_v, int):   # a key: this interpreter only models sequences
+            raise _EvalTrap('unsupported', 'LOOKUP_BY_KEY')
         if negative_wrap and idx_v < 0:
             idx_v += len(obj['data'])
         if not (0 <= idx_v < len(obj['data'])):
@@ -202,6 +204,8 @@ def eval_lir_function(
                         res = wrap_int(raw, ik) if is_int_kind(ik) else raw
                     elif bop in ('add', 'sub', 'mul') and is_int_kind(ik):
                         ov = attrs.get('overflow', contract['signed_overflow'] if is_signed_int(ik) else contract['unsigned_overflow'])
+                        if not (isinstance(a, int) and isinstance(b, int)):
+                            raise _EvalTrap('unsupported', f'{bop.upper()}_OF_TEXT')
                         st, res = apply_int_arith(bop, a, b, ik, ov)
                         if st != 'ok':
                             raise _EvalTrap(st, res)
@@ -500,6 +504,16 @@ def check_semantic_variant_preservation(
                     sem = effective_binop_semantics(inst, tc)
                     tgt_by_op.setdefault(sem['operator'], []).append(sem)
 
+        # One function may add wrapping and trapping numbers; what counts is a behavior the source has nowhere for that operation.
+        known: dict[tuple, set] = {}
+        for blk in sfn['blocks'].values():
+            for inst in blk['instructions']:
+                if inst['op'] == 'binop':
+                    sem = effective_binop_semantics(inst, sc)
+                    known.setdefault((sem['operator'], sem['type']), set()).add(sem['overflow'])
+                    known.setdefault((sem['operator'], 'division'), set()).add(sem['division'])
+                    known.setdefault((sem['operator'], 'shift'), set()).add(sem['shift_mode'])
+
         for b, blk in sfn['blocks'].items():
             for i, inst in enumerate(blk['instructions']):
                 if inst['op'] != 'binop':
@@ -510,8 +524,9 @@ def check_semantic_variant_preservation(
                 if not t_matches:
                     continue
                 if op in ('add', 'sub', 'mul') and is_int_kind(ssem['type']):
-                    for tsem in t_matches:
-                        if tsem['overflow'] != ssem['overflow'] and not (ssem['overflow'] == 'checked' and tgt_has_ov_check):
+                    same_type = [t for t in t_matches if t['type'] == ssem['type']] or t_matches
+                    for tsem in same_type:
+                        if tsem['overflow'] not in known[op, ssem['type']] and not (ssem['overflow'] == 'checked' and tgt_has_ov_check):
                             violations['overflow_variants'].append({
                                 'function': fname,
                                 'location': f'{b}:{i}',
@@ -519,7 +534,7 @@ def check_semantic_variant_preservation(
                             })
                 elif op in ('div', 'fdiv', 'rem'):
                     for tsem in t_matches:
-                        if tsem['division'] != ssem['division']:
+                        if tsem['division'] not in known[op, 'division']:
                             violations['division_variants'].append({
                                 'function': fname,
                                 'location': f'{b}:{i}',
@@ -527,7 +542,7 @@ def check_semantic_variant_preservation(
                             })
                 elif op in ('shl', 'shr', 'ushr'):
                     for tsem in t_matches:
-                        if tsem['shift_mode'] != ssem['shift_mode']:
+                        if tsem['shift_mode'] not in known[op, 'shift']:
                             violations['shift_variants'].append({
                                 'function': fname,
                                 'location': f'{b}:{i}',

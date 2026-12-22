@@ -765,7 +765,7 @@ class PythonFrontend:
                 if not isinstance(step, Lit) or not isinstance(step.value, int) or not step.value:
                     self._reject(node, "range step must be a nonzero integer literal")
             var = self._tmp("i")
-            body.insert(0, Assign(Var(node.target.id), Var(var, T_I64)))
+            body.insert(0, Assign(Var(node.target.id, T_I64), Var(var, T_I64)))
             return [*prefix, ForRange(var, T_I64, start, stop, step, body)]
         # for a, b in CONSTANT_TUPLE_TABLE:
         if (isinstance(node.target, (ast.Tuple, ast.List))
@@ -987,6 +987,8 @@ class PythonFrontend:
         arity = PYTHON_MATH[name]
         if len(args) != arity:
             self._reject(node, f"math.{name} requires {arity} arguments in UIR")
+        if name in ("floor", "ceil"):   # whole numbers in Python
+            return args[0] if args[0].ty == T_I64 else Cast(Intrinsic(name, args, T_F64), T_I64)
         return Intrinsic(name, args)
 
     def _call(self, node: ast.Call) -> UIRExpr:
@@ -1053,7 +1055,8 @@ class PythonFrontend:
             if name == "bool" and len(args) == 1: return Cast(args[0], T_BOOL)
             if name == "round" and len(args) in (1, 2):
                 return Intrinsic("round", args, T_I64 if len(args) == 1 else T_F64)
-            if name == "pow" and len(args) == 2: return Intrinsic("pow", args, T_F64)
+            if name == "pow" and len(args) == 2:   # like **, and unlike math.pow, exact for integers
+                return Binary("**", args[0], args[1], T_F64 if T_F64 in (args[0].ty, args[1].ty) else T_ANY)
             if name == "super":
                 return Lit(T_ANY, None)
             if name == "cast" and len(args) == 2:

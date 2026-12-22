@@ -188,9 +188,9 @@ class CSharpFrontend(BraceBaseParser):
                 self.pop()
 
     def _parse_type_decl(self, mod: UIRModule) -> None:
-        self.pop()  # class/struct/record/interface
+        is_value = self.pop().text == "struct"  # class/struct/record/interface
         if self.peek() in ("class", "struct"):
-            self.pop()
+            is_value = self.pop().text == "struct"
         name = self.pop().text
         self.struct_names.add(name)
         if self.peek() == "<":
@@ -293,7 +293,7 @@ class CSharpFrontend(BraceBaseParser):
                     fields[mname] = UIRField(mname, ty, dv)
 
         if fields or methods or (static_methods and not mod.main_body):
-            mod.structs.append(UIRStruct(name=name, fields=list(fields.values()), methods=methods, static_methods=static_methods, constants=list(constants.values())))
+            mod.structs.append(UIRStruct(name=name, fields=list(fields.values()), methods=methods, static_methods=static_methods, constants=list(constants.values()), is_value=is_value))
 
     def _parse_body(self, is_void: bool = False) -> list[UIRStmt]:
         if self.take("=>"):

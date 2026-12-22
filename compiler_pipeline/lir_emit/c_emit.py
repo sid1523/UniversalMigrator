@@ -223,6 +223,17 @@ static bool _um_str_is_lower(const char* s) { bool any = false; for (; *s; ++s) 
 static const char* _um_str_from_i64(int64_t v) { char* r = (char*)_um_alloc(32); snprintf(r, 32, "%" PRId64, v); return r; }
 static const char* _um_str_from_u64(uint64_t v) { char* r = (char*)_um_alloc(32); snprintf(r, 32, "%" PRIu64, v); return r; }
 static const char* _um_str_from_f64(double v) { char* r = (char*)_um_alloc(48); snprintf(r, 48, "%.15g", v); return r; }
+/* Python's repr of a float: the fewest digits that read back as the same number. */
+static const char* _um_py_float(double v) {
+    char t[40]; char* r = (char*)_um_alloc(40); int p = 0;
+    if (isnan(v)) return "nan";
+    if (isinf(v)) return v < 0 ? "-inf" : "inf";
+    for (; p < 17; p++) { snprintf(t, sizeof t, "%.*e", p, v); if (strtod(t, NULL) == v) break; }
+    char* mark = strchr(t, 'e'); int e = atoi(mark + 1);
+    if (v != 0 && (e < -4 || e >= 16)) { *mark = 0; snprintf(r, 40, "%se%c%02d", t, e < 0 ? '-' : '+', abs(e)); }
+    else snprintf(r, 40, "%.*f", p - e > 0 ? p - e : 1, v);
+    return r;
+}
 static const char* _um_str_from_char(int64_t c) { char* r = (char*)_um_alloc(2); r[0] = (char)c; r[1] = 0; return r; }
 static const char* _um_str_hex(uint64_t v, bool upper) { char* r = (char*)_um_alloc(24); snprintf(r, 24, upper ? "%" PRIX64 : "%" PRIx64, v); return r; }
 
@@ -916,6 +927,7 @@ class CEmitter(BaseUIREmitter):
         "str_contains": "(strstr({0}, {1}) != NULL)",
         "str_from_int": "_um_str_from_i64((int64_t)({0}))", "str_from_uint": "_um_str_from_u64((uint64_t)({0}))",
         "str_from_float": "_um_str_from_f64((double)({0}))", "str_from_bool": '(({0}) ? "true" : "false")',
+        "str_from_py_float": '_um_py_float((double)({0}))',
         "str_from_char": "_um_str_from_char({0})", "chr": "_um_str_from_char({0})",
         "str_to_int": "strtoll({0}, NULL, 10)", "str_to_int_base": "strtoll({0}, NULL, (int)({1}))",
         "str_to_float": "strtod({0}, NULL)", "str_hex_lower": "_um_str_hex((uint64_t)({0}), false)",

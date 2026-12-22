@@ -145,6 +145,8 @@ class CppEmitter(BaseUIREmitter):
                     return True
             elif getattr(self, "_source_lang", "") == "python" and e.receiver.ty.kind not in ("struct", "enum"):
                 return True
+        elif isinstance(e, Index) and getattr(self, "_source_lang", "") == "python" and self._is_cpp_any(e.receiver):
+            return True   # an item of a tuple
         elif isinstance(e, StaticCall):
             if e.owner not in getattr(self, "struct_names", ()) or e.method not in getattr(self, "_struct_methods", {}).get(e.owner, ()):
                 return True
@@ -704,8 +706,6 @@ class CppEmitter(BaseUIREmitter):
                         parts.append(escape_c_str(st.sep))
                     if a.ty == T_BOOL:
                         parts.append(f"({self.expr(a)} ? \"true\" : \"false\")")
-                    elif a.ty == T_F64 and self._source_lang == "python":
-                        parts.append(f"_um_py_float({self.expr(a)})")
                     elif a.ty == T_U8:
                         parts.append(f"(int)({self.expr(a)})")
                     else:
@@ -986,6 +986,7 @@ class CppEmitter(BaseUIREmitter):
         "str_concat": "({0} + {1})", "str_contains": "(({0}).find({1}) != std::string::npos)",
         "str_from_int": "_um_to_str({0})", "str_from_uint": "_um_to_str({0})",
         "str_from_float": "_um_to_str({0})", "str_from_bool": "_um_to_str({0})",
+        "str_from_py_float": '_um_py_float({0})',
         "str_from_char": "std::string(1, (char)({0}))", "chr": "std::string(1, (char)({0}))",
         "str_to_int": "std::stoll({0})", "str_to_int_base": "std::stoll({0}, nullptr, (int)({1}))",
         "str_to_float": "std::stod({0})", "str_hex_lower": "_um_str_hex((uint64_t)({0}), false)",

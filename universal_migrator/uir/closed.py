@@ -223,6 +223,337 @@ def spell_characters(mod: N.UIRModule) -> None:
                 node.args = [spell(a) for a in node.args]
 
 
+# The order in which a language's usual map gives its keys.
+_KEY_ORDER = {"python": "insertion", "javascript": "insertion", "typescript": "insertion", "cpp": "sorted", "rust": "sorted"}
+_TARGET_KEY_ORDER = {**_KEY_ORDER, "java": "insertion", "csharp": "insertion"}   # the emitters use LinkedHashMap, and a Dictionary nothing is removed from
+
+
+def _any_order(loop: N.ForEach, body: list, outer: list) -> bool:
+    """Whether a loop only adds up whole numbers, so that it does not matter which entry comes first."""
+    def adds(stmts) -> bool:
+        return all(isinstance(s, (N.Assign, N.Decl)) or isinstance(s, N.If) and adds(s.then_body) and adds(s.else_body)
+                   or isinstance(s, N.AugAssign) and s.op in ("+", "-", "|", "&", "^") and isinstance(s.target, N.Var) and s.value.ty.is_int for s in stmts)
+    if not adds(body) or any(isinstance(n, (N.Call, N.MethodCall, N.StaticCall)) for n in walk(body)):
+        return False
+    sums = {n.target.name for n in walk(body) if isinstance(n, N.AugAssign)}
+    own = {n.name if isinstance(n, N.Decl) else getattr(n.target, "name", None) for n in walk(body) if isinstance(n, (N.Assign, N.Decl))} | {loop.var}
+    targets = {id(n.target) for n in walk(body) if isinstance(n, N.AugAssign)}
+    inside = {id(n) for n in walk(body)}
+    return (None not in own and not own & sums and not any(isinstance(n, N.Var) and n.name in sums and id(n) not in targets for n in walk(body))
+            and not any(isinstance(n, N.Var) and n.name in own and id(n) not in inside for n in walk(outer)))
+
+
+def settle_containers(mod: N.UIRModule, target: str) -> None:
+    """Loops over a map's keys, ``pop`` and indexes from the end, once the types are known."""
+    parts = (mod.constants, mod.structs, mod.functions, mod.main_body)
+    nodes = [node for part in parts for node in walk(part)]
+    listed = [n for n in nodes if isinstance(n, N.ForEach) and n.iterable.ty.kind == "dict" or isinstance(n, N.Intrinsic) and n.name in ("dict_keys", "dict_values", "dict_items")]
+    free = {id(part) for body in [mod.main_body, *(f.body for f in mod.functions), *(m.body for s in mod.structs for m in [*s.methods, *s.static_methods])]
+            for loop in walk(body) if isinstance(loop, N.ForEach) and loop.index_var is None and _any_order(loop, loop.body, body) for part in (loop, loop.iterable)}
+    if any(id(node) not in free for node in listed):
+        order = _KEY_ORDER.get(mod.source_lang)
+        removes = target == "csharp" and any(isinstance(n, N.Intrinsic) and n.name == "dict_del" or isinstance(n, N.MethodCall) and n.method in ("pop", "remove") and n.receiver.ty.kind == "dict" for n in nodes)
+        if target != mod.source_lang and (order != _TARGET_KEY_ORDER.get(target) or removes):
+            raise ValueError(f"source uses constructs this engine does not model: the order of a map's keys, which {target} does not keep as {mod.source_lang} does")
+    for node in listed:
+        if isinstance(node, N.ForEach):
+            node.iterable = N.Intrinsic("dict_keys", [node.iterable], N.t_list(node.var_ty))
+
+    def change(e):
+        if isinstance(e, N.MethodCall) and e.method == "pop" and e.receiver.ty.kind == "list" and not e.args and mod.source_lang == "python":
+            return N.Intrinsic("list_pop", [e.receiver], e.receiver.ty.params[0] if e.receiver.ty.params else N.T_ANY)
+        if (isinstance(e, N.Index) and mod.source_lang == "python" and target in ("c", "java", "csharp", "rust") and isinstance(e.receiver, N.Var)
+                and e.receiver.ty.kind == "list"):
+            at = e.index
+            back = -at.value if isinstance(at, N.Lit) else at.operand.value if isinstance(at, N.Unary) and at.op == "-" and isinstance(at.operand, N.Lit) else 0
+            if isinstance(back, int) and back > 0:
+                e.index = N.Binary("-", N.Intrinsic("list_len", [e.receiver], N.T_I64), N.Lit(N.T_I64, back), N.T_I64)
+        return e
+
+    for part in parts:
+        _rewrite(part, change)
+    # A Python name is declared once for its function, before anything says what it holds.
+    for body in [mod.main_body, *(f.body for f in mod.functions), *(m.body for s in mod.structs for m in [*s.methods, *s.static_methods])]:
+        held: dict[str, list] = {}
+        for node in walk(body):
+            if isinstance(node, N.Assign) and isinstance(node.target, N.Var):
+                held.setdefault(node.target.name, []).append(node.value.ty)
+        for node in walk(body):
+            if isinstance(node, N.Decl) and node.ty == N.T_ANY and node.init is None and (seen := held.get(node.name)) and all(t == seen[0] for t in seen):
+                node.ty = seen[0]
+
+
+def _only_reads(func: N.UIRFunc, name: str) -> bool:
+    """Whether a function neither changes, keeps nor hands on what it got under this name."""
+    reads = set()
+    written = {id(n.target) for n in walk(func.body) if isinstance(n, (N.Assign, N.AugAssign))}
+    for node in walk(func.body):
+        if isinstance(node, (N.Index, N.FieldAccess)) and id(node) not in written and node.ty.kind not in _SHARED:
+            reads.add(id(node.receiver))
+        elif isinstance(node, N.ForEach) and node.var_ty.kind not in _SHARED:
+            reads.add(id(node.iterable))
+        elif isinstance(node, N.Intrinsic) and node.name == "list_len":
+            reads.add(id(node.args[0]))
+    return all(id(n) in reads for n in walk(func.body) if isinstance(n, N.Var) and n.name == name)
+
+
+_SHARED = frozenset({"struct", "list", "dict"})
+
+
+def reject_copies(mod: N.UIRModule, target: str) -> None:
+    """C and C++ copy a struct or vector on assignment, and C# a struct; a target that would share it instead gets no such program."""
+    values = {s.name for s in mod.structs if s.is_value}   # C# has both kinds
+    if mod.source_lang not in ("c", "cpp") and not values or target not in ("python", "java", "csharp", "javascript", "typescript"):
+        return
+    methods = [m for s in mod.structs for m in [*s.methods, *s.static_methods]]
+    called: dict[str, list[N.UIRFunc]] = {}
+    for func in [*mod.functions, *methods]:
+        called.setdefault(func.name, []).append(func)
+
+    def copied(e) -> bool:
+        return isinstance(e, (N.Var, N.FieldAccess, N.Index)) and e.ty.kind in _SHARED and (mod.source_lang != "csharp" or e.ty.name in values)
+
+    def passed(name: str, args: list) -> bool:
+        for i, arg in enumerate(args):
+            if copied(arg) and any(i < len(f.params) and not f.params[i].is_ref and not _only_reads(f, f.params[i].name) for f in called.get(name, ())):
+                return True
+        return False
+
+    for func in [*mod.functions, *methods, N.UIRFunc("", [], N.T_VOID, mod.main_body)]:
+        for node in walk(func.body):
+            if (isinstance(node, N.Decl) and copied(node.init) or isinstance(node, N.Assign) and copied(node.value)
+                    or isinstance(node, N.Return) and not isinstance(node.value, N.Var) and copied(node.value)
+                    or isinstance(node, N.Call) and passed(node.callee, node.args) or isinstance(node, (N.MethodCall, N.StaticCall)) and passed(node.method, node.args)
+                    or isinstance(node, N.Intrinsic) and node.name in ("list_push", "list_insert", "dict_set") and any(map(copied, node.args[1:]))
+                    or isinstance(node, (N.ListLit, N.TupleLit)) and any(map(copied, node.items)) or isinstance(node, N.NewStruct) and any(map(copied, node.args))):
+                raise ValueError(f"source uses constructs this engine does not model: a copy of a struct or list, which {target} would share")
+            if isinstance(node, N.ForEach) and node.var_ty.kind in _SHARED and mod.source_lang != "csharp" and not _only_reads(N.UIRFunc("", [], N.T_VOID, node.body), node.var):
+                raise ValueError(f"source uses constructs this engine does not model: a loop over structs that changes or keeps one, for {target}")
+
+
+def drop_idle_references(mod: N.UIRModule, target: str) -> None:
+    """A list that a function takes by reference and only reads is passed as it is, where a target has no references."""
+    if target not in ("c", "javascript", "typescript"):
+        return
+    for func in mod.functions:
+        for param in func.params:
+            if not param.is_ref or param.ty.kind != "list":
+                continue
+            if _only_reads(func, param.name):
+                param.is_ref = False
+
+
+_WIDTHS = {"i8": (-1 << 7, (1 << 7) - 1), "i16": (-1 << 15, (1 << 15) - 1), "i32": (-1 << 31, (1 << 31) - 1), "i64": (-1 << 63, (1 << 63) - 1),
+           "u8": (0, (1 << 8) - 1), "u16": (0, (1 << 16) - 1), "u32": (0, (1 << 32) - 1), "u64": (0, (1 << 64) - 1)}
+
+
+def settle_widths(mod: N.UIRModule, target: str) -> None:
+    """Whole numbers get the width of the parameter, list or loop they go to, where the target does not convert by itself."""
+    count = 0
+    for loop in [node for part in (mod.structs, mod.functions, mod.main_body) for node in walk(part)]:
+        if isinstance(loop, N.ForRange) and loop.var == "_" and target != "python":   # not a name in Java or Rust
+            count += 1
+            loop.var = f"_um_unused{count}"
+        if isinstance(loop, N.Decl) and loop.init is None and mod.source_lang == "cpp" and target in ("javascript", "typescript") and loop.ty.kind == "list" and loop.ty.params:
+            loop.init = N.ListLit(loop.ty.params[0], [])   # a C++ declaration makes the list
+        if isinstance(loop, N.Decl) and loop.init is None and mod.source_lang in ("c", "cpp") and target == "python" and loop.ty.kind == "struct":
+            loop.init = N.NewStruct(loop.ty.name, [])   # a struct exists as soon as it is declared
+    if target not in ("java", "csharp", "rust"):
+        return
+
+    def fit(e, ty: N.UIRType):
+        if e is None or not e.ty.is_int or ty.kind not in _WIDTHS or e.ty == ty:
+            return e
+        if isinstance(e, N.Lit) and type(e.value) is int and _WIDTHS[ty.kind][0] <= e.value <= _WIDTHS[ty.kind][1]:
+            return N.Lit(ty, e.value)
+        return N.Cast(e, ty)
+
+    params = {f.name: [p.ty for p in f.params] for f in mod.functions}
+    params.update({s.name: [p.ty for p in m.params] for s in mod.structs for m in s.methods if m.is_ctor and sum(x.is_ctor for x in s.methods) == 1})
+    for node in [node for part in (mod.constants, mod.structs, mod.functions, mod.main_body) for node in walk(part)]:
+        if isinstance(node, (N.Call, N.NewStruct)):
+            wanted = params.get(node.callee if isinstance(node, N.Call) else node.struct_name, ())
+            if len(node.args) == len(wanted):
+                node.args = [fit(a, ty) for a, ty in zip(node.args, wanted)]
+        elif isinstance(node, N.Assign):
+            node.value = fit(node.value, node.target.ty)
+        elif isinstance(node, N.Decl) and node.ty.is_int:
+            node.init = fit(node.init, node.ty)
+        elif isinstance(node, N.ForRange):
+            node.start, node.stop = fit(node.start, node.var_ty), fit(node.stop, node.var_ty)
+        elif isinstance(node, N.Decl) and isinstance(node.init, N.ListLit) and node.ty.kind == "list" and node.ty.params and node.ty.params[0].is_int:
+            node.init.elem_ty, node.init.ty = node.ty.params[0], node.ty
+            node.init.items = [fit(item, node.ty.params[0]) for item in node.init.items]
+
+
+# How each language writes the truth values; the emitters all write "true" and "false" unless told otherwise.
+_TRUTH = {"python": ("True", "False"), "csharp": ("True", "False"), "c": ("1", "0"), "cpp": ("1", "0")}
+
+
+# Operations no target has as such, written once here and then compiled like the program's own functions.
+_POWER = """
+def _um_int_pow(base: int, exponent: int) -> int:
+    if exponent < 0:
+        raise ValueError("a negative power of an integer is not an integer")
+    result: int = 1
+    while exponent > 0:
+        if exponent % 2 == 1:
+            result = result * base
+        exponent = exponent // 2
+        if exponent > 0:
+            base = base * base
+    return result
+"""
+_LIST_REPEAT = """
+def _um_list_repeat_{0}(items: list[{0}], times: int) -> list[{0}]:
+    out: list[{0}] = []
+    for i in range(times):
+        for item in items:
+            out.append(item)
+    return out
+"""
+_LIST_JOIN = """
+def _um_list_join_{0}(items: list[{0}], more: list[{0}]) -> list[{0}]:
+    out: list[{0}] = []
+    for item in items:
+        out.append(item)
+    for item in more:
+        out.append(item)
+    return out
+"""
+_TEXT_COUNT = """
+def _um_text_count(text: str, part: str) -> int:
+    size: int = len(part)
+    if size == 0:
+        return len(text) + 1
+    found: int = 0
+    at: int = 0
+    while at + size <= len(text):
+        if text[at:at + size] == part:
+            found = found + 1
+            at = at + size
+        else:
+            at = at + 1
+    return found
+"""
+_TEXT_EVERY = """
+def _um_text_every(text: str, step: int) -> str:
+    out: str = ""
+    at: int = 0 if step > 0 else len(text) - 1
+    while at >= 0 and at < len(text):
+        out = out + text[at]
+        at = at + step
+    return out
+"""
+_LIST_EVERY = """
+def _um_list_every_{0}(items: list[{0}], step: int) -> list[{0}]:
+    out: list[{0}] = []
+    at: int = 0 if step > 0 else len(items) - 1
+    while at >= 0 and at < len(items):
+        out.append(items[at])
+        at = at + step
+    return out
+"""
+_PYTHON_NAME = {"i64": "int", "f64": "float", "str": "str", "bool": "bool"}
+
+
+def settle_operators(mod: N.UIRModule, target: str) -> None:
+    """Powers of integers, repeated and joined lists, slices with a step, counts in and loops over a text, for the targets that lack them."""
+    if target == "python":
+        return
+    helpers: dict[str, str] = {}
+
+    def call(name: str, text: str, args: list, ty: N.UIRType):
+        helpers[name] = text
+        return N.Call(name, args, ty)
+
+    def change(e):
+        if isinstance(e, N.Slice) and e.step is not None and target in ("c", "java", "csharp", "rust"):   # their emitters have no step
+            step = e.step.value if isinstance(e.step, N.Lit) else -e.step.operand.value if isinstance(e.step, N.Unary) and e.step.op == "-" and isinstance(e.step.operand, N.Lit) else 0
+            bounded = e.start is not None or e.stop is not None
+            item = _PYTHON_NAME.get(e.receiver.ty.params[0].kind) if e.receiver.ty.kind == "list" and e.receiver.ty.params else None
+            if type(step) is int and step and not (step < 0 and bounded) and (item or e.receiver.ty == N.T_STR):
+                of = N.Slice(e.receiver, e.start, e.stop, None, e.receiver.ty) if bounded else e.receiver
+                name, text = (f"_um_list_every_{item}", _LIST_EVERY.format(item)) if item else ("_um_text_every", _TEXT_EVERY)
+                return call(name, text, [of, N.Lit(N.T_I64, step)], e.receiver.ty)
+            raise ValueError(f"source uses constructs this engine does not model: this slice with a step, for {target}")
+        if isinstance(e, N.Binary) and e.op == "**" and e.left.ty == N.T_I64 and e.right.ty == N.T_I64:
+            return call("_um_int_pow", _POWER, [e.left, e.right], N.T_I64)
+        if isinstance(e, N.MethodCall) and e.method == "count" and mod.source_lang == "python" and e.receiver.ty == N.T_STR and [a.ty for a in e.args] == [N.T_STR]:
+            return call("_um_text_count", _TEXT_COUNT, [e.receiver, *e.args], N.T_I64)
+        if isinstance(e, N.Binary) and e.op in ("*", "+") and mod.source_lang == "python" and target in ("java", "csharp", "rust", "javascript", "typescript") and e.left.ty.kind == "list":
+            item = _PYTHON_NAME.get(e.left.ty.params[0].kind) if e.left.ty.params else None
+            if item and e.op == "*" and e.right.ty == N.T_I64:
+                return call(f"_um_list_repeat_{item}", _LIST_REPEAT.format(item), [e.left, e.right], e.left.ty)
+            if item and e.op == "+" and e.right.ty == e.left.ty:
+                return call(f"_um_list_join_{item}", _LIST_JOIN.format(item), [e.left, e.right], e.left.ty)
+        return e
+
+    for part in (mod.constants, mod.structs, mod.functions, mod.main_body):
+        _rewrite(part, change)
+    if mod.source_lang == "python":
+        bodies = [value for part in (mod.structs, mod.functions, [mod.main_body]) for node in walk(part)
+                  for value in vars(node).values() if isinstance(value, list)] + [mod.main_body]
+        count = 0
+        for body in bodies:
+            at = 0
+            while at < len(body):
+                loop = body[at]
+                if isinstance(loop, N.ForEach) and loop.iterable.ty == N.T_STR and loop.index_var is None:
+                    count += 1
+                    text, i = N.Var(f"_um_text{count}", N.T_STR), N.Var(f"_um_at{count}", N.T_I64)
+                    letter = N.Decl(loop.var, N.T_STR, N.Index(text, i, N.T_STR))
+                    body[at:at + 1] = [N.Decl(text.name, N.T_STR, loop.iterable),
+                                       N.ForRange(i.name, N.T_I64, N.Lit(N.T_I64, 0), N.Intrinsic("str_len", [text], N.T_I64), None, loop.body)]
+                    loop.body.insert(0, letter)   # the same list, which may hold further loops
+                    at += 1
+                at += 1
+    if helpers:
+        from universal_migrator.uir.frontends.python_fe import parse_python_to_uir
+        from universal_migrator.uir.typecheck import infer_types
+
+        made = parse_python_to_uir("".join(helpers.values()))
+        infer_types(made)
+        mod.functions[:0] = made.functions
+
+
+def spell_values(mod: N.UIRModule, target: str) -> None:
+    """Truth values and decimal numbers become the text the source language would write."""
+    truth = _TRUTH.get(mod.source_lang, ("true", "false"))
+    same_truth = truth == (("True", "False") if target == "python" else ("true", "false"))
+
+    def spell(e, printed=False):
+        if e.ty == N.T_BOOL and not same_truth:
+            return N.Ternary(e, N.Lit(N.T_STR, truth[0]), N.Lit(N.T_STR, truth[1]), N.T_STR)
+        if e.ty == N.T_F64 and mod.source_lang != target and not (printed and (mod.source_lang, target) == ("java", "python")):   # that emitter prints as Java does
+            if mod.source_lang in ("javascript", "typescript") and target == "python":
+                return N.Intrinsic("str_from_js_number", [e], N.T_STR)
+            if mod.source_lang != "python":
+                raise ValueError("source uses constructs this engine does not model: "
+                                 f"a decimal number turned into text, which {mod.source_lang} and {target} write differently")
+            return N.Intrinsic("str_from_py_float", [e], N.T_STR)
+        return e
+
+    def change(e):
+        if isinstance(e, N.Binary) and e.op == "+" and "str" in (e.left.ty.kind, e.right.ty.kind):
+            e.left, e.right = spell(e.left), spell(e.right)
+        elif isinstance(e, N.Intrinsic) and e.name in ("str_from_bool", "str_from_float") and len(e.args) == 1:
+            return spelled if (spelled := spell(e.args[0])) is not e.args[0] else e
+        elif isinstance(e, N.Intrinsic) and e.name == "str_concat":
+            e.args = [spell(a) for a in e.args]
+        elif isinstance(e, N.Cast) and e.target_ty.kind == "str":
+            return spelled if (spelled := spell(e.expr)) is not e.expr else e
+        return e
+
+    for part in (mod.constants, mod.structs, mod.functions, mod.main_body):
+        _rewrite(part, change)
+        for node in walk(part):
+            if isinstance(node, N.Print):
+                node.args = [spell(a, True) for a in node.args]
+            elif isinstance(node, N.AugAssign) and node.op == "+" and node.target.ty.kind == "str":
+                node.value = spell(node.value)
+
+
 def _enum_values(mod: N.UIRModule):
     """A test for expressions that hold a Java or C# enum constant, which UIR keeps as a number."""
     enums, names = {e.name for e in mod.enums}, set()
@@ -349,7 +680,7 @@ def validate_closed(mod: N.UIRModule, target: str) -> None:
                 bad("printing an enum constant")
             elif isinstance(node, N.Print) and target != mod.source_lang:
                 for arg in node.args:
-                    if arg.ty.kind in CONTAINERS and (target in ("javascript", "typescript", "c") or any(x.kind not in ("i32", "i64", "u8", "u16", "u32", "u64") for x in _leaves(arg.ty))):
+                    if arg.ty.kind in CONTAINERS and (arg.ty.kind == "dict" or target in ("javascript", "typescript", "c") or any(x.kind not in ("i32", "i64", "u8", "u16", "u32", "u64") for x in _leaves(arg.ty))):
                         bad(f"printing a whole {arg.ty.kind}, which {target} formats differently")
         if func and target not in _BY_REFERENCE:
             by_reference = {p.name for p in func.params if p.is_ref and p.ty.kind in SCALARS | {"str"}}
@@ -369,4 +700,4 @@ def validate_closed(mod: N.UIRModule, target: str) -> None:
         raise ValueError("source uses constructs this engine does not model: " + "; ".join(shown[:12]) + more)
 
 
-__all__ = ["bind_implicit_this", "inherited_method_types", "character_names", "map_puts", "narrow_wrapping", "signed_bytes", "spell_characters", "validate_closed", "walk"]
+__all__ = ["bind_implicit_this", "drop_idle_references", "inherited_method_types", "character_names", "map_puts", "narrow_wrapping", "reject_copies", "settle_containers", "settle_operators", "settle_widths", "signed_bytes", "spell_characters", "spell_values", "validate_closed", "walk"]

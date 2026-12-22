@@ -5,7 +5,7 @@ from universal_migrator.uir.frontends.brace_base import BraceBaseParser
 from universal_migrator.uir.frontends.brace_tokens import tokenize
 from universal_migrator.uir.nodes import (
     Assign, AugAssign, Binary, Cast, Decl, ExprStmt,
-    ForEach, ForRange, Intrinsic, Lit,
+    ForEach, If, ForRange, Intrinsic, Lit,
     MethodCall, Print, Return, Switch, SwitchCase, Ternary,
     T_ANY, T_BOOL, T_BYTES, T_F64, T_I32, T_I64, T_STR, T_U8, T_U16,
     T_U32, T_U64, T_VOID, UIRConst, UIREnum, UIRExpr,
@@ -590,6 +590,8 @@ class RustFrontend(BraceBaseParser):
                     self.take(";")
             elif tok in ("if", "while", "return", "break", "continue"):
                 stmts.extend(self.parse_stmt())
+                if tok == "if" and implicit_return and self.peek() == "}":
+                    self._return_results(stmts)
             else:
                 saved = self.i
                 lhs = self.parse_unary()
@@ -614,6 +616,15 @@ class RustFrontend(BraceBaseParser):
                     else:
                         stmts.append(ExprStmt(e))
         return stmts
+
+    def _return_results(self, body: list[UIRStmt]) -> None:
+        """The last value of each branch of a final ``if`` is what the function returns."""
+        last = body[-1] if body else None
+        if isinstance(last, ExprStmt):
+            body[-1] = Return(last.expr)
+        elif isinstance(last, If) and last.else_body:
+            self._return_results(last.then_body)
+            self._return_results(last.else_body)
 
     def _parse_let(self) -> list[UIRStmt]:
         self.need("let")

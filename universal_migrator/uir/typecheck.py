@@ -43,7 +43,7 @@ INTRINSIC_RETURN_TYPES: dict[str, UIRType] = {
     "str_strip": T_STR, "str_lstrip": T_STR, "str_rstrip": T_STR,
     "str_lower": T_STR, "str_upper": T_STR,
     "str_from_int": T_STR, "str_from_uint": T_STR, "str_from_float": T_STR,
-    "str_from_bool": T_STR, "str_from_char": T_STR,
+    "str_from_bool": T_STR, "str_from_py_float": T_STR, "str_from_js_number": T_STR, "str_from_char": T_STR,
     "str_to_int": T_I64, "str_to_int_base": T_I64, "str_to_float": T_F64,
     "str_hex_lower": T_STR, "str_hex_upper": T_STR,
     "str_is_digit": T_BOOL, "str_is_alpha": T_BOOL, "str_is_alnum": T_BOOL,
@@ -505,6 +505,8 @@ class TypeInferencer:
         for idx, st in enumerate(stmts):
             if isinstance(st, Decl) and st.init is not None:
                 st.init = self._normalize_expr(st.init)
+                if isinstance(st.init, ListLit) and not st.init.items and st.ty.kind == "list" and st.ty.params:
+                    st.init.elem_ty, st.init.ty = st.ty.params[0], st.ty   # an empty list says nothing about its items
                 if isinstance(st.init, ListLit) and st.ty == T_BYTES:
                     st.init.elem_ty = T_U8
                     st.init.ty = T_BYTES

@@ -32,6 +32,17 @@ fn _um_str_slice(s: &str, lo: i64, hi: i64) -> String {
     let b = (if hi < 0 { (n + hi).max(0) } else { hi.min(n) }) as usize;
     if b <= a { String::new() } else { chars[a..b].iter().collect() }
 }
+/// Python's repr of a float: the fewest digits that read back as the same number.
+fn _um_py_float(v: f64) -> String {
+    if v.is_nan() { return String::from("nan"); }
+    if v.is_infinite() { return String::from(if v < 0.0 { "-inf" } else { "inf" }); }
+    let t = format!("{:e}", v);
+    let (m, e) = t.split_once('e').unwrap();
+    let e: i32 = e.parse().unwrap();
+    if v != 0.0 && (e < -4 || e >= 16) { return format!("{}e{}{:02}", m, if e < 0 { '-' } else { '+' }, e.abs()); }
+    let s = format!("{}", v);
+    if s.contains('.') { s } else { s + ".0" }
+}
 fn _um_str_split_ws(s: &str) -> Vec<String> {
     s.split_whitespace().map(|x| x.to_string()).collect()
 }
@@ -865,6 +876,7 @@ class RustEmitter(BaseUIREmitter):
         "log": "(({0}) as f64).ln()", "pow": "(({0}) as f64).powf(({1}) as f64)",
         "atan2": "(({0}) as f64).atan2(({1}) as f64)", "fabs": "(({0}) as f64).abs()",
         "fmod": "((({0}) as f64) % (({1}) as f64))", "isnan": "(({0}) as f64).is_nan()", "isinf": "(({0}) as f64).is_infinite()",
+        "str_from_py_float": '_um_py_float({0})',
         "str_from_char": "char::from_u32(({0}) as u32).unwrap().to_string()", "chr": "char::from_u32(({0}) as u32).unwrap().to_string()",
         "str_hex_lower": 'format!("{{:x}}", {0})', "str_hex_upper": 'format!("{{:X}}", {0})',
         "char_is_digit": "{{ let _um_c = ({0}); _um_c >= 48 && _um_c <= 57 }}",

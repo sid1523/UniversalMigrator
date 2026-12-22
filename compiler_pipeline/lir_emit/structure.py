@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import re
+from dataclasses import fields
+from itertools import count
 from typing import Any
 
 from compiler_pipeline.lir import validate_lir_module
 from universal_migrator.graph import dominator_tree
 from universal_migrator.uir import nodes as ir
+from universal_migrator.uir.closed import walk
 
 _BINOP_TO_UIR = {
     'add': '+', 'sub': '-', 'mul': '*', 'div': '/', 'fdiv': '//', 'rem': '%',
@@ -869,6 +872,65 @@ def _reconstruct_function(
         is_ctor=bool(fn.get('is_ctor', False)),
     )
     return ufn, seeded_consts
+
+
+def scope_declarations(body: list[ir.UIRStmt], outside: set[str], target: str) -> None:
+    """Declare each variable in every block that sets it: one block's declaration is not seen by the next."""
+    types: dict[str, ir.UIRType] = {}
+    for node in walk(body):
+        if isinstance(node, ir.Decl):
+            types.setdefault(node.name, node.ty)
+        elif isinstance(node, ir.ForRange):   # a later loop may use its name for another variable
+            types.setdefault(node.var, node.var_ty)
+
+    def reads(node: Any, seen: set[str]) -> None:
+        for x in walk(node):
+            if isinstance(x, ir.Var) and x.name in types and x.name not in seen and x.name not in outside:
+                raise ValueError(f"{x.name} is read outside the block that sets it, which {target} does not allow")
+
+    def block(stmts: list[ir.UIRStmt], seen: set[str]) -> None:
+        seen = set(seen)
+        for i, st in enumerate(stmts):
+            if isinstance(st, ir.Assign) and isinstance(st.target, ir.Var):
+                reads(st.value, seen)
+                name = st.target.name
+                if name in types and name not in seen and name not in outside:
+                    stmts[i] = ir.Decl(name, types[name], st.value)
+                    seen.add(name)
+                continue
+            own = seen | {n for f in ("var", "index_var", "catch_var") if (n := getattr(st, f, None))}
+            for f in fields(st):
+                part = getattr(st, f.name)
+                if f.name.endswith("body"):
+                    block(part, own)
+                elif f.name == "cases":
+                    for case in part:
+                        reads(case.values, seen)
+                        block(case.body, own)
+                else:
+                    reads(part, seen)
+            if isinstance(st, ir.Decl):
+                seen.add(st.name)
+
+    block(body, set())
+    if target == "csharp":   # C# refuses a loop variable whose name the block around the loop declares, even later
+        def rename(stmts: list[ir.UIRStmt], around: set[str]) -> None:
+            around = around | {st.name for st in stmts if isinstance(st, ir.Decl)}
+            for st in stmts:
+                if isinstance(st, ir.ForRange) and st.var in around:
+                    old, st.var = st.var, f"_um_{st.var}_{next(numbers)}"
+                    for x in walk(st.body):
+                        if isinstance(x, ir.Var) and x.name == old:
+                            x.name = st.var
+                for f in fields(st):
+                    part = getattr(st, f.name)
+                    if f.name.endswith("body"):
+                        rename(part, around)
+                    elif f.name == "cases":
+                        for case in part:
+                            rename(case.body, around)
+        numbers = count(1)
+        rename(body, set())
 
 
 def lir_to_structured(lir_mod: dict[str, Any]) -> ir.UIRModule:

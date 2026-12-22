@@ -414,6 +414,7 @@ class UIRStruct:
     constants: list[UIRConst] = field(default_factory=list)
     is_public: bool = True
     base: str | None = None
+    is_value: bool = False   # a C# struct, which assignment copies
 
 
 @dataclass

@@ -88,8 +88,23 @@ public class Program {
         return b <= a ? new List<T>() : v.GetRange(a, b - a);
     }
     static List<T> _um_list_concat<T>(List<T> a, List<T> b) { var r = new List<T>(a); r.AddRange(b); return r; }
+    static List<K> _um_dict_keys<K, V>(Dictionary<K, V> d) { return new List<K>(d.Keys); }
     static List<long> _um_list_zeros(long n) { var r = new List<long>((int)n); for (int i = 0; i < (int)n; i++) r.Add(0L); return r; }
     static List<T> _um_list_fill<T>(long n, T v) { var r = new List<T>((int)n); for (int i = 0; i < (int)n; i++) r.Add(v); return r; }
+    /// <summary>Order by whole characters, not by the culture's rules or by halves of a character.</summary>
+    static int _um_str_order(string a, string b) { byte[] x = Encoding.UTF32.GetBytes(a), y = Encoding.UTF32.GetBytes(b); for (int i = 0; i < x.Length && i < y.Length; i += 4) { int d = BitConverter.ToInt32(x, i) - BitConverter.ToInt32(y, i); if (d != 0) return d; } return x.Length - y.Length; }
+    /// <summary>Python's repr of a float: the fewest digits that read back as the same number.</summary>
+    static string _um_py_float(double v) {
+        if (double.IsNaN(v)) return "nan";
+        if (double.IsInfinity(v)) return v < 0 ? "-inf" : "inf";
+        string t = "";
+        for (int p = 0; p < 17; p++) { t = Math.Abs(v).ToString("E" + p, CultureInfo.InvariantCulture); if (double.Parse(t, CultureInfo.InvariantCulture) == Math.Abs(v)) break; }
+        int mark = t.IndexOf('E'), e = int.Parse(t.Substring(mark + 1), CultureInfo.InvariantCulture);
+        string n = t.Substring(0, mark).Replace(".", ""), sign = BitConverter.DoubleToInt64Bits(v) < 0 ? "-" : "";
+        if (v != 0 && (e < -4 || e >= 16)) return sign + n[0] + (n.Length > 1 ? "." + n.Substring(1) : "") + "e" + (e < 0 ? "-" : "+") + Math.Abs(e).ToString("00", CultureInfo.InvariantCulture);
+        if (e < 0) return sign + "0." + new string('0', -e - 1) + n;
+        return sign + (n.Length <= e + 1 ? n.PadRight(e + 1, '0') + ".0" : n.Substring(0, e + 1) + "." + n.Substring(e + 1));
+    }
     static string _um_to_str(bool b) { return b ? "true" : "false"; }
     static string _um_to_str(object o) { return Convert.ToString(o, CultureInfo.InvariantCulture); }
     static string _um_file_read(string path) { return File.ReadAllText(path, Encoding.UTF8); }
@@ -347,6 +362,8 @@ class CSharpEmitter(BaseUIREmitter):
                 return f"_um_list_concat({l}, {r})"
             if op == "*" and e.left.ty == T_STR:
                 return f"_um_str_repeat({l}, {r})"
+            if op in ("<", "<=", ">", ">=") and e.left.ty == e.right.ty == T_STR:
+                return f"(_um_str_order({l}, {r}) {op} 0)"
             if op in ("==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/", "%", "&", "|", "^") and (
                 (e.left.ty == T_U64 and e.right.ty != T_F64) or (e.right.ty == T_U64 and e.left.ty != T_F64)
             ):
@@ -425,6 +442,7 @@ class CSharpEmitter(BaseUIREmitter):
         "str_lower": "({0}).ToLowerInvariant()", "str_upper": "({0}).ToUpperInvariant()",
         "str_from_int": "_um_to_str({0})", "str_from_uint": "_um_to_str({0})",
         "str_from_float": "_um_to_str({0})", "str_from_bool": "_um_to_str({0})",
+        "str_from_py_float": '_um_py_float({0})',
         "str_from_char": "((char)({0})).ToString()", "chr": "((char)({0})).ToString()",
         "str_to_int": "long.Parse(({0}).Trim(), CultureInfo.InvariantCulture)",
         "str_to_int_base": "Convert.ToInt64(({0}).Trim(), (int)({1}))",
@@ -442,7 +460,7 @@ class CSharpEmitter(BaseUIREmitter):
         "list_concat": "_um_list_concat({0}, {1})", "list_sort": "({0}).Sort()", "list_reverse": "({0}).Reverse()",
         "list_contains": "({0}).Contains({1})", "list_find": "(long)({0}).IndexOf({1})",
         "list_fill": "_um_list_fill({0}, {1})", "list_clear": "({0}).Clear()", "list_extend": "({0}).AddRange({1})",
-        "dict_len": "(long)({0}).Count", "dict_get": "({0})[{1}]",
+        "dict_keys": "_um_dict_keys({0})", "dict_len": "(long)({0}).Count", "dict_get": "({0})[{1}]",
         "dict_get_or": "(({0}).ContainsKey({1}) ? ({0})[{1}] : ({2}))", "dict_set": "({0})[{1}] = ({2})",
         "dict_has": "({0}).ContainsKey({1})", "dict_del": "({0}).Remove({1})",
         "assert": "_um_assert({0})", "cli_argc": "((long)_um_args.Length + 1L)",

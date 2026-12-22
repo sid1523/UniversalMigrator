@@ -105,7 +105,7 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
                 raise ValueError(f"{record['location']} unresolved {record['kind']} {record['source']!r}, "
                                  f"did you mean {record['target']!r}? Use --allow-corrections to opt in")
     from universal_migrator.uir.closed import (
-        bind_implicit_this, inherited_method_types, map_puts, narrow_wrapping, signed_bytes, spell_characters, validate_closed,
+        bind_implicit_this, drop_idle_references, inherited_method_types, map_puts, narrow_wrapping, reject_copies, settle_containers, settle_operators, settle_widths, signed_bytes, spell_characters, spell_values, validate_closed,
     )
 
     bind_implicit_this(mod)
@@ -118,6 +118,12 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
     if linked:
         validate_project_calls(mod)
     validate_closed(mod, target)
+    reject_copies(mod, target)
+    spell_values(mod, target)
+    settle_operators(mod, target)   # first, since what it adds is settled too
+    settle_containers(mod, target)
+    settle_widths(mod, target)
+    drop_idle_references(mod, target)
     from compiler_pipeline.ir_verify import verify_lir_transformation, verify_uir_pipeline
     from compiler_pipeline.lir import contract_for_language, from_uir, lower_lir_for_target, optimize_lir
     from compiler_pipeline.lir_emit import _check_target_constraints, emit_lir
@@ -192,7 +198,7 @@ def migrate_source(
             and current_file is None and not include_dirs):
         key_payload = json.dumps(
             [
-                "lir-pipeline-v6", bool(allow_corrections),
+                "lir-pipeline-v10", bool(allow_corrections),
                 jdk_key() if "java" in (source_lang, target_lang) and ("math" in source or "Math" in source) else None,
                 source_lang,
                 target_lang,

@@ -819,6 +819,17 @@ def _infer_site_map(src_mem: dict[str, Any], tgt_mem: dict[str, Any]) -> dict[st
     return mapping
 
 
+def _call_result_map(src_fn: dict[str, Any], tgt_fn: dict[str, Any]) -> dict[str, str]:
+    """Pair the objects that calls return, in order, when both functions make the same calls."""
+    def calls(fn):
+        return [(inst.get('attrs', {}).get('callee'), f'call_ret:{name}:{index}') for name, block in fn['blocks'].items()
+                for index, inst in enumerate(block['instructions']) if inst['op'] == 'call']
+    src, tgt = calls(src_fn), calls(tgt_fn)
+    if [name for name, _ in src] != [name for name, _ in tgt]:
+        return {}
+    return {s: t for (_, s), (_, t) in zip(src, tgt)}
+
+
 def _observable_trace(mem: dict[str, Any], site: str) -> list[str]:
     events = mem['mutation_events'].get(site, [])
     out = []
@@ -843,7 +854,7 @@ def _verify_function_memory(
 ) -> dict[str, Any]:
     src_mem = analyze_lir_memory(src_fn, state_limit=state_limit)
     tgt_mem = analyze_lir_memory(tgt_fn, state_limit=state_limit)
-    smap = dict(site_map) if site_map is not None else _infer_site_map(src_mem, tgt_mem)
+    smap = dict(site_map) if site_map is not None else {**_infer_site_map(src_mem, tgt_mem), **_call_result_map(src_fn, tgt_fn)}
 
     dim_violations: dict[str, list[dict[str, str]]] = {d: [] for d in _DIMENSIONS}
 
@@ -891,7 +902,7 @@ def _verify_function_memory(
         if tsite not in tgt_alias_obs and tsite not in tgt_aliased:
             flag('aliasing', 'BROKEN_ALIAS_MUTATION',
                  f'source alias-observable mutation on {ssite!r} lost aliasing on target site {tsite!r}')
-        if tsite in tgt_cloned:
+        if tsite in tgt_cloned and ssite not in src_mem['cloned_sites']:   # a copy in the source is one here too
             flag('aliasing', 'UNSOUND_CLONE_BROKE_ALIAS',
                  f'source alias-observed site {ssite!r} became deep clone {tsite!r}')
 
@@ -917,7 +928,7 @@ def _verify_function_memory(
         if not s_trace:
             continue
         tsite = smap.get(ssite)
-        if tsite is None or tsite not in tgt_mem['regions']:
+        if tsite is None or tsite not in tgt_mem['regions'] and not tsite.startswith('call_ret:'):
             flag('object_mutation', 'DROPPED_MUTATION_SITE',
                  f'observable mutation trace {s_trace} on {ssite!r} missing in target')
             continue

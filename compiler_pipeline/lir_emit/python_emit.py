@@ -45,6 +45,25 @@ def _um_postfix(obj, key, field, update):
         obj[key] = update(old)
     return old
 
+def _um_js_number(x):
+    if x != x or x in (float("inf"), float("-inf")):
+        return "NaN" if x != x else "Infinity" if x > 0 else "-Infinity"
+    if x == 0:
+        return "0"
+    from decimal import Decimal
+    sign, digits, exponent = Decimal(repr(float(x))).normalize().as_tuple()
+    text, whole = "".join(map(str, digits)), len(digits) + exponent
+    if len(text) <= whole <= 21:
+        text += "0" * (whole - len(text))
+    elif 0 < whole <= 21:
+        text = text[:whole] + "." + text[whole:]
+    elif -6 < whole <= 0:
+        text = "0." + "0" * -whole + text
+    else:
+        text = text[0] + ("." + text[1:] if text[1:] else "") + "e" + ("+" if whole > 0 else "-") + str(abs(whole - 1))
+    return "-" + text if sign else text
+
+
 def _um_java_div(a, b):
     if b != 0:
         return a / b
@@ -653,7 +672,7 @@ class PythonEmitter(BaseUIREmitter):
         "str_starts": "({0}).startswith({1})", "str_ends": "({0}).endswith({1})",
         "str_replace": "({0}).replace({1}, {2})", "str_join": "({0}).join({1})",
         "str_lower": "({0}).lower()", "str_upper": "({0}).upper()",
-        "str_from_int": "str({0})", "str_from_uint": "str({0})", "str_from_float": "str({0})", "str_from_char": "str({0})",
+        "str_from_int": "str({0})", "str_from_uint": "str({0})", "str_from_float": "str({0})", "str_from_char": "str({0})", "str_from_js_number": "_um_js_number({0})", "str_from_py_float": "repr({0})",
         "str_from_bool": "('true' if {0} else 'false')",
         "str_to_int": "int({0})", "str_to_int_base": "int({0}, {1})", "str_to_float": "float({0})",
         "str_hex_lower": "format({0}, 'x')", "str_hex_upper": "format({0}, 'X')",

@@ -97,6 +97,21 @@ public class Main {
         return new String(raw, StandardCharsets.UTF_8);
     }
     static ArrayList<Integer> _um_bytes_new(long n) { ArrayList<Integer> a = new ArrayList<>((int)n); for (int i = 0; i < (int)n; i++) a.add(0); return a; }
+    /** Order by whole characters, which compareTo does not do above U+FFFF. */
+    static int _um_str_order(String a, String b) { return Arrays.compare(a.codePoints().toArray(), b.codePoints().toArray()); }
+    /** Python's repr of a float: the fewest digits that read back as the same number. */
+    static String _um_py_float(double v) {
+        if (Double.isNaN(v)) return "nan";
+        if (Double.isInfinite(v)) return v < 0 ? "-inf" : "inf";
+        if (v == 0) return Double.toString(v);
+        java.math.BigDecimal exact = new java.math.BigDecimal(v), d = exact;
+        for (int p = 1; p <= 17; p++) { d = exact.round(new java.math.MathContext(p, java.math.RoundingMode.HALF_EVEN)); if (d.doubleValue() == v) break; }
+        d = d.stripTrailingZeros();
+        int e = d.precision() - d.scale() - 1;
+        if (e >= -4 && e < 16) return d.scale() <= 0 ? d.toPlainString() + ".0" : d.toPlainString();
+        String n = d.unscaledValue().abs().toString();
+        return (v < 0 ? "-" : "") + n.charAt(0) + (n.length() > 1 ? "." + n.substring(1) : "") + "e" + (e < 0 ? "-" : "+") + (Math.abs(e) < 10 ? "0" : "") + Math.abs(e);
+    }
     static String _um_bytes_to_hex(ArrayList<Integer> b) {
         char[] h = "0123456789abcdef".toCharArray();
         StringBuilder sb = new StringBuilder(b.size() * 2);
@@ -394,6 +409,8 @@ class JavaEmitter(BaseUIREmitter):
             if op in ("==", "!=") and (e.left.ty == T_STR or e.right.ty == T_STR):
                 eq = f"Objects.equals({l}, {r})"
                 return eq if op == "==" else f"(!{eq})"
+            if op in ("<", "<=", ">", ">=") and e.left.ty == e.right.ty == T_STR:
+                return f"(_um_str_order({l}, {r}) {op} 0)"
             if op == "in":
                 if e.right.ty == T_STR: return f"({r}).contains({l})"
                 if e.right.ty.kind == "dict": return f"({r}).containsKey({l})"
@@ -508,6 +525,7 @@ class JavaEmitter(BaseUIREmitter):
         "str_lower": "({0}).toLowerCase(Locale.ROOT)", "str_upper": "({0}).toUpperCase(Locale.ROOT)",
         "str_from_int": "String.valueOf({0})", "str_from_uint": "Long.toUnsignedString({0})",
         "str_from_float": "String.valueOf({0})", "str_from_bool": "String.valueOf({0})",
+        "str_from_py_float": '_um_py_float({0})',
         "str_from_char": "Character.toString((int)(long)({0}))", "chr": "Character.toString((int)(long)({0}))",
         "str_to_int": "Long.parseLong(({0}).trim())", "str_to_int_base": "Long.parseLong(({0}).trim(), (int)({1}))",
         "str_to_float": "Double.parseDouble(({0}).trim())", "str_hex_lower": "Long.toHexString({0})",
@@ -526,7 +544,7 @@ class JavaEmitter(BaseUIREmitter):
         "list_sort": "Collections.sort({0})", "list_reverse": "Collections.reverse({0})",
         "list_contains": "({0}).contains({1})", "list_find": "(long)({0}).indexOf({1})",
         "list_fill": "_um_list_fill({0}, {1})", "list_clear": "({0}).clear()", "list_extend": "({0}).addAll({1})",
-        "dict_len": "(long)({0}).size()", "dict_get": "({0}).get({1})", "dict_get_or": "({0}).getOrDefault({1}, {2})",
+        "dict_keys": "new ArrayList<>(({0}).keySet())", "dict_len": "(long)({0}).size()", "dict_get": "({0}).get({1})", "dict_get_or": "({0}).getOrDefault({1}, {2})",
         "dict_set": "({0}).put({1}, {2})", "dict_has": "({0}).containsKey({1})", "dict_del": "({0}).remove({1})",
         "assert": "_um_assert({0})", "cli_argc": "((long)_um_args.length + 1L)",
         "cli_arg": "_um_cli_arg({0})", "cli_exit": "System.exit((int)({0}))",

@@ -2789,6 +2789,8 @@ def lower_lir_for_target(
                     elif inst['op'] == 'escape':
                         for a in inst['args']:
                             ext_escaped_sites.update(pts.get(a, ()))
+            for value in returned_ids:   # also what is returned under another name
+                ext_escaped_sites.update(pts.get(value, ()))
             unique_allocs: list[tuple[str, str, str]] = []
             for bname, blk in blocks.items():
                 for inst in blk['instructions']:
