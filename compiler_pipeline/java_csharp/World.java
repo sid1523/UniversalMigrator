@@ -233,7 +233,7 @@ final class World {
     boolean listsFields, findsConstructors;   // some code asks a class for its fields or for a constructor
     void reach(MethodSymbol m) {
         if (m.name.toString().startsWith("getDeclaredField") && flat((ClassSymbol) m.owner).equals("java.lang.Class")) listsFields = true;
-        if ((m.name.contentEquals("getConstructor") || m.name.contentEquals("getDeclaredConstructor")) && flat((ClassSymbol) m.owner).equals("java.lang.Class")) findsConstructors = true;
+        if ((m.name.contentEquals("getConstructor") || m.name.contentEquals("newInstance") || m.name.contentEquals("getDeclaredConstructor")) && flat((ClassSymbol) m.owner).equals("java.lang.Class")) findsConstructors = true;
         if (m.owner == syms.objectType.tsym || !reached.add(m)) return;
         ClassSymbol c = (ClassSymbol) m.owner;
         if (isInterface(c) && isVirtual(m)) { MethodSymbol r = interfaceRoot(m); if (r != m) { useClass((ClassSymbol) r.owner); reach(r); callVirtual(r); } }
@@ -281,7 +281,7 @@ final class World {
     void freeze() {
         List<String> lost = new ArrayList<>();
         for (ClassSymbol c : live) {   // an override that names nothing would be ignored silently
-            Set<String> known = new HashSet<>(); for (Symbol m : c.members().getSymbols()) known.add(m instanceof MethodSymbol k ? sig(k) : m.name.toString());
+            Set<String> known = new HashSet<>(Set.of("<clinit>")); for (Symbol m : c.members().getSymbols()) known.add(m instanceof MethodSymbol k ? sig(k) : m.name.toString());
             for (String key : overrides.replaces.keySet()) if (key.startsWith(flat(c) + "#") && !known.contains(key.substring(flat(c).length() + 1))) lost.add(key);
         }
         if (!lost.isEmpty()) throw new IllegalStateException("overrides refer to missing members: " + lost);

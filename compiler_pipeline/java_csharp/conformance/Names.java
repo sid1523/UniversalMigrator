@@ -44,6 +44,21 @@ public class Names {
             for (Class<?> c : new Class<?>[] {Made.class, Unmade.class, Plain.class, Open.class, Outer.class, Shape.class}) System.out.println(constructor(declared, c));
             System.out.println(constructor(declared, Made.class, int.class) + ", " + constructor(declared, Made.class, String.class, int[].class) + ", " + constructor(declared, Made.class, long.class) + ", " + constructor(declared, Outer.class, Names.class));
         }
+        for (String s : new String[] {"a/b//c/", "C:\\x/../y", "c:x", "C:", "/", "//host/share/f", "//host", "//h/", "a?b", "x:y", "a /b", "a ", "a<", "", "\\\\h\\s", ".", "a\tb", "C:/a:b", "a. /", "//h?/s"}) {
+            try { java.nio.file.Path p = java.nio.file.Paths.get(s); System.out.println(p + " " + p.isAbsolute() + " " + new java.io.File(s).toPath().equals(p)); } catch (java.nio.file.InvalidPathException e) { System.out.println(e.getMessage() + " " + e.getIndex()); }
+        }
+        System.out.println(java.nio.file.Paths.get("C:/no such/dir x").toUri() + " " + java.nio.file.Paths.get("C:/").toUri() + " " + java.nio.file.Paths.get("C:/a").resolve("/b") + " " + java.nio.file.Paths.get("q").toAbsolutePath().equals(new java.io.File("q").getAbsoluteFile().toPath()));
+        String[] paths = {"", ".", "..", "a", "A/b", "a/../b", "a/./b/..", "../../x", "/", "/r", "/../r/s", "C:", "C:a/b", "c:/", "C:/a", "C:/a/b/c", "C:/../a", "D:/a", "D:q", "//h/s", "//h/s/t/u", ".hidden", "a/b/c.txt", "\u00e9/x"};
+        for (String s : paths) {
+            java.nio.file.Path p = java.nio.file.Paths.get(s); StringBuilder o = new StringBuilder(p + " root " + p.getRoot() + " up " + p.getParent() + " name " + p.getFileName() + " n " + p.getNameCount() + " norm " + p.normalize() + " |");
+            if (!s.contains("\u00e9")) o.append(p.hashCode()).append('|');
+            if (p.getNameCount() > 1) o.append(p.getName(1)).append(' ').append(p.subpath(0, 2)).append('|');
+            for (String t : paths) {
+                java.nio.file.Path q = java.nio.file.Paths.get(t); String r; try { r = p.relativize(q).toString(); } catch (IllegalArgumentException e) { r = e.getMessage(); }
+                o.append(p.resolve(q)).append(';').append(p.resolveSibling(t)).append(';').append(r).append(p.startsWith(q) ? "S" : "").append(p.endsWith(q) ? "E" : "").append(p.equals(q) ? "=" : "").append(',');
+            }
+            System.out.println(o);
+        }
         System.out.println("[" + Class.forName("java.lang.String").getConstructor().newInstance() + "]");
     }
 }

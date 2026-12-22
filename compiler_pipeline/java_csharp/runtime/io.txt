@@ -61,9 +61,12 @@ public static class JRT_Files {
     public override bool setReadOnly(File f) => JRT_Files.Try(() => { var i = JRT_Files.Info(f.getPath()); if (!i.Exists) throw new System.IO.IOException(); i.Attributes |= System.IO.FileAttributes.ReadOnly; });
 
 //@replace java.nio.file.Path#toUri() uses java.net.URI#<init>(java.lang.String,java.lang.String,java.lang.String,java.lang.String)
-//@native java.nio.file.Path uses java.io.File java.io.File#<init>(java.lang.String) java.io.File#toString()
+//@allow java.nio.file.InvalidPathException
+//@replace java.io.File#toPath() uses java.nio.file.Path java.io.File#getPath()
+    public virtual java.nio.file.Path toPath() => java.nio.file.Path_.of(getPath(), new string[0]);
+//@native java.nio.file.Path uses java.nio.file.InvalidPathException#<init>(java.lang.String,java.lang.String,int) java.nio.file.InvalidPathException#<init>(java.lang.String,java.lang.String) java.lang.IllegalArgumentException#<init>() java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.NullPointerException#<init>() java.io.File java.io.File#<init>(java.lang.String) java.io.File#toString()
 /// <summary>Windows paths as text. Covers what java.io.File can express.</summary>
-public partial interface Path { java.io.File toFile(); Path getFileName(); Path getParent(); Path resolve(string s); Path resolve(Path p); Path resolveSibling(string s); bool isAbsolute(); Path toAbsolutePath(); Path normalize(); bool startsWith(Path p); bool endsWith(string s); }
+public partial interface Path { java.io.File toFile(); Path getFileName(); Path getParent(); Path resolve(string s); Path resolve(Path p); Path resolveSibling(string s); Path resolveSibling(Path p); bool isAbsolute(); Path toAbsolutePath(); Path normalize(); bool startsWith(Path p); bool startsWith(string s); bool endsWith(string s); bool endsWith(Path p); Path getRoot(); int getNameCount(); Path getName(int i); Path subpath(int from, int to); Path relativize(Path p); }
 public static class Path_ { public static Path of(string a, string[] more) => new JRT_Path(a, more);
     internal static Path OfUri(string uri) {
         if (!uri.StartsWith("file:/", System.StringComparison.OrdinalIgnoreCase) || uri.StartsWith("file://", System.StringComparison.OrdinalIgnoreCase) && !uri.StartsWith("file:///", System.StringComparison.OrdinalIgnoreCase)) throw JRT.Trap("a path from the address " + uri);
@@ -74,12 +77,90 @@ public static class Path_ { public static Path of(string a, string[] more) => ne
 /*if java.nio.file.Path#toUri()*/public partial interface Path { java.net.URI toUri(); }
 public sealed class JRT_Path : JavaObject, Path {
 /*if java.nio.file.Path#toUri()*/    public java.net.URI toUri() { string a = toAbsolutePath().ToString(); if (a.StartsWith("\\\\")) throw JRT.Trap("the URI of a network path"); return new java.net.URI("file", "", "/" + a.Replace('\\', '/') + (System.IO.Directory.Exists(a) && !a.EndsWith("\\") ? "/" : ""), null); }
-    readonly string p; public JRT_Path(string a, params string[] more) { p = a; foreach (var m in more) if (m.Length > 0) p = p.Length == 0 ? m : p + "\\" + m; p = new java.io.File(p).ToString(); }
-    public override string ToString() => p; public override bool Equals(object o) => o is JRT_Path q && string.Equals(p, q.p, System.StringComparison.OrdinalIgnoreCase); public override int GetHashCode() => throw JRT.Trap("Path.hashCode()"); static Path or(string s) => string.IsNullOrEmpty(s) ? null : new JRT_Path(s);
-    public java.io.File toFile() => new java.io.File(p); public Path getFileName() => new JRT_Path(System.IO.Path.GetFileName(p)); public Path getParent() => or(System.IO.Path.GetDirectoryName(p)); public Path resolve(string s) => s.Length == 0 ? this : System.IO.Path.IsPathRooted(s) ? new JRT_Path(s) : new JRT_Path(p, s); public Path resolve(Path q) => resolve(q.ToString());
-    public Path resolveSibling(string s) => getParent() == null ? new JRT_Path(s) : getParent().resolve(s); public bool isAbsolute() => System.IO.Path.IsPathRooted(p) && p.Length > 1 && (p[1] == ':' || p[1] == '\\'); public Path toAbsolutePath() => isAbsolute() ? this : new JRT_Path(System.IO.Path.Combine(System.Environment.CurrentDirectory, p));
-    public Path normalize() { var r = new System.Collections.Generic.List<string>(); foreach (var x in p.Split('\\')) if (x == ".") { } else if (x == ".." && r.Count > 0 && r[r.Count - 1] != ".." && !r[r.Count - 1].EndsWith(":")) r.RemoveAt(r.Count - 1); else r.Add(x); return new JRT_Path(string.Join("\\", r)); }
-    public bool startsWith(Path q) => (p + "\\").StartsWith(q + "\\", System.StringComparison.OrdinalIgnoreCase); public bool endsWith(string s) => ("\\" + p).EndsWith("\\" + s.Replace('/', '\\'), System.StringComparison.OrdinalIgnoreCase);
+    readonly string p; public JRT_Path(string a, params string[] more) { p = a; foreach (var m in more) if (m.Length > 0) p = p.Length == 0 ? m : p + "\\" + m; p = parse(p); }
+    JRT_Path(string normal, bool asIs) { p = normal; }
+    static bool slash(char c) => c == '\\' || c == '/'; static bool letter(char c) => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z';
+    static System.Exception bad(string s, string why, int at) => new InvalidPathException(s, why, at);
+    static int skip(string s, int i) { while (i < s.Length && slash(s[i])) i++; return i; }
+    static int part(string s, int i) { for (; i < s.Length && !slash(s[i]); i++) if (s[i] < ' ' || "<>:\"|?*".IndexOf(s[i]) >= 0) throw bad(s, "Illegal character [" + s[i] + "] in path", i); return i; }
+    /// <summary>The rules of Java's WindowsPathParser: one kind of slash, no doubled ones, and no names Windows forbids.</summary>
+    static string parse(string s) {
+        var o = new System.Text.StringBuilder(); int i = 0;
+        if (s.Length > 1 && slash(s[0]) && slash(s[1])) {
+            int h = skip(s, 2), e = part(s, h); if (h == e) throw new InvalidPathException(s, "UNC path is missing hostname"); int n = skip(s, e), f = part(s, n); if (n == f) throw new InvalidPathException(s, "UNC path is missing sharename");
+            o.Append("\\\\").Append(s, h, e - h).Append('\\').Append(s, n, f - n).Append('\\'); i = f;
+        }
+        else if (s.Length > 1 && letter(s[0]) && s[1] == ':') { o.Append(s, 0, 2); i = 2; if (s.Length > 2 && slash(s[2])) { o.Append('\\'); i = 3; } }
+        else if (s.Length > 0 && slash(s[0])) o.Append('\\');
+        i = skip(s, i); int start = i; char last = '\0';
+        while (i < s.Length) {
+            char c = s[i];
+            if (slash(c)) { if (last == ' ') throw bad(s, "Trailing char < >", i - 1); o.Append(s, start, i - start); i = skip(s, i); if (i != s.Length) o.Append('\\'); start = i; }
+            else { if (c < ' ' || "<>:\"|?*".IndexOf(c) >= 0) throw bad(s, "Illegal char <" + c + ">", i); last = c; i++; }
+        }
+        if (start != i) { if (last == ' ') throw bad(s, "Trailing char < >", i - 1); o.Append(s, start, i - start); }
+        return o.ToString();
+    }
+    // From here on each member follows the one with its name in Java's WindowsPath.
+    string root { get { if (p.StartsWith("\\\\")) return p.Substring(0, p.IndexOf('\\', p.IndexOf('\\', 2) + 1) + 1); if (p.Length > 1 && p[1] == ':') return p.Length > 2 && p[2] == '\\' ? p.Substring(0, 3) : p.Substring(0, 2); return p.StartsWith("\\") ? "\\" : ""; } }
+    bool driveOnly { get { string r = root; return r.Length == 2 && r[1] == ':'; } }
+    string[] names { get { if (p.Length == 0) return new[] { "" }; string r = p.Substring(root.Length); return r.Length == 0 ? new string[0] : (r.EndsWith("\\") ? r.Substring(0, r.Length - 1) : r).Split('\\'); } }
+    static bool same(string a, string b) => string.Equals(a, b, System.StringComparison.OrdinalIgnoreCase);
+    static T nn<T>(T o) where T : class => o ?? throw new java.lang.NullPointerException();
+    static JRT_Path of(string s) => new JRT_Path(s);
+    static JRT_Path relative(string s) => s.Length > 1 && s[1] == ':' ? throw JRT.Trap("a file name with a colon") : new JRT_Path(s);
+    public override string ToString() => p; public override bool Equals(object o) => o is JRT_Path q && same(p, q.p);
+    public override int GetHashCode() { int h = 0; foreach (char c in p) { if (c > 127) throw JRT.Trap("Path.hashCode() of a name that is not ASCII"); h = unchecked(31 * h + (c >= 'a' && c <= 'z' ? c - 32 : c)); } return h; }
+    public java.io.File toFile() => new java.io.File(p); public bool isAbsolute() => p.Length > 2 && p[1] == ':' && p[2] == '\\' || p.StartsWith("\\\\");
+    public Path getRoot() => root.Length == 0 ? null : of(root);
+    public Path getFileName() => p.Length == 0 ? this : root.Length == p.Length ? null : relative(p.Substring(System.Math.Max(p.LastIndexOf('\\') + 1, root.Length)));
+    public Path getParent() { if (root.Length == p.Length) return null; int i = p.LastIndexOf('\\'); return i < root.Length ? getRoot() : of(p.Substring(0, i)); }
+    public int getNameCount() => names.Length;
+    public Path getName(int i) { var n = names; if (i < 0 || i >= n.Length) throw new java.lang.IllegalArgumentException(); return relative(n[i]); }
+    public Path subpath(int from, int to) { var n = names; if (from < 0 || from >= n.Length || to > n.Length || from >= to) throw new java.lang.IllegalArgumentException(); return relative(string.Join("\\", n, from, to - from)); }
+    public Path resolve(string s) => resolve(of(nn(s)));
+    public Path resolve(Path other) {
+        var o = (JRT_Path)nn(other); string r = root, q = o.root; if (o.p.Length == 0) return this; if (o.isAbsolute()) return o;
+        if (q.Length == 0) return of(p.EndsWith("\\") || r.Length == p.Length ? p + o.p : p + "\\" + o.p);
+        if (!o.driveOnly) return of(r.EndsWith("\\") ? r + o.p.Substring(1) : r + o.p);
+        if (!r.EndsWith("\\") || !same(r.Substring(0, r.Length - 1), q)) return o;
+        string rest = o.p.Substring(2); return new JRT_Path(p.EndsWith("\\") ? p + rest : p + "\\" + rest, true); // Java keeps the last slash when rest is empty
+    }
+    public Path resolveSibling(string s) => resolveSibling(of(nn(s))); public Path resolveSibling(Path o) { nn(o); var up = getParent(); return up == null ? o : up.resolve(o); }
+    public Path toAbsolutePath() {
+        if (isAbsolute()) return this; string here = System.Environment.CurrentDirectory, r = root;
+        if (r == "\\") return of(System.IO.Path.GetPathRoot(here) + p.Substring(1));
+        if (r.Length > 0 && !same(r, here.Substring(0, 2))) throw JRT.Trap("the current folder of another drive");
+        string rest = p.Substring(r.Length); return of(rest.Length == 0 ? here : here.EndsWith("\\") ? here + rest : here + "\\" + rest);
+    }
+    public Path normalize() {
+        if (p.Length == 0) return this; var n = names; var kept = new System.Collections.Generic.List<string>(); bool top = root.EndsWith("\\");
+        foreach (string x in n) if (x == ".") { } else if (x != "..") kept.Add(x); else if (kept.Count > 0 && kept[kept.Count - 1] != "..") kept.RemoveAt(kept.Count - 1); else if (!top) kept.Add(x);
+        return kept.Count == n.Length ? this : of(root + string.Join("\\", kept));
+    }
+    public bool startsWith(string s) => startsWith(of(nn(s)));
+    public bool startsWith(Path other) {
+        var o = (JRT_Path)nn(other); if (!same(root, o.root)) return false; if (o.p.Length == 0) return p.Length == 0; string[] a = names, b = o.names;
+        if (b.Length > a.Length) return false; for (int i = 0; i < b.Length; i++) if (!same(a[i], b[i])) return false; return true;
+    }
+    public bool endsWith(string s) => endsWith(of(nn(s)));
+    public bool endsWith(Path other) {
+        var o = (JRT_Path)nn(other); if (o.p.Length > p.Length) return false; if (o.p.Length == 0) return p.Length == 0; string[] a = names, b = o.names;
+        if (b.Length > a.Length || o.root.Length > 0 && (b.Length < a.Length || !same(root, o.root))) return false;
+        for (int i = 0; i < b.Length; i++) if (!same(a[a.Length - b.Length + i], b[i])) return false; return true;
+    }
+    public Path relativize(Path other) {
+        var o = (JRT_Path)nn(other); if (Equals(o)) return of(""); string r = root, q = o.root;
+        if (isAbsolute() != o.isAbsolute() || r.StartsWith("\\\\") != q.StartsWith("\\\\") || (r == "\\") != (q == "\\") || driveOnly != o.driveOnly) throw new java.lang.IllegalArgumentException("'other' is different type of Path");
+        if (!same(r, q)) throw new java.lang.IllegalArgumentException("'other' has different root"); if (p.Length == 0) return o;
+        string[] a = names, b = o.names; System.Predicate<string> dots = x => x == "." || x == "..";
+        if (System.Array.Exists(a, dots) || System.Array.Exists(b, dots)) { a = ((JRT_Path)normalize()).names; b = ((JRT_Path)o.normalize()).names; }
+        int i = 0; while (i < a.Length && i < b.Length && same(a[i], b[i])) i++;
+        string rest = string.Join("\\", b, i, b.Length - i); if (i == a.Length) return relative(rest);
+        for (int j = i; j < a.Length; j++) if (dots(a[j])) throw new java.lang.IllegalArgumentException("Unable to compute relative  path from " + this + " to " + other);
+        if (string.Join("\\", a, i, a.Length - i).Length == 0) return relative(rest);
+        var up = new System.Text.StringBuilder(); for (int j = i; j < a.Length; j++) up.Append("..\\"); up.Append(rest); if (rest.Length == 0) up.Length--; return of(up.ToString());
+    }
 }
 //@native java.nio.file.Paths uses java.nio.file.Path
 public static class Paths { public static Path get(string a, string[] more) => Path_.of(a, more);

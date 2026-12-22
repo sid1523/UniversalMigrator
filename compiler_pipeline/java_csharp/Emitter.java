@@ -1190,6 +1190,7 @@ final class Emitter {
     void scanMethod(MethodSymbol m) { guarded(m, () -> { scanSignature(m); method(m, new StringBuilder()); }); }
     void scanStaticBlocks(ClassSymbol c) {
         if (w.isTrap(c) || w.overrides.drops.contains(World.flat(c) + "#<clinit>")) return;
+        if (w.overrides.replaces.containsKey(World.flat(c) + "#<clinit>")) { w.sections(w.overrides.replaces.get(World.flat(c) + "#<clinit>")); return; }
         for (JCTree t : w.tree(c).defs) if (t instanceof JCBlock b && (b.flags & Flags.STATIC) != 0) guarded(c, () -> { Ctx old = enter(c, b, true); stmt(b, new StringBuilder()); ctx = old; });
     }
     void scanInstanceInit(ClassSymbol c) {
@@ -1422,10 +1423,11 @@ final class Emitter {
         }
         ctx.indent = 1;
         // constants and statics
+        JCTree clinit = null;   // the first static block, when hand-written text replaces them all
         List<JCTree> statics = new ArrayList<>(), insts = new ArrayList<>(); boolean trap = w.isTrap(c), blockSeen = false, mixed = false; List<MethodSymbol> ctors = new ArrayList<>(); int primary = 0;
         for (JCTree t : d.defs) {
             if (t instanceof JCVariableDecl v && w.fields.contains(v.sym)) { if (w.isStatic(v.sym)) { if (v.init != null && v.sym.getConstValue() == null) { statics.add(v); mixed |= blockSeen; } } else if (v.init != null) insts.add(v); }
-            else if (t instanceof JCBlock b) { if ((b.flags & Flags.STATIC) != 0) { if (w.initialized.contains(c) && !w.overrides.drops.contains(World.flat(c) + "#<clinit>")) { statics.add(b); blockSeen = true; } } else insts.add(b); }
+            else if (t instanceof JCBlock b) { if ((b.flags & Flags.STATIC) != 0) { if (w.initialized.contains(c) && !w.overrides.drops.contains(World.flat(c) + "#<clinit>") && !(clinit != null && statics.contains(clinit))) { statics.add(b); if (w.overrides.replaces.containsKey(World.flat(c) + "#<clinit>")) clinit = b; blockSeen = true; } } else insts.add(b); }
             else if (t instanceof JCMethodDecl k && k.sym.isConstructor() && w.reached.contains(k.sym)) { ctors.add(k.sym); if (!TreeInfo.isSelfCall(k.body.stats.isEmpty() ? null : k.body.stats.head) || TreeInfo.name(((JCMethodInvocation) ((JCExpressionStatement) k.body.stats.head).expr).meth) != w.names._this) primary++; }
         }
         boolean direct = sup.tsym == syms.objectType.tsym || w.isEnum(c); boolean allSafe = direct && inst;
@@ -1460,7 +1462,7 @@ final class Emitter {
             if (statics.isEmpty() && !baseInit) line(o, "static " + simple(c) + "() { }");
             else {
                 line(o, "static " + simple(c) + "() {"); if (baseInit) line(o, "    System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(" + name((ClassSymbol) sup.tsym, false) + ").TypeHandle);");
-                for (JCTree t : statics) { Ctx old = enter(c, t, true); ctx.indent = 2; if (t instanceof JCVariableDecl v) line(o, fieldName(v.sym) + " = " + (failures.containsKey(v.sym) ? "JRT.TrapValue<" + cs(v.sym.type) + ">(" + quote(v.sym.owner + "." + v.name + ": " + failures.get(v.sym)) + ")" : fieldInit(v)) + ";"); else if (failures.containsKey(c)) line(o, "throw JRT.Trap(" + quote(failures.get(c)) + ");"); else if (statics.size() == 1) for (JCStatement s : ((JCBlock) t).stats) stmt(s, o); else stmt((JCBlock) t, o); ctx = old; }
+                for (JCTree t : statics) { if (t == clinit) { o.append(w.overrides.replaces.get(World.flat(c) + "#<clinit>").text); continue; } Ctx old = enter(c, t, true); ctx.indent = 2; if (t instanceof JCVariableDecl v) line(o, fieldName(v.sym) + " = " + (failures.containsKey(v.sym) ? "JRT.TrapValue<" + cs(v.sym.type) + ">(" + quote(v.sym.owner + "." + v.name + ": " + failures.get(v.sym)) + ")" : fieldInit(v)) + ";"); else if (failures.containsKey(c)) line(o, "throw JRT.Trap(" + quote(failures.get(c)) + ");"); else if (statics.size() == 1) for (JCStatement s : ((JCBlock) t).stats) stmt(s, o); else stmt((JCBlock) t, o); ctx = old; }
                 line(o, "}");
             }
         }

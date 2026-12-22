@@ -7,6 +7,7 @@ public class Runner {
             case "Collections_" -> Collections_.main(rest);
             case "Control" -> Control.main(rest);
             case "Corners" -> Corners.main(rest);
+            case "Dates" -> Dates.main(rest);
             case "Files_" -> Files_.main(rest);
             case "Formats" -> Formats.main(rest);
             case "Io" -> Io.main(rest);

@@ -19,24 +19,6 @@ public class ScopedMemoryAccess : JavaObject {
     public void putShortUnaligned(Scope s, object o, long at, short v, bool big) => put(o, at, 2, big, (ulong)v); public void putCharUnaligned(Scope s, object o, long at, char v, bool big) => put(o, at, 2, big, v);
     public void putIntUnaligned(Scope s, object o, long at, int v, bool big) => put(o, at, 4, big, (ulong)v); public void putLongUnaligned(Scope s, object o, long at, long v, bool big) => put(o, at, 8, big, (ulong)v);
 }
-//@native sun.util.locale.provider.CalendarDataUtility uses java.util.Locale java.util.Locale#getLanguage() java.util.HashMap#<init>() java.util.HashMap#put(java.lang.Object,java.lang.Object) java.util.Map java.lang.Integer#valueOf(int)
-/// <summary>Names of months, days and eras. English only: another language stops the program instead of printing English.</summary>
-public static class CalendarDataUtility {
-    static readonly string[] months = "January February March April May June July August September October November December".Split(' '), days = "Sunday Monday Tuesday Wednesday Thursday Friday Saturday".Split(' ');
-    static string name(int field, int v, int style) {
-        int s = style & 0x7fff; string cut(string x) => s == 4 ? x.Substring(0, 1) : s == 1 ? x.Substring(0, 3) : x;
-        switch (field) {
-            case 0: return v < 0 || v > 1 ? null : s == 4 ? new[] { "B", "A" }[v] : s == 1 ? new[] { "BC", "AD" }[v] : new[] { "Before Christ", "Anno Domini" }[v];
-            case 2: return v < 0 || v > 11 ? null : cut(months[v]); case 7: return v < 1 || v > 7 ? null : cut(days[v - 1]); case 9: return v < 0 || v > 1 ? null : s == 4 ? new[] { "a", "p" }[v] : new[] { "AM", "PM" }[v];
-            default: throw JRT.Trap("localized text of calendar field " + field);
-        }
-    }
-    static void english(java.util.Locale l, string id) { string g = l.getLanguage(); if (g != "en" && g != "" || id != "gregory") throw JRT.Trap("calendar text for locale '" + g + "', calendar " + id); }
-    public static string retrieveJavaTimeFieldValueName(string id, int field, int v, int style, java.util.Locale l) { english(l, id); return name(field, v, style); }
-    public static java.util.Map retrieveJavaTimeFieldValueNames(string id, int field, int style, java.util.Locale l) {
-        english(l, id); var m = new java.util.HashMap(); for (int v = 0; v < 13; v++) { string n = name(field, v, style); if (n != null) m.put(n, java.lang.Integer.valueOf(v)); } return m;
-    }
-}
 //@replace java.text.DecimalFormatSymbols#getInstance(java.util.Locale) uses java.text.DecimalFormatSymbols#<init>(java.util.Locale)
     public static DecimalFormatSymbols getInstance(java.util.Locale l) => new DecimalFormatSymbols(l);
 //@replace java.text.DecimalFormatSymbols#initialize(java.util.Locale) uses umig.English java.text.DecimalFormatSymbols#setZeroDigit(char) java.text.DecimalFormatSymbols#setGroupingSeparator(char) java.text.DecimalFormatSymbols#setDecimalSeparator(char) java.text.DecimalFormatSymbols#setPerMill(char) java.text.DecimalFormatSymbols#setPercent(char) java.text.DecimalFormatSymbols#setDigit(char) java.text.DecimalFormatSymbols#setPatternSeparator(char) java.text.DecimalFormatSymbols#setInfinity(java.lang.String) java.text.DecimalFormatSymbols#setNaN(java.lang.String) java.text.DecimalFormatSymbols#setMinusSign(char) java.text.DecimalFormatSymbols#setMonetaryDecimalSeparator(char) java.text.DecimalFormatSymbols#setMonetaryGroupingSeparator(char) java.text.DecimalFormatSymbols#setExponentSeparator(java.lang.String) java.text.DecimalFormatSymbols#setExponentialSymbol(char)

@@ -232,7 +232,7 @@ public class UmigTests {
     return [runner, *files], count
 
 
-def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept=(), resources=None, directory=None, timeout=1200) -> dict:
+def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept=(), keep=(), resources=None, directory=None, timeout=1200) -> dict:
     """Run JUnit tests on the JVM and, migrated together with the code they test, as C#.
 
     ``resources`` maps names to files for ``getResource``; tests run in ``directory``.
@@ -257,7 +257,7 @@ def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept
     done = subprocess.run([str(home / "bin" / "javac"), "-nowarn", "-proc:none", "-encoding", "UTF-8", "-cp", path, "-d", str(classes), f"@{listing}"], capture_output=True, text=True, timeout=timeout)
     if done.returncode:
         raise JavaCSharpError("the Java sources do not compile", [done.stderr[-3000:]])
-    program = build(migration := migrate(sources, destination / "csharp", main="UmigTests", libraries=extra, classpath=classpath, accept=accept, resources=resources, timeout=timeout), timeout=timeout)
+    program = build(migration := migrate(sources, destination / "csharp", main="UmigTests", libraries=extra, classpath=classpath, accept=accept, keep=keep, resources=resources, timeout=timeout), timeout=timeout)
     for name, resource in (resources or {}).items():
         (classes / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(resource, classes / name)

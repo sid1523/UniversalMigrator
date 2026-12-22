@@ -8,7 +8,7 @@
 //@trap java.util.concurrent.CountedCompleter java.util.DualPivotQuicksort$Sorter java.util.DualPivotQuicksort$Merger java.util.DualPivotQuicksort$RunMerger
 //@trap java.lang.Module java.lang.SecurityManager java.lang.CharacterName java.lang.Process java.lang.ProcessBuilder java.lang.ModuleLayer java.lang.Package java.lang.StackWalker java.lang.ThreadGroup java.lang.CharacterData00$Dummy
 //@trap java.io.ObjectInputStream java.io.ObjectOutputStream java.io.ObjectStreamField java.io.ObjectStreamClass java.io.FileDescriptor java.io.Console java.util.ResourceBundle java.util.ServiceLoader
-//@trap java.util.ArraysParallelSortHelpers java.util.ArrayPrefixHelpers java.util.Calendar java.util.GregorianCalendar java.util.Date java.text.DateFormatSymbols java.util.TimeZone java.text.DateFormat java.text.SimpleDateFormat java.text.Normalizer java.text.Collator java.util.jar.JarFile java.util.Currency
+//@trap java.util.ArraysParallelSortHelpers java.util.ArrayPrefixHelpers java.text.Normalizer java.text.Collator java.util.jar.JarFile java.util.Currency
 
 //@native umig.Program uses java.lang.System umig.Exceptions 
 public static class Program {
@@ -158,7 +158,7 @@ public class PrintStream : FilterOutputStream {
     public virtual PrintStream append(char c) { put(JRT.str(c)); return this; }
 }
 
-//@native java.lang.Class uses java.lang.NoSuchMethodException#<init>(java.lang.String) java.lang.ClassNotFoundException#<init>(java.lang.String) java.lang.reflect.Constructor java.lang.reflect.Field java.lang.NoSuchFieldException#<init>(java.lang.String) java.lang.ClassLoader java.lang.ClassCastException#<init>(java.lang.String)
+//@native java.lang.Class uses java.lang.InstantiationException#<init>(java.lang.String) java.lang.NoSuchMethodException#<init>(java.lang.String) java.lang.ClassNotFoundException#<init>(java.lang.String) java.lang.reflect.Constructor java.lang.reflect.Field java.lang.NoSuchFieldException#<init>(java.lang.String) java.lang.ClassLoader java.lang.ClassCastException#<init>(java.lang.String)
 /// <summary>The part of java.lang.Class that does not need member reflection.</summary>
 public sealed class Class : JavaObject {
     static readonly global::System.Collections.Generic.Dictionary<global::System.Type, Class> all = new global::System.Collections.Generic.Dictionary<global::System.Type, Class>();
@@ -201,13 +201,18 @@ public sealed class Class : JavaObject {
         // C# adds a constructor to a class that shows none, so Java's own list decides
         var a = (JavaConstructorsAttribute)global::System.Attribute.GetCustomAttribute(type, typeof(JavaConstructorsAttribute), false); string want = string.Join(",", global::System.Array.ConvertAll(ps, p => p == null ? "null" : p.getName()));
         if (a != null || type.IsInterface || type.IsArray || type.IsPrimitive) {
-            string found = a == null ? null : global::System.Array.Find(a.All, x => x.Substring(2) == want); if (a != null && a.Hidden || found != null && found[1] != 'r') throw JRT.Trap("constructor of " + getName() + " looked up by reflection");
-            if (found == null || open && found[0] != 'p') throw new NoSuchMethodException(getName() + ".<init>(" + want + ")");
+            string found = a == null ? null : global::System.Array.Find(a.All, x => x.Substring(2) == want); if (a != null && a.Hidden) throw JRT.Trap("constructor of " + getName() + " looked up by reflection");
+            if (found == null || open && found[0] != 'p') throw new NoSuchMethodException(getName() + ".<init>(" + want + ")"); if (found[1] != 'r') throw JRT.Trap(getName() + "#<init>(" + want + ") looked up by reflection; --keep translates it");
         }
         var ts = global::System.Array.ConvertAll(ps, p => p.type); var c = type.GetConstructor(global::System.Reflection.BindingFlags.Instance | global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.NonPublic, null, ts, null);
         return c != null ? new global::java.lang.reflect.Constructor(c) : throw JRT.Trap("constructor of " + getName() + " looked up by reflection");
     }
-    public object newInstance() => global::System.Activator.CreateInstance(type);
+    public object newInstance() {
+        if (type == typeof(string)) return new string(new char[0]); if (type == typeof(object)) return new object();
+        var a = (JavaConstructorsAttribute)global::System.Attribute.GetCustomAttribute(type, typeof(JavaConstructorsAttribute), false); string found = a == null ? null : global::System.Array.Find(a.All, x => x.Length == 2);
+        if (type.IsInterface || type.IsArray || type.IsPrimitive || a != null && !a.Hidden && found == null) throw new InstantiationException(getName()); if (a == null || a.Hidden || found[1] != 'r' || type.IsAbstract) throw JRT.Trap("creating " + getName() + " by reflection");
+        try { return global::System.Activator.CreateInstance(type, true); } catch (global::System.Reflection.TargetInvocationException e) { global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e.InnerException).Throw(); throw; }
+    }
     public ClassLoader getClassLoader() => ClassLoader.getSystemClassLoader();
     public string getTypeName() => type.IsArray ? of(type.GetElementType()).getTypeName() + "[]" : getName();
     public string getSimpleName() {
@@ -550,7 +555,7 @@ public sealed class Locale : JavaObject {
     public Locale(string l) { tag = old(l); } public Locale(string l, string c) { tag = c.Length == 0 ? old(l) : old(l) + "_" + c.ToUpperInvariant(); }
     public static readonly Locale ROOT = new Locale(""), ENGLISH = new Locale("en"), US = new Locale("en", "US"), UK = new Locale("en", "GB"), CANADA = new Locale("en", "CA"), GERMAN = new Locale("de"), FRENCH = new Locale("fr"), ITALIAN = new Locale("it"), JAPANESE = new Locale("ja"), GERMANY = new Locale("de", "DE"), FRANCE = new Locale("fr", "FR");
     public static Locale getDefault() => def ?? US; public static Locale getDefault(Category c) => def ?? US; public static void setDefault(Locale l) { JRT.CaseLanguage = JRT.nonNull(l).getLanguage(); def = l; }
-    public sealed class Category : java.lang.Enum { Category(string n, int o) : base(n, o) { } public static readonly Category DISPLAY = new Category("DISPLAY", 0), FORMAT = new Category("FORMAT", 1); } public override string ToString() => tag; public override bool Equals(object o) => o is Locale l && l.tag == tag; public override int GetHashCode() => JRT.stringHash(tag); public string getLanguage() => tag.Split('_')[0]; public string getCountry() => tag.IndexOf('_') < 0 ? "" : tag.Split('_')[1];
+    public sealed class Category : java.lang.Enum { Category(string n, int o) : base(n, o) { } public static readonly Category DISPLAY = new Category("DISPLAY", 0), FORMAT = new Category("FORMAT", 1); } public override string ToString() => tag; public override bool Equals(object o) => o is Locale l && l.tag == tag; public override int GetHashCode() => JRT.stringHash(tag); public string getLanguage() => tag.Split('_')[0]; public bool hasExtensions() => false; public string getUnicodeLocaleType(string k) { JRT.nonNull(k); return null; } public string getCountry() => tag.IndexOf('_') < 0 ? "" : tag.Split('_')[1];
 }
 
 //@native java.lang.ThreadLocal uses java.util.function.Supplier#get()

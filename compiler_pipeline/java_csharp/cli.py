@@ -59,6 +59,7 @@ def main(argv=None) -> int:
     parser.add_argument("--library", action="append", default=[], type=Path, help="Java sources the program depends on")
     parser.add_argument("--classpath", action="append", default=[], help="jar needed only to compile")
     parser.add_argument("--accept", action="append", default=[], metavar="CLASS#MEMBER", help="Java runtime member you agree to lose; reaching it stops the program")
+    parser.add_argument("--keep", action="append", default=[], metavar="CLASS#MEMBER", help="Java runtime member to translate although only reflection reaches it, such as java.util.Date#<init>()")
     parser.add_argument("--no-build", action="store_true", help="write C# without compiling it")
     parser.add_argument("--compare", action="append", metavar="ARGS", help="run on the JVM and as C# with these space-separated arguments and compare every method call; repeatable")
     parser.add_argument("--stdin", type=Path, help="file given to every compared run as standard input")
@@ -78,9 +79,9 @@ def main(argv=None) -> int:
             parser.error("give at least one Java file or directory")
         sources, libraries = java_files(options.sources), java_files(options.library)
         resources = {f.relative_to(d).as_posix(): f for d in options.resources for f in sorted(d.rglob("*")) if f.is_file() and f.suffix != ".java"}
-        shared = dict(main=options.main, libraries=libraries, classpath=options.classpath, accept=options.accept, resources=resources)
+        shared = dict(main=options.main, libraries=libraries, classpath=options.classpath, accept=options.accept, keep=options.keep, resources=resources)
         if options.tests:
-            result = run_suite(sources, java_files(options.tests), options.out, libraries=libraries, classpath=options.classpath, accept=options.accept, resources=resources)
+            result = run_suite(sources, java_files(options.tests), options.out, libraries=libraries, classpath=options.classpath, accept=options.accept, keep=options.keep, resources=resources)
             (options.out / "tests.json").write_text(json.dumps({k: v for k, v in result.items() if k != "migration"}, indent=1, sort_keys=True), encoding="utf-8")
             print(f"{result['same']} of {result['tests']} tests give the same result ({result['passed_on_jvm']} pass on the JVM)")
             for name, item in list(result["different"].items())[:20]:

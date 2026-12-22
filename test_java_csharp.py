@@ -38,7 +38,7 @@ class JavaCSharp(unittest.TestCase):
 
     def test_conformance_programs_agree_call_by_call(self):
         names = sorted(p.stem for p in CONFORMANCE.glob('*.java') if p.stem != 'Runner')
-        self.assertEqual(len(names), 14)
+        self.assertEqual(len(names), 15)
         result = java_csharp.compare(sorted(CONFORMANCE.glob('*.java')), self.root / 'out', main='Runner', runs=[{'args': [n]} for n in names])
         self.assertEqual({n: r['output'] for n, r in zip(names, result['runs'])}, dict.fromkeys(names, 'match'))
         self.assertEqual([k for k, f in result['functions'].items() if f['status'] == 'mismatch'], [])

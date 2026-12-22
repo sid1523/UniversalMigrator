@@ -8,6 +8,7 @@ runtime code. Nothing is guessed.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import gzip
 import hashlib
 import json
 import os
@@ -16,12 +17,14 @@ import shutil
 import subprocess
 import tempfile
 import time
+from xml.sax.saxutils import quoteattr
 import zipfile
 
 HERE = Path(__file__).resolve().parent
 _PACKAGES = ("api", "code", "comp", "file", "main", "parser", "tree", "util")
 _EXPORTS = [flag for name in _PACKAGES for flag in ("--add-exports", f"jdk.compiler/com.sun.tools.javac.{name}=ALL-UNNAMED")]
 _MODULES = ("java.base", "java.desktop", "java.logging", "java.sql", "java.xml")   # sources the translator can read
+_LOCALE_EXPORTS = ["--add-exports", "java.base/sun.util.locale.provider=ALL-UNNAMED"]
 _AGENT_EXPORTS = ["--add-exports", "java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED"]
 _JVM = ["-Xss16m", "-Xshare:auto", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1"]
 _CSC_FLAGS = ["-nologo", "-langversion:latest", "-platform:x64", "-optimize+", "-debug-", "-warn:0", "-nullable:disable"]
@@ -38,7 +41,7 @@ _PROJECT = """<Project Sdk="Microsoft.NET.Sdk">
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <NoWarn>$(NoWarn);CS0108;CS0114;CS0162;CS0164;CS0168;CS0219;CS0649;CS1591</NoWarn>
   </PropertyGroup>
-</Project>
+{items}</Project>
 """
 
 
@@ -56,6 +59,7 @@ class Migration:
     report: dict
     files: list[Path] = field(default_factory=list)
     resources: dict[str, Path] = field(default_factory=dict)   # what getResourceAsStream finds
+    data: dict[str, Path] = field(default_factory=dict)   # tables of the translated runtime itself
 
 
 def cache_root() -> Path:
@@ -94,6 +98,11 @@ def _publish(build, target: Path) -> Path:
     return target
 
 
+def _date_tables(version: str) -> Path:
+    """Where the date names, zone names and time zones of this JDK are kept."""
+    return cache_root() / ("dates-" + hashlib.sha256(version.encode() + (HERE / "TimeData.java").read_bytes()).hexdigest()[:16])
+
+
 def toolchain() -> tuple[Path, Path, Path]:
     """Return (jdk home, compiled translator, directory with one source archive per JDK module)."""
     home, version = _jdk()
@@ -103,7 +112,7 @@ def toolchain() -> tuple[Path, Path, Path]:
         digest.update(source.read_bytes())
 
     def compile_tool(work):
-        done = subprocess.run([str(home / "bin" / "javac"), *_EXPORTS, *_AGENT_EXPORTS, "-nowarn", "-d", str(work), *map(str, sources)], capture_output=True, text=True, timeout=180)
+        done = subprocess.run([str(home / "bin" / "javac"), *_EXPORTS, *_AGENT_EXPORTS, *_LOCALE_EXPORTS, "-nowarn", "-d", str(work), *map(str, sources)], capture_output=True, text=True, timeout=180)
         if done.returncode:
             raise JavaCSharpError("translator does not compile", [done.stderr[-4000:]])
         classes = list(work.glob("*.class"))
@@ -122,12 +131,23 @@ def toolchain() -> tuple[Path, Path, Path]:
                         if name.startswith(module + "/") and name.endswith(".java"):
                             out.writestr(name[len(module) + 1:], archive.read(name))
 
+    def dates(work):
+        done = subprocess.run([str(home / "bin" / "java"), *_LOCALE_EXPORTS, "-cp", str(tool / "translator.jar"), "TimeData", str(work / "dates.txt")], capture_output=True, text=True, timeout=180)
+        if done.returncode:
+            raise JavaCSharpError("cannot read the date names of the JDK", [done.stderr[-2000:]])
+        with open(work / "dates.gz", "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as packed:
+            packed.write((work / "dates.txt").read_bytes())
+        (work / "dates.txt").unlink()
+        for name in ("tzdb.dat", "tzmappings"):
+            shutil.copyfile(home / "lib" / name, work / name)
+
     root = cache_root()
     tool = _publish(compile_tool, root / ("tool-" + digest.hexdigest()[:16]))
     for old in root.glob("tool-*"):   # earlier engine versions; a week leaves running migrations alone
         if old != tool and time.time() - old.stat().st_mtime > 7 * 86400:
             shutil.rmtree(old, ignore_errors=True)
     jdk = _publish(extract, root / ("jdksrc-" + hashlib.sha256(" ".join([version, *_MODULES]).encode()).hexdigest()[:16]))
+    _publish(dates, _date_tables(version))
     return home, tool, jdk
 
 
@@ -178,8 +198,20 @@ def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep
         raise JavaCSharpError("migration rejected", report["errors"])
     shutil.copyfile(HERE / "runtime" / "JRT.cs", destination / "JRT.cs")
     files = [destination / "JRT.cs"] + [destination / f for f in report["files"]]
-    (destination / "Migrated.csproj").write_text(_PROJECT.format(kind="Exe" if main else "Library"), encoding="utf-8")
-    return Migration(destination, report, files, {name: Path(path).resolve() for name, path in (resources or {}).items()})
+    tables = {}
+    if "jdk/umig.Dates.cs" in report["files"]:
+        for name in ("dates.gz", "tzdb.dat", "tzmappings"):   # copied, so that the C# project builds without the cache
+            (destination / "jdk" / name).write_bytes((_date_tables(_jdk()[1]) / name).read_bytes())
+            tables["umig/" + name] = destination / "jdk" / name
+    embedded = {}
+    for name, path in (resources or {}).items():
+        embedded[name] = destination / "resources" / name
+        embedded[name].parent.mkdir(parents=True, exist_ok=True)
+        if embedded[name].resolve() != Path(path).resolve():
+            shutil.copyfile(path, embedded[name])
+    items = "".join(f"    <EmbeddedResource Include={quoteattr(str(path.relative_to(destination)))} LogicalName={quoteattr(name)} />\n" for name, path in {**embedded, **tables}.items())
+    (destination / "Migrated.csproj").write_text(_PROJECT.format(kind="Exe" if main else "Library", items=f"  <ItemGroup>\n{items}  </ItemGroup>\n" if items else ""), encoding="utf-8")
+    return Migration(destination, report, files, embedded, tables)
 
 
 def build(migration: Migration, *, output=None, library=False, timeout=300) -> Path:
@@ -191,9 +223,10 @@ def build(migration: Migration, *, output=None, library=False, timeout=300) -> P
     for name, resource in migration.resources.items():   # for code that opens a resource by its address
         copy = output.parent / "resources" / name
         copy.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(resource, copy)
+        if copy.resolve() != Path(resource).resolve():
+            shutil.copyfile(resource, copy)
     response = migration.directory / "build.rsp"
-    response.write_text("\n".join([*_CSC_FLAGS, f'-out:"{output}"', "-target:" + ("library" if library else "exe"), *(f'-resource:"{path}","{name}"' for name, path in migration.resources.items()), *(f'"{f}"' for f in migration.files)]), encoding="utf-8")
+    response.write_text("\n".join([*_CSC_FLAGS, f'-out:"{output}"', "-target:" + ("library" if library else "exe"), *(f'-resource:"{path}","{name}"' for name, path in {**migration.resources, **migration.data}.items()), *(f'"{f}"' for f in migration.files)]), encoding="utf-8")
     done = subprocess.run([*compiler, "-noconfig", "-r:System.dll", "-r:System.Core.dll", f"@{response}"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     if done.returncode:
         errors = [l.replace(str(migration.directory) + os.sep, "") for l in done.stdout.splitlines() if ": error " in l]
