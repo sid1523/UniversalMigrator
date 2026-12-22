@@ -37,6 +37,7 @@ public static class JRT_Dates {
         foreach (string x in v.Split('|')) { int k = x.LastIndexOf('='); m.put(x.Substring(0, k), java.lang.Integer.valueOf(int.Parse(x.Substring(k + 1)))); } return m;
     }
     public static string[] Zone(string id, java.util.Locale l) => zones[locale(l)].TryGetValue(id, out var z) ? (string[])z.Clone() : null;
+    public static string Dst(string id) => table.TryGetValue("dst\t" + id, out string v) ? v : null;
     public static string[][] AllZones(java.util.Locale l) { var z = zones[locale(l)]; return System.Array.ConvertAll(find("order", l).Split(','), id => (string[])z[id].Clone()); }
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern int GetUserGeoID(int kind);
@@ -88,6 +89,7 @@ public static class TimeZoneNameUtility {
     public static string[][] getZoneStrings(java.util.Locale l) => JRT_Dates.AllZones(l);
     public static string[] retrieveDisplayNames(string id, java.util.Locale l) => JRT_Dates.Zone(JRT.nonNull(id), l);
     public static string retrieveDisplayName(string id, bool daylight, int style, java.util.Locale l) => JRT_Dates.Zone(JRT.nonNull(id), l)?[(daylight ? 4 : 2) - style];
+    public static string explicitDstOffset(string id) => JRT_Dates.Dst(JRT.nonNull(id));
     public static string retrieveGenericDisplayName(string id, int style, java.util.Locale l) => JRT_Dates.Zone(JRT.nonNull(id), l)?[6 - style];
 }
 //@native sun.util.locale.provider.CalendarDataUtility uses umig.Dates java.util.Locale java.util.Map

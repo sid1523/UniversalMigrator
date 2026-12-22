@@ -6,9 +6,9 @@
 //@const java.util.stream.Tripwire#ENABLED false
 //@const jdk.internal.misc.VM#isBooted() true
 //@trap java.util.concurrent.CountedCompleter java.util.DualPivotQuicksort$Sorter java.util.DualPivotQuicksort$Merger java.util.DualPivotQuicksort$RunMerger
-//@trap java.lang.Module java.lang.SecurityManager java.lang.CharacterName java.lang.Process java.lang.ProcessBuilder java.lang.ModuleLayer java.lang.Package java.lang.StackWalker java.lang.ThreadGroup java.lang.CharacterData00$Dummy
+//@trap java.lang.Module java.lang.SecurityManager java.lang.CharacterName java.lang.Process java.lang.ProcessBuilder java.lang.ModuleLayer java.lang.Package java.lang.StackWalker java.lang.CharacterData00$Dummy
 //@trap java.io.ObjectInputStream java.io.ObjectOutputStream java.io.ObjectStreamField java.io.ObjectStreamClass java.io.FileDescriptor java.io.Console java.util.ServiceLoader
-//@trap java.util.ArraysParallelSortHelpers java.util.ArrayPrefixHelpers java.text.Normalizer java.text.Collator java.util.jar.JarFile java.util.Currency
+//@trap java.util.ArraysParallelSortHelpers java.util.ArrayPrefixHelpers java.text.Collator java.util.jar.JarFile java.util.Currency
 
 //@native umig.Program uses java.lang.System umig.Exceptions 
 public static class Program {
@@ -16,6 +16,7 @@ public static class Program {
         int rc = 0;
         var t = new System.Threading.Thread(() => {
             try { global::$MAIN$.main(args); }
+            catch (System.Exception e) when (JRT.Uncaught != null) { rc = 1; JRT.Uncaught(e); }
             catch (System.Exception e) { java.lang.JavaSystem.@out.flush(); java.lang.JavaSystem.err.println("Exception in thread \"main\" " + JRT_Exceptions.Describe(e)); rc = 1; }
         }, 1 << 28);
         t.Start(); t.Join();
@@ -25,13 +26,14 @@ public static class Program {
     }
 }
 
-//@native umig.Exceptions uses java.lang.Throwable java.lang.NullPointerException#<init>() java.lang.ArrayIndexOutOfBoundsException#<init>(java.lang.String) java.lang.ArithmeticException#<init>(java.lang.String) java.lang.ClassCastException#<init>(java.lang.String) java.lang.NegativeArraySizeException#<init>() java.lang.ArrayStoreException#<init>() java.lang.OutOfMemoryError#<init>() java.lang.ExceptionInInitializerError#<init>(java.lang.Throwable) java.lang.Error#<init>(java.lang.String)
+//@native umig.Exceptions uses java.lang.Throwable java.lang.IllegalMonitorStateException#<init>(java.lang.String) java.lang.NullPointerException#<init>() java.lang.ArrayIndexOutOfBoundsException#<init>(java.lang.String) java.lang.ArithmeticException#<init>(java.lang.String) java.lang.ClassCastException#<init>(java.lang.String) java.lang.NegativeArraySizeException#<init>() java.lang.ArrayStoreException#<init>() java.lang.OutOfMemoryError#<init>() java.lang.ExceptionInInitializerError#<init>(java.lang.Throwable) java.lang.Error#<init>(java.lang.String)
 /// <summary>Gives exceptions raised by the CLR their Java class.</summary>
 public static class JRT_Exceptions {
     static readonly System.Runtime.CompilerServices.ConditionalWeakTable<System.Exception, java.lang.Throwable> seen = new System.Runtime.CompilerServices.ConditionalWeakTable<System.Exception, java.lang.Throwable>();
     static UntranslatedException Missing(System.Exception e) { while (e != null) { if (e is UntranslatedException u) return u; e = e.InnerException; } return null; }
     public static java.lang.Throwable Map(System.Exception e) => e as java.lang.Throwable ?? (Missing(e) is UntranslatedException u ? throw u : seen.GetValue(e, Convert));
     public static string Describe(System.Exception e) => Missing(e) is UntranslatedException u ? u.Message + System.Environment.NewLine + u.StackTrace : Map(e).ToString() + (System.Environment.GetEnvironmentVariable("UMIG_STACK") != null ? System.Environment.NewLine + e.StackTrace + (e.InnerException != null ? System.Environment.NewLine + "INNER " + e.InnerException : "") : "");
+    public static bool Trapped(System.Exception e) => Missing(e) != null;
     static java.lang.Throwable Convert(System.Exception e) {
         switch (e) {
             case System.NullReferenceException _: return new java.lang.NullPointerException();
@@ -40,6 +42,7 @@ public static class JRT_Exceptions {
             case System.InvalidCastException _: return new java.lang.ClassCastException(e.Message);
             case System.OverflowException _: return new java.lang.NegativeArraySizeException();
             case System.ArrayTypeMismatchException _: return new java.lang.ArrayStoreException();
+            case System.Threading.SynchronizationLockException _: return new java.lang.IllegalMonitorStateException("current thread is not owner");
             case System.OutOfMemoryException _: return new java.lang.OutOfMemoryError();
             case System.TypeInitializationException t: { var c = Map(t.InnerException); return c is java.lang.Error ? c : new java.lang.ExceptionInInitializerError(c); }
             default: return new java.lang.Error(e.GetType().FullName + ": " + e.Message);
@@ -108,6 +111,9 @@ public static class JavaSystem {
     public static void exit(int code) { @out.flush(); err.flush(); if (JRT.FirstTrap != null) { global::System.Console.Error.WriteLine("umig: this run reached a member that was not translated: " + JRT.FirstTrap); code = 70; } global::System.Environment.Exit(code); }
     public static void gc() { }
     public static string getenv(string n) => global::System.Environment.GetEnvironmentVariable(JRT.nonNull(n));
+    [global::System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = global::System.Runtime.InteropServices.CharSet.Unicode)] static extern int GetTempPathW(int size, global::System.Text.StringBuilder path);
+    /// <summary>Windows' own answer, as Java takes it: Path.GetTempPath would spell out a short name such as RUNNER~1.</summary>
+    internal static string temp() { var b = new global::System.Text.StringBuilder(261); GetTempPathW(261, b); return b.ToString(); }
     static global::System.Collections.Generic.Dictionary<string, string> props;
     /// <summary>What Java sets before main: Java itself as it was when this program was translated, and this machine and run as they are now.</summary>
     static global::System.Collections.Generic.Dictionary<string, string> Props() {
@@ -116,7 +122,7 @@ public static class JavaSystem {
         string home = global::System.AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'), windows = global::System.Environment.GetFolderPath(global::System.Environment.SpecialFolder.Windows); bool wide = global::System.IntPtr.Size == 8; int page = global::System.Globalization.CultureInfo.CurrentCulture.TextInfo.ANSICodePage;
         r["line.separator"] = global::System.Environment.NewLine; r["file.separator"] = global::System.IO.Path.DirectorySeparatorChar.ToString(); r["path.separator"] = global::System.IO.Path.PathSeparator.ToString();
         r["user.dir"] = global::System.Environment.CurrentDirectory; r["user.name"] = global::System.Environment.UserName; r["user.home"] = global::System.Environment.GetFolderPath(global::System.Environment.SpecialFolder.UserProfile); r["user.language"] = "en"; r["user.country"] = "US"; r["user.script"] = r["user.variant"] = "";
-        r["java.io.tmpdir"] = global::System.IO.Path.GetTempPath(); r["file.encoding"] = "UTF-8"; r["native.encoding"] = r["sun.jnu.encoding"] = page == 65001 ? "UTF-8" : "Cp" + page;
+        r["java.io.tmpdir"] = temp(); r["file.encoding"] = "UTF-8"; r["native.encoding"] = r["sun.jnu.encoding"] = page == 65001 ? "UTF-8" : "Cp" + page;
         r["os.arch"] = wide ? "amd64" : "x86"; r["sun.cpu.isalist"] = wide ? "amd64" : "pentium_pro+mmx pentium_pro pentium+mmx pentium i486 i386 i86"; r["sun.arch.data.model"] = wide ? "64" : "32"; r["sun.cpu.endian"] = "little"; r["sun.os.patch.level"] = "";
         r["java.home"] = home; r["java.class.path"] = global::System.Reflection.Assembly.GetExecutingAssembly().Location; r["java.library.path"] = home + ";" + windows + "\\Sun\\Java\\bin;" + windows + "\\system32;" + windows + ";" + global::System.Environment.GetEnvironmentVariable("PATH") + ";.";
         using (var k = global::Microsoft.Win32.RegistryKey.OpenBaseKey(global::Microsoft.Win32.RegistryHive.LocalMachine, wide ? global::Microsoft.Win32.RegistryView.Registry64 : global::Microsoft.Win32.RegistryView.Registry32).OpenSubKey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")) {
@@ -190,7 +196,14 @@ public class PrintStream : FilterOutputStream {
 
 //@native java.lang.Class uses java.lang.InstantiationException#<init>(java.lang.String) java.lang.NoSuchMethodException#<init>(java.lang.String) java.lang.ClassNotFoundException#<init>(java.lang.String) java.lang.reflect.Constructor java.lang.reflect.Field java.lang.NoSuchFieldException#<init>(java.lang.String) java.lang.ClassLoader java.lang.ClassCastException#<init>(java.lang.String)
 /// <summary>The part of java.lang.Class that does not need member reflection.</summary>
-public sealed class Class : JavaObject {
+/*if java.lang.reflect.Type*/public partial class Class : global::java.lang.reflect.Type { }
+/*if java.lang.reflect.GenericDeclaration*/public partial class Class : global::java.lang.reflect.GenericDeclaration { }
+/*gap java.lang.reflect.GenericDeclaration#getTypeParameters()*/public partial class Class { global::java.lang.reflect.TypeVariable[] global::java.lang.reflect.GenericDeclaration.getTypeParameters() => throw JRT.Trap("java.lang.Class#getTypeParameters()"); }
+/*gap java.lang.reflect.AnnotatedElement#getAnnotation(java.lang.Class)*/public partial class Class { global::java.lang.annotation.Annotation global::java.lang.reflect.AnnotatedElement.getAnnotation(global::java.lang.Class c) => throw JRT.Trap("java.lang.reflect.AnnotatedElement#getAnnotation(java.lang.Class)"); }
+/*gap java.lang.reflect.AnnotatedElement#getAnnotations()*/public partial class Class { global::java.lang.annotation.Annotation[] global::java.lang.reflect.AnnotatedElement.getAnnotations() => throw JRT.Trap("java.lang.reflect.AnnotatedElement#getAnnotations()"); }
+/*gap java.lang.reflect.AnnotatedElement#getDeclaredAnnotations()*/public partial class Class { global::java.lang.annotation.Annotation[] global::java.lang.reflect.AnnotatedElement.getDeclaredAnnotations() => throw JRT.Trap("java.lang.reflect.AnnotatedElement#getDeclaredAnnotations()"); }
+/*gap java.lang.reflect.AnnotatedElement#isAnnotationPresent(java.lang.Class)*/public partial class Class { bool global::java.lang.reflect.AnnotatedElement.isAnnotationPresent(global::java.lang.Class c) => throw JRT.Trap("java.lang.reflect.AnnotatedElement#isAnnotationPresent(java.lang.Class)"); }
+public sealed partial class Class : JavaObject {
     static readonly global::System.Collections.Generic.Dictionary<global::System.Type, Class> all = new global::System.Collections.Generic.Dictionary<global::System.Type, Class>();
     public readonly global::System.Type type; private Class(global::System.Type t) { type = t; }
     public static Class of(global::System.Type t) { if (t == null) return null; lock (all) { if (!all.TryGetValue(t, out Class c)) all[t] = c = new Class(t); return c; } }
@@ -199,13 +212,23 @@ public sealed class Class : JavaObject {
     static global::System.Collections.Generic.Dictionary<string, global::System.Type> byName;
     /// <summary>Finds a translated class. An unknown name is a trap: the class may exist in Java but not have been reachable.</summary>
     public static Class forName(string n) {
+        if (JRT.nonNull(n).Length > 0 && n[0] == '[') {   // "[I" or "[[Ljava.lang.String;"
+            string e = n.TrimStart('['); int at = e.Length == 1 ? "IJSBCZDF".IndexOf(e[0]) : -1; global::System.Type t = at >= 0 ? new[] { typeof(int), typeof(long), typeof(short), typeof(sbyte), typeof(char), typeof(bool), typeof(double), typeof(float) }[at] : null;
+            if (t == null) { string inner = e.Length > 2 && e[0] == 'L' && e[e.Length - 1] == ';' ? e.Substring(1, e.Length - 2) : ""; if (inner.Length == 0 || inner[0] == '[') throw new ClassNotFoundException(n); if (absent(inner)) throw new ClassNotFoundException(inner); t = find(inner)?.type ?? throw JRT.Trap("Class.forName(\"" + n + "\")"); }
+            for (int i = e.Length; i < n.Length; i++) t = t.MakeArrayType(); return of(t);
+        }
+        var c = find(n); if (c == null) throw absent(n) ? (global::System.Exception)new ClassNotFoundException(n.IndexOf('[') > 0 ? n.Replace('.', '/') : n) : JRT.Trap("Class.forName(\"" + n + "\")"); global::System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(c.type.TypeHandle); return c;
+    }
+    static Class find(string n) {
         lock (all) { if (byName == null) { byName = new global::System.Collections.Generic.Dictionary<string, global::System.Type>(); foreach (var t in typeof(Class).Assembly.GetTypes()) if (!t.IsDefined(typeof(global::System.Runtime.CompilerServices.CompilerGeneratedAttribute), false)) byName[JRT.javaName(t)] = t; byName["java.lang.String"] = typeof(string); byName["java.lang.Object"] = typeof(object); } }
-        if (!byName.TryGetValue(JRT.nonNull(n), out var r)) throw absent(n) ? (global::System.Exception)new ClassNotFoundException(n) : JRT.Trap("Class.forName(\"" + n + "\")"); global::System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(r.TypeHandle); return of(r);
+        return byName.TryGetValue(n, out var r) ? of(r) : null;
     }
     /// <summary>Whether neither the JDK nor the Java sources can have a class of this name.</summary>
     static bool absent(string n) {
-        const string known = "$CLASSES$"; if (known == "*" || n.Length == 0 || n[0] == '[') return false;
+        const string known = "$CLASSES$"; if (n.Length == 0) return true; if (known == "*" || n[0] == '[') return false;
         foreach (var x in known.Split(' ')) if (n == x || n.StartsWith(x + "$", global::System.StringComparison.Ordinal) && n.Length > x.Length + 1 && char.IsDigit(n[x.Length + 1])) return false;
+        foreach (char c in n) if (c != '.' && !char.IsLetterOrDigit(c) && c != '_' && c != '$') return true;
+        int dot = n.LastIndexOf('.'); if (dot > 0) for (int i = 0; i < dot; i++) if (char.IsUpper(n[i]) && (i == 0 || n[i - 1] == '.')) return true;   // no package of the JDK starts with a capital, so java.util.Map.Entry is not a class's name
         foreach (var x in new[] { "java.", "javax.", "jdk.", "sun.", "com.sun.", "com.oracle.", "org.w3c.", "org.xml.", "org.ietf.", "org.jcp.", "netscape.", "apple." }) if (n.StartsWith(x, global::System.StringComparison.Ordinal)) return false;
         return true;
     }
@@ -216,8 +239,9 @@ public sealed class Class : JavaObject {
         return n.Replace('$', '.');
     }
     public global::java.lang.reflect.Field[] getDeclaredFields() {
+        if (type == typeof(object) || type.IsPrimitive || type.IsArray) return new global::java.lang.reflect.Field[0];
         var a = (JavaFieldsAttribute)global::System.Attribute.GetCustomAttribute(type, typeof(JavaFieldsAttribute), false); if (a == null || a.Hidden) throw JRT.Trap("fields of " + getName() + " listed by reflection");
-        var r = new global::java.lang.reflect.Field[a.Fields.Length]; for (int i = 0; i < r.Length; i++) { var p = a.Fields[i].Split(' '); r[i] = new global::java.lang.reflect.Field(type, p[0], int.Parse(p[1]), p[2]); } return r;
+        var r = new global::java.lang.reflect.Field[a.Fields.Length]; for (int i = 0; i < r.Length; i++) { var p = a.Fields[i].Split(' '); r[i] = new global::java.lang.reflect.Field(type, p[0], int.Parse(p[1]), p[2], new global::System.Collections.Generic.List<string>(p).GetRange(3, p.Length - 3).ToArray()); } return r;
     }
     /// <summary>A public field of this class, else of its interfaces, else of the class it extends.</summary>
     public global::java.lang.reflect.Field getField(string n) => open(JRT.nonNull(n)) ?? throw new NoSuchFieldException(n);
@@ -226,6 +250,18 @@ public sealed class Class : JavaObject {
         foreach (var i in type.GetInterfaces()) { bool direct = type.BaseType == null || !i.IsAssignableFrom(type.BaseType); foreach (var j in type.GetInterfaces()) direct &= j == i || !i.IsAssignableFrom(j); if (direct) { var f = of(i).open(n); if (f != null) return f; } }
         var up = getSuperclass(); return up?.open(n);
     }
+    public bool isAnnotation() => type.IsInterface && (getModifiers() & 0x2000) != 0;
+    public Class[] getInterfaces() {
+        if (type.IsPrimitive || type == typeof(void) || type == typeof(object)) return new Class[0]; if (type.IsArray) throw JRT.Trap("interfaces of an array class");
+        var a = (JavaInterfacesAttribute)global::System.Attribute.GetCustomAttribute(type, typeof(JavaInterfacesAttribute), false); return a != null ? global::System.Array.ConvertAll(a.All, of) : throw JRT.Trap("interfaces of " + getName());
+    }
+    /// <summary>The class written around this one; Java's name for a class shows it.</summary>
+    public Class getEnclosingClass() {
+        if (type.IsArray || type.IsPrimitive || type == typeof(void)) return null; string s = getName(); int i = s.LastIndexOf('$'); if (i <= 0) return null;
+        try { return forName(s.Substring(0, i)); } catch (ClassNotFoundException) { throw JRT.Trap("the class around " + s); }
+    }
+    public Class getDeclaringClass() { string s = getName(); int i = s.LastIndexOf('$'); return i > 0 && i + 1 < s.Length && char.IsDigit(s[i + 1]) ? null : getEnclosingClass(); }
+    public bool isMemberClass() => getDeclaringClass() != null;
     public int getModifiers() {
         if (type.IsPrimitive || type == typeof(void)) return 0x411; if (type == typeof(string)) return 0x11; if (type == typeof(object)) return 1; if (type.IsArray) return of(type.GetElementType()).getModifiers() & 7 | 0x410;
         var a = (JavaModifiersAttribute)global::System.Attribute.GetCustomAttribute(type, typeof(JavaModifiersAttribute), false); return a != null ? a.Value : throw JRT.Trap("modifiers of " + getName());
@@ -246,21 +282,21 @@ public sealed class Class : JavaObject {
         if (type.IsInterface || type.IsArray || type.IsPrimitive) return new global::java.lang.reflect.Constructor[0];
         var a = (JavaConstructorsAttribute)global::System.Attribute.GetCustomAttribute(type, typeof(JavaConstructorsAttribute), false); if (a == null || a.Hidden) throw JRT.Trap("constructors of " + getName() + " listed by reflection");
         var r = new global::System.Collections.Generic.List<global::java.lang.reflect.Constructor>();
-        foreach (var x in a.All) if (!open || x[0] == '1') {
+        foreach (var x in a.All) if (!open || (x[0] & 1) != 0) {
             if (x[1] != 'r') throw JRT.Trap(getName() + "#<init>(" + x.Substring(2) + ") listed by reflection; --keep translates it");
-            foreach (var c in type.GetConstructors(global::System.Reflection.BindingFlags.Instance | global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.NonPublic)) if (string.Join(",", global::System.Array.ConvertAll(c.GetParameters(), p => of(p.ParameterType).getName())) == x.Substring(2)) r.Add(new global::java.lang.reflect.Constructor(c, x[0] - '0'));
+            foreach (var c in type.GetConstructors(global::System.Reflection.BindingFlags.Instance | global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.NonPublic)) if (string.Join(",", global::System.Array.ConvertAll(c.GetParameters(), p => of(p.ParameterType).getName())) == x.Substring(2)) r.Add(new global::java.lang.reflect.Constructor(c, x[0]));
         }
         return r.ToArray();
     }
     global::java.lang.reflect.Constructor findConstructor(Class[] ps, bool open) {
-        if (type == typeof(string) && ps.Length == 0) return new global::java.lang.reflect.Constructor(null, 1);
+        if (type == typeof(string) && ps.Length == 0) return new global::java.lang.reflect.Constructor(null, '1');
         // C# adds a constructor to a class that shows none, so Java's own list decides
         var a = (JavaConstructorsAttribute)global::System.Attribute.GetCustomAttribute(type, typeof(JavaConstructorsAttribute), false); string want = string.Join(",", global::System.Array.ConvertAll(ps, p => p == null ? "null" : p.getName()));
         if (a != null || type.IsInterface || type.IsArray || type.IsPrimitive) {
             string found = a == null ? null : global::System.Array.Find(a.All, x => x.Substring(2) == want); if (a != null && a.Hidden) throw JRT.Trap("constructor of " + getName() + " looked up by reflection");
-            if (found == null || open && found[0] != '1') throw new NoSuchMethodException(getName() + ".<init>(" + want + ")"); if (found[1] != 'r') throw JRT.Trap(getName() + "#<init>(" + want + ") looked up by reflection; --keep translates it");
+            if (found == null || open && (found[0] & 1) == 0) throw new NoSuchMethodException(getName() + ".<init>(" + want + ")"); if (found[1] != 'r') throw JRT.Trap(getName() + "#<init>(" + want + ") looked up by reflection; --keep translates it");
         }
-        var c = declared(global::System.Array.ConvertAll(ps, p => p.type)); return c != null ? new global::java.lang.reflect.Constructor(c, a == null ? -1 : global::System.Array.Find(a.All, x => x.Substring(2) == want)[0] - '0') : throw JRT.Trap("constructor of " + getName() + " looked up by reflection");
+        var c = declared(global::System.Array.ConvertAll(ps, p => p.type)); return c != null ? new global::java.lang.reflect.Constructor(c, a == null ? -1 : global::System.Array.Find(a.All, x => x.Substring(2) == want)[0]) : throw JRT.Trap("constructor of " + getName() + " looked up by reflection");
     }
     public object newInstance() {
         if (type == typeof(string)) return new string(new char[0]); if (type == typeof(object)) return new object();
@@ -282,7 +318,7 @@ public sealed class Class : JavaObject {
     public bool isAssignableFrom(Class c) => type.IsAssignableFrom(c.type) || c.type == typeof(string) && (getName() == "java.lang.CharSequence" || getName() == "java.lang.Comparable" || getName() == "java.io.Serializable");
     public Class getComponentType() => type.IsArray ? of(type.GetElementType()) : null;
     public Class componentType() => getComponentType();
-    public Class getSuperclass() => type.IsInterface || type == typeof(object) || type.IsPrimitive ? null : of(type.BaseType == typeof(JavaObject) || type.BaseType == typeof(global::System.Exception) ? typeof(object) : type.BaseType);
+    public Class getSuperclass() => type.IsInterface || type == typeof(object) || type.IsPrimitive ? null : of(type.IsArray || type.BaseType == typeof(JavaObject) || type.BaseType == typeof(global::System.Exception) ? typeof(object) : type.BaseType);
     public bool isEnum() => type.BaseType != null && type.BaseType.FullName == "java.lang.Enum";
     public object[] getEnumConstants() => (object[])getEnumConstantsShared()?.Clone();
     public object[] getEnumConstantsShared() { var f = type.GetField("values__", global::System.Reflection.BindingFlags.Static | global::System.Reflection.BindingFlags.NonPublic); return f == null ? null : (object[])f.GetValue(null); }
@@ -292,15 +328,38 @@ public sealed class Class : JavaObject {
 }
 
 //@replace java.lang.Enum#valueOf(java.lang.Class,java.lang.String) uses java.lang.Enum#name() java.lang.IllegalArgumentException#<init>(java.lang.String)
-    public static Enum valueOf(Class c, string n) { foreach (Enum e in c.getEnumConstantsShared()) if (e.name() == JRT.nonNull(n)) return e; throw new IllegalArgumentException("No enum constant " + c.getName().Replace('$', '.') + "." + n); }
+    public static Enum valueOf(Class c, string n) { var all = c.getEnumConstantsShared() ?? throw new IllegalArgumentException(c.getName() + " is not an enum class"); foreach (Enum e in all) if (e.name() == JRT.nonNull(n)) return e; throw new IllegalArgumentException("No enum constant " + c.getName().Replace('$', '.') + "." + n); }
 //@replace java.util.EnumMap#getKeyUniverse(java.lang.Class)
     private static java.lang.Enum[] getKeyUniverse(java.lang.Class c) => (java.lang.Enum[])c.getEnumConstantsShared();
 //@replace java.util.EnumSet#getUniverse(java.lang.Class)
     internal static java.lang.Enum[] getUniverse(java.lang.Class c) => (java.lang.Enum[])c.getEnumConstantsShared();
 //@replace java.lang.reflect.Array#newInstance(java.lang.Class,int)
     public static object newInstance(java.lang.Class c, int n) => n < 0 ? throw new System.OverflowException() : System.Array.CreateInstance(c.type, n);
-//@replace java.lang.reflect.Array#getLength(java.lang.Object)
-    public static int getLength(object a) => ((System.Array)a).Length;
+//@replace java.lang.reflect.Array#getLength(java.lang.Object) uses java.lang.IllegalArgumentException#<init>(java.lang.String)
+    public static int getLength(object a) => (JRT.nonNull(a) as System.Array ?? throw new java.lang.IllegalArgumentException("Argument is not an array")).Length;
+//@replace java.lang.reflect.Array#get(java.lang.Object,int) uses java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.Integer#valueOf(int) java.lang.Long#valueOf(long) java.lang.Short#valueOf(short) java.lang.Byte#valueOf(byte) java.lang.Character#valueOf(char) java.lang.Boolean#valueOf(boolean) java.lang.Double#valueOf(double) java.lang.Float#valueOf(float)
+    public static object get(object a, int i) {
+        switch (JRT.nonNull(a)) {
+            case int[] x: return java.lang.Integer.valueOf(x[i]); case long[] x: return java.lang.Long.valueOf(x[i]); case short[] x: return java.lang.Short.valueOf(x[i]); case sbyte[] x: return java.lang.Byte.valueOf(x[i]); case char[] x: return java.lang.Character.valueOf(x[i]);
+            case bool[] x: return java.lang.Boolean.valueOf(x[i]); case double[] x: return java.lang.Double.valueOf(x[i]); case float[] x: return java.lang.Float.valueOf(x[i]); case object[] x: return x[i]; default: throw new java.lang.IllegalArgumentException("Argument is not an array");
+        }
+    }
+//@replace java.lang.reflect.Array#set(java.lang.Object,int,java.lang.Object) uses java.lang.IllegalArgumentException#<init>() java.lang.Integer#intValue() java.lang.Short#shortValue() java.lang.Byte#byteValue() java.lang.Character#charValue() java.lang.Long#longValue() java.lang.Boolean#booleanValue() java.lang.Double#doubleValue() java.lang.Float#floatValue() java.lang.IllegalArgumentException#<init>(java.lang.String)
+    public static void set(object a, int i, object v) {
+        if (!(JRT.nonNull(a) is System.Array)) throw new java.lang.IllegalArgumentException("Argument is not an array"); global::System.Exception wrong() => v == null ? new java.lang.IllegalArgumentException() : new java.lang.IllegalArgumentException("argument type mismatch");
+        switch (a) {
+            case int[] p: { p[i] = v is java.lang.Integer in_ ? (int)in_.intValue() : v is java.lang.Short sh_ ? (int)sh_.shortValue() : v is java.lang.Byte by_ ? (int)by_.byteValue() : v is java.lang.Character ch_ ? (int)ch_.charValue() : throw wrong(); return; }
+            case long[] p: { p[i] = v is java.lang.Long lo_ ? (long)lo_.longValue() : v is java.lang.Integer in_ ? (long)in_.intValue() : v is java.lang.Short sh_ ? (long)sh_.shortValue() : v is java.lang.Byte by_ ? (long)by_.byteValue() : v is java.lang.Character ch_ ? (long)ch_.charValue() : throw wrong(); return; }
+            case short[] p: { p[i] = v is java.lang.Short sh_ ? (short)sh_.shortValue() : v is java.lang.Byte by_ ? (short)by_.byteValue() : throw wrong(); return; }
+            case sbyte[] p: { p[i] = v is java.lang.Byte by_ ? (sbyte)by_.byteValue() : throw wrong(); return; }
+            case char[] p: { p[i] = v is java.lang.Character ch_ ? (char)ch_.charValue() : throw wrong(); return; }
+            case bool[] p: { p[i] = v is java.lang.Boolean bo_ ? (bool)bo_.booleanValue() : throw wrong(); return; }
+            case double[] p: { p[i] = v is java.lang.Double do_ ? (double)do_.doubleValue() : v is java.lang.Float fl_ ? (double)fl_.floatValue() : v is java.lang.Long lo_ ? (double)lo_.longValue() : v is java.lang.Integer in_ ? (double)in_.intValue() : v is java.lang.Short sh_ ? (double)sh_.shortValue() : v is java.lang.Byte by_ ? (double)by_.byteValue() : v is java.lang.Character ch_ ? (double)ch_.charValue() : throw wrong(); return; }
+            case float[] p: { p[i] = v is java.lang.Float fl_ ? (float)fl_.floatValue() : v is java.lang.Long lo_ ? (float)lo_.longValue() : v is java.lang.Integer in_ ? (float)in_.intValue() : v is java.lang.Short sh_ ? (float)sh_.shortValue() : v is java.lang.Byte by_ ? (float)by_.byteValue() : v is java.lang.Character ch_ ? (float)ch_.charValue() : throw wrong(); return; }
+        }
+        var x = (object[])a;
+        if (v != null && !a.GetType().GetElementType().IsInstanceOfType(v)) { if (i < 0 || i >= x.Length) throw new System.IndexOutOfRangeException(); throw new java.lang.IllegalArgumentException("array element type mismatch"); } x[i] = v;
+    }
 
 //@native java.lang.AbstractStringBuilder uses java.lang.StringIndexOutOfBoundsException#<init>(java.lang.String) java.lang.IndexOutOfBoundsException#<init>(java.lang.String)
 public abstract class AbstractStringBuilder : JavaObject {
@@ -710,7 +769,7 @@ public class AtomicLong : java.lang.Number {
 }
 //@native java.util.concurrent.atomic.AtomicBoolean
 public class AtomicBoolean : JavaObject {
-    int v; public AtomicBoolean() { } public AtomicBoolean(bool b) { v = b ? 1 : 0; } public bool get() => System.Threading.Volatile.Read(ref v) != 0; public void set(bool b) => System.Threading.Volatile.Write(ref v, b ? 1 : 0);
+    int v; public AtomicBoolean() { } public AtomicBoolean(bool b) { v = b ? 1 : 0; } public bool get() => System.Threading.Volatile.Read(ref v) != 0; public void set(bool b) => System.Threading.Volatile.Write(ref v, b ? 1 : 0); public void lazySet(bool b) => set(b);
     public bool getAndSet(bool b) => System.Threading.Interlocked.Exchange(ref v, b ? 1 : 0) != 0; public bool compareAndSet(bool a, bool b) => System.Threading.Interlocked.CompareExchange(ref v, b ? 1 : 0, a ? 1 : 0) == (a ? 1 : 0); public override string ToString() => JRT.str(get());
 }
 //@native java.util.concurrent.atomic.AtomicReference uses java.util.function.UnaryOperator java.util.function.Function#apply(java.lang.Object)
@@ -721,44 +780,102 @@ public class AtomicReference : JavaObject {
 }
 
 //@native java.lang.ref.Reference uses java.lang.ref.ReferenceQueue
-public abstract class Reference : JavaObject { object r; internal Reference(object o) { r = o; } internal Reference(object o, ReferenceQueue q) { r = o; } public virtual object get() => r; public virtual void clear() { r = null; } public bool refersTo(object o) => r == o; public virtual bool enqueue() { r = null; return false; } }
+public abstract class Reference : JavaObject { object r; internal Reference(object o) { r = o; } internal Reference(object o, ReferenceQueue q) { r = o; } public virtual object get() => r; public virtual void clear() { r = null; } public bool refersTo(object o) => r == o; public static void reachabilityFence(object o) => System.GC.KeepAlive(o); public virtual bool enqueue() { r = null; return false; } }
 //@native java.lang.ref.ReferenceQueue
 public class ReferenceQueue : JavaObject { public virtual Reference poll() => null; }
 
-//@native java.lang.Thread uses java.lang.ThreadGroup java.lang.Enum#<init>(java.lang.String,int) java.lang.Runnable#run() java.lang.InterruptedException#<init>() java.lang.IllegalThreadStateException#<init>() java.lang.System umig.Exceptions
+//@replace java.lang.Thread#setUncaughtExceptionHandler(java.lang.Thread.UncaughtExceptionHandler) uses java.lang.Thread$UncaughtExceptionHandler#uncaughtException(java.lang.Thread,java.lang.Throwable)
+//@replace java.lang.Thread#setDefaultUncaughtExceptionHandler(java.lang.Thread.UncaughtExceptionHandler) uses java.lang.Thread$UncaughtExceptionHandler#uncaughtException(java.lang.Thread,java.lang.Throwable)
+//@native java.lang.ThreadGroup uses java.lang.Thread java.lang.IllegalThreadStateException#<init>() java.lang.System umig.Exceptions
+/// <summary>A named set of threads and of further groups. As in Java 17, only started threads are counted.</summary>
+public class ThreadGroup : JavaObject, Thread.UncaughtExceptionHandler {
+    internal static readonly ThreadGroup main = new ThreadGroup(new ThreadGroup(), "main");
+    readonly ThreadGroup parent; readonly string name; int max = 10, unstarted; bool daemon, destroyed; readonly global::System.Collections.Generic.List<Thread> threads = new global::System.Collections.Generic.List<Thread>(); readonly global::System.Collections.Generic.List<ThreadGroup> groups = new global::System.Collections.Generic.List<ThreadGroup>();
+    ThreadGroup() { name = "system"; } public ThreadGroup(string n) : this(Thread.currentThread().getThreadGroup(), n) { }
+    public ThreadGroup(ThreadGroup p, string n) { name = n; max = JRT.nonNull(p).max; daemon = p.daemon; parent = p; lock (p) { if (p.destroyed) throw new IllegalThreadStateException(); p.groups.Add(this); } }
+    public string getName() => name; public ThreadGroup getParent() => parent; public int getMaxPriority() => max; public bool isDaemon() => daemon; public bool isDestroyed() { lock (this) return destroyed; } public void setDaemon(bool b) => daemon = b; public void checkAccess() { }
+    public void setMaxPriority(int p) { ThreadGroup[] all; lock (this) { if (p < 1 || p > 10) return; max = parent == null ? p : global::System.Math.Min(p, parent.max); all = groups.ToArray(); } foreach (var g in all) g.setMaxPriority(p); }
+    public bool parentOf(ThreadGroup g) { for (; g != null; g = g.parent) if (g == this) return true; return false; }
+    public virtual int activeCount() { int n; ThreadGroup[] all; lock (this) { if (destroyed) return 0; n = threads.Count; all = groups.ToArray(); } foreach (var g in all) n += g.activeCount(); return n; }
+    public virtual int activeGroupCount() { int n; ThreadGroup[] all; lock (this) { if (destroyed) return 0; all = groups.ToArray(); n = all.Length; } foreach (var g in all) n += g.activeGroupCount(); return n; }
+    public virtual int enumerate(Thread[] a) => list(JRT.nonNull(a), 0, true); public virtual int enumerate(Thread[] a, bool deep) => list(JRT.nonNull(a), 0, deep); public virtual int enumerate(ThreadGroup[] a) => list(JRT.nonNull(a), 0, true); public virtual int enumerate(ThreadGroup[] a, bool deep) => list(JRT.nonNull(a), 0, deep);
+    int list(Thread[] a, int n, bool deep) { ThreadGroup[] all; lock (this) { if (destroyed) return 0; foreach (var t in threads) if (n < a.Length && t.isAlive()) a[n++] = t; all = groups.ToArray(); } if (deep) foreach (var g in all) n = g.list(a, n, true); return n; }
+    int list(ThreadGroup[] a, int n, bool deep) { ThreadGroup[] all; lock (this) { if (destroyed) return 0; all = groups.ToArray(); foreach (var g in all) if (n < a.Length) a[n++] = g; } if (deep) foreach (var g in all) n = g.list(a, n, true); return n; }
+    public void interrupt() { Thread[] own; ThreadGroup[] all; lock (this) { own = threads.ToArray(); all = groups.ToArray(); } foreach (var t in own) t.interrupt(); foreach (var g in all) g.interrupt(); }
+    public void destroy() { ThreadGroup[] all; lock (this) { if (destroyed || threads.Count > 0) throw new IllegalThreadStateException(); all = groups.ToArray(); if (parent != null) { destroyed = true; groups.Clear(); } } foreach (var g in all) g.destroy(); parent?.left(() => parent.groups.Remove(this)); }
+    void left(global::System.Action leave) { lock (this) { if (destroyed) return; leave(); if (threads.Count == 0) JRT.notifyAll(this); } if (daemon && threads.Count == 0 && unstarted == 0 && groups.Count == 0) destroy(); }
+    internal void made() { lock (this) { if (destroyed) throw new IllegalThreadStateException(); unstarted++; } } internal void started(Thread t) { lock (this) { if (destroyed) throw new IllegalThreadStateException(); threads.Add(t); unstarted--; } } internal void ended(Thread t) => left(() => threads.Remove(t));
+    public virtual void uncaughtException(Thread t, Throwable e) { if (parent != null) parent.uncaughtException(t, e); else if (Thread.getDefaultUncaughtExceptionHandler() is Thread.UncaughtExceptionHandler h) h.uncaughtException(t, e); else JavaSystem.err.println("Exception in thread \"" + t.getName() + "\" " + e); }
+    public override string ToString() => JRT.javaName(GetType()) + "[name=" + name + ",maxpri=" + max + "]";
+}
+//@native java.lang.Thread uses java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.ThreadGroup java.lang.IllegalArgumentException#<init>() java.lang.NullPointerException#<init>(java.lang.String) java.lang.Enum#<init>(java.lang.String,int) java.lang.Runnable#run() java.lang.InterruptedException#<init>() java.lang.InterruptedException#<init>(java.lang.String) java.lang.IllegalThreadStateException#<init>() java.lang.System umig.Exceptions
 public class Thread : JavaObject, Runnable {
-    public interface UncaughtExceptionHandler { }
+    public interface UncaughtExceptionHandler { void uncaughtException(Thread t, Throwable e); }
+    public static class UncaughtExceptionHandler_ {
+        public delegate void Body(Thread t, Throwable e);
+        public sealed class Lambda : JavaObject, UncaughtExceptionHandler { readonly Body body; public Lambda(Body b) { body = b; } public void uncaughtException(Thread t, Throwable e) => body(t, e); }
+    }
+    UncaughtExceptionHandler handler; static UncaughtExceptionHandler general;
+    public virtual UncaughtExceptionHandler getUncaughtExceptionHandler() => handler ?? getThreadGroup(); public static UncaughtExceptionHandler getDefaultUncaughtExceptionHandler() => general;
+    public virtual void setUncaughtExceptionHandler(UncaughtExceptionHandler h) { handler = h; if (first) JRT.Uncaught = dispatch; } public static void setDefaultUncaughtExceptionHandler(UncaughtExceptionHandler h) { general = h; JRT.Uncaught = mainThread().dispatch; }
+    static Thread mainThread() { lock (typeof(Thread)) return started ?? (started = new Thread(true)); } static Thread started; readonly bool first;
+    Thread(bool main) { first = main; name = "main"; group = ThreadGroup.main; group.made(); group.started(this); }
+    void dispatch(global::System.Exception e) {
+        if (JRT_Exceptions.Trapped(e)) { JavaSystem.err.println("Exception in thread \"" + name + "\" " + JRT_Exceptions.Describe(e)); JavaSystem.exit(70); }
+        try { getUncaughtExceptionHandler()?.uncaughtException(this, JRT_Exceptions.Map(e)); } catch (global::System.Exception x) { if (JRT_Exceptions.Trapped(x)) { JavaSystem.err.println(JRT_Exceptions.Describe(x)); JavaSystem.exit(70); } }   // Java ignores what a handler throws
+    }
     public const int MIN_PRIORITY = 1, NORM_PRIORITY = 5, MAX_PRIORITY = 10;
     public sealed class State : Enum { State(string n, int o) : base(n, o) { } public static readonly State NEW = new State("NEW", 0), RUNNABLE = new State("RUNNABLE", 1), BLOCKED = new State("BLOCKED", 2), WAITING = new State("WAITING", 3), TIMED_WAITING = new State("TIMED_WAITING", 4), TERMINATED = new State("TERMINATED", 5); }
-    public virtual State getState() => t == null ? State.NEW : t.IsAlive ? State.RUNNABLE : State.TERMINATED; public ThreadGroup getThreadGroup() => null;
-    public Thread(ThreadGroup g, Runnable r) : this(r, (string)null) { } public Thread(ThreadGroup g, Runnable r, string n) : this(r, n) { } public Thread(ThreadGroup g, Runnable r, string n, long stack) : this(r, n) { } public Thread(ThreadGroup g, string n) : this((Runnable)null, n) { }
+    public virtual State getState() => first ? State.RUNNABLE : t == null ? State.NEW : t.IsAlive ? State.RUNNABLE : State.TERMINATED; ThreadGroup group; public ThreadGroup getThreadGroup() => t != null && !first && !t.IsAlive ? null : group;
+    public Thread(ThreadGroup g, Runnable r) : this(g, r, fresh()) { } public Thread(ThreadGroup g, Runnable r, string n, long stack) : this(g, r, n) { } public Thread(ThreadGroup g, string n) : this(g, null, n) { }
     // read and written by java.util.concurrent through Unsafe
     internal long threadLocalRandomSeed; internal int threadLocalRandomProbe, threadLocalRandomSecondarySeed; internal object threadLocals, inheritableThreadLocals, inheritedAccessControlContext;
     [global::System.ThreadStatic] static Thread current; static int count; static long ids = 1;
     global::System.Threading.Thread t; readonly Runnable target; string name; bool daemon; int priority = 5; internal volatile bool interruptedFlag; readonly long id = global::System.Threading.Interlocked.Increment(ref ids);
     internal readonly global::System.Threading.SemaphoreSlim permit = new global::System.Threading.SemaphoreSlim(0, 1);
-    public Thread() : this((Runnable)null, null) { } public Thread(Runnable r) : this(r, (string)null) { } public Thread(string n) : this((Runnable)null, n) { }
-    public Thread(Runnable r, string n) { target = r; name = n ?? "Thread-" + (global::System.Threading.Interlocked.Increment(ref count) - 1); }
+    public Thread() : this(null, null, fresh()) { } public Thread(Runnable r) : this(null, r, fresh()) { } public Thread(string n) : this(null, null, n) { } public Thread(Runnable r, string n) : this(null, r, n) { }
+    static string fresh() => "Thread-" + (global::System.Threading.Interlocked.Increment(ref count) - 1);
+    public Thread(ThreadGroup g, Runnable r, string n) {
+        if (n == null) throw new NullPointerException("name cannot be null"); var p = currentThread(); group = g ?? p.group; group.made(); target = r; name = n; daemon = p.daemon; priority = global::System.Math.Min(p.priority, group.getMaxPriority()); loader = p.loader;
+    }
     ClassLoader loader; public virtual ClassLoader getContextClassLoader() => loader ?? ClassLoader.getSystemClassLoader(); public virtual void setContextClassLoader(ClassLoader l) => loader = l ?? throw JRT.Trap("a thread without a class loader");
-    public static Thread currentThread() { if (current == null) { current = new Thread((Runnable)null, "main"); current.t = global::System.Threading.Thread.CurrentThread; } return current; }
+    public static Thread currentThread() { if (current == null) { current = mainThread(); current.t = global::System.Threading.Thread.CurrentThread; } return current; }
     public virtual void run() { if (target != null) target.run(); }
     public virtual void start() {
         if (t != null) throw new IllegalThreadStateException();
-        t = new global::System.Threading.Thread(() => { current = this; try { run(); } catch (global::System.Exception e) { JavaSystem.err.println("Exception in thread \"" + name + "\" " + JRT_Exceptions.Map(e)); } }, 1 << 26) { IsBackground = daemon }; t.Start();
+        t = new global::System.Threading.Thread(() => { current = this; try { run(); } catch (global::System.Exception e) { dispatch(e); } finally { group.ended(this); } }, 1 << 26) { IsBackground = daemon };
+        group.started(this); try { t.Start(); } catch { group.ended(this); throw; }
     }
-    public void join() { try { t?.Join(); } catch (global::System.Threading.ThreadInterruptedException) { throw new InterruptedException(); } }
-    public void join(long ms) { if (ms == 0) join(); else t?.Join(global::System.TimeSpan.FromMilliseconds(ms)); }
-    public static void sleep(long ms) { try { global::System.Threading.Thread.Sleep(global::System.TimeSpan.FromMilliseconds(ms)); } catch (global::System.Threading.ThreadInterruptedException) { currentThread().interruptedFlag = false; throw new InterruptedException(); } }
+    public void join() { if (t != null) JRT.Block(() => t.Join()); }
+    public void join(long ms) { if (ms < 0) throw new IllegalArgumentException("timeout value is negative"); if (ms == 0) join(); else if (t != null) JRT.Block(() => t.Join(span(ms))); }
+    static global::System.TimeSpan span(long ms) => global::System.TimeSpan.FromMilliseconds(global::System.Math.Min(ms, int.MaxValue));   // 24 days, the most that .NET waits
+    public static void sleep(long ms) { if (ms < 0) throw new IllegalArgumentException("timeout value is negative"); block(() => global::System.Threading.Thread.Sleep(span(ms)), "sleep interrupted"); }
+    static long rounded(long ms, int nanos) => ms < 0 ? throw new IllegalArgumentException("timeout value is negative") : nanos < 0 || nanos > 999999 ? throw new IllegalArgumentException("nanosecond timeout value out of range") : nanos > 0 && ms < long.MaxValue ? ms + 1 : ms;
+    public void join(long ms, int nanos) => join(rounded(ms, nanos)); public static void sleep(long ms, int nanos) => sleep(rounded(ms, nanos));
     public static void @yield() => global::System.Threading.Thread.Yield(); public static void onSpinWait() => global::System.Threading.Thread.SpinWait(1);
-    public virtual void interrupt() { interruptedFlag = true; lock (permit) if (permit.CurrentCount == 0) permit.Release(); t?.Interrupt(); }
+    // .NET's own interrupt would also end the wait for a lock, which Java's never does, so it is sent only to a thread inside block().
+    readonly object gate = new object(); bool blocked, sent; static Thread() { JRT.Block = wait => block(wait, null); }
+    public virtual void interrupt() { lock (gate) { interruptedFlag = true; if (blocked && !sent) { sent = true; t.Interrupt(); } } lock (permit) if (permit.CurrentCount == 0) permit.Release(); }
+    static void block(global::System.Action wait, string message) {
+        var c = currentThread(); bool hit = false, entered = false;
+        lock (c.gate) { if (c.interruptedFlag) { c.interruptedFlag = false; throw message == null ? new InterruptedException() : new InterruptedException(message); } c.blocked = true; }
+        try { wait(); } catch (global::System.Threading.ThreadInterruptedException) { hit = true; }
+        finally {
+            while (!entered) try { global::System.Threading.Monitor.Enter(c.gate); entered = true; } catch (global::System.Threading.ThreadInterruptedException) { hit = true; }
+            bool late = c.sent && !hit; c.blocked = c.sent = false; global::System.Threading.Monitor.Exit(c.gate);
+            if (late) try { global::System.Threading.Thread.Sleep(1); } catch (global::System.Threading.ThreadInterruptedException) { }   // it came as the wait ended: Java leaves the mark and carries on
+        }
+        if (hit) { c.interruptedFlag = false; throw message == null ? new InterruptedException() : new InterruptedException(message); }
+    }
     public virtual bool isInterrupted() => interruptedFlag; public static bool interrupted() { var c = currentThread(); bool b = c.interruptedFlag; c.interruptedFlag = false; return b; }
-    public string getName() => name; public void setName(string n) { name = n; } public void setDaemon(bool b) { daemon = b; } public bool isDaemon() => daemon; public virtual long getId() => id; public bool isAlive() => t != null && t.IsAlive; public int getPriority() => priority; public void setPriority(int p) { priority = p; }
-    public override string ToString() => "Thread[" + name + "," + priority + ",main]";
+    public string getName() => name; public void setName(string n) { name = n ?? throw new NullPointerException("name cannot be null"); } public void setDaemon(bool b) { if (isAlive()) throw new IllegalThreadStateException(); daemon = b; } public static int activeCount() => currentThread().group.activeCount(); public static int enumerate(Thread[] a) => currentThread().group.enumerate(a); public bool isDaemon() => daemon; public virtual long getId() => id; public bool isAlive() => t != null ? t.IsAlive : first; public int getPriority() => priority; public void setPriority(int p) { if (p < 1 || p > 10) throw new IllegalArgumentException(); if (getThreadGroup() is ThreadGroup g) priority = global::System.Math.Min(p, g.getMaxPriority()); }
+    public override string ToString() => "Thread[" + name + "," + priority + "," + getThreadGroup()?.getName() + "]";
 }
 //@native java.util.concurrent.locks.LockSupport uses java.lang.Thread
 public class LockSupport : JavaObject {
     public static void unpark(java.lang.Thread t) { if (t != null) lock (t.permit) if (t.permit.CurrentCount == 0) t.permit.Release(); }
-    static void wait(int ms) { var c = java.lang.Thread.currentThread(); if (c.interruptedFlag) return; try { c.permit.Wait(ms); } catch (System.Threading.ThreadInterruptedException) { c.interruptedFlag = true; } }
+    static void wait(int ms) { var c = java.lang.Thread.currentThread(); if (!c.interruptedFlag) c.permit.Wait(ms); }
+    internal static long getThreadId(java.lang.Thread t) => t.getId();
     public static void park() => wait(-1); public static void park(object b) => wait(-1); public static void parkNanos(long n) { if (n > 0) wait((int)System.Math.Min(int.MaxValue, n / 1000000 + 1)); } public static void parkNanos(object b, long n) => parkNanos(n);
     public static void setCurrentBlocker(object b) { }
 }
@@ -792,7 +909,7 @@ public sealed class Unsafe : JavaObject {
     public bool compareAndSetReference(object o, long k, object a, object b) { if (k >= Base) return At<object>(k).cas(o, b, a) == a; var x = (object[])o; lock (x) { if (x[k] != a) return false; x[k] = b; return true; } }
     public object getReferenceAcquire(object o, long k) { if (k >= Base) return At<object>(k).read(o); object r = ((object[])o)[k]; System.Threading.Thread.MemoryBarrier(); return r; } public object getReferenceVolatile(object o, long k) => getReferenceAcquire(o, k);
     public void putReferenceRelease(object o, long k, object v) { if (k >= Base) { At<object>(k).write(o, v); return; } var x = (object[])o; lock (x) x[k] = v; } public void putReferenceVolatile(object o, long k, object v) => putReferenceRelease(o, k, v); public void putReference(object o, long k, object v) => putReferenceRelease(o, k, v);
-    public int getInt(object o, long k) => k < Base ? System.Threading.Volatile.Read(ref ((int[])o)[k]) : At<int>(k).read(o); public long getLong(object o, long k) => k < Base ? System.Threading.Volatile.Read(ref ((long[])o)[k]) : At<long>(k).read(o); public int getIntVolatile(object o, long k) => getInt(o, k); public long getLongVolatile(object o, long k) => getLong(o, k);
+    public int getInt(object o, long k) => k < Base ? System.Threading.Volatile.Read(ref ((int[])o)[k]) : At<int>(k).read(o); public long getLong(object o, long k) => k < Base ? System.Threading.Volatile.Read(ref ((long[])o)[k]) : At<long>(k).read(o); public int getIntVolatile(object o, long k) => getInt(o, k); public long getLongVolatile(object o, long k) => getLong(o, k); public long getLongOpaque(object o, long k) => getLong(o, k);
     public void putInt(object o, long k, int v) { if (k < Base) System.Threading.Volatile.Write(ref ((int[])o)[k], v); else At<int>(k).write(o, v); } public void putLong(object o, long k, long v) { if (k < Base) System.Threading.Volatile.Write(ref ((long[])o)[k], v); else At<long>(k).write(o, v); } public void putIntOpaque(object o, long k, int v) => putInt(o, k, v); public void putIntRelease(object o, long k, int v) => putInt(o, k, v);
     public int getAndAddInt(object o, long k, int d) { while (true) { int a = getInt(o, k); if (compareAndSetInt(o, k, a, a + d)) return a; } } public long getAndAddLong(object o, long k, long d) { while (true) { long a = getLong(o, k); if (compareAndSetLong(o, k, a, a + d)) return a; } }
     public int getAndBitwiseAndInt(object o, long k, int m) { while (true) { int a = getInt(o, k); if (compareAndSetInt(o, k, a, a & m)) return a; } } public int getAndBitwiseOrInt(object o, long k, int m) { while (true) { int a = getInt(o, k); if (compareAndSetInt(o, k, a, a | m)) return a; } }
@@ -809,7 +926,7 @@ public static class MethodHandles {
         public VarHandle findStaticVarHandle(java.lang.Class c, string n, java.lang.Class t) => throw JRT.Trap("static VarHandle " + c.getName() + "." + n);
     }
 }
-//@native java.lang.invoke.VarHandle uses jdk.internal.misc.Unsafe java.lang.IndexOutOfBoundsException#<init>(java.lang.String)
+//@native java.lang.invoke.VarHandle uses java.lang.ArrayIndexOutOfBoundsException#<init>(java.lang.String) jdk.internal.misc.Unsafe java.lang.IndexOutOfBoundsException#<init>(java.lang.String)
 /// <summary>Atomic access to fields and array elements. Plain and opaque modes are given volatile strength.</summary>
 public sealed class VarHandle : JavaObject {
     static readonly jdk.@internal.misc.Unsafe U = jdk.@internal.misc.Unsafe.getUnsafe(); readonly long k; internal VarHandle(long k, object unused) { this.k = k; }
@@ -829,6 +946,15 @@ public sealed class VarHandle : JavaObject {
     public int get_int(object o) => U.getInt(o, k); public int getAcquire_int(object o) => get_int(o); public int getVolatile_int(object o) => get_int(o); public int getOpaque_int(object o) => get_int(o); public long get_long(object o) => U.getLong(o, k); public long getAcquire_long(object o) => get_long(o); public long getVolatile_long(object o) => get_long(o); public long getOpaque_long(object o) => get_long(o);
     public void set(object o, object v) => U.putReferenceRelease(o, k, v); public void setRelease(object o, object v) => set(o, v); public void setVolatile(object o, object v) { set(o, v); fullFence(); } public void setOpaque(object o, object v) => set(o, v); public void set(object o, int v) => U.putIntRelease(o, k, v); public void setRelease(object o, int v) => set(o, v); public void setVolatile(object o, int v) { set(o, v); fullFence(); } public void setOpaque(object o, int v) => set(o, v);
     public void set(object[] o, int i, object v) => U.putReferenceRelease(o, i, v); public void setRelease(object[] o, int i, object v) => set(o, i, v); public void setVolatile(object[] o, int i, object v) { set(o, i, v); fullFence(); }
+    static long at(int length, int i) => i >= 0 && i < length ? i : throw new java.lang.ArrayIndexOutOfBoundsException("Index " + i + " out of bounds for length " + length);
+    public int get_int(int[] o, int i) => U.getInt(o, at(o.Length, i));    public int getAcquire_int(int[] o, int i) => U.getInt(o, at(o.Length, i));    public int getVolatile_int(int[] o, int i) => U.getInt(o, at(o.Length, i));    public int getOpaque_int(int[] o, int i) => U.getInt(o, at(o.Length, i));
+    public void set(int[] o, int i, int v) => U.putInt(o, at(o.Length, i), v);    public void setRelease(int[] o, int i, int v) => U.putInt(o, at(o.Length, i), v);    public void setVolatile(int[] o, int i, int v) => U.putInt(o, at(o.Length, i), v);    public void setOpaque(int[] o, int i, int v) => U.putInt(o, at(o.Length, i), v);
+    public bool compareAndSet(int[] o, int i, int a, int b) => U.compareAndSetInt(o, at(o.Length, i), a, b);    public bool weakCompareAndSet(int[] o, int i, int a, int b) => U.compareAndSetInt(o, at(o.Length, i), a, b);    public bool weakCompareAndSetPlain(int[] o, int i, int a, int b) => U.compareAndSetInt(o, at(o.Length, i), a, b);    public bool weakCompareAndSetAcquire(int[] o, int i, int a, int b) => U.compareAndSetInt(o, at(o.Length, i), a, b);    public bool weakCompareAndSetRelease(int[] o, int i, int a, int b) => U.compareAndSetInt(o, at(o.Length, i), a, b);    public bool weakCompareAndSetVolatile(int[] o, int i, int a, int b) => U.compareAndSetInt(o, at(o.Length, i), a, b);
+    public int getAndSet(int[] o, int i, int v) { long k = at(o.Length, i); while (true) { int a = U.getInt(o, k); if (U.compareAndSetInt(o, k, a, v)) return a; } } public int getAndAdd(int[] o, int i, int d) { long k = at(o.Length, i); while (true) { int a = U.getInt(o, k); if (U.compareAndSetInt(o, k, a, a + d)) return a; } }
+    public long get_long(long[] o, int i) => U.getLong(o, at(o.Length, i));    public long getAcquire_long(long[] o, int i) => U.getLong(o, at(o.Length, i));    public long getVolatile_long(long[] o, int i) => U.getLong(o, at(o.Length, i));    public long getOpaque_long(long[] o, int i) => U.getLong(o, at(o.Length, i));
+    public void set(long[] o, int i, long v) => U.putLong(o, at(o.Length, i), v);    public void setRelease(long[] o, int i, long v) => U.putLong(o, at(o.Length, i), v);    public void setVolatile(long[] o, int i, long v) => U.putLong(o, at(o.Length, i), v);    public void setOpaque(long[] o, int i, long v) => U.putLong(o, at(o.Length, i), v);
+    public bool compareAndSet(long[] o, int i, long a, long b) => U.compareAndSetLong(o, at(o.Length, i), a, b);    public bool weakCompareAndSet(long[] o, int i, long a, long b) => U.compareAndSetLong(o, at(o.Length, i), a, b);    public bool weakCompareAndSetPlain(long[] o, int i, long a, long b) => U.compareAndSetLong(o, at(o.Length, i), a, b);    public bool weakCompareAndSetAcquire(long[] o, int i, long a, long b) => U.compareAndSetLong(o, at(o.Length, i), a, b);    public bool weakCompareAndSetRelease(long[] o, int i, long a, long b) => U.compareAndSetLong(o, at(o.Length, i), a, b);    public bool weakCompareAndSetVolatile(long[] o, int i, long a, long b) => U.compareAndSetLong(o, at(o.Length, i), a, b);
+    public long getAndSet(long[] o, int i, long v) { long k = at(o.Length, i); while (true) { long a = U.getLong(o, k); if (U.compareAndSetLong(o, k, a, v)) return a; } } public long getAndAdd(long[] o, int i, long d) { long k = at(o.Length, i); while (true) { long a = U.getLong(o, k); if (U.compareAndSetLong(o, k, a, a + d)) return a; } }
     public int getAndSet(object o, int v) { while (true) { int a = get_int(o); if (compareAndSet(o, a, v)) return a; } } public object getAndSet(object o, object v) => U.getAndSetReference(o, k, v); public object getAndSet(object[] o, int i, object v) { while (true) { object a = get(o, i); if (compareAndSet(o, i, a, v)) return a; } }
     public int getAndAdd(object o, int d) => U.getAndAddInt(o, k, d); public long getAndAdd(object o, long d) => U.getAndAddLong(o, k, d); public int getAndBitwiseOr(object o, int m) => U.getAndBitwiseOrInt(o, k, m); public int getAndBitwiseAnd(object o, int m) => U.getAndBitwiseAndInt(o, k, m);
 }
@@ -924,15 +1050,36 @@ public sealed class Package : JavaObject {
     internal static Package of(string n) => all.GetOrAdd(n, x => new Package(x)); public string getName() => name; public override int GetHashCode() => JRT.stringHash(name);
     public override string ToString() => name.StartsWith("java.") || name.StartsWith("javax.") ? throw JRT.Trap("the text of a Java package") : "package " + name;
 }
-//@native java.lang.reflect.Constructor uses java.lang.reflect.InvocationTargetException#<init>(java.lang.Throwable) umig.Exceptions java.lang.Class
-public sealed class Constructor : JavaObject {
-    readonly System.Reflection.ConstructorInfo c; readonly int mods; internal Constructor(System.Reflection.ConstructorInfo c, int mods) { this.c = c; this.mods = mods; } public int getModifiers() => mods >= 0 ? mods : throw JRT.Trap("modifiers of a constructor of " + getName());
+//@native java.lang.reflect.UndeclaredThrowableException uses java.lang.RuntimeException#<init>(java.lang.String,java.lang.Throwable)
+/// <summary>What a proxy throws for a checked exception its method does not declare.</summary>
+public class UndeclaredThrowableException : java.lang.RuntimeException {
+    public UndeclaredThrowableException(java.lang.Throwable t) : base(null, t) { } public UndeclaredThrowableException(java.lang.Throwable t, string s) : base(s, t) { } public virtual java.lang.Throwable getUndeclaredThrowable() => getCause();
+}
+//@native java.lang.reflect.AccessibleObject uses java.lang.Class
+/*if java.lang.reflect.AnnotatedElement*/public partial class AccessibleObject : AnnotatedElement { }
+/*gap java.lang.reflect.AnnotatedElement#getAnnotation(java.lang.Class)*/public partial class AccessibleObject { global::java.lang.annotation.Annotation global::java.lang.reflect.AnnotatedElement.getAnnotation(global::java.lang.Class c) => throw JRT.Trap("java.lang.reflect.AnnotatedElement#getAnnotation(java.lang.Class)"); }
+/*gap java.lang.reflect.AnnotatedElement#getAnnotations()*/public partial class AccessibleObject { global::java.lang.annotation.Annotation[] global::java.lang.reflect.AnnotatedElement.getAnnotations() => throw JRT.Trap("java.lang.reflect.AnnotatedElement#getAnnotations()"); }
+/*gap java.lang.reflect.AnnotatedElement#getDeclaredAnnotations()*/public partial class AccessibleObject { global::java.lang.annotation.Annotation[] global::java.lang.reflect.AnnotatedElement.getDeclaredAnnotations() => throw JRT.Trap("java.lang.reflect.AnnotatedElement#getDeclaredAnnotations()"); }
+public abstract partial class AccessibleObject : JavaObject {
+    protected bool open; public virtual void setAccessible(bool b) => open = b; public virtual bool isAnnotationPresent(java.lang.Class c) => throw JRT.Trap("annotations of a constructor or method"); public virtual bool isAccessible() => open; public static void setAccessible(AccessibleObject[] a, bool b) { foreach (var x in a) x.setAccessible(b); }
+}
+//@native java.lang.reflect.Executable uses java.lang.reflect.AccessibleObject java.lang.Class
+/*if java.lang.reflect.Member*/public partial class Executable : Member { }
+/*if java.lang.reflect.GenericDeclaration*/public partial class Executable : GenericDeclaration { }
+/*gap java.lang.reflect.GenericDeclaration#getTypeParameters()*/public partial class Executable { TypeVariable[] GenericDeclaration.getTypeParameters() => throw JRT.Trap("java.lang.reflect.Executable#getTypeParameters()"); }
+public abstract partial class Executable : AccessibleObject {
+    public virtual string getName() => throw JRT.Trap("a method's name"); public virtual int getModifiers() => throw JRT.Trap("a method's modifiers"); public virtual java.lang.Class getDeclaringClass() => throw JRT.Trap("a method's class");
+    public virtual java.lang.Class[] getParameterTypes() => throw JRT.Trap("a method's parameter types"); public virtual int getParameterCount() => getParameterTypes().Length; public virtual bool isVarArgs() => (getModifiers() & 128) != 0; public virtual bool isSynthetic() => (getModifiers() & 4096) != 0;
+}
+//@native java.lang.reflect.Constructor uses java.lang.reflect.Executable java.lang.reflect.InvocationTargetException#<init>(java.lang.Throwable) umig.Exceptions java.lang.Class
+public sealed class Constructor : Executable {
+    readonly System.Reflection.ConstructorInfo c; readonly int mods; internal Constructor(System.Reflection.ConstructorInfo c, int mods) { this.c = c; this.mods = mods < 0 ? mods : "0123456789abcdef".IndexOf((char)mods); } public override int getModifiers() => mods >= 0 ? mods & 7 | (mods & 8) << 4 : throw JRT.Trap("modifiers of a constructor of " + getName());
     public object newInstance(object[] a) {
         if (c == null) return new string(new char[0]);   // java.lang.String()
         foreach (var p in c.GetParameters()) if (p.ParameterType.IsPrimitive) throw JRT.Trap("reflective constructor with primitive parameters");
         try { return c.Invoke(a); } catch (System.Reflection.TargetInvocationException e) { throw new InvocationTargetException(JRT_Exceptions.Map(e.InnerException)); }
     }
-    public java.lang.Class[] getParameterTypes() => System.Array.ConvertAll(c.GetParameters(), p => java.lang.Class.of(p.ParameterType)); public void setAccessible(bool b) { } public int getParameterCount() => c.GetParameters().Length; public string getName() => JRT.javaName(c.DeclaringType); public java.lang.Class getDeclaringClass() => java.lang.Class.of(c.DeclaringType);
+    public override java.lang.Class[] getParameterTypes() => System.Array.ConvertAll(c.GetParameters(), p => java.lang.Class.of(p.ParameterType)); public override int getParameterCount() => c.GetParameters().Length; public override string getName() => JRT.javaName(c.DeclaringType); public override java.lang.Class getDeclaringClass() => java.lang.Class.of(c.DeclaringType);
 }
 //@replace java.util.HashMap#comparableClassFor(java.lang.Object)
     internal static java.lang.Class comparableClassFor(object x) => x is string || x != null && System.Attribute.IsDefined(x.GetType(), typeof(JavaSelfComparableAttribute), false) ? java.lang.Class.of(x.GetType()) : null;
@@ -943,8 +1090,8 @@ public sealed class Constructor : JavaObject {
 //@replace java.lang.ClassLoader#getResource(java.lang.String) uses java.io.File#<init>(java.lang.String) java.io.File#toURI() java.net.URI#toURL()
 //@native java.lang.ClassLoader uses java.io.ByteArrayInputStream#<init>(byte[]) java.io.InputStream java.lang.Class java.net.URL
 /// <summary>The one loader of a migrated program. Resources are files that lay beside the Java sources, embedded in the assembly.</summary>
-public sealed class ClassLoader : JavaObject {
-    static readonly ClassLoader one = new ClassLoader(); ClassLoader() { } public static ClassLoader getSystemClassLoader() => one; public Class loadClass(string n) => Class.forName(n);
+public class ClassLoader : JavaObject {
+    static readonly ClassLoader one = new ClassLoader(); internal ClassLoader() { } public static ClassLoader getSystemClassLoader() => one; public Class loadClass(string n) => Class.forName(n);
     public java.io.InputStream getResourceAsStream(string n) {
         using (var s = typeof(JRT).Assembly.GetManifestResourceStream(JRT.nonNull(n))) { if (s == null) return null; var m = new global::System.IO.MemoryStream(); s.CopyTo(m); return new java.io.ByteArrayInputStream(JRT.bytes(m.ToArray())); }
     }
@@ -957,14 +1104,42 @@ public sealed class ClassLoader : JavaObject {
 /*if java.lang.ClassLoader#getResource(java.lang.String)*/    public java.net.URL getResource(string n) { string p = resourcePath(n); return p == null ? null : new java.io.File(p).toURI().toURL(); }
     public static java.io.InputStream getSystemResourceAsStream(string n) => one.getResourceAsStream(n);
 }
-//@native java.lang.reflect.Field uses java.lang.Class java.lang.Integer#valueOf(int) java.lang.Long#valueOf(long) java.lang.Short#valueOf(short) java.lang.Byte#valueOf(byte) java.lang.Character#valueOf(char) java.lang.Boolean#valueOf(boolean) java.lang.Float#valueOf(float) java.lang.Double#valueOf(double)
+//@native java.net.URLClassLoader uses java.lang.ClassLoader java.net.URL
+/// <summary>Only a type to test for: a migrated program has no class files to load, and making one stops it.</summary>
+public class URLClassLoader : java.lang.ClassLoader {
+    public URLClassLoader(java.net.URL[] u) { throw JRT.Trap("java.net.URLClassLoader"); } public void close() { }
+}
+//@native java.lang.reflect.Field uses java.lang.reflect.Modifier#toString(int) java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.IllegalAccessException#<init>(java.lang.String) java.lang.reflect.AccessibleObject java.lang.Class java.lang.Integer#valueOf(int) java.lang.Long#valueOf(long) java.lang.Short#valueOf(short) java.lang.Byte#valueOf(byte) java.lang.Character#valueOf(char) java.lang.Boolean#valueOf(boolean) java.lang.Float#valueOf(float) java.lang.Double#valueOf(double)
 /// <summary>A field of a migrated class. What Java's access checks might refuse is a trap.</summary>
-public sealed class Field : JavaObject {
-    readonly System.Type owner; readonly string name, real; readonly int mods; bool open; internal Field(System.Type owner, string name, int mods, string real) { this.owner = owner; this.name = name; this.mods = mods; this.real = real; }
+/*if java.lang.reflect.Member*/public partial class Field : Member { }
+public sealed partial class Field : AccessibleObject {
+    readonly System.Type owner; readonly string name, real; readonly int mods; readonly string[] notes; internal Field(System.Type owner, string name, int mods, string real, string[] notes) { this.notes = notes; this.owner = owner; this.name = name; this.mods = mods; this.real = real; }
     // an interface keeps its constants in the class beside it
     System.Reflection.FieldInfo f => (owner.IsInterface ? owner.Assembly.GetType(owner.FullName + "_") ?? owner : owner).GetField(real, System.Reflection.BindingFlags.DeclaredOnly | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic) ?? throw JRT.Trap("field " + name + " read by reflection");
-    public string getName() => name; public int getModifiers() => mods; public java.lang.Class getType() => java.lang.Class.of(f.FieldType); public java.lang.Class getDeclaringClass() => java.lang.Class.of(owner); public void setAccessible(bool b) => open = b;
-    public object get(object o) { if ((mods & 1) == 0 && !open) throw JRT.Trap("Field.get of a non-public field"); object v = f.GetValue((mods & 8) != 0 ? null : JRT.nonNull(o));
+    public string getName() => name; public int getModifiers() => mods; public java.lang.Class getType() => java.lang.Class.of(f.FieldType); public java.lang.Class getDeclaringClass() => java.lang.Class.of(owner); public override bool isAnnotationPresent(java.lang.Class c) => System.Array.IndexOf(notes, c.getName()) >= 0;
+    public int getInt(object o) => f.FieldType == typeof(int) ? ((java.lang.Integer)get(o)).intValue() : throw JRT.Trap("Field.getInt of another type");
+    public void setInt(object o, int v) { if (f.FieldType != typeof(int)) throw JRT.Trap("Field.setInt of another type"); store(o, v, "(int)" + v); }
+    public void set(object o, object v) {
+        string named = v == null ? "null value" : java.lang.Class.of(v.GetType()).getName(); var t = f.FieldType; if (!t.IsPrimitive) { if (v != null && !t.IsInstanceOfType(v)) throw JRT.Trap("Field.set of a value of another type"); store(o, v, named); return; }
+        switch (JRT.nonNull(v)) { case java.lang.Integer x when t == typeof(int): store(o, x.intValue(), named); break; case java.lang.Long x when t == typeof(long): store(o, x.longValue(), named); break; case java.lang.Short x when t == typeof(short): store(o, x.shortValue(), named); break; case java.lang.Byte x when t == typeof(sbyte): store(o, x.byteValue(), named); break; case java.lang.Character x when t == typeof(char): store(o, x.charValue(), named); break; case java.lang.Boolean x when t == typeof(bool): store(o, x.booleanValue(), named); break; case java.lang.Float x when t == typeof(float): store(o, x.floatValue(), named); break; case java.lang.Double x when t == typeof(double): store(o, x.doubleValue(), named); break; default: throw JRT.Trap("Field.set of a value of another type"); }
+    }
+    void store(object o, object v, string value) { if ((mods & 1) == 0 && !open) throw JRT.Trap("Field.set of a non-public field"); var target = of(o); if ((mods & 16) != 0 && ((mods & 8) != 0 || !open)) throw new java.lang.IllegalAccessException(refused(value)); f.SetValue(target, v); }
+    string refused(string value) => "Can not set " + ((mods & 8) != 0 ? "static " : "") + ((mods & 16) != 0 ? "final " : "") + getType().getName() + " field " + getDeclaringClass().getName() + "." + name + " to " + value;
+    object of(object o) => (mods & 8) != 0 ? null : owner.IsInstanceOfType(JRT.nonNull(o)) ? o : throw new java.lang.IllegalArgumentException(refused(java.lang.Class.of(o.GetType()).getName()));
+    public override bool Equals(object o) => o is Field x && x.owner == owner && x.name == name; public override int GetHashCode() => JRT.stringHash(getDeclaringClass().getName()) ^ JRT.stringHash(name);
+    public override string ToString() => (mods == 0 ? "" : java.lang.reflect.Modifier.toString(mods) + " ") + getType().getTypeName() + " " + getDeclaringClass().getTypeName() + "." + name;
+    public bool isSynthetic() => false;
+    public object get(object o) { if ((mods & 1) == 0 && !open) throw JRT.Trap("Field.get of a non-public field"); object v = f.GetValue(of(o));
         switch (f.FieldType.IsPrimitive ? v : null) { case int x: return java.lang.Integer.valueOf(x); case long x: return java.lang.Long.valueOf(x); case short x: return java.lang.Short.valueOf(x); case sbyte x: return java.lang.Byte.valueOf(x); case char x: return java.lang.Character.valueOf(x); case bool x: return java.lang.Boolean.valueOf(x); case float x: return java.lang.Float.valueOf(x); case double x: return java.lang.Double.valueOf(x); default: return v; }
     }
+}
+//@native java.text.Normalizer uses java.lang.Enum#<init>(java.lang.String,int) java.lang.Character#isDefined(int) java.lang.Character#toChars(int)
+/// <summary>Unicode's normal forms, for the characters Java's own tables know.</summary>
+public static class Normalizer {
+    public sealed class Form : java.lang.Enum { internal readonly System.Text.NormalizationForm f; Form(string n, int o, System.Text.NormalizationForm f) : base(n, o) { this.f = f; } public static readonly Form NFD = new Form("NFD", 0, System.Text.NormalizationForm.FormD), NFC = new Form("NFC", 1, System.Text.NormalizationForm.FormC), NFKD = new Form("NFKD", 2, System.Text.NormalizationForm.FormKD), NFKC = new Form("NFKC", 3, System.Text.NormalizationForm.FormKC); }
+    static string text(object s) {
+        string t = JRT.nonNull(s).ToString(); for (int i = 0; i < t.Length; i++) { bool pair = char.IsHighSurrogate(t[i]) && i + 1 < t.Length && char.IsLowSurrogate(t[i + 1]); if (!pair && char.IsSurrogate(t[i])) throw JRT.Trap("normalizing half a surrogate pair"); if (!java.lang.Character.isDefined(char.ConvertToUtf32(t, i))) throw JRT.Trap("normalizing a character Java does not define"); if (pair) i++; }
+        return t;
+    }
+    public static string normalize(object s, Form f) { JRT.nonNull(f); return text(s).Normalize(f.f); } public static bool isNormalized(object s, Form f) { JRT.nonNull(f); return text(s).IsNormalized(f.f); }
 }

@@ -97,12 +97,22 @@ final class World {
         }.scan(unit);
     }
 
+    /** A static member imported or named through a subclass is a copy of the symbol; every use here means the member as declared. */
+    static void declared(JCTree unit) {
+        new TreeScanner() {
+            // a call of a VarHandle keeps the symbol that holds the types of this very call
+            Symbol base(Symbol s) { return s instanceof VarSymbol || s instanceof MethodSymbol && (s.baseSymbol().flags() & Flags.SIGNATURE_POLYMORPHIC) == 0 ? s.baseSymbol() : s; }
+            @Override public void visitIdent(JCIdent t) { t.sym = base(t.sym); }
+            @Override public void visitSelect(JCFieldAccess t) { super.visitSelect(t); t.sym = base(t.sym); }
+            @Override public void visitReference(JCMemberReference t) { super.visitReference(t); t.sym = base(t.sym); }
+        }.scan(unit);
+    }
     JCClassDecl tree(ClassSymbol c) {
         ClassSymbol top = c.outermostClass();
         if (loaded.add(top)) {
             top.complete();
             Env<AttrContext> env = enter.getEnv(top);
-            if (env != null) { compiler.attribute(env); register(env.toplevel); }
+            if (env != null) { compiler.attribute(env); declared(env.toplevel); register(env.toplevel); }
         }
         return decls.get(c);
     }
@@ -122,7 +132,7 @@ final class World {
     void useClass(ClassSymbol c) {
         if (frozen || c == syms.objectType.tsym || c == syms.noSymbol || c.type.isErroneous() || !live.add(c)) return;
         work(c, () -> {
-            tree(c);
+            tree(c); keepFields(c);
             if (c.owner.kind != Kinds.Kind.PCK) useClass(c.owner.enclClass());
             if (isNative(c)) {
                 sections(nativeText(c));
@@ -157,7 +167,8 @@ final class World {
         throw new IllegalStateException("override refers to missing member: " + spec);
     }
     boolean inProgram(String method) {
-        int hash = method.indexOf('#'); ClassSymbol c = find(method.substring(0, hash)); if (c == null) throw new IllegalStateException("override refers to missing class: " + method);
+        int hash = method.indexOf('#'); if (hash < 0) return live.contains(find(method));
+        ClassSymbol c = find(method.substring(0, hash)); if (c == null) throw new IllegalStateException("override refers to missing class: " + method);
         for (Symbol s : c.members().getSymbols()) if (s instanceof MethodSymbol m && sig(m).equals(method.substring(hash + 1))) return reached.contains(m) || !isNative(c) && called.contains(m);   // a hand-written class counts all its methods as called
         throw new IllegalStateException("override refers to missing member: " + method);
     }
@@ -230,10 +241,11 @@ final class World {
         for (ClassSymbol c : new ArrayList<>(lambdas)) if (c.isSubClass(m.owner, types)) reachImpl(m, c);
     }
     void reachImpl(MethodSymbol m, ClassSymbol c) { MethodSymbol i = impl(m, c); if (i != null) reach(i); }
-    boolean listsFields, findsConstructors, readsModifiers;   // some code asks a class for its fields or for a constructor
+    boolean listsFields, findsConstructors, readsModifiers, readsInterfaces;   // some code asks a class for its fields or for a constructor
     void reach(MethodSymbol m) {
-        if (m.name.toString().matches("get(Declared)?Fields?") && flat((ClassSymbol) m.owner).equals("java.lang.Class")) listsFields = true;
-        if (m.name.contentEquals("getModifiers") && flat((ClassSymbol) m.owner).equals("java.lang.Class")) readsModifiers = true;
+        if (m.name.toString().matches("get(Declared)?Fields?") && flat((ClassSymbol) m.owner).equals("java.lang.Class") && !listsFields) { listsFields = true; for (ClassSymbol k : new ArrayList<>(live)) keepFields(k); }
+        if (m.name.contentEquals("getInterfaces") && flat((ClassSymbol) m.owner).equals("java.lang.Class")) readsInterfaces = true;
+        if (m.name.toString().matches("getModifiers|isAnnotation") && flat((ClassSymbol) m.owner).equals("java.lang.Class")) readsModifiers = true;
         if (m.name.toString().matches("newInstance|get(Declared)?Constructors?") && flat((ClassSymbol) m.owner).equals("java.lang.Class")) findsConstructors = true;
         if (m.owner == syms.objectType.tsym || !reached.add(m)) return;
         ClassSymbol c = (ClassSymbol) m.owner;
@@ -245,6 +257,10 @@ final class World {
             if (s != null) { sections(s); emitter.scanSignature(m); return; }
             emitter.scanMethod(m);
         });
+    }
+    /** A program that lists fields sees all of a user class's fields, also the ones it never names. */
+    void keepFields(ClassSymbol c) {
+        if (listsFields && c.packge().modle == syms.unnamedModule) for (Symbol s : c.members().getSymbols(x -> x instanceof VarSymbol)) useField((VarSymbol) s);
     }
     void useField(VarSymbol v) {
         if (frozen || v.owner.kind != Kinds.Kind.TYP) return;
@@ -417,7 +433,7 @@ final class World {
         return provided.get(c).contains(name);
     }
     Set<String> provideNames(ClassSymbol k) {
-            Set<String> r = new HashSet<>(); var m = java.util.regex.Pattern.compile("[@\\w]+").matcher(nativeText(k).text);
+            Set<String> r = new HashSet<>(); var m = java.util.regex.Pattern.compile("[@\\w]+").matcher(nativeText(k).text.toString().replaceAll("(?m)^/\\*gap .*$", ""));
             while (m.find()) r.add(m.group().replace("@", ""));
             Type up = types.supertype(k.type); if (up.hasTag(TypeTag.CLASS) && isNative((ClassSymbol) up.tsym)) { provides((ClassSymbol) up.tsym, ""); r.addAll(provided.get(up.tsym)); }
             return r;

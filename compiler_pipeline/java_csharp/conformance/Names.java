@@ -78,7 +78,17 @@ public class Names {
         try { System.getenv(null); } catch (NullPointerException e) { System.out.println("null name"); } System.out.println(Thread.currentThread().getContextClassLoader() == Names.class.getClassLoader());
         java.util.Properties was = System.getProperties(), mine = new java.util.Properties(); mine.setProperty("k", "v"); System.setProperties(mine); System.out.println(System.getProperty("k") + System.getProperty("os.name")); System.setProperties(was); System.out.println(System.getProperty("k") + (System.getProperty("os.name") != null));
     }
+    interface Left { } interface Right extends Left, java.io.Serializable { } @interface Mark { } static class Both extends Built implements Right, Left, Comparable<Both> { public int n = 1; public String s = "a"; public static long l; Both(int... x) { super(1); } public int compareTo(Both b) { return 0; } }
+    static void classes() throws Exception {
+        for (Class<?> c : new Class<?>[]{Both.class, Right.class, Left.class, Object.class, int.class, String.class.getClass() == null ? null : Built.class}) System.out.println(c + " " + java.util.Arrays.toString(c.getInterfaces()) + " " + c.getEnclosingClass() + " " + c.getDeclaringClass() + " " + c.isMemberClass() + c.isAnnotation()); System.out.println(Mark.class.isAnnotation());
+        Object a = new Object() { }; System.out.println(a.getClass().getEnclosingClass() + " " + a.getClass().getDeclaringClass());
+        Both b = new Both(1, 2); System.out.println(Both.class.getDeclaredConstructors()[0].isVarArgs() + " " + Both.class.getDeclaredConstructors()[0].getModifiers());
+        java.lang.reflect.Field f = Both.class.getField("n"); f.set(b, 7); f.setInt(b, f.getInt(b) + 1); Both.class.getField("s").set(b, null); Both.class.getField("l").set(null, 5L); System.out.println(b.n + b.s + Both.l);
+        for (java.text.Normalizer.Form n : new java.text.Normalizer.Form[]{java.text.Normalizer.Form.NFC, java.text.Normalizer.Form.NFD, java.text.Normalizer.Form.NFKC, java.text.Normalizer.Form.NFKD}) { StringBuilder s = new StringBuilder(n + ""); for (char x : java.text.Normalizer.normalize("\u00e9e\u0301\ufb01\u2460\uac00\u1e9b\u0323", n).toCharArray()) s.append(' ').append((int) x); System.out.println(s + " " + java.text.Normalizer.isNormalized("abc", n)); }
+        Object lock = new Object(); Runnable r = lock::notifyAll; synchronized (lock) { r.run(); }
+    }
     public static void main(String[] args) throws Exception {
+        classes();
         bundles(); web();
         fields(); properties(); locales(); buffers();
         add("a").add("b").add(log.append("c").toString()).mark(add("d").count);

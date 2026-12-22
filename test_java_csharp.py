@@ -36,9 +36,18 @@ class JavaCSharp(unittest.TestCase):
         path.write_text(text, encoding='utf-8')
         return path
 
+    def test_a_test_program_that_stops_printing_is_ended(self):
+        from compiler_pipeline.java_csharp.suite import _watched
+
+        code, output, _, silent = _watched([sys.executable, '-c', 'import time; print("PASS a#b", flush=True); time.sleep(60)'], None, 3)
+        self.assertEqual((code, output.split()), (None, ['PASS', 'a#b']))
+        code, output, errors, silent = _watched([sys.executable, '-c', 'import sys, time; time.sleep(1); print("x", flush=True); sys.exit("why")'], None, 30)
+        self.assertEqual((code, output.strip(), errors.strip()), (1, 'x', 'why'))
+        self.assertGreater(silent, 0.5)
+
     def test_conformance_programs_agree_call_by_call(self):
         names = sorted(p.stem for p in CONFORMANCE.glob('*.java') if p.stem != 'Runner')
-        self.assertEqual(len(names), 15)
+        self.assertEqual(len(names), 17)
         result = java_csharp.compare(sorted(CONFORMANCE.glob('*.java')), self.root / 'out', main='Runner', runs=[{'args': [n]} for n in names])
         self.assertEqual({n: r['output'] for n, r in zip(names, result['runs'])}, dict.fromkeys(names, 'match'), [r for r in result['runs'] if r['output'] != 'match'])
         self.assertEqual([k for k, f in result['functions'].items() if f['status'] == 'mismatch'], [])

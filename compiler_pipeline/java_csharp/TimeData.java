@@ -45,6 +45,9 @@ final class TimeData {
                 if (z != null) { StringJoiner j = new StringJoiner("\t"); for (String x : z) j.add(x == null ? "\\0" : x); rows.computeIfAbsent("unlisted\t" + j, k -> new ArrayList<>()).add(n); }
             }
         }
+        java.lang.reflect.Method dst = null;   // later updates of a JDK also ask this; its answer decides which name is the summer one
+        for (var m : TimeZoneNameUtility.class.getMethods()) if (m.getName().equals("explicitDstOffset")) dst = m;
+        if (dst != null) for (String id : new TreeSet<>(Arrays.asList(TimeZone.getAvailableIDs()))) { Object offset = dst.invoke(null, id); if (offset != null) line("dst", id, offset); }
         rows.forEach((k, v) -> out.print(k + "\t" + String.join(",", v) + "\n"));
         out.close();
     }

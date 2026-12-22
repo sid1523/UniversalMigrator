@@ -7,6 +7,7 @@ using System.Threading;
 [AttributeUsage(AttributeTargets.All)] public sealed class JavaNameAttribute : Attribute { public readonly string Name; public JavaNameAttribute(string n) { Name = n; } }
 
 /// <summary>The Java fields of a class in source order: name, modifiers, C# name. Hidden when Java would also list fields that its compiler invents.</summary>
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Interface)] public sealed class JavaInterfacesAttribute : Attribute { public readonly Type[] All; public JavaInterfacesAttribute(params Type[] all) { All = all; } }
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Interface)] public sealed class JavaModifiersAttribute : Attribute { public readonly int Value; public JavaModifiersAttribute(int v) { Value = v; } }
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Interface)] public sealed class JavaFieldsAttribute : Attribute { public readonly bool Hidden; public readonly string[] Fields; public JavaFieldsAttribute(bool hidden, params string[] fields) { Hidden = hidden; Fields = fields; } }
 /// <summary>The Java constructors of a class: "p" if public, "r" if translated, then the parameter types. Hidden when Java would add parameters of its own.</summary>
@@ -86,10 +87,19 @@ public static class JRT {
         return a;
     }
 
+    /// <summary>What to do with an exception that ends the main thread, once the program has said so.</summary>
+    public static Action<Exception> Uncaught;
     public static void notify(object o) => Monitor.Pulse(o);
     public static void notifyAll(object o) => Monitor.PulseAll(o);
-    public static void wait_(object o) => Monitor.Wait(o);
-    public static void wait_(object o, long ms) { if (ms == 0) Monitor.Wait(o); else Monitor.Wait(o, TimeSpan.FromMilliseconds(ms)); }
+    /// <summary>Runs a wait that Thread.interrupt may end; java.lang.Thread sets it as soon as the program has threads.</summary>
+    public static volatile Action<Action> Block = wait => wait();
+    public static void wait_(object o) => wait_(o, 0L);
+    public static void wait_(object o, long ms, int nanos) { if (ms < 0 || nanos < 0 || nanos > 999999) throw Trap("Object.wait with a time out of range"); wait_(o, nanos > 0 && ms < long.MaxValue ? ms + 1 : ms); }
+    public static void wait_(object o, long ms) {
+        if (ms < 0) throw Trap("Object.wait with a time out of range");
+        if (!Monitor.IsEntered(nonNull(o))) throw new SynchronizationLockException();
+        Block(() => { if (ms == 0) Monitor.Wait(o); else Monitor.Wait(o, TimeSpan.FromMilliseconds(Math.Min(ms, int.MaxValue))); });
+    }
 
     static readonly Dictionary<Type, string> names = new Dictionary<Type, string> {
         [typeof(object)] = "java.lang.Object", [typeof(string)] = "java.lang.String", [typeof(int)] = "int", [typeof(long)] = "long", [typeof(short)] = "short", [typeof(sbyte)] = "byte",

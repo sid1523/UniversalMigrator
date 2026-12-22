@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from collections import Counter
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import threading
+import time
 
 JUNIT = Path(__file__).resolve().parent / "junit"
 _NOISE = re.compile(r'"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])+\'|/\*.*?\*/|//[^\n]*', re.S)
@@ -247,7 +250,10 @@ def write_runner(tests, directory: Path) -> tuple[list[Path], int]:
                 data = "ONCE"
             steps = "".join(f" {b};" for b in before)
             finish = "".join(f" {a};" for a in after)
-            body = f"{create}{steps.lstrip()} try {{ {helper}.{name}(t, a); }} finally {{{finish} }}".replace("  ", " ")
+            body = f"{create}{steps.lstrip()} {helper}.{name}(t, a);".replace("  ", " ")
+            if finish:   # what the test itself throws comes first
+                body = (f"{create}Throwable e_ = null; try {{ {steps.lstrip()} {helper}.{name}(t, a); }} catch (Throwable x) {{ e_ = x; }} "
+                        f"try {{{finish} }} catch (Throwable x) {{ if (e_ == null) e_ = x; }} if (e_ != null) throw e_;").replace("  ", " ")
             defaults = {k: v for c in chain for k, v in c.defaults.items()} | m.defaults
             if defaults:
                 zone, spot = defaults.get("zone", ""), f"d{len(bodies)}"
@@ -308,10 +314,45 @@ public class UmigTests {
     return [runner, *files], count
 
 
-def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept=(), keep=(), resources=None, directory=None, timeout=1200) -> dict:
+def _watched(command, directory, stall) -> tuple[int | None, str, str, float]:
+    """Run a program that prints as it goes. One that prints nothing for ``stall`` seconds is stopped, and has no exit code.
+
+    The last value is the longest time it printed nothing.
+    """
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=directory)
+    parts, heard, stuck = ([], []), [time.monotonic(), 0.0], False
+
+    def read(pipe, into):
+        while data := pipe.read1(65536):
+            into.append(data)
+            now = time.monotonic()
+            heard[:] = now, max(heard[1], now - heard[0])
+
+    readers = [threading.Thread(target=read, args=pair, daemon=True) for pair in zip((process.stdout, process.stderr), parts)]
+    for reader in readers:
+        reader.start()
+    while True:
+        try:
+            process.wait(timeout=min(1, stall))
+            break
+        except subprocess.TimeoutExpired:
+            if stuck := time.monotonic() - heard[0] > stall:
+                process.kill()
+                process.wait()
+                break
+    for reader in readers:
+        reader.join(10)
+    process.stdout.close()
+    process.stderr.close()
+    output, errors = (b"".join(p).decode("utf-8", "replace") for p in parts)
+    return None if stuck else process.returncode, output, errors, heard[1]
+
+
+def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept=(), keep=(), resources=None, directory=None, timeout=1200, stall=180, java_options=()) -> dict:
     """Run JUnit tests on the JVM and, migrated together with the code they test, as C#.
 
     ``resources`` maps names to files for ``getResource``; tests run in ``directory``.
+    ``java_options`` go to the JVM that runs the tests, such as the ``--add-opens`` of the library's own build.
     A test is ``same`` when both sides report the same result for the same number of cases.
     """
     from . import JavaCSharpError, build, migrate, toolchain
@@ -338,22 +379,29 @@ def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept
         (classes / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(resource, classes / name)
 
-    def results(command, order=()) -> dict[str, str]:
-        """One line per test. With ``order``, a test that ends the program is recorded and the rest still run."""
-        found, start = {}, 0
+    def results(command, limit, order=()) -> tuple[dict[str, str], float]:
+        """One line per test, and the longest wait for one. With ``order``, a test that ends the program is recorded and the rest still run."""
+        found, start, times, slowest = {}, 0, Counter(), 0.0
         while True:
-            ran = subprocess.run([*command, f"--from={start}"], capture_output=True, cwd=directory, timeout=timeout)
-            lines = [x for x in ran.stdout.decode("utf-8", "replace").replace("\r\n", "\n").splitlines() if x.startswith(("PASS ", "FAIL ", "SKIP "))]
-            found.update((line.split(" ")[1], line) for line in lines)
+            code, output, errors, silent = _watched([*command, f"--from={start}"], directory, limit)
+            slowest = max(slowest, silent)
+            lines = [x for x in output.replace("\r\n", "\n").splitlines() if x.startswith(("PASS ", "FAIL ", "SKIP "))]
+            for line in lines:   # overloads of a test share its name
+                name = line.split(" ")[1]
+                times[name] += 1
+                found[name if times[name] == 1 else f"{name}~{times[name]}"] = line
             start += len(lines)
-            if ran.returncode == 0 or start >= len(order):
-                return found
-            reason = (ran.stderr.decode("utf-8", "replace").strip().splitlines() or ["no message"])[-1]
-            found[order[start]] = f"STOP {order[start]} exit {ran.returncode}: {reason[:500]}"
+            if code != 0 and not order:   # nothing can be said about the tests that did not run
+                raise JavaCSharpError("the tests did not run to their end on the JVM", [f"no output for {limit:.0f} seconds" if code is None else f"exit {code}", errors[-3000:]])
+            if code == 0 or start >= len(order):
+                return found, slowest
+            reason = f"no end after {limit:.0f} seconds" if code is None else f"exit {code}: {(errors.strip().splitlines() or ['no message'])[-1][:500]}"
+            found[order[start]] = f"STOP {order[start]} {reason}"
+            times[order[start].partition("~")[0]] += 1
             start += 1
 
-    java = results([str(home / "bin" / "java"), "-Xmx600m", "-XX:+UseSerialGC", "-Dfile.encoding=UTF-8", "-Duser.language=en", "-Duser.country=US", "-cp", path, "UmigTests"])
-    csharp = results([str(program.resolve())], list(java))
+    java, slowest = results([str(home / "bin" / "java"), *java_options, "-Xmx600m", "-XX:+UseSerialGC", "-Dfile.encoding=UTF-8", "-Duser.language=en", "-Duser.country=US", "-cp", path, "UmigTests"], timeout)
+    csharp, _ = results([str(program.resolve())], max(stall, 4 * slowest), list(java))   # some tests take minutes on either side
     different = {name: {"java": line, "csharp": csharp.get(name, "did not run")} for name, line in java.items() if csharp.get(name) != line}
     if not java:
         raise JavaCSharpError("the tests did not run on the JVM")

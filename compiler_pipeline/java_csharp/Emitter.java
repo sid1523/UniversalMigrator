@@ -64,7 +64,7 @@ final class Emitter {
         String s = simple(c) + (companion ? "_" : ""), pkg = c.packge().fullname.toString();
         if (!w.frozen) return s;
         String full = pkg.isEmpty() ? s : ns(pkg) + "." + s;
-        boolean clash = nestedNames.contains(s) || w.allFieldNames.contains(s) || ctx.locals.contains(s);
+        boolean clash = nestedNames.contains(simple(c)) || w.allFieldNames.contains(s) || ctx.locals.contains(s);
         if (pkg.equals(namespace)) return clash ? "global::" + full : s;
         for (String p = namespace; !clash; p = p.substring(0, p.lastIndexOf('.'))) {
             if (packageTypes.getOrDefault(p, Set.of()).contains(simple(c)) && !p.equals(pkg)) clash = true;
@@ -560,7 +560,7 @@ final class Emitter {
             Code c = expr(a, ps.get(k)); r.add(strict ? exact(c, ps.get(k)).s : c.s); k++;
         }
         if (varargs != null) {
-            Type el = types.elemtype(ps.get(n)); StringBuilder b = new StringBuilder("new " + cs(ps.get(n)) + " {"); boolean f = true;
+            Type el = w.er(varargs); StringBuilder b = new StringBuilder("new " + cs(new Type.ArrayType(el, syms.arrayClass)) + " {"); boolean f = true;   // a T... that is known to be String... here makes a String[]
             int i = 0; for (JCExpression a : as) if (i++ >= n) { b.append(f ? " " : ", ").append(expr(a, el).s); f = false; }
             r.add(b.append(f ? "}" : " }").toString());
         }
@@ -826,6 +826,7 @@ final class Emitter {
                 case "hashCode": return new Code("JRT.hashCode(" + recv.s + ")", PRIMARY, syms.intType);
                 case "equals": return new Code("JRT.equals(" + recv.s + ", " + list + ")", PRIMARY, syms.booleanType);
                 case "getClass": w.useNamed("java.lang.Class"); return new Code(name(w.find("java.lang.Class"), false) + ".of(" + recv.s + ".GetType())", PRIMARY, syms.classType);
+                case "wait": case "notify": case "notifyAll": return new Code("JRT." + n + (n.equals("wait") ? "_" : "") + "(" + recv.s + (list.isEmpty() ? "" : ", " + list) + ")", PRIMARY, syms.voidType);
                 default: throw no(at, "reference to Object." + n);
             }
         }
@@ -848,7 +849,7 @@ final class Emitter {
         if (t.isPrimitive()) return expr(s, t).s;
         if (w.isString(t)) return "JRT.nonNull(" + gen(s).s + ")";
         w.useNamed("java.lang.Enum#ordinal()");
-        return par(gen(s), PRIMARY) + ".ordinal()";
+        return par(expr(s, t), PRIMARY) + ".ordinal()";
     }
     String label(JCTree l, Type t) {
         if (t.isPrimitive() || w.isString(t)) {
@@ -1380,8 +1381,9 @@ final class Emitter {
     void type(ClassSymbol c, StringBuilder o) {
         if (w.isNative(c)) { if (w.overrides.natives.containsKey(World.flat(c))) for (String l : w.overrides.natives.get(World.flat(c)).text.toString().split("(?<=\n)")) {
             // "/*if a.b.C#m()*/ code" is written only when that method is part of the program
-            if (!l.startsWith("/*if ")) { o.append(l); continue; }
-            int k = l.indexOf("*/"); if (w.inProgram(l.substring(5, k).trim())) o.append("   ").append(l.substring(k + 2));
+            // "/*gap a.b.C#m()*/" is the same, for an interface's member that this class must have but does not support
+            if (!l.startsWith("/*if ") && !l.startsWith("/*gap ")) { o.append(l); continue; }
+            int k = l.indexOf("*/"); if (w.inProgram(l.substring(l.indexOf(' ') + 1, k).trim())) o.append("   ").append(l.substring(k + 2));
         } return; }
         List<JCTree> oldInits = inits; boolean oldInline = inlineInit; Ctx oldCtx = ctx; ctx = new Ctx(); ctx.cls = c; ctx.indent = 0; push();
         if (w.isInterface(c)) interfaceType(c, o); else classType(c, o);
@@ -1394,12 +1396,23 @@ final class Emitter {
     /** Java's own modifiers and list of fields, for reflection. */
     void listFields(ClassSymbol c, JCClassDecl d, StringBuilder o) {
         if (w.readsModifiers) line(o, "[JavaModifiers(" + (c.flags() & (0x4000 | 0x2000 | Flags.PUBLIC | Flags.PRIVATE | Flags.PROTECTED | Flags.STATIC | Flags.FINAL | Flags.INTERFACE | Flags.ABSTRACT)) + ")]");
+        if (w.readsInterfaces) {
+            StringJoiner b = new StringJoiner(", "); for (Type t : types.interfaces(c.type)) b.add("typeof(" + name((ClassSymbol) t.tsym, false) + ")");
+            line(o, "[JavaInterfaces(" + b + ")]");
+        }
         if (w.listsFields) {
-            boolean[] hidden = {w.isEnum(c) || hasOuter(c) || !captures(c).isEmpty()}; StringBuilder b = new StringBuilder();
+            boolean[] hidden = {w.isEnum(c) || !captures(c).isEmpty()}; StringBuilder b = new StringBuilder();
             new TreeScanner() { @Override public void visitAssert(JCAssert t) { hidden[0] = true; } @Override public void visitClassDef(JCClassDecl t) { if (t == d) super.visitClassDef(t); } }.scan(d);
-            for (JCTree t : d.defs) if (t instanceof JCVariableDecl v) b.append(", ").append(quote(v.name + " " + (v.sym.flags() & Flags.StandardFlags) + " " + fieldName(v.sym).replace("@", "")));
+            for (JCTree t : d.defs) if (t instanceof JCVariableDecl v) b.append(", ").append(quote(v.name + " " + (v.sym.flags() & Flags.StandardFlags) + " " + fieldName(v.sym).replace("@", "") + kept(v.sym)));
+            if (hasOuter(c)) { int depth = 0; for (Type t = c.type.getEnclosingType(); (t = t.getEnclosingType()).hasTag(TypeTag.CLASS); ) depth++; b.append(", \"this$").append(depth).append(" 4112 -\""); }   // javac's own field, last
             line(o, "[JavaFields(" + hidden[0] + b + ")]");
         }
+    }
+    /** The annotations Java keeps at run time, by name. */
+    String kept(Symbol s) {
+        StringBuilder b = new StringBuilder();
+        for (Attribute.Compound a : s.getDeclarationAttributes()) if (types.getRetention(a) == Attribute.RetentionPolicy.RUNTIME) b.append(' ').append(World.flat((ClassSymbol) a.type.tsym));
+        return b.toString();
     }
     void classType(ClassSymbol c, StringBuilder o) {
         JCClassDecl d = w.tree(c); if (d == null) throw new IllegalStateException("no source for " + World.flat(c) + ", reached through " + w.trail(c)); World.Plan plan = w.plan(c); boolean inst = w.inst.contains(c), ext = c == syms.stringType.tsym, abs = (c.flags() & Flags.ABSTRACT) != 0 || !inst && !ext;
@@ -1419,7 +1432,7 @@ final class Emitter {
             StringBuilder b = new StringBuilder().append(w.isEnum(c) || isLocal(c) || !captures(c).isEmpty());
             for (Symbol s : c.members().getSymbols()) if (s instanceof MethodSymbol k && k.isConstructor()) {
                 StringJoiner ps = new StringJoiner(","); if (hasOuter(c)) ps.add(World.flat((ClassSymbol) c.type.getEnclosingType().tsym)); for (Type p : k.type.getParameterTypes()) ps.add(javaName(types.erasure(p)));
-                b.append(", ").append(quote((k.flags() & 7) + (w.reached.contains(k) ? "r" : "-") + ps));
+                b.append(", ").append(quote(Long.toHexString(k.flags() & 7 | (k.isVarArgs() ? 8 : 0)) + (w.reached.contains(k) ? "r" : "-") + ps));
             }
             line(o, "[JavaConstructors(" + b + ")]");
         }

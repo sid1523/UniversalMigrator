@@ -88,6 +88,7 @@ def main(argv=None) -> int:
     parser.add_argument("--stdin", type=Path, help="file given to every compared run as standard input")
     parser.add_argument("--resources", action="append", default=[], type=Path, metavar="DIR", help="directory whose non-Java files the program reads with getResource")
     parser.add_argument("--tests", action="append", default=[], type=Path, metavar="DIR", help="JUnit 5 tests: run them on the JVM and as C#, and compare every result")
+    parser.add_argument("--java-option", action="append", default=[], metavar="OPTION", help="option for the JVM that runs the tests, written --java-option=--add-opens=java.base/java.util=ALL-UNNAMED")
     parser.add_argument("--random", metavar="FIRST:LAST", help="instead of migrating sources, check the engine on random programs with these seeds")
     options = parser.parse_args(argv)
     try:
@@ -106,7 +107,7 @@ def main(argv=None) -> int:
         resources = {f.relative_to(d).as_posix(): f for d in options.resources for f in sorted(d.rglob("*")) if f.is_file() and f.suffix != ".java"}
         shared = dict(main=options.main, libraries=libraries, classpath=options.classpath, accept=options.accept, keep=options.keep, resources=resources)
         if options.tests:
-            result = run_suite(sources, tests, options.out, libraries=libraries, classpath=options.classpath, accept=options.accept, keep=options.keep, resources=resources)
+            result = run_suite(sources, tests, options.out, libraries=libraries, classpath=options.classpath, accept=options.accept, keep=options.keep, resources=resources, java_options=options.java_option)
             (options.out / "tests.json").write_text(json.dumps({k: v for k, v in result.items() if k != "migration"}, indent=1, sort_keys=True), encoding="utf-8")
             print(f"{result['same']} of {result['tests']} tests give the same result ({result['passed_on_jvm']} pass on the JVM)")
             for name, item in list(result["different"].items())[:20]:

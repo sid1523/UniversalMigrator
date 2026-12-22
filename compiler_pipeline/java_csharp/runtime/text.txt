@@ -91,6 +91,7 @@ public class SecureRandom : java.util.Random {
     static readonly System.Security.Cryptography.RandomNumberGenerator g = System.Security.Cryptography.RandomNumberGenerator.Create();
     public SecureRandom() : base(0L) { } public SecureRandom(sbyte[] seed) : base(0L) { } public override void setSeed(long s) { }
     public override void nextBytes(sbyte[] b) => g.GetBytes((byte[])(object)b); public override int next(int bits) { var b = new byte[4]; g.GetBytes(b); return (int)(System.BitConverter.ToUInt32(b, 0) >> (32 - bits)); }
+    public static SecureRandom getInstanceStrong() => new SecureRandom();
     public string getAlgorithm() => "Windows-PRNG";
 }
 //@drop java.security.MessageDigest#<clinit>
@@ -209,5 +210,3 @@ public class Adler32 : JavaObject, Checksum {
     public virtual void update(sbyte[] b, int off, int n) { JRT.nonNull(b); if (off < 0 || n < 0 || off > b.Length - n) throw new java.lang.ArrayIndexOutOfBoundsException(); for (int e = off + n; off < e; off++) update((int)b[off]); }
     public virtual void update(java.nio.ByteBuffer b) { var x = new sbyte[b.remaining()]; b.get(x); update(x, 0, x.Length); } public virtual long getValue() => b2 << 16 | a; public virtual void reset() { a = 1; b2 = 0; }
 }
-//@replace java.lang.ref.Reference#reachabilityFence(java.lang.Object)
-    public static void reachabilityFence(object o) => System.GC.KeepAlive(o);
