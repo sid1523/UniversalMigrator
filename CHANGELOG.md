@@ -4,6 +4,20 @@ This file preserves the v0.6–v0.14 release history moved from `README.md`. See
 
 ## v0.16.0 (working tree)
 
+- **Java to C# (`umig java-csharp`)**: whole programs and libraries, with the Java library code they use translated from your own JDK. Apache Commons Codec 1.17.1 migrates with its test suite: 971 of 973 results are identical, and the other two pass with fewer charsets. `--compare` checks every method call against the JVM; `--tests` uses the project's JUnit tests as the gate. See [docs/JAVA_CSHARP.md](docs/JAVA_CSHARP.md).
+- **Fixed wrong results in the step shared by all LIR emitters**: conditions with three or more terms (`a and b and c`), nested conditional expressions, calls on the right of `and`/`or`, `while` with a compound condition, `do … while` to Python, and endless loops whose body starts with `if` were translated incorrectly.
+- **The universal engine no longer guesses.** Lambdas, `goto`, labelled jumps, function pointers, output parameters, unknown names and other unmodelled source used to be replaced by `0` or `null`, or dropped. They are now rejected with a reason. Sources that migrated only because of this will stop migrating.
+- C-style `for` loops that are not plain counting loops lost their step on `continue`, which could hang the result; loops whose end or counter changes in the body used the first value of the end. Both now behave as written.
+- Plain Rust ranges (`for i in 1..7`) translate again, and Rust to Java is no longer refused when a sum could overflow.
+- Characters stay characters: C++ `cout << '\n'`, Java `"" + c`, C# `$"{c}"` and Rust `println!("{}", c)` used to print the character's number.
+- Rust `format!`, `(a..b).step_by(n)` and `(a..b).rev()`, C# `Console.WriteLine("{0}", x)`, and `sizeof` give the right result. `format!` and the C# form used to lose their arguments; `sizeof` was always 8.
+- Casts to `byte`, `short`, `i8` and `i16` wrap as signed numbers, as do Java `byte[]` elements. Variables of these types are rejected. Casts to 32 bits and fewer wrap in JavaScript and TypeScript output.
+- Java output no longer contains unreachable `break` statements, which javac rejects.
+- The oracle's generator now nests conditions. It could not produce `a && b && c` before, which is why it had missed the first bug above.
+- Strict Java to Python accepts sums of any length again (1,900 terms tested), and scalar lowering no longer builds its control-flow graph twice.
+- Added a nightly Windows workflow for Java to C#. It has not run yet.
+- `strangle-plan` handles mixed-language repositories, names the test suites that cover each component, and only proposes routes that exist. Sibling Maven modules are ordered by dependency.
+
 - Added an optimizer-on/off regression suite with 46 source observations and a native C++ bounds driver.
 - Updated Python sequence, mutation and numeric lowering, Java arithmetic, Rust formatting, selected C print conversions and simple namespace calls.
 - Made identifier corrections opt-in. Added transitive header evidence, compiler output limits and earlier rejections for unsupported constructs.

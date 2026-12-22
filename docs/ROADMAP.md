@@ -1,4 +1,4 @@
-# Universal Migrator — Roadmap & Milestone Progress (v0.15)
+# Universal Migrator — Roadmap & Milestone Progress (v0.16)
 
 Replaces the legacy binary `ROADMAP_PROGRESS.docx` tracker with a diffable Markdown record.
 
@@ -40,12 +40,23 @@ Replaces the legacy binary `ROADMAP_PROGRESS.docx` tracker with a diffable Markd
 
 ## Active Roadmap & P0 Freeze (P0–P5)
 
-- **P0 — Lock the ground (`v0.16.0`):** Commit v0.16 and Phase F cleanly, tag `v0.16.0`, run full multi-OS CI (Linux, Windows, macOS) with `.NET 10` and `Clang` and zero tool-missing skips, track the [14 Dec 2026 audit P0/P1 status table](audit-2026-12-14/STATUS.md), and enforce the freeze via `ci/freeze_check.py`.
-- **P1 — Make LIR the only engine:** Lower UIR frontends, strict javac/Roslyn, and `scalar-mir-v2` into `umig-lir-v1`; replace per-language UIR emitters with LIR emitters; add a per-node disposition ledger (`lowered`, `retained`, `rejected`, `approximated`); deprecate legacy portable behind `--legacy-portable`; fold `framework_roundN` and `*_v06` modules into the framework registry.
-- **P2 — Oracle at scale:** Build random program generators per supported subset on top of `compiler_pipeline/fuzzing.py`, compare optimizer on/off, shrink mismatches into `validation/uir-stability.json`, and run nightly in CI.
-- **P3 — Flagship migrations:** Migrate real pinned repos (Apache Commons Codec Java → Python, small C library → Rust, `python-semver` Python → C++/Rust) gated by upstream suites in offline containers with signed certificates.
-- **P4 — Strangler product:** `assess` → `strangle-plan` → SCC-by-SCC migration with FFI/wrapper bridge → `verify-suite` gate → certificate; fix remaining component/suite binding gaps in `strangle_plan.py`.
-- **P5 — Scale and publish:** Run the 1,200-repo stratified corpus with holdout and publish the versioned reach and reliability matrix.
+Status on 22 December 2026. "Done" means implemented and checked on the development machine; CI has not run these changes yet.
+
+| Item | Status | Done | Open |
+| --- | --- | --- | --- |
+| **P0** Lock the ground | Partly | Freeze check, audit table, CI definitions | Tag `v0.16.0`; a full Linux, Windows and macOS CI run |
+| **P1** One LIR engine | Mostly | UIR, strict javac/Roslyn and `scalar-mir-v2` lower into `umig-lir-v1`; LIR emitters for all targets; disposition ledger; a gate that rejects anything unmodelled before emission; nested conditions rebuilt correctly | Four of 37 pinned corpus entries reported zero counted declarations at the last recheck |
+| **P2** Oracle at scale | Mostly | Generators (nested conditions included), optimizer on/off comparison, shrinking, nightly workflow | A first full nightly run in CI; C# directions, which need .NET; generators for objects, strings and collections |
+| **P3** Flagship migrations | One of three | Apache Commons Codec **Java → C#**, gated by its own tests: 971 of 973 results identical ([results](JAVA_CSHARP.md#measured-results)) | Codec Java → Python; a small C library → Rust; `python-semver` → C++/Rust; signed certificates for these |
+| **P4** Strangler product | Planner done | `strangle-plan` binds suites per component, handles mixed languages, orders Maven modules, proposes only routes that exist. `umig java-csharp --tests` is the test gate for Java → C# components | Component-by-component migration with a wrapper bridge, end to end |
+| **P5** Scale and publish | Not started | | The 1,200-repository corpus with holdout; the reach and reliability matrix |
+
+### What comes next
+
+1. **More real Java → C# projects**, each with its own test suite. Every trap they reach is the next piece of runtime to write.
+2. **Checked rewrites to idiomatic C#.** The output is correct but reads like translated Java. Each rewrite keeps a level per function: `proved`, `bounded`, `tested-only` or `unverified`.
+3. **Native library types where the difference cannot be observed**, or where the user accepts it.
+4. **C → safe Rust**, last.
 
 ### Active P0 Freeze
 - No new languages beyond the 8 frozen languages (`python`, `c`, `cpp`, `java`, `rust`, `csharp`, `javascript`, `typescript`) before P3 exits.
@@ -54,5 +65,4 @@ Replaces the legacy binary `ROADMAP_PROGRESS.docx` tracker with a diffable Markd
 
 ## Future Horizons
 
-- Replacing per-language UIR emitters with direct code generation from `umig-lir-v1` across all target languages.
 - Interprocedural heap/ownership proofs, concurrency/atomics memory ordering, Alive2/TableGen/lit integration, and multi-repository (>10 kLOC) end-to-end migration benchmarks.

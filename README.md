@@ -4,6 +4,16 @@ An offline source-to-source migration lab for Python, C, C++, Java, Rust, C#, Ja
 
 The [upstream repository benchmark index](benchmarks/real_codebases/README.md) summarizes trials on 64 pinned repositories across the six source languages, with separate results for unchanged source and manually adapted cores.
 
+## Java to C#
+
+The deepest route migrates whole Java programs and libraries, including the parts of the Java library they use:
+
+```sh
+umig java-csharp src/main/java --tests src/test/java --resources src/main/resources --out out
+```
+
+Apache Commons Codec 1.17.1 migrates with its own test suite: 971 of 973 results are identical, and the other two pass with fewer charsets. Jackson core and ASM produce identical output on the drivers used. Code it cannot translate is an error with every reason listed. See the [guide, results and known differences](docs/JAVA_CSHARP.md).
+
 ## v0.16 stability work
 
 Read the [stability results and compatibility changes](validation/V016.md) before upgrading. Universal mode now requires explicit `--allow-corrections` to accept guessed identifiers. Unsupported operations can stop translation earlier. The strict default remains unchanged.
@@ -57,7 +67,7 @@ umig repository generate ./checkout 'target:pyproject.toml#demo' ./generated --t
 
 ## Development and Testing
 
-`python -m pip install -e .` installs `umig` (exposing 29 subcommands, `--version`, and 15 `repository` subcommands). Optional extras include `.[certificates]`, `.[packaging]`, `.[llvm]`, `.[smt]`, `.[wasm]`, `.[cython]`, `.[dev]`, and `.[all]`. Run `umig doctor` to inspect locally available compilers (`gcc`, `g++`, `clang`, `javac`, `dotnet`, `rustc`), LLVM/Alive2 tools, and Python extras.
+`python -m pip install -e .` installs `umig` (exposing 30 subcommands, `--version`, and 15 `repository` subcommands). Optional extras include `.[certificates]`, `.[packaging]`, `.[llvm]`, `.[smt]`, `.[wasm]`, `.[cython]`, `.[dev]`, and `.[all]`. Run `umig doctor` to inspect locally available compilers (`gcc`, `g++`, `clang`, `javac`, `dotnet`, `rustc`), LLVM/Alive2 tools, and Python extras.
 
 ```sh
 python -m pytest -ra
@@ -75,12 +85,14 @@ The [toolchain workflow](.github/workflows/ci.yml) checks Linux (`ci/Dockerfile`
 - Native scalar MIR builds minimal IDF SSA (`scalar-mir-v1`) and validates `scalar-mir-v2` external-effect contracts, exceptional CFG edges, and ownership annotations; escaping pointers, general lifetimes, and a unified native/managed emission LIR remain open.
 - The [64-repository Windows recheck](validation/CORPUS_64.md) matched 15 of 320 whole-repository portable directions across three repositories. The [earlier Linux report](validation/CORPUS_ENGINE_PASS.md) recorded 10 whole-repository matches and five separate declared-entry matches.
 - Signed migration certificates verify Ed25519 signatures, artifact hashes, optional `semantic_artifact` digests, and replay `finite_proof`, `affine_proof`, `native_finite_proof`, and `smt_proof` claims; `umig repository verify-suite` runs declared upstream and migrated commands in offline containers (`umig repository discover-suite` inspects manifests to suggest candidate test commands).
-- `umig universal` (UIR) is experimental and does not yet enforce strict semantic profiles across all language pairs.
+- `umig universal` (UIR) is experimental. It rejects what it does not model, which is a lot: 117 of 140 translations in a check of 63 small idiomatic programs were rejected, 21 matched, 2 did not compile and none gave a wrong result.
+- `umig java-csharp` runs on Windows only and its output reads like translated Java.
 
 ## Documentation
 
 - [CHANGELOG.md](CHANGELOG.md) — release history and v0.16 changes
 - [docs/ROADMAP.md](docs/ROADMAP.md) — completed Phases A–F milestone ledger, P0 freeze, and P0–P5 roadmap
+- [docs/JAVA_CSHARP.md](docs/JAVA_CSHARP.md) — Java to C#: use, results, known differences
 - [docs/IR.md](docs/IR.md) — `scalar-mir-v1` / `scalar-mir-v2` specifications
 - [ARCHITECTURE.md](ARCHITECTURE.md) · [COMPILER_PIPELINE.md](COMPILER_PIPELINE.md) · [REPOSITORY_ENGINE.md](REPOSITORY_ENGINE.md) · [CORPUS_PIPELINE.md](CORPUS_PIPELINE.md) · [FRAMEWORK_INTEGRATION.md](FRAMEWORK_INTEGRATION.md) · [AUDIT_REMEDIATION.md](AUDIT_REMEDIATION.md) · [docs/audit-2026-12-14/STATUS.md](docs/audit-2026-12-14/STATUS.md)
 - [validation/README.md](validation/README.md) · [benchmarks/real_codebases/README.md](benchmarks/real_codebases/README.md)

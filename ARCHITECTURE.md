@@ -11,6 +11,14 @@ The target remains lossless source -> HIR -> MIR -> LIR -> target lowering -> ve
 | Lowering | Strict native scalar/flow, shared Java and C# scalar emission to Python, safe Rust for local C allocations (direct `Option<Box<[c_int]>>` for single-owner sites and indexed storage for aliased sites), selected mixed C/C++ wrapper migration, and contract-preserving `lower_lir_for_target`. |
 | Verification | Hash domains, native compilation and finite differential checks, Z3 total-expression checks, pure-Python `umig-ir-verification-v1` + `umig-memory-equivalence-v1` (with automatic Z3 `QF_BV` escalation), and signed certificates replaying `finite_proof`, `affine_proof`, `native_finite_proof`, `smt_proof`, `lir_equivalence_proof`, and `semantic_artifact` digests; no general whole-program equivalence proof. |
 
+## Java to C#
+
+`compiler_pipeline/java_csharp/` is a separate closed-world translator written against javac's own tree and symbols. It does not use LIR: it keeps classes, dispatch and exceptions as they are, because C# has them too. `Translator.java` drives it, `World.java` decides what is reachable, `Emitter.java` writes C#, and `runtime/` holds the hand-written bottom layer. See [docs/JAVA_CSHARP.md](docs/JAVA_CSHARP.md).
+
+## Universal engine gate
+
+`universal_migrator/uir/closed.py` runs after type inference and before every emitter. A frontend that meets something it cannot represent leaves a marker; the gate rejects any module that still contains one, or that uses a name, function, type or method nobody defined.
+
 ## Known Gaps
 
 - The portable Python frontend, typed program and emitter live in `universal_migrator/` with `rich.py` as an in-repo compatibility shim (excluded from built wheels). Native and portable lowering still use separate IR models.
