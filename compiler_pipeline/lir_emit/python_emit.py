@@ -401,7 +401,8 @@ class PythonEmitter(BaseUIREmitter):
                 out.append(f"{pad}    if not ({self.expr(st.cond)}):")
                 out.append(f"{pad}        break")
             elif isinstance(st, ForRange):
-                stop_expr = f"({self.expr(st.stop)} + 1)" if st.inclusive else self.expr(st.stop)
+                down = isinstance(st.step, Lit) and st.step.value < 0 or isinstance(st.step, Unary) and st.step.op == "-"
+                stop_expr = f"({self.expr(st.stop)} {'-' if down else '+'} 1)" if st.inclusive else self.expr(st.stop)
                 if st.step is not None:
                     rng = f"range({self.expr(st.start)}, {stop_expr}, {self.expr(st.step)})"
                 else:

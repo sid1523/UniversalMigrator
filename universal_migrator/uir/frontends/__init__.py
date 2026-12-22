@@ -41,6 +41,10 @@ def parse_to_uir(
         mod = parse_csharp_to_uir(source, module_name)
     else:
         raise ValueError(f"Unsupported source language: {source_lang}")
+    if source_lang in ("cpp", "java", "csharp", "rust"):
+        from universal_migrator.uir.closed import character_names
+
+        mod.char_names = character_names(source, source_lang)
     record_module_dispositions(mod, source_lang)
     return mod
 

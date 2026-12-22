@@ -258,7 +258,7 @@ class StrictJavaTests(unittest.TestCase):
             self.assertFalse(dst.exists())
             result = subprocess.run(command + ['--legacy-portable'], capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('warning: legacy portable', result.stderr)
+            self.assertIn('warning: --legacy-portable is deprecated', result.stderr)
             self.assertTrue(dst.is_file())
 
 

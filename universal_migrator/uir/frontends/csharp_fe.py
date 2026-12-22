@@ -19,8 +19,8 @@ _CS_MODS = frozenset({
 
 _CSHARP_PRIM: dict[str, UIRType] = {
     "void": T_VOID, "bool": T_BOOL, "Boolean": T_BOOL,
-    "byte": T_U8, "Byte": T_U8, "sbyte": T_I32,
-    "short": T_I32, "Int16": T_I32, "ushort": T_U16, "UInt16": T_U16,
+    "byte": T_U8, "Byte": T_U8, "sbyte": t_struct("sbyte"),
+    "short": t_struct("short"), "Int16": t_struct("short"), "ushort": T_U16, "UInt16": T_U16,
     "char": T_I64, "Char": T_I64, "int": T_I32, "Int32": T_I32,
     "uint": T_U32, "UInt32": T_U32, "long": T_I64, "Int64": T_I64,
     "ulong": T_U64, "UInt64": T_U64, "float": T_F64, "Single": T_F64,
@@ -411,6 +411,8 @@ class CSharpFrontend(BraceBaseParser):
             self.pop(); self.pop(); self.pop()
             args = self.parse_arg_list()
             self.take(";")
+            if len(args) > 1:
+                return [Print(args=self._composite_format(args), newline=nl, sep="")]
             return [Print(args=args, newline=nl)]
         if self.peek() == "(" or (self.peek() == "var" and self.peek(1) == "("):
             decon = self._try_parse_tuple_deconstruct()
@@ -471,6 +473,24 @@ class CSharpFrontend(BraceBaseParser):
             val = Index(Var(tmp, T_ANY), Lit(T_I64, idx))
             stmts.append(Decl(vname, vty, val) if is_decl else Assign(Var(vname, vty), val))
         return stmts
+
+    def _composite_format(self, args):
+        """``Console.WriteLine("{0} of {1}", a, b)`` as the values to print in order."""
+        import re
+
+        if not isinstance(args[0], Lit) or args[0].ty != T_STR:
+            return [self.unparsed("format string that is not a literal")]
+        parts = []
+        for piece in re.split(r"(\{\{|\}\}|\{[^{}]*\})", args[0].value):
+            if piece in ("{{", "}}"):
+                parts.append(Lit(T_STR, piece[0]))
+            elif piece.startswith("{"):
+                if not piece[1:-1].isdigit() or int(piece[1:-1]) + 1 >= len(args):
+                    return [self.unparsed(f"format field {piece}")]
+                parts.append(args[int(piece[1:-1]) + 1])
+            elif piece:
+                parts.append(Lit(T_STR, piece))
+        return parts
 
     def map_interpolated_str(self, raw: str) -> UIRExpr:
         # Parse $"hello {expr} world"

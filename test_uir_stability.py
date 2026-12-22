@@ -97,7 +97,9 @@ class StabilityTests(unittest.TestCase):
 
     def test_observed_programs(self):
         cases = json.loads(Path(__file__).with_name("validation").joinpath("uir-stability.json").read_text(encoding="utf8"))
-        self.assertEqual(len({case["id"] for case in cases}), 46)
+        ids = [case["id"] for case in cases]
+        self.assertEqual(len(ids), len(set(ids)), "duplicate stability case id")
+        self.assertGreaterEqual(len(ids), 46)
         for case in cases:
             for optimize in (False, True):
                 with self.subTest(case=case["id"], optimize=optimize):

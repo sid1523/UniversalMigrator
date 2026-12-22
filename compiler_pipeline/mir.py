@@ -770,9 +770,9 @@ def validate_v2(mir, *, return_dom=True):
     return validate(mir, return_dom=return_dom, include_exceptional=True)
 
 
-def summarize_v2(program, *, loop_blocks=None, external_effects=None, exceptional_edges=None, ownership=None):
-    """Build a validated scalar-mir-v2 program summary without redundant MIR rebuilds."""
-    base = summarize(program, loop_blocks=loop_blocks, _validate=False)
+def summarize_v2(program, *, loop_blocks=None, external_effects=None, exceptional_edges=None, ownership=None, base=None):
+    """Build a validated scalar-mir-v2 program summary; ``base`` is its v1 summary, if already built."""
+    base = base or summarize(program, loop_blocks=loop_blocks, _validate=False)
     ext_map = external_effects or {}
     exc_map = exceptional_edges or {}
     own_map = ownership or {}
@@ -801,6 +801,7 @@ def to_lir(
     ownership=None,
     source_contract=None,
     name='mir_module',
+    base=None,
 ):
     """Build scalar-mir-v2 for a program and lift it into a validated umig-lir-v1 module."""
     from compiler_pipeline import lir
@@ -811,5 +812,6 @@ def to_lir(
         external_effects=external_effects,
         exceptional_edges=exceptional_edges,
         ownership=ownership,
+        base=base,
     )
     return lir.from_scalar_mir(mir_v2, source_contract=source_contract, name=name)

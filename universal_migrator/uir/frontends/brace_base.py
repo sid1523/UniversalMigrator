@@ -1,9 +1,11 @@
 """Shared token stream & Pratt expression parser base for C, C++, Java, Rust, C#."""
 from __future__ import annotations
 
+from copy import deepcopy
+
 from universal_migrator.uir.frontends.brace_tokens import Tok, parse_float_literal, parse_int_literal
 from universal_migrator.uir.nodes import (
-    Assign, AugAssign, Binary, Break, Call, Cast, Continue, Decl, DoWhile,
+    Assign, AugAssign, Binary, Break, Call, Cast, Continue, Decl, DictLit, DoWhile,
     ExprStmt, FieldAccess, ForEach, ForRange, If, Index, Intrinsic, ListLit,
     Lit, MethodCall, NewStruct, Return, Slice, StaticCall, Switch, SwitchCase,
     T_ANY, T_BOOL, T_BYTES, T_F64, T_I32, T_I64, T_STR, T_U8, T_U16,
@@ -26,6 +28,69 @@ BIN_PREC: dict[str, int] = {
 }
 
 AUG_OPS = frozenset({"+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>=", "??="})
+
+
+
+def _step_before_continue(stmts: list[UIRStmt], step: list[UIRStmt]) -> list[UIRStmt]:
+    """A ``for`` turned into ``while``: ``continue`` must still run the step."""
+    out: list[UIRStmt] = []
+    for st in stmts:
+        if isinstance(st, Continue):
+            out.extend(deepcopy(step))
+        elif isinstance(st, If):
+            st = If(st.cond, _step_before_continue(st.then_body, step), _step_before_continue(st.else_body, step))
+        elif isinstance(st, Switch):
+            for case in st.cases:
+                case.body = _step_before_continue(case.body, step)
+        elif isinstance(st, TryCatch):
+            st.try_body = _step_before_continue(st.try_body, step)
+            st.catch_body = _step_before_continue(st.catch_body, step)
+        out.append(st)
+    return out
+
+
+def _root(e) -> str | None:
+    while isinstance(e, (Index, FieldAccess)):
+        e = e.receiver
+    return e.name if isinstance(e, Var) else None
+
+
+def _bounds_are_fixed(name: str, stop: UIRExpr, step: UIRExpr, body: list[UIRStmt]) -> bool:
+    """A counted range fixes its bounds once; C checks them on every turn."""
+    from universal_migrator.uir.closed import walk
+
+    bounds = list(walk([stop, step]))
+    names = {name} | {n.name for n in bounds if isinstance(n, Var)}
+    simple = all(isinstance(n, (Var, Lit, Binary, Unary, Cast)) for n in bounds)
+    for node in walk(body):
+        if isinstance(node, (Assign, AugAssign)) and (_root(node.target) in names if isinstance(node.target, Var) or not simple else False):
+            return False
+        if isinstance(node, Intrinsic) and node.name in ("post_inc", "post_dec", "pre_inc", "pre_dec") and node.args and _root(node.args[0]) in names:
+            return False
+        if not simple and isinstance(node, (Call, MethodCall, StaticCall, Intrinsic)):
+            touched = [*node.args, *([node.receiver] if isinstance(node, MethodCall) else [])]
+            changes = not isinstance(node, Intrinsic) or node.name.startswith(("list_", "dict_", "str_push")) and not node.name.endswith(("_len", "_get"))
+            if changes and any(_root(a) in names for a in touched):
+                return False
+    return not any(
+        isinstance(n, (Call, StaticCall)) or isinstance(n, FieldAccess) and n.field_name not in ("length", "Length", "Count")
+        or isinstance(n, MethodCall) and (n.args or n.method not in ("size", "length", "len")) for n in bounds)
+
+
+# ``long`` and pointers are left out: their size depends on the platform
+_SIZES = {
+    "char": 1, "bool": 1, "int8_t": 1, "uint8_t": 1, "short": 2, "int16_t": 2, "uint16_t": 2, "int": 4, "int32_t": 4,
+    "uint32_t": 4, "float": 4, "double": 8, "long long": 8, "int64_t": 8, "uint64_t": 8,
+}
+# Signed types narrower than any UIR scalar: casts to them are handled, variables of them are rejected
+NARROW = {"byte": 8, "sbyte": 8, "i8": 8, "short": 16, "i16": 16}
+
+
+def sign_extend(value: UIRExpr, bits: int) -> UIRExpr:
+    """The low ``bits`` of ``value`` as a signed number."""
+    low = Binary("&", value, Lit(value.ty if value.ty in (T_I32, T_I64) else T_I32, (1 << bits) - 1), value.ty if value.ty in (T_I32, T_I64) else T_I32)
+    sign = Lit(T_I32, 1 << (bits - 1))
+    return Binary("-", Binary("^", Cast(low, T_I32), sign, T_I32), sign, T_I32)
 
 
 class BraceBaseParser:
@@ -164,7 +229,9 @@ class BraceBaseParser:
                 self.pop()
                 ty = self.try_parse_type()
                 if ty is not None:
-                    left = Cast(left, ty)
+                    is_char = self.tokens[self.i - 1].text == "char"
+                    left = self.cast_to(left, ty)
+                    left.is_char = is_char
                     continue
             # Ternary ?:
             if kind == "OP" and op == "?" and min_prec <= 5 and self.lang != "rust":
@@ -178,7 +245,7 @@ class BraceBaseParser:
             if self.lang == "csharp" and kind == "IDENT" and op == "switch" and self.peek(1) == "{" and min_prec <= 5:
                 self.pop()
                 self.skip_balanced("{", "}")
-                left = Lit(T_ANY, None)
+                left = self.unparsed("switch expression")
                 continue
             if self.lang == "csharp" and kind == "IDENT" and op == "as" and min_prec <= 60:
                 self.pop()
@@ -212,7 +279,7 @@ class BraceBaseParser:
                 self.pop()
                 if self.peek() not in (")", "]", "}", ",", ";", "{"):
                     self.parse_expr(4)
-                left = Lit(T_ANY, None)
+                left = self.unparsed("range used as a value")
                 continue
             prec = BIN_PREC.get(op)
             if prec is None or prec < min_prec:
@@ -295,11 +362,15 @@ class BraceBaseParser:
             self.pop()
             if self.lang == "cpp":
                 self.take("...")
+            size = None
             if self.peek() == "(":
-                self.skip_balanced("(", ")")
+                words = []
+                while words.count("(") == 0 or words.count("(") != words.count(")"):
+                    words.append(self.pop().text)
+                size = _SIZES.get(" ".join(w for w in words[1:-1] if w not in ("const", "signed", "unsigned")) or "int")
             else:
                 self.pop()
-            return Lit(T_I64, 8)
+            return Lit(T_I64, size) if size else self.unparsed("sizeof something whose size depends on the platform")
         # C-style cast: (Type)expr or compound literal (Type){...}
         if kind == "OP" and tok == "(" and self.lang in ("c", "cpp", "java", "csharp"):
             saved = self.i
@@ -310,7 +381,7 @@ class BraceBaseParser:
             if ty is not None and self.take(")"):
                 if self.lang in ("c", "cpp") and self.peek() == "{":
                     lit = self.parse_brace_init()
-                    return lit if ty == T_ANY else Cast(lit, ty)
+                    return lit if ty == T_ANY else self.cast_to(lit, ty)
                 nxt = self.peek()
                 nxt_kind = self.peek_kind()
                 had_ptr_or_multi = (self.i - saved) >= 4 or any(self.tokens[k].text == "*" for k in range(saved + 1, self.i - 1))
@@ -322,7 +393,13 @@ class BraceBaseParser:
                     or (self.lang == "cpp" and nxt == "(" and any(self.tokens[k].text == "::" for k in range(saved + 1, self.i - 1)))
                 )
                 if not is_paren_call and not (nxt_kind == "OP" and nxt in ambig_bin):
-                    return Cast(self.parse_unary(), ty)
+                    is_char = self.lang != "c" and self.tokens[saved + 1].text in ("char", "Character") and self.i - saved == 3
+                    value = self.parse_unary()
+                    if is_char and self.lang != "cpp":
+                        value = Binary("&", value, Lit(T_I64, 0xFFFF), T_I64)
+                    out = self.cast_to(value, ty)
+                    out.is_char = is_char
+                    return out
             self.i = saved
         return self.parse_postfix()
 
@@ -381,7 +458,7 @@ class BraceBaseParser:
                             break
                     self.take("}")
                 sname = expr.name if isinstance(expr, Var) else expr.field_name
-                expr = NewStruct(sname, sargs) if sname in self.struct_names else Lit(T_ANY, None)
+                expr = NewStruct(sname, sargs) if sname in self.struct_names else self.unparsed(f"literal of unknown type {sname}")
             elif kind == "OP" and tok == "[":
                 if self.lang in ("java", "csharp") and self.peek(1) == "]":
                     while self.peek() == "[" and self.peek(1) == "]":
@@ -390,7 +467,7 @@ class BraceBaseParser:
                         self.pop(); self.pop()
                     elif self.lang == "java" and self.peek() == "::" and self.peek(1) == "new":
                         self.pop(); self.pop()
-                    expr = Lit(T_ANY, None)
+                    expr = self.unparsed("array type used as a value")
                     continue
                 self.pop()
                 if self.lang in ("rust", "csharp") and self.peek() in ("..", "..="):
@@ -532,12 +609,19 @@ class BraceBaseParser:
                 if name == "vec":
                     et = args[0].ty if args else T_I64
                     return ListLit(et, args)
-                return args[0] if args else Lit(T_STR, "")
+                from universal_migrator.uir.frontends.rust_fe import _format_parts
+
+                parts = _format_parts(args)
+                text: UIRExpr = Lit(T_STR, "")
+                for k, part in enumerate(parts):
+                    piece = part if isinstance(part, Lit) and part.ty == T_STR else Cast(part, T_STR)
+                    text = Intrinsic("str_concat", [text, piece], T_STR) if k else piece
+                return text
             except ValueError:
                 self.i = saved_m
         self.i -= 1
         self.skip_balanced(open_ch, close_ch)
-        return Lit(T_ANY, None)
+        return self.unparsed(f"macro {name}!")
 
     def _parse_cs_is_pattern(self, left: UIRExpr) -> UIRExpr:
         while True:
@@ -626,6 +710,16 @@ class BraceBaseParser:
             self.need(")")
         return args
 
+    def cast_to(self, value: UIRExpr, ty: UIRType) -> UIRExpr:
+        """A cast; narrow signed types wrap by sign extension."""
+        if ty.kind == "struct" and ty.name in NARROW:
+            return sign_extend(value, NARROW[ty.name])
+        return Cast(value, ty)
+
+    def unparsed(self, what: str) -> UIRExpr:
+        """Stands for source that was skipped. ``validate_closed`` rejects any that stay in the tree."""
+        return Intrinsic(f"unparsed:{what} near line {self.cur().line}", [], T_ANY)
+
     def parse_primary(self) -> UIRExpr:
         t = self.cur()
         if t.kind == "INT":
@@ -659,7 +753,9 @@ class BraceBaseParser:
         if t.kind in ("CHAR", "BCHAR"):
             self.pop()
             ch = t.text[0] if t.text else "\0"
-            return Lit(T_U8 if t.kind == "BCHAR" else T_I64, ord(ch))
+            lit = Lit(T_U8 if t.kind == "BCHAR" else T_I64, ord(ch))
+            lit.is_char = t.kind == "CHAR" and self.lang != "c"  # prints as a letter, unlike a number
+            return lit
         if t.text == "true":
             self.pop()
             return Lit(T_BOOL, True)
@@ -677,13 +773,13 @@ class BraceBaseParser:
             if ty is None or self.peek() != ">":
                 self.i = saved_sc
                 self.skip_angles()
-                ty = T_I64
+                ty = None
             else:
                 self.need(">")
             self.need("(")
             val = self.parse_expr()
             self.need(")")
-            return Cast(val, ty)
+            return Cast(val, ty) if ty is not None else self.unparsed("cast to an unknown type")
         if self.lang == "rust" and (t.text in ("|", "||") or (t.text == "move" and self.peek(1) in ("|", "||"))):
             if t.text == "move":
                 self.pop()
@@ -700,50 +796,59 @@ class BraceBaseParser:
                 self.skip_balanced("{", "}")
             else:
                 self.parse_expr()
-            return Lit(T_ANY, None)
+            return self.unparsed("closure")
         if self.lang == "rust" and t.text in ("..", "..="):
             self.pop()
             if self.peek() not in (")", "]", "}", ",", ";", "{"):
                 self.parse_expr(4)
-            return Lit(T_ANY, None)
+            return self.unparsed("open range")
         if self.lang == "rust" and t.text in ("<", "<<"):
             self.skip_angles()
             if self.take("::") and self.peek_kind() == "IDENT":
                 return Var(self.pop().text)
-            return Lit(T_ANY, None)
+            return self.unparsed("qualified path")
         if self.lang == "rust" and t.text == "::" and self.peek_kind(1) == "IDENT":
             self.pop()
             return Var(self.pop().text)
         if self.lang == "rust" and t.text == "unsafe" and self.peek(1) == "{":
             self.pop()
             self.skip_balanced("{", "}")
-            return Lit(T_ANY, None)
+            return self.unparsed("unsafe block")
         if self.lang == "rust" and t.text == "{" and hasattr(self, "_parse_rust_block"):
             self.skip_balanced("{", "}")
-            return Lit(T_ANY, None)
+            return self.unparsed("block used as a value")
         if self.lang == "rust" and t.text == "match" and hasattr(self, "_parse_match"):
             self._pending_stmts.append(self._parse_match(implicit_return=False))
-            return Lit(T_ANY, None)
+            return self.unparsed("match used as a value")
         if self.lang == "rust" and t.text == "if" and hasattr(self, "parse_if"):
+            if hasattr(self, "_parse_rust_if_expr"):
+                return self._parse_rust_if_expr()
             self._pending_stmts.extend(self.parse_if())
-            return Lit(T_ANY, None)
+            return self.unparsed("if used as a value")
         if t.text == "::" and self.lang == "cpp" and self.peek_kind(1) == "IDENT":
             self.pop()
             return Var(self.pop().text)
         if self.lang == "csharp" and t.text in ("await", "ref", "stackalloc", "default", "typeof", "nameof", "sizeof", "checked", "unchecked", "throw"):
             kw = self.pop().text
+            if kw == "unchecked" and self.peek() == "(":
+                self.pop()
+                inner = self.parse_expr()
+                self.need(")")
+                return inner
             if kw in ("typeof", "nameof", "sizeof", "default", "checked", "unchecked") and self.peek() == "(":
                 self.skip_balanced("(", ")")
-                return Lit(T_ANY, None)
-            if kw == "default":
-                return Lit(T_ANY, None)
+                return self.unparsed(kw)
+            if kw in ("default", "throw"):
+                if kw == "throw":
+                    self.parse_expr()
+                return self.unparsed(f"{kw} expression")
             if kw == "stackalloc":
                 self.try_parse_type()
                 if self.peek() == "[":
                     self.skip_balanced("[", "]")
                 if self.peek() == "{":
                     self.skip_balanced("{", "}")
-                return ListLit(T_I64, [])
+                return self.unparsed("stackalloc")
             return self.parse_expr()
         if t.text == "new" and self.lang in ("java", "csharp", "cpp"):
             return self.parse_new_expr()
@@ -765,7 +870,7 @@ class BraceBaseParser:
                 self.parse_block()
             else:
                 self.parse_expr()
-            return Lit(T_ANY, None)
+            return self.unparsed("lambda")
         if t.text == "(":
             if self.lang in ("java", "csharp"):
                 saved_lp = self.i
@@ -776,7 +881,7 @@ class BraceBaseParser:
                         self.parse_block()
                     else:
                         self.parse_expr()
-                    return Lit(T_ANY, None)
+                    return self.unparsed("lambda")
                 self.i = saved_lp
             self.pop()
             if self.lang == "rust" and self.take(")"):
@@ -812,7 +917,7 @@ class BraceBaseParser:
                 self.try_parse_type()
             if self.peek() == "{":
                 self.skip_balanced("{", "}")
-            return Lit(T_ANY, None)
+            return self.unparsed("lambda")
         if t.text == "[" and self.lang in ("rust", "csharp"):
             self.pop()
             items: list[UIRExpr] = []
@@ -844,7 +949,7 @@ class BraceBaseParser:
             if self.peek() in BIN_PREC:
                 self.pop()
                 return self.parse_expr()
-            return Lit(T_ANY, None)
+            return self.unparsed("parameter pack")
         if t.kind == "IDENT":
             self.pop()
             return Var(t.text)
@@ -919,7 +1024,7 @@ class BraceBaseParser:
         if self.peek() == "{":
             if self.lang == "java":
                 self.skip_balanced("{", "}")
-                return NewStruct(ty.name, args) if (ty is not None and ty.kind == "struct") else Lit(T_ANY, None)
+                return self.unparsed("anonymous class")
             # Collection initializer new List<T> { ... }
             init = self.parse_brace_init()
             return init
@@ -927,7 +1032,9 @@ class BraceBaseParser:
             return NewStruct(ty.name, args)
         if ty is not None and ty.kind == "list":
             return ListLit(ty.params[0] if ty.params else T_I64, [])
-        return Lit(T_I64, 0)
+        if ty is not None and ty.kind == "dict" and not args:
+            return DictLit(*(ty.params if len(ty.params) == 2 else (T_ANY, T_ANY)), [])
+        return self.unparsed("construction of a library type")
 
     # --- Shared Statement Parsing ---
     def parse_block(self) -> list[UIRStmt]:
@@ -994,17 +1101,21 @@ class BraceBaseParser:
         if tok == "break":
             self.pop()
             if self.lang == "java" and self.peek_kind() == "IDENT":
-                self.pop()
+                if self.pop().text != getattr(self, "_block_label", None):
+                    self.take(";")
+                    return [ExprStmt(self.unparsed("labeled break"))]
             elif self.lang == "rust" and self.peek_kind() == "LIFETIME":
                 self.pop()
+                self.take(";")
+                return [ExprStmt(self.unparsed("labeled break"))]
             self.take(";")
             return [Break()]
         if tok == "continue":
             self.pop()
-            if self.lang == "java" and self.peek_kind() == "IDENT":
+            if self.peek_kind() == ("IDENT" if self.lang == "java" else "LIFETIME"):
                 self.pop()
-            elif self.lang == "rust" and self.peek_kind() == "LIFETIME":
-                self.pop()
+                self.take(";")
+                return [ExprStmt(self.unparsed("labeled continue"))]
             self.take(";")
             return [Continue()]
         if self.lang == "java" and tok == "synchronized":
@@ -1040,12 +1151,14 @@ class BraceBaseParser:
             if self.peek_kind() == "IDENT":
                 self.pop()
             self.take(";")
-            return []
+            return [ExprStmt(self.unparsed("goto"))]
         if self.lang in ("c", "cpp", "java") and self.peek_kind() == "IDENT" and self.peek(1) == ":":
             label = self.peek()
             self.pop(); self.pop()
             start = self.i
+            outer, self._block_label = getattr(self, "_block_label", None), label if self.peek() == "{" else None
             body = self.parse_stmt()
+            self._block_label = outer
             if self.lang == "java" and self.tokens[start].text == "{":
                 words = [t.text for t in self.tokens[start:self.i]]
                 if any(a == "break" and b == label for a, b in zip(words, words[1:])):
@@ -1175,8 +1288,9 @@ class BraceBaseParser:
                     break
             self.need(")")
         body = self.parse_stmt_or_block()
+        stepped = [*_step_before_continue(body, update_stmts), *deepcopy(update_stmts)]
         if cond_pre:
-            return [*init_stmts, While(Lit(T_BOOL, True), [*cond_pre, If(Unary("!", cond), [Break()]), *body, *update_stmts])]
+            return [*init_stmts, While(Lit(T_BOOL, True), [*cond_pre, If(Unary("!", cond), [Break()]), *stepped])]
         # Lower C-style for cleanly to init + while(cond) { body; update }
         # Check if simple counted loop for cleaner ForRange
         if (len(init_stmts) == 1 and isinstance(init_stmts[0], Decl) and init_stmts[0].init is not None
@@ -1184,14 +1298,13 @@ class BraceBaseParser:
                 and isinstance(cond.left, Var) and cond.left.name == init_stmts[0].name
                 and len(update_stmts) == 1 and isinstance(update_stmts[0], AugAssign)
                 and isinstance(update_stmts[0].target, Var) and update_stmts[0].target.name == init_stmts[0].name
-                and update_stmts[0].op == "+"):
+                and update_stmts[0].op == "+"
+                and _bounds_are_fixed(init_stmts[0].name, cond.right, update_stmts[0].value, body)):
             d = init_stmts[0]
             step = update_stmts[0].value
             is_one = isinstance(step, Lit) and step.value == 1
             return [ForRange(d.name, d.ty, d.init, cond.right, None if is_one else step, body, inclusive=(cond.op == "<="))]
-        # General loop lowering (also handles continue by running update before continue if needed)
-        full_body = body + update_stmts
-        return [*init_stmts, While(cond, full_body)]
+        return [*init_stmts, While(cond, stepped)]
 
     def parse_switch(self) -> Switch:
         self.need("switch")

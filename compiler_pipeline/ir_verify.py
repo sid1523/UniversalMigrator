@@ -68,6 +68,7 @@ def eval_lir_function(
     callees: dict[str, dict[str, Any]] | None = None,
     _heap: dict[str, dict[str, Any]] | None = None,
     _mutations: list[tuple[str, str, Any]] | None = None,
+    _stdout: list[str] | None = None,
 ) -> dict[str, Any]:
     """Deterministically execute a umig-lir-v1 function under its exact SemanticContract."""
     contract = fn['contract']
@@ -94,6 +95,7 @@ def eval_lir_function(
 
     moved_vars: set[str] = set()
     observable_mutations: list[tuple[str, str, Any]] = _mutations if _mutations is not None else []
+    stdout_buf: list[str] = _stdout if _stdout is not None else []
     cur = fn['entry']
     prev: str | None = None
     steps = 0
@@ -103,6 +105,7 @@ def eval_lir_function(
             'status': status,
             'error_kind': kind,
             'value': None,
+            'stdout': ''.join(stdout_buf),
             'observable_mutations': list(observable_mutations),
             'leaked_sites': sorted(k for k, v in heap.items() if v['status'] == 'live' and v['region'] == 'heap'),
             'steps': steps,
@@ -410,6 +413,7 @@ def eval_lir_function(
                             callees[callee_name], [env[a] for a in iargs],
                             max_steps=max_steps - steps, callees=callees,
                             _heap=heap, _mutations=observable_mutations,
+                            _stdout=stdout_buf,
                         )
                         steps += cres.get('steps', 0)
                         if cres['status'] != 'ok':
@@ -417,8 +421,12 @@ def eval_lir_function(
                         if iid is not None:
                             env[iid] = cres['value']
                     else:
-                        return {'status': 'unsupported', 'error_kind': f'EXTERNAL_CALL_{callee_name}', 'value': None, 'steps': steps}
-                elif op in ('assume_nonnull', 'assume_null', 'end_borrow', 'escape', 'print'):
+                        return {'status': 'unsupported', 'error_kind': f'EXTERNAL_CALL_{callee_name}', 'value': None, 'stdout': ''.join(stdout_buf), 'steps': steps}
+                elif op == 'print':
+                    sep = str(attrs.get('sep', ' '))
+                    nl = '\n' if attrs.get('newline', True) else ''
+                    stdout_buf.append(sep.join(str(env[a]) for a in iargs) + nl)
+                elif op in ('assume_nonnull', 'assume_null', 'end_borrow', 'escape'):
                     pass
 
             term = block['terminator']
@@ -430,6 +438,7 @@ def eval_lir_function(
                     'status': 'ok',
                     'value': val,
                     'error_kind': None,
+                    'stdout': ''.join(stdout_buf),
                     'observable_mutations': list(observable_mutations),
                     'leaked_sites': leaked,
                     'steps': steps,
@@ -917,7 +926,9 @@ def _verify_function_pair(
         tested += 1
         if sr['status'] == 'unsupported' or tr['status'] == 'unsupported':
             return {'status': 'INCOMPLETE', 'backend': 'reference_interpreter', 'cases_tested': tested, 'reason': sr.get('error_kind') or tr.get('error_kind')}
-        if sr['status'] != tr['status'] or sr['value'] != tr['value'] or sr.get('error_kind') != tr.get('error_kind'):
+        # A trap cannot be caught, so an exception for the same error stops the program just the same
+        stops_alike = sr['status'] == 'trap' and tr['status'] == 'exception'
+        if (sr['status'] != tr['status'] and not stops_alike) or sr['value'] != tr['value'] or sr.get('error_kind') != tr.get('error_kind'):
             return {
                 'status': 'COUNTEREXAMPLE',
                 'backend': 'exhaustive_finite_interpreter' if exhaustive else 'boundary_differential_interpreter',
@@ -926,6 +937,18 @@ def _verify_function_pair(
                     'inputs': vec,
                     'source': {'status': sr['status'], 'value': sr['value'], 'error_kind': sr.get('error_kind')},
                     'target': {'status': tr['status'], 'value': tr['value'], 'error_kind': tr.get('error_kind')},
+                },
+            }
+        if sr.get('stdout', '') != tr.get('stdout', ''):
+            return {
+                'status': 'COUNTEREXAMPLE',
+                'backend': 'exhaustive_finite_interpreter' if exhaustive else 'boundary_differential_interpreter',
+                'cases_tested': tested,
+                'counterexample': {
+                    'inputs': vec,
+                    'error_kind': 'stdout_mismatch',
+                    'source_stdout': sr.get('stdout', ''),
+                    'target_stdout': tr.get('stdout', ''),
                 },
             }
         s_mut = sr.get('observable_mutations', [])

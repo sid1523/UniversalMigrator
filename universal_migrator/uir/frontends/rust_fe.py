@@ -6,7 +6,7 @@ from universal_migrator.uir.frontends.brace_tokens import tokenize
 from universal_migrator.uir.nodes import (
     Assign, AugAssign, Binary, Cast, Decl, ExprStmt,
     ForEach, ForRange, Intrinsic, Lit,
-    MethodCall, Print, Return, Switch, SwitchCase,
+    MethodCall, Print, Return, Switch, SwitchCase, Ternary,
     T_ANY, T_BOOL, T_BYTES, T_F64, T_I32, T_I64, T_STR, T_U8, T_U16,
     T_U32, T_U64, T_VOID, UIRConst, UIREnum, UIRExpr,
     UIRField, UIRFunc, UIRModule, UIRParam, UIRStmt, UIRStruct, UIRType,
@@ -53,8 +53,8 @@ def _format_parts(args):
 
 
 _RUST_PRIM: dict[str, UIRType] = {
-    "i8": T_I32, "i16": T_I32, "i32": T_I32, "i64": T_I64, "isize": T_I64, "i128": T_I64,
-    "u8": T_U8, "u16": T_U16, "u32": T_U32, "u64": T_U64, "usize": T_U64, "u128": T_U64,
+    "i8": t_struct("i8"), "i16": t_struct("i16"), "i32": T_I32, "i64": T_I64, "isize": T_I64, "i128": t_struct("i128"),
+    "u8": T_U8, "u16": T_U16, "u32": T_U32, "u64": T_U64, "usize": T_U64, "u128": t_struct("u128"),
     "f32": T_F64, "f64": T_F64, "bool": T_BOOL, "char": T_I64,
     "str": T_STR, "String": T_STR, "Self": T_ANY,
 }
@@ -512,6 +512,27 @@ class RustFrontend(BraceBaseParser):
     def parse_block(self) -> list[UIRStmt]:
         return self._parse_rust_block()
 
+    def _parse_rust_if_expr(self) -> UIRExpr:
+        self.need("if")
+        cond = self.parse_expr()
+        then_body = self._parse_rust_block(implicit_return=True)
+        else_expr: UIRExpr = self.unparsed("if without a plain else value")
+        if self.peek() == "else":
+            self.pop()
+            if self.peek() == "if":
+                else_expr = self._parse_rust_if_expr()
+            else:
+                else_body = self._parse_rust_block(implicit_return=True)
+                if len(else_body) == 1 and isinstance(else_body[0], (Return, ExprStmt)):
+                    e = else_body[0].value if isinstance(else_body[0], Return) else else_body[0].expr
+                    if e is not None:
+                        else_expr = e
+        if len(then_body) == 1 and isinstance(then_body[0], (Return, ExprStmt)):
+            te = then_body[0].value if isinstance(then_body[0], Return) else then_body[0].expr
+            if te is not None:
+                return Ternary(cond, te, else_expr)
+        return self.unparsed("if used as a value")
+
     def _parse_rust_block(self, implicit_return: bool = False) -> list[UIRStmt]:
         self.need("{")
         stmts: list[UIRStmt] = []
@@ -668,10 +689,15 @@ class RustFrontend(BraceBaseParser):
         self.need("in")
         prev_ns = self._no_struct_lit
         self._no_struct_lit = True
-        start = self.parse_expr()
+        stepped = self._parse_adapted_range()
+        if stepped is not None:
+            self._no_struct_lit = prev_ns
+            first, last, step, inclusive = stepped
+            return [ForRange(vname, first.ty if first.ty.is_int else T_I64, first, last, step, self._parse_rust_block(), inclusive=inclusive)]
+        start = self.parse_expr(4)
         if self.peek() in ("..", "..="):
             inc = self.pop().text == "..="
-            stop = self.parse_expr()
+            stop = self.parse_expr(4)
             self._no_struct_lit = prev_ns
             body = self._parse_rust_block()
             return [ForRange(vname, start.ty if start.ty.is_int else T_I64, start, stop, None, body, inclusive=inc)]
@@ -685,6 +711,25 @@ class RustFrontend(BraceBaseParser):
         if unpack_names:
             body = [Decl(nm, T_ANY, Lit(T_ANY, None)) for nm in unpack_names] + body
         return [ForEach(vname, T_ANY, start, body)]
+
+    def _parse_adapted_range(self):
+        """``(a..b).step_by(n)`` and ``(a..b).rev()`` as (first, last, step, inclusive)."""
+        saved = self.i
+        if self.take("("):
+            first = self.parse_expr(4)
+            if self.peek() in ("..", "..="):
+                inclusive = self.pop().text == "..="
+                last = self.parse_expr(4)
+                if self.take(")") and self.take("."):
+                    adapter = self.pop().text
+                    args = self.parse_arg_list() if self.peek() == "(" else None
+                    if self.peek() == "{" and adapter == "step_by" and args is not None and len(args) == 1:
+                        return first, last, args[0], inclusive
+                    if self.peek() == "{" and adapter == "rev" and args == []:
+                        top = last if inclusive else Binary("-", last, Lit(last.ty if last.ty.is_int else T_I64, 1), last.ty)
+                        return top, first, Lit(T_I64, -1), True
+        self.i = saved
+        return None
 
     def _parse_match(self, implicit_return: bool = False) -> Switch:
         self.need("match")

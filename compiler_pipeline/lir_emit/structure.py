@@ -103,6 +103,33 @@ def _always_exits(stmts: list[ir.UIRStmt]) -> bool:
     return False
 
 
+def _drop_last_continue(body: list[ir.UIRStmt]) -> None:
+    """Remove every ``continue`` that is the last thing a loop body does."""
+    while body and isinstance(body[-1], ir.Continue):
+        body.pop()
+    if body and isinstance(body[-1], ir.If):
+        last = body[-1]
+        _drop_last_continue(last.then_body)
+        _drop_last_continue(last.else_body)
+        if not last.then_body and last.else_body:
+            last.cond, last.then_body, last.else_body = ir.Unary('!', last.cond, ir.T_BOOL), last.else_body, []
+
+
+def _before_continue(stmts: list[ir.UIRStmt], step: list[ir.UIRStmt]) -> list[ir.UIRStmt]:
+    """Run ``step`` before every ``continue`` of the enclosing loop (not those of inner loops)."""
+    out: list[ir.UIRStmt] = []
+    for st in stmts:
+        if isinstance(st, ir.Continue):
+            out.extend(step)
+        elif isinstance(st, ir.If):
+            st = ir.If(st.cond, _before_continue(st.then_body, step), _before_continue(st.else_body, step))
+        elif isinstance(st, ir.TryCatch):
+            st = ir.TryCatch(_before_continue(st.try_body, step), st.catch_var, st.catch_type,
+                             _before_continue(st.catch_body, step), _before_continue(st.finally_body, step))
+        out.append(st)
+    return out
+
+
 def _reconstruct_function(
     fn: dict[str, Any],
     *,
@@ -183,6 +210,8 @@ def _reconstruct_function(
                     if ssa_to_var.get(src_id) != vn:
                         phi_assigns.setdefault(pred_b, []).append((vn, pt, src_id))
                 continue
+            if ssa_to_var.get(pid, '').startswith(('sc_', 'ter_')):
+                continue  # the value of a conditional expression, rebuilt by _eval_branch_expr
             target_name = _sanitize_ssa_name(pid)
             ssa_to_var[pid] = target_name
             for pred_b, src_id in phi['inputs'].items():
@@ -226,6 +255,34 @@ def _reconstruct_function(
         for s in _succs(b):
             if _dominates(s, b):
                 loop_headers.add(s)
+
+    # Blocks of each natural loop, to tell a loop's own test from an ``if`` that opens its body
+    loop_blocks: dict[str, set[str]] = {h: {h} for h in loop_headers}
+    for head, members in loop_blocks.items():
+        todo = [p for p in blocks[head]['predecessors'] if _dominates(head, p)]
+        while todo:
+            b = todo.pop()
+            if b not in members:
+                members.add(b)
+                todo.extend(blocks[b]['predecessors'])
+    do_while_bodies = {
+        blk['terminator']['attrs']['body_block'] for blk in blocks.values()
+        if blk['terminator'].get('attrs', {}).get('do_while_entry')
+    }
+
+    def _expression_end(b: str) -> str:
+        """The block that uses the value of the conditional expressions starting in ``b``."""
+        while blocks[b]['terminator'].get('attrs', {}).get('join_block') in blocks and (
+                blocks[b]['terminator']['attrs'].get('short_circuit') or blocks[b]['terminator']['attrs'].get('ternary')):
+            b = blocks[b]['terminator']['attrs']['join_block']
+        return b
+
+    def _is_loop_test(head: str) -> bool:
+        term = blocks[_expression_end(head)]['terminator']
+        if head in do_while_bodies or term['kind'] != 'branch':
+            return False
+        inside = [t in loop_blocks[head] for t in term['targets']]
+        return term.get('attrs', {}).get('loop_kind') in ('for_range', 'for_each', 'while') or inside == [True, False]
 
     declared: set[str] = set(param_names)
     seeded_consts: set[str] = set()
@@ -456,60 +513,129 @@ def _reconstruct_function(
             stmts.append(_emit_bind(tgt_name, pt, _resolve_arg(src_id)))
         return stmts
 
-    def _eval_branch_expr(bname: str) -> tuple[ir.UIRExpr, str] | None:
-        """If block computes a short-circuit or ternary diamond expression, return (expr, join_block)."""
-        blk = blocks[bname]
-        term = blk['terminator']
-        attrs = term.get('attrs', {})
+    def _has_call(node: Any) -> bool:
+        """Whether evaluating this expression can be observed."""
+        stack = [node]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, (ir.Call, ir.MethodCall, ir.StaticCall, ir.NewStruct, ir.Intrinsic)):
+                return True
+            if isinstance(item, (list, tuple)):
+                stack.extend(item)
+            elif isinstance(item, ir.UIRExpr):
+                stack.extend(vars(item).values())
+        return False
+
+    def _inline_prelude(stmts: list[ir.UIRStmt], value: ir.UIRExpr) -> tuple[list[ir.UIRStmt], ir.UIRExpr]:
+        """Turn ``t = f(x); t`` and ``t = f(x); t > 0`` back into one expression."""
+        if len(stmts) != 1 or not isinstance(stmts[0], ir.Decl) or stmts[0].init is None:
+            return stmts, value
+        name, init = stmts[0].name, stmts[0].init
+        if isinstance(value, ir.Var) and value.name == name:
+            return [], init
+        if isinstance(value, ir.Binary) and value.op not in ('&&', '||'):
+            sides = [value.left, value.right]
+            hit = [isinstance(e, ir.Var) and e.name == name for e in sides]
+            if sum(hit) == 1 and isinstance(sides[1 - hit.index(True)], (ir.Var, ir.Lit)):
+                sides[hit.index(True)] = init
+                return [], ir.Binary(value.op, sides[0], sides[1], value.ty)
+        return stmts, value
+
+    def _arm(start: str, join_b: str, res_var: str) -> tuple[list[ir.UIRStmt], ir.UIRExpr]:
+        """The statements and the value of one arm of a conditional expression.
+
+        The arm may hold further conditional expressions, so it can span many blocks.
+        """
+        stmts, last = _chain(start, tail=True)
+        by_id = {inst['id']: inst for inst in blocks[last]['instructions']}
+        source = None
+        for phi in blocks[join_b]['phis'] if join_b in blocks else ():
+            if _var_name_for_ssa(phi['id'], param_map) == res_var:
+                source = phi['inputs'].get(last)
+        if source is None and blocks[last]['instructions']:
+            source = blocks[last]['instructions'][-1]['id']
+        if source is None:
+            raise ValueError(f'conditional expression without a value in block {last}')
+        inst = by_id.get(source)
+        name = ssa_to_var.get(source)
+        if inst is not None and name is not None and _is_temp_var_name(name):
+            if inst['op'] == 'copy':
+                return stmts, _resolve_arg(inst['args'][0])
+            if inst['op'] == 'const':
+                return stmts, ir.Lit(_lir_type_to_uir(inst['type']), inst['attrs'].get('value'))
+        return stmts, _resolve_arg(source)
+
+    def _chain(start: str, *, tail: bool = False, in_loop: bool = False) -> tuple[list[ir.UIRStmt], str]:
+        """Emit ``start`` and every conditional expression that begins there.
+
+        Returns the statements and the block where the value of the last one is used.
+        """
+        stmts: list[ir.UIRStmt] = []
+        cur = start
+        while True:
+            attrs = blocks[cur]['terminator'].get('attrs', {})
+            if not (attrs.get('short_circuit') or attrs.get('ternary')):
+                stmts.extend(_emit_block_instructions(cur, skip_tail_copy=tail, in_loop=in_loop))
+                return stmts, cur
+            stmts.extend(_emit_block_instructions(cur, in_loop=in_loop))
+            more, value, join_b = _eval_branch_expr(cur)
+            stmts.extend(more)
+            stmts.extend(_store_result(attrs, value, join_b))
+            cur = join_b
+
+    def _store_result(attrs: dict[str, Any], value: ir.UIRExpr, join_b: str) -> list[ir.UIRStmt]:
+        """Let the join block see the value; keep calls where they happened."""
+        res_var = attrs.get('result_var', '')
+        out: list[ir.UIRStmt] = []
+        used_at_once = not blocks[join_b]['instructions'] and blocks[join_b]['terminator'].get('value') is not None
+        if _has_call(value) and not used_at_once:
+            name = _sanitize_ssa_name(res_var)
+            out.append(_emit_bind(name, value.ty, value))
+            value = _var_expr(name, value.ty)
+        for phi in blocks[join_b]['phis']:
+            if _var_name_for_ssa(phi['id'], param_map) == res_var:
+                expr_cache[phi['id']] = value
+        return out
+
+    def _eval_branch_expr(bname: str) -> tuple[list[ir.UIRStmt], ir.UIRExpr, str]:
+        """The short-circuit or ternary expression that starts at the end of ``bname``.
+
+        When an arm needs statements of its own the result goes through a variable.
+        """
+        term = blocks[bname]['terminator']
+        attrs = term['attrs']
+        join_b, res_var = attrs['join_block'], attrs.get('result_var', '')
+        cond = _resolve_arg(term['value'])
+        name = _sanitize_ssa_name(res_var)
         if attrs.get('short_circuit'):
             sc_op = attrs['short_circuit']
-            join_b = attrs['join_block']
-            short_b = attrs['short_block']
-            rhs_b = attrs['rhs_block']
-            left_e = _resolve_arg(term['value'])
-            # Find right expression from rhs_b (which might itself be chained short-circuit)
-            _emit_block_instructions(rhs_b, skip_tail_copy=True)
-            rhs_insts = blocks[rhs_b]['instructions']
-            if rhs_insts and rhs_insts[-1]['op'] == 'copy' and rhs_insts[-1]['args']:
-                right_e = _resolve_arg(rhs_insts[-1]['args'][0])
-            else:
-                right_e = ir.Lit(ir.T_BOOL, False)
-            # Determine result type from short_b's assignment
-            s_insts = blocks[short_b]['instructions']
-            res_ty = _lir_type_to_uir(s_insts[0]['type']) if s_insts else ir.T_BOOL
-            return ir.Binary(sc_op, left_e, right_e, res_ty), join_b
-        if attrs.get('ternary'):
-            join_b = attrs['join_block']
-            yes_b, no_b = term['targets']
-            cond_e = _resolve_arg(term['value'])
-            _emit_block_instructions(yes_b, skip_tail_copy=True)
-            yi = blocks[yes_b]['instructions']
-            _emit_block_instructions(no_b, skip_tail_copy=True)
-            ni = blocks[no_b]['instructions']
-            res_var = attrs.get('result_var', '')
-            then_e = _resolve_arg(yi[-1]['args'][0]) if (yi and yi[-1]['op'] == 'copy' and yi[-1]['args']) else None
-            else_e = _resolve_arg(ni[-1]['args'][0]) if (ni and ni[-1]['op'] == 'copy' and ni[-1]['args']) else None
-            if (then_e is None or else_e is None) and join_b in blocks and res_var:
-                for phi in blocks[join_b]['phis']:
-                    if _var_name_for_ssa(phi['id'], param_map) == res_var:
-                        if then_e is None and yes_b in phi['inputs']:
-                            then_e = _resolve_arg(phi['inputs'][yes_b])
-                        if else_e is None and no_b in phi['inputs']:
-                            else_e = _resolve_arg(phi['inputs'][no_b])
-                        break
-            if then_e is None:
-                then_e = ir.Lit(ir.T_ANY, None)
-            if else_e is None:
-                else_e = ir.Lit(ir.T_ANY, None)
-            res_ty = _lir_type_to_uir(yi[-1]['type']) if yi else (then_e.ty if hasattr(then_e, 'ty') else ir.T_ANY)
-            return ir.Ternary(cond_e, then_e, else_e, res_ty), join_b
-        return None
+            pre, right = _inline_prelude(*_arm(attrs['rhs_block'], join_b, res_var))
+            short = blocks[attrs['short_block']]['instructions']
+            res_ty = _lir_type_to_uir(short[0]['type']) if short else ir.T_BOOL
+            if not pre:
+                return [], ir.Binary(sc_op, cond, right, res_ty), join_b
+            result = _var_expr(name, res_ty)
+            test = result if sc_op == '&&' else ir.Unary('!', result, ir.T_BOOL)
+            return [_emit_bind(name, res_ty, cond), ir.If(test, [*pre, ir.Assign(result, right)])], result, join_b
+        yes_b, no_b = term['targets']
+        pre_yes, then_e = _inline_prelude(*_arm(yes_b, join_b, res_var))
+        pre_no, else_e = _inline_prelude(*_arm(no_b, join_b, res_var))
+        res_ty = next((_lir_type_to_uir(phi['type']) for phi in blocks[join_b]['phis']
+                       if _var_name_for_ssa(phi['id'], param_map) == res_var), then_e.ty)
+        if not pre_yes and not pre_no:
+            return [], ir.Ternary(cond, then_e, else_e, res_ty), join_b
+        result = _var_expr(name, res_ty)
+        declared.add(name)
+        return [ir.Decl(name, res_ty, None), ir.If(cond, [*pre_yes, ir.Assign(result, then_e)], [*pre_no, ir.Assign(result, else_e)])], result, join_b
+
+    open_loops: set[str] = set()
 
     def _walk(
         bname: str,
         stop_block: str | None,
         loop_ctx: tuple[str, str] | None,
         visited: set[str],
+        entering: bool = False,
     ) -> list[ir.UIRStmt]:
         out: list[ir.UIRStmt] = []
         cur: str | None = bname
@@ -520,9 +646,10 @@ def _reconstruct_function(
                 if cur == loop_ctx[0]:
                     out.append(ir.Break())
                     return out
-                if cur == loop_ctx[1]:
+                if cur == loop_ctx[1] and not entering:
                     out.append(ir.Continue())
                     return out
+            entering = False
             if cur in visited:
                 return out
             blk = blocks[cur]
@@ -530,25 +657,51 @@ def _reconstruct_function(
             attrs = term.get('attrs', {})
             tkind = term['kind']
 
+            if cur in loop_headers and cur not in do_while_bodies and not _is_loop_test(cur) and cur not in open_loops:
+                # An endless loop left by break or return: its body starts right at the header.
+                exits_to = {t for b in loop_blocks[cur] for t in blocks[b]['terminator']['targets'] if t not in loop_blocks[cur]}
+                done_b = ipdom.get(cur)
+                while done_b in loop_blocks[cur]:
+                    done_b = ipdom.get(done_b)
+                if done_b in (None, v_exit):
+                    done_b = next((t for t in exits_to if blocks[t]['predecessors'] and len(exits_to) == 1), '')
+                open_loops.add(cur)
+                inner = _walk(cur, None, (done_b, cur), set(visited), entering=True)
+                open_loops.discard(cur)
+                _drop_last_continue(inner)
+                out.append(ir.While(ir.Lit(ir.T_BOOL, True), inner))
+                if not done_b:
+                    return out
+                cur = done_b
+                continue
+
             # Handle short-circuit / ternary diamond embedded before cur's value is consumed
+            if (attrs.get('short_circuit') or attrs.get('ternary')) and cur in loop_headers and _is_loop_test(cur):
+                # The loop's test is itself a conditional expression, evaluated on every turn.
+                header_stmts, test_b = _chain(cur, in_loop=True)
+                test = blocks[test_b]['terminator']
+                body_b, done_b = test['targets']
+                cond_e = _resolve_arg(test['value'])
+                visited.update((cur, test_b))
+                inner = _walk(body_b, cur, (done_b, cur), set(visited))
+                _drop_last_continue(inner)
+                if header_stmts:
+                    out.append(ir.While(ir.Lit(ir.T_BOOL, True), [
+                        *header_stmts, ir.If(ir.Unary('!', cond_e, ir.T_BOOL), [ir.Break()]), *inner]))
+                else:
+                    out.append(ir.While(cond_e, inner))
+                cur = done_b
+                continue
             if attrs.get('short_circuit') or attrs.get('ternary'):
                 out.extend(_emit_block_instructions(cur, in_loop=loop_ctx is not None))
-                pair = _eval_branch_expr(cur)
-                if pair is not None:
-                    res_var = attrs.get('result_var', '')
-                    expr_val, join_b = pair
-                    if join_b not in blocks:
-                        return out
-                    # Store in phi/temp mapping so consumer in join_b picks it up!
-                    if res_var:
-                        for phi in blocks[join_b]['phis']:
-                            if _var_name_for_ssa(phi['id'], param_map) == res_var:
-                                expr_cache[phi['id']] = expr_val
-                    cur = join_b
-                    continue
+                more, value, join_b = _eval_branch_expr(cur)
+                out.extend(more)
+                out.extend(_store_result(attrs, value, join_b))
+                cur = join_b
+                continue
 
             # Handle ForRange / ForEach / While loop header
-            if cur in loop_headers and tkind == 'branch':
+            if cur in loop_headers and tkind == 'branch' and _is_loop_test(cur):
                 lk = attrs.get('loop_kind')
                 body_b, done_b = term['targets']
                 visited.add(cur)
@@ -578,8 +731,7 @@ def _reconstruct_function(
                                 break
                     declared.add(vname)
                     inner = _walk(body_b, step_b or cur, (done_b, step_b or cur), set(visited))
-                    while inner and isinstance(inner[-1], ir.Continue):
-                        inner.pop()
+                    _drop_last_continue(inner)
                     out.append(ir.ForRange(vname, vty, start_e, stop_e, step_e, inner, inclusive=bool(attrs.get('inclusive'))))
                     cur = done_b
                     continue
@@ -593,24 +745,9 @@ def _reconstruct_function(
                     inner = _walk(body_b, step_b or cur, (done_b, step_b or cur), set(visited))
                     # Extract loop step instructions for index update
                     step_stmts = _emit_block_instructions(step_b, in_loop=True) if (step_b and step_b in blocks) else []
-                    while inner and isinstance(inner[-1], ir.Continue):
-                        inner.pop()
-                    def _inject_step(stmts_list: list[ir.UIRStmt]) -> list[ir.UIRStmt]:
-                        res_s: list[ir.UIRStmt] = []
-                        for st_item in stmts_list:
-                            if isinstance(st_item, ir.Continue):
-                                for ss in step_stmts:
-                                    if isinstance(ss, ir.Decl):
-                                        res_s.append(ir.Assign(ir.Var(ss.name, ss.ty), ss.init))
-                                    else:
-                                        res_s.append(ss)
-                                res_s.append(st_item)
-                            elif isinstance(st_item, ir.If):
-                                res_s.append(ir.If(st_item.cond, _inject_step(st_item.then_body), _inject_step(st_item.else_body)))
-                            else:
-                                res_s.append(st_item)
-                        return res_s
-                    inner = _inject_step(inner)
+                    _drop_last_continue(inner)
+                    again = [ir.Assign(ir.Var(ss.name, ss.ty), ss.init) if isinstance(ss, ir.Decl) else ss for ss in step_stmts]
+                    inner = _before_continue(inner, again)
                     step_decls = [ir.Decl(ss.name, ss.ty, None) for ss in step_stmts if isinstance(ss, ir.Decl)]
                     step_assigns = [ir.Assign(ir.Var(ss.name, ss.ty), ss.init) if isinstance(ss, ir.Decl) else ss for ss in step_stmts]
                     out.extend(step_decls)
@@ -623,6 +760,7 @@ def _reconstruct_function(
                 header_stmts = _emit_block_instructions(cur, in_loop=loop_ctx is not None)
                 cond_e = _resolve_arg(term['value'])
                 inner = _walk(body_b, cur, (done_b, cur), set(visited))
+                _drop_last_continue(inner)
                 if header_stmts:
                     out.append(ir.While(ir.Lit(ir.T_BOOL, True), [
                         *header_stmts,
@@ -644,11 +782,19 @@ def _reconstruct_function(
                 dw_done = attrs['done_block']
                 inner = _walk(dw_body, dw_cond_b, (dw_done, dw_cond_b), set(visited))
                 if dw_cond_b in blocks:
-                    inner.extend(_emit_block_instructions(dw_cond_b, in_loop=True))
-                    dw_cond_e = _resolve_arg(blocks[dw_cond_b]['terminator']['value'])
+                    cond_stmts, test_b = _chain(dw_cond_b, in_loop=True)
+                    _drop_last_continue(inner)
+                    body_stmts = list(inner)
+                    inner.extend(cond_stmts)
+                    dw_cond_e = _resolve_arg(blocks[test_b]['terminator']['value'])
                 else:
                     dw_cond_e = ir.Lit(ir.T_BOOL, False)
-                out.append(ir.DoWhile(inner, dw_cond_e))
+                    body_stmts, cond_stmts = inner, []
+                if _before_continue(inner, [ir.Break()]) == inner:
+                    out.append(ir.DoWhile(inner, dw_cond_e))
+                else:  # ``continue`` must still reach the test, which not every target language does
+                    test_stmts = [*cond_stmts, ir.If(ir.Unary('!', dw_cond_e, ir.T_BOOL), [ir.Break()])]
+                    out.append(ir.While(ir.Lit(ir.T_BOOL, True), [*_before_continue(body_stmts, test_stmts), *test_stmts]))
                 cur = dw_done
                 continue
 
@@ -701,6 +847,8 @@ def _reconstruct_function(
                 then_body = _walk(yes_b, join_b, loop_ctx, set(visited))
                 else_body = _walk(no_b, join_b, loop_ctx, set(visited))
                 out.append(ir.If(cond_e, then_body, else_body))
+                if _always_exits(then_body) and _always_exits(else_body):
+                    return out
                 cur = join_b
                 continue
         return out

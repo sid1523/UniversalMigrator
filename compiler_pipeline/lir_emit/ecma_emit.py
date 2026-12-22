@@ -261,6 +261,8 @@ class JavaScriptEmitter(BaseUIREmitter):
             if op == "//":
                 self.helpers.add("fdiv")
                 return f"_um_fdiv({left}, {right})"
+            if self.typed and op in ("===", "!==") and e.left.ty.is_int and e.right.ty.is_int and not isinstance(e.left, ir.Var):
+                left = f"({left} as {'bigint' if self.big else 'number'})"  # tsc rejects 24n === 38n
             if e.ty == ir.T_F64:
                 return f"(Number({left}) {op} Number({right}))"
             if op == "+" and e.ty.kind == "list":
@@ -278,6 +280,12 @@ class JavaScriptEmitter(BaseUIREmitter):
             if e.ty.is_int:
                 if e.expr.ty == ir.T_F64:
                     value = f"Math.trunc({value})"
+                narrow = {"u8": (8, "&", "255"), "u16": (16, "&", "65535"), "i32": (32, "|", "0"), "u32": (32, ">>>", "0")}.get(e.ty.kind)
+                if narrow and e.expr.ty.kind != e.ty.kind:
+                    bits, op, mask = narrow
+                    if self.big:
+                        return f"BigInt.as{'I' if e.ty.kind == 'i32' else 'Ui'}ntN({bits}, {self.integer(value)})"
+                    return f"(Number({value}) {op} {mask})"
                 return self.integer(value) if self.big else f"Number({value})"
             if e.ty in (ir.T_BOOL, ir.T_STR, ir.T_F64):
                 fn = {ir.T_BOOL: "Boolean", ir.T_STR: "String", ir.T_F64: "Number"}[e.ty]
@@ -386,6 +394,8 @@ class JavaScriptEmitter(BaseUIREmitter):
             if n == "str_find":
                 return self.integer(value)
             return value
+        if n == "chr" and not self.python:
+            return f"String.fromCodePoint(Number({x}))"
         if n == "ord" and self.python:
             self.helpers.add("py_ord")
             return f"_um_ord({x})"

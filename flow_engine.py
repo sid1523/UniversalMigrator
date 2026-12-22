@@ -393,7 +393,7 @@ def lower(program, target, *, smt_optimize=False, extra_rules=()):
     analysis=analyze(program,loop_blocks=loop_blocks)
     if len({f.source for f in program.functions})!=1: fail('MIXED_SOURCE_PROFILE_UNSUPPORTED','closed call graph requires one profile')
     src_contract = contract_for_language(program.functions[0].source.language)
-    src_lir = mir.to_lir(program, loop_blocks=loop_blocks, source_contract=src_contract)
+    src_lir = mir.to_lir(program, loop_blocks=loop_blocks, source_contract=src_contract, base=analysis['mir'])
     tgt_lir = lower_lir_for_target(src_lir, contract_for_language(target.language))
     mem_eq = verify_memory_equivalence(src_lir, tgt_lir)
     if mem_eq['status'] != 'EQUIVALENT':

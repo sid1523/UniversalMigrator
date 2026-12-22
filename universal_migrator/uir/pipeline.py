@@ -104,9 +104,20 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
             if record["method"] == "identifier_correction":
                 raise ValueError(f"{record['location']} unresolved {record['kind']} {record['source']!r}, "
                                  f"did you mean {record['target']!r}? Use --allow-corrections to opt in")
+    from universal_migrator.uir.closed import (
+        bind_implicit_this, inherited_method_types, map_puts, narrow_wrapping, signed_bytes, spell_characters, validate_closed,
+    )
+
+    bind_implicit_this(mod)
     infer_types(mod)
+    inherited_method_types(mod)
+    narrow_wrapping(mod)
+    signed_bytes(mod)
+    map_puts(mod)
+    spell_characters(mod)
     if linked:
         validate_project_calls(mod)
+    validate_closed(mod, target)
     from compiler_pipeline.ir_verify import verify_lir_transformation, verify_uir_pipeline
     from compiler_pipeline.lir import contract_for_language, from_uir, lower_lir_for_target, optimize_lir
     from compiler_pipeline.lir_emit import _check_target_constraints, emit_lir

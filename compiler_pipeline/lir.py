@@ -2267,21 +2267,27 @@ def from_managed_scalar_ast(
             raw_blocks[rhs_end].terminator = {'kind': 'jump', 'targets': [join_b], 'exceptional_targets': [], 'value': None, 'attrs': {}}
             return f'$var:{tv}', join_b
         if kind in _MANAGED_BINOPS:
-            op = _MANAGED_BINOPS[kind]
-            l_id, cur = lower_expr(children[0], cur)
-            r_id, cur = lower_expr(children[1], cur)
-            dst = fresh()
-            if op in _CMP_ALIASES:
-                raw_blocks[cur].instructions.append(make_inst(dst, 'cmp', scalar_type('bool'), [l_id, r_id], {'operator': op, 'signed': True}))
-            else:
-                attrs: dict[str, Any] = {'operator': op, 'overflow': contract['signed_overflow']}
-                if op in ('div', 'rem'):
-                    attrs['division'] = contract['division_mode']
-                    attrs['invalid_division'] = contract['invalid_division']
-                if op in ('shl', 'shr', 'ushr'):
-                    attrs['shift_mode'] = contract['shift_semantics']
-                raw_blocks[cur].instructions.append(make_inst(dst, 'binop', mtype(node), [l_id, r_id], attrs))
-            return dst, cur
+            # ``a + b + c + …`` leans left; walk that side in a loop so its length is not limited
+            chain = [node]
+            while chain[-1]['children'][0]['kind'] in _MANAGED_BINOPS:
+                chain.append(chain[-1]['children'][0])
+            l_id, cur = lower_expr(chain[-1]['children'][0], cur)
+            for part in reversed(chain):
+                op = _MANAGED_BINOPS[part['kind']]
+                r_id, cur = lower_expr(part['children'][1], cur)
+                dst = fresh()
+                if op in _CMP_ALIASES:
+                    raw_blocks[cur].instructions.append(make_inst(dst, 'cmp', scalar_type('bool'), [l_id, r_id], {'operator': op, 'signed': True}))
+                else:
+                    attrs: dict[str, Any] = {'operator': op, 'overflow': contract['signed_overflow']}
+                    if op in ('div', 'rem'):
+                        attrs['division'] = contract['division_mode']
+                        attrs['invalid_division'] = contract['invalid_division']
+                    if op in ('shl', 'shr', 'ushr'):
+                        attrs['shift_mode'] = contract['shift_semantics']
+                    raw_blocks[cur].instructions.append(make_inst(dst, 'binop', mtype(part), [l_id, r_id], attrs))
+                l_id = dst
+            return l_id, cur
         if kind == 'CONDITIONAL_EXPRESSION':
             c_id, cur = lower_expr(children[0], cur)
             y_b, n_b, j_b = new_block(), new_block(), new_block()

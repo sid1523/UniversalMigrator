@@ -16,7 +16,7 @@ _JAVA_MODS = frozenset({"public", "private", "protected", "static", "final", "ab
 
 _JAVA_PRIM: dict[str, UIRType] = {
     "void": T_VOID, "boolean": T_BOOL, "Boolean": T_BOOL,
-    "byte": T_U8, "Byte": T_U8, "short": T_I32, "Short": T_I32,
+    "byte": T_U8, "Byte": T_U8, "short": t_struct("short"), "Short": t_struct("short"),
     "char": T_I64, "Character": T_I64, "int": T_I32, "Integer": T_I32,
     "long": T_I64, "Long": T_I64, "float": T_F64, "Float": T_F64,
     "double": T_F64, "Double": T_F64, "String": T_STR, "CharSequence": T_STR,
@@ -118,7 +118,8 @@ class JavaFrontend(BraceBaseParser):
         if self.peek() == "...":
             self.pop()
             ty = t_list(ty)
-        return ty
+        # Java's byte is signed; no UIR scalar is. Casts and array elements are handled, variables are not.
+        return t_struct("byte") if ty == T_U8 else ty
 
     def parse(self) -> UIRModule:
         mod = UIRModule(name=self.module_name, source_lang="java")
