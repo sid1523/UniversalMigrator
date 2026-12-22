@@ -64,7 +64,7 @@ public final class Translator {
         task.enter();
         World w = new World(context, Overrides.load(overrides)); Emitter e = new Emitter(w); w.accepted.addAll(accepted);
         // Class.forName may say "not found" only for names that neither the JDK nor this program has
-        TreeSet<String> compiled = new TreeSet<>(); for (JCCompilationUnit u : units) for (var d : u.defs) if (d instanceof JCClassDecl c && c.sym != null) compiled.add(World.flat(c.sym));
+        TreeSet<String> compiled = new TreeSet<>(); for (JCCompilationUnit u : units) for (var d : u.defs) if (d instanceof JCClassDecl c && c.sym != null) named(c, compiled);
         Overrides.Section reflect = w.overrides.natives.get("java.lang.Class"); String known = reflect.text.toString().replace("$CLASSES$", cp.isBlank() ? String.join(" ", compiled) : "*"); reflect.text.setLength(0); reflect.text.append(known);
         // properties that describe Java itself, not the machine or the run
         Overrides.Section system = w.overrides.natives.get("java.lang.System"); StringBuilder values = new StringBuilder();
@@ -115,4 +115,6 @@ public final class Translator {
         Files.writeString(dir.resolve("report.json"), report);
         return w.errors.isEmpty() ? 0 : 1;
     }
+    /** A class and its member classes; javac numbers the local ones later. */
+    static void named(JCClassDecl c, Set<String> all) { all.add(World.flat(c.sym)); for (var t : c.defs) if (t instanceof JCClassDecl m && m.sym != null) named(m, all); }
 }

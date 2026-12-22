@@ -7,7 +7,7 @@
 //@const jdk.internal.misc.VM#isBooted() true
 //@trap java.util.concurrent.CountedCompleter java.util.DualPivotQuicksort$Sorter java.util.DualPivotQuicksort$Merger java.util.DualPivotQuicksort$RunMerger
 //@trap java.lang.Module java.lang.SecurityManager java.lang.CharacterName java.lang.Process java.lang.ProcessBuilder java.lang.ModuleLayer java.lang.Package java.lang.StackWalker java.lang.ThreadGroup java.lang.CharacterData00$Dummy
-//@trap java.io.ObjectInputStream java.io.ObjectOutputStream java.io.ObjectStreamField java.io.ObjectStreamClass java.io.FileDescriptor java.io.Console java.util.ResourceBundle java.util.ServiceLoader
+//@trap java.io.ObjectInputStream java.io.ObjectOutputStream java.io.ObjectStreamField java.io.ObjectStreamClass java.io.FileDescriptor java.io.Console java.util.ServiceLoader
 //@trap java.util.ArraysParallelSortHelpers java.util.ArrayPrefixHelpers java.text.Normalizer java.text.Collator java.util.jar.JarFile java.util.Currency
 
 //@native umig.Program uses java.lang.System umig.Exceptions 
@@ -107,7 +107,7 @@ public static class JavaSystem {
     public static string lineSeparator() => global::System.Environment.NewLine;
     public static void exit(int code) { @out.flush(); err.flush(); if (JRT.FirstTrap != null) { global::System.Console.Error.WriteLine("umig: this run reached a member that was not translated: " + JRT.FirstTrap); code = 70; } global::System.Environment.Exit(code); }
     public static void gc() { }
-    public static string getenv(string n) => global::System.Environment.GetEnvironmentVariable(n);
+    public static string getenv(string n) => global::System.Environment.GetEnvironmentVariable(JRT.nonNull(n));
     static global::System.Collections.Generic.Dictionary<string, string> props;
     /// <summary>What Java sets before main: Java itself as it was when this program was translated, and this machine and run as they are now.</summary>
     static global::System.Collections.Generic.Dictionary<string, string> Props() {
@@ -126,7 +126,9 @@ public static class JavaSystem {
         return props = r;
     }
     static string key(string n) => n == null ? throw new NullPointerException("key can't be null") : n.Length == 0 ? throw new IllegalArgumentException("key can't be empty") : n;
-/*if java.lang.System#getProperties()*/    static java.util.Properties live; public static java.util.Properties getProperties() { lock (typeof(JavaSystem)) { if (live == null) { var r = new java.util.Properties(); foreach (var x in Props()) r.setProperty(x.Key, x.Value); live = r; } return live; } }
+/*if java.lang.System#getProperties()*/    static java.util.Properties live;
+/*if java.lang.System#setProperties(java.util.Properties)*/    public static void setProperties(java.util.Properties p) { lock (typeof(JavaSystem)) { props = null; live = null; if (p == null) getProperties(); else live = p; } }
+/*if java.lang.System#getProperties()*/    public static java.util.Properties getProperties() { lock (typeof(JavaSystem)) { if (live == null) { var r = new java.util.Properties(); foreach (var x in Props()) r.setProperty(x.Key, x.Value); live = r; } return live; } }
     public static string getProperty(string n) {
         key(n); if (n == "sun.java.command" || n == "sun.boot.library.path") throw JRT.Trap("the system property " + n);
 /*if java.lang.System#getProperties()*/        if (live != null) return live.getProperty(n);
@@ -203,7 +205,7 @@ public sealed class Class : JavaObject {
     /// <summary>Whether neither the JDK nor the Java sources can have a class of this name.</summary>
     static bool absent(string n) {
         const string known = "$CLASSES$"; if (known == "*" || n.Length == 0 || n[0] == '[') return false;
-        foreach (var x in known.Split(' ')) if (n == x || n.StartsWith(x + "$", global::System.StringComparison.Ordinal)) return false;
+        foreach (var x in known.Split(' ')) if (n == x || n.StartsWith(x + "$", global::System.StringComparison.Ordinal) && n.Length > x.Length + 1 && char.IsDigit(n[x.Length + 1])) return false;
         foreach (var x in new[] { "java.", "javax.", "jdk.", "sun.", "com.sun.", "com.oracle.", "org.w3c.", "org.xml.", "org.ietf.", "org.jcp.", "netscape.", "apple." }) if (n.StartsWith(x, global::System.StringComparison.Ordinal)) return false;
         return true;
     }
@@ -237,16 +239,28 @@ public sealed class Class : JavaObject {
     public static Class forName(string n, bool init, ClassLoader l) => forName(n);
     public global::java.lang.reflect.Constructor getDeclaredConstructor(Class[] ps) => findConstructor(ps ?? new Class[0], false);
     public global::java.lang.reflect.Constructor getConstructor(Class[] ps) => findConstructor(ps ?? new Class[0], true);
+    global::System.Reflection.ConstructorInfo declared(global::System.Type[] ts) => type.GetConstructor(global::System.Reflection.BindingFlags.Instance | global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.NonPublic, null, ts, null);
+    public global::java.lang.reflect.Constructor[] getDeclaredConstructors() => listConstructors(false);
+    public global::java.lang.reflect.Constructor[] getConstructors() => listConstructors(true);
+    global::java.lang.reflect.Constructor[] listConstructors(bool open) {
+        if (type.IsInterface || type.IsArray || type.IsPrimitive) return new global::java.lang.reflect.Constructor[0];
+        var a = (JavaConstructorsAttribute)global::System.Attribute.GetCustomAttribute(type, typeof(JavaConstructorsAttribute), false); if (a == null || a.Hidden) throw JRT.Trap("constructors of " + getName() + " listed by reflection");
+        var r = new global::System.Collections.Generic.List<global::java.lang.reflect.Constructor>();
+        foreach (var x in a.All) if (!open || x[0] == '1') {
+            if (x[1] != 'r') throw JRT.Trap(getName() + "#<init>(" + x.Substring(2) + ") listed by reflection; --keep translates it");
+            foreach (var c in type.GetConstructors(global::System.Reflection.BindingFlags.Instance | global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.NonPublic)) if (string.Join(",", global::System.Array.ConvertAll(c.GetParameters(), p => of(p.ParameterType).getName())) == x.Substring(2)) r.Add(new global::java.lang.reflect.Constructor(c, x[0] - '0'));
+        }
+        return r.ToArray();
+    }
     global::java.lang.reflect.Constructor findConstructor(Class[] ps, bool open) {
-        if (type == typeof(string) && ps.Length == 0) return new global::java.lang.reflect.Constructor(null);
+        if (type == typeof(string) && ps.Length == 0) return new global::java.lang.reflect.Constructor(null, 1);
         // C# adds a constructor to a class that shows none, so Java's own list decides
         var a = (JavaConstructorsAttribute)global::System.Attribute.GetCustomAttribute(type, typeof(JavaConstructorsAttribute), false); string want = string.Join(",", global::System.Array.ConvertAll(ps, p => p == null ? "null" : p.getName()));
         if (a != null || type.IsInterface || type.IsArray || type.IsPrimitive) {
             string found = a == null ? null : global::System.Array.Find(a.All, x => x.Substring(2) == want); if (a != null && a.Hidden) throw JRT.Trap("constructor of " + getName() + " looked up by reflection");
-            if (found == null || open && found[0] != 'p') throw new NoSuchMethodException(getName() + ".<init>(" + want + ")"); if (found[1] != 'r') throw JRT.Trap(getName() + "#<init>(" + want + ") looked up by reflection; --keep translates it");
+            if (found == null || open && found[0] != '1') throw new NoSuchMethodException(getName() + ".<init>(" + want + ")"); if (found[1] != 'r') throw JRT.Trap(getName() + "#<init>(" + want + ") looked up by reflection; --keep translates it");
         }
-        var ts = global::System.Array.ConvertAll(ps, p => p.type); var c = type.GetConstructor(global::System.Reflection.BindingFlags.Instance | global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.NonPublic, null, ts, null);
-        return c != null ? new global::java.lang.reflect.Constructor(c) : throw JRT.Trap("constructor of " + getName() + " looked up by reflection");
+        var c = declared(global::System.Array.ConvertAll(ps, p => p.type)); return c != null ? new global::java.lang.reflect.Constructor(c, a == null ? -1 : global::System.Array.Find(a.All, x => x.Substring(2) == want)[0] - '0') : throw JRT.Trap("constructor of " + getName() + " looked up by reflection");
     }
     public object newInstance() {
         if (type == typeof(string)) return new string(new char[0]); if (type == typeof(object)) return new object();
@@ -254,6 +268,7 @@ public sealed class Class : JavaObject {
         if (type.IsInterface || type.IsArray || type.IsPrimitive || a != null && !a.Hidden && found == null) throw new InstantiationException(getName()); if (a == null || a.Hidden || found[1] != 'r' || type.IsAbstract) throw JRT.Trap("creating " + getName() + " by reflection");
         try { return global::System.Activator.CreateInstance(type, true); } catch (global::System.Reflection.TargetInvocationException e) { global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e.InnerException).Throw(); throw; }
     }
+/*if java.lang.Class#getPackage()*/    public Package getPackage() { if (type.IsPrimitive || type == typeof(void) || type.IsArray) return null; string s = getName(); int i = s.LastIndexOf('.'); return Package.of(i < 0 ? "" : s.Substring(0, i)); }
     public ClassLoader getClassLoader() => ClassLoader.getSystemClassLoader();
     public string getTypeName() => type.IsArray ? of(type.GetElementType()).getTypeName() + "[]" : getName();
     public string getSimpleName() {
@@ -724,6 +739,7 @@ public class Thread : JavaObject, Runnable {
     internal readonly global::System.Threading.SemaphoreSlim permit = new global::System.Threading.SemaphoreSlim(0, 1);
     public Thread() : this((Runnable)null, null) { } public Thread(Runnable r) : this(r, (string)null) { } public Thread(string n) : this((Runnable)null, n) { }
     public Thread(Runnable r, string n) { target = r; name = n ?? "Thread-" + (global::System.Threading.Interlocked.Increment(ref count) - 1); }
+    ClassLoader loader; public virtual ClassLoader getContextClassLoader() => loader ?? ClassLoader.getSystemClassLoader(); public virtual void setContextClassLoader(ClassLoader l) => loader = l ?? throw JRT.Trap("a thread without a class loader");
     public static Thread currentThread() { if (current == null) { current = new Thread((Runnable)null, "main"); current.t = global::System.Threading.Thread.CurrentThread; } return current; }
     public virtual void run() { if (target != null) target.run(); }
     public virtual void start() {
@@ -784,7 +800,7 @@ public sealed class Unsafe : JavaObject {
     public bool weakCompareAndSetInt(object o, long k, int a, int b) => compareAndSetInt(o, k, a, b); public bool weakCompareAndSetReference(object o, long k, object a, object b) => compareAndSetReference(o, k, a, b);
     public long allocateInstance(java.lang.Class c) => throw JRT.Trap("Unsafe.allocateInstance"); public void ensureClassInitialized(java.lang.Class c) => System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(c.type.TypeHandle);
 }
-//@native java.lang.invoke.MethodHandles uses java.lang.invoke.VarHandle java.lang.Class jdk.internal.misc.Unsafe java.nio.ByteOrder
+//@native java.lang.invoke.MethodHandles uses java.lang.invoke.VarHandle java.lang.Class jdk.internal.misc.Unsafe java.nio.ByteOrder#BIG_ENDIAN
 public static class MethodHandles {
     public static Lookup lookup() => new Lookup(); public static Lookup privateLookupIn(java.lang.Class c, Lookup l) => l; public static VarHandle arrayElementVarHandle(java.lang.Class c) => new VarHandle(-1, null);
     public static VarHandle byteArrayViewVarHandle(java.lang.Class c, java.nio.ByteOrder order) { string n = c.getName(); if (n != "[J" && n != "[I") throw JRT.Trap("a byte array seen as " + n); return new VarHandle(n == "[J" ? 8 : 4, order == java.nio.ByteOrder.BIG_ENDIAN); }
@@ -902,9 +918,15 @@ public sealed class StreamDecoder : java.io.Reader {
     public override int read(char[] b, int off, int len) { check(); if (off < 0 || len < 0 || off > b.Length - len) throw new java.lang.IndexOutOfBoundsException(); if (len == 0) return 0; if (!fill()) return -1; int k = global::System.Math.Min(len, n - at); global::System.Array.Copy(chars, at, b, off, k); at += k; return k; }
     public override bool ready() { check(); return at < n || i.available() > 0; } public override void close() { if (open) { open = false; i.close(); } } public string getEncoding() => open ? c.name() : null;
 }
+//@native java.lang.Package
+public sealed class Package : JavaObject {
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Package> all = new System.Collections.Concurrent.ConcurrentDictionary<string, Package>(); readonly string name; Package(string n) { name = n; }
+    internal static Package of(string n) => all.GetOrAdd(n, x => new Package(x)); public string getName() => name; public override int GetHashCode() => JRT.stringHash(name);
+    public override string ToString() => name.StartsWith("java.") || name.StartsWith("javax.") ? throw JRT.Trap("the text of a Java package") : "package " + name;
+}
 //@native java.lang.reflect.Constructor uses java.lang.reflect.InvocationTargetException#<init>(java.lang.Throwable) umig.Exceptions java.lang.Class
 public sealed class Constructor : JavaObject {
-    readonly System.Reflection.ConstructorInfo c; internal Constructor(System.Reflection.ConstructorInfo c) { this.c = c; }
+    readonly System.Reflection.ConstructorInfo c; readonly int mods; internal Constructor(System.Reflection.ConstructorInfo c, int mods) { this.c = c; this.mods = mods; } public int getModifiers() => mods >= 0 ? mods : throw JRT.Trap("modifiers of a constructor of " + getName());
     public object newInstance(object[] a) {
         if (c == null) return new string(new char[0]);   // java.lang.String()
         foreach (var p in c.GetParameters()) if (p.ParameterType.IsPrimitive) throw JRT.Trap("reflective constructor with primitive parameters");
@@ -916,6 +938,7 @@ public sealed class Constructor : JavaObject {
     internal static java.lang.Class comparableClassFor(object x) => x is string || x != null && System.Attribute.IsDefined(x.GetType(), typeof(JavaSelfComparableAttribute), false) ? java.lang.Class.of(x.GetType()) : null;
 //@replace java.lang.NullPointerException#getExtendedNPEMessage()
     private string getExtendedNPEMessage() => null;
+//@replace java.lang.Class#getPackage() uses java.lang.Package
 //@replace java.lang.Class#getResource(java.lang.String) uses java.lang.ClassLoader#getResource(java.lang.String)
 //@replace java.lang.ClassLoader#getResource(java.lang.String) uses java.io.File#<init>(java.lang.String) java.io.File#toURI() java.net.URI#toURL()
 //@native java.lang.ClassLoader uses java.io.ByteArrayInputStream#<init>(byte[]) java.io.InputStream java.lang.Class java.net.URL

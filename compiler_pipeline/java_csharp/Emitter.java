@@ -512,7 +512,10 @@ final class Emitter {
         Type e = w.er(to);
         if (e.hasTag(TypeTag.CLASS) && w.isMapped(e.tsym) && !types.isSubtype(w.er(from), e) && !x.t.hasTag(TypeTag.BOT))
             return new Code("JRT.cast<" + name((ClassSymbol) e.tsym, false) + ">(" + x.s + ", " + stringIs(e) + ")", PRIMARY, e);
-        return assignable(x.t, e) && !x.t.hasTag(TypeTag.BOT) ? new Code(x.s, x.p, e.hasTag(TypeTag.CLASS) && w.isMapped(e.tsym) || objectLike(x.t) ? e : x.t) : cast(x, e);
+        if (!assignable(x.t, e) || x.t.hasTag(TypeTag.BOT)) return cast(x, e);
+        boolean wider = e.hasTag(TypeTag.CLASS) && w.isMapped(e.tsym) || objectLike(x.t);
+        // the cast may be what chooses an overload, so the code must have the type it claims
+        return wider && !cs(x.t).equals(cs(e)) ? cast(x, e) : new Code(x.s, x.p, wider ? e : x.t);
     }
     String stringIs(Type mapped) { return types.isSubtype(syms.stringType, mapped) ? "true" : "false"; }
     Code instanceOf(JCInstanceOf i) {
@@ -1416,7 +1419,7 @@ final class Emitter {
             StringBuilder b = new StringBuilder().append(w.isEnum(c) || isLocal(c) || !captures(c).isEmpty());
             for (Symbol s : c.members().getSymbols()) if (s instanceof MethodSymbol k && k.isConstructor()) {
                 StringJoiner ps = new StringJoiner(","); if (hasOuter(c)) ps.add(World.flat((ClassSymbol) c.type.getEnclosingType().tsym)); for (Type p : k.type.getParameterTypes()) ps.add(javaName(types.erasure(p)));
-                b.append(", ").append(quote(((k.flags() & Flags.PUBLIC) != 0 ? "p" : "-") + (w.reached.contains(k) ? "r" : "-") + ps));
+                b.append(", ").append(quote((k.flags() & 7) + (w.reached.contains(k) ? "r" : "-") + ps));
             }
             line(o, "[JavaConstructors(" + b + ")]");
         }

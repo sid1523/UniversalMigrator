@@ -83,13 +83,13 @@ class JavaCSharp(unittest.TestCase):
             java_csharp.migrate([source], self.root / 'out')
 
     def test_an_accepted_gap_stops_the_program_even_when_the_exception_is_swallowed(self):
-        source = self.write('Gap.java', 'public class Gap { public static void main(String[] a) { try { System.out.println(Gap.class.getPackage()); } catch (Throwable t) { System.out.println("hidden"); } } }')
+        source = self.write('Gap.java', 'public class Gap { public static void main(String[] a) { try { System.out.println(Gap.class.getMethods()); } catch (Throwable t) { System.out.println("hidden"); } } }')
         with self.assertRaises(JavaCSharpError):
             java_csharp.migrate([source], self.root / 'out', main='Gap')
-        migration = java_csharp.migrate([source], self.root / 'out', main='Gap', accept=['java.lang.Class#getPackage()'])
+        migration = java_csharp.migrate([source], self.root / 'out', main='Gap', accept=['java.lang.Class#getMethods()'])
         done = subprocess.run([str(java_csharp.build(migration))], capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 70)
-        self.assertIn('getPackage', done.stderr)
+        self.assertIn('getMethods', done.stderr)
 
     def test_command_line_writes_a_library_and_its_project(self):
         shutil.copyfile(CONFORMANCE / 'Basics.java', self.root / 'Basics.java')

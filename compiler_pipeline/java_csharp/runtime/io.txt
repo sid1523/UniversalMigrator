@@ -242,3 +242,35 @@ public class FileChannel : JavaObject {
         }
         return o.ToString();
     }
+//@allow java.net.URLEncoder java.net.URLDecoder java.net.UnknownHostException java.security.InvalidParameterException
+//@native java.net.InetAddress uses java.net.UnknownHostException#<init>(java.lang.String)
+/// <summary>Addresses and names as this machine's resolver gives them, IPv4 before IPv6 as Java prefers.</summary>
+public class InetAddress : JavaObject {
+    [JavaName("java.net.Inet4Address")] sealed class V4 : InetAddress { internal V4(string n, System.Net.IPAddress a) : base(n, a) { } }
+    [JavaName("java.net.Inet6Address")] sealed class V6 : InetAddress { internal V6(string n, System.Net.IPAddress a) : base(n, a) { } }
+    string host, canonical; readonly System.Net.IPAddress a; InetAddress(string n, System.Net.IPAddress a) { host = n; this.a = a; }
+    static InetAddress of(string n, System.Net.IPAddress a) => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? (InetAddress)new V4(n, a) : new V6(n, a);
+    public static InetAddress getLoopbackAddress() => of("localhost", System.Net.IPAddress.Loopback);
+    public static InetAddress getLocalHost() { string n = System.Net.Dns.GetHostName(); return n == "localhost" ? getLoopbackAddress() : of(n, resolve(n)[0]); }
+    // Java compares the bytes and leaves the scope out
+    static bool same(System.Net.IPAddress x, System.Net.IPAddress y) => System.Linq.Enumerable.SequenceEqual(x.GetAddressBytes(), y.GetAddressBytes());
+    static System.Net.IPAddress literal(string n) {
+        string s = n.StartsWith("[") ? n.EndsWith("]") ? n.Substring(1, n.Length - 2) : throw new UnknownHostException(n + ": invalid IPv6 address") : n;
+        if (s.IndexOf(':') >= 0) return (s.IndexOf('%') < 0 || long.TryParse(s.Substring(s.IndexOf('%') + 1), out _) ? true : throw JRT.Trap("an IPv6 scope given by name")) && System.Net.IPAddress.TryParse(s, out var x) ? !x.IsIPv4MappedToIPv6 ? x : throw JRT.Trap("an IPv4 address written as IPv6") : throw new UnknownHostException(n + ": invalid IPv6 address");
+        foreach (char c in s) if (c != '.' && (c < '0' || c > '9')) return null; var p = s.Split('.'); if (p.Length != 4) throw JRT.Trap("the host " + n);
+        foreach (var q in p) if (q.Length == 0 || q.Length > 3 || q.Length > 1 && q[0] == '0' || int.Parse(q) > 255) throw JRT.Trap("the host " + n); return System.Net.IPAddress.Parse(s);
+    }
+    static System.Net.IPAddress[] resolve(string n) {
+        try { var r = System.Net.Dns.GetHostAddresses(n); System.Net.IPAddress[] four = System.Array.FindAll(r, x => x.GetAddressBytes().Length == 4), six = System.Array.FindAll(r, x => x.GetAddressBytes().Length == 16); var o = new System.Net.IPAddress[four.Length + six.Length]; four.CopyTo(o, 0); six.CopyTo(o, four.Length); if (o.Length > 0) return o; }
+        catch (System.Net.Sockets.SocketException e) when (e.SocketErrorCode != System.Net.Sockets.SocketError.HostNotFound && e.SocketErrorCode != System.Net.Sockets.SocketError.NoData) { throw JRT.Trap("the resolver's error " + e.SocketErrorCode); } catch (System.Net.Sockets.SocketException) { }
+        throw new UnknownHostException("No such host is known (" + n + ")");
+    }
+    public static InetAddress[] getAllByName(string n) { if (string.IsNullOrEmpty(n)) return new[] { getLoopbackAddress() }; var x = literal(n); return x != null ? new[] { of(null, x) } : System.Array.ConvertAll(resolve(n), a => of(n, a)); }
+    public static InetAddress getByName(string n) => getAllByName(n)[0];
+    // a name counts only when it leads back to the address
+    string lookUp() { try { string n = System.Net.Dns.GetHostEntry(a).HostName; if (System.Array.Exists(resolve(n), x => same(x, a))) return n; } catch (System.Net.Sockets.SocketException) { } catch (UnknownHostException) { } return getHostAddress(); }
+    public virtual string getHostName() => host ?? (host = lookUp()); public virtual string getCanonicalHostName() => canonical ?? (canonical = lookUp()); public virtual sbyte[] getAddress() => JRT.bytes(a.GetAddressBytes());
+    public virtual string getHostAddress() { var b = a.GetAddressBytes(); if (b.Length == 4) return a.ToString(); var s = new string[8]; for (int i = 0; i < 8; i++) s[i] = (b[2 * i] << 8 | b[2 * i + 1]).ToString("x"); return string.Join(":", s) + (a.ScopeId == 0 ? "" : "%" + a.ScopeId); }
+    public virtual bool isLoopbackAddress() => System.Net.IPAddress.IsLoopback(a); public override string ToString() => host + "/" + getHostAddress(); public override bool Equals(object o) => o is InetAddress i && same(i.a, a);
+    public override int GetHashCode() { var b = a.GetAddressBytes(); int h = 0; for (int i = 0; i < b.Length; i += 4) h += b[i] << 24 | b[i + 1] << 16 | b[i + 2] << 8 | b[i + 3]; return h; }
+}

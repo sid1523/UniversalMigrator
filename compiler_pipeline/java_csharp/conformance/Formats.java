@@ -4,7 +4,16 @@ import java.text.*;
 import java.util.*;
 /** Number and message formats, buffers, properties and other text plumbing. */
 class Formats {
+    static void styles() {
+        java.util.Date d = new java.util.Date(1234567890123L); java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("America/New_York"));
+        for (int i = 0; i < 4; i++) { System.out.println(java.text.DateFormat.getDateInstance(i, java.util.Locale.US).format(d) + " | " + java.text.DateFormat.getTimeInstance(i, java.util.Locale.ENGLISH).format(d)); for (int j = 0; j < 4; j++) System.out.println(java.text.DateFormat.getDateTimeInstance(i, j, java.util.Locale.US).format(d) + " | " + ((java.text.SimpleDateFormat) java.text.DateFormat.getDateTimeInstance(i, j, java.util.Locale.US)).toPattern()); }
+        try { java.text.DateFormat.getDateInstance(4, java.util.Locale.US); } catch (IllegalArgumentException e) { System.out.println(e.getMessage()); }
+        for (java.util.Locale l : new java.util.Locale[]{java.util.Locale.US, java.util.Locale.UK, java.util.Locale.CANADA}) for (double v : new double[]{0, 1234.565, -12.5, 1e9}) System.out.println(java.text.NumberFormat.getCurrencyInstance(l).format(v) + " " + ((DecimalFormat) java.text.NumberFormat.getCurrencyInstance(l)).toPattern() + " " + new DecimalFormat("\u00a4\u00a4 #.0", new java.text.DecimalFormatSymbols(l)).format(v));
+        java.util.Locale.setDefault(java.util.Locale.US);
+        System.out.println(java.text.MessageFormat.format("{0,date} {0,time,short} {0,date,full} {1,number,currency} {1,number,percent} {1,choice,0#none|1#one|1<many {1}}", d, 2.5));
+    }
     public static void main(String[] args) throws Exception {
+        styles();
         String[] patterns = {"#.##", "#,##0.00", "0", "000.0", "0.###E0", "##0.#####E0", "#,###", "0.00%", "'#'0", "+0.0;-0.0", "#,##0.00;(#,##0.00)", "00.00\u2030", "#", ".00"};
         double[] values = {0, -0.0, 1, -1, 0.5, 1.5, 2.5, 0.125, 0.135, 1234.5678, -98765.4321, 1e10, 1e-5, 123456789012.0, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.MIN_VALUE, 1e300};
         for (String p : patterns) { DecimalFormat f = new DecimalFormat(p); StringBuilder b = new StringBuilder(p + " " + f.toPattern()); long h = 0; for (double v : values) { String s = f.format(v); h = h * 31 + s.hashCode(); if (Math.abs(v) < 1e6) b.append(' ').append(s); } System.out.println(b + " " + h + " " + f.format(1234567L) + " " + f.format(new BigDecimal("12345.678901234567890")) + " " + f.format(new BigInteger("123456789012345678901"))); }

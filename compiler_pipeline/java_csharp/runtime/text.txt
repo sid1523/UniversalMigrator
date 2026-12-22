@@ -21,9 +21,9 @@ public class ScopedMemoryAccess : JavaObject {
 }
 //@replace java.text.DecimalFormatSymbols#getInstance(java.util.Locale) uses java.text.DecimalFormatSymbols#<init>(java.util.Locale)
     public static DecimalFormatSymbols getInstance(java.util.Locale l) => new DecimalFormatSymbols(l);
-//@replace java.text.DecimalFormatSymbols#initialize(java.util.Locale) uses umig.English java.text.DecimalFormatSymbols#setZeroDigit(char) java.text.DecimalFormatSymbols#setGroupingSeparator(char) java.text.DecimalFormatSymbols#setDecimalSeparator(char) java.text.DecimalFormatSymbols#setPerMill(char) java.text.DecimalFormatSymbols#setPercent(char) java.text.DecimalFormatSymbols#setDigit(char) java.text.DecimalFormatSymbols#setPatternSeparator(char) java.text.DecimalFormatSymbols#setInfinity(java.lang.String) java.text.DecimalFormatSymbols#setNaN(java.lang.String) java.text.DecimalFormatSymbols#setMinusSign(char) java.text.DecimalFormatSymbols#setMonetaryDecimalSeparator(char) java.text.DecimalFormatSymbols#setMonetaryGroupingSeparator(char) java.text.DecimalFormatSymbols#setExponentSeparator(java.lang.String) java.text.DecimalFormatSymbols#setExponentialSymbol(char)
+//@replace java.text.DecimalFormatSymbols#initialize(java.util.Locale) uses java.text.DecimalFormatSymbols#locale umig.English java.text.DecimalFormatSymbols#setZeroDigit(char) java.text.DecimalFormatSymbols#setGroupingSeparator(char) java.text.DecimalFormatSymbols#setDecimalSeparator(char) java.text.DecimalFormatSymbols#setPerMill(char) java.text.DecimalFormatSymbols#setPercent(char) java.text.DecimalFormatSymbols#setDigit(char) java.text.DecimalFormatSymbols#setPatternSeparator(char) java.text.DecimalFormatSymbols#setInfinity(java.lang.String) java.text.DecimalFormatSymbols#setNaN(java.lang.String) java.text.DecimalFormatSymbols#setMinusSign(char) java.text.DecimalFormatSymbols#setMonetaryDecimalSeparator(char) java.text.DecimalFormatSymbols#setMonetaryGroupingSeparator(char) java.text.DecimalFormatSymbols#setExponentSeparator(java.lang.String) java.text.DecimalFormatSymbols#setExponentialSymbol(char)
     private void initialize(java.util.Locale l) {
-        JRT_English.Require(l, "number symbols"); setZeroDigit('0'); setGroupingSeparator(','); setDecimalSeparator('.'); setPerMill('\u2030'); setPercent('%'); setDigit('#'); setPatternSeparator(';');
+        _locale = l; JRT_English.Require(l, "number symbols"); setZeroDigit('0'); setGroupingSeparator(','); setDecimalSeparator('.'); setPerMill('\u2030'); setPercent('%'); setDigit('#'); setPatternSeparator(';');
         setInfinity("\u221e"); setNaN("NaN"); setMinusSign('-'); setMonetaryDecimalSeparator('.'); setMonetaryGroupingSeparator(','); setExponentSeparator("E"); setExponentialSymbol('E');
     }
 //@native umig.English uses java.util.Locale java.util.Locale#getLanguage() java.util.Locale#getCountry()
@@ -33,9 +33,56 @@ public static class JRT_English {
 }
 //@replace java.text.NumberFormat#getInstance(java.util.Locale,java.text.NumberFormat.Style,int) uses umig.English java.text.DecimalFormat#<init>(java.lang.String,java.text.DecimalFormatSymbols) java.text.DecimalFormatSymbols#<init>(java.util.Locale) java.text.NumberFormat#setMaximumFractionDigits(int) java.text.NumberFormat#setParseIntegerOnly(boolean) java.text.DecimalFormat#setDecimalSeparatorAlwaysShown(boolean)
     private static NumberFormat getInstance(java.util.Locale l, NumberFormat.Style style, int choice) {
-        JRT_English.Require(l, "number format"); if (choice != 0 && choice != 2 && choice != 4) throw JRT.Trap("currency and compact number formats");
-        var f = new DecimalFormat(choice == 2 ? "#,##0%" : "#,##0.###", new DecimalFormatSymbols(l)); if (choice == 4) { f.setMaximumFractionDigits(0); f.setDecimalSeparatorAlwaysShown(false); f.setParseIntegerOnly(true); } return f;
+        JRT_English.Require(l, "number format"); if (choice != 0 && choice != 1 && choice != 2 && choice != 4) throw JRT.Trap("compact number formats");
+        var f = new DecimalFormat(choice == 2 ? "#,##0%" : choice == 1 ? l.getCountry() == "US" || l.getCountry() == "GB" || l.getCountry() == "CA" || l.getCountry() == "AU" ? "\u00a4#,##0.00" : throw JRT.Trap("currency format for locale " + l) : "#,##0.###", new DecimalFormatSymbols(l)); if (choice == 4) { f.setMaximumFractionDigits(0); f.setDecimalSeparatorAlwaysShown(false); f.setParseIntegerOnly(true); } return f;
     }
+//@replace java.text.DecimalFormatSymbols#initializeCurrency(java.util.Locale) uses java.text.DecimalFormatSymbols#currencyInitialized java.text.DecimalFormatSymbols#currencySymbol java.text.DecimalFormatSymbols#intlCurrencySymbol java.util.Locale#getCountry()
+    private void initializeCurrency(java.util.Locale l) {
+        if (_currencyInitialized) return; string c = l.getCountry(); _intlCurrencySymbol = c == "" ? "XXX" : c == "US" ? "USD" : c == "GB" ? "GBP" : c == "CA" ? "CAD" : c == "AU" ? "AUD" : throw JRT.Trap("currency of " + l); _currencySymbol = c == "" ? "\u00a4" : c == "GB" ? "\u00a3" : "$"; _currencyInitialized = true;
+    }
+//@replace java.text.DateFormat#get(int,int,int,java.util.Locale) uses java.text.SimpleDateFormat#<init>(java.lang.String,java.util.Locale) java.util.Locale#getCountry() java.util.Locale#getLanguage() java.lang.IllegalArgumentException#<init>(java.lang.String)
+    private static DateFormat get(int time, int date, int which, java.util.Locale l) {
+        if ((which & 1) == 0) time = -1; else if (time < 0 || time > 3) throw new java.lang.IllegalArgumentException("Illegal time style " + time); if ((which & 2) == 0) date = -1; else if (date < 0 || date > 3) throw new java.lang.IllegalArgumentException("Illegal date style " + date);
+        if (l.getLanguage() != "en" || l.getCountry() != "" && l.getCountry() != "US") throw JRT.Trap("date style for locale " + l);
+        string t = time < 0 ? "" : new[] { "h:mm:ss a zzzz", "h:mm:ss a z", "h:mm:ss a", "h:mm a" }[time], d = date < 0 ? "" : new[] { "EEEE, MMMM d, y", "MMMM d, y", "MMM d, y", "M/d/yy" }[date];
+        return new SimpleDateFormat(time < 0 ? d : date < 0 ? t : d + (date < 2 ? " 'at' " : ", ") + t, l);
+    }
+//@allow java.util.PropertyResourceBundle java.util.ListResourceBundle sun.util.ResourceBundleEnumeration
+//@native java.util.ResourceBundle uses java.util.PropertyResourceBundle#<init>(java.io.Reader) java.io.StringReader#<init>(java.lang.String) java.util.MissingResourceException#<init>(java.lang.String,java.lang.String,java.lang.String) java.util.Locale#getDefault() java.util.Locale#getLanguage() java.util.Locale#getCountry() java.util.Locale#getVariant() java.util.Locale#getScript() java.util.Locale#toString() java.util.Locale#<init>(java.lang.String,java.lang.String,java.lang.String) java.util.Locale#ROOT java.util.HashSet#<init>() java.util.Set#add(java.lang.Object) java.util.Set#addAll(java.util.Collection) java.util.Set#contains(java.lang.Object) java.util.Enumeration#hasMoreElements() java.util.Enumeration#nextElement() java.lang.Class#newInstance() java.lang.ClassLoader java.lang.ClassNotFoundException
+/// <summary>Bundles from .properties resources and from classes, found by Java's default rules. A caller's own Control is not supported.</summary>
+public abstract class ResourceBundle : JavaObject {
+    static readonly System.Collections.Generic.Dictionary<string, ResourceBundle> cache = new System.Collections.Generic.Dictionary<string, ResourceBundle>();
+    public ResourceBundle parent; string bundle; Locale locale; Set names;
+    public abstract object handleGetObject(string k); public abstract Enumeration getKeys(); public virtual void setParent(ResourceBundle p) => parent = p; public virtual Locale getLocale() => locale; public virtual string getBaseBundleName() => bundle;
+    public string getString(string k) => (string)getObject(k); public string[] getStringArray(string k) => (string[])getObject(k);
+    public object getObject(string k) {
+        object o = handleGetObject(k) ?? parent?.getObject(k); if (o != null) return o; string c = JRT.javaName(GetType()); throw new MissingResourceException("Can't find resource for bundle " + c + ", key " + k, c, k);
+    }
+    public virtual bool containsKey(string k) => handleKeySet().contains(JRT.nonNull(k)) || parent != null && parent.containsKey(k);
+    public virtual Set keySet() { var r = new HashSet(); r.addAll(handleKeySet()); if (parent != null) r.addAll(parent.keySet()); return r; }
+    public virtual Set handleKeySet() { lock (this) { if (names == null) { var r = new HashSet(); for (var e = getKeys(); e.hasMoreElements();) { string k = (string)e.nextElement(); if (handleGetObject(k) != null) r.add(k); } names = r; } return names; } }
+    public static void clearCache() { lock (cache) cache.Clear(); } public static void clearCache(java.lang.ClassLoader l) { JRT.nonNull(l); clearCache(); }
+    public static ResourceBundle getBundle(string b) => getBundle(b, Locale.getDefault());
+    public static ResourceBundle getBundle(string b, Locale l, java.lang.ClassLoader from) { JRT.nonNull(from); return getBundle(b, l); }
+    public static ResourceBundle getBundle(string b, Locale l) {
+        JRT.nonNull(b); JRT.nonNull(l);
+        lock (cache) { var r = find(b, l); if (r == null || r.locale == Locale.ROOT && !l.Equals(Locale.ROOT)) { var d = Locale.getDefault(); if (!d.Equals(l)) r = find(b, d) ?? r; } return r ?? throw new MissingResourceException("Can't find bundle for base name " + b + ", locale " + l, b + "_" + l, ""); }
+    }
+    static ResourceBundle find(string b, Locale l) {
+        string g = l.getLanguage(), c = l.getCountry(), v = l.getVariant(); if (l.getScript() != "" || g == "zh" || g == "no" || g == "nb" || g == "nn" || v.IndexOf('_') >= 0) throw JRT.Trap("resource bundles for locale " + l);
+        ResourceBundle r = open(b, b, Locale.ROOT, null); string n = b + "_" + g;
+        if (g != "") r = open(b, n, new Locale(g, "", ""), r) ?? r; n += "_" + c; if (c != "") r = open(b, n, new Locale(g, c, ""), r) ?? r; if (v != "") r = open(b, n + "_" + v, l, r) ?? r; return r;
+    }
+    static ResourceBundle open(string b, string n, Locale l, ResourceBundle above) {
+        if (cache.TryGetValue(n, out var r)) return r; java.lang.Class k = null; try { k = java.lang.Class.forName(n); } catch (java.lang.ClassNotFoundException) { }
+        if (k != null) r = k.newInstance() as ResourceBundle ?? throw new java.lang.ClassCastException(k.getName() + " cannot be cast to ResourceBundle");
+        else using (var s = typeof(JRT).Assembly.GetManifestResourceStream(n.Replace('.', '/') + ".properties")) {
+            if (s == null) return null; var m = new System.IO.MemoryStream(); s.CopyTo(m); string text; try { text = new System.Text.UTF8Encoding(false, true).GetString(m.ToArray()); } catch (System.Text.DecoderFallbackException) { text = System.Text.Encoding.GetEncoding(28591).GetString(m.ToArray()); }
+            r = new PropertyResourceBundle(new java.io.StringReader(text));
+        }
+        r.bundle = b; r.locale = l; if (above != null) r.setParent(above); return cache[n] = r;
+    }
+}
 //@replace java.text.DecimalFormat#<init>() uses java.text.DecimalFormat#<init>(java.lang.String)
     public DecimalFormat() : this("#,##0.###") { }
 //@native java.security.SecureRandom uses java.util.Random java.util.Random#<init>(long) java.util.Random#next(int) java.util.Random#nextBytes(byte[]) java.util.Random#setSeed(long)

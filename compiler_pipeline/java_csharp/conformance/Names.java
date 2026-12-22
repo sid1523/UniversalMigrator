@@ -55,9 +55,31 @@ public class Names {
         for (java.nio.charset.Charset c : new java.nio.charset.Charset[]{java.nio.charset.StandardCharsets.UTF_8, java.nio.charset.StandardCharsets.ISO_8859_1, java.nio.charset.StandardCharsets.UTF_16, java.nio.charset.StandardCharsets.UTF_16LE, java.nio.charset.StandardCharsets.US_ASCII}) for (String s : new String[]{"", "a", "plain words", "\u00e9\u20ac", "\u20ac\u20ac\u20ac\u20ac", "\ud83d\ude00!"}) {
             java.nio.ByteBuffer b = c.encode(s); int n = b.capacity(), m = b.remaining(); java.nio.CharBuffer d = c.decode(b); System.out.println(c + " " + n + " " + m + " " + b.remaining() + " " + d.capacity() + " " + d.length() + " " + d.toString().equals(s));
         }
-        System.out.println(Derived.class.getModifiers() + " " + More.class.getModifiers() + " " + Names.class.getModifiers() + " " + int.class.getModifiers() + " " + String[].class.getModifiers() + " " + new Object() { }.getClass().getModifiers() + " " + Thread.State.class.getModifiers());
+        System.out.println(Derived.class.getModifiers() + " " + More.class.getModifiers() + " " + Names.class.getModifiers() + " " + int.class.getModifiers() + " " + String[].class.getModifiers() + " " + new Object() { }.getClass().getModifiers() + " " + java.util.concurrent.TimeUnit.class.getModifiers());
+    }
+    public static class Texts extends java.util.ListResourceBundle { public Texts() { } protected Object[][] getContents() { return new Object[][]{{"a", "one"}, {"b", new String[]{"x", "y"}}, {"n", 5}}; } }
+    public static class Texts_en extends java.util.ListResourceBundle { public Texts_en() { } protected Object[][] getContents() { return new Object[][]{{"a", "one in English"}}; } }
+    static class Built { private Built() { } protected Built(int a) { } Built(String s, int[] b) { } public Built(Built m) { } }
+    static void bundles() {
+        new Texts(); new Texts_en(); java.util.ResourceBundle b = java.util.ResourceBundle.getBundle("Names$Texts");
+        System.out.println(b.getString("a") + " " + b.getStringArray("b").length + " " + b.getObject("n") + " " + b.getLocale() + " " + b.getBaseBundleName() + " " + new java.util.TreeSet<>(b.keySet()) + " " + b.containsKey("n") + b.containsKey("z") + (b == java.util.ResourceBundle.getBundle("Names$Texts", java.util.Locale.GERMAN)));
+        for (String k : new String[]{"z", null}) try { b.getObject(k); } catch (RuntimeException e) { System.out.println(e.getClass() + " " + (k == null ? "" : e.getMessage())); }
+        for (java.util.Locale l : new java.util.Locale[]{java.util.Locale.US, new java.util.Locale("de", "DE", "x"), java.util.Locale.ROOT}) try { java.util.ResourceBundle.getBundle("no.such", l); } catch (java.util.MissingResourceException e) { System.out.println(e.getMessage() + "|" + e.getClassName() + "|" + e.getKey()); }
+        new Built(); new Built(1); new Built("", null); new Built(new Built());
+        java.util.Set<String> made = new java.util.TreeSet<>(); for (java.lang.reflect.Constructor<?> c : Built.class.getDeclaredConstructors()) { StringBuilder s = new StringBuilder(); for (Class<?> p : c.getParameterTypes()) s.append(p.getName()).append(' '); made.add(c.getModifiers() + " " + s); } System.out.println(made);
+        System.out.println(Built.class.getConstructors().length + " " + Runnable.class.getConstructors().length + " " + java.util.Map.Entry.class.getPackage().getName() + "|" + Built.class.getPackage().getName() + "| " + int[].class.getPackage());
+    }
+    static void web() throws Exception {
+        for (String s : new String[]{"a b+c", "\u00e9\u20ac/?&=", "\ud83d\ude00", "*-._~", ""}) { String e = java.net.URLEncoder.encode(s, "UTF-8"); System.out.println(e + " " + java.net.URLDecoder.decode(e, "UTF-8").equals(s) + " " + java.net.URLEncoder.encode(s, java.nio.charset.StandardCharsets.ISO_8859_1)); }
+        for (String s : new String[]{"%", "%4", "%zz", "%-1", "a%20b+c%C3"}) try { System.out.println(java.net.URLDecoder.decode(s, "UTF-8")); } catch (IllegalArgumentException e) { System.out.println(e.getMessage()); }
+        try { java.net.URLEncoder.encode("a", "nope"); } catch (java.io.UnsupportedEncodingException e) { System.out.println(e.getMessage()); }
+        java.net.InetAddress a = java.net.InetAddress.getByName("127.0.0.1"), b = java.net.InetAddress.getByName("::1"); System.out.println(a + " " + a.hashCode() + " " + b + " " + b.hashCode() + " " + a.getHostAddress() + " " + b.isLoopbackAddress() + a.equals(b) + " " + java.net.InetAddress.getLoopbackAddress() + " " + a.getClass().getName() + " " + java.net.InetAddress.getLocalHost().getHostName());
+        try { java.net.InetAddress.getByName("no-such-host.invalid"); } catch (java.net.UnknownHostException e) { System.out.println(e.getMessage()); }
+        try { System.getenv(null); } catch (NullPointerException e) { System.out.println("null name"); } System.out.println(Thread.currentThread().getContextClassLoader() == Names.class.getClassLoader());
+        java.util.Properties was = System.getProperties(), mine = new java.util.Properties(); mine.setProperty("k", "v"); System.setProperties(mine); System.out.println(System.getProperty("k") + System.getProperty("os.name")); System.setProperties(was); System.out.println(System.getProperty("k") + (System.getProperty("os.name") != null));
     }
     public static void main(String[] args) throws Exception {
+        bundles(); web();
         fields(); properties(); locales(); buffers();
         add("a").add("b").add(log.append("c").toString()).mark(add("d").count);
         none().mark(none().count + 1);
@@ -70,10 +92,10 @@ public class Names {
         System.out.println(new URL("file:/a/b#c").hashCode() + " " + new URL("file:/a/b").toURI() + " " + new URI("http://x.y/z?q").toURL());
         for (String n : new String[] {"java.lang.String", "java.lang.Object", "java.lang.Integer", "Names", "Names$Inner", "Names$Inner$Deep", "Names$Nope", "Nope", "System.DateTime", "no.such.Thing"}) if (!n.equals("Names$Nope")) System.out.println(find(n));
         System.out.println(int[][].class.getCanonicalName() + " " + Shape[].class.getCanonicalName() + " " + new Object() { }.getClass().getCanonicalName() + " " + Inner.Deep.class.getCanonicalName());
-        new Made(); new Made(1); new Made("", null); new Unmade(1); new Plain(); new Open(); new Names().new Outer();
+        new Built(); new Built(1); new Built("", null); new Unmade(1); new Plain(); new Open(); new Names().new Outer();
         for (boolean declared : new boolean[] {true, false}) {
-            for (Class<?> c : new Class<?>[] {Made.class, Unmade.class, Plain.class, Open.class, Outer.class, Shape.class}) System.out.println(constructor(declared, c));
-            System.out.println(constructor(declared, Made.class, int.class) + ", " + constructor(declared, Made.class, String.class, int[].class) + ", " + constructor(declared, Made.class, long.class) + ", " + constructor(declared, Outer.class, Names.class));
+            for (Class<?> c : new Class<?>[] {Built.class, Unmade.class, Plain.class, Open.class, Outer.class, Shape.class}) System.out.println(constructor(declared, c));
+            System.out.println(constructor(declared, Built.class, int.class) + ", " + constructor(declared, Built.class, String.class, int[].class) + ", " + constructor(declared, Built.class, long.class) + ", " + constructor(declared, Outer.class, Names.class));
         }
         for (String s : new String[] {"a/b//c/", "C:\\x/../y", "c:x", "C:", "/", "//host/share/f", "//host", "//h/", "a?b", "x:y", "a /b", "a ", "a<", "", "\\\\h\\s", ".", "a\tb", "C:/a:b", "a. /", "//h?/s"}) {
             try { java.nio.file.Path p = java.nio.file.Paths.get(s); System.out.println(p + " " + p.isAbsolute() + " " + new java.io.File(s).toPath().equals(p)); } catch (java.nio.file.InvalidPathException e) { System.out.println(e.getMessage() + " " + e.getIndex()); }

@@ -234,7 +234,7 @@ final class World {
     void reach(MethodSymbol m) {
         if (m.name.toString().matches("get(Declared)?Fields?") && flat((ClassSymbol) m.owner).equals("java.lang.Class")) listsFields = true;
         if (m.name.contentEquals("getModifiers") && flat((ClassSymbol) m.owner).equals("java.lang.Class")) readsModifiers = true;
-        if ((m.name.contentEquals("getConstructor") || m.name.contentEquals("newInstance") || m.name.contentEquals("getDeclaredConstructor")) && flat((ClassSymbol) m.owner).equals("java.lang.Class")) findsConstructors = true;
+        if (m.name.toString().matches("newInstance|get(Declared)?Constructors?") && flat((ClassSymbol) m.owner).equals("java.lang.Class")) findsConstructors = true;
         if (m.owner == syms.objectType.tsym || !reached.add(m)) return;
         ClassSymbol c = (ClassSymbol) m.owner;
         if (isInterface(c) && isVirtual(m)) { MethodSymbol r = interfaceRoot(m); if (r != m) { useClass((ClassSymbol) r.owner); reach(r); callVirtual(r); } }
