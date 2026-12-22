@@ -47,6 +47,7 @@ def download(entry, cache, *, max_bytes=100*1024*1024, opener=urlopen):
         if expected and digest!=expected: raise ValueError('archive checksum mismatch')
         with zipfile.ZipFile(tmp) as z:
             if not z.infolist(): raise ValueError('empty archive')
+        tmp.chmod(0o644)  # temporary files are owner-only; the offline container reads as another user
         tmp.replace(dest)
         return dest,digest
     finally:

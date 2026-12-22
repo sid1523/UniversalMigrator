@@ -1,5 +1,6 @@
 """Regressions for the corpus, semantic extraction and mapping validation."""
 from copy import deepcopy
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -152,6 +153,19 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(r['files'][0]['path'],'repo/main.py')
             z.write_bytes(b'corrupt')
             with self.assertRaisesRegex(ValueError,'unverified'): list(archive_entries(m,p))
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX file modes')
+    def test_downloaded_archives_are_readable_by_the_offline_container_user(self):
+        import io
+        import zipfile
+        from compiler_pipeline.corpus_archives import download
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, 'w') as z:
+            z.writestr('repo/main.py', 'print(1)')
+        with tempfile.TemporaryDirectory() as d:
+            path, _ = download({'repo': 'owner/repo', 'commit': 'a' * 40}, d,
+                               opener=lambda request, timeout: io.BytesIO(data.getvalue()))
+            self.assertEqual(path.stat().st_mode & 0o777, 0o644)
 
 
 @unittest.skipUnless(CLANG and Path('/usr/include/string.h').is_file(),'host Clang/libc required')
