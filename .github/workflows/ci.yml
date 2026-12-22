@@ -54,7 +54,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          python ci/changed_coverage.py ci-results/coverage.json "$BASE_SHA" --minimum 80 | tee -a "$GITHUB_STEP_SUMMARY"
+          python ci/changed_coverage.py ci-results/coverage.json "$BASE_SHA" --minimum 80 --skip compiler_pipeline/java_csharp/ | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Exercise separate offline suite containers
         env:
           UM_SUITE_DOCKER_IMAGE: umig-ci
@@ -113,10 +113,11 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          brew install llvm cmake ninja pkg-config json-c
+          brew install llvm lld cmake ninja pkg-config json-c
           LLVM_BIN="$(brew --prefix llvm)/bin"
-          echo "$LLVM_BIN" >> "$GITHUB_PATH"
-          export PATH="$LLVM_BIN:$PATH"
+          LLD_BIN="$(brew --prefix lld)/bin"
+          printf '%s\n' "$LLD_BIN" "$LLVM_BIN" >> "$GITHUB_PATH"
+          export PATH="$LLVM_BIN:$LLD_BIN:$PATH"
           for tool in clang clang++ gcc g++ dotnet javac java rustc cmake ninja node tsc; do
             command -v "$tool" >/dev/null || { echo "Required toolchain binary missing on macOS runner: $tool" >&2; exit 1; }
           done
@@ -124,14 +125,20 @@ jobs:
       - name: Windows full toolchain suite
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true  # a failing program must fail this step
           New-Item -ItemType Directory -Force ci-results | Out-Null
           gcc --version
           clang --version
           dotnet --version
           javac -version
-          python -m pytest -ra --junitxml=ci-results/windows.xml
+          Set-Content -Path "$env:TEMP\probe.rs" -Value 'fn main() {}'
+          rustc "$env:TEMP\probe.rs" -o "$env:TEMP\probe.exe"
+          python -m pytest -ra --junitxml=ci-results/windows.xml --cov=compiler_pipeline/java_csharp --cov-report=json:ci-results/coverage.json
           python ci/test_report.py ci-results/windows.xml --max-skips 35 --require-zero-tool-skips
+          if ($env:BASE_SHA) { python ci/changed_coverage.py ci-results/coverage.json $env:BASE_SHA --minimum 80 --only compiler_pipeline/java_csharp/ }
           python ci/uir_bounds.py
           python ci/uir_matrix.py --require-all -o ci-results/windows-uir-matrix.json
           $work = Join-Path $env:TEMP ("umig-wheel-" + [guid]::NewGuid().ToString("N"))

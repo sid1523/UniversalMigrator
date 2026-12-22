@@ -168,7 +168,8 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o644)
 
 
-@unittest.skipUnless(CLANG and Path('/usr/include/string.h').is_file(),'host Clang/libc required')
+@unittest.skipUnless(CLANG,'host Clang required')
+@unittest.skipUnless(Path('/usr/include/string.h').is_file(),'no /usr/include/string.h on this system')
 class MemoryCompatibilityTests(unittest.TestCase):
     def test_memory_compat_differential(self):
         from compiler_pipeline.memory_compat import generate

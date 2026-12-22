@@ -102,7 +102,7 @@ class Pass3(unittest.TestCase):
         harness='#include <stdio.h>\nunsigned calc(unsigned); int main(void){unsigned x;while(scanf("%u",&x)==1)printf("%u\\n",calc(x));return 0;}'
         for tool,ext,sources in [('clang','c',[a,b]),('clang++','cpp',[out/'src/migrated.cpp'])]:
             h=self.work/('h.'+ext); h.write_text(harness); subprocess.run([tool,*map(str,sources),str(h),'-o',str(self.work/ext)],check=True,timeout=10)
-        values=b'0 1 7 4294967295\n'; original,target=[subprocess.run([str(self.work/ext)],input=values,capture_output=True,timeout=5) for ext in ('c','cpp')]; self.assertEqual((original.returncode,original.stdout,original.stderr),(target.returncode,target.stdout,target.stderr)); self.assertEqual(original.stdout,b'1\n2\n8\n0\n')
+        values=b'0 1 7 4294967295\n'; original,target=[subprocess.run([str(self.work/ext)],input=values,capture_output=True,timeout=5) for ext in ('c','cpp')]; self.assertEqual((original.returncode,original.stdout,original.stderr),(target.returncode,target.stdout,target.stderr)); self.assertEqual(original.stdout.replace(b'\r\n',b'\n'),b'1\n2\n8\n0\n')
         a.write_text('changed')
         with self.assertRaisesRegex(ValueError,'snapshot changed'): propose(g,self.root,'target:CMakeLists.txt#a',{'language':'cpp'})
 

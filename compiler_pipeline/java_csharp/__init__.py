@@ -277,12 +277,16 @@ def compare(sources, destination, *, main, runs=({},), classpath=(), libraries=(
         extra = list(map(str, run.get("args", ())))
 
         def on_jvm(trace):
-            return subprocess.run([str(home / "bin" / "java"), "-Dfile.encoding=UTF-8", "-Xss16m", "-XX:+UseSerialGC", *_AGENT_EXPORTS, f"-javaagent:{tool / 'translator.jar'}={methods}|{trace}", "-cp", path, main, *extra], input=run.get("stdin", b""), capture_output=True, timeout=timeout)
+            return subprocess.run([str(home / "bin" / "java"), "-Dfile.encoding=UTF-8", "-Duser.language=en", "-Duser.country=US", "-Xss16m", "-XX:+UseSerialGC", *_AGENT_EXPORTS, f"-javaagent:{tool / 'translator.jar'}={methods}|{trace}", "-cp", path, main, *extra], input=run.get("stdin", b""), capture_output=True, timeout=timeout)
 
         java = on_jvm(java_trace)
         csharp = subprocess.run([str(program), *extra], input=run.get("stdin", b""), capture_output=True, timeout=timeout, env={**os.environ, "UMIG_TRACE_OUT": str(cs_trace)})
         same = java.returncode == csharp.returncode and java.stdout.replace(b"\r\n", b"\n") == csharp.stdout.replace(b"\r\n", b"\n")
         outcome["runs"].append({"output": "match" if same else "mismatch", "java_exit": java.returncode, "csharp_exit": csharp.returncode, "csharp_stderr": csharp.stderr.decode("utf-8", "replace")[-2000:]})
+        if not same:
+            left, right = (x.stdout.decode("utf-8", "replace").splitlines() for x in (java, csharp))
+            at = next((i for i, (a, b) in enumerate(zip(left, right)) if a != b), min(len(left), len(right)))
+            outcome["runs"][-1]["first_difference"] = {"line": at + 1, "java": "\n".join(left[at:at + 1]), "csharp": "\n".join(right[at:at + 1])}
         if not java_trace.is_file() or not cs_trace.is_file():
             raise JavaCSharpError("a traced run left no record", [java.stderr.decode("utf-8", "replace")[-2000:], csharp.stderr.decode("utf-8", "replace")[-2000:]])
         left, right, varying = _rows(java_trace), _rows(cs_trace), set()

@@ -142,7 +142,7 @@ class RepositoryTests(unittest.TestCase):
         work=Path(self.temp.name); c=work/'h.c'; cpp=work/'h.cpp'; c.write_text(harness); cpp.write_text(harness)
         original=work/'original'; target=work/'target'; subprocess.run(['clang','-std=c17',str(self.root/'a.c'),str(self.root/'b.c'),str(c),'-o',str(original)],check=True,timeout=15); subprocess.run(['clang++','-std=c++20',str(out/'src/migrated.cpp'),str(cpp),'-o',str(target)],check=True,timeout=15)
         payload=b'0 1 2 100 4294967295\n'; a=subprocess.run([str(original)],input=payload,capture_output=True,timeout=5); b=subprocess.run([str(target)],input=payload,capture_output=True,timeout=5)
-        self.assertEqual((a.returncode,a.stdout,a.stderr),(b.returncode,b.stdout,b.stderr)); self.assertEqual(a.stdout,b'1\n2\n3\n101\n0\n'); self.assertFalse(r['proof'])
+        self.assertEqual((a.returncode,a.stdout,a.stderr),(b.returncode,b.stdout,b.stderr)); self.assertEqual(a.stdout.replace(b'\r\n',b'\n'),b'1\n2\n3\n101\n0\n'); self.assertFalse(r['proof'])
 
     @unittest.skipUnless(shutil.which('clang') and sys.platform!='win32','bounded Clang inventory required')
     def test_import_real_compiler_evidence_and_reject_stale_header(self):

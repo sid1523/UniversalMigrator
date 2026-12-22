@@ -11,7 +11,7 @@ from compiler_pipeline.native_project import (
     profile_from_flags as profile_from_flags,
     write_cargo_project as write_cargo_project,
 )
-from compiler_pipeline.native_tools import _run, _tool as _tool
+from compiler_pipeline.native_tools import _run, _tool as _tool, sanitizer_libraries
 from compiler_pipeline.ownership_evidence import (
     AllocationFacts as AllocationFacts,
     analyze_ownership as analyze_ownership,
@@ -107,7 +107,7 @@ def native_verification_tool(language, flags, *, timeout=20):
                 continue
             exe.unlink(missing_ok=True)
             try:
-                result = _run([tool, *flags, str(source), '-o', str(exe)], cwd=tmp, timeout=timeout)
+                result = _run([tool, *flags, str(source), *sanitizer_libraries(tool, flags), '-o', str(exe)], cwd=tmp, timeout=timeout)
             except SemanticError as exc:
                 evidence.append({'tool': tool, 'status': 'execution_failed', 'detail': str(exc)})
                 continue
@@ -168,7 +168,7 @@ def differential_verify(source_code, target_code, source: SemanticProfile, targe
                 if cfg['returncode'] != 0 or _rust_pointer_width(p) not in cfg['stdout'].decode(errors='replace').splitlines():
                     cert['status']='ABI_MISMATCH'; cert['certificate_digest']=digest(cert); return cert
             version=_run([tool,'--version'],timeout=timeout)
-            r=_run([tool,*flags,str(f),'-o',str(exe)],cwd=tmp,timeout=max(20,timeout))
+            r=_run([tool,*flags,str(f),*sanitizer_libraries(tool,flags),'-o',str(exe)],cwd=tmp,timeout=max(20,timeout))
             cert['compiler_runs'][label]={'tool':tool,'version':version['stdout'].decode(errors='replace'),'flags':flags,'probes':probes,**_jsonrun(r)}
             if r['returncode']!=0: cert['status']='COMPILE_FAILED'; cert['certificate_digest']=digest(cert); return cert
         def evaluate_case(case):

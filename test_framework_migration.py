@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import random
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -22,7 +23,13 @@ def available(*modules):
 
 def pkg(name):
     tool=shutil.which('pkg-config')   # a .bat on Windows, which only its full path starts
-    return bool(tool) and subprocess.run([tool,'--exists',name]).returncode==0
+    if not tool or not shutil.which('gcc'): return False
+    flags=subprocess.run([tool,'--cflags','--libs',name],capture_output=True,text=True)
+    if flags.returncode: return False
+    # pkg-config may describe a library built for another compiler
+    with tempfile.TemporaryDirectory() as td:
+        source=Path(td)/'probe.c'; source.write_text('int probe(void){return 0;}\n')
+        return subprocess.run(['gcc','-shared','-fPIC',str(source),'-o',str(Path(td)/'probe.bin'),*shlex.split(flags.stdout)],capture_output=True).returncode==0
 
 
 def pyfunction(files):

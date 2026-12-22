@@ -24,6 +24,14 @@ def _tool(executable):
     return p
 
 
+def sanitizer_libraries(compiler, flags):
+    """System libraries that Clang's own sanitizer runtime needs when it links as Visual C++ does."""
+    if os.name!='nt' or 'clang' not in Path(compiler).name or not any(f.startswith('-fsanitize=') for f in flags): return []
+    try: machine=subprocess.run([compiler,'-dumpmachine'],capture_output=True,text=True,timeout=20).stdout.strip()
+    except (OSError,subprocess.SubprocessError): return []
+    return ['-lshell32','-ldbghelp','-lonecore'] if machine.endswith('-msvc') else []
+
+
 @lru_cache(maxsize=1)
 def rust_linker_available() -> bool:
     """Return True if rustc is on PATH and can compile+link a trivial executable."""
