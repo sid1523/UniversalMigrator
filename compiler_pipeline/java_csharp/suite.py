@@ -1,0 +1,284 @@
+"""Find JUnit 5 tests in Java sources and write a plain runner that works on the JVM and as C#."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+JUNIT = Path(__file__).resolve().parent / "junit"
+_NOISE = re.compile(r'"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])+\'|/\*.*?\*/|//[^\n]*', re.S)
+_CLASS = re.compile(r"((?:(?:public|abstract|final|static|protected|private)\s+)*)class\s+(\w+)\s*(?:<[^{]*?>)?\s*(?:extends\s+([\w.]+))?[^{]*\{")
+_METHOD = re.compile(r"((?:@\w+(?:\.\w+)*\s*(?:\([^()]*(?:\([^()]*\)[^()]*)*\))?\s*)+)((?:(?:public|protected|private|static|final|synchronized)\s+)*)(?:<[^>]*>\s*)?([\w.<>\[\]?, ]+?)\s+(\w+)\s*\(([^)]*)\)")
+_MARKS = {"Test": "test", "ParameterizedTest": "test", "BeforeEach": "before", "AfterEach": "after", "BeforeAll": "first", "AfterAll": "last"}
+
+
+@dataclass
+class _Method:
+    owner: "_Class"
+    name: str
+    kind: str
+    parameters: list[str]
+    disabled: bool
+    source: str | None
+    values: str | None
+
+
+@dataclass
+class _Class:
+    package: str
+    name: str
+    base: str | None
+    abstract: bool
+    disabled: bool
+    imports: list[str]
+    methods: list[_Method] = field(default_factory=list)
+
+    @property
+    def full(self):
+        return f"{self.package}.{self.name}" if self.package else self.name
+
+
+def _blank(text: str) -> str:
+    """The same text with comments and literals blanked, so that braces and annotations can be trusted."""
+    return _NOISE.sub(lambda m: (m.group(0)[0] + " " * (len(m.group(0)) - 2) + m.group(0)[-1]) if m.group(0)[0] in "\"'" else " " * len(m.group(0)), text)
+
+
+def _classes(path: Path) -> list[_Class]:
+    text = path.read_text(encoding="utf-8")
+    plain = _blank(text)
+    package = re.search(r"^\s*package\s+([\w.]+)\s*;", plain, re.M)
+    imports = re.findall(r"^\s*import\s+(?!static\b)[\w.*]+\s*;", plain, re.M)
+    found = []
+    for match in _CLASS.finditer(plain):
+        depth = plain.count("{", 0, match.start()) - plain.count("}", 0, match.start())
+        if depth:
+            continue   # nested classes hold helpers, not tests JUnit would find without @Nested
+        end, level = match.end(), 1
+        while level and end < len(plain):
+            level += {"{": 1, "}": -1}.get(plain[end], 0)
+            end += 1
+        head = plain[max(plain.rfind(";", 0, match.start()), plain.rfind("}", 0, match.start())) + 1:match.start()]
+        item = _Class(package.group(1) if package else "", match.group(2), match.group(3), "abstract" in match.group(1), "@Disabled" in head, imports)
+        for m in _METHOD.finditer(plain, match.end(), end):
+            if plain.count("{", match.end(), m.start()) != plain.count("}", match.end(), m.start()):
+                continue
+            marks = re.findall(r"@(?:\w+\.)*(\w+)", m.group(1))
+            kind = next((_MARKS[x] for x in marks if x in _MARKS), None)
+            if kind is None or "private" in m.group(2).split():   # JUnit does not run private methods
+                continue
+            annotations = text[m.start(1):m.end(1)]
+            source = re.search(r'@MethodSource\s*(?:\(\s*(?:value\s*=\s*)?"([^"]*)"\s*\))?', annotations)
+            values = re.search(r"@ValueSource\s*\(\s*\w+\s*=\s*(\{.*?\}|[^)]*)\s*\)", annotations, re.S)
+            parameters = [re.sub(r"\bfinal\s+|@\w+\s+", "", p).strip().rsplit(None, 1)[0].replace("...", "[]") for p in re.split(r",(?![^<]*>)", m.group(5)) if p.strip()]
+            item.methods.append(_Method(item, m.group(4), kind, parameters, "Disabled" in marks, (source.group(1) or m.group(4)).removesuffix("()") if source else None, values.group(1) if values else None))
+        found.append(item)
+    return found
+
+
+_BOXES = {"int": "Integer", "long": "Long", "double": "Double", "float": "Float", "byte": "Byte", "short": "Short", "char": "Character", "boolean": "Boolean"}
+
+
+def _qualified(name: str, owner: _Class) -> str:
+    """The parameter type as another file of the same package would write it."""
+    head = re.match(r"\w+", name).group(0)
+    full = next((i.split()[1].rstrip(";") for i in owner.imports if i.rstrip("; ").endswith("." + head)), None)
+    return full + name[len(head):] if full else name
+
+
+def _reachable_factories(tests, directory: Path) -> list[Path]:
+    """The tests, with copies of those whose ``@MethodSource`` methods are private.
+
+    JUnit calls such a method by reflection, the runner by name. A copy differs only in
+    ``private`` being blanked on that static method, and both sides run the copy.
+    """
+    tests = [Path(t) for t in tests]
+    names = {m.source.rpartition("#")[2] for t in tests for c in _classes(t) for m in c.methods if m.source}
+    if not names:
+        return tests
+    declared = re.compile(r"\bprivate(?=\s+(?:final\s+)?static\s+(?:final\s+)?(?:<[^>]*>\s*)?[\w.<>\[\]?, ]+?\s+(?:" + "|".join(map(re.escape, sorted(names))) + r")\s*\(\s*\))")
+    result = []
+    for number, path in enumerate(tests):
+        text = path.read_text(encoding="utf-8")
+        spans = [m.span() for m in declared.finditer(_blank(text))]
+        if spans:
+            for start, end in spans:
+                text = text[:start] + " " * (end - start) + text[end:]
+            path = directory / str(number) / path.name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        result.append(path)
+    return result
+
+
+def write_runner(tests, directory: Path) -> tuple[list[Path], int]:
+    """Write ``UmigTests`` and one helper per package; return the files and the number of test methods."""
+    known: dict[str, list[_Class]] = {}
+    for path in tests:
+        for item in _classes(Path(path)):
+            known.setdefault(item.name, []).append(item)
+    everything = [c for group in known.values() for c in group]
+
+    def parent(item):
+        options = known.get((item.base or "").rsplit(".", 1)[-1], [])
+        return next((c for c in options if c.package == item.package), options[0] if options else None)
+
+    calls: dict[str, list[str]] = {}
+    order, count = [], 0
+    for item in sorted(everything, key=lambda c: c.full):
+        if item.abstract:
+            continue
+        line, seen = [], set()
+        at = item
+        while at is not None:
+            line.insert(0, at)
+            at = parent(at)
+        members: dict[tuple, _Method] = {}
+        for level in line:
+            for m in level.methods:
+                members[(m.name, len(m.parameters))] = m   # the most derived annotated version
+        tests_here = [m for m in members.values() if m.kind == "test"]
+        if not tests_here:
+            continue
+
+        def hook(m, target):
+            name = f"h{len(calls.setdefault(m.owner.package, []))}"
+            receiver = m.owner.full if m.kind in ("first", "last") else f"(({m.owner.full}) {target})"
+            calls[m.owner.package].append(f"    public static void {name}(Object t) throws Throwable {{ {receiver}.{m.name}(); }}")
+            return f"{m.owner.package + '.' if m.owner.package else ''}UmigCalls.{name}(t)"
+
+        before = [hook(m, "t") for m in members.values() if m.kind == "before"]
+        after = [hook(m, "t") for m in members.values() if m.kind == "after"]
+        here = calls.setdefault(item.package, [])
+        create = f"n{len(here)}"
+        here.append(f"    public static Object {create}() throws Throwable {{ return new {item.full}(); }}")
+        create = f"{item.package + '.' if item.package else ''}UmigCalls.{create}()"
+        order += [f"        static_(() -> {{ Object t = null; {hook(m, 't')}; }});" for m in members.values() if m.kind == "first"]
+        for m in sorted(tests_here, key=lambda x: x.name):
+            if (m.name, len(m.parameters)) in seen:
+                continue
+            seen.add((m.name, len(m.parameters)))
+            count += 1
+            label = f"{item.full}#{m.name}"
+            if m.disabled or item.disabled:
+                order.append(f'        skip("{label}");')
+                continue
+            bodies = calls.setdefault(m.owner.package, [])
+            name = f"t{len(bodies)}"
+            casts = ", ".join(f"({_BOXES.get(p, _qualified(p, m.owner))}) a[{i}]" for i, p in enumerate(m.parameters))
+            bodies.append(f"    @SuppressWarnings(\"unchecked\") public static void {name}(Object t, Object[] a) throws Throwable {{ (({m.owner.full}) t).{m.name}({casts}); }}")
+            helper = f"{m.owner.package + '.' if m.owner.package else ''}UmigCalls"
+            if m.source:
+                owner, _, method = m.source.rpartition("#")
+                source = f"s{len(bodies)}"
+                bodies.append(f"    public static Object {source}() throws Throwable {{ return {owner or m.owner.full}.{method}(); }}")
+                data = f"rows({helper}.{source}())"
+            elif m.values is not None:
+                values = m.values.strip()
+                data = f"values(java.util.Arrays.asList({values[1:-1] if values.startswith('{') else values}))"
+            else:
+                data = "ONCE"
+            steps = "".join(f" {b};" for b in before)
+            finish = "".join(f" {a};" for a in after)
+            order.append(f"        test(\"{label}\", () -> {data}, a -> {{ Object t = {create};{steps} try {{ {helper}.{name}(t, a); }} finally {{{finish} }} }});")
+        order += [f"        static_(() -> {{ Object t = null; {hook(m, 't')}; }});" for m in members.values() if m.kind == "last"]
+
+    files = []
+    for package, bodies in calls.items():
+        path = directory.joinpath(*package.split("."), "UmigCalls.java")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text((f"package {package};\n" if package else "") + "/** Calls package-private tests. */\npublic class UmigCalls {\n" + "\n".join(bodies) + "\n}\n", encoding="utf-8")
+        files.append(path)
+    groups = [order[i:i + 100] for i in range(0, len(order), 100)]
+    runner = directory / "UmigTests.java"
+    runner.parent.mkdir(parents=True, exist_ok=True)
+    runner.write_text("""import java.util.*;
+import java.util.function.*;
+/** Runs every test and prints one line for each. Optional arguments select tests by the text in their names; {@code --from=N} starts at the N-th of them. */
+public class UmigTests {
+    interface Body { void run(Object[] a) throws Throwable; }
+    interface Step { void run() throws Throwable; }
+    interface Data { List<Object[]> get() throws Throwable; }
+    static final List<Object[]> ONCE = List.<Object[]>of(new Object[0]);
+    static String[] only;
+    static int passed, failed, skipped, from, index;
+    static boolean chosen(String name) { return (only.length == 0 || Arrays.stream(only).anyMatch(name::contains)) && index++ >= from; }
+    static void skip(String name) { if (chosen(name)) { skipped++; System.out.println("SKIP " + name); System.out.flush(); } }
+    static List<Object[]> rows(Object s) {
+        List<Object[]> r = new ArrayList<>();
+        java.util.stream.Stream<?> all = s instanceof java.util.stream.Stream<?> t ? t : s instanceof Collection<?> c ? c.stream() : Arrays.stream((Object[]) s);
+        all.forEach(x -> r.add(x instanceof org.junit.jupiter.params.provider.Arguments a ? a.get() : new Object[] {x}));
+        return r;
+    }
+    static List<Object[]> values(List<?> v) { List<Object[]> r = new ArrayList<>(); for (Object x : v) r.add(new Object[] {x}); return r; }
+    static void static_(Step s) { try { s.run(); } catch (Throwable t) { System.out.println("SETUP " + t.getClass().getName()); } }
+    static void test(String name, Data data, Body body) {
+        if (!chosen(name)) return;
+        int n = 0, ran = 0;
+        try {
+            for (Object[] a : data.get()) { n++; try { body.run(a); ran++; } catch (org.opentest4j.TestAbortedException e) { } }
+            if (ran == 0) { skipped++; System.out.println("SKIP " + name); } else { passed++; System.out.println("PASS " + name + (n == 1 ? "" : " x" + ran + " of " + n)); }
+        }
+        catch (Throwable e) { failed++; System.out.println("FAIL " + name + " case " + n + " " + e.getClass().getName()); System.err.println(name + ": " + e); }
+        System.out.flush();
+    }
+    public static void main(String[] args) {
+        only = args;
+        if (args.length > 0 && args[0].startsWith("--from=")) { from = Integer.parseInt(args[0].substring(7)); only = Arrays.copyOfRange(args, 1, args.length); }
+""" + "".join(f"        part{i}();\n" for i in range(len(groups))) + '        System.out.println("TOTAL " + passed + " passed, " + failed + " failed, " + skipped + " skipped");\n    }\n'
+        + "".join(f"    static void part{i}() {{\n" + "\n".join(g) + "\n    }\n" for i, g in enumerate(groups)) + "}\n", encoding="utf-8")
+    return [runner, *files], count
+
+
+def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept=(), resources=None, directory=None, timeout=1200) -> dict:
+    """Run JUnit tests on the JVM and, migrated together with the code they test, as C#.
+
+    ``resources`` maps names to files for ``getResource``; tests run in ``directory``.
+    A test is ``same`` when both sides report the same result for the same number of cases.
+    """
+    from . import JavaCSharpError, build, migrate, toolchain
+
+    home, _, _ = toolchain()
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    tests = _reachable_factories(tests, destination / "opened")
+    runner, count = write_runner(tests, destination / "runner")
+    if not count:
+        raise JavaCSharpError("no JUnit tests found")
+    extra = [*libraries, *tests, *sorted(JUNIT.rglob("*.java")), *runner]
+    classes = destination / "java"
+    shutil.rmtree(classes, ignore_errors=True)
+    classes.mkdir()
+    listing = destination / "sources.txt"
+    listing.write_text("\n".join('"' + str(Path(p).resolve()).replace("\\", "/") + '"' for p in [*sources, *extra]), encoding="utf-8")
+    path = os.pathsep.join([str(classes.resolve()), *(str(Path(c).resolve()) for c in classpath)])
+    done = subprocess.run([str(home / "bin" / "javac"), "-nowarn", "-proc:none", "-encoding", "UTF-8", "-cp", path, "-d", str(classes), f"@{listing}"], capture_output=True, text=True, timeout=timeout)
+    if done.returncode:
+        raise JavaCSharpError("the Java sources do not compile", [done.stderr[-3000:]])
+    program = build(migration := migrate(sources, destination / "csharp", main="UmigTests", libraries=extra, classpath=classpath, accept=accept, resources=resources, timeout=timeout), timeout=timeout)
+    for name, resource in (resources or {}).items():
+        (classes / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(resource, classes / name)
+
+    def results(command, order=()) -> dict[str, str]:
+        """One line per test. With ``order``, a test that ends the program is recorded and the rest still run."""
+        found, start = {}, 0
+        while True:
+            ran = subprocess.run([*command, f"--from={start}"], capture_output=True, cwd=directory, timeout=timeout)
+            lines = [x for x in ran.stdout.decode("utf-8", "replace").replace("\r\n", "\n").splitlines() if x.startswith(("PASS ", "FAIL ", "SKIP "))]
+            found.update((line.split(" ")[1], line) for line in lines)
+            start += len(lines)
+            if ran.returncode == 0 or start >= len(order):
+                return found
+            reason = (ran.stderr.decode("utf-8", "replace").strip().splitlines() or ["no message"])[-1]
+            found[order[start]] = f"STOP {order[start]} exit {ran.returncode}: {reason[:500]}"
+            start += 1
+
+    java = results([str(home / "bin" / "java"), "-Xmx600m", "-XX:+UseSerialGC", "-Dfile.encoding=UTF-8", "-cp", path, "UmigTests"])
+    csharp = results([str(program.resolve())], list(java))
+    different = {name: {"java": line, "csharp": csharp.get(name, "did not run")} for name, line in java.items() if csharp.get(name) != line}
+    if not java:
+        raise JavaCSharpError("the tests did not run on the JVM")
+    return {"tests": len(java), "same": len(java) - len(different), "passed_on_jvm": sum(line.startswith("PASS") for line in java.values()), "different": different, "migration": migration.report}

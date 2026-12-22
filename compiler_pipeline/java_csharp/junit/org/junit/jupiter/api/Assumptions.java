@@ -1,0 +1,6 @@
+package org.junit.jupiter.api;
+import java.util.function.*;
+public class Assumptions {
+    public static void assumeTrue(boolean c) { assumeTrue(c, ""); } public static void assumeTrue(boolean c, String m) { if (!c) throw new org.opentest4j.TestAbortedException(m); } public static void assumeTrue(BooleanSupplier c) { assumeTrue(c.getAsBoolean()); }
+    public static void assumeFalse(boolean c) { assumeTrue(!c); } public static void assumeFalse(boolean c, String m) { assumeTrue(!c, m); }
+}

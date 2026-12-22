@@ -1,0 +1,281 @@
+"""Whole-program Java to C# migration built on javac's attributed trees.
+
+User code and every reachable JDK member are translated from source by the same
+engine; ``runtime/`` holds the hand-written C# that replaces native members.
+Anything without a translation is a hard error in user code and a loud trap in
+runtime code. Nothing is guessed.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+import zipfile
+
+HERE = Path(__file__).resolve().parent
+_PACKAGES = ("api", "code", "comp", "file", "main", "parser", "tree", "util")
+_EXPORTS = [flag for name in _PACKAGES for flag in ("--add-exports", f"jdk.compiler/com.sun.tools.javac.{name}=ALL-UNNAMED")]
+_MODULES = ("java.base", "java.desktop", "java.logging", "java.sql", "java.xml")   # sources the translator can read
+_AGENT_EXPORTS = ["--add-exports", "java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED"]
+_JVM = ["-Xss16m", "-Xshare:auto", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1"]
+_CSC_FLAGS = ["-nologo", "-langversion:latest", "-platform:x64", "-optimize+", "-debug-", "-warn:0", "-nullable:disable"]
+
+
+_PROJECT = """<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>{kind}</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CS0108;CS0114;CS0162;CS0164;CS0168;CS0219;CS0649;CS1591</NoWarn>
+  </PropertyGroup>
+</Project>
+"""
+
+
+class JavaCSharpError(RuntimeError):
+    """The migration could not be carried out; ``details`` lists every reason."""
+
+    def __init__(self, message, details=()):
+        super().__init__(message + ("" if not details else ":\n  " + "\n  ".join(details)))
+        self.details = list(details)
+
+
+@dataclass
+class Migration:
+    directory: Path
+    report: dict
+    files: list[Path] = field(default_factory=list)
+    resources: dict[str, Path] = field(default_factory=dict)   # what getResourceAsStream finds
+
+
+def cache_root() -> Path:
+    base = os.environ.get("UMIG_CACHE") or Path(tempfile.gettempdir()) / "umig-java-csharp"
+    return Path(base)
+
+
+def _jdk() -> tuple[Path, str]:
+    javac = shutil.which("javac")
+    if not javac:
+        raise JavaCSharpError("JDK 17 with lib/src.zip is required (javac is not on PATH)")
+    home = Path(javac).resolve().parent.parent
+    version = subprocess.run([str(home / "bin" / "java"), "-version"], capture_output=True, text=True, timeout=60).stderr.split("\n")[0]
+    if '"17' not in version:
+        raise JavaCSharpError(f"JDK 17 is required, found {version}")
+    if not (home / "lib" / "src.zip").is_file():
+        raise JavaCSharpError(f"{home} has no lib/src.zip; install the JDK sources")
+    return home, version
+
+
+def _publish(build, target: Path) -> Path:
+    """Build a cache directory once, tolerating concurrent builders."""
+    if target.is_dir():
+        return target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=target.name + "-", dir=target.parent))
+    try:
+        build(work)
+        try:
+            work.rename(target)
+        except OSError:
+            if not target.is_dir():
+                raise
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return target
+
+
+def toolchain() -> tuple[Path, Path, Path]:
+    """Return (jdk home, compiled translator, directory with one source archive per JDK module)."""
+    home, version = _jdk()
+    sources = sorted(HERE.glob("*.java"))
+    digest = hashlib.sha256(b"jar-2 " + version.encode())
+    for source in sources:
+        digest.update(source.read_bytes())
+
+    def compile_tool(work):
+        done = subprocess.run([str(home / "bin" / "javac"), *_EXPORTS, *_AGENT_EXPORTS, "-nowarn", "-d", str(work), *map(str, sources)], capture_output=True, text=True, timeout=180)
+        if done.returncode:
+            raise JavaCSharpError("translator does not compile", [done.stderr[-4000:]])
+        classes = list(work.glob("*.class"))
+        with zipfile.ZipFile(work / "translator.jar", "w") as jar:   # class data sharing only covers jars
+            jar.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nPremain-Class: TraceAgent\n\n")
+            for item in classes:
+                jar.write(item, item.name)
+                item.unlink()
+
+    def extract(work):
+        with zipfile.ZipFile(home / "lib" / "src.zip") as archive:
+            names = archive.namelist()
+            for module in _MODULES:
+                with zipfile.ZipFile(work / f"{module}.jar", "w", zipfile.ZIP_DEFLATED) as out:   # one archive: javac probes loose files far more slowly
+                    for name in names:
+                        if name.startswith(module + "/") and name.endswith(".java"):
+                            out.writestr(name[len(module) + 1:], archive.read(name))
+
+    root = cache_root()
+    tool = _publish(compile_tool, root / ("tool-" + digest.hexdigest()[:16]))
+    for old in root.glob("tool-*"):   # earlier engine versions; a week leaves running migrations alone
+        if old != tool and time.time() - old.stat().st_mtime > 7 * 86400:
+            shutil.rmtree(old, ignore_errors=True)
+    jdk = _publish(extract, root / ("jdksrc-" + hashlib.sha256(" ".join([version, *_MODULES]).encode()).hexdigest()[:16]))
+    return home, tool, jdk
+
+
+def csc() -> list[str] | None:
+    """Locate a Roslyn compiler that targets the installed .NET Framework."""
+    configured = os.environ.get("UMIG_CSC")
+    if configured:
+        return [configured]
+    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
+        if base:
+            for found in sorted(Path(base).glob("Microsoft Visual Studio/*/*/MSBuild/Current/Bin/Roslyn/csc.exe"), reverse=True):
+                return [str(found)]
+    return None
+
+
+def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep=(), accept=(), resources=None, trace=False, timeout=300) -> Migration:
+    """Translate Java ``sources`` and their reachable runtime into C# under ``destination``.
+
+    ``accept`` names runtime members (``pkg.Class#member(params)``) whose loss the
+    caller agrees to; each becomes a loud trap and is listed in the report.
+    """
+    home, tool, jdk = toolchain()
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    lines = [f"jdk {jdk}", f"out {destination}", "classpath " + os.pathsep.join(map(str, classpath))]
+    lines += [f"override {p}" for p in sorted((HERE / "runtime").glob("*.txt"))]
+    lines += [f"source {Path(p).resolve()}" for p in sources] + [f"library {Path(p).resolve()}" for p in libraries]
+    lines += [f"accept {a}" for a in accept] + [f"keep {k}" for k in keep] + ([f"main {main}"] if main else []) + ([f"trace {destination / 'methods.txt'}"] if trace else [])
+    lines += [f"trail {t}" for t in os.environ.get("UMIG_TRAIL", "").split()]
+    report_path = destination / "report.json"
+    report_path.unlink(missing_ok=True)   # never read the report of an earlier run
+    for stale in ("src", "lib", "jdk"):
+        shutil.rmtree(destination / stale, ignore_errors=True)
+    request = destination / "request.txt"
+    request.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    archive = tool / "classes.jsa"   # javac's own classes, memory-mapped on later runs
+    sharing = [f"-XX:SharedArchiveFile={archive}"] if archive.is_file() else [f"-XX:ArchiveClassesAtExit={archive}"]
+    if not (archive.is_file() or shutil.disk_usage(tool).free > 200 << 20):   # writing the archive only saves start-up time
+        sharing = []
+    done = subprocess.run([str(home / "bin" / "java"), *_JVM, *sharing, *_EXPORTS, "-cp", str(tool / "translator.jar"), "Translator", str(request)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    if os.environ.get("UMIG_TRAIL") or os.environ.get("UMIG_PROFILE"):
+        print(done.stderr)
+    request.unlink()
+    if done.returncode not in (0, 1, 2) or not report_path.is_file():
+        raise JavaCSharpError("translator failed", [(done.stderr or done.stdout)[-3000:]])
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    if done.returncode or report["errors"]:
+        raise JavaCSharpError("migration rejected", report["errors"])
+    shutil.copyfile(HERE / "runtime" / "JRT.cs", destination / "JRT.cs")
+    files = [destination / "JRT.cs"] + [destination / f for f in report["files"]]
+    (destination / "Migrated.csproj").write_text(_PROJECT.format(kind="Exe" if main else "Library"), encoding="utf-8")
+    return Migration(destination, report, files, {name: Path(path).resolve() for name, path in (resources or {}).items()})
+
+
+def build(migration: Migration, *, output=None, library=False, timeout=300) -> Path:
+    """Compile the generated C#; any compiler error is raised, never ignored."""
+    compiler = csc()
+    if compiler is None:
+        raise JavaCSharpError("no C# compiler found; set UMIG_CSC to a Roslyn csc")
+    output = Path(output or migration.directory / ("migrated.dll" if library else "migrated.exe"))
+    for name, resource in migration.resources.items():   # for code that opens a resource by its address
+        copy = output.parent / "resources" / name
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(resource, copy)
+    response = migration.directory / "build.rsp"
+    response.write_text("\n".join([*_CSC_FLAGS, f'-out:"{output}"', "-target:" + ("library" if library else "exe"), *(f'-resource:"{path}","{name}"' for name, path in migration.resources.items()), *(f'"{f}"' for f in migration.files)]), encoding="utf-8")
+    done = subprocess.run([*compiler, "-noconfig", "-r:System.dll", "-r:System.Core.dll", f"@{response}"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    if done.returncode:
+        errors = [l.replace(str(migration.directory) + os.sep, "") for l in done.stdout.splitlines() if ": error " in l]
+        raise JavaCSharpError(f"generated C# does not compile ({len(errors)} errors)", errors[:60])
+    return output
+
+
+def _rows(path: Path) -> dict[str, tuple[int, str, str, list[list[str]]]]:
+    rows = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        name, calls, entered, left, first = line.split("\t")
+        rows[name] = (int(calls), entered, left, [pair.split(":") for pair in first.split(",") if pair])
+    return rows
+
+
+def compare(sources, destination, *, main, runs=({},), classpath=(), libraries=(), keep=(), accept=(), resources=None, timeout=300) -> dict:
+    """Run a program on the JVM and as C#, and compare output and every user method call.
+
+    ``runs`` holds ``{"args": [...], "stdin": bytes}`` items. Each user method gets the
+    repository's certificate level ``tested-only`` when it was called and every compared
+    call agreed on arguments, result and side effects, ``unverified`` when no run called
+    it, or ``mismatch``. ``culprits`` are mismatching methods that were given equal input.
+    """
+    home, tool, _ = toolchain()
+    destination = Path(destination)
+    migration = migrate(sources, destination, main=main, libraries=libraries, classpath=classpath, keep=keep, accept=accept, resources=resources, trace=True, timeout=timeout)
+    program = build(migration, timeout=timeout)
+    classes = destination / "java"
+    shutil.rmtree(classes, ignore_errors=True)
+    classes.mkdir()
+    listing = destination / "sources.txt"
+    listing.write_text("\n".join('"' + str(Path(p).resolve()).replace("\\", "/") + '"' for p in [*sources, *libraries]), encoding="utf-8")
+    path = os.pathsep.join([str(classes), *map(str, classpath)])
+    done = subprocess.run([str(home / "bin" / "javac"), "-nowarn", "-proc:none", "-encoding", "UTF-8", "-cp", path, "-d", str(classes), f"@{listing}"], capture_output=True, text=True, timeout=timeout)
+    if done.returncode:
+        raise JavaCSharpError("the Java sources do not compile", [done.stderr[-3000:]])
+    for name, resource in (resources or {}).items():
+        (classes / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(resource, classes / name)
+    methods = destination / "methods.txt"
+    names = [line[2:] for line in methods.read_text(encoding="utf-8").splitlines() if line.startswith("M ")]
+    functions = {name: {"status": "unverified", "calls": 0} for name in names}
+    outcome = {"status": "match", "runs": [], "functions": functions, "culprits": [], "migration": migration.report}
+    for number, run in enumerate(runs):
+        java_trace, cs_trace = destination / f"java-{number}.trace", destination / f"csharp-{number}.trace"
+        for stale in (java_trace, cs_trace):
+            stale.unlink(missing_ok=True)
+        extra = list(map(str, run.get("args", ())))
+
+        def on_jvm(trace):
+            return subprocess.run([str(home / "bin" / "java"), "-Dfile.encoding=UTF-8", "-Xss16m", "-XX:+UseSerialGC", *_AGENT_EXPORTS, f"-javaagent:{tool / 'translator.jar'}={methods}|{trace}", "-cp", path, main, *extra], input=run.get("stdin", b""), capture_output=True, timeout=timeout)
+
+        java = on_jvm(java_trace)
+        csharp = subprocess.run([str(program), *extra], input=run.get("stdin", b""), capture_output=True, timeout=timeout, env={**os.environ, "UMIG_TRACE_OUT": str(cs_trace)})
+        same = java.returncode == csharp.returncode and java.stdout.replace(b"\r\n", b"\n") == csharp.stdout.replace(b"\r\n", b"\n")
+        outcome["runs"].append({"output": "match" if same else "mismatch", "java_exit": java.returncode, "csharp_exit": csharp.returncode, "csharp_stderr": csharp.stderr.decode("utf-8", "replace")[-2000:]})
+        if not java_trace.is_file() or not cs_trace.is_file():
+            raise JavaCSharpError("a traced run left no record", [java.stderr.decode("utf-8", "replace")[-2000:], csharp.stderr.decode("utf-8", "replace")[-2000:]])
+        left, right, varying = _rows(java_trace), _rows(cs_trace), set()
+        if left != right:   # what differs between two Java runs (threads, clocks) proves nothing either way
+            again = destination / f"java-{number}-again.trace"
+            on_jvm(again)
+            second = _rows(again)
+            varying = {name for name in left.keys() | second.keys() if left.get(name) != second.get(name)}
+        for name in sorted(left.keys() | right.keys()):
+            a, b = left.get(name, (0, "", "", [])), right.get(name, (0, "", "", []))
+            entry = functions.setdefault(name, {"status": "unverified", "calls": 0})
+            entry["calls"] += a[0]
+            if a == b:
+                if entry["status"] == "unverified" and "detail" not in entry:
+                    entry["status"] = "tested-only"
+                continue
+            if name in varying:
+                if entry["status"] != "mismatch":
+                    entry.update(status="unverified", detail="differs between two Java runs")
+                continue
+            entry["status"] = "mismatch"
+            entry["detail"] = "called %d times in Java, %d in C#" % (a[0], b[0]) if a[0] != b[0] else "digests differ"
+            if any(x[0] == y[0] and x[1] != y[1] for x, y in zip(a[3], b[3])) and name not in outcome["culprits"]:
+                outcome["culprits"].append(name)
+        if not same:
+            outcome["status"] = "mismatch"
+    if any(f["status"] == "mismatch" for f in functions.values()):
+        outcome["status"] = "mismatch"
+    return outcome

@@ -24,6 +24,7 @@ _COMMAND_MODULES = {
     'cycle': 'compiler_pipeline.polyglot_cycle',
     'pyo3': 'pyo3_backend',
     'managed': 'managed_bridge',
+    'java-csharp': 'compiler_pipeline.java_csharp.cli',
     'analyze': 'compiler_pipeline.cli',
     'verify-ir': 'compiler_pipeline.lir_cli',
     'native': 'native_cli',

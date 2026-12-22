@@ -1,0 +1,35 @@
+name: Java to C#
+
+on:
+  schedule:
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: 'Random programs to compare, as FIRST:LAST'
+        required: false
+        default: '0:1000'
+
+permissions:
+  contents: read
+
+jobs:
+  differential:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -e . pytest
+      - name: Conformance programs, call by call
+        run: python -m pytest -ra test_java_csharp.py
+      - name: Random programs on the JVM and as C#
+        env:
+          SEEDS: ${{ inputs.seeds || '0:1000' }}
+        run: python migrator.py java-csharp --random $env:SEEDS --out build/random
