@@ -263,4 +263,13 @@ public class Assertions {
     /** Time limits depend on the machine, so only the action itself is checked. */
     public static void assertTimeout(java.time.Duration limit, Executable x) { try { x.execute(); } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new AssertionFailedError("" + t, t); } }
     public static <T> T assertTimeout(java.time.Duration limit, ThrowingSupplier<T> x) { try { return x.get(); } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new AssertionFailedError("" + t, t); } }
+    static boolean near(float[] e, float[] a, float d) { if (e == a) return true; if (e == null || a == null || e.length != a.length) return false; for (int i = 0; i < e.length; i++) if (Float.compare(e[i], a[i]) != 0 && !(Math.abs(e[i] - a[i]) <= d)) return false; return true; }
+    public static void assertArrayEquals(float[] e, float[] a, float d) { if (!near(e, a, d)) differ(Arrays.toString(e), Arrays.toString(a), null); }
+    public static void assertArrayEquals(float[] e, float[] a, float d, String m) { if (!near(e, a, d)) differ(Arrays.toString(e), Arrays.toString(a), m); }
+    static boolean near(double[] e, double[] a, double d) { if (e == a) return true; if (e == null || a == null || e.length != a.length) return false; for (int i = 0; i < e.length; i++) if (Double.compare(e[i], a[i]) != 0 && !(Math.abs(e[i] - a[i]) <= d)) return false; return true; }
+    public static void assertArrayEquals(double[] e, double[] a, double d) { if (!near(e, a, d)) differ(Arrays.toString(e), Arrays.toString(a), null); }
+    public static void assertArrayEquals(double[] e, double[] a, double d, String m) { if (!near(e, a, d)) differ(Arrays.toString(e), Arrays.toString(a), m); }
+    /** The time limit is not enforced; the run as a whole has one. */
+    public static void assertTimeoutPreemptively(java.time.Duration limit, Executable x) { assertTimeout(limit, x); }
+    public static <T> T assertTimeoutPreemptively(java.time.Duration limit, ThrowingSupplier<T> x) { return assertTimeout(limit, x); }
 }

@@ -12,7 +12,7 @@ JUNIT = Path(__file__).resolve().parent / "junit"
 _NOISE = re.compile(r'"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])+\'|/\*.*?\*/|//[^\n]*', re.S)
 _CLASS = re.compile(r"((?:(?:public|abstract|final|static|protected|private)\s+)*)class\s+(\w+)\s*(<(?:[^<>{]|<[^<>{]*>)*>)?\s*(?:extends\s+([\w.]+))?[^{]*\{")
 _METHOD = re.compile(r"((?:@\w+(?:\.\w+)*\s*(?:\([^()]*(?:\([^()]*\)[^()]*)*\))?\s*)+)((?:(?:public|protected|private|static|final|synchronized)\s+)*)(?:<[^>]*>\s*)?([\w.<>\[\]?, ]+?)\s+(\w+)\s*\(([^)]*)\)")
-_MARKS = {"Test": "test", "ParameterizedTest": "test", "BeforeEach": "before", "AfterEach": "after", "BeforeAll": "first", "AfterAll": "last"}
+_MARKS = {"Test": "test", "ParameterizedTest": "test", "BeforeEach": "before", "AfterEach": "after", "BeforeAll": "first", "AfterAll": "last", "TestFactory": "dynamic"}
 
 
 @dataclass
@@ -24,6 +24,7 @@ class _Method:
     disabled: bool
     source: str | None
     values: str | None
+    defaults: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -35,11 +36,14 @@ class _Class:
     disabled: bool
     imports: list[str]
     generic: str = ""
+    outer: "_Class | None" = None
+    runs: bool = True
+    defaults: dict[str, str] = field(default_factory=dict)
     methods: list[_Method] = field(default_factory=list)
 
     @property
     def full(self):
-        return f"{self.package}.{self.name}" if self.package else self.name
+        return f"{self.outer.full}.{self.name}" if self.outer else f"{self.package}.{self.name}" if self.package else self.name
 
 
 def _blank(text: str) -> str:
@@ -47,22 +51,52 @@ def _blank(text: str) -> str:
     return _NOISE.sub(lambda m: (m.group(0)[0] + " " * (len(m.group(0)) - 2) + m.group(0)[-1]) if m.group(0)[0] in "\"'" else " " * len(m.group(0)), text)
 
 
-def _classes(path: Path) -> list[_Class]:
+_DYNAMIC = """    static void dynamic(Object s) throws Throwable {
+        Object[] all = s instanceof java.util.stream.Stream<?> t ? t.toArray() : s instanceof java.util.Collection<?> c ? c.toArray() : (Object[]) s;
+        for (Object x : all) ((org.junit.jupiter.api.DynamicTest) x).getExecutable().execute();
+    }"""
+
+
+def _constants(tests) -> dict[str, str]:
+    """String constants by name, for annotations that name one."""
+    return {name: value for t in tests for name, value in re.findall(r'\bString\s+(\w+)\s*=\s*"([^"\\]*)"\s*;', Path(t).read_text(encoding="utf-8"))}
+
+
+def _defaults(annotations: str) -> dict[str, str]:
+    """The locale and time zone that JUnit Pioneer's annotations set, as Java expressions."""
+    found = {}
+    if m := re.search(r"@DefaultTimeZone\s*\(\s*(?:value\s*=\s*)?([^()]+)\)", annotations):
+        found["zone"] = m.group(1).strip()
+    if m := re.search(r"@DefaultLocale\s*\(([^()]*)\)", annotations):
+        parts = dict(re.findall(r"(\w+)\s*=\s*([^,]+)", m.group(1)))
+        if "language" in parts:
+            found["locale"] = "new java.util.Locale(" + ", ".join(parts.get(k, '""').strip() for k in ("language", "country", "variant")) + ")"
+        else:
+            found["locale"] = f"java.util.Locale.forLanguageTag({parts.get('value', m.group(1)).strip()})"
+    return found
+
+
+def _classes(path: Path, constants=None) -> list[_Class]:
     text = path.read_text(encoding="utf-8")
     plain = _blank(text)
     package = re.search(r"^\s*package\s+([\w.]+)\s*;", plain, re.M)
     imports = re.findall(r"^\s*import\s+(?!static\b)[\w.*]+\s*;", plain, re.M)
-    found = []
+    constants = {**(constants or {}), **_constants([path])}   # a name in the same file comes first
+    found, spans = [], []
     for match in _CLASS.finditer(plain):
         depth = plain.count("{", 0, match.start()) - plain.count("}", 0, match.start())
-        if depth:
-            continue   # nested classes hold helpers, not tests JUnit would find without @Nested
+        around = [(c, e) for c, e in spans if e > match.start()]
+        if depth != len(around):
+            continue   # a class inside a method
         end, level = match.end(), 1
         while level and end < len(plain):
             level += {"{": 1, "}": -1}.get(plain[end], 0)
             end += 1
-        head = plain[max(plain.rfind(";", 0, match.start()), plain.rfind("}", 0, match.start())) + 1:match.start()]
-        item = _Class(package.group(1) if package else "", match.group(2), match.group(4), "abstract" in match.group(1), "@Disabled" in head, imports, match.group(3) or "")
+        start = max(plain.rfind(x, 0, match.start()) for x in ";{}") + 1
+        head, notes = plain[start:match.start()], text[start:match.start()]
+        item = _Class(package.group(1) if package else "", match.group(2), match.group(4), "abstract" in match.group(1), "@Disabled" in head, imports, match.group(3) or "",
+                      around[-1][0] if around else None, not around or "@Nested" in head and around[-1][0].runs, _defaults(notes) if "@Default" in head else {})
+        spans.append((item, end))
         for m in _METHOD.finditer(plain, match.end(), end):
             if plain.count("{", match.end(), m.start()) != plain.count("}", match.end(), m.start()):
                 continue
@@ -71,10 +105,11 @@ def _classes(path: Path) -> list[_Class]:
             if kind is None or "private" in m.group(2).split():   # JUnit does not run private methods
                 continue
             annotations = text[m.start(1):m.end(1)]
-            source = re.search(r'@MethodSource\s*(?:\(\s*(?:value\s*=\s*)?"([^"]*)"\s*\))?', annotations)
+            source = re.search(r'@MethodSource\s*(?:\(\s*(?:value\s*=\s*)?(?:"([^"]*)"|(?:\w+\.)*(\w+))\s*\))?', annotations)
+            named = source and (source.group(1) or constants.get(source.group(2), source.group(2)) or m.group(4))
             values = re.search(r"@ValueSource\s*\(\s*\w+\s*=\s*(\{.*?\}|[^)]*)\s*\)", annotations, re.S)
             parameters = [re.sub(r"\bfinal\s+|@\w+\s+", "", p).strip().rsplit(None, 1)[0].replace("...", "[]") for p in re.split(r",(?![^<]*>)", m.group(5)) if p.strip()]
-            item.methods.append(_Method(item, m.group(4), kind, parameters, "Disabled" in marks, (source.group(1) or m.group(4)).removesuffix("()") if source else None, values.group(1) if values else None))
+            item.methods.append(_Method(item, m.group(4), kind, parameters, "Disabled" in marks, named.removesuffix("()") if source else None, values.group(1) if values else None, _defaults(annotations)))
         found.append(item)
     return found
 
@@ -89,6 +124,11 @@ def _qualified(name: str, owner: _Class) -> str:
     return full + name[len(head):] if full else name
 
 
+def _spelled(code: str, owner: _Class) -> str:
+    """Code from an annotation or a type, with each class named so that another file finds it."""
+    return re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])+\'|(?<![\w.])[A-Z]\w*', lambda v: v.group(0) if v.group(0)[0] in "\"'" else _qualified(v.group(0), owner), code)
+
+
 def _reachable_factories(tests, directory: Path) -> list[Path]:
     """The tests, with copies of those whose ``@MethodSource`` methods are private.
 
@@ -96,7 +136,8 @@ def _reachable_factories(tests, directory: Path) -> list[Path]:
     ``private`` being blanked on that static method, and both sides run the copy.
     """
     tests = [Path(t) for t in tests]
-    names = {m.source.rpartition("#")[2] for t in tests for c in _classes(t) for m in c.methods if m.source}
+    constants = _constants(tests)
+    names = {m.source.rpartition("#")[2] for t in tests for c in _classes(t, constants) for m in c.methods if m.source}
     if not names:
         return tests
     declared = re.compile(r"\bprivate(?=\s+(?:final\s+)?static\s+(?:final\s+)?(?:<[^>]*>\s*)?[\w.<>\[\]?, ]+?\s+(?:" + "|".join(map(re.escape, sorted(names))) + r")\s*\(\s*\))")
@@ -117,8 +158,9 @@ def _reachable_factories(tests, directory: Path) -> list[Path]:
 def write_runner(tests, directory: Path) -> tuple[list[Path], int]:
     """Write ``UmigTests`` and one helper per package; return the files and the number of test methods."""
     known: dict[str, list[_Class]] = {}
+    constants = _constants(tests)
     for path in tests:
-        for item in _classes(Path(path)):
+        for item in _classes(Path(path), constants):
             known.setdefault(item.name, []).append(item)
     everything = [c for group in known.values() for c in group]
 
@@ -129,33 +171,45 @@ def write_runner(tests, directory: Path) -> tuple[list[Path], int]:
     calls: dict[str, list[str]] = {}
     order, count = [], 0
     for item in sorted(everything, key=lambda c: c.full):
-        if item.abstract:
+        if item.abstract or not item.runs:
             continue
-        line, seen = [], set()
-        at = item
-        while at is not None:
-            line.insert(0, at)
-            at = parent(at)
-        members: dict[tuple, _Method] = {}
-        for level in line:
-            for m in level.methods:
-                members[(m.name, len(m.parameters))] = m   # the most derived annotated version
-        tests_here = [m for m in members.values() if m.kind == "test"]
+
+        def members_of(at):
+            line, found = [], {}
+            while at is not None:
+                line.insert(0, at)
+                at = parent(at)
+            for level in line:
+                for m in level.methods:
+                    found[(m.name, len(m.parameters))] = m   # the most derived annotated version
+            return found
+
+        seen, members = set(), members_of(item)
+        tests_here = [m for m in members.values() if m.kind in ("test", "dynamic")]
         if not tests_here:
             continue
 
         def hook(m, target):
             name = f"h{len(calls.setdefault(m.owner.package, []))}"
-            receiver = m.owner.full if m.kind in ("first", "last") else f"(({m.owner.full}) {target})"
+            receiver = m.owner.full if m.kind in ("first", "last") else f"(({m.owner.full}) t)"
             calls[m.owner.package].append(f"    public static void {name}(Object t) throws Throwable {{ {receiver}.{m.name}(); }}")
-            return f"{m.owner.package + '.' if m.owner.package else ''}UmigCalls.{name}(t)"
+            return f"{m.owner.package + '.' if m.owner.package else ''}UmigCalls.{name}({target})"
 
-        before = [hook(m, "t") for m in members.values() if m.kind == "before"]
-        after = [hook(m, "t") for m in members.values() if m.kind == "after"]
+        # a @Nested class runs inside an instance of the class around it, whose hooks come first
+        chain = [item]
+        while chain[0].outer:
+            chain.insert(0, chain[0].outer)
+        create, before, after = "", [], []
         here = calls.setdefault(item.package, [])
-        create = f"n{len(here)}"
-        here.append(f"    public static Object {create}() throws Throwable {{ return new {item.full}(); }}")
-        create = f"{item.package + '.' if item.package else ''}UmigCalls.{create}()"
+        for depth, level in enumerate(chain):
+            target = "t" if level is item else f"t{depth}"
+            name = f"n{len(here)}"
+            made = f"(({level.outer.full}) o).new {level.name}()" if level.outer else f"new {level.full}()"
+            here.append(f"    public static Object {name}(Object o) throws Throwable {{ return {made}; }}")
+            create += f"Object {target} = {item.package + '.' if item.package else ''}UmigCalls.{name}({f't{depth - 1}' if depth else 'null'}); "
+            hooks = members_of(level).values()
+            before += [hook(m, target) for m in hooks if m.kind == "before"]
+            after[:0] = [hook(m, target) for m in hooks if m.kind == "after"]
         order += [f"        static_(() -> {{ Object t = null; {hook(m, 't')}; }});" for m in members.values() if m.kind == "first"]
         for m in sorted(tests_here, key=lambda x: x.name):
             if (m.name, len(m.parameters)) in seen:
@@ -163,13 +217,18 @@ def write_runner(tests, directory: Path) -> tuple[list[Path], int]:
             seen.add((m.name, len(m.parameters)))
             count += 1
             label = f"{item.full}#{m.name}"
-            if m.disabled or item.disabled:
+            if m.disabled or any(c.disabled for c in chain):
                 order.append(f'        skip("{label}");')
                 continue
             bodies = calls.setdefault(m.owner.package, [])
             name = f"t{len(bodies)}"
-            casts = ", ".join(f"({_BOXES.get(p, _qualified(p, m.owner))}) a[{i}]" for i, p in enumerate(m.parameters))
-            bodies.append(f"    @SuppressWarnings(\"unchecked\") public static {m.owner.generic + ' ' if m.owner.generic else ''}void {name}(Object t, Object[] a) throws Throwable {{ (({m.owner.full}) t).{m.name}({casts}); }}")
+            casts = ", ".join(f"({_BOXES.get(p, _spelled(p, m.owner))}) a[{i}]" for i, p in enumerate(m.parameters))
+            act = f"(({m.owner.full}) t).{m.name}({casts})"
+            if m.kind == "dynamic":
+                act = f"dynamic({act})"
+                if _DYNAMIC not in bodies:
+                    bodies.append(_DYNAMIC)
+            bodies.append(f"    @SuppressWarnings(\"unchecked\") public static {_spelled(m.owner.generic, m.owner) + ' ' if m.owner.generic else ''}void {name}(Object t, Object[] a) throws Throwable {{ {act}; }}")
             helper = f"{m.owner.package + '.' if m.owner.package else ''}UmigCalls"
             if m.source:
                 owner, _, method = m.source.rpartition("#")
@@ -178,12 +237,28 @@ def write_runner(tests, directory: Path) -> tuple[list[Path], int]:
                 data = f"rows({helper}.{source}())"
             elif m.values is not None:
                 values = m.values.strip()
-                data = f"values(java.util.Arrays.asList({values[1:-1] if values.startswith('{') else values}))"
+                values = values[1:-1] if values.startswith("{") else values
+                # a class or constant is named as the test's own file names it
+                values = _spelled(values, m.owner)
+                source = f"v{len(bodies)}"
+                bodies.append(f"    public static java.util.List<?> {source}() {{ return java.util.Arrays.asList({values}); }}")
+                data = f"values({helper}.{source}())"
             else:
                 data = "ONCE"
             steps = "".join(f" {b};" for b in before)
             finish = "".join(f" {a};" for a in after)
-            order.append(f"        test(\"{label}\", () -> {data}, a -> {{ Object t = {create};{steps} try {{ {helper}.{name}(t, a); }} finally {{{finish} }} }});")
+            body = f"{create}{steps.lstrip()} try {{ {helper}.{name}(t, a); }} finally {{{finish} }}".replace("  ", " ")
+            defaults = {k: v for c in chain for k, v in c.defaults.items()} | m.defaults
+            if defaults:
+                zone, spot = defaults.get("zone", ""), f"d{len(bodies)}"
+                sets = f"java.util.Locale.setDefault({defaults['locale']}); " if "locale" in defaults else ""
+                if zone:
+                    sets += f"java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone({_spelled(zone, m.owner)})); "
+                bodies.append(f"    public static void {spot}() {{ {sets}}}")
+                kept = ("java.util.Locale l_ = java.util.Locale.getDefault(); " if "locale" in defaults else "") + ("java.util.TimeZone z_ = java.util.TimeZone.getDefault(); " if zone else "")
+                back = (" java.util.Locale.setDefault(l_);" if "locale" in defaults else "") + (" java.util.TimeZone.setDefault(z_);" if zone else "")
+                body = f"{kept}try {{ {helper}.{spot}(); {body} }} finally {{{back} }}"
+            order.append(f"        test(\"{label}\", () -> {data}, a -> {{ {body} }});")
         order += [f"        static_(() -> {{ Object t = null; {hook(m, 't')}; }});" for m in members.values() if m.kind == "last"]
 
     files = []
@@ -277,7 +352,7 @@ def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept
             found[order[start]] = f"STOP {order[start]} exit {ran.returncode}: {reason[:500]}"
             start += 1
 
-    java = results([str(home / "bin" / "java"), "-Xmx600m", "-XX:+UseSerialGC", "-Dfile.encoding=UTF-8", "-cp", path, "UmigTests"])
+    java = results([str(home / "bin" / "java"), "-Xmx600m", "-XX:+UseSerialGC", "-Dfile.encoding=UTF-8", "-Duser.language=en", "-Duser.country=US", "-cp", path, "UmigTests"])
     csharp = results([str(program.resolve())], list(java))
     different = {name: {"java": line, "csharp": csharp.get(name, "did not run")} for name, line in java.items() if csharp.get(name) != line}
     if not java:

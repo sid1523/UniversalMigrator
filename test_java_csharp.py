@@ -109,8 +109,9 @@ public class Greeting {
 '''
         tests = '''package app;
 import static org.junit.jupiter.api.Assertions.*;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junitpioneer.jupiter.*;
 import org.junit.jupiter.params.provider.ValueSource;
 public class GreetingTest {
   @Test public void reads() throws Exception { assertEquals("hello", Greeting.read()); }
@@ -122,6 +123,16 @@ public class GreetingTest {
     assertEquals("hello", java.nio.file.Files.readAllLines(java.nio.file.Paths.get(u.toURI())).get(0));
   }
   @Test public void isWrong() { assertEquals(3, Greeting.half(8)); }
+  static final java.util.List<String> log = new java.util.ArrayList<>();
+  @BeforeEach public void outer() { log.clear(); log.add("outer"); }
+  @Nested class Inner {
+    @BeforeEach void inner() { log.add("inner"); }
+    @Test void hooksRunFromTheOutside() { assertEquals("[outer, inner]", log.toString()); }
+    @Nested class Deeper { @Test void seesBoth() { assertEquals(2, log.size()); } }
+  }
+  @TestFactory public java.util.List<DynamicTest> made() { return java.util.List.of(DynamicTest.dynamicTest("good", () -> assertEquals(1, Greeting.half(2))), DynamicTest.dynamicTest("bad", () -> Greeting.half(3))); }
+  @Test @DefaultLocale(language = "tr", country = "TR") @DefaultTimeZone("Asia/Tokyo") public void elsewhere() { assertEquals("\\u0130", "i".toUpperCase()); assertEquals("Asia/Tokyo", java.util.TimeZone.getDefault().getID()); }
+  @Test public void home() { assertEquals("I", "i".toUpperCase()); assertEquals("en_US", java.util.Locale.getDefault().toString()); }
 }
 '''
         for name, text in {'src/app/Greeting.java': greeting, 'src/app/word.txt': 'hello\n', 'test/app/GreetingTest.java': tests}.items():
@@ -130,7 +141,7 @@ public class GreetingTest {
         out = self.root / 'out'
         self.assertEqual(cli([str(self.root / 'src'), '--tests', str(self.root / 'test'), '--resources', str(self.root / 'src'), '--out', str(out)]), 0)
         result = json.loads((out / 'tests.json').read_text(encoding='utf-8'))
-        self.assertEqual((result['tests'], result['same'], result['passed_on_jvm']), (5, 5, 4))
+        self.assertEqual((result['tests'], result['same'], result['passed_on_jvm']), (10, 10, 8), result['different'])
 
     def test_random_programs_are_reproducible(self):
         self.assertEqual(program(7), program(7))
