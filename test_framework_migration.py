@@ -21,7 +21,8 @@ def available(*modules):
 
 
 def pkg(name):
-    return shutil.which('pkg-config') and subprocess.run(['pkg-config','--exists',name]).returncode==0
+    tool=shutil.which('pkg-config')   # a .bat on Windows, which only its full path starts
+    return bool(tool) and subprocess.run([tool,'--exists',name]).returncode==0
 
 
 def pyfunction(files):

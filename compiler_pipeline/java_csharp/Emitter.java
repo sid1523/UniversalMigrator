@@ -1401,6 +1401,14 @@ final class Emitter {
         }
         String mods = "public " + (ext ? "static " : abs ? "abstract " : (c.flags() & Flags.FINAL) != 0 ? "sealed " : "");
         for (Type t : types.interfaces(c.type)) if (t.tsym.flatName().contentEquals("java.lang.Comparable") && t.getTypeArguments().nonEmpty() && t.getTypeArguments().head.tsym == c && t.getTypeArguments().head.getTypeArguments().isEmpty()) line(o, "[JavaSelfComparable]");
+        if (w.findsConstructors) {
+            StringBuilder b = new StringBuilder().append(w.isEnum(c) || isLocal(c) || !captures(c).isEmpty());
+            for (Symbol s : c.members().getSymbols()) if (s instanceof MethodSymbol k && k.isConstructor()) {
+                StringJoiner ps = new StringJoiner(","); if (hasOuter(c)) ps.add(World.flat((ClassSymbol) c.type.getEnclosingType().tsym)); for (Type p : k.type.getParameterTypes()) ps.add(javaName(types.erasure(p)));
+                b.append(", ").append(quote(((k.flags() & Flags.PUBLIC) != 0 ? "p" : "-") + (w.reached.contains(k) ? "r" : "-") + ps));
+            }
+            line(o, "[JavaConstructors(" + b + ")]");
+        }
         if (w.listsFields && w.isUser(c)) {
             boolean[] hidden = {w.isEnum(c) || hasOuter(c) || !captures(c).isEmpty()}; StringBuilder b = new StringBuilder();
             new TreeScanner() { @Override public void visitAssert(JCAssert t) { hidden[0] = true; } @Override public void visitClassDef(JCClassDecl t) { if (t == d) super.visitClassDef(t); } }.scan(d);
@@ -1541,6 +1549,12 @@ final class Emitter {
         String str = s == null ? null : w.isInterface(s.owner) ? null : n.equals("length") ? "s.Length" : name((ClassSymbol) syms.stringType.tsym, false) + "." + id(w.methodName(s)) + "(s" + (i > 0 ? ", " : "") + actuals(s, m) + ")";
         if (s != null && str == null) str = name(c, true) + "." + id(w.methodName(s)) + "_default((" + name(c, false) + ")(object)s" + (i > 0 ? ", " : "") + a + ")";
         line(o, "public static " + cs(w.ret(m)) + " " + n + "(object self" + (f.isEmpty() ? "" : ", ") + f + ") => " + (str == null ? "" : "self is string s ? " + str + " : ") + other + ";");
+    }
+    /** What {@code Class.getName} gives for an erased type. */
+    String javaName(Type t) { return t.hasTag(TypeTag.ARRAY) ? typeDescriptor(t) : t.isPrimitive() ? t.toString() : World.flat((ClassSymbol) t.tsym); }
+    String typeDescriptor(Type t) {
+        if (t.hasTag(TypeTag.ARRAY)) return "[" + typeDescriptor(types.elemtype(t));
+        return switch (t.getTag()) { case INT -> "I"; case LONG -> "J"; case SHORT -> "S"; case BYTE -> "B"; case CHAR -> "C"; case BOOLEAN -> "Z"; case FLOAT -> "F"; case DOUBLE -> "D"; default -> "L" + World.flat((ClassSymbol) t.tsym) + ";"; };
     }
     void lambdaAdapter(ClassSymbol c, StringBuilder o) {
         MethodSymbol d = (MethodSymbol) types.findDescriptorSymbol(c), root = w.interfaceRoot(d); String ret = cs(w.ret(d));

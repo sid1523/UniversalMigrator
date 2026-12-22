@@ -8,6 +8,8 @@ using System.Threading;
 
 /// <summary>The Java fields of a class in source order: name, modifiers, C# name. Hidden when Java would also list fields that its compiler invents.</summary>
 [AttributeUsage(AttributeTargets.Class)] public sealed class JavaFieldsAttribute : Attribute { public readonly bool Hidden; public readonly string[] Fields; public JavaFieldsAttribute(bool hidden, params string[] fields) { Hidden = hidden; Fields = fields; } }
+/// <summary>The Java constructors of a class: "p" if public, "r" if translated, then the parameter types. Hidden when Java would add parameters of its own.</summary>
+[AttributeUsage(AttributeTargets.Class)] public sealed class JavaConstructorsAttribute : Attribute { public readonly bool Hidden; public readonly string[] All; public JavaConstructorsAttribute(bool hidden, params string[] all) { Hidden = hidden; All = all; } }
 /// <summary>Marks "class C implements Comparable&lt;C&gt;", which hash tables use to order colliding keys.</summary>
 [AttributeUsage(AttributeTargets.Class)] public sealed class JavaSelfComparableAttribute : Attribute { }
 

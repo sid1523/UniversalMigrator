@@ -230,9 +230,10 @@ final class World {
         for (ClassSymbol c : new ArrayList<>(lambdas)) if (c.isSubClass(m.owner, types)) reachImpl(m, c);
     }
     void reachImpl(MethodSymbol m, ClassSymbol c) { MethodSymbol i = impl(m, c); if (i != null) reach(i); }
-    boolean listsFields;   // some user code asks a class for its fields
+    boolean listsFields, findsConstructors;   // some code asks a class for its fields or for a constructor
     void reach(MethodSymbol m) {
         if (m.name.toString().startsWith("getDeclaredField") && flat((ClassSymbol) m.owner).equals("java.lang.Class")) listsFields = true;
+        if ((m.name.contentEquals("getConstructor") || m.name.contentEquals("getDeclaredConstructor")) && flat((ClassSymbol) m.owner).equals("java.lang.Class")) findsConstructors = true;
         if (m.owner == syms.objectType.tsym || !reached.add(m)) return;
         ClassSymbol c = (ClassSymbol) m.owner;
         if (isInterface(c) && isVirtual(m)) { MethodSymbol r = interfaceRoot(m); if (r != m) { useClass((ClassSymbol) r.owner); reach(r); callVirtual(r); } }

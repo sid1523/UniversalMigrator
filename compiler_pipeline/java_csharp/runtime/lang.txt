@@ -158,7 +158,7 @@ public class PrintStream : FilterOutputStream {
     public virtual PrintStream append(char c) { put(JRT.str(c)); return this; }
 }
 
-//@native java.lang.Class uses java.lang.ClassNotFoundException#<init>(java.lang.String) java.lang.reflect.Constructor java.lang.reflect.Field java.lang.NoSuchFieldException#<init>(java.lang.String) java.lang.ClassLoader java.lang.ClassCastException#<init>(java.lang.String)
+//@native java.lang.Class uses java.lang.NoSuchMethodException#<init>(java.lang.String) java.lang.ClassNotFoundException#<init>(java.lang.String) java.lang.reflect.Constructor java.lang.reflect.Field java.lang.NoSuchFieldException#<init>(java.lang.String) java.lang.ClassLoader java.lang.ClassCastException#<init>(java.lang.String)
 /// <summary>The part of java.lang.Class that does not need member reflection.</summary>
 public sealed class Class : JavaObject {
     static readonly global::System.Collections.Generic.Dictionary<global::System.Type, Class> all = new global::System.Collections.Generic.Dictionary<global::System.Type, Class>();
@@ -194,12 +194,19 @@ public sealed class Class : JavaObject {
     string resource(string n) { if (n.StartsWith("/")) return n.Substring(1); string p = getName(); int i = p.LastIndexOf('.'); return i < 0 ? n : p.Substring(0, i + 1).Replace('.', '/') + n; }
     public java.io.InputStream getResourceAsStream(string n) => getClassLoader().getResourceAsStream(resource(n));
     public static Class forName(string n, bool init, ClassLoader l) => forName(n);
-    public global::java.lang.reflect.Constructor getDeclaredConstructor(Class[] ps) {
-        if (type == typeof(string) && (ps == null || ps.Length == 0)) return new global::java.lang.reflect.Constructor(null);
-        var ts = global::System.Array.ConvertAll(ps ?? new Class[0], p => p.type); var c = type.GetConstructor(global::System.Reflection.BindingFlags.Instance | global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.NonPublic, null, ts, null);
+    public global::java.lang.reflect.Constructor getDeclaredConstructor(Class[] ps) => findConstructor(ps ?? new Class[0], false);
+    public global::java.lang.reflect.Constructor getConstructor(Class[] ps) => findConstructor(ps ?? new Class[0], true);
+    global::java.lang.reflect.Constructor findConstructor(Class[] ps, bool open) {
+        if (type == typeof(string) && ps.Length == 0) return new global::java.lang.reflect.Constructor(null);
+        // C# adds a constructor to a class that shows none, so Java's own list decides
+        var a = (JavaConstructorsAttribute)global::System.Attribute.GetCustomAttribute(type, typeof(JavaConstructorsAttribute), false); string want = string.Join(",", global::System.Array.ConvertAll(ps, p => p == null ? "null" : p.getName()));
+        if (a != null || type.IsInterface || type.IsArray || type.IsPrimitive) {
+            string found = a == null ? null : global::System.Array.Find(a.All, x => x.Substring(2) == want); if (a != null && a.Hidden || found != null && found[1] != 'r') throw JRT.Trap("constructor of " + getName() + " looked up by reflection");
+            if (found == null || open && found[0] != 'p') throw new NoSuchMethodException(getName() + ".<init>(" + want + ")");
+        }
+        var ts = global::System.Array.ConvertAll(ps, p => p.type); var c = type.GetConstructor(global::System.Reflection.BindingFlags.Instance | global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.NonPublic, null, ts, null);
         return c != null ? new global::java.lang.reflect.Constructor(c) : throw JRT.Trap("constructor of " + getName() + " looked up by reflection");
     }
-    public global::java.lang.reflect.Constructor getConstructor(Class[] ps) => getDeclaredConstructor(ps);
     public object newInstance() => global::System.Activator.CreateInstance(type);
     public ClassLoader getClassLoader() => ClassLoader.getSystemClassLoader();
     public string getTypeName() => type.IsArray ? of(type.GetElementType()).getTypeName() + "[]" : getName();

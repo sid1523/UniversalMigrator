@@ -9,6 +9,13 @@ public class Names {
     static Names none() { log.append('0'); return null; }
     static class Inner { class Deep { } }
     interface Shape { }
+    public static class Made { public Made() { } Made(int n) { } public Made(String s, int[] a) { } }
+    static class Unmade { Unmade(int n) { } }
+    static class Plain { }
+    public static class Open { }
+    static String constructor(boolean declared, Class<?> c, Class<?>... ps) {
+        try { return (declared ? c.getDeclaredConstructor(ps) : c.getConstructor(ps)).getParameterCount() + " found"; } catch (NoSuchMethodException e) { return "none " + e.getMessage(); }
+    }
     static String parse(URL base, String s) {
         try {
             URL u = new URL(base, s);
@@ -18,6 +25,7 @@ public class Names {
     static String find(String n) {
         try { Class<?> c = Class.forName(n); return c.getName() + " " + c.getCanonicalName() + " " + c.getSimpleName(); } catch (ClassNotFoundException e) { return "no " + e.getMessage(); }
     }
+    class Outer { }
     @SuppressWarnings("static-access")
     public static void main(String[] args) throws Exception {
         add("a").add("b").add(log.append("c").toString()).mark(add("d").count);
@@ -31,6 +39,11 @@ public class Names {
         System.out.println(new URL("file:/a/b#c").hashCode() + " " + new URL("file:/a/b").toURI() + " " + new URI("http://x.y/z?q").toURL());
         for (String n : new String[] {"java.lang.String", "java.lang.Object", "java.lang.Integer", "Names", "Names$Inner", "Names$Inner$Deep", "Names$Nope", "Nope", "System.DateTime", "no.such.Thing"}) if (!n.equals("Names$Nope")) System.out.println(find(n));
         System.out.println(int[][].class.getCanonicalName() + " " + Shape[].class.getCanonicalName() + " " + new Object() { }.getClass().getCanonicalName() + " " + Inner.Deep.class.getCanonicalName());
+        new Made(); new Made(1); new Made("", null); new Unmade(1); new Plain(); new Open(); new Names().new Outer();
+        for (boolean declared : new boolean[] {true, false}) {
+            for (Class<?> c : new Class<?>[] {Made.class, Unmade.class, Plain.class, Open.class, Outer.class, Shape.class}) System.out.println(constructor(declared, c));
+            System.out.println(constructor(declared, Made.class, int.class) + ", " + constructor(declared, Made.class, String.class, int[].class) + ", " + constructor(declared, Made.class, long.class) + ", " + constructor(declared, Outer.class, Names.class));
+        }
         System.out.println("[" + Class.forName("java.lang.String").getConstructor().newInstance() + "]");
     }
 }
