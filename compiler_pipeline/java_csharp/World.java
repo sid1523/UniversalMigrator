@@ -363,7 +363,7 @@ final class World {
     final Map<MethodSymbol, String> methodNames = new HashMap<>();
     /** C# has no overloads that differ only by types we map to object, so those get a suffix. */
     String methodName(MethodSymbol m) {
-        if (isPolymorphic(m)) return m.name + (m.type.getParameterTypes().size() < 2 && m.type.getReturnType().isPrimitive() && !m.type.getReturnType().hasTag(TypeTag.VOID) ? "_" + m.type.getReturnType() : "");
+        if (isPolymorphic(m)) return m.name + ((m.type.getParameterTypes().size() < 2 || m.name.toString().matches("get(Acquire|Volatile|Opaque)?")) && m.type.getReturnType().isPrimitive() && !m.type.getReturnType().hasTag(TypeTag.VOID) ? "_" + m.type.getReturnType() : "");
         String known = methodNames.get(m);
         if (known != null) return known;
         String name = m.name.toString(), result = null;

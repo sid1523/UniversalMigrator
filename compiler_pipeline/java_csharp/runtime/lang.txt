@@ -738,20 +738,28 @@ public sealed class Unsafe : JavaObject {
     public bool weakCompareAndSetInt(object o, long k, int a, int b) => compareAndSetInt(o, k, a, b); public bool weakCompareAndSetReference(object o, long k, object a, object b) => compareAndSetReference(o, k, a, b);
     public long allocateInstance(java.lang.Class c) => throw JRT.Trap("Unsafe.allocateInstance"); public void ensureClassInitialized(java.lang.Class c) => System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(c.type.TypeHandle);
 }
-//@native java.lang.invoke.MethodHandles uses java.lang.invoke.VarHandle java.lang.Class jdk.internal.misc.Unsafe
+//@native java.lang.invoke.MethodHandles uses java.lang.invoke.VarHandle java.lang.Class jdk.internal.misc.Unsafe java.nio.ByteOrder
 public static class MethodHandles {
     public static Lookup lookup() => new Lookup(); public static Lookup privateLookupIn(java.lang.Class c, Lookup l) => l; public static VarHandle arrayElementVarHandle(java.lang.Class c) => new VarHandle(-1, null);
+    public static VarHandle byteArrayViewVarHandle(java.lang.Class c, java.nio.ByteOrder order) { string n = c.getName(); if (n != "[J" && n != "[I") throw JRT.Trap("a byte array seen as " + n); return new VarHandle(n == "[J" ? 8 : 4, order == java.nio.ByteOrder.BIG_ENDIAN); }
     public sealed class Lookup : JavaObject {
         public VarHandle findVarHandle(java.lang.Class c, string n, java.lang.Class t) => new VarHandle(jdk.@internal.misc.Unsafe.getUnsafe().objectFieldOffset(c, n), null);
         public VarHandle findStaticVarHandle(java.lang.Class c, string n, java.lang.Class t) => throw JRT.Trap("static VarHandle " + c.getName() + "." + n);
     }
 }
-//@native java.lang.invoke.VarHandle uses jdk.internal.misc.Unsafe
+//@native java.lang.invoke.VarHandle uses jdk.internal.misc.Unsafe java.lang.IndexOutOfBoundsException#<init>(java.lang.String)
 /// <summary>Atomic access to fields and array elements. Plain and opaque modes are given volatile strength.</summary>
 public sealed class VarHandle : JavaObject {
     static readonly jdk.@internal.misc.Unsafe U = jdk.@internal.misc.Unsafe.getUnsafe(); readonly long k; internal VarHandle(long k, object unused) { this.k = k; }
     public static void fullFence() => System.Threading.Thread.MemoryBarrier(); public static void acquireFence() => fullFence(); public static void releaseFence() => fullFence(); public static void loadLoadFence() => fullFence(); public static void storeStoreFence() => fullFence();
     public VarHandle withInvokeExactBehavior() => this;
+    // A byte array seen as longs or ints: k is the width in bytes.
+    readonly bool view, big; internal VarHandle(int width, bool big) { k = width; view = true; this.big = big; }
+    int at(sbyte[] b, int i, int width) { if (!view || k != width) throw JRT.Trap("a VarHandle used with another type"); int n = b.Length - width + 1; if (i < 0 || i >= n) throw new java.lang.IndexOutOfBoundsException("Index " + i + " out of bounds for length " + n); return i; }
+    ulong read(sbyte[] b, int i, int width) { at(b, i, width); ulong v = 0; for (int j = 0; j < width; j++) v = v << 8 | (byte)b[big ? i + j : i + width - 1 - j]; return v; }
+    void write(sbyte[] b, int i, int width, ulong v) { at(b, i, width); for (int j = 0; j < width; j++) { b[big ? i + width - 1 - j : i + j] = (sbyte)(byte)v; v >>= 8; } }
+    public long get_long(sbyte[] b, int i) => (long)read(b, i, 8); public int get_int(sbyte[] b, int i) => (int)(uint)read(b, i, 4);
+    public void set(sbyte[] b, int i, long v) => write(b, i, 8, (ulong)v); public void set(sbyte[] b, int i, int v) => write(b, i, 4, (uint)v);
     public bool compareAndSet(object o, int a, int b) => U.compareAndSetInt(o, k, a, b); public bool compareAndSet(object o, long a, long b) => U.compareAndSetLong(o, k, a, b); public bool compareAndSet(object o, object a, object b) => U.compareAndSetReference(o, k, a, b); public bool compareAndSet(object[] o, int i, object a, object b) => U.compareAndSetReference(o, i, a, b);
     public bool weakCompareAndSet(object o, int a, int b) => compareAndSet(o, a, b); public bool weakCompareAndSet(object o, long a, long b) => compareAndSet(o, a, b); public bool weakCompareAndSet(object o, object a, object b) => compareAndSet(o, a, b); public bool weakCompareAndSet(object[] o, int i, object a, object b) => compareAndSet(o, i, a, b);
     public bool weakCompareAndSetPlain(object o, object a, object b) => compareAndSet(o, a, b); public bool weakCompareAndSetAcquire(object o, object a, object b) => compareAndSet(o, a, b); public bool weakCompareAndSetRelease(object o, object a, object b) => compareAndSet(o, a, b); public bool weakCompareAndSetRelease(object o, int a, int b) => compareAndSet(o, a, b);
