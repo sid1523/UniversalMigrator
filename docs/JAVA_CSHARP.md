@@ -48,20 +48,20 @@ Needs Windows, JDK 17 with `lib/src.zip`, and a Roslyn `csc` (Visual Studio or i
 
 ## Measured results
 
-22 December 2026, Windows 11, JDK 17.0.16, .NET Framework 4.8.
+Windows 11, JDK 17.0.16, .NET Framework 4.8. The four Commons test suites and the conformance programs were run on 23 December 2026, the other rows on 22 December.
 
 | Subject | Check | Result |
 | --- | --- | --- |
 | Apache Commons Codec 1.17.1 | its own JUnit tests, 973 results | 971 identical. The other 2 pass, but loop over 6 charsets instead of 173 |
 | | every call, 228.5 million | 376 methods agree, 379 not called, 16 differ (explained below) |
-| Apache Commons Lang 3.17.0 | its own JUnit tests, 4,369 results | 4,070 identical. 295 stop with the name of a member that is not translated (methods by reflection, object streams, other languages' dates). 4 look for a method name in the stack trace of an exception that was never thrown |
-| Apache Commons Text 1.12.0 | its own JUnit tests, 1,224 results | 1,212 identical. 8 need the JDK's data for other languages, 2 need a network address, 1 needs a script engine, and 1 that fills the memory was not run |
+| Apache Commons Lang 3.17.0 | its own JUnit tests, 4,369 results | 4,269 identical. 95 stop with the name of a member that is not translated (37 object streams, 12 contents of annotations, 7 dynamic proxies, and smaller ones). 4 look for a method name in the stack trace of an exception that was never thrown. In 1 the JVM skipped cases in the long run; on its own it gives the same count as C# |
+| Apache Commons Text 1.12.0 | its own JUnit tests, 1,224 results | 1,220 identical. 2 need a network address, 1 needs a script engine, and 1 that fills the memory was not run |
 | Apache Commons CLI 1.9.0 | its own JUnit tests, 498 results | 497 identical; the other needs object streams |
 | Jackson core 2.17.2 | 8,002 output lines | all identical |
 | | every call, 1.37 million | 525 methods agree, 1,839 not called, 0 differ |
 | ASM 9.6 | 4,002 output lines | all identical |
 | | every call, 11.8 million | 254 methods agree, 257 not called, 0 differ |
-| Conformance programs | 17 programs, 814 output lines | all identical |
+| Conformance programs | 21 programs, 5,277 output lines | all identical |
 | Random programs | seeds 1400–1949 and 5000–5699 | 1,250 of 1,250 identical |
 | Letter case | every code point from U+0000 to U+1FFFF | identical |
 
@@ -75,12 +75,12 @@ Codec needed one `--accept`: `java.lang.System#getProperties()`, used only by a 
 - **`Math.sin`, `exp`, `pow` and similar** come from .NET and can differ in the last digit.
 - **`StackOverflowError`** cannot be caught; .NET ends the process.
 - **Charsets:** UTF-8, UTF-16 (3 forms), US-ASCII and ISO-8859-1. Any other charset Java knows is a trap.
-- **Locales:** `Locale` itself is Java's. Numbers, dates and currencies are formatted in English only; another language is a trap. Turkish and Azeri letter case is supported; Lithuanian is a trap. A program starts in `en_US`.
+- **Locales:** `Locale` itself is Java's. Numbers and money are formatted as your JDK does for every locale it has. So are dates, with the Buddhist and Japanese calendars where Java uses them. A locale the JDK does not list is a trap for dates. Turkish and Azeri letter case is supported; Lithuanian is a trap. A program starts in `en_US`.
 - **Dates:** formats, time zones and their names come from tables taken from your JDK when the translator is built.
-- **Traps:** object streams (`ObjectOutputStream`), methods by reflection, annotations read by reflection, dynamic proxies, `asIntBuffer()` and similar views, `Path.hashCode`.
+- **Traps:** object streams (`ObjectOutputStream`), the contents of annotations read by reflection, dynamic proxies, `asIntBuffer()` and similar views, `Path.hashCode`.
 - **Stack traces:** an exception that was created but never thrown has no stack trace.
-- **Threads** are real, but parallel streams run in order, and `volatile long` and `double` are plain fields.
-- **Reflection** covers class names, interfaces, modifiers, constructors, arrays, and the fields of your own classes. What an access check might refuse is a trap.
+- **Threads** are real, but parallel streams run in order. Reads and writes of `volatile` fields keep Java's order.
+- **Reflection** covers class names, interfaces, modifiers, constructors, arrays, generic types, and the fields and methods of your own classes. A method handle can be made from such a method and turned into an interface with one method; other uses are a trap. What an access check might refuse is a trap.
 - **`line.separator`** is the one of the machine that runs the program.
 - **JUnit:** the bundled stand-in covers assertions, assumptions, parameterized, nested and dynamic tests, lifecycle methods, and a test's locale and time zone. `assertTimeout` does not measure time. A test that stays silent for 3 minutes, or four times the longest wait on the JVM, is stopped and counted as different.
 - **.NET Framework JIT:** it folds an inlined `x % 0` to `x` instead of throwing, so generated code tests for zero itself.
