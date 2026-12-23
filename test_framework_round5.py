@@ -70,7 +70,8 @@ class FrameworkRound5Tests(unittest.TestCase):
             for f in OPERATIONS[o]:
                 report=json.loads(gen(o,f,f)['migration-report.json']); self.assertEqual(report['operation'],o); self.assertTrue(report['preconditions'])
                 with self.assertRaises(Unsupported): lower(f,f,OPERATIONS[o][f], 'unknown')
-    @unittest.skipUnless(available('fastapi') and shutil.which('gcc') and pkg('json-c'),'FastAPI and json-c required')
+    @unittest.skipUnless(available('fastapi') and shutil.which('gcc'),'FastAPI and gcc required')
+    @unittest.skipUnless(pkg('json-c'),'json-c required')
     def test_json_vector_native(self):
         from fastapi.responses import JSONResponse
         with tempfile.TemporaryDirectory() as td, ExitStack() as libraries:

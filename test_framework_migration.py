@@ -86,7 +86,8 @@ class FrameworkMigrationTests(unittest.TestCase):
             self.assertEqual(int(np.sum(a,dtype=np.int64)),f(b)); self.assertEqual(int(b.astype('int64').sum(skipna=False)),g(a)); self.assertEqual(g(a),sum(xs))
         with self.assertRaises(ValueError): f(pd.Series([1,None]))
         with self.assertRaises(ValueError): g(np.array([[1]],dtype=np.int32))
-    @unittest.skipUnless(available('fastapi') and shutil.which('gcc') and pkg('json-c'),'FastAPI, gcc and json-c required')
+    @unittest.skipUnless(available('fastapi') and shutil.which('gcc'),'FastAPI and gcc required')
+    @unittest.skipUnless(pkg('json-c'),'json-c required')
     def test_fastapi_json_c_differential(self):
         from fastapi.responses import JSONResponse
         with tempfile.TemporaryDirectory() as temp:

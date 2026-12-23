@@ -144,7 +144,8 @@ class RepositoryTests(unittest.TestCase):
         payload=b'0 1 2 100 4294967295\n'; a=subprocess.run([str(original)],input=payload,capture_output=True,timeout=5); b=subprocess.run([str(target)],input=payload,capture_output=True,timeout=5)
         self.assertEqual((a.returncode,a.stdout,a.stderr),(b.returncode,b.stdout,b.stderr)); self.assertEqual(a.stdout.replace(b'\r\n',b'\n'),b'1\n2\n3\n101\n0\n'); self.assertFalse(r['proof'])
 
-    @unittest.skipUnless(shutil.which('clang') and sys.platform!='win32','bounded Clang inventory required')
+    @unittest.skipUnless(shutil.which('clang'),'Clang required')
+    @unittest.skipIf(sys.platform=='win32','the bounded inventory needs POSIX resource limits')
     def test_import_real_compiler_evidence_and_reject_stale_header(self):
         from compiler_pipeline.api_inventory import inventory
         from repository_engine.compiler_evidence import attach

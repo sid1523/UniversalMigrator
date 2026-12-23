@@ -127,7 +127,8 @@ class FrameworkRound8Tests(unittest.TestCase):
             self.assertEqual(main(['function',str(root/'source.py'),str(root/'out'),'--source-framework','numpy','--target-framework','eigen','--type','bounded_i32_matrix_pair','--accept-contract']),0)
             self.assertTrue((root/'out'/'migration.cpp').is_file())
 
-    @unittest.skipUnless(available('fastapi') and shutil.which('gcc') and pkg('json-c'),'FastAPI and json-c required')
+    @unittest.skipUnless(available('fastapi') and shutil.which('gcc'),'FastAPI and gcc required')
+    @unittest.skipUnless(pkg('json-c'),'json-c required')
     def test_real_source_function(self):
         source='from fastapi.responses import JSONResponse as Response\ndef encode(flags):\n    return Response(content=flags).body.decode("utf-8")\n'
         files=lower_function('fastapi','json-c',source,'bool_vector')

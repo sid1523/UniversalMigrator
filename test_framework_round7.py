@@ -99,7 +99,8 @@ class FrameworkRound7Tests(unittest.TestCase):
                 self.assertEqual(api.sqlite3_exec(db,b'ROLLBACK',None,None,None),0)
             finally:actual.close();oracle.close();self.assertEqual(api.sqlite3_close(db),0)
 
-    @unittest.skipUnless(available('fastapi') and shutil.which('gcc') and pkg('json-c'),'FastAPI and json-c required')
+    @unittest.skipUnless(available('fastapi') and shutil.which('gcc'),'FastAPI and gcc required')
+    @unittest.skipUnless(pkg('json-c'),'json-c required')
     def test_boolean_json(self):
         with tempfile.TemporaryDirectory() as td, ExitStack() as libraries:
             c=native(Path(td)/'json',gen('json_bool_vector','fastapi','json-c'),'json-c',libraries)
