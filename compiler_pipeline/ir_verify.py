@@ -252,6 +252,8 @@ def eval_lir_function(
                 elif op == 'cmp':
                     a, b = env[iargs[0]], env[iargs[1]]
                     cop = attrs['operator']
+                    if cop not in ('eq', 'ne') and isinstance(a, str) != isinstance(b, str):
+                        raise _EvalTrap('unsupported', 'CMP_OF_TEXT_AND_NUMBER')
                     res = (
                         a == b if cop == 'eq' else
                         a != b if cop == 'ne' else
@@ -397,6 +399,8 @@ def eval_lir_function(
                         res = len(heap[vals[0][1]]['data'])
                     elif name == 'abs':
                         res = abs(vals[0])
+                    elif name in ('min', 'max') and len({isinstance(v, str) for v in vals}) > 1:   # a sample number given to a text parameter
+                        raise _EvalTrap('unsupported', f'{name.upper()}_OF_TEXT_AND_NUMBER')
                     elif name == 'min':
                         res = min(vals)
                     elif name == 'max':

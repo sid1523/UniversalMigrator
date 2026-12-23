@@ -282,7 +282,15 @@ int main() { int n = 3; if (std::string("x") == (n > 5 ? std::string("y") : std:
 """   # tsc sees that no two of these texts are equal
 
 
-@pytest.mark.parametrize("source,target", [(CHANGED_BY_NAME, "c"), (CHANGED_BY_NAME, "rust"), (LITERALS, "typescript"), (LITERALS, "rust")])
+LEAST_TEXT = r"""#include <algorithm>
+#include <iostream>
+#include <string>
+long long f(std::string p) { std::string v = std::min(p, std::string("Z")) + std::max(std::string("x"), p); return (long long)v.size(); }
+int main() { std::cout << f("abc") << " " << f("") << "\n"; return 0; }
+"""   # the self-check tries numbers for p
+
+
+@pytest.mark.parametrize("source,target", [(LEAST_TEXT, "python"), (LEAST_TEXT, "java"), (LEAST_TEXT, "typescript"), (CHANGED_BY_NAME, "c"), (CHANGED_BY_NAME, "rust"), (LITERALS, "typescript"), (LITERALS, "rust")])
 def test_comparisons_keep_their_meaning(source, target):
     expected, got = observe("cpp", source, [target])
     assert expected[0] == 0 and got == {target: expected}
