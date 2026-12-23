@@ -23,8 +23,8 @@ _CSHARP_PRIM: dict[str, UIRType] = {
     "short": t_struct("short"), "Int16": t_struct("short"), "ushort": T_U16, "UInt16": T_U16,
     "char": T_I64, "Char": T_I64, "int": T_I32, "Int32": T_I32,
     "uint": T_U32, "UInt32": T_U32, "long": T_I64, "Int64": T_I64,
-    "ulong": T_U64, "UInt64": T_U64, "float": T_F64, "Single": T_F64,
-    "double": T_F64, "Double": T_F64, "decimal": T_F64,
+    "ulong": T_U64, "UInt64": T_U64, "float": t_struct("float"), "Single": t_struct("float"),
+    "double": T_F64, "Double": T_F64, "decimal": t_struct("decimal"),
     "string": T_STR, "String": T_STR, "StringBuilder": T_STR,
     "var": T_ANY, "object": T_ANY, "Task": T_VOID,
 }

@@ -57,6 +57,15 @@ public class Program {
         return b <= a ? "" : s.Substring(a, b - a);
     }
     static string _um_str_repeat(string s, long n) { if (n <= 0) return ""; var sb = new StringBuilder(); for (long i = 0; i < n; i++) sb.Append(s); return sb.ToString(); }
+    static string _um_str_upper(string s) {   // a letter that .NET leaves small, such as sharp s, is two letters elsewhere
+        string r = s.ToUpperInvariant();
+        for (int i = 0; i < s.Length; i++) if (s[i] > 127 && s[i] == r[i] && char.IsLower(s[i])) throw new NotSupportedException("upper case of " + s[i]);
+        return r;
+    }
+    static string _um_str_lower(string s) {
+        if (s.IndexOf('\u0130') >= 0 || s.IndexOf('\u03a3') >= 0) throw new NotSupportedException("lower case that depends on the word");
+        return s.ToLowerInvariant();
+    }
     static List<string> _um_str_split_ws(string s) {
         return new List<string>(s.Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
     }
@@ -443,7 +452,7 @@ class CSharpEmitter(BaseUIREmitter):
         "str_contains": "(({0}).IndexOf({1}, StringComparison.Ordinal) >= 0)",
         "str_starts": "({0}).StartsWith({1}, StringComparison.Ordinal)", "str_ends": "({0}).EndsWith({1}, StringComparison.Ordinal)",
         "str_replace": "({0}).Replace({1}, {2})", "str_join": "string.Join({0}, {1})",
-        "str_lower": "({0}).ToLowerInvariant()", "str_upper": "({0}).ToUpperInvariant()",
+        "str_lower": "_um_str_lower({0})", "str_upper": "_um_str_upper({0})",
         "str_from_int": "_um_to_str({0})", "str_from_uint": "_um_to_str({0})",
         "str_from_float": "_um_to_str({0})", "str_from_bool": "_um_to_str({0})",
         "str_from_py_float": '_um_py_float({0})',

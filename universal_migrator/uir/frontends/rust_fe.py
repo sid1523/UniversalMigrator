@@ -57,7 +57,7 @@ def _format_parts(args):
 _RUST_PRIM: dict[str, UIRType] = {
     "i8": t_struct("i8"), "i16": t_struct("i16"), "i32": T_I32, "i64": UIRType("i64", bits=64), "isize": UIRType("i64", bits=64), "i128": t_struct("i128"),
     "u8": T_U8, "u16": T_U16, "u32": T_U32, "u64": T_U64, "usize": T_U64, "u128": t_struct("u128"),
-    "f32": T_F64, "f64": T_F64, "bool": T_BOOL, "char": T_I64,
+    "f32": t_struct("f32"), "f64": T_F64, "bool": T_BOOL, "char": T_I64,
     "str": T_STR, "String": T_STR, "Self": T_ANY,
 }
 

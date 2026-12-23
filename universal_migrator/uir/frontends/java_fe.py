@@ -17,7 +17,7 @@ _JAVA_PRIM: dict[str, UIRType] = {
     "void": T_VOID, "boolean": T_BOOL, "Boolean": T_BOOL,
     "byte": T_U8, "Byte": T_U8, "short": t_struct("short"), "Short": t_struct("short"),
     "char": T_I64, "Character": T_I64, "int": T_I32, "Integer": T_I32,
-    "long": T_I64, "Long": T_I64, "float": T_F64, "Float": T_F64,
+    "long": T_I64, "Long": T_I64, "float": t_struct("float"), "Float": t_struct("float"),
     "double": T_F64, "Double": T_F64, "String": T_STR, "CharSequence": T_STR,
     "StringBuilder": T_STR, "StringBuffer": T_STR, "var": T_ANY, "Object": T_ANY,
 }
@@ -337,6 +337,8 @@ class JavaFrontend(BraceBaseParser):
                     arity = self._MATH_ARITY[method]
                     if len(args) != arity:
                         raise ValueError(f"Math.{method}: expected {arity} arguments")
+                    if method == "round":   # a whole number, and half goes up
+                        return Cast(Intrinsic("round_up", args, T_F64), T_I64)
                     return Intrinsic(method, args, args[0].ty if method in ("abs", "min", "max") else T_F64)
                 return Intrinsic("Math." + method, args, T_F64)
             if r in ("Integer", "Long"):

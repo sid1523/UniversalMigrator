@@ -152,8 +152,15 @@ def reject_changed_globals(mod: N.UIRModule) -> None:
 
 # --- two names for one text ----------------------------------------------------------------------
 
-def reject_identity(mod: N.UIRModule) -> None:
+def reject_identity(mod: N.UIRModule, target: str) -> None:
     """Java's ``==`` asks whether two texts or boxed numbers are the same object, which depends on how they were made."""
+    same = ("java", "csharp", "javascript", "typescript")
+    if mod.source_lang not in same:
+        return
+    if target not in same:
+        for n in walk((mod.constants, mod.structs, mod.functions, mod.main_body)):
+            if isinstance(n, N.Binary) and n.op in ("==", "!=", "===", "!==") and n.left.ty.kind in ("list", "dict", "bytes") and n.right.ty.kind == n.left.ty.kind:
+                raise ValueError(f"source uses constructs this engine does not model: {n.op} between two lists or maps, which asks whether they are the same one")
     if mod.source_lang != "java":
         return
 

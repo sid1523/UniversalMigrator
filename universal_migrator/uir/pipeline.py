@@ -109,18 +109,22 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
     )
 
     from universal_migrator.uir.library import settle_library
+    from universal_migrator.uir.python_rules import settle_python_rules
     from universal_migrator.uir.sharing import settle_sharing
+    from universal_migrator.uir.source_checks import settle_source_checks
     from universal_migrator.uir.whole_numbers import check_whole_numbers, loose_numbers
     from universal_migrator.uir.source_rules import reject_changed_globals, reject_identity, reject_null_text, usual_conversions
 
     bind_implicit_this(mod)
     loose = loose_numbers(mod)
     infer_types(mod)
-    reject_identity(mod)
+    reject_identity(mod, target)
     reject_changed_globals(mod)
     usual_conversions(mod, target)
     reject_null_text(mod, target)
     settle_library(mod)
+    settle_python_rules(mod, target)
+    settle_source_checks(mod, target)
     inherited_method_types(mod)
     narrow_wrapping(mod)
     signed_bytes(mod)

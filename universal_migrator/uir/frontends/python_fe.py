@@ -45,7 +45,6 @@ _STR_METHOD_MAP: dict[str, str] = {
     "lower": "str_lower", "upper": "str_upper", "strip": "str_strip",
     "lstrip": "str_lstrip", "rstrip": "str_rstrip", "split": "str_split",
     "join": "str_join", "replace": "str_replace", "find": "str_find",
-    "index": "str_find",
     "rfind": "str_rfind", "startswith": "str_starts", "endswith": "str_ends",
     "isdigit": "str_is_digit", "isalpha": "str_is_alpha",
     "isalnum": "str_is_alnum", "isspace": "str_is_space",
@@ -724,8 +723,9 @@ class PythonFrontend:
                 b_e = self._expr(node.value.args[1])
                 ta, tb = self._tmp("da"), self._tmp("db")
                 out = [Decl(ta, a_e.ty, a_e), Decl(tb, b_e.ty, b_e)]
-                out.extend(self._bind_target(elts[0], Intrinsic("fdiv", [Var(ta, a_e.ty), Var(tb, b_e.ty)], T_I64)))
-                out.extend(self._bind_target(elts[1], Intrinsic("fmod_py", [Var(ta, a_e.ty), Var(tb, b_e.ty)], T_I64)))
+                both = T_F64 if T_F64 in (a_e.ty, b_e.ty) else T_I64 if a_e.ty.is_int and b_e.ty.is_int else T_ANY
+                out.extend(self._bind_target(elts[0], Intrinsic("fdiv", [Var(ta, a_e.ty), Var(tb, b_e.ty)], both)))
+                out.extend(self._bind_target(elts[1], Intrinsic("fmod_py", [Var(ta, a_e.ty), Var(tb, b_e.ty)], both)))
                 return out
         val = self._expr(node.value)
         out = []
@@ -746,7 +746,9 @@ class PythonFrontend:
             return [Assign(Var(tgt.id), val)]
         if isinstance(tgt, (ast.Tuple, ast.List)):
             tmp_var = self._tmp("unp")
-            out: list[UIRStmt] = [Decl(tmp_var, val.ty, val)]
+            starred = any(isinstance(elt, ast.Starred) for elt in tgt.elts)
+            out: list[UIRStmt] = [Decl(tmp_var, val.ty, val), ExprStmt(Intrinsic(
+                "py_unpack", [Var(tmp_var, val.ty), Lit(T_I64, len(tgt.elts) - starred), Lit(T_BOOL, starred)], T_VOID))]
             for idx, elt in enumerate(tgt.elts):
                 if isinstance(elt, ast.Starred):
                     if idx != len(tgt.elts) - 1:
@@ -913,6 +915,10 @@ class PythonFrontend:
                 self._reject(node, "percent string formatting")
             if op == "//":
                 return Intrinsic("fdiv", [l, r], T_I64)
+            if op == "**" and l.ty != T_F64 and isinstance(node.right, ast.UnaryOp) and isinstance(node.right.op, ast.USub) and isinstance(node.right.operand, ast.Constant) and node.right.operand.value:
+                if not (isinstance(l, Lit) and l.value):   # a power below zero is a float
+                    self._reject(node, "power below zero of a number that may be a whole one")
+                return Intrinsic("pow", [Lit(T_F64, float(l.value)), Lit(T_F64, -float(node.right.operand.value))], T_F64)
             return Binary(op, l, r)
         if isinstance(node, ast.BoolOp):
             op = "and" if isinstance(node.op, ast.And) else "or"
@@ -971,7 +977,16 @@ class PythonFrontend:
         if isinstance(node, ast.Dict):
             if None in node.keys:
                 self._reject(node, "dictionary unpacking")
-            pairs = [(self._expr(k), self._expr(v)) for k, v in zip(node.keys, node.values) if k is not None]
+            pairs = []
+            for k, v in zip(node.keys, node.values):
+                key, value = self._expr(k), self._expr(v)
+                again = next((i for i, (old, _) in enumerate(pairs) if isinstance(key, Lit) and isinstance(old, Lit) and old.value == key.value), None)
+                if again is None:
+                    pairs.append((key, value))
+                elif isinstance(pairs[again][1], (Lit, Var)):   # the first key keeps its place, the last value counts
+                    pairs[again] = (pairs[again][0], value)
+                else:
+                    self._reject(node, "a key given twice in one dict")
             kt = pairs[0][0].ty if pairs else T_STR
             vt = pairs[0][1].ty if pairs else T_ANY
             return DictLit(kt, vt, pairs)
@@ -1019,6 +1034,14 @@ class PythonFrontend:
         if name in ("floor", "ceil"):   # whole numbers in Python
             return args[0] if args[0].ty == T_I64 else Cast(Intrinsic(name, args, T_F64), T_I64)
         return Intrinsic(name, args)
+
+    def _utf8(self, node: ast.Call, given: list[ast.expr], named: list[ast.keyword]) -> None:
+        """An encoding is UTF-8, and what does not fit it an error."""
+        named_values = {k.arg: k.value for k in named}
+        for name, value in [*zip(("encoding", "errors"), given), *named_values.items()]:
+            word = value.value if isinstance(value, ast.Constant) else None
+            if not (name == "encoding" and str(word).lower().replace("_", "-") in ("utf-8", "utf8") or name == "errors" and word == "strict"):
+                self._reject(node, f"{name} other than UTF-8 and strict")
 
     def _call(self, node: ast.Call) -> UIRExpr:
         if isinstance(node.func, ast.Name) and node.func.id == "len" and len(node.args) == 1 and self._argv(node.args[0]):
@@ -1074,6 +1097,8 @@ class PythonFrontend:
             if name == "int":
                 if len(args) == 2: return Intrinsic("str_to_int_base", args, T_I64)
                 if len(args) == 1:
+                    if isinstance(args[0], Lit) and args[0].ty == T_STR and "_" in args[0].value:
+                        return Lit(T_I64, int(args[0].value))
                     if args[0].ty == T_STR: return Intrinsic("str_to_int", args, T_I64)
                     return Cast(args[0], T_I64)
             if name == "float" and len(args) == 1:
@@ -1082,9 +1107,12 @@ class PythonFrontend:
                     if sval in ("inf", "+inf", "infinity"): return Lit(T_F64, float("inf"))
                     if sval in ("-inf", "-infinity"): return Lit(T_F64, float("-inf"))
                     if sval == "nan": return Lit(T_F64, float("nan"))
+                    if "_" in sval: return Lit(T_F64, float(sval))
                 if args[0].ty == T_STR: return Intrinsic("str_to_float", args, T_F64)
                 return Cast(args[0], T_F64)
             if name == "str" and len(args) == 1: return Cast(args[0], T_STR)
+            if name == "bytes" and args or name == "bytearray" and args:
+                self._utf8(node, node.args[1:], node.keywords)
             if name == "bool" and len(args) == 1: return Cast(args[0], T_BOOL)
             if name == "round" and len(args) in (1, 2):
                 return Intrinsic("round", args, T_I64 if len(args) == 1 else T_F64)
@@ -1099,38 +1127,16 @@ class PythonFrontend:
                 if not args: return Intrinsic("bytes_new", [Lit(T_I64, 0)], T_BYTES)
                 if args[0].ty == T_STR: return Intrinsic("str_to_bytes", [args[0]], T_BYTES)
                 if isinstance(args[0], ListLit): return ListLit(T_U8, [Cast(it, T_U8) if it.ty != T_U8 else it for it in args[0].items])
-                if args[0].ty.kind == "list": return Intrinsic("bytes_new", [Lit(T_I64, 0)], T_BYTES)
                 return Intrinsic("bytes_new", [args[0]], T_BYTES)
             if name == "isinstance" and len(args) == 2:
-                # Statically evaluate against known/annotated UIR types
-                val_ty = args[0].ty
-                type_node = node.args[1]
-                expected_names: set[str] = set()
-                if isinstance(type_node, ast.Name):
-                    expected_names.add(type_node.id)
-                elif isinstance(type_node, ast.Tuple):
-                    for elt in type_node.elts:
-                        if isinstance(elt, ast.Name):
-                            expected_names.add(elt.id)
-                if val_ty != T_ANY and expected_names:
-                    type_matches = (
-                        (val_ty == T_BOOL and "bool" in expected_names)
-                        or (val_ty.is_int and "int" in expected_names)
-                        or (val_ty == T_F64 and ("float" in expected_names or "int" in expected_names))
-                        or (val_ty == T_STR and "str" in expected_names)
-                        or (val_ty == T_BYTES and bool(expected_names & {"bytes", "bytearray"}))
-                        or (val_ty.kind == "list" and "list" in expected_names)
-                        or (val_ty.kind == "dict" and "dict" in expected_names)
-                        or (val_ty.kind == "tuple" and "tuple" in expected_names)
-                        or (val_ty.kind == "struct" and val_ty.name in expected_names)
-                    )
-                    return Lit(T_BOOL, type_matches)
-                return Lit(T_BOOL, True)
+                kinds = node.args[1].elts if isinstance(node.args[1], ast.Tuple) else [node.args[1]]
+                if not all(isinstance(k, ast.Name) for k in kinds):
+                    self._reject(node, "isinstance of a kind that is not a plain name")
+                return Intrinsic("py_isinstance", [args[0], Lit(T_STR, ",".join(k.id for k in kinds))], T_BOOL)   # settled once the type is known
             if name == "bytes":
                 if not args: return Intrinsic("bytes_new", [Lit(T_I64, 0)], T_BYTES)
                 if args[0].ty == T_STR: return Intrinsic("str_to_bytes", [args[0]], T_BYTES)
                 if isinstance(args[0], ListLit): return ListLit(T_U8, [Cast(it, T_U8) if it.ty != T_U8 else it for it in args[0].items])
-                if args[0].ty.kind == "list": return Intrinsic("bytes_new", [Lit(T_I64, 0)], T_BYTES)
                 return Intrinsic("bytes_copy", [args[0]], T_BYTES)
             if node.keywords:
                 self._reject(node, f"cannot bind keywords without a signature for {name}")
@@ -1194,6 +1200,15 @@ class PythonFrontend:
                         seq_e = self._expr(g.iter.args[0])
                         return Intrinsic("str_dedup", [seq_e], T_STR)
                 self._reject(node, "generator in join")
+            if meth == "split" and node.keywords and len(args) + len(node.keywords) <= 2 and {k.arg for k in node.keywords} <= {"sep", "maxsplit"}:
+                named = {k.arg: self._expr(k.value) for k in node.keywords}
+                args = [args[0] if args else named.get("sep", Lit(T_ANY, None)), *([named["maxsplit"]] if "maxsplit" in named else args[1:])]
+            elif node.keywords and meth in _STR_METHOD_MAP and meth != "replace" and recv.ty in (T_STR, T_ANY):
+                self._reject(node, f"keywords of {meth}")
+            if meth == "split" and args and isinstance(args[0], Lit) and args[0].value is None:
+                if len(args) > 1:
+                    self._reject(node, "split at blanks with a limit")
+                args = []
             # String methods (check arity for methods that collide with user objects like Version.replace(**parts))
             intrinsic_name = _STR_METHOD_MAP.get(meth)
             str_arity_ok = (
@@ -1205,11 +1220,15 @@ class PythonFrontend:
             )
             if intrinsic_name is not None and str_arity_ok and (recv.ty in (T_STR, T_ANY) or meth in _STR_ANY_METHODS):
                 return Intrinsic(intrinsic_name, [recv, *args])
+            if meth in ("encode", "decode"):
+                self._utf8(node, node.args, node.keywords)
             if meth == "encode":
                 return Intrinsic("str_to_bytes", [recv], T_BYTES)
             if meth == "decode":
                 return Intrinsic("bytes_to_str", [recv], T_STR)
             if meth == "hex" and recv.ty == T_BYTES:
+                if args or node.keywords:
+                    self._reject(node, "bytes.hex with a separator")
                 return Intrinsic("bytes_to_hex", [recv], T_STR)
             # List / bytes methods
             if meth == "append":

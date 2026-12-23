@@ -583,6 +583,8 @@ _POSITIONS = frozenset({"str_char_at", "str_slice", "str_find", "str_rfind", "st
 
 def check_text(mod: N.UIRModule, target: str) -> None:
     """Refuse positions in text that has other than ASCII characters, where the two languages count differently."""
+    if target in ("c", "cpp") and mod.source_lang != target and any(isinstance(n, N.Lit) and isinstance(n.value, str) and "\0" in n.value for n in walk((mod.constants, mod.structs, mod.functions, mod.main_body))):
+        raise ValueError(f"source uses constructs this engine does not model: a zero character in text, which ends it in {target}")
     source = "bytes" if mod.source_lang == "cpp" else _UNITS.get(mod.source_lang, "bytes")
     counts = "characters" if mod.source_lang == "python" and target in _ECMA else _UNITS.get(target, "bytes")   # that emitter has its own for Python
     loops = mod.source_lang in _ECMA and target not in _ECMA and counts == "utf16"

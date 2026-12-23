@@ -337,7 +337,6 @@ main()
 REFUSED = {
     "dicts": {"rust": "intrinsic: dict_keys"},
     "optional": {"c": "memory-model verification"},
-    "textwork": {"javascript": "intrinsic: chr", "typescript": "intrinsic: chr"},
     "mathwork": {"c": "floating floor division", "java": "floating floor division", "rust": "floating floor division", "csharp": "floating floor division"},
     "errors": {"c": "exception handling", "rust": "exception handling", "java": "typed exception handler", "csharp": "typed exception handler", "javascript": "typed exception handler", "typescript": "typed exception handler"},
     "tuples": {"c": "TupleLit", "java": "TupleLit", "csharp": "TupleLit"},

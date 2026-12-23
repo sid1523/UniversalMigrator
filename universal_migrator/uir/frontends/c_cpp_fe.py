@@ -32,7 +32,7 @@ _C_SIMPLE_TYPES: dict[str, UIRType] = {
     "bool": T_BOOL,
     "_Bool": T_BOOL,
     "double": T_F64,
-    "float": T_F64,
+    "float": t_struct("float"),
     "int8_t": T_SCHAR,
     "int16_t": T_SHORT,
     "int32_t": T_I32,

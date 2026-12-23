@@ -461,6 +461,8 @@ def parse_float_literal(text: str) -> float:
     s = text.replace("_", "")
     for suf in ("f64", "f32", "f", "F", "d", "D", "m", "M"):
         if s.endswith(suf) and not (s.startswith(("0x", "0X")) and suf in ("f", "F", "d", "D")):
+            if suf in ("f32", "f", "F", "m", "M"):   # their sums are not those of 64-bit floats
+                raise ValueError(f"unsupported number {s}: only floats of 64 bits are modelled")
             s = s[: -len(suf)]
             break
     if s.startswith(("0x", "0X")):

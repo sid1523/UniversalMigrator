@@ -24,7 +24,7 @@ All statements below are consolidated strictly from the existing repository docu
   - Rust: direct calls and constants in external `mod helper;`; no Cargo feature resolution or general macro expansion.
   - C/C++: bounded preprocessor, no system SDK, no automatic linking of separate object files outside explicit merge mode.
 - **Data/numeric/runtime semantics:**
-  - Integers are 64-bit; Python integers that exceed signed 64-bit stop C++ and Rust output and wrap in C, Java, and C#.
+  - Integers are 64-bit; Python integers that exceed signed 64-bit stop C, C++, Java, C# and Rust output.
   - Maps/loops: loops over maps are refused for targets with different key order (C, C++, Rust) unless only summing integers.
   - Mutability/aliasing: mutating a copy of a C/C++/C# struct is refused for Python/Java/C#; mutating container arguments requiring two names for one mutable value is refused for C/C++/Rust.
   - Strings: positions in text are refused when non-ASCII characters are present and source/target count positions differently.

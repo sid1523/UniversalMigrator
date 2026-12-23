@@ -191,8 +191,20 @@ static const char* _um_str_replace(const char* s, const char* a, const char* b) 
     const char* f; while ((f = strstr(p, a)) != NULL) { size_t k = (size_t)(f - p); memcpy(w, p, k); w += k; memcpy(w, b, lb); w += lb; p = f + la; }
     strcpy(w, p); return r;
 }
-static const char* _um_str_lower(const char* s) { size_t n = strlen(s); char* r = (char*)_um_alloc(n + 1); for (size_t i = 0; i < n; ++i) r[i] = (char)tolower((unsigned char)s[i]); r[n] = 0; return r; }
-static const char* _um_str_upper(const char* s) { size_t n = strlen(s); char* r = (char*)_um_alloc(n + 1); for (size_t i = 0; i < n; ++i) r[i] = (char)toupper((unsigned char)s[i]); r[n] = 0; return r; }
+static const char* _um_ascii(const char* s) {   /* what is a letter or a digit is known for ASCII only */
+    for (const char* p = s; *p; ++p) if ((unsigned char)*p > 127) { fprintf(stderr, "letters other than ASCII\n"); exit(1); }
+    return s;
+}
+static const char* _um_blanks(const char* s) {   /* blanks other than the ASCII ones are not known */
+    for (const unsigned char* p = (const unsigned char*)s; *p; ++p)
+        if ((*p >= 28 && *p < 32) || (*p == 0xC2 && (p[1] == 0x85 || p[1] == 0xA0)) || (*p == 0xE1 && p[1] == 0x9A && p[2] == 0x80) || (*p == 0xE3 && p[1] == 0x80 && p[2] == 0x80)
+            || (*p == 0xE2 && ((p[1] == 0x80 && ((p[2] >= 0x80 && p[2] <= 0x8A) || p[2] == 0xA8 || p[2] == 0xA9 || p[2] == 0xAF)) || (p[1] == 0x81 && p[2] == 0x9F)))) {
+            fprintf(stderr, "blanks other than ASCII\n"); exit(1);
+        }
+    return s;
+}
+static const char* _um_str_lower(const char* s) { size_t n = strlen(_um_ascii(s)); char* r = (char*)_um_alloc(n + 1); for (size_t i = 0; i < n; ++i) r[i] = (char)tolower((unsigned char)s[i]); r[n] = 0; return r; }
+static const char* _um_str_upper(const char* s) { size_t n = strlen(_um_ascii(s)); char* r = (char*)_um_alloc(n + 1); for (size_t i = 0; i < n; ++i) r[i] = (char)toupper((unsigned char)s[i]); r[n] = 0; return r; }
 static const char* _um_str_filter_not_in(const char* s, const char* bad) {
     size_t n = strlen(s); char* r = (char*)_um_alloc(n + 1); size_t w = 0;
     for (size_t i = 0; i < n; ++i) if (!strchr(bad, s[i])) r[w++] = s[i];
@@ -204,27 +216,27 @@ static const char* _um_str_dedup(const char* s) {
     r[w] = 0; return r;
 }
 static const char* _um_str_strip(const char* s, const char* ch) {
-    size_t a = 0, b = strlen(s);
+    size_t a = 0, b = strlen(*ch ? s : _um_blanks(s));
     while (a < b && (*ch ? strchr(ch, s[a]) != NULL : isspace((unsigned char)s[a]))) a++;
     while (b > a && (*ch ? strchr(ch, s[b - 1]) != NULL : isspace((unsigned char)s[b - 1]))) b--;
     return _um_str_slice(s, (int64_t)a, (int64_t)b);
 }
 static const char* _um_str_lstrip(const char* s, const char* ch) {
-    size_t a = 0, b = strlen(s);
+    size_t a = 0, b = strlen(*ch ? s : _um_blanks(s));
     while (a < b && (*ch ? strchr(ch, s[a]) != NULL : isspace((unsigned char)s[a]))) a++;
     return _um_str_slice(s, (int64_t)a, (int64_t)b);
 }
 static const char* _um_str_rstrip(const char* s, const char* ch) {
-    size_t b = strlen(s);
+    size_t b = strlen(*ch ? s : _um_blanks(s));
     while (b > 0 && (*ch ? strchr(ch, s[b - 1]) != NULL : isspace((unsigned char)s[b - 1]))) b--;
     return _um_str_slice(s, 0, (int64_t)b);
 }
-static bool _um_str_is_digit(const char* s) { if (!*s) return false; for (; *s; ++s) if (!isdigit((unsigned char)*s)) return false; return true; }
-static bool _um_str_is_alpha(const char* s) { if (!*s) return false; for (; *s; ++s) if (!isalpha((unsigned char)*s)) return false; return true; }
-static bool _um_str_is_alnum(const char* s) { if (!*s) return false; for (; *s; ++s) if (!isalnum((unsigned char)*s)) return false; return true; }
-static bool _um_str_is_space(const char* s) { if (!*s) return false; for (; *s; ++s) if (!isspace((unsigned char)*s)) return false; return true; }
-static bool _um_str_is_upper(const char* s) { bool any = false; for (; *s; ++s) { if (islower((unsigned char)*s)) return false; if (isupper((unsigned char)*s)) any = true; } return any; }
-static bool _um_str_is_lower(const char* s) { bool any = false; for (; *s; ++s) { if (isupper((unsigned char)*s)) return false; if (islower((unsigned char)*s)) any = true; } return any; }
+static bool _um_str_is_digit(const char* s) { if (!*_um_ascii(s)) return false; for (; *s; ++s) if (!isdigit((unsigned char)*s)) return false; return true; }
+static bool _um_str_is_alpha(const char* s) { if (!*_um_ascii(s)) return false; for (; *s; ++s) if (!isalpha((unsigned char)*s)) return false; return true; }
+static bool _um_str_is_alnum(const char* s) { if (!*_um_ascii(s)) return false; for (; *s; ++s) if (!isalnum((unsigned char)*s)) return false; return true; }
+static bool _um_str_is_space(const char* s) { if (!*_um_ascii(s)) return false; for (; *s; ++s) if (!isspace((unsigned char)*s)) return false; return true; }
+static bool _um_str_is_upper(const char* s) { bool any = false; _um_ascii(s); for (; *s; ++s) { if (islower((unsigned char)*s)) return false; if (isupper((unsigned char)*s)) any = true; } return any; }
+static bool _um_str_is_lower(const char* s) { bool any = false; _um_ascii(s); for (; *s; ++s) { if (isupper((unsigned char)*s)) return false; if (islower((unsigned char)*s)) any = true; } return any; }
 static const char* _um_str_from_i64(int64_t v) { char* r = (char*)_um_alloc(32); snprintf(r, 32, "%" PRId64, v); return r; }
 static const char* _um_str_from_u64(uint64_t v) { char* r = (char*)_um_alloc(32); snprintf(r, 32, "%" PRIu64, v); return r; }
 static const char* _um_str_from_f64(double v) { char* r = (char*)_um_alloc(48); snprintf(r, 48, "%.15g", v); return r; }
@@ -515,7 +527,7 @@ static _um_vec_str _um_str_to_chars(const char* s) {
 }
 static _um_vec_str _um_str_split_ws(const char* s) {
     _um_vec_str out = _um_vec_str_new(0);
-    const char* p = s;
+    const char* p = _um_blanks(s);
     while (*p) {
         while (*p && isspace((unsigned char)*p)) p++;
         if (!*p) break;

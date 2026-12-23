@@ -53,9 +53,15 @@ public class Main {
         return b <= a ? "" : s.substring(a, b);
     }
     static String _um_str_repeat(String s, long n) { if (n <= 0) return ""; StringBuilder sb = new StringBuilder(); for (long i = 0; i < n; i++) sb.append(s); return sb.toString(); }
+    static boolean _um_blank(char c) { return c == 0x85 || Character.isWhitespace(c) || Character.isSpaceChar(c); }
     static ArrayList<String> _um_str_split_ws(String s) {
         ArrayList<String> out = new ArrayList<>();
-        for (String p : s.trim().split("\\s+")) if (!p.isEmpty()) out.add(p);
+        for (int i = 0; i < s.length(); ) {
+            if (_um_blank(s.charAt(i))) { i++; continue; }
+            int from = i;
+            while (i < s.length() && !_um_blank(s.charAt(i))) i++;
+            out.add(s.substring(from, i));
+        }
         return out;
     }
     static ArrayList<String> _um_str_split(String s, String sep) {
@@ -66,20 +72,19 @@ public class Main {
         out.add(s.substring(pos)); return out;
     }
     static String _um_str_strip(String s, String ch) {
-        if (ch.isEmpty()) return s.trim();
         int a = 0, b = s.length();
-        while (a < b && ch.indexOf(s.charAt(a)) >= 0) a++;
-        while (b > a && ch.indexOf(s.charAt(b - 1)) >= 0) b--;
+        while (a < b && (ch.isEmpty() ? _um_blank(s.charAt(a)) : ch.indexOf(s.charAt(a)) >= 0)) a++;
+        while (b > a && (ch.isEmpty() ? _um_blank(s.charAt(b - 1)) : ch.indexOf(s.charAt(b - 1)) >= 0)) b--;
         return s.substring(a, b);
     }
     static String _um_str_lstrip(String s, String ch) {
         int a = 0, b = s.length();
-        while (a < b && (ch.isEmpty() ? Character.isWhitespace(s.charAt(a)) : ch.indexOf(s.charAt(a)) >= 0)) a++;
+        while (a < b && (ch.isEmpty() ? _um_blank(s.charAt(a)) : ch.indexOf(s.charAt(a)) >= 0)) a++;
         return s.substring(a);
     }
     static String _um_str_rstrip(String s, String ch) {
         int b = s.length();
-        while (b > 0 && (ch.isEmpty() ? Character.isWhitespace(s.charAt(b - 1)) : ch.indexOf(s.charAt(b - 1)) >= 0)) b--;
+        while (b > 0 && (ch.isEmpty() ? _um_blank(s.charAt(b - 1)) : ch.indexOf(s.charAt(b - 1)) >= 0)) b--;
         return s.substring(0, b);
     }
     static ArrayList<String> _um_str_to_chars(String s) { ArrayList<String> r = new ArrayList<>(s.length()); for (int i = 0; i < s.length(); i++) r.add(String.valueOf(s.charAt(i))); return r; }

@@ -322,6 +322,11 @@ class _Checker:
                 kind = next((k for k, limits in RANGES.items() if limits == (least, most)), "integer")
                 self.prove(guard, z3.And(least <= _int(args[0]), args[0] <= most), f"{kind} range")
                 value = args[0]
+            elif name in ("_um_divisor", "_um_divisor_of"):   # made by source_checks.py
+                value = _int(args[-2] if name == "_um_divisor_of" else args[0])
+                self.prove(guard, value != 0, "nonzero divisor")
+                if name == "_um_divisor_of":
+                    self.prove(guard, z3.Or(value != -1, args[0] != args[2]), "quotient range")
             else:
                 value = self.call(name, args, guard)
         elif isinstance(e, ir.Index):
@@ -371,7 +376,7 @@ def verify_uir(mod: ir.UIRModule, contracts: dict, *, optimize: bool = False) ->
     """Check named roots on inferred UIR, optionally optimizing in place and rechecking."""
     spec = _parse(contracts)
     functions = _functions(mod)
-    roots = sorted(spec or {fn.name for fn in mod.functions})
+    roots = sorted(spec or {fn.name for fn in mod.functions if not fn.name.startswith("_um_")})   # the checks the pipeline adds are proved where they are called
     if not roots:
         raise ValueError("no top-level functions to verify")
     if missing := set(roots) - functions.keys():

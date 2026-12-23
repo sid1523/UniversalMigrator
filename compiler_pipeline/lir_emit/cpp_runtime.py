@@ -103,9 +103,21 @@ static inline std::string _um_str_replace(const std::string& s, const std::strin
     while ((p = s.find(a, pos)) != std::string::npos) { out.append(s, pos, p - pos); out += b; pos = p + a.size(); }
     out.append(s, pos, s.size() - pos); return out;
 }
+static inline const std::string& _um_ascii(const std::string& s) {   // what is a letter or a digit is known for ASCII only
+    for (unsigned char c : s) if (c > 127) throw std::invalid_argument("letters other than ASCII");
+    return s;
+}
+static inline const std::string& _um_blanks(const std::string& s) {   // blanks other than the ASCII ones are not known
+    const unsigned char* p = (const unsigned char*)s.c_str();
+    for (size_t i = 0; i < s.size(); ++i, ++p)
+        if ((*p >= 28 && *p < 32) || (*p == 0xC2 && (p[1] == 0x85 || p[1] == 0xA0)) || (*p == 0xE1 && p[1] == 0x9A && p[2] == 0x80) || (*p == 0xE3 && p[1] == 0x80 && p[2] == 0x80)
+            || (*p == 0xE2 && ((p[1] == 0x80 && ((p[2] >= 0x80 && p[2] <= 0x8A) || p[2] == 0xA8 || p[2] == 0xA9 || p[2] == 0xAF)) || (p[1] == 0x81 && p[2] == 0x9F))))
+            throw std::invalid_argument("blanks other than ASCII");
+    return s;
+}
 static inline std::vector<std::string> _um_str_split_ws(const std::string& s) {
     std::vector<std::string> out;
-    std::istringstream iss(s); std::string tok; while (iss >> tok) out.push_back(tok);
+    std::istringstream iss(_um_blanks(s)); std::string tok; while (iss >> tok) out.push_back(tok);
     return out;
 }
 static inline std::vector<std::string> _um_str_split(const std::string& s, const std::string& sep) {
@@ -130,6 +142,7 @@ template<typename T> static inline std::string _um_str_join(const std::string& s
 static inline std::string _um_str_join(const std::string& sep, const _um_any& items);
 static inline std::string _um_str_strip(const std::string& s, const std::string& ch = "") {
     size_t a = 0, b = s.size();
+    if (ch.empty()) _um_blanks(s);
     auto match = [&](char c) { return ch.empty() ? std::isspace((unsigned char)c) != 0 : ch.find(c) != std::string::npos; };
     while (a < b && match(s[a])) ++a;
     while (b > a && match(s[b - 1])) --b;
@@ -137,18 +150,20 @@ static inline std::string _um_str_strip(const std::string& s, const std::string&
 }
 static inline std::string _um_str_lstrip(const std::string& s, const std::string& ch = "") {
     size_t a = 0, b = s.size();
+    if (ch.empty()) _um_blanks(s);
     auto match = [&](char c) { return ch.empty() ? std::isspace((unsigned char)c) != 0 : ch.find(c) != std::string::npos; };
     while (a < b && match(s[a])) ++a;
     return s.substr(a);
 }
 static inline std::string _um_str_rstrip(const std::string& s, const std::string& ch = "") {
     size_t b = s.size();
+    if (ch.empty()) _um_blanks(s);
     auto match = [&](char c) { return ch.empty() ? std::isspace((unsigned char)c) != 0 : ch.find(c) != std::string::npos; };
     while (b > 0 && match(s[b - 1])) --b;
     return s.substr(0, b);
 }
-static inline std::string _um_str_lower(std::string s) { for (char& c : s) c = (char)std::tolower((unsigned char)c); return s; }
-static inline std::string _um_str_upper(std::string s) { for (char& c : s) c = (char)std::toupper((unsigned char)c); return s; }
+static inline std::string _um_str_lower(std::string s) { _um_ascii(s); for (char& c : s) c = (char)std::tolower((unsigned char)c); return s; }
+static inline std::string _um_str_upper(std::string s) { _um_ascii(s); for (char& c : s) c = (char)std::toupper((unsigned char)c); return s; }
 static inline std::vector<std::string> _um_str_to_chars(const std::string& s) { std::vector<std::string> r; r.reserve(s.size()); for (char c : s) r.emplace_back(1, c); return r; }
 static inline std::string _um_str_filter_not_in(const std::string& s, const std::string& bad) { std::string r; for (char c : s) if (bad.find(c) == std::string::npos) r.push_back(c); return r; }
 static inline std::string _um_str_dedup(const std::string& s) { std::string r; for (char c : s) if (r.empty() || r.back() != c) r.push_back(c); return r; }
@@ -211,32 +226,32 @@ static inline int64_t _um_str_count(const std::string& s, const std::string& sub
 }
 static inline std::string _um_str_reverse(std::string s) { std::reverse(s.begin(), s.end()); return s; }
 static inline bool _um_str_is_digit(const std::string& s) {
-    if (s.empty()) return false;
+    if (_um_ascii(s).empty()) return false;
     for (unsigned char c : s) if (!std::isdigit(c)) return false;
     return true;
 }
 static inline bool _um_str_is_alpha(const std::string& s) {
-    if (s.empty()) return false;
+    if (_um_ascii(s).empty()) return false;
     for (unsigned char c : s) if (!std::isalpha(c)) return false;
     return true;
 }
 static inline bool _um_str_is_alnum(const std::string& s) {
-    if (s.empty()) return false;
+    if (_um_ascii(s).empty()) return false;
     for (unsigned char c : s) if (!std::isalnum(c)) return false;
     return true;
 }
 static inline bool _um_str_is_space(const std::string& s) {
-    if (s.empty()) return false;
+    if (_um_ascii(s).empty()) return false;
     for (unsigned char c : s) if (!std::isspace(c)) return false;
     return true;
 }
 static inline bool _um_str_is_upper(const std::string& s) {
-    bool has = false;
+    bool has = false; _um_ascii(s);
     for (unsigned char c : s) { if (std::islower(c)) return false; if (std::isupper(c)) has = true; }
     return has;
 }
 static inline bool _um_str_is_lower(const std::string& s) {
-    bool has = false;
+    bool has = false; _um_ascii(s);
     for (unsigned char c : s) { if (std::isupper(c)) return false; if (std::islower(c)) has = true; }
     return has;
 }

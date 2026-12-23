@@ -91,7 +91,13 @@ Each frontend lowers a subset of source constructs. Results can differ for dynam
 - C and C++ arithmetic follows their own conversions: `unsigned` wraps at 32 bits, `short` and `signed char` are widened first, and a mix of signed and unsigned is unsigned.
 - `switch` with fall-through, `finally`, and `catch` run in the order the source gives. A form that cannot be kept is refused.
 - A name that hides another one in an inner block gets a name of its own. A global variable that a function changes is refused.
-- Java `==` on two texts or two boxed numbers compares identity, and is refused.
+- Java `==` on two texts or two boxed numbers compares identity, and is refused. So is `==` on two lists, arrays or maps of Java, C#, JavaScript and TypeScript, for a target that compares what is in them.
+- Rounding follows the source: half to even in Python and C#, up in Java and JavaScript, away from zero in C, C++ and Rust.
+- What Python checks, every target checks: division by zero also of floats, the domain of `math` functions, bytes from 0 to 255, valid UTF-8, the number of values unpacked. `min` or `max` of a whole number and a float is refused where its kind would show, and so is a loop over a list that grows or shrinks inside it.
+- Division by zero stops C and C++ output for Java, C# and Rust source. `Math.Abs(int.MinValue)` stops as in C#.
+- `float` of 32 bits (`float` in C, C++, Java and C#, `f32` in Rust) is refused. It used to be computed with 64 bits.
+- Letters and digits other than ASCII stop C and C++ output when the program asks what kind they are or changes their case, and so do Java's and C#'s `char` tests in every other target.
+- [`test_uir_probes.py`](../test_uir_probes.py) runs 56 small programs that once came out wrong.
 - JavaScript and TypeScript preserve block-local names across branches and repeated loops. Use `let` for an incrementing loop counter and `let` or `const` in a `for...of` loop. The frontend rejects function-scoped `var` loop declarations.
 
 ### JavaScript and TypeScript
