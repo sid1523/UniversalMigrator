@@ -488,6 +488,7 @@ class CppEmitter(BaseUIREmitter):
             self._cur_ret_ty = T_I32
             lines.append("int main(int argc, char** argv) {")
             lines.append("    _um_argc = argc; _um_argv = argv;")
+            lines.append("    static const std::terminate_handler _um_stop = std::set_terminate([] { std::cout.flush(); _um_stop(); });")   # what was printed before an error stays printed
             self._in_main = True
             lines.extend(self.stmts(mod.main_body, indent=1))
             self._in_main = False

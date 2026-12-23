@@ -170,6 +170,8 @@ def reject_identity(mod: N.UIRModule) -> None:
 
 def usual_conversions(mod: N.UIRModule, target: str) -> None:
     """C computes unsigned numbers modulo 2^32 or 2^64, and turns a signed operand beside one into it."""
+    if target in ("c", "cpp", "javascript", "typescript") or target == "java" and mod.source_lang == "csharp":
+        _shift_counts(mod)
     if mod.source_lang == "csharp":
         _csharp_conversions(mod)
     if mod.source_lang not in ("c", "cpp", "java"):
@@ -321,21 +323,25 @@ def usual_conversions(mod: N.UIRModule, target: str) -> None:
             elif isinstance(st, N.ForRange):
                 st.start, st.stop = fit(st.start, st.var_ty), fit(st.stop, st.var_ty) if not length(st.stop) else st.stop
     if mod.source_lang == "java":
-        _java_shifts(mod, target)
+        _java_shifts(mod)
 
 
-def _java_shifts(mod: N.UIRModule, target: str) -> None:
-    """Java's ``>>>`` gives a signed number again, and only the low bits of a shift count are used."""
+def _java_shifts(mod: N.UIRModule) -> None:
+    """Java's ``>>>`` gives a signed number again."""
     for part in (mod.constants, mod.structs, mod.functions, mod.main_body):
         _rewrite(part, lambda e: N.Cast(N.Binary(">>>", e.left, e.right, N.T_U64), N.T_I64) if isinstance(e, N.Binary) and e.op == ">>>" and e.left.ty == N.T_I64
                  else N.Cast(N.Binary(">>>", e.left, e.right, N.T_U32), N.T_I32) if isinstance(e, N.Binary) and e.op == ">>>" else e)
-    if target not in ("javascript", "typescript"):
+
+
+def _shift_counts(mod: N.UIRModule) -> None:
+    """Java and C# use only the low bits of a shift count. C and C++ leave a larger one undefined, big JavaScript numbers have no width, and Java holds a ``uint`` in a ``long``."""
+    if mod.source_lang not in ("java", "csharp"):
         return
     for part in (mod.constants, mod.structs, mod.functions, mod.main_body):
         for n in walk(part):
-            if isinstance(n, (N.Binary, N.AugAssign)) and n.op.rstrip("=") in ("<<", ">>"):
+            if isinstance(n, (N.Binary, N.AugAssign)) and n.op.rstrip("=") in ("<<", ">>", ">>>"):
                 at, of = ("right", n.left) if isinstance(n, N.Binary) else ("value", n.target)
-                count, most = getattr(n, at), 63 if of.ty == N.T_I64 else 31
+                count, most = getattr(n, at), 63 if of.ty in (N.T_I64, N.T_U64) else 31
                 setattr(n, at, N.Lit(count.ty, count.value & most) if isinstance(count, N.Lit) else N.Binary("&", count, N.Lit(count.ty, most), count.ty))
 
 

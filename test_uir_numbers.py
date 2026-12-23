@@ -104,6 +104,10 @@ int main(void) { int x = -16; printf("%d %d %d\n", x >> 2, x / 4, x % 5); long l
 """),
     "jushr": ("java", r"""class Main { public static void main(String[] a) { long l = -1; System.out.println(l >>> 0); System.out.println(l >>> 60); int i = -1; System.out.println(i >>> 0); System.out.println(i >>> 31); i = 1; int n = 33; System.out.println(i << n); long m = 1; System.out.println(m << 65); l >>>= 60; System.out.println(l); System.out.println((-5 >>> 1) + 1); } }
 """),
+    "csshift": ("csharp", r"""using System; class P { static void Main() { int i = 1; int n = 33; Console.WriteLine(i << n); long m = 1; Console.WriteLine(m << 65); i <<= n; Console.WriteLine(i); int k = -8; Console.WriteLine(k >> n); uint u = 8; Console.WriteLine(u >> n); ulong w = 8; Console.WriteLine(w >> (n + 32)); } }
+"""),
+    "jshift": ("java", r"""class Main { public static void main(String[] a) { int n = 33, k = -8; long c = 34; System.out.println(k >>> n); k >>>= n; System.out.println(k); System.out.println(k >> c); long m = -1; System.out.println(m >>> 65); m >>= n; System.out.println(m); m >>>= 70; System.out.println(m); } }
+"""),
     "jstr2": ("java", r"""class Main { public static void main(String[] a) { System.out.println("a" + 1 + 2 + 'c' + true); System.out.println(1 + 2 + "a"); char c = 'b'; int n = c - 'a'; System.out.println(n); System.out.println("" + (char) (c + 1)); System.out.println("h\u00e9".length()); } }
 """),
     "rsarith": ("rust", r"""fn main() { let u: u32 = 0; println!("{}", u.wrapping_sub(1)); let i: i32 = i32::MAX; println!("{}", i.wrapping_add(1)); println!("{} {}", -7 / 2, -7 % 2); let x = 300i32 as u8; println!("{}", x); println!("{}", -1i32 as u32); println!("{}", -1i64 as u64); println!("{}", 3.99f64 as i32); println!("{}", 1e10 as i32); }

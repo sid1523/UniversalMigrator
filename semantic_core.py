@@ -180,7 +180,8 @@ def differential_verify(source_code, target_code, source: SemanticProfile, targe
                     runs.append(_run([exe],cwd=cwd,input_bytes=case.encode(),timeout=timeout))
             a,b=runs
             good=all(r['returncode']==0 and not r['timeout'] for r in (a,b))
-            match=good and a['stdout']==b['stdout'] and a['stderr']==b['stderr']
+            lines=[r['stdout'].replace(b'\r\n',b'\n') if os.name=='nt' and p.language!='rust' else r['stdout'] for r,p in zip(runs,(source,target))]   # C on Windows ends each line with CR LF
+            match=good and lines[0]==lines[1] and a['stderr']==b['stderr']
             return {'stdin':case,'status':'MATCH' if match else 'MISMATCH' if good else 'INCONCLUSIVE','source':_jsonrun(a),'target':_jsonrun(b),'source_stdout_sha256':hashlib.sha256(a['stdout']).hexdigest(),'target_stdout_sha256':hashlib.sha256(b['stdout']).hexdigest()}
         cert['cases'].extend(evaluate_case(case) for case in cases)
         if fuzz is not None:
