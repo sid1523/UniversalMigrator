@@ -2,6 +2,7 @@
 from __future__ import annotations
 from pathlib import Path
 import hashlib
+import os
 import re
 import shutil
 import tempfile
@@ -146,6 +147,7 @@ def differential_verify(source_code, target_code, source: SemanticProfile, targe
                 flags = ['--edition=2021', *_rust_codegen_flags(p)]
             else:
                 flags=['-std=c17' if p.language=='c' else '-std=c++20','-Wall','-Wextra','-Werror']
+                if os.name=='nt': flags+=['-D_CRT_SECURE_NO_WARNINGS']   # Windows' own headers call scanf deprecated
                 if p.signed_wrap: flags+=['-fwrapv']
                 if sanitize: flags+=['-fsanitize=undefined','-fno-sanitize-recover=undefined']
             if p.language != 'rust':
