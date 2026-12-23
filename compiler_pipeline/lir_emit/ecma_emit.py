@@ -336,7 +336,7 @@ class JavaScriptEmitter(BaseUIREmitter):
                 return f"_um_fdiv({left}, {right})"
             if self.typed and op in ("===", "!==") and e.left.ty.is_int and e.right.ty.is_int and not isinstance(e.left, ir.Var):
                 left = f"({left} as {'bigint' if self.big else 'number'})"  # tsc rejects 24n === 38n
-            if self.typed and op in ("===", "!==") and isinstance(e.left, ir.Lit) and isinstance(e.right, ir.Lit) and e.left.ty.kind in ("str", "bool"):
+            if self.typed and op in ("===", "!==") and isinstance(e.left, (ir.Lit, ir.Ternary)) and isinstance(e.right, (ir.Lit, ir.Ternary)) and e.left.ty.kind in ("str", "bool"):
                 left = f"({left} as {'string' if e.left.ty == ir.T_STR else 'boolean'})"   # nor "a" === "b"
             if e.ty == ir.T_F64:
                 return f"(Number({left}) {op} Number({right}))"
@@ -361,6 +361,8 @@ class JavaScriptEmitter(BaseUIREmitter):
                     if self.big:
                         return f"BigInt.as{'I' if e.ty.kind == 'i32' else 'Ui'}ntN({bits}, {self.integer(value)})"
                     return f"(Number({value}) {op} {mask})"
+                if self.big and (e.ty.kind == "u64" and e.expr.ty.kind in ("i32", "i64") or e.ty.kind == "i64" and e.expr.ty.kind == "u64"):
+                    return f"BigInt.as{'I' if e.ty.kind == 'i64' else 'Ui'}ntN(64, {self.integer(value)})"
                 return self.integer(value) if self.big else f"Number({value})"
             if e.ty in (ir.T_BOOL, ir.T_STR, ir.T_F64):
                 fn = {ir.T_BOOL: "Boolean", ir.T_STR: "String", ir.T_F64: "Number"}[e.ty]
@@ -546,6 +548,8 @@ class JavaScriptEmitter(BaseUIREmitter):
             if n == "abs":
                 return f"((a{ty}) => a < 0n ? -a : a)({x})"
             return f"((a{ty}, b{ty}) => a {'>' if n == 'max' else '<'} b ? a : b)({x}, {args[1]})"
+        if self.big and n in ("wrap_add32", "wrap_sub32", "wrap_mul32", "wrap_add64", "wrap_sub64", "wrap_mul64"):
+            return f"BigInt.asUintN({n[-2:]}, {self.integer(args[0])} {dict(add='+', sub='-', mul='*')[n[5:8]]} {self.integer(args[1])})"
         if n in ("abs", "max", "min", "sqrt", "sin", "cos", "tan", "log", "exp", "pow", "floor", "ceil", "round"):
             result = f"Math.{n}({', '.join('Number(' + a + ')' for a in args)})"
             return self.integer(result) if e.ty.is_int else result

@@ -26,14 +26,15 @@ _C_STDLIB_MATH = frozenset({
     "floor", "ceil", "round", "fabs", "fmod", "isnan", "isinf",
 })
 
+T_SCHAR, T_SHORT = UIRType("i32", bits=8), UIRType("i32", bits=16)
 _C_SIMPLE_TYPES: dict[str, UIRType] = {
     "void": T_VOID,
     "bool": T_BOOL,
     "_Bool": T_BOOL,
     "double": T_F64,
     "float": T_F64,
-    "int8_t": T_I32,
-    "int16_t": T_I32,
+    "int8_t": T_SCHAR,
+    "int16_t": T_SHORT,
     "int32_t": T_I32,
     "int64_t": T_I64,
     "ssize_t": T_I64,
@@ -142,7 +143,9 @@ class CCppFrontend(BraceBaseParser):
             while self.peek() in ("unsigned", "signed", "short", "long", "int", "char"):
                 words.append(self.pop().text)
             if "char" in words:
-                ty = T_U8 if "unsigned" in words else T_I32
+                ty = T_U8 if "unsigned" in words else T_SCHAR
+            elif "short" in words:
+                ty = T_U16 if "unsigned" in words else T_SHORT
             elif "unsigned" in words:
                 ty = T_U64 if words.count("long") >= 2 or "long" in words else T_U32
             elif words.count("long") >= 2 or "long" in words:

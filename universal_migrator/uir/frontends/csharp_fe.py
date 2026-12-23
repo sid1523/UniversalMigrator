@@ -359,14 +359,14 @@ class CSharpFrontend(BraceBaseParser):
             return self.parse_stmt_or_block()
         if self.peek() == "using" and self.peek(1) != ";":
             self.pop()
-            return self.parse_decl_or_expr_stmt()
+            return [ExprStmt(self.unparsed("using, which disposes")), *self.parse_decl_or_expr_stmt()]
         if self.peek() == "lock" and self.peek(1) == "(":
             self.pop()
             self.skip_balanced("(", ")")
             return self.parse_stmt_or_block()
         if self.peek() in ("checked", "unchecked") and self.peek(1) == "{":
-            self.pop()
-            return self.parse_block()
+            checks = self.pop().text == "checked"
+            return [*([ExprStmt(self.unparsed("checked arithmetic"))] if checks else []), *self.parse_block()]
         if self.peek() == "fixed" and self.peek(1) == "(":
             self.pop(); self.skip_balanced("(", ")")
             return self.parse_stmt_or_block()

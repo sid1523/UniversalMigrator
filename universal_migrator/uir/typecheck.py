@@ -485,7 +485,7 @@ class TypeInferencer:
             return e
         if isinstance(e, Call):
             e.args = [self._normalize_expr(a) for a in e.args]
-            if (fn := self.funcs.get(e.callee)) and self.mod.source_lang in ("java", "csharp", "rust", "python", "typescript", "javascript"):
+            if (fn := self.funcs.get(e.callee)) and self.mod.source_lang in ("cpp", "java", "csharp", "rust", "python", "typescript", "javascript"):
                 for param in fn.params[len(e.args):]:
                     if isinstance(param.default, Lit):
                         e.args.append(param.default)

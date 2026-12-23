@@ -488,7 +488,9 @@ class CppEmitter(BaseUIREmitter):
             self._cur_ret_ty = T_I32
             lines.append("int main(int argc, char** argv) {")
             lines.append("    _um_argc = argc; _um_argv = argv;")
+            self._in_main = True
             lines.extend(self.stmts(mod.main_body, indent=1))
+            self._in_main = False
             lines.append("    return 0;")
             lines.append("}")
             lines.append("")
@@ -694,7 +696,7 @@ class CppEmitter(BaseUIREmitter):
                 out.append(f"{pad}throw {kind}({self._coerce_to_type(st.message, T_STR)});")
             elif isinstance(st, Return):
                 if st.value is None:
-                    out.append(f"{pad}return _um_any(nullptr);" if self._cur_ret_ty == T_ANY else f"{pad}return;")
+                    out.append(f"{pad}return _um_any(nullptr);" if self._cur_ret_ty == T_ANY else f"{pad}return{' 0' if getattr(self, '_in_main', False) else ''};")
                 elif self._cur_ret_ty == T_VOID:
                     out.append(f"{pad}(void)({self.expr(st.value)}); return;")
                 else:

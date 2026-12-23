@@ -223,7 +223,7 @@ class BaseUIREmitter:
     def _emit_brace_simple(self, st, pad: str) -> str | None:
         from universal_migrator.uir.nodes import Break, Continue, ExprStmt, Return
         if isinstance(st, Return):
-            return f"{pad}return;" if st.value is None else f"{pad}return {self.expr(st.value)};"
+            return f"{pad}return{' 0' if getattr(self, '_in_main', False) else ''};" if st.value is None else f"{pad}return {self.expr(st.value)};"
         if isinstance(st, Break):
             return f"{pad}break;"
         if isinstance(st, Continue):

@@ -3,12 +3,14 @@ from __future__ import annotations
 
 from universal_migrator.uir.frontends.brace_base import BraceBaseParser
 from universal_migrator.uir.frontends.brace_tokens import tokenize
-from universal_migrator.uir.nodes import ( DictLit, ListLit,
+from universal_migrator.uir.source_rules import block
+from universal_migrator.uir.nodes import (
+    FieldAccess, StaticCall, Unary, DictLit, ListLit,
     Assign, AugAssign, Binary, Cast, Decl, ExprStmt,
     ForEach, If, ForRange, Intrinsic, Lit,
     MethodCall, Print, Return, Switch, SwitchCase, Ternary,
     T_ANY, T_BOOL, T_BYTES, T_F64, T_I32, T_I64, T_STR, T_U8, T_U16,
-    T_U32, T_U64, T_VOID, UIRConst, UIREnum, UIRExpr,
+    T_U32, T_U64, T_VOID, Throw, UIRConst, UIREnum, UIRExpr,
     UIRField, UIRFunc, UIRModule, UIRParam, UIRStmt, UIRStruct, UIRType,
     Var, While, t_dict, t_list, t_struct,
 )
@@ -53,11 +55,14 @@ def _format_parts(args):
 
 
 _RUST_PRIM: dict[str, UIRType] = {
-    "i8": t_struct("i8"), "i16": t_struct("i16"), "i32": T_I32, "i64": T_I64, "isize": T_I64, "i128": t_struct("i128"),
+    "i8": t_struct("i8"), "i16": t_struct("i16"), "i32": T_I32, "i64": UIRType("i64", bits=64), "isize": UIRType("i64", bits=64), "i128": t_struct("i128"),
     "u8": T_U8, "u16": T_U16, "u32": T_U32, "u64": T_U64, "usize": T_U64, "u128": t_struct("u128"),
     "f32": T_F64, "f64": T_F64, "bool": T_BOOL, "char": T_I64,
     "str": T_STR, "String": T_STR, "Self": T_ANY,
 }
+
+
+_PANICS = {"panic", "unreachable", "todo", "unimplemented", "assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq", "debug_assert_ne"}
 
 
 class RustFrontend(BraceBaseParser):
@@ -533,6 +538,31 @@ class RustFrontend(BraceBaseParser):
                 return Ternary(cond, te, else_expr)
         return self.unparsed("if used as a value")
 
+    def _parse_print(self) -> Print:
+        m = self.pop().text
+        self.pop()  # !
+        args = self.parse_arg_list()
+        self.take("?")
+        self.take(";")
+        return Print(args=_format_parts(args), sep="", newline=m.endswith("ln"), stderr=m.startswith("e"))
+
+    def _parse_panic(self) -> list[UIRStmt]:
+        """``panic!`` and the assertions stop the program. What they say goes to the error stream, so only its fixed text is kept."""
+        name = self.pop().text
+        self.pop()  # !
+        args = self.parse_arg_list()
+        self.take(";")
+        pre = self._drain_pending()
+        compared = {"assert_eq": "!=", "assert_ne": "=="}.get(name.removeprefix("debug_"))
+        used = 2 if compared else 1 if "assert" in name else 0
+        said = args[used] if len(args) > used else None
+        stop = Throw("RuntimeError", Lit(T_STR, said.value if isinstance(said, Lit) and isinstance(said.value, str) else name))
+        if len(args) < used:
+            return [ExprStmt(self.unparsed(f"{name}!"))]
+        if compared:
+            return [*pre, If(Binary(compared, args[0], args[1], T_BOOL), [stop], [])]
+        return [*pre, If(Unary("!", args[0], T_BOOL), [stop], [])] if used else [*pre, stop]
+
     def _parse_rust_block(self, implicit_return: bool = False) -> list[UIRStmt]:
         self.need("{")
         stmts: list[UIRStmt] = []
@@ -544,7 +574,7 @@ class RustFrontend(BraceBaseParser):
                 self.pop(); self.pop(); continue
             tok = self.peek()
             if tok == "{":
-                stmts.extend(self._parse_rust_block(implicit_return=implicit_return))
+                stmts.extend(block(self._parse_rust_block(implicit_return=implicit_return)))
                 self.take(";")
             elif tok == "macro_rules" and self.peek(1) == "!":
                 self.pop(); self.pop()
@@ -552,12 +582,9 @@ class RustFrontend(BraceBaseParser):
                     self.pop()
                 self._skip_macro_body()
             elif tok in ("println", "print", "eprintln", "eprint") and self.peek(1) == "!":
-                m = self.pop().text
-                self.pop()  # !
-                args = self.parse_arg_list()
-                self.take("?")
-                self.take(";")
-                stmts.append(Print(args=_format_parts(args), sep="", newline=m.endswith("ln"), stderr=m.startswith("e")))
+                stmts.append(self._parse_print())
+            elif tok in _PANICS and self.peek(1) == "!" and self.peek(2) == "(":
+                stmts.extend(self._parse_panic())
             elif self.peek_kind() == "IDENT" and self.peek(1) == "!" and tok not in ("format", "vec"):
                 m_tok = self.pop()
                 self.pop()
@@ -570,7 +597,7 @@ class RustFrontend(BraceBaseParser):
                 self._skip_macro_body()
             elif tok == "unsafe" and self.peek(1) == "{":
                 self.pop()
-                stmts.extend(self._parse_rust_block(implicit_return=implicit_return))
+                stmts.extend(block(self._parse_rust_block(implicit_return=implicit_return)))
                 self.take(";")
             elif tok == "let":
                 stmts.extend(self._parse_let())
@@ -654,8 +681,11 @@ class RustFrontend(BraceBaseParser):
                 self.pop()
                 if self.peek() == "{":
                     self.skip_balanced("{", "}")
+                init = self.unparsed("let with else")
             self.take(";")
             pre = self._drain_pending()
+            if pnames:
+                init = self.unparsed("let with a pattern")
             out: list[UIRStmt] = [*pre] + [Decl(pn, T_ANY, Lit(T_ANY, None)) for pn in pnames]
             if init is not None:
                 out.append(ExprStmt(init))
@@ -671,6 +701,7 @@ class RustFrontend(BraceBaseParser):
             self.pop()
             if self.peek() == "{":
                 self.skip_balanced("{", "}")
+            init = self.unparsed("let with else")
         self.take(";")
         pre = self._drain_pending()
         return [*pre, Decl(name, ty if ty != T_ANY else (init.ty if init else T_I64), init)]
@@ -771,12 +802,25 @@ class RustFrontend(BraceBaseParser):
                             break
                 except ValueError:
                     self.i = saved_m
-                    is_def = True
+                    vals = [self.unparsed("match pattern")]
+                todo, vals = vals, []
+                while todo:   # 2 | 3 is either of the two here
+                    v = todo.pop(0)
+                    if isinstance(v, Binary) and v.op == "|":
+                        todo[:0] = [v.left, v.right]
+                    else:
+                        vals.append(v)
+                if not all(isinstance(v, (Lit, FieldAccess, StaticCall)) or isinstance(v, Unary) and isinstance(v.operand, Lit) or isinstance(v, Var) and v.name.isupper() for v in vals):
+                    vals = [self.unparsed("match pattern")]
+            if self.peek() != "=>":
+                is_def, vals = False, [self.unparsed("match pattern or condition")]
             while self.peek() != "=>" and self.peek_kind() != "EOF":
                 self.pop()
             self.need("=>")
             if self.peek() == "{":
                 body = self._parse_rust_block(implicit_return=implicit_return)
+            elif self.peek() in ("println", "print", "eprintln", "eprint") and self.peek(1) == "!" and not implicit_return:
+                body = [self._parse_print()]
             else:
                 e = self.parse_expr()
                 body = [Return(e)] if implicit_return else [ExprStmt(e)]

@@ -119,7 +119,7 @@ def caller(y: int) -> int:
     @unittest.skipUnless(shutil.which("node") and shutil.which("tsc"), "Node and TypeScript required")
     def test_ecma_frontends(self):
         for lang, signature in (("javascript", "(x)"), ("typescript", "(x: number): number")):
-            src = f"export function ident{signature} {{ return x + 0; }}"
+            src = f"export function ident{signature} {{ return x - 0; }}"   # x + 0 could join text
             migrate_source(src, lang, "python", contracts={"ident": {"ensures": ["result == x"]}})
 
     def test_checked_min_abs_and_list_read(self):

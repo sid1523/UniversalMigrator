@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 from universal_migrator.uir.frontends.brace_tokens import Tok, parse_float_literal, parse_int_literal
+from universal_migrator.uir.source_rules import block
 from universal_migrator.uir.nodes import (
     Assign, AugAssign, Binary, Break, Call, Cast, Continue, Decl, DictLit, DoWhile,
     ExprStmt, FieldAccess, ForEach, ForRange, If, Index, Intrinsic, ListLit,
@@ -49,6 +50,22 @@ def _step_before_continue(stmts: list[UIRStmt], step: list[UIRStmt]) -> list[UIR
     return out
 
 
+# Catching these is catching whatever the body can raise.
+_ANY_ERROR = frozenset({"Exception", "Throwable", "RuntimeException", "...", "exception"})
+
+
+def _leaves(body: list[UIRStmt]) -> bool:
+    """Whether control never runs off the end of these statements."""
+    if not body:
+        return False
+    last = body[-1]
+    if isinstance(last, If):
+        if getattr(last, "is_block", False):
+            return _leaves(last.then_body)
+        return _leaves(last.then_body) and _leaves(last.else_body)
+    return isinstance(last, (Return, Throw, Break, Continue)) or isinstance(last, While) and isinstance(last.cond, Lit) and last.cond.value is True and not any(isinstance(s, Break) for s in last.body)
+
+
 def _root(e) -> str | None:
     while isinstance(e, (Index, FieldAccess)):
         e = e.receiver
@@ -91,6 +108,10 @@ def sign_extend(value: UIRExpr, bits: int) -> UIRExpr:
     low = Binary("&", value, Lit(value.ty if value.ty in (T_I32, T_I64) else T_I32, (1 << bits) - 1), value.ty if value.ty in (T_I32, T_I64) else T_I32)
     sign = Lit(T_I32, 1 << (bits - 1))
     return Binary("-", Binary("^", Cast(low, T_I32), sign, T_I32), sign, T_I32)
+
+
+_LIMITS = {"i8": (8, 1), "i16": (16, 1), "i32": (32, 1), "i64": (64, 1), "isize": (64, 1), "u8": (8, 0), "u16": (16, 0), "u32": (32, 0), "u64": (64, 0), "usize": (64, 0)}
+_NUMBER_WORDS = {"byte", "short", "int", "long", "float", "double", "char", "uint", "ulong", "ushort", "sbyte"}
 
 
 class BraceBaseParser:
@@ -385,8 +406,9 @@ class BraceBaseParser:
                 nxt = self.peek()
                 nxt_kind = self.peek_kind()
                 had_ptr_or_multi = (self.i - saved) >= 4 or any(self.tokens[k].text == "*" for k in range(saved + 1, self.i - 1))
+                is_number = self.i - saved == 3 and self.tokens[saved + 1].text in _NUMBER_WORDS   # no variable can have such a name
                 ambig_bin = (";", ",", ")", "]", "}", "==", "!=", "<", ">", "<=", ">=", "&&", "||", "/", "%")
-                if not had_ptr_or_multi:
+                if not had_ptr_or_multi and not is_number:
                     ambig_bin = (*ambig_bin, "+", "-", "*")
                 is_paren_call = (
                     (nxt == "(" and self.peek(1) == ")")
@@ -515,6 +537,8 @@ class BraceBaseParser:
             elif self.lang in ("rust", "csharp") and kind == "OP" and tok == "?.":
                 # In Rust `foo()?.bar` and C# `foo?.bar`, `?` + `.` tokenizes as `?.`
                 self.pop()
+                if self.lang == "csharp":
+                    expr = self.unparsed("?.")
                 if self.peek() == "<":
                     self.skip_angles()
                 if self.peek_kind() == "EOF":
@@ -687,6 +711,7 @@ class BraceBaseParser:
             while True:
                 if self.lang == "csharp":
                     if self.peek_kind() == "IDENT" and self.peek(1) == ":":
+                        args.append(self.unparsed("named argument"))
                         self.pop(); self.pop()
                     if self.peek() in ("ref", "out", "in"):
                         mod_kw = self.pop().text
@@ -733,6 +758,10 @@ class BraceBaseParser:
                     if val >= 1 << width:
                         raise ValueError("Java integer literal exceeds its declared width")
                     val -= 1 << width
+            if self.lang == "rust" and t.text.endswith(("i64", "isize")):
+                ty = UIRType("i64", bits=64)   # written, so not to be found from its use
+            elif self.lang == "rust" and ty == T_I64 and val >= 2**63:
+                ty = T_U64
             return Lit(ty, val)
         if t.kind == "FLOAT":
             self.pop()
@@ -807,6 +836,11 @@ class BraceBaseParser:
             if self.take("::") and self.peek_kind() == "IDENT":
                 return Var(self.pop().text)
             return self.unparsed("qualified path")
+        if self.lang == "rust" and self.peek(1) == "::" and self.peek(2) in ("MAX", "MIN") and t.text in _LIMITS:
+            self.pop(); self.pop()
+            bits, signed = _LIMITS[t.text]
+            most, ty = 2**(bits - signed) - 1, UIRType(("i32" if bits < 64 else "i64") if signed else f"u{bits}", bits=64 if signed and bits == 64 else 0)
+            return Lit(ty, most if self.pop().text == "MAX" else -most - 1 if signed else 0)
         if self.lang == "rust" and t.text == "::" and self.peek_kind(1) == "IDENT":
             self.pop()
             return Var(self.pop().text)
@@ -827,6 +861,9 @@ class BraceBaseParser:
             return self.unparsed("if used as a value")
         if t.text == "::" and self.lang == "cpp" and self.peek_kind(1) == "IDENT":
             self.pop()
+            if self.peek(1) not in ("::", "("):   # an inner variable may hide the name
+                name = self.pop().text
+                return self.unparsed(f"::{name}")
             return Var(self.pop().text)
         if self.lang == "csharp" and t.text in ("await", "ref", "stackalloc", "default", "typeof", "nameof", "sizeof", "checked", "unchecked", "throw"):
             kw = self.pop().text
@@ -1072,7 +1109,7 @@ class BraceBaseParser:
             self.pop()
             return []
         if tok == "{":
-            return self.parse_block()
+            return block(self.parse_block())
         if tok == "if":
             return self.parse_if()
         if tok == "while":
@@ -1080,7 +1117,8 @@ class BraceBaseParser:
         if tok == "do":
             return [self.parse_do_while()]
         if tok == "for":
-            return self.parse_for()
+            loop = self.parse_for()
+            return block(loop) if len(loop) > 1 else loop
         if tok == "switch":
             sw = self.parse_switch()
             pre = self._drain_pending()
@@ -1225,7 +1263,7 @@ class BraceBaseParser:
             if self.peek() == "let":
                 while self.peek() != "{" and self.peek_kind() != "EOF":
                     self.pop()
-                cond = Lit(T_BOOL, True)
+                cond = self.unparsed("if let")
             else:
                 prev_ns = self._no_struct_lit
                 self._no_struct_lit = True
@@ -1248,7 +1286,7 @@ class BraceBaseParser:
             if self.peek() == "let":
                 while self.peek() != "{" and self.peek_kind() != "EOF":
                     self.pop()
-                cond = Lit(T_BOOL, True)
+                cond = self.unparsed("while let")
             else:
                 prev_ns = self._no_struct_lit
                 self._no_struct_lit = True
@@ -1333,7 +1371,10 @@ class BraceBaseParser:
         self.need(")")
         self.need("{")
         cases: list[SwitchCase] = []
+        ends: list[bool] = []
         while not self.take("}") and self.peek_kind() != "EOF":
+            at = self.i
+            arrow = False
             vals: list[UIRExpr] = []
             is_default = False
             while self.peek() in ("case", "default"):
@@ -1344,7 +1385,8 @@ class BraceBaseParser:
                             vals.append(self.parse_expr())
                         except ValueError:
                             self.i = saved_c
-                            is_default = True
+                        if self.peek() != ":" or not isinstance(vals[-1] if vals else None, (Lit, Var, Unary, FieldAccess)):
+                            vals.append(self.unparsed("case pattern"))
                         while self.peek() != ":" and self.peek_kind() != "EOF":
                             if self.peek() in ("{", "("):
                                 ch = self.peek()
@@ -1354,18 +1396,36 @@ class BraceBaseParser:
                         self.need(":")
                     else:
                         vals.append(self.parse_expr())
+                        while self.lang == "java" and self.take(","):
+                            vals.append(self.parse_expr())
+                        arrow = self.lang == "java" and self.take("->")
+                        if arrow:
+                            break
                         self.need(":")
                 elif self.take("default"):
                     is_default = True
+                    arrow = self.lang == "java" and self.take("->")
+                    if arrow:
+                        break
                     self.need(":")
             body: list[UIRStmt] = []
-            while self.peek() not in ("case", "default", "}") and self.peek_kind() != "EOF":
+            ended = arrow
+            if arrow:
+                body.extend(self.parse_stmt_or_block())
+            while not arrow and self.peek() not in ("case", "default", "}") and self.peek_kind() != "EOF":
                 if self.peek() == "break":
                     self.pop()
                     self.take(";")
+                    ended = True
                     break
                 body.extend(self.parse_stmt())
+            if self.i == at:
+                raise ValueError(f"{self.lang} line {self.cur().line}: unexpected token in switch: {self.peek()!r}")
             cases.append(SwitchCase([] if is_default else vals, body))
+            ends.append(ended or _leaves(body))
+        for i in range(len(cases) - 2, -1, -1):   # a case without an end goes on with the next one's statements
+            if not ends[i]:
+                cases[i].body = [*cases[i].body, *deepcopy(cases[i + 1].body)]
         return Switch(scrut, cases)
 
     def parse_try(self) -> TryCatch:
@@ -1373,16 +1433,26 @@ class BraceBaseParser:
         res_stmts: list[UIRStmt] = []
         if self.lang == "java" and self.peek() == "(":
             self.pop()
-            while self.peek() != ")" and self.peek_kind() != "EOF":
-                res_stmts.extend(self.parse_decl_or_expr_stmt(consume_semi=False))
-                self.take(";")
-            self.need(")")
+            self.i -= 1
+            self.skip_balanced("(", ")")
+            res_stmts.append(ExprStmt(self.unparsed("try with resources, which closes them")))
         try_b = res_stmts + self.parse_block()
         cvar = None
         catch_b: list[UIRStmt] = []
         fin_b: list[UIRStmt] = []
+        handlers = 0
         while self.take("catch"):
+            handlers += 1
+            if handlers == 2:
+                try_b.append(ExprStmt(self.unparsed("more than one catch")))
             if self.take("("):
+                words = []
+                k = 0
+                while self.peek(k) not in (")", "") and k < 24:
+                    words.append(self.peek(k))
+                    k += 1
+                if not _ANY_ERROR & {w for w in words[:-1] or words}:
+                    try_b.append(ExprStmt(self.unparsed("catch of one kind of error")))
                 self.try_parse_type()
                 if self.peek_kind() == "IDENT":
                     cvar = self.pop().text
@@ -1390,6 +1460,7 @@ class BraceBaseParser:
                     self.pop()
                 self.need(")")
             if self.lang == "csharp" and self.take("when"):
+                try_b.append(ExprStmt(self.unparsed("catch with a condition")))
                 while self.peek() != "{" and self.peek_kind() != "EOF":
                     self.pop()
             catch_b = self.parse_block()
@@ -1400,6 +1471,12 @@ class BraceBaseParser:
     def parse_decl_or_expr_stmt(self, consume_semi: bool = True) -> list[UIRStmt]:
         saved = self.i
         is_const = False
+        words = []
+        while self.peek(len(words)) in ("const", "static", "volatile", "register", "inline", "constexpr"):
+            words.append(self.peek(len(words)))
+        if self.lang in ("c", "cpp") and "static" in words and self.peek(len(words)) not in ("const", "assert") and not {"const", "constexpr"} & set(words):
+            self.i += len(words)
+            return [ExprStmt(self.unparsed("static variable in a function")), *self.parse_decl_or_expr_stmt(consume_semi)]
         while self.peek() in ("const", "final", "static", "volatile", "register", "inline", "constexpr"):
             if self.peek() in ("const", "final", "constexpr"):
                 is_const = True

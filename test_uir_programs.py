@@ -389,7 +389,7 @@ fn main() {
     let mut n = 100; while n > 5 { n /= 3; } println!("{}", n);
 }
 """, "2878773955\n12586269025 2\n27 3\n3\n",
-        {"javascript": "intrinsic: wrap_mul64", "typescript": "intrinsic: wrap_mul64"}),
+        {}),
     ("csharp", "words"): ("""using System;
 class Program {
     static int Clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }

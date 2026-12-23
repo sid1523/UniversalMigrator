@@ -87,7 +87,11 @@ Each frontend lowers a subset of source constructs. Results can differ for dynam
 - Python comprehensions become loops. One inside a conditional expression or after `and`/`or` is refused, as are sets, `sort(key=...)` and decimal places in f-strings.
 - An error stops the program in every target, but the message and exit code are the target's own.
 - Positions in text are refused when the program has characters outside ASCII and the two languages count them differently.
-- Integers are 64-bit. A Python integer that outgrows them stops C++ and Rust output, and wraps in C, Java and C#.
+- Integers are 64-bit. A Python integer that outgrows them stops the C, C++, Java, C# and Rust output. Rust source that overflows stops every target, as a debug build does.
+- C and C++ arithmetic follows their own conversions: `unsigned` wraps at 32 bits, `short` and `signed char` are widened first, and a mix of signed and unsigned is unsigned.
+- `switch` with fall-through, `finally`, and `catch` run in the order the source gives. A form that cannot be kept is refused.
+- A name that hides another one in an inner block gets a name of its own. A global variable that a function changes is refused.
+- Java `==` on two texts or two boxed numbers compares identity, and is refused.
 - JavaScript and TypeScript preserve block-local names across branches and repeated loops. Use `let` for an incrementing loop counter and `let` or `const` in a `for...of` loop. The frontend rejects function-scoped `var` loop declarations.
 
 ### JavaScript and TypeScript

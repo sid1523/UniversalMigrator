@@ -117,7 +117,7 @@ def narrow_wrapping(mod: N.UIRModule) -> None:
         return
 
     def change(node):
-        if isinstance(node, N.Intrinsic) and node.name.startswith("wrap_") and node.args and node.args[0].ty.kind in ("u8", "u16", "i32", "i64"):
+        if isinstance(node, N.Intrinsic) and node.name.startswith("wrap_") and node.args and node.args[0].ty.kind in ("u8", "u16", "i32", "u32", "i64"):
             return N.Cast(node, node.args[0].ty)
         return node
 
@@ -375,6 +375,7 @@ def settle_widths(mod: N.UIRModule, target: str) -> None:
 
     params = {f.name: [p.ty for p in f.params] for f in mod.functions}
     params.update({s.name: [p.ty for p in m.params] for s in mod.structs for m in s.methods if m.is_ctor and sum(x.is_ctor for x in s.methods) == 1})
+    params.update({s.name: [f.ty for f in s.fields] for s in mod.structs if mod.source_lang == "rust" and s.name not in params})
     for node in [node for part in (mod.constants, mod.structs, mod.functions, mod.main_body) for node in walk(part)]:
         if isinstance(node, (N.Call, N.NewStruct)):
             wanted = params.get(node.callee if isinstance(node, N.Call) else node.struct_name, ())
@@ -680,6 +681,8 @@ def spell_values(mod: N.UIRModule, target: str) -> None:
     def spell(e, printed=False, joined=False):
         if e.ty == N.T_BOOL and not (joined_truth if joined else same_truth):
             return N.Ternary(e, N.Lit(N.T_STR, truth[0]), N.Lit(N.T_STR, truth[1]), N.T_STR)
+        if e.ty == N.T_U64 and target == "java":
+            return N.Intrinsic("str_from_uint", [e], N.T_STR)
         if e.ty == N.T_F64 and mod.source_lang != target and not (printed and (mod.source_lang, target) == ("java", "python")):   # that emitter prints as Java does
             if mod.source_lang in ("javascript", "typescript") and target == "python":
                 return N.Intrinsic("str_from_js_number", [e], N.T_STR)
@@ -757,6 +760,15 @@ def _leaves(ty: N.UIRType) -> Iterator[N.UIRType]:
         yield ty
 
 
+def _plain_finally(node: N.TryCatch) -> bool:
+    """Whether running it after the body and after the handler is all that ``finally`` can mean here."""
+    def quiet(body: list) -> bool:
+        return all(isinstance(n, (N.Print, N.Assign, N.Decl, N.Var, N.Lit, N.ExprStmt, list)) or isinstance(n, N.UIRType) for st in body for n in walk(st))
+
+    leaves = any(isinstance(n, (N.Return, N.Break, N.Continue)) for n in walk(node.try_body))
+    return bool(node.catch_body) and not leaves and quiet(node.catch_body) and quiet(node.finally_body)
+
+
 def validate_closed(mod: N.UIRModule, target: str) -> None:
     """Raise ``ValueError`` naming everything in the module that no emitter could know."""
     problems: dict[str, None] = {}
@@ -783,6 +795,10 @@ def validate_closed(mod: N.UIRModule, target: str) -> None:
             for ty in () if same_language else _types(node):
                 if ty.kind in ("struct", "enum") and ty.name and ty.name not in structs and ty.name not in enums:
                     bad(f"type {ty.name} is not part of the program")
+            if isinstance(node, N.Call) and node.callee in functions and len(node.args) < len(functions[node.callee].params):
+                bad(f"{node.callee} called without all its arguments")
+            if isinstance(node, N.TryCatch) and node.finally_body and not _plain_finally(node):
+                bad("finally where an error or a jump could pass it by")
             if isinstance(node, N.Intrinsic) and node.name.startswith("unparsed:"):
                 bad(f"not translated: {node.name[9:]}")
             elif same_language:

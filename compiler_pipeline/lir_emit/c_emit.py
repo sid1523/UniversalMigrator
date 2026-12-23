@@ -721,7 +721,9 @@ class CEmitter(BaseUIREmitter):
         if include_main and mod.main_body:
             lines.append("int main(int argc, char** argv) {")
             lines.append("    _um_argc = argc; _um_argv = argv;")
+            self._in_main = True
             lines.extend(self.stmts(mod.main_body, 1))
+            self._in_main = False
             lines.append("    return 0;")
             lines.append("}")
             lines.append("")

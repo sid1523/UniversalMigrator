@@ -22,6 +22,7 @@ class UIRType:
     kind: str  # 'i64','i32','u8','u16','u32','u64','f64','bool','char','str','bytes','void','any','list','dict','tuple','opt','struct','enum'
     params: tuple[UIRType, ...] = ()
     name: str = ""
+    bits: int = field(default=0, compare=False, repr=False)   # a signed number of C's that is narrower than its kind
 
     def __str__(self) -> str:
         if self.kind in ("struct", "enum"):

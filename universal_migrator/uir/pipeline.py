@@ -110,9 +110,16 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
 
     from universal_migrator.uir.library import settle_library
     from universal_migrator.uir.sharing import settle_sharing
+    from universal_migrator.uir.whole_numbers import check_whole_numbers, loose_numbers
+    from universal_migrator.uir.source_rules import reject_changed_globals, reject_identity, reject_null_text, usual_conversions
 
     bind_implicit_this(mod)
+    loose = loose_numbers(mod)
     infer_types(mod)
+    reject_identity(mod)
+    reject_changed_globals(mod)
+    usual_conversions(mod, target)
+    reject_null_text(mod, target)
     settle_library(mod)
     inherited_method_types(mod)
     narrow_wrapping(mod)
@@ -131,6 +138,7 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
     spell_values(mod, target)
     settle_operators(mod, target)   # first, since what it adds is settled too
     settle_containers(mod, target)
+    check_whole_numbers(mod, target, loose)
     settle_widths(mod, target)
     drop_idle_references(mod, target)
     from compiler_pipeline.ir_verify import verify_lir_transformation, verify_uir_pipeline
@@ -207,7 +215,7 @@ def migrate_source(
             and current_file is None and not include_dirs):
         key_payload = json.dumps(
             [
-                "lir-pipeline-v14", bool(allow_corrections),
+                "lir-pipeline-v15", bool(allow_corrections),
                 jdk_key() if "java" in (source_lang, target_lang) and ("math" in source or "Math" in source) else None,
                 source_lang,
                 target_lang,
