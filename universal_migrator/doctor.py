@@ -49,6 +49,9 @@ _PYTHON_PACKAGES: tuple[tuple[str, str], ...] = (
 
 def _probe_tool(name: str, version_args: tuple[str, ...]) -> dict[str, object]:
     path = shutil.which(name)
+    if not path and name == "csc":   # Visual Studio does not put its compiler on PATH
+        from compiler_pipeline.java_csharp import csc
+        path = next(iter(csc() or ()), None)
     if not path:
         return {"available": False, "path": None, "version": None}
     version = None
@@ -103,6 +106,12 @@ def collect_report() -> dict[str, object]:
         compiler = str(typescript_path())
     except ValueError:
         compiler = None
+    tools["typescript"] = {"available": compiler is not None, "path": compiler, "version": None}
+    from compiler_pipeline.java_csharp import JavaCSharpError, _jdk, csc
+    try:
+        jdk = bool(_jdk())
+    except (JavaCSharpError, OSError, subprocess.SubprocessError):
+        jdk = False
 
     capabilities = {
         "javascript_typescript_input": {
@@ -113,6 +122,10 @@ def collect_report() -> dict[str, object]:
         "strict_java_to_python": {
             "ready": bool(tools["javac"]["available"]),
             "requires": ["javac>=17"],
+        },
+        "java_csharp": {
+            "ready": jdk and csc() is not None,
+            "requires": ["JDK 17", "Roslyn csc (Visual Studio or UMIG_CSC)"],
         },
         "strict_csharp_to_python": {
             "ready": bool(tools["dotnet"]["available"]),

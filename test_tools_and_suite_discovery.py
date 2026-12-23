@@ -27,6 +27,9 @@ class ToolsAndDiscoveryTests(unittest.TestCase):
         self.assertIn("tools", rep)
         self.assertIn("capabilities", rep)
         self.assertTrue(rep["capabilities"]["uir_experimental"]["ready"])
+        self.assertEqual(rep["tools"]["typescript"]["available"], rep["capabilities"]["javascript_typescript_input"]["compiler"] is not None)
+        if rep["capabilities"]["java_csharp"]["ready"]:
+            self.assertTrue(rep["tools"]["csc"]["available"])
 
         proc = subprocess.run(
             [sys.executable, "migrator.py", "doctor", "--json"],
