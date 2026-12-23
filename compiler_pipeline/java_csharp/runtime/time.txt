@@ -1,26 +1,30 @@
 //@allow java.util.Date sun.util.calendar
 //@native umig.Dates uses java.util.Locale java.io.DataInputStream#<init>(java.io.InputStream) java.io.ByteArrayInputStream#<init>(byte[]) java.util.LinkedHashMap#<init>() java.util.HashMap#put(java.lang.Object,java.lang.Object) java.util.Map java.lang.Integer#valueOf(int)
-/// <summary>Names, patterns and time zones, read from the JDK that made this program. English only: another locale stops the program.</summary>
+/// <summary>Names, patterns and time zones, read from the JDK that made this program. A locale outside the two tables stops the program.</summary>
 public static class JRT_Dates {
     static byte[] file(string n) {
         using (var s = typeof(JRT).Assembly.GetManifestResourceStream("umig/" + n)) { if (s == null) throw JRT.Trap("the date table " + n + " is not embedded"); var m = new System.IO.MemoryStream(); s.CopyTo(m); return m.ToArray(); }
     }
     public static java.io.DataInputStream Zones() => new java.io.DataInputStream(new java.io.ByteArrayInputStream(JRT.bytes(file("tzdb.dat"))));
-    static readonly System.Collections.Generic.Dictionary<string, string> table = new System.Collections.Generic.Dictionary<string, string>();
-    static readonly System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, string[]>> zones = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, string[]>>();
-    static JRT_Dates() {
-        using (var r = new System.IO.StreamReader(new System.IO.Compression.GZipStream(new System.IO.MemoryStream(file("dates.gz")), System.IO.Compression.CompressionMode.Decompress), new System.Text.UTF8Encoding(false))) {
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> table = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Generic.Dictionary<string, string[]>> zones = new System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Generic.Dictionary<string, string[]>>();
+    static JRT_Dates() => load("dates.gz"); static bool all;
+    static void load(string table_) {
+        using (var r = new System.IO.StreamReader(new System.IO.Compression.GZipStream(new System.IO.MemoryStream(file(table_)), System.IO.Compression.CompressionMode.Decompress), new System.Text.UTF8Encoding(false))) {
             for (string l; (l = r.ReadLine()) != null;) {
                 var f = l.Split('\t');
                 if (f[0] == "zone" || f[0] == "unlisted") {
                     var names = new string[f.Length - 2]; for (int i = 0; i < names.Length; i++) names[i] = f[i + 1] == "\\0" ? null : f[i + 1];
                     foreach (string n in f[f.Length - 1].Split(',')) { if (!zones.TryGetValue(n, out var z)) zones[n] = z = new System.Collections.Generic.Dictionary<string, string[]>(); z[names[0]] = names; }
                 }
-                else { int keys = f[0].EndsWith("pattern") || f[0].EndsWith("name") || f[0].EndsWith("names") ? 4 : f[0] == "text" ? 3 : 2; table[string.Join("\t", f, 0, keys)] = string.Join("\t", f, keys, f.Length - keys); }
+                else if (f[0] == "dst") table[f[0] + "\t" + f[1]] = f[2];
+                else { int keys = f[0].EndsWith("pattern") || f[0].EndsWith("name") || f[0].EndsWith("names") ? 3 : f[0] == "text" ? 2 : 1; string end = string.Concat(System.Linq.Enumerable.Select(System.Linq.Enumerable.Take(System.Linq.Enumerable.Skip(f, 1), keys - 1), x => "\t" + x)), v = string.Join("\t", f, keys, f.Length - keys - 1); foreach (string n in f[f.Length - 1].Split(',')) table[f[0] + "\t" + n + end] = v; }
             }
         }
     }
-    static string locale(java.util.Locale l) { string n = l.ToString(); if (!zones.ContainsKey(n)) throw JRT.Trap("dates for locale " + n); return n; }
+    static string locale(java.util.Locale l) { string n = l.ToString(); if (System.Threading.Volatile.Read(ref all) || English.Contains(n)) return known(n); lock (zones) if (!all) { load("more-dates.gz"); System.Threading.Volatile.Write(ref all, true); } return known(n); }
+    static readonly System.Collections.Generic.HashSet<string> English = new System.Collections.Generic.HashSet<string> { "", "en", "en_US", "en_GB", "en_CA", "en_AU" };
+    static string known(string n) => zones.ContainsKey(n) ? n : throw JRT.Trap("dates for locale " + n);
     static string find(string kind, java.util.Locale l, params int[] keys) => table.TryGetValue(kind + "\t" + locale(l) + string.Concat(System.Array.ConvertAll(keys, k => "\t" + k)), out string v) ? v : null;
     public static string Pattern(int date, int time, java.util.Locale l) => find("pattern", l, date, time);
     public static string TimePattern(int date, int time, java.util.Locale l) => find("timepattern", l, date, time);
@@ -30,10 +34,13 @@ public static class JRT_Dates {
     }
     public static string[][] Symbols(java.util.Locale l) => System.Array.ConvertAll(find("symbols", l).Split('\t'), x => x.Split('|'));
     public static int Week(java.util.Locale l, int which) => int.Parse(find("week", l).Split('\t')[which]);
-    static void gregorian(string id) { if (id != "gregory") throw JRT.Trap("names of calendar " + id); }
-    public static string Name(string kind, string id, int field, int value, int style, java.util.Locale l) { gregorian(id); var v = find(kind, l, field, style)?.Split('|'); return v == null || value < 0 || value >= v.Length || v[value] == "\\0" ? null : v[value]; }
+    static string named(string kind, string id, java.util.Locale l, int field, int style) {
+        if (id != "gregory") { if (id != "buddhist" && id != "japanese") throw JRT.Trap("names of calendar " + id); string own = find(id + kind, l, field, style); if (own != null) return own == "-" ? null : own; }
+        return find(kind, l, field, style);
+    }
+    public static string Name(string kind, string id, int field, int value, int style, java.util.Locale l) { var v = named(kind, id, l, field, style)?.Split('|'); return v == null || value < 0 || value >= v.Length || v[value] == "\\0" ? null : v[value]; }
     public static java.util.Map Names(string kind, string id, int field, int style, java.util.Locale l) {
-        gregorian(id); string v = find(kind, l, field, style); if (v == null) return null; var m = new java.util.LinkedHashMap();
+        string v = named(kind, id, l, field, style); if (v == null) return null; var m = new java.util.LinkedHashMap();
         foreach (string x in v.Split('|')) { int k = x.LastIndexOf('='); m.put(x.Substring(0, k), java.lang.Integer.valueOf(int.Parse(x.Substring(k + 1)))); } return m;
     }
     public static string[] Zone(string id, java.util.Locale l) => zones[locale(l)].TryGetValue(id, out var z) ? (string[])z.Clone() : null;
@@ -64,8 +71,13 @@ public static class JRT_Dates {
             var z = getTimeZone(id, given); if (z == null) throw JRT.Trap("system time zone " + id); defaultTimeZone = z; return z;
         }
     }
-//@replace java.util.Calendar#createCalendar(java.util.TimeZone,java.util.Locale) uses umig.English java.util.GregorianCalendar#<init>(java.util.TimeZone,java.util.Locale)
-    private static Calendar createCalendar(TimeZone z, Locale l) { JRT_English.Require(l, "calendar"); return new GregorianCalendar(z, l); }
+//@allow sun.util.BuddhistCalendar
+//@replace java.util.Calendar#createCalendar(java.util.TimeZone,java.util.Locale) uses java.util.Locale#getUnicodeLocaleType(java.lang.String) java.util.Locale#getLanguage() java.util.Locale#getCountry() sun.util.BuddhistCalendar#<init>(java.util.TimeZone,java.util.Locale) java.util.JapaneseImperialCalendar#<init>(java.util.TimeZone,java.util.Locale)
+    private static Calendar createCalendar(TimeZone z, Locale l) {
+        switch (l.getUnicodeLocaleType("ca") ?? (l.getLanguage() == "th" && l.getCountry() == "TH" ? "buddhist" : "gregory")) {
+            case "gregory": return new GregorianCalendar(z, l); case "buddhist": return new sun.util.BuddhistCalendar(z, l); case "japanese": return new JapaneseImperialCalendar(z, l); default: throw JRT.Trap("calendar for locale " + l);
+        }
+    }
 //@replace java.text.DateFormatSymbols#getProviderInstance(java.util.Locale) uses java.text.DateFormatSymbols#<init>(java.util.Locale)
     private static DateFormatSymbols getProviderInstance(java.util.Locale l) => new DateFormatSymbols(l);
 //@replace java.text.DateFormatSymbols#initializeData(java.util.Locale) uses umig.Dates java.text.DateFormatSymbols#locale java.text.DateFormatSymbols#eras java.text.DateFormatSymbols#months java.text.DateFormatSymbols#shortMonths java.text.DateFormatSymbols#weekdays java.text.DateFormatSymbols#shortWeekdays java.text.DateFormatSymbols#ampms java.text.DateFormatSymbols#localPatternChars
@@ -103,10 +115,10 @@ public static class CalendarDataUtility {
     public static java.util.Map retrieveJavaTimeFieldValueNames(string id, int field, int style, java.util.Locale l) => JRT_Dates.Names("timenames", id, field, style, l);
     public static java.util.Locale findRegionOverride(java.util.Locale l) => l;
 }
-//@replace sun.util.calendar.CalendarSystem#forName(java.lang.String) uses sun.util.calendar.CalendarSystem#getGregorianCalendar() sun.util.calendar.JulianCalendar#<init>()
-    static CalendarSystem umigJulian;
+//@replace sun.util.calendar.CalendarSystem#forName(java.lang.String) uses sun.util.calendar.CalendarSystem#getGregorianCalendar() sun.util.calendar.JulianCalendar#<init>() sun.util.calendar.LocalGregorianCalendar#getLocalGregorianCalendar(java.lang.String)
+    static CalendarSystem umigJulian, umigJapanese;
     public static CalendarSystem forName(string n) {
-        if (n == "gregorian") return getGregorianCalendar(); if (n != "julian") throw JRT.Trap("calendar system " + n);
+        if (n == "gregorian") return getGregorianCalendar(); if (n == "japanese") lock (typeof(CalendarSystem)) return umigJapanese = umigJapanese ?? LocalGregorianCalendar.getLocalGregorianCalendar(n); if (n != "julian") throw JRT.Trap("calendar system " + n);
         lock (typeof(CalendarSystem)) return umigJulian ?? (umigJulian = new JulianCalendar());
     }
 //@replace java.time.format.DateTimeTextProvider#getLocalizedResource(java.lang.String,java.util.Locale) uses umig.Dates

@@ -57,7 +57,7 @@ public static class JRT_Trace {
                 int n = m.size(); long h = mix(16, n), s = 0; if (depth <= 0 || n > 64) return h;
                 for (var i = m.entrySet().iterator(); i.hasNext();) { var v = (java.util.Map_.Entry)i.next(); budget = 160; s += mix(hash(v.getKey(), 1), hash(v.getValue(), 1)); } budget = 160; return mix(h, s);
             }
-        } catch (java.lang.RuntimeException) { return 14; }
+        } catch (System.Exception failed) when (JRT_Exceptions.Map(failed) is java.lang.RuntimeException) { return 14; }   // another thread may be changing it, which .NET reports with errors of its own
         return 13;
     }
     /// <summary>Java names of a migrated class's own fields, from the list the translator leaves in it; null for runtime classes.</summary>

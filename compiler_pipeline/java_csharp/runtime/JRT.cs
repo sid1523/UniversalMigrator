@@ -10,6 +10,10 @@ using System.Threading;
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Interface)] public sealed class JavaInterfacesAttribute : Attribute { public readonly Type[] All; public JavaInterfacesAttribute(params Type[] all) { All = all; } }
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Interface)] public sealed class JavaModifiersAttribute : Attribute { public readonly int Value; public JavaModifiersAttribute(int v) { Value = v; } }
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Interface)] public sealed class JavaFieldsAttribute : Attribute { public readonly bool Hidden; public readonly string[] Fields; public JavaFieldsAttribute(bool hidden, params string[] fields) { Hidden = hidden; Fields = fields; } }
+/// <summary>Generic types as a class file has them: the class's own, or nothing, then those of its fields and methods after their names.</summary>
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Interface)] public sealed class JavaSignaturesAttribute : Attribute { public readonly string[] All; public JavaSignaturesAttribute(params string[] all) { All = all; } }
+/// <summary>The Java methods of a class, bridges included. Hidden when javac adds methods of its own for lambdas.</summary>
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Interface)] public sealed class JavaMethodsAttribute : Attribute { public readonly bool Hidden; public readonly string[] All; public JavaMethodsAttribute(bool hidden, params string[] all) { Hidden = hidden; All = all; } }
 /// <summary>The Java constructors of a class: "p" if public, "r" if translated, then the parameter types. Hidden when Java would add parameters of its own.</summary>
 [AttributeUsage(AttributeTargets.Class)] public sealed class JavaConstructorsAttribute : Attribute { public readonly bool Hidden; public readonly string[] All; public JavaConstructorsAttribute(bool hidden, params string[] all) { Hidden = hidden; All = all; } }
 /// <summary>Marks "class C implements Comparable&lt;C&gt;", which hash tables use to order colliding keys.</summary>
@@ -31,6 +35,9 @@ public static class JRT {
     /// <summary>The first untranslated member this process reached, even if the exception was swallowed later.</summary>
     public static volatile string FirstTrap;
     public static Exception Trap(string what) => new UntranslatedException(what);
+    /// <summary>Follows a write to a volatile field, which no later read may pass in Java.</summary>
+    public static T Fenced<T>(T written) { Thread.MemoryBarrier(); return written; }
+    public static long Volatile(ref long field) => Interlocked.Read(ref field); public static double Volatile(ref double field) => System.Threading.Volatile.Read(ref field);
     public static T TrapValue<T>(string what) => throw new UntranslatedException(what);
     public static Exception unmatched() => new InvalidOperationException("switch expression did not match");
     public static void nop() { }

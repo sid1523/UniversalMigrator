@@ -349,15 +349,15 @@ final class Emitter {
         }
         return switch (t.getTag()) {
             case LITERAL -> new Code("null", PRIMARY, syms.botType);
-            case IDENT -> ident((JCIdent) t);
-            case SELECT -> select((JCFieldAccess) t);
+            case IDENT -> read(t, ident((JCIdent) t));
+            case SELECT -> read(t, select((JCFieldAccess) t));
             case APPLY -> apply((JCMethodInvocation) t);
             case NEWCLASS -> newClass((JCNewClass) t);
             case NEWARRAY -> newArray((JCNewArray) t);
             case INDEXED -> { JCArrayAccess a = (JCArrayAccess) t; Code x = array(a.indexed);
                 yield new Code(par(x, PRIMARY) + "[" + expr(a.index, syms.intType).s + "]", PRIMARY, w.er(types.elemtype(x.t))); }
-            case ASSIGN -> { JCAssign a = (JCAssign) t; Code l = gen(a.lhs);
-                yield new Code(l.s + " = " + coerce(coerce(gen(a.rhs), a.rhs.type, a.lhs.type), a.lhs.type, l.t).s, ASSIGN, l.t); }
+            case ASSIGN -> { JCAssign a = (JCAssign) t; Code l = target(a.lhs);
+                yield written(a.lhs, new Code(l.s + " = " + coerce(coerce(gen(a.rhs), a.rhs.type, a.lhs.type), a.lhs.type, l.t).s, ASSIGN, l.t)); }
             case TYPECAST -> typeCast((JCTypeCast) t);
             case TYPETEST -> instanceOf((JCInstanceOf) t);
             case CONDEXPR -> { JCConditional c = (JCConditional) t; Type r = w.er(c.type);
@@ -385,7 +385,7 @@ final class Emitter {
     }
     Code select(JCFieldAccess f) {
         String n = f.name.toString();
-        if (n.equals("class")) return classLiteral(f.selected.type);
+        if (n.equals("class")) { if (ctx.cls != null && w.isUser(ctx.cls) && f.selected.type.hasTag(TypeTag.CLASS) && f.selected.type.tsym instanceof ClassSymbol k) w.literal(k); return classLiteral(f.selected.type); }
         if (n.equals("this")) return new Code(path(f, (ClassSymbol) f.selected.type.tsym, true), PRIMARY, w.er(f.type));
         VarSymbol v = (VarSymbol) f.sym;
         if (v == syms.lengthVar) return new Code(par(array(f.selected), PRIMARY) + ".Length", PRIMARY, syms.intType);
@@ -414,8 +414,17 @@ final class Emitter {
         if (t instanceof JCBinary b) return pure(b.lhs) && pure(b.rhs) && !b.operator.name.contentEquals("/") && !b.operator.name.contentEquals("%");
         return false;
     }
-    Code increment(JCUnary u) {
-        Code l = gen(u.arg); String op = u.operator.name.toString(); boolean post = u.getTag() == JCTree.Tag.POSTINC || u.getTag() == JCTree.Tag.POSTDEC;
+    /** A volatile field that is translated here. */
+    boolean isVolatile(JCTree t) { Symbol s = TreeInfo.symbol(TreeInfo.skipParens(t)); return s instanceof VarSymbol v && v.owner instanceof ClassSymbol c && (v.flags() & Flags.VOLATILE) != 0 && !w.isNative(c); }
+    static boolean wide(Type t) { return t.hasTag(TypeTag.LONG) || t.hasTag(TypeTag.DOUBLE); }   // C# has no volatile fields of these
+    JCTree written;
+    Code read(JCTree t, Code c) { return t != written && wide(c.t) && isVolatile(t) ? new Code("JRT.Volatile(ref " + c.s + ")", PRIMARY, c.t) : c; }
+    Code target(JCTree t) { written = TreeInfo.skipParens(t); return gen(t); }
+    /** Java lets no later read pass a volatile write; C# does, unless a fence follows it. */
+    Code written(JCTree t, Code c) { return isVolatile(t) ? new Code("JRT.Fenced(" + c.s + ")", PRIMARY, c.t) : c; }
+    Code increment(JCUnary u) { return written(u.arg, stepped(u)); }
+    Code stepped(JCUnary u) {
+        Code l = target(u.arg); String op = u.operator.name.toString(); boolean post = u.getTag() == JCTree.Tag.POSTINC || u.getTag() == JCTree.Tag.POSTDEC;
         if (l.t.isPrimitive()) return post ? new Code(l.s + op, PRIMARY, l.t) : new Code(op + l.s, UNARY, l.t);
         Type prim = types.unboxedType(u.arg.type);
         Code old = unboxed(new Code("v__", PRIMARY, l.t), u.arg.type, prim);
@@ -480,8 +489,9 @@ final class Emitter {
         }
         return new Code("JRT.str(" + c.s + ")", PRIMARY, syms.stringType);
     }
-    Code assignOp(JCAssignOp a) {
-        String op = a.operator.name.toString(); Code l = gen(a.lhs);
+    Code assignOp(JCAssignOp a) { return written(a.lhs, updated(a)); }
+    Code updated(JCAssignOp a) {
+        String op = a.operator.name.toString(); Code l = target(a.lhs);
         if (w.isString(a.operator.type.getReturnType())) {
             Code r = str(a.rhs);
             if (pure(a.lhs)) return new Code(l.s + " = " + strCode(coerce(l, a.lhs.type, a.lhs.type), a.lhs.type).s + " + " + par(r, ADD + 1), ASSIGN, l.t);
@@ -589,7 +599,10 @@ final class Emitter {
         boolean sup = recv != null && (TreeInfo.name(recv) != null && TreeInfo.name(recv).contentEquals("super"));
         ClassSymbol o = (ClassSymbol) m.owner; touch(m);
         if (m.owner == syms.arrayClass || recv != null && recv.type != null && recv.type.hasTag(TypeTag.ARRAY) && m.name.contentEquals("clone"))
-            return new Code("(" + cs(recv.type) + ")" + par(gen(recv), PRIMARY) + ".Clone()", UNARY, w.er(recv.type));
+        {
+            Code r = gen(recv); if (!r.t.hasTag(TypeTag.ARRAY)) r = cast(r, w.er(recv.type));   // from a generic method, which returns object
+            return new Code("(" + cs(recv.type) + ")" + par(r, PRIMARY) + ".Clone()", UNARY, w.er(recv.type));
+        }
         boolean stat = (m.flags() & Flags.STATIC) != 0;
         if (!stat) {
             Code special = objectCall(t, m, recv, sup);
@@ -597,7 +610,7 @@ final class Emitter {
         }
         if (w.isNative(o) && !w.emits(m)) return trapValue(t, World.flat(o) + "#" + w.sig(m), w.er(m.type.getReturnType()));
         w.useMethod(m, !sup && World.isVirtual(m));
-        List<String> as = args(m, t.args, t.varargsElement); Type ret = w.ret(m); String n = id(w.methodName(m)), list = String.join(", ", as);
+        List<String> as = args(m, t.args, t.varargsElement); Type ret = w.ret(m); String n = id(w.methodName(m)), list = caller(m, String.join(", ", as));
         if (stat && w.traced && w.isUser(ctx.cls) && World.flat(o).equals("java.lang.System") && Set.of("currentTimeMillis", "nanoTime", "identityHashCode").contains(m.name.toString())) return new Code("JRT_Trace." + m.name + "(" + list + ")", PRIMARY, ret);
         if (stat) return discarding(recv, new Code(holder(o) + "." + n + "(" + list + ")", PRIMARY, ret));
         if (sup) {
@@ -816,6 +829,11 @@ final class Emitter {
         return r;
     }
     Code coerceParam(Code c, Type actual) { return actual.isPrimitive() && ref(c.t) ? unboxed(c, actual, actual) : c; }
+    /** Java looks at who calls these two, so here the caller says it. */
+    String caller(MethodSymbol m, String list) {
+        String o = World.flat((ClassSymbol) m.owner), n = m.name.toString();
+        return n.equals("lookup") && o.equals("java.lang.invoke.MethodHandles") || n.equals("invoke") && o.equals("java.lang.reflect.Method") ? "typeof(" + name(ctx.cls, false) + ")" + (list.isEmpty() ? "" : ", ") + list : list;
+    }
     Code invoke(JCTree at, MethodSymbol m, Code recv, Type recvType, boolean sup, List<String> as) {
         ClassSymbol o = (ClassSymbol) m.owner; touch(m); String n = m.name.toString(), list = String.join(", ", as);
         if (recv != null && recv.t.hasTag(TypeTag.ARRAY) && n.equals("clone")) return new Code("(" + cs(recv.t) + ")" + recv.s + ".Clone()", UNARY, recv.t);
@@ -831,6 +849,7 @@ final class Emitter {
             }
         }
         if (w.isNative(o) && !w.emits(m)) return trapValue(at, World.flat(o) + "#" + w.sig(m), w.er(m.type.getReturnType()));
+        list = caller(m, list);
         w.useMethod(m, !sup && World.isVirtual(m)); String name = id(w.methodName(m)); Type ret = w.isPolymorphic(m) && ref(w.ret(m)) ? syms.objectType : w.ret(m);
         if (recv == null && !sup) return new Code(holder(o) + "." + name + "(" + list + ")", PRIMARY, ret);
         if (sup) { if (w.isInterface(o)) throw no(at, "super reference to interface"); return new Code("base." + name + "(" + list + ")", PRIMARY, ret); }
@@ -1076,7 +1095,8 @@ final class Emitter {
         pop();
     }
     void forEach(JCEnhancedForLoop l, StringBuilder o) {
-        Code e = gen(l.expr); Type vt = w.er(l.var.sym.type); push(); String src; Type el, raw;
+        Code e = gen(l.expr); Type vt = w.er(l.var.sym.type), over = types.cvarUpperBound(l.expr.type); push(); String src; Type el, raw;
+        if (over.hasTag(TypeTag.ARRAY) && !e.t.hasTag(TypeTag.ARRAY)) e = cast(e, w.er(over));   // from a generic method, which returns object
         if (e.t.hasTag(TypeTag.ARRAY)) { src = e.s; raw = w.er(types.elemtype(e.t)); el = types.elemtype(types.cvarUpperBound(l.expr.type)); }
         else {
             ClassSymbol it = (ClassSymbol) syms.iterableType.tsym; w.useNamed("java.lang.Iterable#iterator()"); w.useNamed("java.util.Iterator#hasNext()"); w.useNamed("java.util.Iterator#next()");
@@ -1400,6 +1420,8 @@ final class Emitter {
             StringJoiner b = new StringJoiner(", "); for (Type t : types.interfaces(c.type)) b.add("typeof(" + name((ClassSymbol) t.tsym, false) + ")");
             line(o, "[JavaInterfaces(" + b + ")]");
         }
+        if (w.listsMethods) listMethods(c, d, o);
+        if (w.readsGenerics) listSignatures(c, o);
         if (w.listsFields) {
             boolean[] hidden = {w.isEnum(c) || !captures(c).isEmpty()}; StringBuilder b = new StringBuilder();
             new TreeScanner() { @Override public void visitAssert(JCAssert t) { hidden[0] = true; } @Override public void visitClassDef(JCClassDecl t) { if (t == d) super.visitClassDef(t); } }.scan(d);
@@ -1407,6 +1429,64 @@ final class Emitter {
             if (hasOuter(c)) { int depth = 0; for (Type t = c.type.getEnclosingType(); (t = t.getEnclosingType()).hasTag(TypeTag.CLASS); ) depth++; b.append(", \"this$").append(depth).append(" 4112 -\""); }   // javac's own field, last
             line(o, "[JavaFields(" + hidden[0] + b + ")]");
         }
+    }
+    /** Java's own list of methods, bridges included: modifiers, whether translated, name, C# name, result, parameters, exceptions, annotations, and a bridge's real parameters. */
+    void listMethods(ClassSymbol c, JCClassDecl d, StringBuilder o) {
+        boolean[] hidden = {false};   // javac makes methods of its own out of lambdas
+        new TreeScanner() { @Override public void visitLambda(JCLambda t) { hidden[0] = true; } @Override public void visitReference(JCMemberReference t) { hidden[0] = true; } @Override public void visitClassDef(JCClassDecl t) { if (t == d) super.visitClassDef(t); } }.scan(d);
+        StringBuilder b = new StringBuilder(); List<Symbol> all = new ArrayList<>(); for (Symbol s : c.members().getSymbols()) all.add(0, s);
+        for (Symbol s : all) if (s instanceof MethodSymbol m && !m.isConstructor() && !m.name.toString().startsWith("<") && (m.flags() & (Flags.SYNTHETIC | Flags.BRIDGE)) == 0)
+            b.append(", ").append(quote(entry(m, m, m.flags() & 0xFFF & ~(Flags.VOLATILE | Flags.TRANSIENT | ((m.flags() & Flags.DEFAULT) != 0 ? Flags.ABSTRACT : 0)) | (m.isVarArgs() ? 0x80 : 0), "")));
+        if (w.isEnum(c)) b.append(", ").append(quote("4106|-|$values|-|" + "[L" + World.flat(c) + ";|||||"));
+        for (MethodSymbol[] e : bridges(c)) b.append(", ").append(quote(entry(e[0], e[1], e[1].flags() & Flags.AccessFlags | 0x1040, params(e[1]))));
+        line(o, "[JavaMethods(" + hidden[0] + b + ")]");
+    }
+    /** Generic types as javac writes them into a class file: of the class, then of its fields and methods. A type without any is left out. */
+    void listSignatures(ClassSymbol c, StringBuilder o) {
+        StringBuilder b = new StringBuilder(); boolean generic = c.type.allparams().nonEmpty() && c.type.getTypeArguments().nonEmpty() || types.supertype(c.type).allparams().nonEmpty(); for (Type t : types.interfaces(c.type)) generic |= t.allparams().nonEmpty();
+        Signatures g = new Signatures();
+        if (generic) { if (c.type.getTypeArguments().nonEmpty()) g.assembleParamsSig(c.type.getTypeArguments()); Type up = types.supertype(c.type); g.assembleSig(up.hasTag(TypeTag.CLASS) ? up : syms.objectType); for (Type t : types.interfaces(c.type)) g.assembleSig(t); }
+        b.append(quote(g.take()));
+        if (c.packge().modle == syms.unnamedModule) for (Symbol s : c.members().getSymbols()) {
+            if (s instanceof VarSymbol v && w.listsFields && !types.isSameType(v.type, types.erasure(v.type))) { g.assembleSig(v.type); b.append(", ").append(quote(v.name + " " + g.take())); }
+            else if (s instanceof MethodSymbol m && w.listsMethods && !m.isConstructor() && !types.isSameType(m.type, m.erasure(types))) { g.assembleSig(m.type); b.append(", ").append(quote(m.name + "(" + params(m) + ")" + javaName(w.er(m.type.getReturnType())) + " " + g.take())); }
+        }
+        line(o, "[JavaSignatures(" + b + ")]");
+    }
+    final class Signatures extends Types.SignatureGenerator {
+        StringBuilder text = new StringBuilder(); Signatures() { super(types); }
+        @Override protected void append(char c) { text.append(c); } @Override protected void append(byte[] b) { text.append(new String(b, java.nio.charset.StandardCharsets.UTF_8)); } @Override protected void append(com.sun.tools.javac.util.Name n) { text.append(n); }
+        String take() { String s = text.toString(); text.setLength(0); return s; }
+    }
+    String params(MethodSymbol m) { StringJoiner ps = new StringJoiner(","); for (Type p : w.er(m.type).getParameterTypes()) ps.add(javaName(p)); return ps.toString(); }
+    String entry(MethodSymbol shape, MethodSymbol real, long flags, String to) {
+        StringJoiner thrown = new StringJoiner(","); for (Type t : types.erasure(real.type.getThrownTypes())) thrown.add(javaName(t));
+        return flags + "|" + (w.emits(real) && !failures.containsKey(real) ? "r" : "-") + "|" + real.name + "|" + id(w.methodName(real)).replace("@", "") + "|" + javaName(w.er(shape.type.getReturnType())) + "|" + params(shape) + "|" + thrown + "|" + kept(real).trim() + "|" + to + "|" + (shape == real && generic(real) ? "g" : "");
+    }
+    boolean generic(MethodSymbol m) { for (Type p : m.type.getParameterTypes()) if (!types.isSameType(p, types.erasure(p)) || p.isParameterized()) return true; return false; }
+    final Map<ClassSymbol, List<MethodSymbol[]>> bridgesOf = new HashMap<>();
+    /** The bridges javac adds to a class: the method whose erased shape it has, and the one it calls. */
+    List<MethodSymbol[]> bridges(ClassSymbol c) {
+        List<MethodSymbol[]> known = bridgesOf.get(c); if (known != null) return known;
+        List<MethodSymbol[]> r = new ArrayList<>(); LinkedHashSet<ClassSymbol> ups = new LinkedHashSet<>(); above(c, ups); ups.remove(c);
+        for (ClassSymbol u : ups) for (Symbol s : u.members().getSymbols()) if (s instanceof MethodSymbol m && World.isVirtual(m) && !m.name.toString().startsWith("<") && (m.flags() & (Flags.SYNTHETIC | Flags.BRIDGE)) == 0 && m.isMemberOf(c, types)) {
+            MethodSymbol impl = m.implementation(c, types, true); if (impl == null) continue; ClassSymbol at = null; boolean itself = false;
+            for (Type t = c.type; at == null && t.hasTag(TypeTag.CLASS); t = types.supertype(t)) {
+                ClassSymbol k = (ClassSymbol) t.tsym;
+                for (Symbol x : k.members().getSymbolsByName(m.name)) if (x instanceof MethodSymbol q && World.isVirtual(q) && shape(q).equals(shape(m))) { at = k; itself = q == m; }
+                for (MethodSymbol[] e : k == c ? r : bridges(k)) if (e[0].name == m.name && shape(e[0]).equals(shape(m))) at = k;
+            }
+            if (at != null && !itself && at.isSubClass(impl.owner, types)) continue;
+            Type e1 = m.erasure(types), e2 = impl.erasure(types); boolean differs = !same(c, m, e1);
+            if (impl != m ? differs || !same(c, impl, e2) || !types.isSameType(e1.getReturnType(), e2.getReturnType()) : false) { if (!shape(m).equals(shape(impl)) || impl.owner != c) r.add(new MethodSymbol[] {m, impl}); }
+            else if (impl == m && impl.owner != c && (impl.flags() & Flags.FINAL) == 0 && (m.flags() & (Flags.ABSTRACT | Flags.PUBLIC)) == Flags.PUBLIC && (c.flags() & Flags.PUBLIC) > (impl.owner.flags() & Flags.PUBLIC)) r.add(new MethodSymbol[] {m, impl});
+        }
+        bridgesOf.put(c, r); return r;
+    }
+    String shape(MethodSymbol m) { return params(m) + ")" + javaName(w.er(m.type.getReturnType())); }
+    boolean same(ClassSymbol c, MethodSymbol m, Type erased) { return types.isSameType(types.erasure(types.memberType(c.type, m)), erased); }
+    void above(ClassSymbol c, Set<ClassSymbol> to) {
+        to.add(c); Type s = types.supertype(c.type); if (s.hasTag(TypeTag.CLASS)) above((ClassSymbol) s.tsym, to); for (Type i : types.interfaces(c.type)) above((ClassSymbol) i.tsym, to);
     }
     /** The annotations Java keeps at run time, by name. */
     String kept(Symbol s) {
@@ -1583,7 +1663,8 @@ final class Emitter {
     void lambdaAdapter(ClassSymbol c, StringBuilder o) {
         MethodSymbol d = (MethodSymbol) types.findDescriptorSymbol(c), root = w.interfaceRoot(d); String ret = cs(w.ret(d));
         line(o, "public delegate " + ret + " Body(" + formals(root) + ");"); line(o, "public sealed class Lambda : JavaObject, " + name(c, false) + " {");
-        ctx.indent++; line(o, "private readonly Body body;"); line(o, "public Lambda(Body body) { this.body = body; }");
+        ctx.indent++; if (w.adaptsHandles) line(o, "internal const string Throws = " + quote(d.getThrownTypes().stream().map(t -> World.flat((ClassSymbol) w.er(t).tsym)).collect(java.util.stream.Collectors.joining(","))) + ";");
+        line(o, "private readonly Body body;"); line(o, "public Lambda(Body body) { this.body = body; }");
         List<ClassSymbol> all = new ArrayList<>(w.supers(c)); all.add(c); Set<String> done = new HashSet<>();
         for (ClassSymbol i : all) if (w.isInterface(i)) for (Symbol s : i.members().getSymbols()) if (s instanceof MethodSymbol m && World.isVirtual(m) && w.emits(m) && w.interfaceRoot(m) == m && !w.overridesObject(m)) {
             MethodSymbol k = w.impl(m, c); String own = name(i, false) + ".", head = cs(w.ret(m)) + " "; boolean first = done.add(w.key(m) );

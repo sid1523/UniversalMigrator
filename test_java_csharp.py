@@ -47,9 +47,10 @@ class JavaCSharp(unittest.TestCase):
 
     def test_conformance_programs_agree_call_by_call(self):
         names = sorted(p.stem for p in CONFORMANCE.glob('*.java') if p.stem != 'Runner')
-        self.assertEqual(len(names), 17)
+        self.assertEqual(len(names), 21)
         result = java_csharp.compare(sorted(CONFORMANCE.glob('*.java')), self.root / 'out', main='Runner', runs=[{'args': [n]} for n in names])
         self.assertEqual({n: r['output'] for n, r in zip(names, result['runs'])}, dict.fromkeys(names, 'match'), [r for r in result['runs'] if r['output'] != 'match'])
+        self.assertEqual({r['java_exit'] for r in result['runs']}, {0})   # two programs that fail alike would match as well
         self.assertEqual([k for k, f in result['functions'].items() if f['status'] == 'mismatch'], [])
         self.assertGreaterEqual(sum(f['status'] == 'tested-only' for f in result['functions'].values()), 120)
 
@@ -78,7 +79,7 @@ class JavaCSharp(unittest.TestCase):
         self.assertEqual(result['functions']['Sum#idle()']['status'], 'unverified')
 
     def test_unsupported_code_is_rejected_with_every_reason(self):
-        source = self.write('Bad.java', 'class Bad {\n  native int f();\n  static Object g() throws Exception {\n    return Bad.class.getMethods();\n  }\n}\n')
+        source = self.write('Bad.java', 'class Bad {\n  native int f();\n  static Object g() throws Exception {\n    return Bad.class.getProtectionDomain();\n  }\n}\n')
         with self.assertRaises(JavaCSharpError) as caught:
             java_csharp.migrate([source], self.root / 'out')
         text = '\n'.join(caught.exception.details)
@@ -92,13 +93,13 @@ class JavaCSharp(unittest.TestCase):
             java_csharp.migrate([source], self.root / 'out')
 
     def test_an_accepted_gap_stops_the_program_even_when_the_exception_is_swallowed(self):
-        source = self.write('Gap.java', 'public class Gap { public static void main(String[] a) { try { System.out.println(Gap.class.getMethods()); } catch (Throwable t) { System.out.println("hidden"); } } }')
+        source = self.write('Gap.java', 'public class Gap { public static void main(String[] a) { try { System.out.println(Gap.class.getProtectionDomain()); } catch (Throwable t) { System.out.println("hidden"); } } }')
         with self.assertRaises(JavaCSharpError):
             java_csharp.migrate([source], self.root / 'out', main='Gap')
-        migration = java_csharp.migrate([source], self.root / 'out', main='Gap', accept=['java.lang.Class#getMethods()'])
+        migration = java_csharp.migrate([source], self.root / 'out', main='Gap', accept=['java.lang.Class#getProtectionDomain()'])
         done = subprocess.run([str(java_csharp.build(migration))], capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 70)
-        self.assertIn('getMethods', done.stderr)
+        self.assertIn('getProtectionDomain', done.stderr)
 
     def test_command_line_writes_a_library_and_its_project(self):
         shutil.copyfile(CONFORMANCE / 'Basics.java', self.root / 'Basics.java')

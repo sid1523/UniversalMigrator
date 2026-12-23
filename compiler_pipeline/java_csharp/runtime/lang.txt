@@ -43,6 +43,7 @@ public static class JRT_Exceptions {
             case System.OverflowException _: return new java.lang.NegativeArraySizeException();
             case System.ArrayTypeMismatchException _: return new java.lang.ArrayStoreException();
             case System.Threading.SynchronizationLockException _: return new java.lang.IllegalMonitorStateException("current thread is not owner");
+            case System.Threading.ThreadStartException _: return new java.lang.OutOfMemoryError("unable to create native thread: possibly out of memory or process/resource limits reached");
             case System.OutOfMemoryException _: return new java.lang.OutOfMemoryError();
             case System.TypeInitializationException t: { var c = Map(t.InnerException); return c is java.lang.Error ? c : new java.lang.ExceptionInInitializerError(c); }
             default: return new java.lang.Error(e.GetType().FullName + ": " + e.Message);
@@ -198,7 +199,7 @@ public class PrintStream : FilterOutputStream {
 /// <summary>The part of java.lang.Class that does not need member reflection.</summary>
 /*if java.lang.reflect.Type*/public partial class Class : global::java.lang.reflect.Type { }
 /*if java.lang.reflect.GenericDeclaration*/public partial class Class : global::java.lang.reflect.GenericDeclaration { }
-/*gap java.lang.reflect.GenericDeclaration#getTypeParameters()*/public partial class Class { global::java.lang.reflect.TypeVariable[] global::java.lang.reflect.GenericDeclaration.getTypeParameters() => throw JRT.Trap("java.lang.Class#getTypeParameters()"); }
+/*gap java.lang.reflect.GenericDeclaration#getTypeParameters()*/public partial class Class { global::java.lang.reflect.TypeVariable[] global::java.lang.reflect.GenericDeclaration.getTypeParameters() => getTypeParameters(); }
 /*gap java.lang.reflect.AnnotatedElement#getAnnotation(java.lang.Class)*/public partial class Class { global::java.lang.annotation.Annotation global::java.lang.reflect.AnnotatedElement.getAnnotation(global::java.lang.Class c) => throw JRT.Trap("java.lang.reflect.AnnotatedElement#getAnnotation(java.lang.Class)"); }
 /*gap java.lang.reflect.AnnotatedElement#getAnnotations()*/public partial class Class { global::java.lang.annotation.Annotation[] global::java.lang.reflect.AnnotatedElement.getAnnotations() => throw JRT.Trap("java.lang.reflect.AnnotatedElement#getAnnotations()"); }
 /*gap java.lang.reflect.AnnotatedElement#getDeclaredAnnotations()*/public partial class Class { global::java.lang.annotation.Annotation[] global::java.lang.reflect.AnnotatedElement.getDeclaredAnnotations() => throw JRT.Trap("java.lang.reflect.AnnotatedElement#getDeclaredAnnotations()"); }
@@ -219,6 +220,11 @@ public sealed partial class Class : JavaObject {
         }
         var c = find(n); if (c == null) throw absent(n) ? (global::System.Exception)new ClassNotFoundException(n.IndexOf('[') > 0 ? n.Replace('.', '/') : n) : JRT.Trap("Class.forName(\"" + n + "\")"); global::System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(c.type.TypeHandle); return c;
     }
+    /// <summary>The class of this name, without starting it.</summary>
+    internal static Class forNameQuietly(string n) {
+        int d = n.LastIndexOf('[') + 1; if (d == 0) return find(n) ?? throw JRT.Trap("the class " + n + ", named by a method"); string e = n.Substring(d); var c = e.Length == 1 ? forName(n.Substring(d - 1)).getComponentType() : find(e.Substring(1, e.Length - 2)) ?? throw JRT.Trap("the class " + n + ", named by a method");
+        var t = c.type; while (d-- > 0) t = t.MakeArrayType(); return of(t);
+    }
     static Class find(string n) {
         lock (all) { if (byName == null) { byName = new global::System.Collections.Generic.Dictionary<string, global::System.Type>(); foreach (var t in typeof(Class).Assembly.GetTypes()) if (!t.IsDefined(typeof(global::System.Runtime.CompilerServices.CompilerGeneratedAttribute), false)) byName[JRT.javaName(t)] = t; byName["java.lang.String"] = typeof(string); byName["java.lang.Object"] = typeof(object); } }
         return byName.TryGetValue(n, out var r) ? of(r) : null;
@@ -238,6 +244,10 @@ public sealed partial class Class : JavaObject {
         string n = getName(); for (int i = n.IndexOf('$'); i >= 0; i = n.IndexOf('$', i + 1)) { if (type.DeclaringType == null) throw JRT.Trap("canonical name of " + n); if (i + 1 < n.Length && n[i + 1] >= '0' && n[i + 1] <= '9') return null; }
         return n.Replace('$', '.');
     }
+/*if java.lang.Class#getFields()*/    public global::java.lang.reflect.Field[] getFields() { var r = new global::System.Collections.Generic.List<global::java.lang.reflect.Field>(); publicFields(r); return r.ToArray(); }
+/*if java.lang.Class#getFields()*/    void publicFields(global::System.Collections.Generic.List<global::java.lang.reflect.Field> r) {
+/*if java.lang.Class#getFields()*/        if (type == typeof(object) || type.IsPrimitive || type == typeof(void) || type.IsArray) return; foreach (var f in getDeclaredFields()) if ((f.getModifiers() & 1) != 0 && !r.Contains(f)) r.Add(f); foreach (var i in getInterfaces()) i.publicFields(r); getSuperclass()?.publicFields(r);
+/*if java.lang.Class#getFields()*/    }
     public global::java.lang.reflect.Field[] getDeclaredFields() {
         if (type == typeof(object) || type.IsPrimitive || type.IsArray) return new global::java.lang.reflect.Field[0];
         var a = (JavaFieldsAttribute)global::System.Attribute.GetCustomAttribute(type, typeof(JavaFieldsAttribute), false); if (a == null || a.Hidden) throw JRT.Trap("fields of " + getName() + " listed by reflection");
@@ -252,7 +262,7 @@ public sealed partial class Class : JavaObject {
     }
     public bool isAnnotation() => type.IsInterface && (getModifiers() & 0x2000) != 0;
     public Class[] getInterfaces() {
-        if (type.IsPrimitive || type == typeof(void) || type == typeof(object)) return new Class[0]; if (type.IsArray) throw JRT.Trap("interfaces of an array class");
+        if (type.IsPrimitive || type == typeof(void) || type == typeof(object)) return new Class[0]; if (type.IsArray) return new[] { forName("java.lang.Cloneable"), forName("java.io.Serializable") };
         var a = (JavaInterfacesAttribute)global::System.Attribute.GetCustomAttribute(type, typeof(JavaInterfacesAttribute), false); return a != null ? global::System.Array.ConvertAll(a.All, of) : throw JRT.Trap("interfaces of " + getName());
     }
     /// <summary>The class written around this one; Java's name for a class shows it.</summary>
@@ -268,6 +278,40 @@ public sealed partial class Class : JavaObject {
     }
     /// <summary>Java gives such a class a number for a name.</summary>
     public bool isAnonymousClass() { if (type.IsArray || type.DeclaringType == null) return false; string s = getName(); int i = s.LastIndexOf('$'); if (i < 0 || i + 1 == s.Length) return false; for (i++; i < s.Length; i++) if (s[i] < '0' || s[i] > '9') return false; return true; }
+/*if java.lang.Class#getTypeParameters()*/    global::sun.reflect.generics.repository.ClassRepository repository; bool noRepository;
+/*if java.lang.Class#getTypeParameters()*/    internal static string Signature(global::System.Type t, string of) {
+/*if java.lang.Class#getTypeParameters()*/        if (t.IsPrimitive || t == typeof(void) || t.IsArray || t == typeof(object)) return ""; if (t == typeof(string) && of == "") return "Ljava/lang/Object;Ljava/io/Serializable;Ljava/lang/Comparable<Ljava/lang/String;>;Ljava/lang/CharSequence;Ljava/lang/constant/Constable;Ljava/lang/constant/ConstantDesc;";
+/*if java.lang.Class#getTypeParameters()*/        var a = (JavaSignaturesAttribute)global::System.Attribute.GetCustomAttribute(t, typeof(JavaSignaturesAttribute), false) ?? throw JRT.Trap("generic types of " + JRT.javaName(t)); if (of == "") return a.All[0];
+/*if java.lang.Class#getTypeParameters()*/        for (int i = 1; i < a.All.Length; i++) if (a.All[i].StartsWith(of + " ", global::System.StringComparison.Ordinal)) return a.All[i].Substring(of.Length + 1); return "";
+/*if java.lang.Class#getTypeParameters()*/    }
+/*if java.lang.Class#getTypeParameters()*/    global::sun.reflect.generics.repository.ClassRepository generic() { if (repository == null && !noRepository) { string s = Signature(type, ""); if (s == "") noRepository = true; else repository = global::sun.reflect.generics.repository.ClassRepository.make(s, global::sun.reflect.generics.factory.CoreReflectionFactory.make(this, global::sun.reflect.generics.scope.ClassScope.make(this))); } return repository; }
+/*if java.lang.Class#getTypeParameters()*/    public global::java.lang.reflect.TypeVariable[] getTypeParameters() => generic()?.getTypeParameters() ?? new global::java.lang.reflect.TypeVariable[0];
+/*if java.lang.Class#getGenericSuperclass()*/    public global::java.lang.reflect.Type getGenericSuperclass() => generic() == null ? getSuperclass() : isInterface() ? null : generic().getSuperclass();
+/*if java.lang.Class#getGenericInterfaces()*/    public global::java.lang.reflect.Type[] getGenericInterfaces() => generic() == null ? getInterfaces() : generic().getSuperInterfaces();
+/*if java.lang.Class#getMethods()*/    public global::java.lang.reflect.Method[] getMethods() { var r = new global::System.Collections.Generic.List<global::java.lang.reflect.Method>(); foreach (var m in open(null, null, true)) r.Add(m); return r.ToArray(); }
+/*if java.lang.Class#getDeclaredMethods()*/    public global::java.lang.reflect.Method[] getDeclaredMethods() => own(true).ToArray();
+/*if java.lang.Class#getMethod(java.lang.String,java.lang.Class[])*/    public global::java.lang.reflect.Method getMethod(string n, Class[] ps) { ps = ps ?? new Class[0]; return narrowest(find(JRT.nonNull(n), ps, true)) ?? throw new NoSuchMethodException(missing(n, ps)); }
+/*if java.lang.Class#getDeclaredMethod(java.lang.String,java.lang.Class[])*/    public global::java.lang.reflect.Method getDeclaredMethod(string n, Class[] ps) { ps = ps ?? new Class[0]; JRT.nonNull(n); return narrowest(own(false).FindAll(m => m.getName() == n && m.takes(ps))) ?? throw new NoSuchMethodException(missing(n, ps)); }
+/*if java.lang.reflect.Method*/    string missing(string n, Class[] ps) => getName() + "." + n + "(" + string.Join(",", global::System.Array.ConvertAll(ps, p => p == null ? "null" : p.getName())) + ")";
+/*if java.lang.reflect.Method*/    global::System.Collections.Generic.List<global::java.lang.reflect.Method> own(bool listed) {
+/*if java.lang.reflect.Method*/        var r = new global::System.Collections.Generic.List<global::java.lang.reflect.Method>(); if (type.IsPrimitive || type == typeof(void) || type.IsArray) return r;
+/*if java.lang.reflect.Method*/        if (type == typeof(object)) { foreach (var x in global::java.lang.reflect.Method.ofObject) r.Add(new global::java.lang.reflect.Method(type, x)); return r; }
+/*if java.lang.reflect.Method*/        var a = (JavaMethodsAttribute)global::System.Attribute.GetCustomAttribute(type == typeof(string) ? typeof(java.lang.String) : type, typeof(JavaMethodsAttribute), false); if (a == null || listed && a.Hidden) throw JRT.Trap("methods of " + getName() + " listed by reflection");
+/*if java.lang.reflect.Method*/        foreach (var x in a.All) r.Add(new global::java.lang.reflect.Method(type, x)); return r;
+/*if java.lang.reflect.Method*/    }
+    // Java's own rules: a class's method hides its interfaces', a subtype's hides a supertype's, and results of another type live side by side
+/*if java.lang.reflect.Method*/    static void merge(global::System.Collections.Generic.List<global::java.lang.reflect.Method> all, global::java.lang.reflect.Method m) {
+/*if java.lang.reflect.Method*/        var d = m.getDeclaringClass(); for (int i = 0; i < all.Count; i++) { if (!all[i].alike(m)) continue; var e = all[i].getDeclaringClass(); if (d.isInterface() == e.isInterface() ? d.isAssignableFrom(e) : d.isInterface()) return; if (d.isInterface() == e.isInterface() ? e.isAssignableFrom(d) : e.isInterface()) all.RemoveAt(i--); } all.Add(m);
+/*if java.lang.reflect.Method*/    }
+/*if java.lang.reflect.Method*/    global::System.Collections.Generic.List<global::java.lang.reflect.Method> open(string n, Class[] ps, bool statics) {
+/*if java.lang.reflect.Method*/        var all = new global::System.Collections.Generic.List<global::java.lang.reflect.Method>(); if (type.IsPrimitive || type == typeof(void)) return all; foreach (var m in own(false)) if ((m.getModifiers() & 1) != 0) merge(all, m);
+/*if java.lang.reflect.Method*/        var up = getSuperclass(); if (up != null) foreach (var m in up.open(n, ps, true)) merge(all, m); if (!type.IsArray) foreach (var i in getInterfaces()) foreach (var m in i.open(n, ps, false)) if ((m.getModifiers() & 8) == 0) merge(all, m); return all;
+/*if java.lang.reflect.Method*/    }
+/*if java.lang.reflect.Method*/    global::System.Collections.Generic.List<global::java.lang.reflect.Method> find(string n, Class[] ps, bool statics) {
+/*if java.lang.reflect.Method*/        if (type.IsPrimitive || type == typeof(void)) return new global::System.Collections.Generic.List<global::java.lang.reflect.Method>(); var r = own(false).FindAll(m => (m.getModifiers() & 1) != 0 && m.getName() == n && (statics || (m.getModifiers() & 8) == 0) && m.takes(ps)); if (r.Count > 0) return r;
+/*if java.lang.reflect.Method*/        var up = getSuperclass(); if (up != null) r.AddRange(up.find(n, ps, statics)); if (!type.IsArray) foreach (var i in getInterfaces()) foreach (var m in i.find(n, ps, false)) merge(r, m); return r;
+/*if java.lang.reflect.Method*/    }
+/*if java.lang.reflect.Method*/    static global::java.lang.reflect.Method narrowest(global::System.Collections.Generic.List<global::java.lang.reflect.Method> all) { global::java.lang.reflect.Method r = null; foreach (var m in all) if (r == null || r.getReturnType() != m.getReturnType() && r.getReturnType().isAssignableFrom(m.getReturnType())) r = m; return r; }
     public global::java.lang.reflect.Field getDeclaredField(string n) { foreach (var f in getDeclaredFields()) if (f.getName() == JRT.nonNull(n)) return f; throw new NoSuchFieldException(n); }
 /*if java.lang.Class#getResource(java.lang.String)*/    public java.net.URL getResource(string n) => getClassLoader().getResource(resource(n));
     string resource(string n) { if (n.StartsWith("/")) return n.Substring(1); string p = getName(); int i = p.LastIndexOf('.'); return i < 0 ? n : p.Substring(0, i + 1).Replace('.', '/') + n; }
@@ -470,17 +514,27 @@ public sealed class StringBuilder : AbstractStringBuilder, CharSequence, Compara
     public static bool contentEquals(this string self, object o) => self == JRT.nonNull(o).ToString();
 //@replace java.lang.String#equalsIgnoreCase(java.lang.String) uses java.lang.Character#toLowerCase(int) java.lang.Character#toUpperCase(int)
     static char Fold(char c) => c < 128 ? (c >= 'A' && c <= 'Z' ? (char)(c + 32) : c) : (char)Character.toLowerCase(Character.toUpperCase((int)c));
-    public static bool equalsIgnoreCase(this string self, string o) { if (o == null || o.Length != self.Length) return false; for (int i = 0; i < o.Length; i++) if (self[i] != o[i] && Fold(self[i]) != Fold(o[i])) return false; return true; }
+    public static bool equalsIgnoreCase(this string self, string o) => o != null && o.Length == self.Length && Unlike(self, 0, self.Length, o, 0, o.Length) == 0;
+    /// <summary>Java's comparison without regard to case, which looks at whole code points where the halves differ.</summary>
+    static int Unlike(string s, int a, int n, string o, int b, int m) {
+        int k = a, j = b; for (; k < a + n && j < b + m; k++, j++) {
+            if (s[k] == o[j] || Fold(s[k]) == Fold(o[j])) continue; int x = s[k], y = o[j]; if ((char.IsSurrogate(s[k]) || char.IsSurrogate(o[j])) && !Latin(s) && !Latin(o)) { x = Whole(s, k, a, a + n); y = Whole(o, j, b, b + m); } if (x < 0) { k++; x = -x; } if (y < 0) { j++; y = -y; }
+            x = java.lang.Character.toUpperCase(x); y = java.lang.Character.toUpperCase(y); if (x != y && (x = java.lang.Character.toLowerCase(x)) != (y = java.lang.Character.toLowerCase(y))) return x - y;
+        }
+        return n - m;
+    }
+    static bool Latin(string s) { foreach (char c in s) if (c > 255) return false; return true; }   // Java keeps such a text apart, and compares it char by char
+    static int Whole(string s, int i, int from, int end) => char.IsLowSurrogate(s[i]) && i > from && char.IsHighSurrogate(s[i - 1]) ? char.ConvertToUtf32(s[i - 1], s[i]) : char.IsHighSurrogate(s[i]) && i + 1 < end && char.IsLowSurrogate(s[i + 1]) ? -char.ConvertToUtf32(s[i], s[i + 1]) : s[i];
 //@replace java.lang.String#compareTo(java.lang.String)
     public static int compareTo(this string self, string o) { int n = global::System.Math.Min(self.Length, o.Length); for (int i = 0; i < n; i++) if (self[i] != o[i]) return self[i] - o[i]; return self.Length - o.Length; }
 //@replace java.lang.String#compareToIgnoreCase(java.lang.String) uses java.lang.String#equalsIgnoreCase(java.lang.String)
-    public static int compareToIgnoreCase(this string self, string o) { int n = global::System.Math.Min(self.Length, o.Length); for (int i = 0; i < n; i++) { int d = Fold(self[i]) - Fold(o[i]); if (d != 0) return char.IsSurrogate(self[i]) || char.IsSurrogate(o[i]) ? throw JRT.Trap("String.compareToIgnoreCase of supplementary characters") : d; } return self.Length - o.Length; }
+    public static int compareToIgnoreCase(this string self, string o) => Unlike(self, 0, self.Length, o, 0, o.Length);
 //@replace java.lang.String$CaseInsensitiveComparator#compare(java.lang.String,java.lang.String) uses java.lang.String#compareToIgnoreCase(java.lang.String)
         public virtual int compare(string a, string b) => String.compareToIgnoreCase(a, b);
 //@replace java.lang.String#regionMatches(int,java.lang.String,int,int)
     public static bool regionMatches(this string self, int a, string o, int b, int n) => b >= 0 && a >= 0 && a <= (long)self.Length - n && b <= (long)o.Length - n && (n <= 0 || string.CompareOrdinal(self, a, o, b, n) == 0);
-//@replace java.lang.String#regionMatches(boolean,int,java.lang.String,int,int) uses java.lang.String#equalsIgnoreCase(java.lang.String)
-    public static bool regionMatches(this string self, bool ic, int a, string o, int b, int n) { if (b < 0 || a < 0 || a > (long)self.Length - n || b > (long)o.Length - n) return false; for (int i = 0; i < n; i++) if (self[a + i] != o[b + i] && !(ic && Fold(self[a + i]) == Fold(o[b + i]))) return false; return true; }
+//@replace java.lang.String#regionMatches(boolean,int,java.lang.String,int,int) uses java.lang.String#equalsIgnoreCase(java.lang.String) java.lang.String#regionMatches(int,java.lang.String,int,int)
+    public static bool regionMatches(this string self, bool ic, int a, string o, int b, int n) => ic ? b >= 0 && a >= 0 && a <= (long)self.Length - n && b <= (long)o.Length - n && (n <= 0 || Unlike(self, a, n, o, b, n) == 0) : regionMatches(self, a, o, b, n);
 //@replace java.lang.String#startsWith(java.lang.String,int)
     public static bool startsWith(this string self, string p, int at) => at >= 0 && at <= self.Length - p.Length && string.CompareOrdinal(self, at, p, 0, p.Length) == 0;
 //@replace java.lang.String#startsWith(java.lang.String)
@@ -525,11 +579,24 @@ public sealed class StringBuilder : AbstractStringBuilder, CharSequence, Compara
     static bool Ascii(string s) { foreach (char c in s) if (c > 127) return false; return true; }
     static int At(string s, int i) => char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]) ? char.ConvertToUtf32(s[i], s[i + 1]) : s[i];
     static global::System.Text.StringBuilder Put(global::System.Text.StringBuilder o, int c) => c < 0x10000 ? o.Append((char)c) : o.Append(char.ConvertFromUtf32(c));
-    static bool Turkic(string lang) { if (lang == "lt") throw JRT.Trap("case mapping for Lithuanian"); return lang == "tr" || lang == "az"; }
+    static bool Turkic(string lang) => lang == "tr" || lang == "az";
+    /// <summary>Whether a character is a mark above its letter; false for one that is no mark. Any other mark would need Unicode's combining classes.</summary>
+    static bool Above(char c) => c >= '\u0300' && c <= '\u0314' || (c < '\u0300' || c >= '\u0370' && c < '\u0483' || c >= '\u1D00' && c < '\u1DC0' || c >= '\u1E00' && c < '\u20D0' ? false : throw JRT.Trap("Lithuanian case mapping next to U+" + ((int)c).ToString("X4")));
+    static bool AfterDotted(string s, int i) {
+        if (i == 0) return false; if ("ij\u012F\u0268\u0456\u0458\u1D62\u1E2D\u1ECB\u2071".IndexOf(s[i - 1]) >= 0) return true;
+        Above(s[i - 1]); return false;   // a mark above, or no mark, ends the search; any other mark stops the program
+    }
+    /// <summary>Lithuanian keeps the dot of a small i or j below another mark.</summary>
+    static string Dotted(string s, int i) {
+        switch (s[i]) {
+            case '\u00CC': return "i\u0307\u0300"; case '\u00CD': return "i\u0307\u0301"; case '\u0128': return "i\u0307\u0303";
+            case 'I': case 'J': case '\u012E': return i + 1 < s.Length && Above(s[i + 1]) ? (s[i] == 'I' ? "i\u0307" : s[i] == 'J' ? "j\u0307" : "\u012F\u0307") : null; default: return null;
+        }
+    }
     static string Lower(string self, string lang) {
-        bool tr = Turkic(lang); if (Ascii(self)) return tr ? self.Replace('I', '\u0131').ToLowerInvariant() : self.ToLowerInvariant(); var o = new global::System.Text.StringBuilder(self.Length);
+        bool tr = Turkic(lang), lt = lang == "lt"; if (Ascii(self)) return tr ? self.Replace('I', '\u0131').ToLowerInvariant() : self.ToLowerInvariant(); var o = new global::System.Text.StringBuilder(self.Length);
         for (int i = 0, c; i < self.Length; i += c > 0xFFFF ? 2 : 1) {
-            c = At(self, i); if (c == 0x3A3) o.Append(Final(self, i) ? '\u03C2' : '\u03C3'); else if (c == 0x130) o.Append(tr ? "i" : "i\u0307");
+            c = At(self, i); if (c == 0x3A3) o.Append(Final(self, i) ? '\u03C2' : '\u03C3'); else if (c == 0x130) o.Append(tr ? "i" : "i\u0307"); else if (lt && Dotted(self, i) is string dotted) o.Append(dotted);
             else if (tr && c == 'I') { if (i + 1 < self.Length && self[i + 1] == '\u0307') { o.Append('i'); i++; } else o.Append('\u0131'); } else if (tr && c == 0x307 && self.LastIndexOf('I', i) >= 0) throw JRT.Trap("Turkish case mapping of a separate dot"); else Put(o, Character.toLowerCase(c));
         }
         return o.ToString();
@@ -547,8 +614,11 @@ public sealed class StringBuilder : AbstractStringBuilder, CharSequence, Compara
     static readonly global::System.Collections.Generic.Dictionary<char, string> longer = Longer("df:53+53 149:2bc+4e 1f0:4a+30c 390:399+308+301 3b0:3a5+308+301 587:535+552 1e96:48+331 1e97:54+308 1e98:57+30a 1e99:59+30a 1e9a:41+2be 1f50:3a5+313 1f52:3a5+313+300 1f54:3a5+313+301 1f56:3a5+313+342 1f80:1f08+399 1f81:1f09+399 1f82:1f0a+399 1f83:1f0b+399 1f84:1f0c+399 1f85:1f0d+399 1f86:1f0e+399 1f87:1f0f+399 1f88:1f08+399 1f89:1f09+399 1f8a:1f0a+399 1f8b:1f0b+399 1f8c:1f0c+399 1f8d:1f0d+399 1f8e:1f0e+399 1f8f:1f0f+399 1f90:1f28+399 1f91:1f29+399 1f92:1f2a+399 1f93:1f2b+399 1f94:1f2c+399 1f95:1f2d+399 1f96:1f2e+399 1f97:1f2f+399 1f98:1f28+399 1f99:1f29+399 1f9a:1f2a+399 1f9b:1f2b+399 1f9c:1f2c+399 1f9d:1f2d+399 1f9e:1f2e+399 1f9f:1f2f+399 1fa0:1f68+399 1fa1:1f69+399 1fa2:1f6a+399 1fa3:1f6b+399 1fa4:1f6c+399 1fa5:1f6d+399 1fa6:1f6e+399 1fa7:1f6f+399 1fa8:1f68+399 1fa9:1f69+399 1faa:1f6a+399 1fab:1f6b+399 1fac:1f6c+399 1fad:1f6d+399 1fae:1f6e+399 1faf:1f6f+399 1fb2:1fba+399 1fb3:391+399 1fb4:386+399 1fb6:391+342 1fb7:391+342+399 1fbc:391+399 1fc2:1fca+399 1fc3:397+399 1fc4:389+399 1fc6:397+342 1fc7:397+342+399 1fcc:397+399 1fd2:399+308+300 1fd3:399+308+301 1fd6:399+342 1fd7:399+308+342 1fe2:3a5+308+300 1fe3:3a5+308+301 1fe4:3a1+313 1fe6:3a5+342 1fe7:3a5+308+342 1ff2:1ffa+399 1ff3:3a9+399 1ff4:38f+399 1ff6:3a9+342 1ff7:3a9+342+399 1ffc:3a9+399 fb00:46+46 fb01:46+49 fb02:46+4c fb03:46+46+49 fb04:46+46+4c fb05:53+54 fb06:53+54 fb13:544+546 fb14:544+535 fb15:544+53b fb16:54e+546 fb17:544+53d");
     static global::System.Collections.Generic.Dictionary<char, string> Longer(string t) { var r = new global::System.Collections.Generic.Dictionary<char, string>(); foreach (var e in t.Split(' ')) { var p = e.Split(':'); r[(char)global::System.Convert.ToInt32(p[0], 16)] = string.Concat(global::System.Array.ConvertAll(p[1].Split('+'), x => (char)global::System.Convert.ToInt32(x, 16))); } return r; }
     static string Upper(string self, string lang) {
-        bool tr = Turkic(lang); if (Ascii(self)) return tr ? self.Replace('i', '\u0130').ToUpperInvariant() : self.ToUpperInvariant(); var o = new global::System.Text.StringBuilder(self.Length);
-        for (int i = 0, c; i < self.Length; i += c > 0xFFFF ? 2 : 1) { c = At(self, i); if (c < 0x10000 && longer.TryGetValue((char)c, out var many)) o.Append(many); else if (tr && c == 'i') o.Append('\u0130'); else Put(o, Character.toUpperCase(c)); }
+        bool tr = Turkic(lang), lt = lang == "lt", changed = false; if (Ascii(self)) return tr ? self.Replace('i', '\u0130').ToUpperInvariant() : self.ToUpperInvariant(); var o = new global::System.Text.StringBuilder(self.Length);
+        for (int i = 0, c; i < self.Length; i += c > 0xFFFF ? 2 : 1) {
+            c = At(self, i); if (lt && c == 0x307 && changed && AfterDotted(self, i)) continue;   // the dot goes with the small letter; Java copies what comes before the first change
+            if (c < 0x10000 && longer.TryGetValue((char)c, out var many)) { o.Append(many); changed = true; } else if (tr && c == 'i') o.Append('\u0130'); else { int u = Character.toUpperCase(c); changed |= u != c || c > 0xFFFF; Put(o, u); }
+        }
         return o.ToString();
     }
 //@replace java.lang.String#toUpperCase(java.util.Locale) uses java.lang.String#toUpperCase() java.util.Locale#getLanguage()
@@ -751,7 +821,7 @@ public static class VM { public static string getSavedProperty(string n) => null
 //@native java.util.concurrent.atomic.AtomicInteger uses java.lang.Number#<init>() java.lang.Number#intValue() java.lang.Number#longValue() java.lang.Number#doubleValue() java.lang.Number#floatValue() java.util.function.IntUnaryOperator#applyAsInt(int) java.util.function.IntBinaryOperator#applyAsInt(int,int)
 public class AtomicInteger : java.lang.Number {
     int v; public AtomicInteger() { } public AtomicInteger(int i) { v = i; }
-    public int get() => System.Threading.Volatile.Read(ref v); public void set(int i) => System.Threading.Volatile.Write(ref v, i); public void lazySet(int i) => set(i); public int getAndSet(int i) => System.Threading.Interlocked.Exchange(ref v, i);
+    public int get() => System.Threading.Volatile.Read(ref v); public void set(int i) => System.Threading.Interlocked.Exchange(ref v, i); public void lazySet(int i) => set(i); public int getAndSet(int i) => System.Threading.Interlocked.Exchange(ref v, i);
     public bool compareAndSet(int a, int b) => System.Threading.Interlocked.CompareExchange(ref v, b, a) == a; public int getAndAdd(int d) => System.Threading.Interlocked.Add(ref v, d) - d; public int addAndGet(int d) => System.Threading.Interlocked.Add(ref v, d);
     public int getAndIncrement() => getAndAdd(1); public int getAndDecrement() => getAndAdd(-1); public int incrementAndGet() => addAndGet(1); public int decrementAndGet() => addAndGet(-1);
     public int updateAndGet(java.util.function.IntUnaryOperator f) { while (true) { int a = get(), b = f.applyAsInt(a); if (compareAndSet(a, b)) return b; } } public int getAndUpdate(java.util.function.IntUnaryOperator f) { while (true) { int a = get(); if (compareAndSet(a, f.applyAsInt(a))) return a; } }
@@ -769,12 +839,12 @@ public class AtomicLong : java.lang.Number {
 }
 //@native java.util.concurrent.atomic.AtomicBoolean
 public class AtomicBoolean : JavaObject {
-    int v; public AtomicBoolean() { } public AtomicBoolean(bool b) { v = b ? 1 : 0; } public bool get() => System.Threading.Volatile.Read(ref v) != 0; public void set(bool b) => System.Threading.Volatile.Write(ref v, b ? 1 : 0); public void lazySet(bool b) => set(b);
+    int v; public AtomicBoolean() { } public AtomicBoolean(bool b) { v = b ? 1 : 0; } public bool get() => System.Threading.Volatile.Read(ref v) != 0; public void set(bool b) => System.Threading.Interlocked.Exchange(ref v, b ? 1 : 0); public void lazySet(bool b) => set(b);
     public bool getAndSet(bool b) => System.Threading.Interlocked.Exchange(ref v, b ? 1 : 0) != 0; public bool compareAndSet(bool a, bool b) => System.Threading.Interlocked.CompareExchange(ref v, b ? 1 : 0, a ? 1 : 0) == (a ? 1 : 0); public override string ToString() => JRT.str(get());
 }
 //@native java.util.concurrent.atomic.AtomicReference uses java.util.function.UnaryOperator java.util.function.Function#apply(java.lang.Object)
 public class AtomicReference : JavaObject {
-    object v; public AtomicReference() { } public AtomicReference(object o) { v = o; } public object get() => System.Threading.Volatile.Read(ref v); public void set(object o) => System.Threading.Volatile.Write(ref v, o);
+    object v; public AtomicReference() { } public AtomicReference(object o) { v = o; } public object get() => System.Threading.Volatile.Read(ref v); public void set(object o) => System.Threading.Interlocked.Exchange(ref v, o);
     public object getAndSet(object o) => System.Threading.Interlocked.Exchange(ref v, o); public bool compareAndSet(object a, object b) => System.Threading.Interlocked.CompareExchange(ref v, b, a) == a;
     public object updateAndGet(java.util.function.UnaryOperator f) { while (true) { object a = get(), b = f.apply(a); if (compareAndSet(a, b)) return b; } } public object getAndUpdate(java.util.function.UnaryOperator f) { while (true) { object a = get(); if (compareAndSet(a, f.apply(a))) return a; } } public override string ToString() => JRT.str(get());
 }
@@ -843,7 +913,7 @@ public class Thread : JavaObject, Runnable {
     public virtual void run() { if (target != null) target.run(); }
     public virtual void start() {
         if (t != null) throw new IllegalThreadStateException();
-        t = new global::System.Threading.Thread(() => { current = this; try { run(); } catch (global::System.Exception e) { dispatch(e); } finally { group.ended(this); } }, 1 << 26) { IsBackground = daemon };
+        t = new global::System.Threading.Thread(() => { current = this; try { run(); } catch (global::System.Exception e) { dispatch(e); } finally { group.ended(this); } }, 1 << 23) { IsBackground = daemon };   // .NET Framework takes all of it at once
         group.started(this); try { t.Start(); } catch { group.ended(this); throw; }
     }
     public void join() { if (t != null) JRT.Block(() => t.Join()); }
@@ -908,22 +978,86 @@ public sealed class Unsafe : JavaObject {
     // object arrays are covariant, so their elements have no address of type object; a lock per array gives atomicity
     public bool compareAndSetReference(object o, long k, object a, object b) { if (k >= Base) return At<object>(k).cas(o, b, a) == a; var x = (object[])o; lock (x) { if (x[k] != a) return false; x[k] = b; return true; } }
     public object getReferenceAcquire(object o, long k) { if (k >= Base) return At<object>(k).read(o); object r = ((object[])o)[k]; System.Threading.Thread.MemoryBarrier(); return r; } public object getReferenceVolatile(object o, long k) => getReferenceAcquire(o, k);
-    public void putReferenceRelease(object o, long k, object v) { if (k >= Base) { At<object>(k).write(o, v); return; } var x = (object[])o; lock (x) x[k] = v; } public void putReferenceVolatile(object o, long k, object v) => putReferenceRelease(o, k, v); public void putReference(object o, long k, object v) => putReferenceRelease(o, k, v);
+    public void putReferenceRelease(object o, long k, object v) { if (k >= Base) { At<object>(k).write(o, v); return; } var x = (object[])o; lock (x) x[k] = v; } public void putReferenceVolatile(object o, long k, object v) { putReferenceRelease(o, k, v); fullFence(); } public void putReference(object o, long k, object v) => putReferenceRelease(o, k, v);
     public int getInt(object o, long k) => k < Base ? System.Threading.Volatile.Read(ref ((int[])o)[k]) : At<int>(k).read(o); public long getLong(object o, long k) => k < Base ? System.Threading.Volatile.Read(ref ((long[])o)[k]) : At<long>(k).read(o); public int getIntVolatile(object o, long k) => getInt(o, k); public long getLongVolatile(object o, long k) => getLong(o, k); public long getLongOpaque(object o, long k) => getLong(o, k);
     public void putInt(object o, long k, int v) { if (k < Base) System.Threading.Volatile.Write(ref ((int[])o)[k], v); else At<int>(k).write(o, v); } public void putLong(object o, long k, long v) { if (k < Base) System.Threading.Volatile.Write(ref ((long[])o)[k], v); else At<long>(k).write(o, v); } public void putIntOpaque(object o, long k, int v) => putInt(o, k, v); public void putIntRelease(object o, long k, int v) => putInt(o, k, v);
     public int getAndAddInt(object o, long k, int d) { while (true) { int a = getInt(o, k); if (compareAndSetInt(o, k, a, a + d)) return a; } } public long getAndAddLong(object o, long k, long d) { while (true) { long a = getLong(o, k); if (compareAndSetLong(o, k, a, a + d)) return a; } }
     public int getAndBitwiseAndInt(object o, long k, int m) { while (true) { int a = getInt(o, k); if (compareAndSetInt(o, k, a, a & m)) return a; } } public int getAndBitwiseOrInt(object o, long k, int m) { while (true) { int a = getInt(o, k); if (compareAndSetInt(o, k, a, a | m)) return a; } }
-    public object getAndSetReference(object o, long k, object v) => At<object>(k).swap(o, v); public void fullFence() => System.Threading.Thread.MemoryBarrier(); public void loadFence() => fullFence(); public void storeFence() => fullFence();
+    public object getAndSetReference(object o, long k, object v) => At<object>(k).swap(o, v); public void fullFence() => System.Threading.Thread.MemoryBarrier(); public void storeStoreFence() => fullFence(); public void loadFence() => fullFence(); public void storeFence() => fullFence();
     public bool weakCompareAndSetInt(object o, long k, int a, int b) => compareAndSetInt(o, k, a, b); public bool weakCompareAndSetReference(object o, long k, object a, object b) => compareAndSetReference(o, k, a, b);
     public long allocateInstance(java.lang.Class c) => throw JRT.Trap("Unsafe.allocateInstance"); public void ensureClassInitialized(java.lang.Class c) => System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(c.type.TypeHandle);
 }
+//@native java.lang.invoke.MethodHandle uses java.lang.reflect.Method java.lang.reflect.InvocationTargetException java.lang.Throwable#getCause() java.lang.ClassCastException#<init>(java.lang.String) java.lang.NullPointerException#<init>() java.lang.invoke.WrongMethodTypeException#<init>(java.lang.String) java.lang.Class#isInstance(java.lang.Object) java.lang.Class#getSimpleName()
+/// <summary>A handle on a method that was found by reflection. It takes the receiver first and throws what the method throws.</summary>
+public sealed class MethodHandle : JavaObject {
+    readonly java.lang.reflect.Method method; internal readonly java.lang.Class[] takes; internal readonly java.lang.Class gives; readonly bool stat;
+    internal readonly bool spreads;
+    internal MethodHandle(java.lang.reflect.Method m, System.Type caller) {
+        method = m; int mods = m.getModifiers(); stat = (mods & 8) != 0; spreads = (mods & 128) != 0; m.Reachable("a method handle on", caller);
+        var ps = m.getParameterTypes(); takes = new java.lang.Class[ps.Length + (stat ? 0 : 1)]; if (!stat) takes[0] = m.getDeclaringClass(); ps.CopyTo(takes, takes.Length - ps.Length); gives = m.getReturnType();
+    }
+    static string type(java.lang.Class[] ps, java.lang.Class r) => "(" + string.Join(",", System.Array.ConvertAll(ps, p => p.getSimpleName())) + ")" + r.getSimpleName();
+    public override string ToString() => "MethodHandle" + type(takes, gives);
+    internal java.lang.Throwable Unlike(java.lang.Class[] ps, java.lang.Class r) => new WrongMethodTypeException("cannot convert " + this + " to " + type(ps, r));
+    static object fit(object v, java.lang.Class to) {
+        if (!to.isPrimitive()) return v == null || to.isInstance(v) ? v : throw new java.lang.ClassCastException("Cannot cast " + java.lang.Class.of(v.GetType()).getName() + " to " + to.getName());
+        if (v == null) throw new java.lang.NullPointerException("Cannot cast null to " + to.getName()); return v;
+    }
+    static readonly string[] wrappers = { "java.lang.Byte", "java.lang.Short", "java.lang.Character", "java.lang.Integer", "java.lang.Long", "java.lang.Float", "java.lang.Double", "java.lang.Boolean" };
+    static string wrapper(string primitive) => primitive == "int" ? "java.lang.Integer" : primitive == "char" ? "java.lang.Character" : "java.lang." + char.ToUpperInvariant(primitive[0]) + primitive.Substring(1);
+    /// <summary>Whether Java widens the boxed value to the primitive type.</summary>
+    static bool fits(object v, string to) { int from = System.Array.IndexOf(wrappers, java.lang.Class.of(v.GetType()).getName()), at = System.Array.IndexOf(wrappers, wrapper(to)); return from == at || from >= 0 && from < at && at < 7 && at != 2; }
+    internal object Call(object[] a, bool gathers) {
+        if (gathers) {
+            int fixedOnes = takes.Length - 1; var type = java.lang.Class.of(takes[fixedOnes].type.GetElementType()); if (type.isPrimitive()) throw JRT.Trap("a method handle that gathers " + type.getName() + " values");
+            var last = System.Array.CreateInstance(type.type, a.Length - fixedOnes); for (int i = 0; i < last.Length; i++) last.SetValue(fit(a[fixedOnes + i], type), i); var all = new object[takes.Length]; System.Array.Copy(a, all, fixedOnes); all[fixedOnes] = last; a = all;
+        }
+        for (int i = 0; i < a.Length; i++) a[i] = fit(a[i], takes[i]); object self = null; var rest = a; if (!stat) { self = a[0] ?? throw new java.lang.NullPointerException(); rest = new object[a.Length - 1]; System.Array.Copy(a, 1, rest, 0, rest.Length); }
+        try { return method.Run(self, rest); }
+        catch (java.lang.reflect.InvocationTargetException e) { throw e.getCause(); }
+        catch (java.lang.IllegalArgumentException) { for (int i = 0; i < a.Length; i++) if (takes[i].isPrimitive() && !fits(a[i], takes[i].getName())) { string n = java.lang.Class.of(a[i].GetType()).getName(), to = wrapper(takes[i].getName()); throw new java.lang.ClassCastException(System.Array.IndexOf(wrappers, n) >= 0 ? "Cannot cast " + n + " to " + to : n + " cannot be cast to " + to); } throw; }
+    }
+}
+//@native java.lang.invoke.MethodHandleProxies uses java.lang.invoke.MethodHandle java.lang.reflect.UndeclaredThrowableException java.lang.Error java.lang.RuntimeException java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.Class#isAssignableFrom(java.lang.Class) java.lang.Class#isInterface() java.lang.Class#getModifiers() java.lang.Class#getName() java.lang.Class#isPrimitive() java.lang.Integer#valueOf(int) java.lang.Long#valueOf(long) java.lang.Short#valueOf(short) java.lang.Byte#valueOf(byte) java.lang.Character#valueOf(char) java.lang.Boolean#valueOf(boolean) java.lang.Float#valueOf(float) java.lang.Double#valueOf(double) java.lang.Integer#intValue() java.lang.Long#longValue() java.lang.Short#shortValue() java.lang.Byte#byteValue() java.lang.Character#charValue() java.lang.Boolean#booleanValue() java.lang.Float#floatValue() java.lang.Double#doubleValue()
+/// <summary>Turns a method handle into an instance of an interface with one method, by way of the class that lambdas of that interface use.</summary>
+public static class MethodHandleProxies {
+    sealed class Bound {
+        internal MethodHandle target; internal bool gathers; internal string[] throws; internal string gives;
+        public object Call(object[] a) {
+            object v; for (int i = 0; i < a.Length; i++) a[i] = box(a[i]);
+            try { v = target.Call(a, gathers); }
+            catch (java.lang.Throwable e) when (!(e is java.lang.RuntimeException) && !(e is java.lang.Error)) { foreach (string n in throws) if (java.lang.Class.forNameQuietly(n).isInstance(e)) throw; throw new java.lang.reflect.UndeclaredThrowableException(e); }
+            return gives == null ? v : raw(v, gives);
+        }
+    }
+    static object box(object v) { switch (v != null && v.GetType().IsPrimitive ? v : null) { case int x: return java.lang.Integer.valueOf(x); case long x: return java.lang.Long.valueOf(x); case short x: return java.lang.Short.valueOf(x); case sbyte x: return java.lang.Byte.valueOf(x); case char x: return java.lang.Character.valueOf(x); case bool x: return java.lang.Boolean.valueOf(x); case float x: return java.lang.Float.valueOf(x); case double x: return java.lang.Double.valueOf(x); default: return v; } }
+    static object raw(object v, string t) { switch (v) { case java.lang.Integer x: return x.intValue(); case java.lang.Long x: return x.longValue(); case java.lang.Short x: return x.shortValue(); case java.lang.Byte x: return x.byteValue(); case java.lang.Character x: return x.charValue(); case java.lang.Boolean x: return x.booleanValue(); case java.lang.Float x: return x.floatValue(); case java.lang.Double x: return x.doubleValue(); default: throw JRT.Trap("a method handle that gives " + t); } }
+    public static object asInterfaceInstance(java.lang.Class c, MethodHandle target) {
+        if (!c.isInterface() || (c.getModifiers() & 1) == 0) throw new java.lang.IllegalArgumentException("not a public interface: " + c.getName());
+        var made = c.type.Assembly.GetType(c.type.FullName + "_+Lambda") ?? c.type.Assembly.GetType(c.type.FullName + "+Lambda") ?? throw JRT.Trap("a method handle seen as " + c.getName()); JRT.nonNull(target);
+        var body = made.GetConstructors()[0].GetParameters()[0].ParameterType; var call = body.GetMethod("Invoke"); var ps = call.GetParameters(); var takes = System.Array.ConvertAll(ps, p => java.lang.Class.of(p.ParameterType)); var gives = java.lang.Class.of(call.ReturnType);
+        int most = target.takes.Length - 1; bool gathers = target.spreads && takes.Length >= most && !(takes.Length == most + 1 && target.takes[most].isAssignableFrom(takes[most]));
+        if (!gathers && takes.Length != target.takes.Length) throw target.Unlike(takes, gives);
+        for (int i = 0; i < (gathers ? most : takes.Length); i++) if (takes[i] != target.takes[i] && (takes[i].isPrimitive() || takes[i].getName() != "java.lang.Object" && target.takes[i].isPrimitive())) throw JRT.Trap("a method handle whose argument " + i + " is converted from " + takes[i].getName() + " to " + target.takes[i].getName());
+        bool nothing = call.ReturnType == typeof(void); if (!nothing && gives.isPrimitive() && gives != target.gives) throw JRT.Trap("a method handle whose result is converted from " + target.gives.getName() + " to " + gives.getName());
+        if (!nothing && !gives.isPrimitive() && gives.getName() != "java.lang.Object" && gives != target.gives) throw JRT.Trap("a method handle whose result is converted from " + target.gives.getName() + " to " + gives.getName());
+        string throws = (string)made.GetField("Throws", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).GetRawConstantValue();
+        var bound = new Bound { target = target, gathers = gathers, throws = throws.Length == 0 ? new string[0] : throws.Split(','), gives = !nothing && gives.isPrimitive() ? gives.getName() : null };
+        var args = System.Array.ConvertAll(ps, p => System.Linq.Expressions.Expression.Parameter(p.ParameterType));
+        System.Linq.Expressions.Expression run = System.Linq.Expressions.Expression.Call(System.Linq.Expressions.Expression.Constant(bound), typeof(Bound).GetMethod("Call"), System.Linq.Expressions.Expression.NewArrayInit(typeof(object), System.Array.ConvertAll(args, a => (System.Linq.Expressions.Expression)System.Linq.Expressions.Expression.Convert(a, typeof(object)))));
+        if (!nothing) run = System.Linq.Expressions.Expression.Convert(run, call.ReturnType);
+        return System.Activator.CreateInstance(made, System.Linq.Expressions.Expression.Lambda(body, run, args).Compile());
+    }
+}
 //@native java.lang.invoke.MethodHandles uses java.lang.invoke.VarHandle java.lang.Class jdk.internal.misc.Unsafe java.nio.ByteOrder#BIG_ENDIAN
 public static class MethodHandles {
-    public static Lookup lookup() => new Lookup(); public static Lookup privateLookupIn(java.lang.Class c, Lookup l) => l; public static VarHandle arrayElementVarHandle(java.lang.Class c) => new VarHandle(-1, null);
+    public static Lookup lookup(System.Type caller) => new Lookup { caller = caller }; public static Lookup privateLookupIn(java.lang.Class c, Lookup l) => l; public static VarHandle arrayElementVarHandle(java.lang.Class c) => new VarHandle(-1, null);
     public static VarHandle byteArrayViewVarHandle(java.lang.Class c, java.nio.ByteOrder order) { string n = c.getName(); if (n != "[J" && n != "[I") throw JRT.Trap("a byte array seen as " + n); return new VarHandle(n == "[J" ? 8 : 4, order == java.nio.ByteOrder.BIG_ENDIAN); }
     public sealed class Lookup : JavaObject {
+        internal System.Type caller;
         public VarHandle findVarHandle(java.lang.Class c, string n, java.lang.Class t) => new VarHandle(jdk.@internal.misc.Unsafe.getUnsafe().objectFieldOffset(c, n), null);
         public VarHandle findStaticVarHandle(java.lang.Class c, string n, java.lang.Class t) => throw JRT.Trap("static VarHandle " + c.getName() + "." + n);
+/*if java.lang.invoke.MethodHandles$Lookup#unreflect(java.lang.reflect.Method)*/        public MethodHandle unreflect(java.lang.reflect.Method m) => new MethodHandle(m, caller);
     }
 }
 //@native java.lang.invoke.VarHandle uses java.lang.ArrayIndexOutOfBoundsException#<init>(java.lang.String) jdk.internal.misc.Unsafe java.lang.IndexOutOfBoundsException#<init>(java.lang.String)
@@ -948,11 +1082,11 @@ public sealed class VarHandle : JavaObject {
     public void set(object[] o, int i, object v) => U.putReferenceRelease(o, i, v); public void setRelease(object[] o, int i, object v) => set(o, i, v); public void setVolatile(object[] o, int i, object v) { set(o, i, v); fullFence(); }
     static long at(int length, int i) => i >= 0 && i < length ? i : throw new java.lang.ArrayIndexOutOfBoundsException("Index " + i + " out of bounds for length " + length);
     public int get_int(int[] o, int i) => U.getInt(o, at(o.Length, i));    public int getAcquire_int(int[] o, int i) => U.getInt(o, at(o.Length, i));    public int getVolatile_int(int[] o, int i) => U.getInt(o, at(o.Length, i));    public int getOpaque_int(int[] o, int i) => U.getInt(o, at(o.Length, i));
-    public void set(int[] o, int i, int v) => U.putInt(o, at(o.Length, i), v);    public void setRelease(int[] o, int i, int v) => U.putInt(o, at(o.Length, i), v);    public void setVolatile(int[] o, int i, int v) => U.putInt(o, at(o.Length, i), v);    public void setOpaque(int[] o, int i, int v) => U.putInt(o, at(o.Length, i), v);
+    public void set(int[] o, int i, int v) => U.putInt(o, at(o.Length, i), v);    public void setRelease(int[] o, int i, int v) => U.putInt(o, at(o.Length, i), v);    public void setVolatile(int[] o, int i, int v) { U.putInt(o, at(o.Length, i), v); fullFence(); }    public void setOpaque(int[] o, int i, int v) => U.putInt(o, at(o.Length, i), v);
     public bool compareAndSet(int[] o, int i, int a, int b) => U.compareAndSetInt(o, at(o.Length, i), a, b);    public bool weakCompareAndSet(int[] o, int i, int a, int b) => U.compareAndSetInt(o, at(o.Length, i), a, b);    public bool weakCompareAndSetPlain(int[] o, int i, int a, int b) => U.compareAndSetInt(o, at(o.Length, i), a, b);    public bool weakCompareAndSetAcquire(int[] o, int i, int a, int b) => U.compareAndSetInt(o, at(o.Length, i), a, b);    public bool weakCompareAndSetRelease(int[] o, int i, int a, int b) => U.compareAndSetInt(o, at(o.Length, i), a, b);    public bool weakCompareAndSetVolatile(int[] o, int i, int a, int b) => U.compareAndSetInt(o, at(o.Length, i), a, b);
     public int getAndSet(int[] o, int i, int v) { long k = at(o.Length, i); while (true) { int a = U.getInt(o, k); if (U.compareAndSetInt(o, k, a, v)) return a; } } public int getAndAdd(int[] o, int i, int d) { long k = at(o.Length, i); while (true) { int a = U.getInt(o, k); if (U.compareAndSetInt(o, k, a, a + d)) return a; } }
     public long get_long(long[] o, int i) => U.getLong(o, at(o.Length, i));    public long getAcquire_long(long[] o, int i) => U.getLong(o, at(o.Length, i));    public long getVolatile_long(long[] o, int i) => U.getLong(o, at(o.Length, i));    public long getOpaque_long(long[] o, int i) => U.getLong(o, at(o.Length, i));
-    public void set(long[] o, int i, long v) => U.putLong(o, at(o.Length, i), v);    public void setRelease(long[] o, int i, long v) => U.putLong(o, at(o.Length, i), v);    public void setVolatile(long[] o, int i, long v) => U.putLong(o, at(o.Length, i), v);    public void setOpaque(long[] o, int i, long v) => U.putLong(o, at(o.Length, i), v);
+    public void set(long[] o, int i, long v) => U.putLong(o, at(o.Length, i), v);    public void setRelease(long[] o, int i, long v) => U.putLong(o, at(o.Length, i), v);    public void setVolatile(long[] o, int i, long v) { U.putLong(o, at(o.Length, i), v); fullFence(); }    public void setOpaque(long[] o, int i, long v) => U.putLong(o, at(o.Length, i), v);
     public bool compareAndSet(long[] o, int i, long a, long b) => U.compareAndSetLong(o, at(o.Length, i), a, b);    public bool weakCompareAndSet(long[] o, int i, long a, long b) => U.compareAndSetLong(o, at(o.Length, i), a, b);    public bool weakCompareAndSetPlain(long[] o, int i, long a, long b) => U.compareAndSetLong(o, at(o.Length, i), a, b);    public bool weakCompareAndSetAcquire(long[] o, int i, long a, long b) => U.compareAndSetLong(o, at(o.Length, i), a, b);    public bool weakCompareAndSetRelease(long[] o, int i, long a, long b) => U.compareAndSetLong(o, at(o.Length, i), a, b);    public bool weakCompareAndSetVolatile(long[] o, int i, long a, long b) => U.compareAndSetLong(o, at(o.Length, i), a, b);
     public long getAndSet(long[] o, int i, long v) { long k = at(o.Length, i); while (true) { long a = U.getLong(o, k); if (U.compareAndSetLong(o, k, a, v)) return a; } } public long getAndAdd(long[] o, int i, long d) { long k = at(o.Length, i); while (true) { long a = U.getLong(o, k); if (U.compareAndSetLong(o, k, a, a + d)) return a; } }
     public int getAndSet(object o, int v) { while (true) { int a = get_int(o); if (compareAndSet(o, a, v)) return a; } } public object getAndSet(object o, object v) => U.getAndSetReference(o, k, v); public object getAndSet(object[] o, int i, object v) { while (true) { object a = get(o, i); if (compareAndSet(o, i, a, v)) return a; } }
@@ -1066,7 +1200,8 @@ public abstract partial class AccessibleObject : JavaObject {
 //@native java.lang.reflect.Executable uses java.lang.reflect.AccessibleObject java.lang.Class
 /*if java.lang.reflect.Member*/public partial class Executable : Member { }
 /*if java.lang.reflect.GenericDeclaration*/public partial class Executable : GenericDeclaration { }
-/*gap java.lang.reflect.GenericDeclaration#getTypeParameters()*/public partial class Executable { TypeVariable[] GenericDeclaration.getTypeParameters() => throw JRT.Trap("java.lang.reflect.Executable#getTypeParameters()"); }
+/*gap java.lang.reflect.GenericDeclaration#getTypeParameters()*/public partial class Executable { TypeVariable[] GenericDeclaration.getTypeParameters() => typeParameters(); }
+/*if java.lang.reflect.TypeVariable*/public partial class Executable { internal virtual TypeVariable[] typeParameters() => throw JRT.Trap("the type parameters of a constructor"); }
 public abstract partial class Executable : AccessibleObject {
     public virtual string getName() => throw JRT.Trap("a method's name"); public virtual int getModifiers() => throw JRT.Trap("a method's modifiers"); public virtual java.lang.Class getDeclaringClass() => throw JRT.Trap("a method's class");
     public virtual java.lang.Class[] getParameterTypes() => throw JRT.Trap("a method's parameter types"); public virtual int getParameterCount() => getParameterTypes().Length; public virtual bool isVarArgs() => (getModifiers() & 128) != 0; public virtual bool isSynthetic() => (getModifiers() & 4096) != 0;
@@ -1080,6 +1215,90 @@ public sealed class Constructor : Executable {
         try { return c.Invoke(a); } catch (System.Reflection.TargetInvocationException e) { throw new InvocationTargetException(JRT_Exceptions.Map(e.InnerException)); }
     }
     public override java.lang.Class[] getParameterTypes() => System.Array.ConvertAll(c.GetParameters(), p => java.lang.Class.of(p.ParameterType)); public override int getParameterCount() => c.GetParameters().Length; public override string getName() => JRT.javaName(c.DeclaringType); public override java.lang.Class getDeclaringClass() => java.lang.Class.of(c.DeclaringType);
+}
+//@replace java.lang.Class#getFields() uses java.lang.reflect.Field
+//@replace java.lang.Class#getMethods() uses java.lang.reflect.Method
+//@replace java.lang.Class#getDeclaredMethods() uses java.lang.reflect.Method
+//@replace java.lang.Class#getMethod(java.lang.String,java.lang.Class[]) uses java.lang.reflect.Method
+//@replace java.lang.Class#getDeclaredMethod(java.lang.String,java.lang.Class[]) uses java.lang.reflect.Method
+//@replace java.lang.reflect.Method#getAnnotation(java.lang.Class) uses java.lang.annotation.Annotation
+//@allow sun.reflect.generics.factory sun.reflect.generics.parser sun.reflect.generics.reflectiveObjects sun.reflect.generics.repository sun.reflect.generics.scope sun.reflect.generics.tree sun.reflect.generics.visitor java.lang.reflect.Type java.lang.reflect.TypeVariable java.lang.reflect.ParameterizedType java.lang.reflect.WildcardType java.lang.reflect.GenericArrayType java.lang.reflect.MalformedParameterizedTypeException java.lang.reflect.GenericSignatureFormatError
+//@replace java.lang.Class#getTypeParameters() uses java.lang.reflect.Type java.lang.reflect.TypeVariable java.lang.reflect.GenericDeclaration sun.reflect.generics.repository.ClassRepository#make(java.lang.String,sun.reflect.generics.factory.GenericsFactory) sun.reflect.generics.repository.GenericDeclRepository#getTypeParameters() sun.reflect.generics.factory.CoreReflectionFactory#make(java.lang.reflect.GenericDeclaration,sun.reflect.generics.scope.Scope) sun.reflect.generics.scope.ClassScope#make(java.lang.Class)
+//@replace java.lang.Class#getGenericSuperclass() uses sun.reflect.generics.repository.ClassRepository#getSuperclass()
+//@replace java.lang.Class#getGenericInterfaces() uses java.lang.Cloneable java.io.Serializable sun.reflect.generics.repository.ClassRepository#getSuperInterfaces()
+//@replace java.lang.reflect.Method#getTypeParameters() uses sun.reflect.generics.repository.MethodRepository#make(java.lang.String,sun.reflect.generics.factory.GenericsFactory) sun.reflect.generics.repository.GenericDeclRepository#getTypeParameters() sun.reflect.generics.factory.CoreReflectionFactory#make(java.lang.reflect.GenericDeclaration,sun.reflect.generics.scope.Scope) sun.reflect.generics.scope.MethodScope#make(java.lang.reflect.Method) java.lang.reflect.Type java.lang.reflect.TypeVariable java.lang.reflect.GenericDeclaration
+//@replace java.lang.reflect.Method#getGenericReturnType() uses sun.reflect.generics.repository.MethodRepository#make(java.lang.String,sun.reflect.generics.factory.GenericsFactory) sun.reflect.generics.repository.GenericDeclRepository#getTypeParameters() sun.reflect.generics.factory.CoreReflectionFactory#make(java.lang.reflect.GenericDeclaration,sun.reflect.generics.scope.Scope) sun.reflect.generics.scope.MethodScope#make(java.lang.reflect.Method) java.lang.reflect.Type java.lang.reflect.TypeVariable java.lang.reflect.GenericDeclaration sun.reflect.generics.repository.MethodRepository#getReturnType()
+//@replace java.lang.reflect.Method#getGenericParameterTypes() uses sun.reflect.generics.repository.MethodRepository#make(java.lang.String,sun.reflect.generics.factory.GenericsFactory) sun.reflect.generics.repository.GenericDeclRepository#getTypeParameters() sun.reflect.generics.factory.CoreReflectionFactory#make(java.lang.reflect.GenericDeclaration,sun.reflect.generics.scope.Scope) sun.reflect.generics.scope.MethodScope#make(java.lang.reflect.Method) java.lang.reflect.Type java.lang.reflect.TypeVariable java.lang.reflect.GenericDeclaration sun.reflect.generics.repository.ConstructorRepository#getParameterTypes()
+//@replace java.lang.reflect.Field#getGenericType() uses sun.reflect.generics.repository.FieldRepository#make(java.lang.String,sun.reflect.generics.factory.GenericsFactory) sun.reflect.generics.repository.FieldRepository#getGenericType() sun.reflect.generics.factory.CoreReflectionFactory#make(java.lang.reflect.GenericDeclaration,sun.reflect.generics.scope.Scope) sun.reflect.generics.scope.ClassScope#make(java.lang.Class)
+//@replace sun.reflect.generics.reflectiveObjects.TypeVariableImpl#getGenericDeclaration()
+    public java.lang.reflect.GenericDeclaration getGenericDeclaration() => _genericDeclaration;
+//@replace sun.reflect.generics.scope.ClassScope#computeEnclosingScope() uses java.lang.Class#getEnclosingClass() java.lang.Class#getDeclaringClass() sun.reflect.generics.scope.ClassScope#make(java.lang.Class) sun.reflect.generics.scope.DummyScope#make() sun.reflect.generics.scope.AbstractScope#getRecvr()
+    public override Scope computeEnclosingScope() { var c = (java.lang.Class)getRecvr(); var outer = c.getEnclosingClass(); if (outer == null) return DummyScope.make(); if (c.getDeclaringClass() == null) throw JRT.Trap("a type variable around the local class " + c.getName()); return make(outer); }
+//@replace java.lang.reflect.Field#getAnnotation(java.lang.Class) uses java.lang.annotation.Annotation
+//@native java.lang.reflect.Method uses java.lang.reflect.Executable java.lang.reflect.Modifier#toString(int) java.lang.reflect.InvocationTargetException#<init>(java.lang.Throwable) java.lang.IllegalArgumentException#<init>() java.lang.IllegalArgumentException#<init>(java.lang.String) umig.Exceptions java.lang.Class java.lang.Integer#valueOf(int) java.lang.Long#valueOf(long) java.lang.Short#valueOf(short) java.lang.Byte#valueOf(byte) java.lang.Character#valueOf(char) java.lang.Boolean#valueOf(boolean) java.lang.Float#valueOf(float) java.lang.Double#valueOf(double) java.lang.Integer#intValue() java.lang.Long#longValue() java.lang.Short#shortValue() java.lang.Byte#byteValue() java.lang.Character#charValue() java.lang.Boolean#booleanValue() java.lang.Float#floatValue() java.lang.Double#doubleValue()
+/// <summary>A method of a migrated class. What Java's access checks might refuse is a trap, and so is calling a method that was not translated.</summary>
+public sealed class Method : Executable {
+    internal static readonly string[] ofObject = { "273|r|getClass||java.lang.Class|||||", "257|r|hashCode||int|||||", "1|r|equals||boolean|java.lang.Object||||", "260|-|clone||java.lang.Object||java.lang.CloneNotSupportedException|||", "1|r|toString||java.lang.String|||||", "273|-|notify||void|||||", "273|-|notifyAll||void|||||", "17|-|wait||void||java.lang.InterruptedException|||", "273|-|wait||void|long|java.lang.InterruptedException|||", "17|-|wait||void|long,int|java.lang.InterruptedException|||", "4|-|finalize||void||java.lang.Throwable|||" };
+    readonly System.Type owner; readonly string[] p; System.Reflection.MethodInfo found; bool self; java.lang.Class[] taken; java.lang.Class given;
+    internal Method(System.Type owner, string entry) { this.owner = owner; p = entry.Split('|'); }
+    static java.lang.Class named(string n) { switch (n) { case "int": case "long": case "short": case "byte": case "char": case "boolean": case "float": case "double": case "void": return java.lang.Class.getPrimitiveClass(n); default: return java.lang.Class.forNameQuietly(n); } }
+    static string[] split(string s) => s.Length == 0 ? new string[0] : s.Split(',');
+    internal bool takes(java.lang.Class[] c) { var w = split(p[5]); if (w.Length != c.Length) return false; for (int i = 0; i < w.Length; i++) if (c[i] == null || c[i].getName() != w[i]) return false; return true; }
+    internal bool alike(Method m) => m.p[2] == p[2] && m.p[4] == p[4] && m.p[5] == p[5];
+    public override string getName() => p[2]; public override int getModifiers() => int.Parse(p[0]); public override java.lang.Class getDeclaringClass() => java.lang.Class.of(owner);
+    public override java.lang.Class[] getParameterTypes() => (java.lang.Class[])(taken = taken ?? System.Array.ConvertAll(split(p[5]), named)).Clone(); public override int getParameterCount() => split(p[5]).Length; public java.lang.Class getReturnType() => given = given ?? named(p[4]);
+    public java.lang.Class[] getExceptionTypes() => System.Array.ConvertAll(split(p[6]), named); public bool isBridge() => (getModifiers() & 64) != 0; public bool isDefault() => owner.IsInterface && (getModifiers() & 0x409) == 1;
+    public override bool isAnnotationPresent(java.lang.Class c) => System.Array.IndexOf(p[7].Split(' '), JRT.nonNull(c).getName()) >= 0;
+/*if java.lang.reflect.Method#getAnnotation(java.lang.Class)*/    public java.lang.annotation.Annotation getAnnotation(java.lang.Class c) => isAnnotationPresent(c) ? throw JRT.Trap("the annotation " + c.getName() + " of a method") : (java.lang.annotation.Annotation)null;
+/*if sun.reflect.generics.repository.MethodRepository*/    global::sun.reflect.generics.repository.MethodRepository repository; bool noRepository;
+/*if sun.reflect.generics.repository.MethodRepository*/    global::sun.reflect.generics.repository.MethodRepository generic() { if (repository == null && !noRepository) { string s = isBridge() ? "" : java.lang.Class.Signature(owner, p[2] + "(" + p[5] + ")" + p[4]); if (s == "") noRepository = true; else repository = global::sun.reflect.generics.repository.MethodRepository.make(s, global::sun.reflect.generics.factory.CoreReflectionFactory.make(this, global::sun.reflect.generics.scope.MethodScope.make(this))); } return repository; }
+/*if sun.reflect.generics.repository.MethodRepository*/    internal override TypeVariable[] typeParameters() => generic()?.getTypeParameters() ?? new TypeVariable[0];
+/*if java.lang.reflect.Method#getTypeParameters()*/    public TypeVariable[] getTypeParameters() => typeParameters();
+/*if java.lang.reflect.Method#getGenericReturnType()*/    public Type getGenericReturnType() => generic()?.getReturnType() ?? getReturnType();
+/*if java.lang.reflect.Method#getGenericParameterTypes()*/    public Type[] getGenericParameterTypes() => generic()?.getParameterTypes() ?? getParameterTypes();
+    public override bool Equals(object o) => o is Method m && m.owner == owner && alike(m); public override int GetHashCode() => JRT.stringHash(getDeclaringClass().getName()) ^ JRT.stringHash(p[2]);
+    static string typeName(string n) { int d = n.LastIndexOf('[') + 1; if (d == 0) return n; string e = n.Substring(d); switch (e[0]) { case 'I': e = "int"; break; case 'J': e = "long"; break; case 'S': e = "short"; break; case 'B': e = "byte"; break; case 'C': e = "char"; break; case 'Z': e = "boolean"; break; case 'F': e = "float"; break; case 'D': e = "double"; break; default: e = e.Substring(1, e.Length - 2); break; } while (d-- > 0) e += "[]"; return e; }
+    public override string ToString() { int m = getModifiers() & 0xD3F; string s = m == 0 ? "" : isDefault() ? java.lang.reflect.Modifier.toString(m & 7) + " default " : java.lang.reflect.Modifier.toString(m) + " "; return s + typeName(p[4]) + " " + getDeclaringClass().getTypeName() + "." + p[2] + "(" + string.Join(",", System.Array.ConvertAll(split(p[5]), typeName)) + ")" + (p[6].Length > 0 ? " throws " + p[6] : ""); }
+    System.Reflection.MethodInfo target() {
+        if (found != null) return found; if (p[1] != "r") throw JRT.Trap(getDeclaringClass().getName() + "#" + p[2] + "(" + p[5] + ") called by reflection; --keep translates it");
+        bool stat = (getModifiers() & 8) != 0; var want = split(p[8].Length > 0 ? p[8] : p[5]); const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.DeclaredOnly | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        var places = new System.Collections.Generic.List<System.Type>(); if (owner == typeof(string)) places.Add(typeof(java.lang.String)); else { if (owner.IsInterface) { var beside = owner.Assembly.GetType(owner.FullName + "_"); if (beside != null) places.Add(beside); } for (var t = owner; t != null; t = t.BaseType) places.Add(t); places.AddRange(owner.GetInterfaces()); }
+        for (int loose = 0; loose < 2; loose++) foreach (var t in places) foreach (var m in t.GetMethods(any)) {   // C# may know a parameter only as object
+            if (m.Name != p[3] || !m.IsStatic && stat) continue; var ps = m.GetParameters(); int skip = m.IsStatic && !stat ? 1 : 0; if (skip == 1 && owner != typeof(string) || ps.Length != want.Length + skip) continue; bool fits = true;
+            for (int i = 0; i < want.Length && fits; i++) { var c = ps[i + skip].ParameterType; fits = java.lang.Class.of(c).getName() == want[i] || loose == 1 && plain(c) == typeof(object); } if (fits) { self = skip == 1; return found = m; }
+        }
+        throw JRT.Trap(getDeclaringClass().getName() + "#" + p[2] + "(" + p[5] + ") called by reflection");
+    }
+    static System.Type plain(System.Type t) { while (t.IsArray) t = t.GetElementType(); return t; }
+    static java.lang.IllegalArgumentException mismatch() => new java.lang.IllegalArgumentException("argument type mismatch");
+    static object fit(object v, java.lang.Class to) {
+        if (!to.isPrimitive()) return v == null || to.isInstance(v) ? v : throw mismatch();
+        if (v == null) throw new java.lang.IllegalArgumentException(); string t = to.getName();
+        switch (v) {
+            case java.lang.Boolean x when t == "boolean": return x.booleanValue(); case java.lang.Double x when t == "double": return x.doubleValue();
+            case java.lang.Float x: return t == "float" ? x.floatValue() : t == "double" ? (object)(double)x.floatValue() : throw mismatch();
+            case java.lang.Long x: return t == "long" ? x.longValue() : t == "float" ? (float)x.longValue() : t == "double" ? (object)(double)x.longValue() : throw mismatch();
+            case java.lang.Character x when t == "char": return x.charValue(); case java.lang.Character x: return widen(x.charValue(), t, 4); case java.lang.Integer x: return widen(x.intValue(), t, 4); case java.lang.Short x: return widen(x.shortValue(), t, 2); case java.lang.Byte x: return widen(x.byteValue(), t, 1); default: throw mismatch();
+        }
+    }
+    static object widen(int v, string t, int size) { switch (t) { case "int": return v; case "long": return (long)v; case "float": return (float)v; case "double": return (double)v; case "short" when size <= 2: return (short)v; case "byte" when size == 1: return (sbyte)v; default: throw mismatch(); } }
+    /// <summary>Java's check of who may call it, for a caller in the same package or class. Anything else is a trap.</summary>
+    internal void Reachable(string what, System.Type from) {
+        int m = getModifiers(); var c = getDeclaringClass(); if (open || (m & 1) != 0 && (c.getModifiers() & 1) != 0) return;
+        if (from == null || from.Namespace != owner.Namespace || (m & 2) != 0 && outermost(from) != outermost(owner)) throw JRT.Trap(what + " a method that is not public");
+    }
+    static System.Type outermost(System.Type t) { while (t.DeclaringType != null) t = t.DeclaringType; string n = t.FullName; return n.EndsWith("_") ? t.Assembly.GetType(n.Substring(0, n.Length - 1)) ?? t : t; }
+    public object invoke(object o, object[] a) => invoke(null, o, a);
+    public object invoke(System.Type from, object o, object[] a) { Reachable("Method.invoke of", from); return Run(o, a); }
+    internal object Run(object o, object[] a) {
+        a = a ?? new object[0]; bool stat = (getModifiers() & 8) != 0;
+        if (!stat && !getDeclaringClass().isInstance(JRT.nonNull(o))) throw new java.lang.IllegalArgumentException("object is not an instance of declaring class"); var to = getParameterTypes(); if (a.Length != to.Length) throw new java.lang.IllegalArgumentException("wrong number of arguments"); var real = new object[a.Length]; for (int i = 0; i < real.Length; i++) real[i] = fit(a[i], to[i]);
+        if (owner == typeof(object) || p[3].Length == 0) { switch (p[2]) { case "getClass": return java.lang.Class.of(o.GetType()); case "hashCode": return java.lang.Integer.valueOf(JRT.hashCode(o)); case "equals": return java.lang.Boolean.valueOf(JRT.equals(o, real[0])); case "toString": return JRT.toString(o); default: throw JRT.Trap("java.lang.Object#" + p[2] + " called by reflection"); } }
+        if (p[8].Length > 0) { var inner = split(p[8]); for (int i = 0; i < real.Length; i++) if (real[i] != null && !real[i].GetType().IsPrimitive && !named(inner[i]).isInstance(real[i])) throw JRT.Trap("a bridge method given another type"); }
+        var m = target(); if (!stat && !self && !m.DeclaringType.IsInstanceOfType(o)) throw JRT.Trap("Method.invoke on a " + java.lang.Class.of(o.GetType()).getName()); if (self) { var with = new object[real.Length + 1]; with[0] = o; real.CopyTo(with, 1); real = with; }
+        object v; try { v = m.Invoke(stat || self ? null : o, real); } catch (System.Reflection.TargetInvocationException e) { throw new InvocationTargetException(JRT_Exceptions.Map(e.InnerException)); }
+        switch (v != null && v.GetType().IsPrimitive ? v : null) { case int x: return java.lang.Integer.valueOf(x); case long x: return java.lang.Long.valueOf(x); case short x: return java.lang.Short.valueOf(x); case sbyte x: return java.lang.Byte.valueOf(x); case char x: return java.lang.Character.valueOf(x); case bool x: return java.lang.Boolean.valueOf(x); case float x: return java.lang.Float.valueOf(x); case double x: return java.lang.Double.valueOf(x); default: return v; }
+    }
 }
 //@replace java.util.HashMap#comparableClassFor(java.lang.Object)
     internal static java.lang.Class comparableClassFor(object x) => x is string || x != null && System.Attribute.IsDefined(x.GetType(), typeof(JavaSelfComparableAttribute), false) ? java.lang.Class.of(x.GetType()) : null;
@@ -1117,6 +1336,9 @@ public sealed partial class Field : AccessibleObject {
     // an interface keeps its constants in the class beside it
     System.Reflection.FieldInfo f => (owner.IsInterface ? owner.Assembly.GetType(owner.FullName + "_") ?? owner : owner).GetField(real, System.Reflection.BindingFlags.DeclaredOnly | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic) ?? throw JRT.Trap("field " + name + " read by reflection");
     public string getName() => name; public int getModifiers() => mods; public java.lang.Class getType() => java.lang.Class.of(f.FieldType); public java.lang.Class getDeclaringClass() => java.lang.Class.of(owner); public override bool isAnnotationPresent(java.lang.Class c) => System.Array.IndexOf(notes, c.getName()) >= 0;
+/*if java.lang.reflect.Field#getGenericType()*/    global::sun.reflect.generics.repository.FieldRepository repository;
+/*if java.lang.reflect.Field#getGenericType()*/    public Type getGenericType() { if (repository != null) return repository.getGenericType(); string s = java.lang.Class.Signature(owner, name); if (s == "") return getType(); var c = getDeclaringClass(); return (repository = global::sun.reflect.generics.repository.FieldRepository.make(s, global::sun.reflect.generics.factory.CoreReflectionFactory.make(c, global::sun.reflect.generics.scope.ClassScope.make(c)))).getGenericType(); }
+/*if java.lang.reflect.Field#getAnnotation(java.lang.Class)*/    public java.lang.annotation.Annotation getAnnotation(java.lang.Class c) => isAnnotationPresent(JRT.nonNull(c)) ? throw JRT.Trap("the annotation " + c.getName() + " of a field") : (java.lang.annotation.Annotation)null;
     public int getInt(object o) => f.FieldType == typeof(int) ? ((java.lang.Integer)get(o)).intValue() : throw JRT.Trap("Field.getInt of another type");
     public void setInt(object o, int v) { if (f.FieldType != typeof(int)) throw JRT.Trap("Field.setInt of another type"); store(o, v, "(int)" + v); }
     public void set(object o, object v) {

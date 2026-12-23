@@ -24,6 +24,7 @@ HERE = Path(__file__).resolve().parent
 _PACKAGES = ("api", "code", "comp", "file", "main", "parser", "tree", "util")
 _EXPORTS = [flag for name in _PACKAGES for flag in ("--add-exports", f"jdk.compiler/com.sun.tools.javac.{name}=ALL-UNNAMED")]
 _MODULES = ("java.base", "java.desktop", "java.logging", "java.management", "java.naming", "java.scripting", "java.sql", "java.xml")
+_TABLES = ("dates", "more-dates", "locales")   # what TimeData.java writes
 _LOCALE_EXPORTS = ["--add-exports", "java.base/sun.util.locale.provider=ALL-UNNAMED"]
 _AGENT_EXPORTS = ["--add-exports", "java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED"]
 _JVM = ["-Xss16m", "-Xshare:auto", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1"]
@@ -132,12 +133,13 @@ def toolchain() -> tuple[Path, Path, Path]:
                             out.writestr(name[len(module) + 1:], archive.read(name))
 
     def dates(work):
-        done = subprocess.run([str(home / "bin" / "java"), *_LOCALE_EXPORTS, "-cp", str(tool / "translator.jar"), "TimeData", str(work / "dates.txt")], capture_output=True, text=True, timeout=180)
+        done = subprocess.run([str(home / "bin" / "java"), *_LOCALE_EXPORTS, "-cp", str(tool / "translator.jar"), "TimeData", *(str(work / f"{name}.txt") for name in _TABLES)], capture_output=True, text=True, timeout=180)
         if done.returncode:
             raise JavaCSharpError("cannot read the date names of the JDK", [done.stderr[-2000:]])
-        with open(work / "dates.gz", "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as packed:
-            packed.write((work / "dates.txt").read_bytes())
-        (work / "dates.txt").unlink()
+        for name in _TABLES:
+            with open(work / f"{name}.gz", "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as packed:
+                packed.write((work / f"{name}.txt").read_bytes())
+            (work / f"{name}.txt").unlink()
         for name in ("tzdb.dat", "tzmappings"):
             shutil.copyfile(home / "lib" / name, work / name)
 
@@ -199,8 +201,8 @@ def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep
     shutil.copyfile(HERE / "runtime" / "JRT.cs", destination / "JRT.cs")
     files = [destination / "JRT.cs"] + [destination / f for f in report["files"]]
     tables = {}
-    if "jdk/umig.Dates.cs" in report["files"]:
-        for name in ("dates.gz", "tzdb.dat", "tzmappings"):   # copied, so that the C# project builds without the cache
+    for needs, names in {"umig.Dates": ("dates.gz", "more-dates.gz", "tzdb.dat", "tzmappings"), "umig.Locales": ("locales.gz",)}.items():
+        for name in names if f"jdk/{needs}.cs" in report["files"] else ():   # copied, so that the C# project builds without the cache
             (destination / "jdk" / name).write_bytes((_date_tables(_jdk()[1]) / name).read_bytes())
             tables["umig/" + name] = destination / "jdk" / name
     embedded = {}
@@ -288,7 +290,7 @@ def compare(sources, destination, *, main, runs=({},), classpath=(), libraries=(
             at = next((i for i, (a, b) in enumerate(zip(left, right)) if a != b), min(len(left), len(right)))
             outcome["runs"][-1]["first_difference"] = {"line": at + 1, "java": "\n".join(left[at:at + 1]), "csharp": "\n".join(right[at:at + 1])}
         if not java_trace.is_file() or not cs_trace.is_file():
-            raise JavaCSharpError("a traced run left no record", [java.stderr.decode("utf-8", "replace")[-2000:], csharp.stderr.decode("utf-8", "replace")[-2000:]])
+            raise JavaCSharpError("a traced run left no record: " + ", ".join(name for name, trace in (("Java", java_trace), ("C#", cs_trace)) if not trace.is_file()), [java.stderr.decode("utf-8", "replace")[-2000:], csharp.stderr.decode("utf-8", "replace")[-2000:]])
         left, right, varying = _rows(java_trace), _rows(cs_trace), set()
         if left != right:   # what differs between two Java runs (threads, clocks) proves nothing either way
             again = destination / f"java-{number}-again.trace"

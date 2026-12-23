@@ -64,7 +64,9 @@ public final class TraceAgent {
                 m.visitLabel(handler); List<Object> locals = new ArrayList<>(); if (!stat) locals.add(owner); for (Type p : ps) locals.add(frame(p)); locals.add("[Ljava/lang/Object;"); locals.add(Opcodes.LONG);
                 m.visitFrame(Opcodes.F_NEW, locals.size(), locals.toArray(), 1, new Object[]{"java/lang/Throwable"});
                 m.visitInsn(Opcodes.DUP); leave(m, id, array, call); m.visitInsn(Opcodes.ATHROW); m.visitMaxs(0, 0); m.visitEnd();
-                return clocked(super.visitMethod(access & ~(Opcodes.ACC_PUBLIC | Opcodes.ACC_PROTECTED | Opcodes.ACC_FINAL | Opcodes.ACC_VARARGS) | Opcodes.ACC_PRIVATE, body, desc, sig, thrown));
+                return new MethodVisitor(Opcodes.ASM8, clocked(super.visitMethod(access & ~(Opcodes.ACC_PUBLIC | Opcodes.ACC_PROTECTED | Opcodes.ACC_FINAL | Opcodes.ACC_VARARGS) | Opcodes.ACC_PRIVATE, body, desc, sig, thrown))) {   // annotations stay with the method that keeps its name
+                    @Override public jdk.internal.org.objectweb.asm.AnnotationVisitor visitAnnotation(String type, boolean seen) { return m.visitAnnotation(type, seen); }
+                };
             }
         }, ClassReader.EXPAND_FRAMES);
         return writer.toByteArray();
@@ -73,6 +75,7 @@ public final class TraceAgent {
     static MethodVisitor clocked(MethodVisitor m) {
         return new MethodVisitor(Opcodes.ASM8, m) {
             @Override public void visitMethodInsn(int op, String owner, String name, String desc, boolean itf) {
+                if (owner.equals("java/lang/Class") && name.equals("getDeclaredMethods")) { super.visitMethodInsn(Opcodes.INVOKESTATIC, "TraceAgent", "declaredMethods", "(Ljava/lang/Class;)[Ljava/lang/reflect/Method;", false); return; }
                 boolean clock = owner.equals("java/lang/System") && (name.equals("currentTimeMillis") || name.equals("nanoTime") || name.equals("identityHashCode")); super.visitMethodInsn(op, clock ? "TraceAgent" : owner, name, desc, itf);
             }
         };
@@ -95,6 +98,8 @@ public final class TraceAgent {
     }
 
     // ---- called from instrumented code -----------------------------------------------------------
+    /** The methods the program wrote, without the ones this agent adds. */
+    public static java.lang.reflect.Method[] declaredMethods(Class<?> c) { return Arrays.stream(c.getDeclaredMethods()).filter(m -> !m.getName().endsWith("$traced")).toArray(java.lang.reflect.Method[]::new); }
     public static long enter(String id, Object[] values) {
         if (busy.get()[0] != 0) return -1;
         Row r = rows.computeIfAbsent(id, k -> new Row()); long n; synchronized (r) { n = r.calls++; }

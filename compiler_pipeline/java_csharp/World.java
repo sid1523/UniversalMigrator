@@ -132,7 +132,7 @@ final class World {
     void useClass(ClassSymbol c) {
         if (frozen || c == syms.objectType.tsym || c == syms.noSymbol || c.type.isErroneous() || !live.add(c)) return;
         work(c, () -> {
-            tree(c); keepFields(c);
+            tree(c); keepFields(c); keepMethods(c); keepGenerics(c);
             if (c.owner.kind != Kinds.Kind.PCK) useClass(c.owner.enclClass());
             if (isNative(c)) {
                 sections(nativeText(c));
@@ -241,12 +241,15 @@ final class World {
         for (ClassSymbol c : new ArrayList<>(lambdas)) if (c.isSubClass(m.owner, types)) reachImpl(m, c);
     }
     void reachImpl(MethodSymbol m, ClassSymbol c) { MethodSymbol i = impl(m, c); if (i != null) reach(i); }
-    boolean listsFields, findsConstructors, readsModifiers, readsInterfaces;   // some code asks a class for its fields or for a constructor
+    boolean adaptsHandles, readsGenerics, listsMethods, listsFields, findsConstructors, readsModifiers, readsInterfaces;   // some code asks a class for its fields or for a constructor
     void reach(MethodSymbol m) {
         if (m.name.toString().matches("get(Declared)?Fields?") && flat((ClassSymbol) m.owner).equals("java.lang.Class") && !listsFields) { listsFields = true; for (ClassSymbol k : new ArrayList<>(live)) keepFields(k); }
+        if (m.name.toString().matches("get(Declared)?Methods?") && flat((ClassSymbol) m.owner).equals("java.lang.Class") && !listsMethods) { listsMethods = readsInterfaces = readsModifiers = true; for (ClassSymbol k : new ArrayList<>(live)) keepMethods(k); }
+        if (m.name.contentEquals("asInterfaceInstance") && flat((ClassSymbol) m.owner).equals("java.lang.invoke.MethodHandleProxies") && !adaptsHandles) { adaptsHandles = true; for (ClassSymbol k : new ArrayList<>(live)) keepMethods(k); }   // the interface is known only when the program runs
+        if (m.name.toString().matches("getTypeParameters|getGeneric(Superclass|Interfaces|Type|ReturnType|ParameterTypes)") && flat((ClassSymbol) m.owner).matches("java\\.lang\\.(Class|reflect\\..*)") && !readsGenerics) { readsGenerics = readsInterfaces = readsModifiers = true; useNamed("java.lang.Class#getTypeParameters()"); for (ClassSymbol k : new ArrayList<>(live)) keepGenerics(k); }
         if (m.name.contentEquals("getInterfaces") && flat((ClassSymbol) m.owner).equals("java.lang.Class")) readsInterfaces = true;
         if (m.name.toString().matches("getModifiers|isAnnotation") && flat((ClassSymbol) m.owner).equals("java.lang.Class")) readsModifiers = true;
-        if (m.name.toString().matches("newInstance|get(Declared)?Constructors?") && flat((ClassSymbol) m.owner).equals("java.lang.Class")) findsConstructors = true;
+        if (m.name.toString().matches("newInstance|get(Declared)?Constructors?") && flat((ClassSymbol) m.owner).equals("java.lang.Class") && !findsConstructors) { findsConstructors = true; for (ClassSymbol k : new ArrayList<>(literals)) keepConstructor(k); }
         if (m.owner == syms.objectType.tsym || !reached.add(m)) return;
         ClassSymbol c = (ClassSymbol) m.owner;
         if (isInterface(c) && isVirtual(m)) { MethodSymbol r = interfaceRoot(m); if (r != m) { useClass((ClassSymbol) r.owner); reach(r); callVirtual(r); } }
@@ -257,6 +260,32 @@ final class World {
             if (s != null) { sections(s); emitter.scanSignature(m); return; }
             emitter.scanMethod(m);
         });
+    }
+    /** Classes that user code names as {@code X.class}. One of the library's may be made by reflection, for which Java programs use the constructor without arguments. */
+    final Set<ClassSymbol> literals = new LinkedHashSet<>();
+    void literal(ClassSymbol c) { if (!frozen && c.packge().modle != syms.unnamedModule && literals.add(c) && findsConstructors) keepConstructor(c); }
+    void keepConstructor(ClassSymbol c) {
+        if (!isNative(c) && !isTrap(c) && !isInterface(c) && (c.flags() & Flags.ABSTRACT) == 0) for (Symbol s : c.members().getSymbols()) if (s instanceof MethodSymbol m && m.isConstructor() && m.type.getParameterTypes().isEmpty() && (m.flags() & Flags.PUBLIC) != 0) useMethod(m, false);
+    }
+    /** A program that looks for methods by name may call any of a user class's own. */
+    void keepMethods(ClassSymbol c) {
+        if (adaptsHandles && isInterface(c) && (c.flags() & (Flags.ANNOTATION | Flags.SEALED)) == 0 && types.isFunctionalInterface(c)) { useMethod((MethodSymbol) types.findDescriptorSymbol(c), true); useLambda(c); }
+        if (listsMethods && c.packge().modle == syms.unnamedModule && (c.flags() & Flags.ANNOTATION) == 0) for (Symbol s : c.members().getSymbols(x -> x instanceof MethodSymbol k && !k.isConstructor() && !k.name.toString().startsWith("<") && (k.flags() & (Flags.SYNTHETIC | Flags.BRIDGE)) == 0)) useMethod((MethodSymbol) s, isInterface(c) && isVirtual((MethodSymbol) s));
+    }
+    /** The classes that a user class's generic types name, which the program finds by name. */
+    void keepGenerics(ClassSymbol c) {
+        if (!readsGenerics || c.packge().modle != syms.unnamedModule) return;
+        named(c.type); named(types.supertype(c.type)); for (Type t : types.interfaces(c.type)) named(t);
+        for (Symbol s : c.members().getSymbols()) if (s instanceof VarSymbol && listsFields) named(s.type); else if (s instanceof MethodSymbol m && listsMethods && !m.isConstructor()) { named(m.type.getReturnType()); for (Type t : m.type.getParameterTypes()) named(t); for (Type t : m.type.getTypeArguments()) named(t); }
+    }
+    final Set<Type> seenTypes = new HashSet<>();
+    void named(Type t) {
+        while (t.hasTag(TypeTag.ARRAY)) t = types.elemtype(t);
+        if (t instanceof Type.WildcardType k) { if (k.type != null) named(k.type); return; }
+        if (!seenTypes.add(t)) return;
+        if (t.hasTag(TypeTag.TYPEVAR)) { for (Type b : types.getBounds((Type.TypeVar) t)) named(b); return; }
+        if (!t.hasTag(TypeTag.CLASS) || t.isErroneous()) return;
+        useType(t); for (Type a : t.allparams()) named(a);
     }
     /** A program that lists fields sees all of a user class's fields, also the ones it never names. */
     void keepFields(ClassSymbol c) {
