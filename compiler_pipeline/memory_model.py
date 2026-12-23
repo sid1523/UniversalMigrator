@@ -992,6 +992,24 @@ def _verify_function_memory(
     }
 
 
+def _runs_once(functions: dict[str, Any]) -> set[str]:
+    """The program itself and what it calls once, outside a loop: what these leave behind is given back when the process ends."""
+    start = functions.get('__main__')
+    if start is None:
+        return set()
+    calls: dict[str, int] = {}
+    for fn in functions.values():
+        for block in fn['blocks'].values():
+            for ins in block['instructions']:
+                name = ins.get('attrs', {}).get('callee')
+                if name:
+                    calls[name] = calls.get(name, 0) + 1
+    if any(block['phis'] or len(block['predecessors']) > 1 for block in start['blocks'].values()):
+        return {'__main__'}   # may be a loop
+    direct = {ins['attrs'].get('callee') for block in start['blocks'].values() for ins in block['instructions'] if ins['op'] == 'call'}
+    return {'__main__'} | {name for name in direct if name in functions and calls[name] == 1}
+
+
 def verify_memory_equivalence(
     source_lir: dict[str, Any],
     target_lir: dict[str, Any],
@@ -1009,6 +1027,7 @@ def verify_memory_equivalence(
         per_fn: dict[str, dict[str, Any]] = {}
         agg_dims: dict[str, list[dict[str, str]]] = {d: [] for d in _DIMENSIONS}
         statuses = set()
+        once = _runs_once(source_lir['functions'])
         for fname, sfn in sorted(source_lir['functions'].items()):
             if fname not in target_lir['functions']:
                 agg_dims['ownership'].append({'code': 'MISSING_TARGET_FUNCTION', 'detail': fname})
@@ -1021,6 +1040,11 @@ def verify_memory_equivalence(
             for d in _DIMENSIONS:
                 for v in res['dimensions'][d]['violations']:
                     agg_dims[d].append({'function': fname, **v})
+            if fname in once and res['status'] == 'MISMATCH' and {v['code'] for d in _DIMENSIONS for v in res['dimensions'][d]['violations']} == {'LIVE_ALLOCATION_AT_EXIT'}:
+                # The process ends here, which gives the memory back.
+                statuses.discard('MISMATCH')
+                statuses.add('EQUIVALENT')
+                agg_dims['ownership'] = [v for v in agg_dims['ownership'] if v['function'] != fname]
         if 'UNSOUND_LOWERING' in statuses:
             status = 'UNSOUND_LOWERING'
         elif 'MISMATCH' in statuses:

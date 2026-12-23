@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from universal_migrator.uir.frontends.brace_base import BraceBaseParser
 from universal_migrator.uir.frontends.brace_tokens import tokenize
-from universal_migrator.uir.nodes import (
+from universal_migrator.uir.nodes import ( DictLit, ListLit,
     Assign, AugAssign, Binary, Cast, Decl, ExprStmt,
     ForEach, If, ForRange, Intrinsic, Lit,
     MethodCall, Print, Return, Switch, SwitchCase, Ternary,
@@ -558,7 +558,7 @@ class RustFrontend(BraceBaseParser):
                 self.take("?")
                 self.take(";")
                 stmts.append(Print(args=_format_parts(args), sep="", newline=m.endswith("ln"), stderr=m.startswith("e")))
-            elif self.peek_kind() == "IDENT" and self.peek(1) == "!":
+            elif self.peek_kind() == "IDENT" and self.peek(1) == "!" and tok not in ("format", "vec"):
                 m_tok = self.pop()
                 self.pop()
                 self._dispositions.append({
@@ -716,11 +716,14 @@ class RustFrontend(BraceBaseParser):
         if self.peek() == "{":
             body = self._parse_rust_block()
         else:
+            start = self.unparsed("what this loop goes over")
             while self.peek() != "{" and self.peek_kind() != "EOF":
                 self.pop()
             body = self._parse_rust_block()
         if unpack_names:
-            body = [Decl(nm, T_ANY, Lit(T_ANY, None)) for nm in unpack_names] + body
+            if len(unpack_names) == 2 and isinstance(start, MethodCall) and start.method == "enumerate" and not start.args:
+                return [ForEach(unpack_names[1], T_ANY, start.receiver, body, index_var=unpack_names[0])]
+            start = self.unparsed("a loop over pairs")
         return [ForEach(vname, T_ANY, start, body)]
 
     def _parse_adapted_range(self):
@@ -781,11 +784,14 @@ class RustFrontend(BraceBaseParser):
             cases.append(SwitchCase([] if is_def else vals, body))
         return Switch(scrut, cases)
 
+    def map_static_call(self, owner: str, method: str, args: list[UIRExpr]) -> UIRExpr:
+        if method == "new" and not args and owner in _NEW and owner not in self.struct_names:
+            return _NEW[owner]()
+        if owner == "String" and method == "from" and len(args) == 1:
+            return args[0]
+        return super().map_static_call(owner, method, args)
+
     def map_member_call(self, recv: UIRExpr, method: str, args: list[UIRExpr]) -> UIRExpr:
-        if method == "len" and not args:
-            return Intrinsic("auto_len", [recv], T_I64)
-        if method == "is_empty" and not args:
-            return Binary("==", Intrinsic("list_len" if recv.ty.kind == "list" else ("bytes_len" if recv.ty == T_BYTES else "str_len"), [recv], T_I64), Lit(T_I64, 0), T_BOOL)
         if method == "wrapping_add" and len(args) == 1:
             return Intrinsic("wrap_add32" if recv.ty in (T_U32, T_I32) else "wrap_add64", [recv, args[0]])
         if method == "wrapping_sub" and len(args) == 1:
@@ -808,19 +814,14 @@ class RustFrontend(BraceBaseParser):
         if method == "min" and len(args) == 1: return Intrinsic("min", [recv, args[0]], recv.ty)
         if method == "max" and len(args) == 1: return Intrinsic("max", [recv, args[0]], recv.ty)
         if method == "clamp" and len(args) == 2: return Intrinsic("clamp", [recv, args[0], args[1]], recv.ty)
-        if method == "push" and len(args) == 1:
-            return Intrinsic("bytes_push" if recv.ty == T_BYTES else "list_push", [recv, args[0]], T_VOID)
         if method == "as_bytes" and not args:
             return Intrinsic("str_to_bytes", [recv], T_BYTES)
         if method == "to_string" and not args:
             return Cast(recv, T_STR)
-        if method == "clone" and not args:
-            return recv
-        if method == "iter" and not args:
-            return recv
-        if method == "copied" and not args:
-            return recv
         return MethodCall(recv, method, args)
+
+
+_NEW = {"Vec": lambda: ListLit(T_ANY, []), "HashMap": lambda: DictLit(T_ANY, T_ANY, []), "BTreeMap": lambda: DictLit(T_ANY, T_ANY, []), "String": lambda: Lit(T_STR, "")}
 
 
 def parse_rust_to_uir(source: str, module_name: str = "module") -> UIRModule:

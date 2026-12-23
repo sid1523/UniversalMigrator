@@ -1,6 +1,7 @@
 """TypeScript compiler AST adapter for the integer-oriented JS/TS subset."""
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,8 @@ from typing import Callable
 
 from universal_migrator.uir import nodes as ir
 from universal_migrator.uir.binding import recover_call
-from universal_migrator.uir.closure import walk_ir
+from universal_migrator.uir.closure import local_names, walk_ir
+from universal_migrator.uir.frontends.brace_base import _bounds_are_fixed, _step_before_continue
 
 
 def typescript_path() -> Path:
@@ -37,17 +39,43 @@ _NODES = {cls.__name__: cls for cls in (
     ir.UIRFunc, ir.UIRParam, ir.UIRConst, ir.Decl, ir.ForEach, ir.ForRange, ir.Cast, ir.ListLit, ir.Lit,
     ir.Intrinsic, ir.Var, ir.Call, ir.Unary, ir.Binary, ir.Index, ir.Ternary, ir.Return, ir.If, ir.While,
     ir.Break, ir.Continue, ir.Print, ir.ExprStmt, ir.Assign, ir.AugAssign,
+    ir.MethodCall, ir.FieldAccess, ir.NewStruct,
 )}
 
 
 def _type(name) -> ir.UIRType:
-    return ir.t_list(_type(name[0])) if isinstance(name, list) else ir.UIRType(name)
+    if isinstance(name, list):
+        return ir.t_list(_type(name[0])) if len(name) == 1 else ir.t_dict(*map(_type, name))
+    return ir.t_struct(name[7:]) if name.startswith("struct:") else ir.UIRType(name)
+
+
+def _loop(start: list, cond, step: list, body: list):
+    """A ``for`` loop: a range when nothing in the body changes it, or else its parts around a while loop."""
+    if (len(start) == len(step) == 1 and isinstance(cond, ir.Binary) and cond.op in ("<", "<=") and isinstance(cond.left, ir.Var)
+            and isinstance(step[0], ir.AugAssign) and step[0].op == "+" and cond.left == step[0].target == ir.Var(start[0].name)
+            and _bounds_are_fixed(start[0].name, cond.right, step[0].value, body)):
+        by = step[0].value
+        return ir.ForRange(start[0].name, ir.T_I64, start[0].init, cond.right, None if by == ir.Lit(ir.T_I64, 1) else by, body, cond.op == "<=")
+    used = {n.name for n in walk_ir(step) if isinstance(n, ir.Var)}
+    if used & local_names(body, []):
+        raise ValueError("a loop whose body hides a name that the loop's step uses")
+    whole = ir.If(ir.Lit(ir.T_BOOL, True), [*start, ir.While(cond, [*_step_before_continue(body, step), *deepcopy(step)])], [])
+    whole.is_loop = True   # only there to give the declarations a scope; _bind takes it away
+    return whole
 
 
 def _decode(record: dict):
     if "kind" not in record:
         return record
     kind, args = record["kind"], record["args"]
+    if kind == "For":
+        return _loop(*args)
+    if kind == "DictLit":
+        return ir.DictLit(_type(args[0]), _type(args[1]), [])
+    if kind == "Method":
+        return ir.UIRFunc(args[0], args[1], _type(args[2]), args[3], is_ctor=args[4])
+    if kind == "Class":
+        return ir.UIRStruct(args[0], [ir.UIRField(name, _type(ty)) for name, ty in args[1]], args[2], is_public=args[3])
     if kind in _TYPE_ARGS:
         i = _TYPE_ARGS[kind]
         args[i] = _type(args[i])
@@ -82,7 +110,11 @@ def _bind(data: dict, imports: dict[str, str], prefix: str, mod: ir.UIRModule, f
         if decl.is_public:
             exports[decl.name] = names[decl.name]
         decl.name = names[decl.name]
+    for struct in data["structs"]:
+        if struct.name in names or struct.name in names.values() or any(s.name == struct.name for s in mod.structs):
+            raise ValueError(f"duplicate JS/TS binding: {struct.name}")
     functions.update((f.name, f) for f in data["functions"])
+    classes = {s.name for s in data["structs"]}
     def bind_expr(expr, locals_):
         for item in walk_ir(expr):
             if isinstance(item, ir.Call):
@@ -92,7 +124,10 @@ def _bind(data: dict, imports: dict[str, str], prefix: str, mod: ir.UIRModule, f
                 if item.callee in locals_ or names.get(item.callee) not in functions:
                     raise ValueError(f"unresolved JS/TS function: {item.callee}")
                 item.callee = names[item.callee]
-            elif isinstance(item, ir.Var):
+            elif isinstance(item, ir.NewStruct):
+                if item.struct_name in locals_:
+                    raise ValueError(f"a local name hides the class {item.struct_name}")
+            elif isinstance(item, ir.Var) and item.name != "this":
                 resolved = locals_.get(item.name, names.get(item.name))
                 if resolved is None:
                     raise ValueError(f"unresolved JS/TS name: {item.name}")
@@ -100,7 +135,8 @@ def _bind(data: dict, imports: dict[str, str], prefix: str, mod: ir.UIRModule, f
 
     # Some targets have function scope only. Give every block binding its
     # own emitted name while resolving references in its lexical scope.
-    globals_ = set(names.values())
+    globals_ = set(names.values()) | classes
+    fixed = {c.name for c in data["constants"]}
 
     def fresh(key):
         candidate = key
@@ -132,6 +168,9 @@ def _bind(data: dict, imports: dict[str, str], prefix: str, mod: ir.UIRModule, f
                 bind_expr(stmt.init, scope)
                 scope[stmt.name] = fresh(stmt.name)
                 stmt.name = scope[stmt.name]
+                if stmt.is_const:
+                    fixed.add(stmt.name)
+                    stmt.is_const = isinstance(stmt.init, ir.Lit)   # what a constant list holds may still change
             elif isinstance(stmt, (ir.If, ir.While)):
                 bind_expr(stmt.cond, scope)
                 if isinstance(stmt, ir.If):
@@ -152,9 +191,14 @@ def _bind(data: dict, imports: dict[str, str], prefix: str, mod: ir.UIRModule, f
                 block(stmt.body, loop)
             else:
                 bind_expr(stmt, scope)
+                if isinstance(stmt, (ir.Assign, ir.AugAssign)) and isinstance(stmt.target, ir.Var) and stmt.target.name in fixed:
+                    raise ValueError(f"assignment to the constant {stmt.target.name}")
+        for i in range(len(body) - 1, -1, -1):
+            if getattr(body[i], "is_loop", False):
+                body[i:i + 1] = body[i].then_body
 
     bind_expr(data["constants"], {})
-    for body, params in [(f.body, f.params) for f in data["functions"]] + [(data["main"], [])]:
+    for body, params in [(f.body, f.params) for f in [*data["functions"], *(m for s in data["structs"] for m in s.methods)]] + [(data["main"], [])]:
         used = set()
         block(body, {}, params)
     return exports
@@ -166,6 +210,7 @@ def parse_ecma(source: str, lang: str, name: str) -> ir.UIRModule:
         raise ValueError("use --entry to resolve JS/TS imports")
     mod = ir.UIRModule(name, lang, constants=data["constants"], functions=data["functions"], main_body=data["main"])
     _bind(data, {}, "", mod, {}, name)
+    mod.structs = data["structs"]
     return mod
 
 
@@ -214,6 +259,7 @@ def link_ecma(root: Path, entry: Path, read: Callable[[Path], str]) -> ir.UIRMod
                 decl.is_public = False
         mod.functions.extend(data["functions"])
         mod.constants.extend(data["constants"])
+        mod.structs.extend(data["structs"])
         mod.main_body.extend(data["main"])
         mod.source_files.append(path.as_posix())
         visiting.remove(path)

@@ -159,6 +159,10 @@ class CSharpEmitter(BaseUIREmitter):
         if ty.kind == "struct": return f"new {self.id(ty.name)}()"
         return "null"
 
+    def _unused(self, e) -> str:
+        code = self.expr(e)
+        return code if isinstance(e, (Call, MethodCall, StaticCall, NewStruct)) or isinstance(e, Intrinsic) and e.ty == T_VOID or isinstance(e, Intrinsic) and e.name in ("post_inc", "post_dec", "pre_inc", "pre_dec", "list_pop") else f"_ = {code}"
+
     def emit(self, mod: UIRModule, *, include_main: bool = True) -> str:
         self.struct_names = {s.name for s in mod.structs}
         self.enum_names = {e.name for e in mod.enums}

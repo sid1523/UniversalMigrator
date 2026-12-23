@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Callable
 
 from universal_migrator.uir.binding import nearby_names
+from universal_migrator.uir.frontends.comprehensions import expand
 from universal_migrator.uir.frontends.python_fe import PythonFrontend
 from universal_migrator.uir.nodes import UIRModule
 
@@ -147,7 +148,7 @@ def link_python(root: Path, entry: Path, read: Callable[[Path], str], exports: l
             raise ValueError("import depth exceeds 128")
         visiting.append(path)
         rel = path.relative_to(root)
-        tree = ast.parse(read(path), filename=str(rel))
+        tree = expand(ast.parse(read(path), filename=str(rel)))
         if path == entry and exports:
             tree.body = _library_slice(tree, exports)
         names_in_use.update(n.id for n in ast.walk(tree) if isinstance(n, ast.Name))

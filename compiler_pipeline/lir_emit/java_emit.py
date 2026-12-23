@@ -125,6 +125,7 @@ public class Main {
         if (b <= a) return new ArrayList<>();
         return new ArrayList<>(v.subList(a, b));
     }
+    static <T> void _um_unused(T value) { }
     static <T> ArrayList<T> _um_list_concat(ArrayList<T> a, ArrayList<T> b) { ArrayList<T> r = new ArrayList<>(a); r.addAll(b); return r; }
     static ArrayList<Long> _um_list_zeros(long n) { ArrayList<Long> r = new ArrayList<>((int)n); for (int i = 0; i < (int)n; i++) r.add(0L); return r; }
     static <T> ArrayList<T> _um_list_fill(long n, T v) { ArrayList<T> r = new ArrayList<>((int)n); for (int i = 0; i < (int)n; i++) r.add(v); return r; }
@@ -177,6 +178,10 @@ class JavaEmitter(BaseUIREmitter):
         if ty.kind == "dict": return "new LinkedHashMap<>()"
         if ty.kind == "struct": return f"new {self.id(ty.name)}()"
         return "null"
+
+    def _unused(self, e) -> str:
+        code = self.expr(e)
+        return code if isinstance(e, (Call, MethodCall, StaticCall, NewStruct)) or isinstance(e, Intrinsic) and e.ty == T_VOID or isinstance(e, Intrinsic) and e.name in ("post_inc", "post_dec", "pre_inc", "pre_dec", "list_pop") else f"_um_unused({code})"
 
     def emit(self, mod: UIRModule, *, include_main: bool = True, class_name: str = "Main") -> str:
         self.struct_names = {s.name for s in mod.structs}

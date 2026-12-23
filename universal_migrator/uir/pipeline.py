@@ -105,11 +105,15 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
                 raise ValueError(f"{record['location']} unresolved {record['kind']} {record['source']!r}, "
                                  f"did you mean {record['target']!r}? Use --allow-corrections to opt in")
     from universal_migrator.uir.closed import (
-        bind_implicit_this, drop_idle_references, inherited_method_types, map_puts, narrow_wrapping, reject_copies, settle_containers, settle_operators, settle_widths, signed_bytes, spell_characters, spell_values, validate_closed,
+        bind_implicit_this, check_text, drop_idle_references, inherited_method_types, map_puts, narrow_wrapping, reject_copies, reject_references, settle_containers, settle_fields, settle_indexes, settle_operators, settle_widths, signed_bytes, spell_characters, spell_values, validate_closed,
     )
+
+    from universal_migrator.uir.library import settle_library
+    from universal_migrator.uir.sharing import settle_sharing
 
     bind_implicit_this(mod)
     infer_types(mod)
+    settle_library(mod)
     inherited_method_types(mod)
     narrow_wrapping(mod)
     signed_bytes(mod)
@@ -119,6 +123,11 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
         validate_project_calls(mod)
     validate_closed(mod, target)
     reject_copies(mod, target)
+    reject_references(mod, target)
+    settle_sharing(mod, target)
+    check_text(mod, target)
+    settle_fields(mod, target)
+    settle_indexes(mod, target)
     spell_values(mod, target)
     settle_operators(mod, target)   # first, since what it adds is settled too
     settle_containers(mod, target)
@@ -198,7 +207,7 @@ def migrate_source(
             and current_file is None and not include_dirs):
         key_payload = json.dumps(
             [
-                "lir-pipeline-v10", bool(allow_corrections),
+                "lir-pipeline-v14", bool(allow_corrections),
                 jdk_key() if "java" in (source_lang, target_lang) and ("math" in source or "Math" in source) else None,
                 source_lang,
                 target_lang,

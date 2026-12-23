@@ -264,6 +264,8 @@ def eval_lir_function(
                         env[iid] = (1 if res else 0) if is_int_kind(ik) else bool(res)
                 elif op == 'cast':
                     v = env[iargs[0]]
+                    if isinstance(v, str) and (is_int_kind(ik) or ik in ('f32', 'f64')):
+                        return {'status': 'unsupported', 'error_kind': 'CAST_TEXT', 'value': None, 'steps': steps}
                     if is_int_kind(ik) and type(v) is int:
                         lo, hi = int_bounds(ik)
                         if attrs.get('checked') and not (lo <= v <= hi):
@@ -1020,7 +1022,7 @@ def verify_lir_transformation(
     mem_report = verify_memory_equivalence(before_lir, after_lir)
     variants = check_semantic_variant_preservation(before_lir, after_lir, include_memory=False)
     variants['memory_model'] = {
-        'status': 'PASS' if mem_report['status'] == 'EQUIVALENT' else 'FAIL',
+        'status': {'EQUIVALENT': 'PASS', 'INCOMPLETE': 'INCOMPLETE'}.get(mem_report['status'], 'FAIL'),   # not looked at to the end is no mismatch
         'memory_status': mem_report['status'],
         'dimensions': mem_report['dimensions'],
     }

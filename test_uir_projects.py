@@ -117,7 +117,7 @@ class ProjectTests(unittest.TestCase):
             migrate_project(self.root, "../other.py", "python")
         with self.assertRaisesRegex(ValueError, "unresolved local include"):
             migrate_source('#include "absent.h"\nint f(void) { return 3; }', "c", "rust")
-        for src in ("with db() as c:\n    print(c)", "x = [v for v in xs]", "async def f():\n    return 1",
+        for src in ("with db() as c:\n    print(c)", "x = {v for v in xs}", "async def f():\n    return 1",
                     "try:\n    f()\nexcept ValueError:\n    g()\nexcept TypeError:\n    h()"):
             with self.subTest(src=src), self.assertRaisesRegex(ValueError, "unsupported Python"):
                 migrate_source(src, "python", "java")
@@ -207,7 +207,7 @@ class ProjectTests(unittest.TestCase):
         result = migrate_source("#if 0xffu == 255\nint f(void) { return 42; }\n#endif", "c", "python")
         self.assertIn("def f(", result)
         for target in ("rust", "cpp", "c"):
-            with self.assertRaisesRegex(ValueError, "alias"):
+            with self.assertRaisesRegex(ValueError, "another name for"):
                 migrate_source("xs = [1, 2]\nys = xs\nys.append(3)\nprint(len(xs))\n", "python", target)
 
     def test_python_behavior_across_compilers(self):

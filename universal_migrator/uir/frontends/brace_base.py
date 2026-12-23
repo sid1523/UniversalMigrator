@@ -1009,14 +1009,19 @@ class BraceBaseParser:
                     return lit
                 return ListLit(ty or T_I64, [])
             size = self.parse_expr()
+            rectangular = False
             while self.lang == "csharp" and self.take(","):
+                rectangular = True
                 if self.peek() != "]":
                     size = Binary("*", size, self.parse_expr())
             self.need("]")
+            if self.peek() == "[" and self.peek(1) != "]" or rectangular:
+                while self.peek() == "[":
+                    self.skip_balanced("[", "]")
+                return self.unparsed("array with more than one dimension")
             while self.take("["):
-                if self.peek() != "]":
-                    self.parse_expr()
                 self.need("]")
+                ty = t_list(ty or T_I64)
             if ty == T_U8:
                 return Intrinsic("bytes_new", [size], T_BYTES)
             return Intrinsic("list_zeros", [size], t_list(ty or T_I64))
@@ -1027,11 +1032,23 @@ class BraceBaseParser:
                 return self.unparsed("anonymous class")
             # Collection initializer new List<T> { ... }
             init = self.parse_brace_init()
+            if args or ty is not None and ty.kind == "struct":
+                return self.unparsed("an object initializer")
+            if isinstance(init, ListLit) and ty is not None and ty.kind == "dict":
+                if not all(isinstance(x, ListLit) and len(x.items) == 2 for x in init.items):
+                    return self.unparsed("the values of a map")
+                return DictLit(*(ty.params if len(ty.params) == 2 else (T_ANY, T_ANY)), [tuple(x.items) for x in init.items])
             return init
         if ty is not None and ty.kind == "struct":
             return NewStruct(ty.name, args)
+        if ty == T_STR and self.lang in ("java", "csharp") and len(args) <= 1:
+            made = Lit(T_STR, "") if not args or isinstance(args[0], Lit) and args[0].ty.is_int else args[0]   # StringBuilder, or its size to start with
+            return Cast(made, T_STR)
         if ty is not None and ty.kind == "list":
-            return ListLit(ty.params[0] if ty.params else T_I64, [])
+            empty = ListLit(ty.params[0] if ty.params else T_ANY, [])
+            if len(args) > 1:
+                return self.unparsed("construction of a list from several values")
+            return MethodCall(args[0], "new list", [empty]) if args else empty   # a copy, or a size to start with: library.py knows
         if ty is not None and ty.kind == "dict" and not args:
             return DictLit(*(ty.params if len(ty.params) == 2 else (T_ANY, T_ANY)), [])
         return self.unparsed("construction of a library type")
@@ -1264,10 +1281,13 @@ class BraceBaseParser:
         if ty is not None and self.peek_kind() == "IDENT" and self.peek(1) == ":":
             vname = self.pop().text
             self.pop()  # ':'
+            by_name = self.lang == "cpp" and self.tokens[self.i - 3].text in ("&", "&&")
             it = self.parse_expr()
             self.need(")")
             body = self.parse_stmt_or_block()
-            return [ForEach(vname, ty, it, body)]
+            loop = ForEach(vname, ty, it, body)
+            loop.is_reference = by_name
+            return [loop]
         self.i = saved
 
         init_stmts: list[UIRStmt] = []
@@ -1385,6 +1405,7 @@ class BraceBaseParser:
                 is_const = True
             self.pop()
         ty = self.try_parse_type()
+        by_name = self.lang == "cpp" and ty is not None and self.tokens[self.i - 1].text in ("&", "&&")
         if ty is None and self.lang in ("c", "cpp") and self.peek() in ("struct", "union"):
             # Local anonymous/inline struct or union variable declaration: struct { ... } t[] = ...;
             saved_st = self.i
@@ -1429,7 +1450,8 @@ class BraceBaseParser:
             # Skip any extra pointer stars before first declarator name
             while self.lang in ("c", "cpp") and self.peek() in ("*", "const"):
                 self.pop()
-            if self.peek_kind() == "IDENT" and (self.peek(1) in ("=", ";", ",", "[") or (self.lang == "cpp" and self.peek(1) == "{")):
+            made = self.lang == "cpp" and self.peek(1) == "(" and self.peek(2) != ")" and (ty.kind in ("struct", "list") or ty.is_numeric)   # Box b(4);
+            if self.peek_kind() == "IDENT" and (made or self.peek(1) in ("=", ";", ",", "[") or (self.lang == "cpp" and self.peek(1) == "{")):
                 decls: list[UIRStmt] = []
                 while True:
                     while self.lang in ("c", "cpp") and self.peek() in ("*", "const", "&"):
@@ -1454,6 +1476,20 @@ class BraceBaseParser:
                             update = AugAssign(Var(init.name), op, Lit(T_I32, 1))
                         else:
                             init = self.parse_expr()
+                    elif self.lang == "cpp" and self.take("("):
+                        given = [self.parse_expr()]
+                        while self.take(","):
+                            given.append(self.parse_expr())
+                        self.need(")")
+                        if vty.kind == "struct":
+                            init = NewStruct(vty.name, given)
+                        elif vty.kind == "list" and len(given) <= 2 and vty.params:
+                            zero = Lit(vty.params[0], {"f64": 0.0, "bool": False, "str": ""}.get(vty.params[0].kind, 0))
+                            init = Intrinsic("list_fill", [given[0], given[1] if len(given) == 2 else zero], vty)
+                        elif len(given) == 1 and vty.is_numeric:
+                            init = given[0]
+                        else:
+                            init = self.unparsed(f"the value of {name}")
                     elif self.lang == "cpp" and self.peek() == "{":
                         init = self.parse_brace_init()
                         if self.peek() == "(":
@@ -1463,6 +1499,7 @@ class BraceBaseParser:
                     else:
                         init = None
                     decls.append(Decl(name, vty, init, is_const=is_const))
+                    decls[-1].is_reference = by_name
                     if update is not None:
                         decls.append(update)
                     if not self.take(","):

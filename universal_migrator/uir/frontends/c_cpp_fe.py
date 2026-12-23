@@ -8,7 +8,7 @@ from universal_migrator.uir.frontends.brace_base import BraceBaseParser
 from universal_migrator.uir.frontends.brace_tokens import tokenize
 from universal_migrator.uir.frontends.c_preproc import CPreprocessor
 from universal_migrator.uir.nodes import (
-    Binary, Call, Cast, DoWhile, ExprStmt, ForEach, ForRange,
+    Assign, Binary, Call, Cast, DoWhile, ExprStmt, FieldAccess, ForEach, ForRange,
     If, Intrinsic, ListLit, Lit, MethodCall, Print, Return, StaticCall,
     Switch, T_ANY, T_BOOL, T_BYTES, T_CHAR, T_F64, T_I32, T_I64, T_STR,
     T_U8, T_U16, T_U32, T_U64, T_VOID, TryCatch, UIRConst, UIREnum, UIRExpr,
@@ -468,6 +468,7 @@ class CCppFrontend(BraceBaseParser):
         methods: list[UIRFunc] = []
         static_methods: list[UIRFunc] = []
         constants: list[UIRConst] = []
+        set_first: list[tuple[list[UIRStmt], dict[str, UIRExpr]]] = []
         while not self.take("}") and self.peek_kind() != "EOF":
             self._skip_cpp_attrs()
             if self.peek() in ("public", "private", "protected") and self.peek(1) == ":":
@@ -524,16 +525,23 @@ class CCppFrontend(BraceBaseParser):
                 self.pop()
                 params = self._parse_params()
                 self._skip_cpp_method_tail()
+                begins: dict[str, UIRExpr] = {}
                 if self.take(":"):
-                    while self.peek() not in ("{", ";") and self.peek_kind() != "EOF":
-                        if self.peek() == "(":
-                            self.skip_balanced("(", ")")
-                        elif self.peek() == "{":
-                            self.skip_balanced("{", "}")
+                    while True:
+                        member = self.pop().text
+                        if self.peek() == "{":
+                            given = self.parse_brace_init().items
+                        elif self.peek() == "(":
+                            given = self.parse_arg_list()
                         else:
-                            self.pop()
+                            given = []
+                        begins[member] = given[0] if len(given) == 1 else self.unparsed(f"initializer of {member}")
+                        if not self.take(","):
+                            break
                 if self.peek() == "{":
                     body = self.parse_block()
+                    # C++ sets the members in the order the class declares them, whatever the list says.
+                    set_first.append((body, begins))
                     methods.append(UIRFunc(name=name, params=params, return_ty=T_VOID, body=body, is_ctor=True))
                 else:
                     self.take(";")
@@ -597,6 +605,10 @@ class CCppFrontend(BraceBaseParser):
                     constants.append(UIRConst(mname, ty, dv))
                 else:
                     fields.append(UIRField(mname, ty, dv))
+        for body, begins in set_first:
+            known = [f.name for f in fields if f.name in begins]
+            body[:0] = [Assign(FieldAccess(Var("this", t_struct(name)), n), begins[n]) for n in known]
+            body[:0] = [ExprStmt(self.unparsed(f"initializer of {n}")) for n in begins if n not in known]
         self.take(";")
         mod.structs.append(UIRStruct(name=name, fields=fields, methods=methods, static_methods=static_methods, constants=constants))
 
@@ -811,7 +823,27 @@ class CCppFrontend(BraceBaseParser):
 
     def parse_decl_or_expr_stmt(self, consume_semi: bool = True) -> list[UIRStmt]:
         stmts = super().parse_decl_or_expr_stmt(consume_semi=consume_semi)
-        return [self._lower_c_print_stmt(st) for st in stmts]
+        return [part for st in stmts for part in self._in_order(self._lower_c_print_stmt(st), st)]
+
+    # What these give can be worked out before or after something is printed.
+    _STD_READS = frozenset({"to_string", "std::to_string", "size", "length", "empty", "at", "count", "substr", "find", "rfind", "front", "back", "c_str", "abs", "min", "max", "strlen"})
+
+    def _in_order(self, made: UIRStmt, st: UIRStmt) -> list[UIRStmt]:
+        """``cout << a << f()`` prints a and then calls f, which may print or change something itself."""
+        if not (isinstance(made, Print) and made is not st and isinstance(st, ExprStmt) and isinstance(st.expr, Binary)):
+            return [made]
+        from universal_migrator.uir.closed import walk
+
+        def acts(e: UIRExpr) -> bool:
+            return any(isinstance(n, Call) and n.callee not in self._STD_READS or isinstance(n, MethodCall) and n.method not in self._STD_READS
+                       or isinstance(n, Intrinsic) and n.name.startswith(("post_", "pre_")) for n in walk(e))
+
+        groups: list[list[UIRExpr]] = [[]]
+        for item in made.args:
+            if groups[-1] and acts(item):
+                groups.append([])
+            groups[-1].append(item)
+        return [Print(args=g, newline=made.newline and g is groups[-1], stderr=made.stderr, sep="") for g in groups]
 
     def _lower_c_print_stmt(self, st: UIRStmt) -> UIRStmt:
         if not isinstance(st, ExprStmt):
@@ -936,6 +968,8 @@ class CCppFrontend(BraceBaseParser):
             return Intrinsic(callee, args, T_F64)
         if callee in ("abs", "labs", "llabs") and len(args) == 1:
             return Intrinsic("abs", args, args[0].ty)
+        if callee in ("INT64_C", "INT32_C", "UINT32_C", "UINT64_C") and len(args) == 1 and isinstance(args[0], Lit):
+            return Lit({"INT64_C": T_I64, "INT32_C": T_I32, "UINT32_C": T_U32, "UINT64_C": T_U64}[callee], args[0].value)
         if callee == "strlen" and len(args) == 1:
             return Intrinsic("str_len", args, T_I64)
         if callee == "isdigit" and len(args) == 1:
@@ -962,6 +996,10 @@ class CCppFrontend(BraceBaseParser):
                 return Intrinsic(method, args, args[0].ty)
             if method == "abs" and len(args) == 1:
                 return Intrinsic("abs", args, args[0].ty)
+            if method == "sort" and len(args) == 2 and all(isinstance(a, MethodCall) and a.method == end and not a.args for a, end in zip(args, ("begin", "end"))) and args[0].receiver == args[1].receiver:
+                return Intrinsic("list_sort", [args[0].receiver], T_VOID)
+            if method == "string" and len(args) == 1:
+                return args[0]
             if method == "to_string" and len(args) == 1:
                 return Cast(args[0], T_STR)
             if method in ("domain_error", "invalid_argument", "out_of_range", "length_error",
@@ -970,23 +1008,6 @@ class CCppFrontend(BraceBaseParser):
         return StaticCall(owner, method, args)
 
     def map_member_call(self, recv: UIRExpr, method: str, args: list[UIRExpr]) -> UIRExpr:
-        if method in ("size", "length") and not args:
-            if recv.ty == T_STR: return Intrinsic("str_len", [recv], T_I64)
-            if recv.ty == T_BYTES: return Intrinsic("bytes_len", [recv], T_I64)
-            return Intrinsic("list_len", [recv], T_I64)
-        if method == "empty" and not args:
-            if recv.ty == T_STR: return Intrinsic("str_len", [recv], T_I64)
-        if method == "push_back" and len(args) == 1:
-            if recv.ty == T_BYTES: return Intrinsic("bytes_push", [recv, args[0]], T_VOID)
-            return Intrinsic("list_push", [recv, args[0]], T_VOID)
-        if method == "pop_back" and not args:
-            return Intrinsic("list_pop", [recv])
-        if method == "clear" and not args:
-            return Intrinsic("list_clear", [recv], T_VOID)
-        if method == "substr" and len(args) == 2:
-            return Intrinsic("str_slice", [recv, args[0], args[1]], T_STR)
-        if method == "find" and len(args) == 1:
-            return Intrinsic("str_find", [recv, args[0]], T_I64)
         return MethodCall(recv, method, args)
 
 

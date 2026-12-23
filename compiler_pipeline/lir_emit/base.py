@@ -216,6 +216,10 @@ class BaseUIREmitter:
         out.append(f"{pad}}}")
         return out
 
+    def _unused(self, e) -> str:
+        """An expression whose value nothing uses, as a statement."""
+        return self.expr(e)
+
     def _emit_brace_simple(self, st, pad: str) -> str | None:
         from universal_migrator.uir.nodes import Break, Continue, ExprStmt, Return
         if isinstance(st, Return):
@@ -225,7 +229,7 @@ class BaseUIREmitter:
         if isinstance(st, Continue):
             return f"{pad}continue;"
         if isinstance(st, ExprStmt):
-            return f"{pad}{self.expr(st.expr)};"
+            return f"{pad}{self._unused(st.expr)};"
         return None
 
     def _emit_brace_try_catch(self, st, indent: int, catch_var_fmt: str) -> list[str]:

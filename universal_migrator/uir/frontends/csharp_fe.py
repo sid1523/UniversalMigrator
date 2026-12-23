@@ -47,6 +47,14 @@ class CSharpFrontend(BraceBaseParser):
             tok = self.peek()
         if self.peek() == "(":
             # C# value tuple type (int a, string b)
+            self.pop()
+            first = self.try_parse_type()
+            if first is not None and self.peek_kind() == "IDENT":
+                self.pop()
+            if first is None or self.peek() != ",":
+                self.i = saved   # a value in parentheses
+                return None
+            self.i = saved
             self.skip_balanced("(", ")")
             self.take("?")
             while self.peek() == "[" and self.peek(1) == "]":
@@ -58,7 +66,7 @@ class CSharpFrontend(BraceBaseParser):
             if tok == "Task" and self.peek() == "<":
                 self.skip_angles()
                 ty = T_ANY
-        elif tok in ("List", "IList", "IEnumerable", "IReadOnlyList", "IReadOnlyCollection", "ICollection", "ReadOnlySpan", "Span", "Memory", "ReadOnlyMemory", "HashSet", "Queue", "Stack", "ImmutableArray", "ValueTask") and self.peek(1) != ".":
+        elif tok in ("List", "IList", "IEnumerable", "IReadOnlyList", "IReadOnlyCollection", "ICollection", "ReadOnlySpan", "Span", "Memory", "ReadOnlyMemory", "ImmutableArray") and self.peek(1) != ".":
             self.pop()
             et = T_ANY
             if self.peek() in ("<", "<<"):
@@ -69,6 +77,11 @@ class CSharpFrontend(BraceBaseParser):
                     self.i = saved_a
                     self.skip_angles()
             ty = T_BYTES if et == T_U8 else t_list(et)
+        elif tok in ("HashSet", "SortedSet", "ISet", "Queue", "Stack", "LinkedList", "ValueTask") and self.peek(1) != ".":
+            self.pop()   # not a list: a set drops duplicates, a stack is read from its end
+            if self.peek() in ("<", "<<"):
+                self.skip_angles()
+            ty = t_struct(tok)
         elif tok in ("Dictionary", "IDictionary", "IReadOnlyDictionary", "ConcurrentDictionary") and self.peek(1) != ".":
             self.pop()
             kt, vt = T_STR, T_ANY
@@ -605,15 +618,6 @@ class CSharpFrontend(BraceBaseParser):
         "IsLetterOrDigit": ("char_is_alnum", T_BOOL), "IsWhiteSpace": ("char_is_space", T_BOOL),
         "ToLower": ("char_to_lower", T_I64), "ToUpper": ("char_to_upper", T_I64),
     }
-    _CS_INST_ARG1 = {
-        "IndexOf": ("str_find", T_I64), "LastIndexOf": ("str_rfind", T_I64),
-        "Contains": ("str_contains", T_BOOL), "StartsWith": ("str_starts", T_BOOL),
-        "EndsWith": ("str_ends", T_BOOL),
-    }
-    _CS_INST_ZERO = {
-        "ToLower": "str_lower", "ToLowerInvariant": "str_lower",
-        "ToUpper": "str_upper", "ToUpperInvariant": "str_upper", "Trim": "str_strip",
-    }
 
     def map_member_call(self, recv: UIRExpr, method: str, args: list[UIRExpr]) -> UIRExpr:
         if isinstance(recv, Var):
@@ -624,7 +628,7 @@ class CSharpFrontend(BraceBaseParser):
                 if m == "ceiling": return Intrinsic("ceil", args, T_F64)
                 if m in self._CS_MATH_F64: return Intrinsic(m, args, T_F64)
             elif r in ("int", "Int32", "long", "Int64") and method == "Parse":
-                return Intrinsic("str_to_int", [args[0]], T_I64)
+                return Intrinsic("str_to_int", [args[0]], T_I32 if r in ("int", "Int32") else T_I64)
             elif r in ("double", "Double"):
                 if method == "IsNaN": return Intrinsic("isnan", args, T_BOOL)
                 if method == "IsInfinity": return Intrinsic("isinf", args, T_BOOL)
@@ -636,16 +640,7 @@ class CSharpFrontend(BraceBaseParser):
                     return Binary("==", Intrinsic("str_len", args, T_I64), Lit(T_I64, 0), T_BOOL)
                 if method == "Join" and len(args) == 2:
                     return Intrinsic("str_join", args, T_STR)
-        if method == "Substring":
-            end = Intrinsic("str_len", [recv], T_I64) if len(args) == 1 else Binary("+", args[0], args[1])
-            return Intrinsic("str_slice", [recv, args[0], end], T_STR)
-        if args and (spec := self._CS_INST_ARG1.get(method)) is not None:
-            return Intrinsic(spec[0], [recv, args[0]], spec[1])
-        if (iname := self._CS_INST_ZERO.get(method)) is not None:
-            return Intrinsic(iname, [recv], T_STR)
-        if method == "Replace" and len(args) == 2: return Intrinsic("str_replace", [recv, args[0], args[1]], T_STR)
         if method == "ToString" and not args: return Cast(recv, T_STR)
-        if method == "Add" and len(args) == 1: return Intrinsic("list_push", [recv, args[0]], T_VOID)
         return MethodCall(recv, method, args)
 
 

@@ -1,6 +1,7 @@
 """Reconstruct structured module/statement/expression trees purely from umig-lir-v1 JSON dicts."""
 from __future__ import annotations
 
+from copy import deepcopy
 import re
 from dataclasses import fields
 from itertools import count
@@ -874,8 +875,12 @@ def _reconstruct_function(
     return ufn, seeded_consts
 
 
-def scope_declarations(body: list[ir.UIRStmt], outside: set[str], target: str) -> None:
-    """Declare each variable in every block that sets it: one block's declaration is not seen by the next."""
+def scope_declarations(body: list[ir.UIRStmt], outside: set[str], target: str, checked: bool = False) -> None:
+    """Declare each variable in every block that sets it: one block's declaration is not seen by the next.
+
+    ``checked`` says that the source language itself makes sure a variable is set before it is read. One that several blocks
+    set and later code reads is then declared first, with a value nothing sees.
+    """
     types: dict[str, ir.UIRType] = {}
     for node in walk(body):
         if isinstance(node, ir.Decl):
@@ -883,9 +888,15 @@ def scope_declarations(body: list[ir.UIRStmt], outside: set[str], target: str) -
         elif isinstance(node, ir.ForRange):   # a later loop may use its name for another variable
             types.setdefault(node.var, node.var_ty)
 
+    zeros = {"bool": False, "str": "", "f64": 0.0, **dict.fromkeys(("i32", "i64", "u8", "u16", "u32", "u64"), 0)}
+    early: dict[str, None] = {}
+
     def reads(node: Any, seen: set[str]) -> None:
         for x in walk(node):
             if isinstance(x, ir.Var) and x.name in types and x.name not in seen and x.name not in outside:
+                if checked and types[x.name].kind in zeros:
+                    early.setdefault(x.name)
+                    continue
                 raise ValueError(f"{x.name} is read outside the block that sets it, which {target} does not allow")
 
     def block(stmts: list[ir.UIRStmt], seen: set[str]) -> None:
@@ -912,7 +923,15 @@ def scope_declarations(body: list[ir.UIRStmt], outside: set[str], target: str) -
             if isinstance(st, ir.Decl):
                 seen.add(st.name)
 
+    before = deepcopy(body) if checked else []
     block(body, set())
+    if early:
+        body[:] = before
+        for name in early:
+            for stmts in [body, *(v for n in walk(body) for v in vars(n).values() if isinstance(v, list))]:
+                stmts[:] = [ir.Assign(ir.Var(st.name, st.ty), st.init) if isinstance(st, ir.Decl) and st.name == name and st.init is not None else st for st in stmts]
+            body.insert(0, ir.Decl(name, types[name], ir.Lit(types[name], zeros[types[name].kind])))
+        block(body, set())
     if target == "csharp":   # C# refuses a loop variable whose name the block around the loop declares, even later
         def rename(stmts: list[ir.UIRStmt], around: set[str]) -> None:
             around = around | {st.name for st in stmts if isinstance(st, ir.Decl)}

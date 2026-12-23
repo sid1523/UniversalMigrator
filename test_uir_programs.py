@@ -335,15 +335,9 @@ main()
 
 # What the engine refuses, and what it says.
 REFUSED = {
-    "slices": {"c": "memory-model verification"},
-    "returned": {"c": "memory-model verification"},
-    "lists": {"c": "memory-model verification"},
-    "dicts": {"c": "memory-model verification", "rust": "intrinsic: dict_keys"},
-    "classes": {"c": "memory-model verification", "cpp": "memory-model verification", "javascript": "classes or structs", "typescript": "classes or structs"},
-    "floats": {"c": "memory-model verification"},
+    "dicts": {"rust": "intrinsic: dict_keys"},
     "optional": {"c": "memory-model verification"},
     "textwork": {"javascript": "intrinsic: chr", "typescript": "intrinsic: chr"},
-    "listwork": {"c": "memory-model verification", "javascript": "intrinsic: list_extend", "typescript": "intrinsic: list_extend"},
     "mathwork": {"c": "floating floor division", "java": "floating floor division", "rust": "floating floor division", "csharp": "floating floor division"},
     "errors": {"c": "exception handling", "rust": "exception handling", "java": "typed exception handler", "csharp": "typed exception handler", "javascript": "typed exception handler", "typescript": "typed exception handler"},
     "tuples": {"c": "TupleLit", "java": "TupleLit", "csharp": "TupleLit"},
@@ -395,7 +389,7 @@ fn main() {
     let mut n = 100; while n > 5 { n /= 3; } println!("{}", n);
 }
 """, "2878773955\n12586269025 2\n27 3\n3\n",
-        {"c": "memory-model verification", "cpp": "memory-model verification", "javascript": "intrinsic: wrap_mul64", "typescript": "intrinsic: wrap_mul64"}),
+        {"javascript": "intrinsic: wrap_mul64", "typescript": "intrinsic: wrap_mul64"}),
     ("csharp", "words"): ("""using System;
 class Program {
     static int Clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -452,7 +446,7 @@ class Program {
     }
 }
 """, "12\n10\n",
-        {"c": "memory-model verification", "cpp": "memory-model verification", "javascript": "classes or structs", "typescript": "classes or structs"}),
+        {}),
     ("csharp", "classes"): ("""using System;
 class Counter {
     private int value; private int step;
@@ -467,7 +461,7 @@ class Program {
     }
 }
 """, "12\n",
-        {"c": "memory-model verification", "cpp": "memory-model verification", "javascript": "classes or structs", "typescript": "classes or structs"}),
+        {}),
     ("c", "structs"): ("""#include <stdio.h>
 struct point { int x; int y; };
 static int sum(struct point p) { return p.x + p.y; }
@@ -478,7 +472,7 @@ int main(void) {
     return 0;
 }
 """, "9\n30 30\n4294967295\ntext\n",
-        {"javascript": "classes or structs", "typescript": "classes or structs"}),
+        {}),
     ("typescript", "words"): ("""function clamp(v: number, lo: number, hi: number): number { return v < lo ? lo : v > hi ? hi : v; }
 function join(xs: string[]): string { let out: string = ""; for (const x of xs) { out += x; } return out; }
 const parts: string[] = ["a", "b"]; parts.push("c");
@@ -486,7 +480,7 @@ console.log(join(parts), parts.length, clamp(12, 0, 9));
 let n: number = 5; let f: number = 1; while (n > 1) { f *= n; n--; } console.log(f);
 console.log("abc".length);
 """, "abc 3 9\n120\n3\n",
-        {"c": "memory-model verification"}),
+        {}),
 }
 
 
@@ -535,6 +529,8 @@ def test_program_of_another_language_prints_the_same(key, tmp_path):
     ("c", "struct p { int x; };\nstatic int bump(struct p v) { v.x = 9; return v.x; }\nint main(void) { struct p a; a.x = 1; return bump(a) + a.x; }\n"),
     ("c", "struct p { int x; };\nint main(void) { struct p a; a.x = 1; struct p b; b = a; b.x = 5; return a.x; }\n"),
     ("csharp", "using System;\nstruct P { public int X; }\nclass M { static void Main() { P a = new P(); a.X = 1; P b = a; b.X = 5; Console.WriteLine(a.X); } }\n"),
+    ("c", "struct p { int x; };\nint main(void) { struct p a; a.x = 1; struct p c; c.x = 2; struct p b = a.x > 0 ? a : c; b.x = 5; return a.x; }\n"),
+    ("cpp", "#include <vector>\nstd::vector<int> g = {1, 2};\nstd::vector<int> get() { return g; }\nint main() { std::vector<int> b = get(); b.push_back(3); return g.size(); }\n"),
 ))
 def test_a_copy_of_a_struct_is_not_turned_into_a_shared_one(language, source, target):
     with pytest.raises(ValueError, match="a copy of a struct"):
@@ -551,7 +547,7 @@ def test_a_loop_that_depends_on_the_order_of_a_map_is_refused(target):
 @pytest.mark.parametrize("target", ("c", "cpp", "rust"))
 def test_a_function_that_returns_its_own_argument_still_counts_as_an_alias(target):
     source = "def same(xs: list[int]) -> list[int]:\n    return xs\n\ndef main() -> None:\n    a: list[int] = [1]\n    b: list[int] = same(a)\n    b.append(2)\n    print(len(a))\n\nmain()\n"
-    with pytest.raises(ValueError, match="mutable alias|memory-model"):
+    with pytest.raises(ValueError, match="another name for|kept in a second place|memory-model"):
         migrate_source(source, "python", target, use_cache=False)
 
 

@@ -4,9 +4,8 @@ from __future__ import annotations
 from universal_migrator.uir.frontends.brace_base import BraceBaseParser
 from universal_migrator.uir.frontends.brace_tokens import tokenize
 from universal_migrator.uir.math_ops import SHARED_MATH
-from universal_migrator.uir.nodes import (
-    Binary, Cast, Intrinsic, Lit,
-    MethodCall, Print, T_ANY, T_BOOL, T_BYTES, T_F64,
+from universal_migrator.uir.nodes import ( ExprStmt,
+    Cast, Intrinsic, MethodCall, Print, T_ANY, T_BOOL, T_BYTES, T_F64,
     T_I32, T_I64, T_STR, T_U8, T_U32, T_U64, T_VOID, UIRConst,
     UIREnum, UIRExpr, UIRField, UIRFunc, UIRModule, UIRParam, UIRStmt,
     UIRStruct, UIRType, Var, t_dict, t_list, t_struct,
@@ -55,7 +54,12 @@ class JavaFrontend(BraceBaseParser):
         ty: UIRType | None = _JAVA_PRIM.get(tok)
         if ty is not None:
             self.pop()
-        elif tok in ("List", "ArrayList", "Collection", "Iterable", "Set", "HashSet", "Queue", "Deque", "Optional") and self.peek(1) != ".":
+        elif tok in ("Set", "HashSet", "LinkedHashSet", "TreeSet", "Queue", "Deque", "ArrayDeque", "PriorityQueue", "Optional") and self.peek(1) != ".":
+            self.pop()   # not a list: a set drops duplicates, a queue has two ends
+            if self.peek() == "<":
+                self.skip_angles()
+            ty = t_struct(tok)
+        elif tok in ("List", "ArrayList", "Collection", "Iterable") and self.peek(1) != ".":
             self.pop()
             et = T_ANY
             if self.peek() == "<":
@@ -202,6 +206,7 @@ class JavaFrontend(BraceBaseParser):
                 mods.add(self.pop().text)
             # Static initializer block
             if self.peek() == "{":
+                mod.main_body.append(ExprStmt(self.unparsed("initializer block")))
                 self.skip_balanced("{", "}"); continue
             # Nested class / enum
             if self.peek() in ("class", "interface", "record"):
@@ -318,14 +323,6 @@ class JavaFrontend(BraceBaseParser):
         ("Double", "isNaN"): ("isnan", T_BOOL), ("Double", "isInfinite"): ("isinf", T_BOOL),
         ("Double", "parseDouble"): ("str_to_float", T_F64),
     }
-    _JAVA_INST_MAP = {
-        ("length", 0): ("str_len", T_I64), ("indexOf", 1): ("str_find", T_I64),
-        ("lastIndexOf", 1): ("str_rfind", T_I64), ("contains", 1): ("str_contains", T_BOOL),
-        ("startsWith", 1): ("str_starts", T_BOOL), ("endsWith", 1): ("str_ends", T_BOOL),
-        ("replace", 2): ("str_replace", T_STR), ("size", 0): ("list_len", T_I64),
-        ("add", 1): ("list_push", T_VOID), ("get", 1): ("list_get", T_ANY),
-    }
-
     def map_member_call(self, recv: UIRExpr, method: str, args: list[UIRExpr]) -> UIRExpr:
         if isinstance(recv, Var):
             r = recv.name
@@ -344,21 +341,10 @@ class JavaFrontend(BraceBaseParser):
                 return Intrinsic("Math." + method, args, T_F64)
             if r in ("Integer", "Long"):
                 if method in ("parseInt", "parseLong"):
-                    return Intrinsic("str_to_int_base" if len(args) == 2 else "str_to_int", args, T_I64)
+                    return Intrinsic("str_to_int_base" if len(args) == 2 else "str_to_int", args, T_I32 if method == "parseInt" else T_I64)
                 if method == "toString": return Cast(args[0], T_STR)
             if r == "String" and method == "valueOf" and args:
                 return Cast(args[0], T_STR)
-        if (spec := self._JAVA_INST_MAP.get((method, len(args)))) is not None:
-            return Intrinsic(spec[0], [recv, *args], spec[1])
-        if method in ("toLowerCase", "toUpperCase", "trim"):
-            return Intrinsic({"toLowerCase": "str_lower", "toUpperCase": "str_upper", "trim": "str_strip"}[method], [recv], T_STR)
-        if method == "charAt" and len(args) == 1:
-            return Intrinsic("ord", [Intrinsic("str_char_at", [recv, args[0]], T_STR)], T_I64)
-        if method == "substring":
-            end = Intrinsic("str_len", [recv], T_I64) if len(args) == 1 else args[1]
-            return Intrinsic("str_slice", [recv, args[0], end], T_STR)
-        if method == "equals" and len(args) == 1: return Binary("==", recv, args[0], T_BOOL)
-        if method == "isEmpty" and not args: return Binary("==", Intrinsic("str_len", [recv], T_I64), Lit(T_I64, 0), T_BOOL)
         return MethodCall(recv, method, args)
 
 

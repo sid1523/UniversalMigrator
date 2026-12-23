@@ -137,6 +137,9 @@ def _um_list_find(items, item):
         return -1
 def _um_coalesce(value, fallback):
     return fallback() if value is None else value
+def _um_text_float(s):
+    if "_" in s: raise ValueError("not a number: " + s)
+    return float(s)
 def _um_str_slice(s, lo, hi):
     n = len(s)
     if lo < 0: lo = max(0, n + lo)
@@ -674,7 +677,7 @@ class PythonEmitter(BaseUIREmitter):
         "str_lower": "({0}).lower()", "str_upper": "({0}).upper()",
         "str_from_int": "str({0})", "str_from_uint": "str({0})", "str_from_float": "str({0})", "str_from_char": "str({0})", "str_from_js_number": "_um_js_number({0})", "str_from_py_float": "repr({0})",
         "str_from_bool": "('true' if {0} else 'false')",
-        "str_to_int": "int({0})", "str_to_int_base": "int({0}, {1})", "str_to_float": "float({0})",
+        "str_to_int": "int({0})", "str_to_int_base": "int({0}, {1})", "str_to_float": "_um_text_float({0})",
         "str_hex_lower": "format({0}, 'x')", "str_hex_upper": "format({0}, 'X')",
         "str_is_digit": "({0}).isdigit()", "str_is_alpha": "({0}).isalpha()", "str_is_alnum": "({0}).isalnum()",
         "str_is_space": "({0}).isspace()", "str_is_upper": "({0}).isupper()", "str_is_lower": "({0}).islower()",
@@ -747,7 +750,7 @@ class PythonEmitter(BaseUIREmitter):
             return f"_um_java_sqrt({a[0]})"
         if n == "round" and self.source_lang == "python":
             return f"round({', '.join(a)})"
-        if n == "list_zeros" and self.source_lang == "csharp" and e.ty.kind == "list" and e.ty.params:
+        if n == "list_zeros" and self.source_lang != "python" and e.ty.kind == "list" and e.ty.params:
             # C# initializes each slot to default(T). All three defaults are
             # immutable, so repetition preserves the original allocation cost.
             default = {T_BOOL: "False", T_F64: "0.0", T_STR: "None"}.get(e.ty.params[0])

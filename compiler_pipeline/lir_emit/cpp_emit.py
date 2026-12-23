@@ -349,6 +349,7 @@ class CppEmitter(BaseUIREmitter):
     def emit(self, mod: UIRModule, *, include_main: bool = True) -> str:
         from universal_migrator.uir.contracts import mutable_parameters
         self._source_lang = mod.source_lang
+        self._set: UIRExpr | None = None   # what the statement being written assigns to
         self._mutates = mutable_parameters(mod) if mod.source_lang == "python" else set()
         self.struct_names = {s.name for s in mod.structs}
         self.enum_names = {e.name for e in mod.enums}
@@ -599,7 +600,9 @@ class CppEmitter(BaseUIREmitter):
                 ct = "const " if st.is_const else ""
                 out.append(f"{pad}{ct}{self.cpp_type(decl_ty, allow_void=False)} {self.id(st.name)} = {val};")
             elif isinstance(st, Assign):
+                self._set = st.target
                 out.append(f"{pad}{self.expr(st.target)} = {self._coerce_to_type(st.value, st.target.ty)};")
+                self._set = None
             elif isinstance(st, AugAssign):
                 if st.target.ty.kind == "struct" and getattr(self, "_source_lang", "") == "python":
                     raise ValueError("unsupported dynamic C++ operation or format")
@@ -930,12 +933,14 @@ class CppEmitter(BaseUIREmitter):
                     return f"std::get<{e.index.value}>({self.expr(e.receiver)})"
                 return f"_um_tuple_get({self.expr(e.receiver)}, {self._coerce_to_type(e.index, T_I64)})"
             if e.receiver.ty == T_STR:
-                return f"std::string(1, ({self.expr(e.receiver)})[{self._coerce_to_type(e.index, T_I64)}])"
+                return f"std::string(1, ({self.expr(e.receiver)}).at((size_t)({self._coerce_to_type(e.index, T_I64)})))"
             if e.receiver.ty.kind == "dict" and e.receiver.ty.params:
                 kty = e.receiver.ty.params[0]
+                if self._source_lang != "cpp" and e is not self._set:   # a missing key stops the program, as in the source
+                    return f"({self.expr(e.receiver)}).at({self._coerce_to_type(e.index, kty)})"
                 return f"({self.expr(e.receiver)})[{self._coerce_to_type(e.index, kty)}]"
-            if e.receiver.ty.kind == "list" or e.receiver.ty == T_BYTES:
-                return f"({self.expr(e.receiver)})[{self._coerce_to_type(e.index, T_I64)}]"
+            if e.receiver.ty.kind == "list" or e.receiver.ty == T_BYTES:   # an index outside stops the program, as in the source
+                return f"({self.expr(e.receiver)}).at((size_t)({self._coerce_to_type(e.index, T_I64)}))"
             return f"({self.expr(e.receiver)})[{self.expr(e.index)}]"
         if isinstance(e, Slice):
             if self._source_lang == "python" and e.receiver.ty.kind in ("str", "list", "bytes"):
@@ -982,26 +987,26 @@ class CppEmitter(BaseUIREmitter):
         **C_WRAP_USHR_TEMPLATES,
         "abs": "_um_abs({0})", "min": "_um_min({0}, {1})", "max": "_um_max({0}, {1})", "clamp": "_um_clamp({0}, {1}, {2})",
         "str_len": "_um_text_length({0}, 0)", "str_utf16_len": "_um_text_length({0}, 1)", "str_byte_len": "(int64_t)({0}).size()",
-        "str_char_at": "std::string(1, ({0})[(size_t)({1})])", "str_byte_at": "(uint8_t)({0})[(size_t)({1})]",
+        "str_char_at": "std::string(1, ({0}).at((size_t)({1})))", "str_byte_at": "(uint8_t)({0}).at((size_t)({1}))",
         "str_concat": "({0} + {1})", "str_contains": "(({0}).find({1}) != std::string::npos)",
         "str_from_int": "_um_to_str({0})", "str_from_uint": "_um_to_str({0})",
         "str_from_float": "_um_to_str({0})", "str_from_bool": "_um_to_str({0})",
         "str_from_py_float": '_um_py_float({0})',
         "str_from_char": "std::string(1, (char)({0}))", "chr": "std::string(1, (char)({0}))",
-        "str_to_int": "std::stoll({0})", "str_to_int_base": "std::stoll({0}, nullptr, (int)({1}))",
-        "str_to_float": "std::stod({0})", "str_hex_lower": "_um_str_hex((uint64_t)({0}), false)",
+        "str_to_int": "_um_text_int({0}, 10)", "str_to_int_base": "_um_text_int({0}, (int)({1}))",
+        "str_to_float": "_um_text_float({0})", "str_hex_lower": "_um_str_hex((uint64_t)({0}), false)",
         "str_hex_upper": "_um_str_hex((uint64_t)({0}), true)", "str_to_chars": "_um_str_to_chars({0})",
         "c_str_byte": "((size_t)({1}) < ({0}).size() ? (int64_t)(unsigned char)({0})[(size_t)({1})] : 0LL)",
         "ord": "(int64_t)(unsigned char)({0})[0]",
         "bytes_new": "std::vector<uint8_t>((size_t)({0}), 0)", "bytes_len": "(int64_t)({0}).size()",
-        "bytes_get": "({0})[(size_t)({1})]", "bytes_set": "(({0})[(size_t)({1})] = (uint8_t)({2}))",
+        "bytes_get": "({0}).at((size_t)({1}))", "bytes_set": "(({0}).at((size_t)({1})) = (uint8_t)({2}))",
         "bytes_push": "({0}).push_back((uint8_t)({1}))",
         "bytes_append": "({0}).insert(({0}).end(), ({1}).begin(), ({1}).end())",
         "bytes_slice": "_um_vec_slice({0}, {1}, {2})", "bytes_eq": "(({0}) == ({1}))",
         "bytes_copy": "std::vector<uint8_t>({0})", "bytes_concat": "_um_vec_concat({0}, {1})",
-        "list_len": "(int64_t)({0}).size()", "list_get": "({0})[(size_t)({1})]",
-        "list_set": "(({0})[(size_t)({1})] = ({2}))", "list_push": "({0}).push_back({1})",
-        "list_pop": "([&](){{ auto _v = ({0}).back(); ({0}).pop_back(); return _v; }}())",
+        "list_len": "(int64_t)({0}).size()", "list_get": "({0}).at((size_t)({1}))",
+        "list_set": "(({0}).at((size_t)({1})) = ({2}))", "list_push": "({0}).push_back({1})",
+        "list_pop": "([&](){{ if (({0}).empty()) throw std::out_of_range(\"empty list\"); auto _v = ({0}).back(); ({0}).pop_back(); return _v; }}())",
         "list_slice": "_um_vec_slice({0}, {1}, {2})", "list_concat": "_um_vec_concat({0}, {1})",
         "list_copy": "({0})", "list_sort": "std::sort(({0}).begin(), ({0}).end())",
         "list_reverse": "std::reverse(({0}).begin(), ({0}).end())",
@@ -1077,6 +1082,8 @@ class CppEmitter(BaseUIREmitter):
             s0 = f"_um_as<std::string>({self.expr(e.args[0])})" if self._is_cpp_any(e.args[0]) else (f"_um_bytes_to_str({self.expr(e.args[0])})" if e.args[0].ty == T_BYTES else self.expr(e.args[0]))
             s1 = f"_um_as<std::string>({self.expr(e.args[1])})" if self._is_cpp_any(e.args[1]) else (f"_um_bytes_to_str({self.expr(e.args[1])})" if e.args[1].ty == T_BYTES else self.expr(e.args[1]))
             rest = [self._coerce_to_type(x, T_I64) for x in e.args[2:4]]
+            if getattr(self, "_source_lang", "") != "cpp" and not rest:   # the others do not count bytes
+                return f"_um_text_{n[4:]}({s0}, {s1})"
             return f"_um_{n}({', '.join([s0, s1, *rest])})"
         if n.startswith(("list_", "dict_")) and e.args and (e.args[0].ty.kind == "struct" or e.args[0].ty == T_ANY) and n != "list_extend":
             recv_any = f"_um_any({self.expr(e.args[0])})" if e.args[0].ty.kind == "struct" else self.expr(e.args[0])

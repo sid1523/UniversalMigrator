@@ -40,9 +40,11 @@ class JavaScriptEmitter(BaseUIREmitter):
         self.python = mod.source_lang == "python"
         self.suffix = "n" if self.big else ""
         self.helpers: set[str] = set()
-        if mod.structs:
-            raise ValueError("JS/TS emission of classes or structs is unsupported")
+        self.struct_names = {s.name for s in mod.structs}
+        self.checked = mod.source_lang in ("java", "csharp", "rust")   # these stop at a bad index
         lines = []
+        for struct in mod.structs:
+            lines.extend(self.struct(struct))
         for enum in mod.enums:
             values = ", ".join(f"{self.id(k)}: {v}{self.suffix}" for k, v in enum.variants)
             lines.append(f"const {self.id(enum.name)} = Object.freeze({{{values}}});")
@@ -102,6 +104,30 @@ class JavaScriptEmitter(BaseUIREmitter):
                 "    return Math.round(q);",
                 "}",
             ])
+        if "index" in self.helpers:
+            a, b = (": ArrayLike<unknown>", ": bigint") if self.typed else ("", "")
+            preamble.extend([
+                f"function _um_at(xs{a}, i{b}) {{",
+                '    if (i < 0n || i >= BigInt(xs.length)) throw new RangeError("index out of range");',
+                "    return Number(i);",
+                "}",
+                f"function _um_known{'<K, V>(m: Map<K, V>, k: K): V' if self.typed else '(m, k)'} {{",
+                '    if (!m.has(k)) throw new RangeError("no such key");',
+                f"    return m.get(k){'!' if self.typed else ''};",
+                "}",
+                f"function _um_popped{'<T>(xs: Array<T>): T' if self.typed else '(xs)'} {{",
+                '    if (!xs.length) throw new RangeError("empty list");',
+                f"    return xs.pop(){'!' if self.typed else ''};",
+                "}",
+            ])
+        if "number" in self.helpers:
+            params = "s: string, whole: boolean" if self.typed else "s, whole"
+            preamble.extend([
+                f"function _um_number({params}){': string' if self.typed else ''} {{",
+                r"    if (!(whole ? /^\s*[+-]?\d+\s*$/ : /^\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*$/).test(s)) throw new RangeError('not a number: ' + s);",
+                "    return s;",
+                "}",
+            ])
         if "py_index" in self.helpers:
             index_ty = ": bigint" if self.typed else ""
             seq_ty = ": ArrayLike<unknown>" if self.typed else ""
@@ -159,6 +185,45 @@ class JavaScriptEmitter(BaseUIREmitter):
                 f"function _um_mod(a{ty}, b{ty}){ty} {{ return a - _um_fdiv(a, b) * b; }}",
             ])
         return "\n".join([*preamble, "", *lines, ""])
+
+    def zero(self, ty: ir.UIRType) -> str:
+        if ty.is_int:
+            return "0" + self.suffix
+        if ty.kind == "struct" and ty.name in self.struct_names:
+            return "null as any" if self.typed else "null"
+        return {"str": '""', "bool": "false", "f64": "0", "list": "[]", "dict": "new Map()", "bytes": "new Uint8Array(0)"}.get(ty.kind, "null as any" if self.typed else "null")
+
+    def found(self, text: str, at: str) -> str:
+        """Where a text was found. Python counts whole characters."""
+        if not self.python:
+            return self.integer(at)
+        return self.integer(f"((s{': string' if self.typed else ''}, i{': number' if self.typed else ''}) => i < 0 ? i : Array.from(s.slice(0, i)).length)({text}, {at})")
+
+    def struct(self, st: ir.UIRStruct) -> list[str]:
+        if st.base:
+            raise ValueError("JS/TS emission of an inherited class is unsupported")
+        lines = [f"class {self.id(st.name)} {{"]
+        for const in st.constants:
+            lines.append(f"    static {self.id(const.name)}{self.annotation(const.ty)} = {self.expr(const.value)};")
+        for field in st.fields:
+            lines.append(f"    {self.id(field.name)}{self.annotation(field.ty)} = {self.expr(field.default) if field.default is not None else self.zero(field.ty)};")
+        makers = [m for m in st.methods if m.is_ctor]
+        if len(makers) > 1 or len({m.name for m in [*st.methods, *st.static_methods]}) != len(st.methods) + len(st.static_methods):
+            raise ValueError(f"JS/TS has no overloaded methods: {st.name}")
+        if not makers and st.fields:
+            lines.append("    constructor(" + ", ".join(f"_{self.id(f.name)}{self.annotation(f.ty)} = {self.expr(f.default) if f.default is not None else self.zero(f.ty)}" for f in st.fields) + ") {")
+            lines.extend(f"        this.{self.id(f.name)} = _{self.id(f.name)};" for f in st.fields)
+            lines.append("    }")
+        for method in [*st.methods, *st.static_methods]:
+            if any(p.is_ref for p in method.params):
+                raise ValueError(f"JS/TS cannot pass by reference: {method.name}")
+            static = method in st.static_methods
+            params = ", ".join(self.id(p.name) + self.annotation(p.ty) + (" = " + self.expr(p.default) if p.default is not None else "")
+                               for p in method.params if static or p.name not in ("self", "this"))
+            head = f"constructor({params})" if method.is_ctor else f"{'static ' if static else ''}{self.id(method.name)}({params}){self.annotation(method.return_ty)}"
+            lines.extend([f"    {head} {{", *self.stmts(method.body, 2), "    }"])
+        lines.append("}")
+        return lines
 
     def stmts(self, body: list[ir.UIRStmt], indent: int) -> list[str]:
         pad = "    " * indent
@@ -246,7 +311,15 @@ class JavaScriptEmitter(BaseUIREmitter):
                 return f"new Uint8Array({list(e.value)})"
             return json.dumps(e.value)
         if isinstance(e, ir.Var):
-            return self.id(e.name)
+            return "this" if e.name in ("self", "this") else self.id(e.name)
+        if isinstance(e, ir.NewStruct):
+            if e.named_args or e.struct_name not in self.struct_names:
+                raise ValueError(f"unsupported JS/TS construction of {e.struct_name}")
+            return f"new {self.id(e.struct_name)}({', '.join(map(self.expr, e.args))})"
+        if isinstance(e, ir.MethodCall) and e.receiver.ty.name in self.struct_names:
+            return f"{self.expr(e.receiver)}.{self.id(e.method)}({', '.join(map(self.expr, e.args))})"
+        if isinstance(e, ir.StaticCall) and e.owner in self.struct_names:
+            return f"{self.id(e.owner)}.{self.id(e.method)}({', '.join(map(self.expr, e.args))})"
         if isinstance(e, ir.Unary):
             return self.expr(e.operand) if e.op == "+" else f"({e.op}{self.expr(e.operand)})"
         if isinstance(e, ir.Binary):
@@ -263,6 +336,8 @@ class JavaScriptEmitter(BaseUIREmitter):
                 return f"_um_fdiv({left}, {right})"
             if self.typed and op in ("===", "!==") and e.left.ty.is_int and e.right.ty.is_int and not isinstance(e.left, ir.Var):
                 left = f"({left} as {'bigint' if self.big else 'number'})"  # tsc rejects 24n === 38n
+            if self.typed and op in ("===", "!==") and isinstance(e.left, ir.Lit) and isinstance(e.right, ir.Lit) and e.left.ty.kind in ("str", "bool"):
+                left = f"({left} as {'string' if e.left.ty == ir.T_STR else 'boolean'})"   # nor "a" === "b"
             if e.ty == ir.T_F64:
                 return f"(Number({left}) {op} Number({right}))"
             if op == "+" and e.ty.kind == "list":
@@ -301,7 +376,7 @@ class JavaScriptEmitter(BaseUIREmitter):
         if isinstance(e, ir.Index):
             recv, idx = self.expr(e.receiver), self.expr(e.index)
             if e.receiver.ty.kind == "dict":
-                return f"({recv}).get({idx})" + ("!" if self.typed else "")
+                return self.known(recv, idx)
             if self.python and e.receiver.ty == ir.T_STR:
                 recv = f"Array.from({recv})"
             if self.python:
@@ -309,6 +384,9 @@ class JavaScriptEmitter(BaseUIREmitter):
                 arg = "xs: any, i: bigint" if self.typed else "xs, i"
                 result = f"(({arg}) => xs[_um_index(xs, i)])({recv}, {idx})"
                 return self.integer(result) if e.receiver.ty == ir.T_BYTES else result
+            if self.checked and isinstance(e.receiver, ir.Var):
+                self.helpers.add("index")
+                return f"({recv})[_um_at({recv}, {idx})]"
             return f"({recv})[Number({idx})]"
         if isinstance(e, ir.Slice) and self.python and e.step is not None:
             if e.receiver.ty.kind not in ("str", "list", "bytes"):
@@ -331,6 +409,12 @@ class JavaScriptEmitter(BaseUIREmitter):
         if isinstance(e, ir.Intrinsic):
             return self.intrinsic(e)
         raise ValueError(f"unsupported JS/TS expression: {type(e).__name__}")
+
+    def known(self, recv: str, key: str) -> str:
+        if self.big:
+            self.helpers.add("index")
+            return f"_um_known({recv}, {key})"
+        return f"({recv}).get({key})" + ("!" if self.typed else "")
 
     def intrinsic(self, e: ir.Intrinsic) -> str:
         n, args = e.name, [self.expr(a) for a in e.args]
@@ -386,25 +470,69 @@ class JavaScriptEmitter(BaseUIREmitter):
             self.helpers.add("py_float")
             return f"_um_float({x})"
         if n == "str_to_int":
-            return self.integer(x) if self.big else f"Number({x})"
+            self.helpers.add("number")
+            return self.integer(f"_um_number({args[0]}, true)")
         if n == "str_to_float":
-            return f"Number({x})"
+            self.helpers.add("number")
+            return f"Number(_um_number({args[0]}, false))"
         if n == "str_join":
             return f"({args[1]}).join({x})"
         methods = {"str_upper": "toUpperCase", "str_lower": "toLowerCase", "str_strip": "trim",
                    "str_contains": "includes", "str_starts": "startsWith", "str_ends": "endsWith",
                    "str_find": "indexOf", "str_split": "split", "list_contains": "includes",
-                   "list_copy": "slice", "list_push": "push", "list_pop": "pop", "list_reverse": "reverse",
-                   "dict_has": "has", "dict_set": "set", "dict_get": "get"}
+                   "list_copy": "slice", "list_push": "push", "list_reverse": "reverse",
+                   "dict_has": "has", "dict_set": "set", "dict_del": "delete"}
         if n == "str_split" and len(args) == 1:
             return f"({x}.trim().split(/\\s+/).filter(Boolean))"
         if n in methods:
             value = f"{x}.{methods[n]}({', '.join(args[1:])})"
             if n == "str_find":
-                return self.integer(value)
+                return self.found(x, value)
             return value
+        if n == "list_sort" and e.args[0].ty.params:
+            kind = e.args[0].ty.params[0]
+            if kind.is_int:
+                return f"{x}.sort((a, b) => a < b ? -1 : a > b ? 1 : 0)"
+            if kind == ir.T_STR:   # by code point, which is not how JavaScript compares text
+                return f"{x}.sort((a, b) => {{ const p = Array.from(a), q = Array.from(b); for (let i = 0; i < p.length && i < q.length; i++) if (p[i] !== q[i]) return p[i].codePointAt(0){'!' if self.typed else ''} - q[i].codePointAt(0){'!' if self.typed else ''}; return p.length - q.length; }})"
+        if n in ("list_zeros", "list_fill") and e.ty.params:
+            value = args[1] if n == "list_fill" else self.zero(e.ty.params[0])
+            if e.ty.params[0].kind in ("list", "dict", "struct"):   # each element is its own
+                return f"Array.from({{ length: Number({x}) }}, () => {value})"
+            return f"new Array{'<' + self.annotation(e.ty.params[0])[2:] + '>' if self.typed else ''}(Number({x})).fill({value})"
+        if n == "list_clear":
+            return f"{x}.splice(0)"
+        if n == "list_extend":
+            return f"{x}.push(...{args[1]})"
+        if n == "list_find":
+            return self.integer(f"{x}.indexOf({args[1]})")
+        if n == "str_rfind":
+            return self.found(x, f"{x}.lastIndexOf({args[1]})")
+        if n == "list_get" and self.big:
+            self.helpers.add("index")
+            ty = self.annotation(e.args[0].ty)
+            return f"((xs{ty}) => xs[_um_at(xs, {args[1]})])({args[0]})"
+        if n == "str_slice" and len(args) == 3 and self.big:
+            return f"{x}.substring(Number({args[1]}), Number({args[2]}))"
+        if n == "dict_get":
+            return self.known(args[0], args[1])
+        if n == "list_pop" and len(args) == 1:
+            self.helpers.add("index")
+            return f"_um_popped({args[0]})"
+        if n == "list_pop" and len(args) == 2 and self.big:
+            self.helpers.add("index")
+            self.helpers.add("py_index")
+            at = "_um_index" if self.python else "_um_at"
+            ty = self.annotation(e.args[0].ty)
+            return f"((xs{ty}) => xs.splice({at}(xs, {args[1]}), 1)[0]{'!' if self.typed else ''})({args[0]})"
         if n == "chr" and not self.python:
             return f"String.fromCodePoint(Number({x}))"
+        if n == "str_char_at":
+            self.helpers.add("index")
+            ty = ": string" if self.typed else ""
+            return f"((s{ty}) => s[_um_at(s, {args[1] if self.big else f'BigInt({args[1]})'})])({args[0]})"
+        if n == "ord" and not self.python:
+            return self.integer(f"{x}.codePointAt(0){'!' if self.typed else ''}")
         if n == "ord" and self.python:
             self.helpers.add("py_ord")
             return f"_um_ord({x})"

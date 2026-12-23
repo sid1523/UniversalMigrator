@@ -90,6 +90,11 @@ static inline int64_t _um_str_rfind(const std::string& s, const std::string& sub
     return (p == std::string::npos || p < (size_t)start) ? -1 : (int64_t)p;
 }
 
+static inline int64_t _um_text_before(const std::string& s, size_t at) {
+    return at == std::string::npos ? -1 : (int64_t)std::count_if(s.begin(), s.begin() + (std::ptrdiff_t)at, [](char c) { return ((unsigned char)c & 0xC0) != 0x80; });
+}
+static inline int64_t _um_text_find(const std::string& s, const std::string& sub) { return _um_text_before(s, s.find(sub)); }
+static inline int64_t _um_text_rfind(const std::string& s, const std::string& sub) { return _um_text_before(s, s.rfind(sub)); }
 static inline bool _um_str_starts(const std::string& s, const std::string& p) { return s.size() >= p.size() && s.compare(0, p.size(), p) == 0; }
 static inline bool _um_str_ends(const std::string& s, const std::string& p) { return s.size() >= p.size() && s.compare(s.size() - p.size(), p.size(), p) == 0; }
 static inline std::string _um_str_replace(const std::string& s, const std::string& a, const std::string& b) {
@@ -147,6 +152,16 @@ static inline std::string _um_str_upper(std::string s) { for (char& c : s) c = (
 static inline std::vector<std::string> _um_str_to_chars(const std::string& s) { std::vector<std::string> r; r.reserve(s.size()); for (char c : s) r.emplace_back(1, c); return r; }
 static inline std::string _um_str_filter_not_in(const std::string& s, const std::string& bad) { std::string r; for (char c : s) if (bad.find(c) == std::string::npos) r.push_back(c); return r; }
 static inline std::string _um_str_dedup(const std::string& s) { std::string r; for (char c : s) if (r.empty() || r.back() != c) r.push_back(c); return r; }
+static inline void _um_text_end(const std::string& s, size_t at) {   // a number and nothing else but blanks
+    if (s.find_first_not_of(" \\t\\n\\v\\f\\r", at) != std::string::npos) throw std::invalid_argument("not a number: " + s);
+}
+static inline int64_t _um_text_int(const std::string& s, int base) {
+    size_t at = 0; int64_t v = std::stoll(s, &at, base); _um_text_end(s, at); return v;
+}
+static inline double _um_text_float(const std::string& s) {
+    if (s.find_first_of("xX") != std::string::npos) throw std::invalid_argument("not a number: " + s);
+    size_t at = 0; double v = std::stod(s, &at); _um_text_end(s, at); return v;
+}
 static inline std::string _um_str_hex(uint64_t v, bool upper) {
     std::ostringstream oss; if (upper) oss << std::uppercase; oss << std::hex << v; return oss.str();
 }

@@ -14,6 +14,8 @@ def emit_target(mod: UIRModule, target: str, *, include_main: bool = True, _infe
     if _infer:
         infer_types(mod)
     from compiler_pipeline.lir_emit import _check_target_constraints
+    from universal_migrator.uir.sharing import settle_sharing
+    settle_sharing(mod, target)
     _check_target_constraints(mod, target)
     src_lir = from_uir(mod, source_contract=contract_for_language(mod.source_lang))
     tgt_lir = lower_lir_for_target(src_lir, contract_for_language(target))

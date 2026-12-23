@@ -1485,7 +1485,7 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                     raw_blocks[cur].instructions.append(make_inst(dst, 'const', et, (), {'value': e.value}))
                 return dst, cur
             if isinstance(e, ir.Var):
-                if e.name in var_ref_set:
+                if e.name in var_ref_set and e.ty.kind not in ('list', 'dict', 'struct', 'bytes'):   # reading one of those must not copy it
                     dst = fresh()
                     blk.instructions.append(make_inst(dst, 'load', et, [f'$var:{e.name}'], {'null_checked': False}))
                     return dst, cur

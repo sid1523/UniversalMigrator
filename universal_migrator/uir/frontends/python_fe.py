@@ -6,6 +6,7 @@ import builtins
 import math
 from dataclasses import dataclass
 
+from universal_migrator.uir.frontends.comprehensions import expand
 from universal_migrator.uir.binding import compatible, recover
 from universal_migrator.uir.math_ops import PYTHON_MATH
 from universal_migrator.uir.nodes import (
@@ -180,7 +181,7 @@ class PythonFrontend:
         self.source = source
         self.module_name = module_name
         try:
-            self.tree = ast.parse(source)
+            self.tree = expand(ast.parse(source))
         except SyntaxError as exc:
             raise ValueError(f"{module_name}:{exc.lineno}:{exc.offset}: {exc.msg}") from exc
         self._loop_flags: list[str | None] = []
@@ -394,7 +395,10 @@ class PythonFrontend:
                                 if isinstance(tgt, ast.Attribute) and isinstance(tgt.value, ast.Name) and tgt.value.id == "self":
                                     if tgt.attr not in fields:
                                         val_e = self._expr(sub.value)
-                                        fields[tgt.attr] = UIRField(name=tgt.attr, ty=val_e.ty)
+                                        given = next((p.ty for p in fn.params if isinstance(sub.value, ast.Name) and p.name == sub.value.id), val_e.ty)
+                                        fields[tgt.attr] = UIRField(name=tgt.attr, ty=val_e.ty if val_e.ty != T_ANY else given)
+                        elif isinstance(sub, ast.AnnAssign) and isinstance(sub.target, ast.Attribute) and isinstance(sub.target.value, ast.Name) and sub.target.value.id == "self":
+                            fields.setdefault(sub.target.attr, UIRField(name=sub.target.attr, ty=_ann_to_type(sub.annotation, self.struct_names)))
                     methods.append(fn)
                 elif is_static:
                     fn.is_static = True
@@ -581,6 +585,15 @@ class PythonFrontend:
             out.extend(self._stmt(n))
         return out
 
+    @staticmethod
+    def _sort_order(node: ast.expr) -> bool | None:
+        """Whether ``xs.sort(reverse=True)`` sorts downwards. ``None`` for anything else."""
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "sort" and isinstance(node.func.value, ast.Name)
+                and not node.args and len(node.keywords) == 1 and node.keywords[0].arg == "reverse" and isinstance(node.keywords[0].value, ast.Constant)
+                and isinstance(node.keywords[0].value.value, bool)):
+            return node.keywords[0].value.value
+        return None
+
     def _stmt(self, node: ast.stmt) -> list[UIRStmt]:
         if isinstance(node, ast.Pass):
             return []
@@ -598,7 +611,14 @@ class PythonFrontend:
                 return []
             if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and node.value.func.id == "print" and "print" not in self.func_params:
                 return [self._print_call(node.value)]
+            order = self._sort_order(node.value)
+            if order is not None:
+                recv = self._expr(node.value.func.value)
+                sort = [ExprStmt(Intrinsic("list_sort", [recv], T_VOID))]
+                return [*sort, ExprStmt(Intrinsic("list_reverse", [self._expr(node.value.func.value)], T_VOID))] if order else sort
             return [ExprStmt(self._expr(node.value))]
+        if isinstance(node, ast.Delete) and all(isinstance(t, ast.Subscript) and not isinstance(t.slice, ast.Slice) for t in node.targets):
+            return [ExprStmt(MethodCall(self._expr(t.value), "del item", [self._expr(t.slice)], T_VOID)) for t in node.targets]
         if isinstance(node, ast.Return):
             return [Return(self._expr(node.value) if node.value is not None else None)]
         if isinstance(node, ast.Break):
@@ -616,6 +636,8 @@ class PythonFrontend:
                 self._mark_declared(node.target.id)
                 return [Decl(node.target.id, ty if ty != T_ANY else (val.ty if val else T_ANY), val)]
             return [Assign(Var(node.target.id), val)] if val is not None else []
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Attribute):
+            return [Assign(self._expr(node.target), self._expr(node.value))] if node.value is not None else []
         if isinstance(node, ast.Assign):
             if len(node.targets) > 1 and not all(isinstance(t, ast.Name) for t in node.targets):
                 self._reject(node, "chained assignment requires simple names")
@@ -920,9 +942,16 @@ class PythonFrontend:
                 if isinstance(v, ast.Constant) and isinstance(v.value, str):
                     parts.append(Lit(T_STR, v.value))
                 elif isinstance(v, ast.FormattedValue):
-                    if v.format_spec or v.conversion not in (-1, ord("s")):
+                    spec = v.format_spec
+                    if v.conversion not in (-1, ord("s")) or spec is not None and not all(isinstance(p, ast.Constant) for p in spec.values):
                         self._reject(v, "formatted value conversion or format specifier")
                     inner = self._expr(v.value)
+                    if spec is not None:
+                        text = "".join(str(p.value) for p in spec.values)
+                        if text.endswith(("f", "e", "g", "%", "x", "X", "b", "o", ",")):
+                            self._reject(v, "formatted value conversion or format specifier")
+                        parts.append(MethodCall(inner, "format to", [Lit(T_STR, text)], T_STR))
+                        continue
                     parts.append(inner if inner.ty == T_STR else Cast(inner, T_STR))
             if not parts:
                 return Lit(T_STR, "")
@@ -1026,10 +1055,14 @@ class PythonFrontend:
             if name in ("list", "tuple", "set", "frozenset"):
                 if name == "list" and len(args) == 1 and args[0].ty == T_STR:
                     return Intrinsic("str_to_chars", args, t_list(T_STR))
-                if not args:
+                if not args and name == "list":
                     return ListLit(T_ANY, [])
-                return args[0] if len(args) == 1 else TupleLit(args)
+                if len(args) == 1 and name == "tuple" and args[0].ty.kind == "tuple":
+                    return args[0]
+                return Call(name, args)   # settled once the type is known
             if name == "dict":
+                if args or node.keywords:
+                    self._reject(node, "dict made from something else")
                 return DictLit(T_ANY, T_ANY, [])
             if name == "object" and not args:
                 return Lit(T_ANY, None)
@@ -1194,6 +1227,8 @@ class PythonFrontend:
             if meth == "reverse":
                 return Intrinsic("list_reverse", [recv], T_VOID)
             if meth == "sort":
+                if args or node.keywords:
+                    self._reject(node, "sort with a key or an order")
                 return Intrinsic("list_sort", [recv], T_VOID)
             if meth == "clear":
                 return Intrinsic("list_clear", [recv], T_VOID)
