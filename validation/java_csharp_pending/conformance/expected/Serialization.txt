@@ -1,0 +1,35 @@
+nullHeader = aced000570 len=5
+nullRead = null
+badHeader ! java.io.StreamCorruptedException: invalid stream header: 00010005
+modUtf8 = true len=7 cp=6
+longStringTag = 0x7c len=70013 same=true
+allPrims = true,-128,9731,-32000,-2147483648,9223372036854775807,-2147483648,9221120237041090560,skip=0,text=hi shared=555
+oscFields = 101 [B:b:null:0, C:c:null:1, D:d:null:3, F:f:null:11, I:i:null:15, J:j:null:19, S:s:null:27, Z:z:null:29, L:text:Ljava/lang/String;:0]
+stringSuid = -6849794470754667710
+enumSuid = 0
+arraySuid = 5600894804908749477,-5921575005990323385
+arrayWireSuid = 4dba602676eab2a5
+notSerLookup = null / any=true
+proxySuid = -2222568056686623797
+nonSerSuper = 42/ran-base-ctor/7
+badSuper ! java.io.InvalidClassException: Serialization$BadChild; no valid constructor
+notSerializable ! java.io.NotSerializableException: Serialization$NotSer
+cycle = n1->n2->true
+stringIdentity = diff=false same=true
+arrays = [true, false] [-1, 0, 127] [10, -20, 30] [[a, null], [b, c]]
+enumClass = GREEN same=true java.lang.String [I Serialization$Color
+hierarchyHooks = 11,2,super|sub-extra:2
+replaceResolve = Resolved(107) singleton=true other=Resolved(109)
+putGetFields = 13,lbl,true,def=false,missing=no such field nonexistent with type null
+externalizable = Ext(5,v2) Ext(6,v1)
+extNoPublicCtor ! java.io.InvalidClassException: Serialization$ExtNoPublicCtor; no valid constructor
+validationOrder = [a@10, b@10, root@5, low@1]
+reset = same12=true same13=false
+writeUnshared = same=false
+readUnsharedBackRef ! java.io.InvalidObjectException: cannot read back reference as unshared
+backRefToUnshared ! java.io.InvalidObjectException: cannot read back reference to unshared object
+blockDataLarge = 9 blobLen=3
+suidMismatch ! java.io.InvalidClassException: Serialization$BaseV1; local class incompatible: stream classdesc serialVersionUID = 115, local class serialVersionUID = 114
+defaultWriteInactive ! java.io.NotActiveException: not in call to writeObject
+defaultReadInactive ! java.io.NotActiveException: not in call to readObject
+fieldSort = [Z a, I z, Ljava/lang/String; a]

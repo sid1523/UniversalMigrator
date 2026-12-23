@@ -1,0 +1,61 @@
+# Limitations (Draft)
+
+All statements below are consolidated strictly from the existing repository documentation (`README.md`, `docs/JAVA_CSHARP.md`, `docs/UNIVERSAL.md`, `docs/ROADMAP.md`, `validation/V016.md`). No claims extend beyond those sources.
+
+## General Policy & Coverage
+
+- Each route supports a **subset** of its source language. A successful translation or compiler check does **not** establish equivalent behavior (`README.md`).
+- Active P0 freeze (`docs/ROADMAP.md`): eight frozen languages (`python`, `c`, `cpp`, `java`, `rust`, `csharp`, `javascript`, `typescript`); no new languages before P3 exits.
+- In the [64-repository Windows recheck](../validation/CORPUS_64.md) cited by `README.md`, the portable benchmark matched 15 of 320 whole-repository directions across three repositories.
+- In the check of 63 small idiomatic programs cited by `README.md`, `umig universal` rejected 117 of 140 translations, matched 21, had 2 that did not compile, and produced 0 wrong results.
+
+## Strict Default Path (`README.md`)
+
+- Default `umig` covers strict Java-to-Python (JDK 17+) and C#-to-Python (.NET 10 SDK) fixed-width scalar subsets.
+- Mutable objects and exception handling remain open on that strict path (`README.md`).
+
+## `umig universal` (Experimental, `docs/UNIVERSAL.md` & `validation/V016.md`)
+
+- **Experimental status:** Keep Universal IR experimental; outputs always report `fidelity: unverified`.
+- **Single-file / bounded project scope:**
+  - Java and C#: sibling utility classes only (direct static calls, no overloads, no object state, no Maven/Gradle/NuGet/assembly resolution).
+  - JS/TS: synchronous subset, integer-oriented safe-integer range, rejects fractional literals, no npm resolution, JSX, CommonJS, async, generics, inheritance, or `tsconfig`. Requires Node.js and TypeScript compiler API.
+  - Python: acyclic local imports, declarative imported modules; sets, `sort(key=...)`, decimal places in f-strings, and comprehensions inside conditional expressions or after `and`/`or` are refused.
+  - Rust: direct calls and constants in external `mod helper;`; no Cargo feature resolution or general macro expansion.
+  - C/C++: bounded preprocessor, no system SDK, no automatic linking of separate object files outside explicit merge mode.
+- **Data/numeric/runtime semantics:**
+  - Integers are 64-bit; Python integers that exceed signed 64-bit stop C++ and Rust output and wrap in C, Java, and C#.
+  - Maps/loops: loops over maps are refused for targets with different key order (C, C++, Rust) unless only summing integers.
+  - Mutability/aliasing: mutating a copy of a C/C++/C# struct is refused for Python/Java/C#; mutating container arguments requiring two names for one mutable value is refused for C/C++/Rust.
+  - Strings: positions in text are refused when non-ASCII characters are present and source/target count positions differently.
+  - Errors: an error stops the program in every target, but the message and exit code are the target's own.
+  - Decimal numbers as text are supported from Python everywhere, from Java/JS/TS to Python, and refused otherwise.
+- **Verification limits (`--verify-uir` / `--contracts`):**
+  - Requires optional `.[smt]` (`z3-solver`).
+  - Only pure acyclic scalar/read-only-list functions (no loops, recursion, mutation, external calls, I/O, floating point, or reference parameters).
+  - Limits: 32 call levels, 10,000 steps per root per pass, 3 s per solver query, 30 s module budget.
+  - Trusts UIR parsing, type inference, symbolic translation, and Z3; does not verify source lowering, target arithmetic differences, runtime libraries, or machine code.
+- **`--check` scope:** Syntax/front-end compiler checks only; never executes generated code and cannot prove behavioral equivalence or find missing runtime dependencies.
+- **Publication safety:** Staging/rollback handles ordinary publication errors; it is not a crash-safe or concurrency-safe filesystem transaction (`docs/UNIVERSAL.md`).
+
+## `umig java-csharp` (`docs/JAVA_CSHARP.md`)
+
+- **Platform:** Windows only; requires JDK 17 with `lib/src.zip` and Roslyn `csc`; targets `.NET Framework 4.8`.
+- **Style:** Output is correct on tested programs but reads like translated Java (`README.md`, `docs/ROADMAP.md`).
+- **Measured gaps / traps (exit code `70`):** Object streams (`ObjectOutputStream`), methods by reflection, annotations read by reflection, dynamic proxies, `asIntBuffer()` and similar views, `Path.hashCode`, and reflection calls that access checks might refuse.
+- **Charsets:** UTF-8, UTF-16 (3 forms), US-ASCII, and ISO-8859-1 only; any other JDK charset is a trap.
+- **Locales:** Numbers, dates, and currencies are formatted in English only (other languages trap). Turkish and Azeri letter case are supported; Lithuanian traps. Programs start in `en_US`.
+- **Numeric / JVM differences:**
+  - Text of JVM-made exception messages and identity hashes can differ.
+  - `Math.sin`, `exp`, `pow`, and similar come from .NET and can differ in the last digit.
+  - `StackOverflowError` cannot be caught (.NET terminates the process).
+  - Exceptions created but never thrown have no stack trace.
+  - `volatile long` and `double` are plain fields; parallel streams run in order.
+  - `line.separator` uses the host machine's value.
+  - `assertTimeout` in the bundled JUnit stand-in does not measure time.
+- **Licence note (`docs/JAVA_CSHARP.md`):** Generated output contains translations of the parts of your own JDK's `src.zip` your program uses (OpenJDK is under GPLv2 with the Classpath Exception). Distribution impact is a question for you and your counsel.
+
+## Native / C → Safe Rust (`docs/ROADMAP.md`)
+
+- C → safe Rust is scheduled last on the active roadmap (`docs/ROADMAP.md` line 59).
+- Escaping pointers and general lifetimes remain open on the native scalar MIR path (`README.md`).

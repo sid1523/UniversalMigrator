@@ -1,0 +1,29 @@
+plain.primitives = 7,1234567890123,2.5,true
+plain.string = hié
+plain.array = [3, 4],distinct=true
+plain.transient = 0,null
+plain.static = 100
+svuid.explicit = 3003
+svuid.auto.present = true
+svuid.mismatch ! java.io.InvalidClassException: ObjectStreams$BadVersion; local class incompatible: stream classdesc serialVersionUID = 3002, local class serialVersionUID = 3003
+custom.ok = ok,3,restored:ok:30
+custom.invalid ! java.io.InvalidObjectException: negative value: -1
+getput = alpha!,11
+readResolve.same = true,only
+writeReplace = Replacement,42
+externalizable = 5,ext
+nonSerBase = 77,34
+notSer.direct ! java.io.NotSerializableException: ObjectStreams$NotSer
+notSer.field ! java.io.NotSerializableException: ObjectStreams$NotSer
+shared.diamond = leaf,true
+shared.mutation = added
+shared.topLevel = true,leaf
+cycle.self = self,true
+cycle.pair = n1->n2->n1,same=true
+reset.distinct = true,leaf,leaf
+unshared.distinct = true,leaf,leaf
+readUnshared.sharedStream ! java.io.InvalidObjectException: cannot read back reference as unshared
+enum.same = true,GREEN
+collection.linkedMap = LinkedHashMap:{beta=[2, 3], alpha=[1]}
+null.roundTrip = null
+eof ! java.io.EOFException: null

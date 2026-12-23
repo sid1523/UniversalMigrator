@@ -1,0 +1,1745 @@
+{
+  "schema": "umig-handoff-library-mapping-v1",
+  "source_language": "java",
+  "target_language": "python",
+  "tested_runtimes": {
+    "java": "OpenJDK 17.0.16",
+    "csharp": "Roslyn 5.0.0 / .NET Framework 4.8.1 (Release 534296)",
+    "python": "CPython 3.13.14"
+  },
+  "note": "Exactness refers to the tested expression form under the listed runtime versions. To compare numeric values without formatting drift, the harness normalizes bool to lowercase and raw double values to IEEE-754 style (including '-0.0' via sign bit and '.0' for integer doubles) except where the row itself returns a string (e.g., bool.ToString(), Double.toString(), ToString(\"F2\")).",
+  "summary": {
+    "total": 38,
+    "exact": 6,
+    "differs": 30,
+    "none": 2,
+    "tested": 36,
+    "untested": 2
+  },
+  "rows": [
+    {
+      "id": "j2py.text.length",
+      "category": "text",
+      "source": {
+        "call": "s.length()",
+        "types": "s: String -> int",
+        "imports": []
+      },
+      "target": {
+        "code": "len(s)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "NullPointerException vs TypeError.",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "Java counts UTF-16 code units (emoji length == 2); Python counts Unicode code points (emoji length == 1).",
+        "ordering": "none",
+        "exceptions": "NullPointerException vs TypeError.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "\"\\uD83D\\uDE00\".length()",
+        "target": "len(\"\\U0001F600\")"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "empty": "OK:0",
+          "bmp": "OK:2",
+          "emoji": "OK:2"
+        },
+        "target_results": {
+          "empty": "OK:0",
+          "bmp": "OK:2",
+          "emoji": "OK:1"
+        },
+        "mismatched_cases": [
+          "emoji: src='OK:2' vs tgt='OK:1'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.text.charAt",
+      "category": "text",
+      "source": {
+        "call": "s.charAt(i)",
+        "types": "s: String, i: int -> char",
+        "imports": []
+      },
+      "target": {
+        "code": "s[i]",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "Java throws StringIndexOutOfBoundsException on negative index; Python indexes from the end ('abc'[-1] == 'c').",
+        "overflow": "none",
+        "unicode": "Java indexes UTF-16 code units (returns lone surrogate for emoji); Python indexes Unicode scalar values (returns whole emoji str).",
+        "ordering": "none",
+        "exceptions": "StringIndexOutOfBoundsException vs IndexError.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "\"abc\".charAt(-1)",
+        "target": "\"abc\"[-1]"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "ok": "OK:b",
+          "neg": "ERR:StringIndexOutOfBoundsException",
+          "oob": "ERR:StringIndexOutOfBoundsException",
+          "emoji0": "OK:d83d"
+        },
+        "target_results": {
+          "ok": "OK:b",
+          "neg": "OK:c",
+          "oob": "ERR:IndexError",
+          "emoji0": "OK:1f600"
+        },
+        "mismatched_cases": [
+          "neg: src='ERR:StringIndexOutOfBoundsException' vs tgt='OK:c'",
+          "oob: src='ERR:StringIndexOutOfBoundsException' vs tgt='ERR:IndexError'",
+          "emoji0: src='OK:d83d' vs tgt='OK:1f600'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.text.substring",
+      "category": "text",
+      "source": {
+        "call": "s.substring(a, b)",
+        "types": "s: String, a: int, b: int -> String",
+        "imports": []
+      },
+      "target": {
+        "code": "s[a:b]",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "Java throws on negative indices or a > b; Python interprets negative indices from the end and returns '' for a > b.",
+        "overflow": "none",
+        "unicode": "UTF-16 code units vs Unicode code points.",
+        "ordering": "none",
+        "exceptions": "Java throws StringIndexOutOfBoundsException on out-of-bounds; Python silently clamps.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "\"abcdef\".substring(0, 99)",
+        "target": "\"abcdef\"[0:99]"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "ok": "OK:bcd",
+          "oob": "ERR:StringIndexOutOfBoundsException",
+          "rev": "ERR:StringIndexOutOfBoundsException",
+          "neg": "ERR:StringIndexOutOfBoundsException"
+        },
+        "target_results": {
+          "ok": "OK:bcd",
+          "oob": "OK:abcdef",
+          "rev": "OK:",
+          "neg": "OK:"
+        },
+        "mismatched_cases": [
+          "oob: src='ERR:StringIndexOutOfBoundsException' vs tgt='OK:abcdef'",
+          "rev: src='ERR:StringIndexOutOfBoundsException' vs tgt='OK:'",
+          "neg: src='ERR:StringIndexOutOfBoundsException' vs tgt='OK:'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.text.indexOf",
+      "category": "text",
+      "source": {
+        "call": "s.indexOf(sub)",
+        "types": "s: String, sub: String -> int",
+        "imports": []
+      },
+      "target": {
+        "code": "s.find(sub)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "NullPointerException vs TypeError.",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "Returned index is UTF-16 code-unit offset in Java vs Unicode code-point offset in Python (differs after non-BMP characters).",
+        "ordering": "none",
+        "exceptions": "NullPointerException vs TypeError.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "\"\\uD83D\\uDE00a\".indexOf(\"a\")",
+        "target": "\"\\U0001F600a\".find(\"a\")"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "hit": "OK:1",
+          "miss": "OK:-1",
+          "empty": "OK:0",
+          "afterEmoji": "OK:2"
+        },
+        "target_results": {
+          "hit": "OK:1",
+          "miss": "OK:-1",
+          "empty": "OK:0",
+          "afterEmoji": "OK:1"
+        },
+        "mismatched_cases": [
+          "afterEmoji: src='OK:2' vs tgt='OK:1'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.text.trim",
+      "category": "text",
+      "source": {
+        "call": "s.trim()",
+        "types": "s: String -> String",
+        "imports": []
+      },
+      "target": {
+        "code": "s.strip()",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "Java trim() removes <= U+0020 (including U+0000, U+001F) and keeps U+00A0; Python strip() removes Unicode whitespace (including U+00A0) and keeps U+0000 and U+001F.",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "\"\\u0001a\\u00A0\".trim()",
+        "target": "\"\\u0001a\\u00A0\".strip()"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "ctrl": "OK:1",
+          "nbsp": "OK:3"
+        },
+        "target_results": {
+          "ctrl": "OK:2",
+          "nbsp": "OK:1"
+        },
+        "mismatched_cases": [
+          "ctrl: src='OK:1' vs tgt='OK:2'",
+          "nbsp: src='OK:3' vs tgt='OK:1'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.text.replace",
+      "category": "text",
+      "source": {
+        "call": "s.replace(old, rep)",
+        "types": "s: String, old: CharSequence, rep: CharSequence -> String",
+        "imports": []
+      },
+      "target": {
+        "code": "s.replace(old, rep)",
+        "imports": []
+      },
+      "relation": "exact",
+      "differences": {
+        "null": "NullPointerException vs TypeError.",
+        "empty": "Both insert rep between every character and at boundaries for old == \"\".",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "NullPointerException vs TypeError.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "\"ab\".replace(\"\", \"x\")",
+        "target": "\"ab\".replace(\"\", \"x\")"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "norm": "OK:zbz",
+          "emptyOld": "OK:xaxbx",
+          "emptyStr": "OK:x"
+        },
+        "target_results": {
+          "norm": "OK:zbz",
+          "emptyOld": "OK:xaxbx",
+          "emptyStr": "OK:x"
+        },
+        "mismatched_cases": []
+      }
+    },
+    {
+      "id": "j2py.text.toUpperCase_root",
+      "category": "text",
+      "source": {
+        "call": "s.toUpperCase(Locale.ROOT)",
+        "types": "s: String -> String",
+        "imports": [
+          "java.util.Locale"
+        ]
+      },
+      "target": {
+        "code": "s.upper()",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "Tested '\\u00DF' -> 'SS' matches, but JDK 17 and Python 3.13 ship different Unicode versions/special-casing details (e.g. Greek final sigma / combining sequences).",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "\"\\u00DF\".toUpperCase(Locale.ROOT)",
+        "target": "\"\\u00DF\".upper()"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "ascii": "OK:ABC",
+          "sharpS": "OK:SS",
+          "sigma": "OK:σος"
+        },
+        "target_results": {
+          "ascii": "OK:ABC",
+          "sharpS": "OK:SS",
+          "sigma": "OK:σος"
+        },
+        "mismatched_cases": []
+      }
+    },
+    {
+      "id": "j2py.list.get",
+      "category": "lists",
+      "source": {
+        "call": "xs.get(i)",
+        "types": "xs: List<T>, i: int -> T",
+        "imports": [
+          "java.util.List"
+        ]
+      },
+      "target": {
+        "code": "xs[i]",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "Java throws IndexOutOfBoundsException; Python indexes from the end.",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "IndexOutOfBoundsException vs IndexError.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "xs.get(-1)",
+        "target": "xs[-1]"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "ok": "OK:20",
+          "neg": "ERR:IndexOutOfBoundsException",
+          "oob": "ERR:IndexOutOfBoundsException"
+        },
+        "target_results": {
+          "ok": "OK:20",
+          "neg": "OK:20",
+          "oob": "ERR:IndexError"
+        },
+        "mismatched_cases": [
+          "neg: src='ERR:IndexOutOfBoundsException' vs tgt='OK:20'",
+          "oob: src='ERR:IndexOutOfBoundsException' vs tgt='ERR:IndexError'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.list.add",
+      "category": "lists",
+      "source": {
+        "call": "xs.add(v)",
+        "types": "xs: List<T>, v: T -> boolean",
+        "imports": [
+          "java.util.List"
+        ]
+      },
+      "target": {
+        "code": "xs.append(v)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "Both append in place; Java returns true (boolean), Python returns None."
+      },
+      "tests": {
+        "source": "xs.add(7)",
+        "target": "xs.append(7)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "add": "OK:true:[7]"
+        },
+        "target_results": {
+          "add": "OK:None:[7]"
+        },
+        "mismatched_cases": [
+          "add: src='OK:true:[7]' vs tgt='OK:None:[7]'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.list.add_index",
+      "category": "lists",
+      "source": {
+        "call": "xs.add(i, v)",
+        "types": "xs: List<T>, i: int, v: T -> void",
+        "imports": [
+          "java.util.List"
+        ]
+      },
+      "target": {
+        "code": "xs.insert(i, v)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "Java throws IndexOutOfBoundsException for i < 0 or i > size; Python accepts negative indices and clamps out-of-range indices to 0 or len(xs).",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "IndexOutOfBoundsException in Java; Python never throws on out-of-bounds index.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "xs.add(99, 5)",
+        "target": "xs.insert(99, 5)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "mid": "OK:[1, 9, 2]",
+          "oob": "ERR:IndexOutOfBoundsException",
+          "neg": "ERR:IndexOutOfBoundsException"
+        },
+        "target_results": {
+          "mid": "OK:[1, 9, 2]",
+          "oob": "OK:[1, 2, 5]",
+          "neg": "OK:[1, 5, 2]"
+        },
+        "mismatched_cases": [
+          "oob: src='ERR:IndexOutOfBoundsException' vs tgt='OK:[1, 2, 5]'",
+          "neg: src='ERR:IndexOutOfBoundsException' vs tgt='OK:[1, 5, 2]'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.list.remove_index",
+      "category": "lists",
+      "source": {
+        "call": "xs.remove(i)",
+        "types": "xs: List<T>, i: int -> T",
+        "imports": [
+          "java.util.List"
+        ]
+      },
+      "target": {
+        "code": "xs.pop(i)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "Java throws IndexOutOfBoundsException; Python pops from end.",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "IndexOutOfBoundsException vs IndexError.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "xs.remove(-1)",
+        "target": "xs.pop(-1)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "mid": "OK:20:[10, 30]",
+          "neg": "ERR:IndexOutOfBoundsException"
+        },
+        "target_results": {
+          "mid": "OK:20:[10, 30]",
+          "neg": "OK:20:[10]"
+        },
+        "mismatched_cases": [
+          "neg: src='ERR:IndexOutOfBoundsException' vs tgt='OK:20:[10]'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.list.remove_value",
+      "category": "lists",
+      "source": {
+        "call": "xs.remove(obj)",
+        "types": "xs: List<T>, obj: Object -> boolean",
+        "imports": [
+          "java.util.List"
+        ]
+      },
+      "target": {
+        "code": "xs.remove(obj)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "Java returns false when absent; Python raises ValueError.",
+        "mutation": "Java returns boolean; Python returns None."
+      },
+      "tests": {
+        "source": "xs.remove(Integer.valueOf(9))",
+        "target": "xs.remove(9)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "hit": "OK:true",
+          "miss": "OK:false"
+        },
+        "target_results": {
+          "hit": "OK:null",
+          "miss": "ERR:ValueError"
+        },
+        "mismatched_cases": [
+          "hit: src='OK:true' vs tgt='OK:null'",
+          "miss: src='OK:false' vs tgt='ERR:ValueError'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.list.sort",
+      "category": "lists",
+      "source": {
+        "call": "Collections.sort(xs)",
+        "types": "xs: List<T> -> void",
+        "imports": [
+          "java.util.Collections"
+        ]
+      },
+      "target": {
+        "code": "xs.sort()",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "Both raise an error comparing None/null with str/int (NullPointerException vs TypeError).",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "Both use stable TimSort.",
+        "exceptions": "NullPointerException vs TypeError.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "Collections.sort(xs)",
+        "target": "xs.sort()"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "ok": "OK:[1, 2, 3]",
+          "nullEl": "ERR:NullPointerException"
+        },
+        "target_results": {
+          "ok": "OK:[1, 2, 3]",
+          "nullEl": "ERR:TypeError"
+        },
+        "mismatched_cases": [
+          "nullEl: src='ERR:NullPointerException' vs tgt='ERR:TypeError'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.list.subList_view",
+      "category": "lists",
+      "source": {
+        "call": "xs.subList(a, b)",
+        "types": "xs: List<T>, a: int, b: int -> List<T>",
+        "imports": [
+          "java.util.List"
+        ]
+      },
+      "target": null,
+      "relation": "none",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "Java subList is a live mutable view backed by xs; Python slice xs[a:b] returns a detached shallow copy."
+      },
+      "tests": {
+        "source": "xs.subList(1, 3)",
+        "target": "(no stdlib live mutable list view)"
+      },
+      "verification": "untested",
+      "notes": "",
+      "test_evidence": {
+        "note": "no direct target equivalent"
+      }
+    },
+    {
+      "id": "j2py.map.get",
+      "category": "maps",
+      "source": {
+        "call": "m.get(k)",
+        "types": "m: Map<K, V>, k: Object -> V",
+        "imports": [
+          "java.util.Map"
+        ]
+      },
+      "target": {
+        "code": "m.get(k)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "Java HashMap is unordered; Python dict preserves insertion order.",
+        "exceptions": "none",
+        "mutation": "none",
+        "other": "Python treats 1 == True == 1.0 as equal keys in dict; Java Integer(1), Boolean.TRUE, and Double(1.0) are distinct keys. Unhashable keys raise TypeError in Python."
+      },
+      "tests": {
+        "source": "m.get(k)",
+        "target": "m.get(k)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "hit": "OK:1",
+          "miss": "OK:null",
+          "boolInt": "OK:null"
+        },
+        "target_results": {
+          "hit": "OK:1",
+          "miss": "OK:null",
+          "boolInt": "OK:int"
+        },
+        "mismatched_cases": [
+          "boolInt: src='OK:null' vs tgt='OK:int'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.map.put",
+      "category": "maps",
+      "source": {
+        "call": "m.put(k, v)",
+        "types": "m: Map<K, V>, k: K, v: V -> V",
+        "imports": [
+          "java.util.Map"
+        ]
+      },
+      "target": {
+        "code": "m[k] = v",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "Python dict preserves insertion order; Java HashMap does not.",
+        "exceptions": "none",
+        "mutation": "Java put returns the previous value (or null); Python subscript assignment is a statement returning nothing."
+      },
+      "tests": {
+        "source": "m.put(\"a\", 2)",
+        "target": "m[\"a\"] = 2"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "overwrite": "OK:1:2"
+        },
+        "target_results": {
+          "overwrite": "OK:stmt:2"
+        },
+        "mismatched_cases": [
+          "overwrite: src='OK:1:2' vs tgt='OK:stmt:2'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.map.putIfAbsent",
+      "category": "maps",
+      "source": {
+        "call": "m.putIfAbsent(k, v)",
+        "types": "m: Map<K, V>, k: K, v: V -> V",
+        "imports": [
+          "java.util.Map"
+        ]
+      },
+      "target": {
+        "code": "m.setdefault(k, v)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "When key k is mapped to null/None, Java putIfAbsent REPLACES it with v and returns null; Python setdefault KEEPS None and returns None.",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "m.putIfAbsent(\"k\", \"new\")",
+        "target": "m.setdefault(\"k\", \"new\")"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "missing": "OK:null:new",
+          "nullVal": "OK:null:new"
+        },
+        "target_results": {
+          "missing": "OK:new:new",
+          "nullVal": "OK:None:None"
+        },
+        "mismatched_cases": [
+          "missing: src='OK:null:new' vs tgt='OK:new:new'",
+          "nullVal: src='OK:null:new' vs tgt='OK:None:None'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.map.remove",
+      "category": "maps",
+      "source": {
+        "call": "m.remove(k)",
+        "types": "m: Map<K, V>, k: Object -> V",
+        "imports": [
+          "java.util.Map"
+        ]
+      },
+      "target": {
+        "code": "m.pop(k, None)",
+        "imports": []
+      },
+      "relation": "exact",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none",
+        "other": "Tested exact for string keys; note Python 1 == True key aliasing and TypeError on unhashable keys."
+      },
+      "tests": {
+        "source": "m.remove(\"a\")",
+        "target": "m.pop(\"a\", None)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "hit": "OK:1",
+          "miss": "OK:null"
+        },
+        "target_results": {
+          "hit": "OK:1",
+          "miss": "OK:null"
+        },
+        "mismatched_cases": []
+      }
+    },
+    {
+      "id": "j2py.set.add",
+      "category": "sets",
+      "source": {
+        "call": "s.add(v)",
+        "types": "s: Set<T>, v: T -> boolean",
+        "imports": [
+          "java.util.Set"
+        ]
+      },
+      "target": {
+        "code": "s.add(v)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "Java returns boolean (true if newly added); Python returns None.",
+        "other": "Python treats 1 == True == 1.0 as one element."
+      },
+      "tests": {
+        "source": "s.add(\"x\")",
+        "target": "s.add(\"x\")"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "first": "OK:true",
+          "dup": "OK:false"
+        },
+        "target_results": {
+          "first": "OK:null",
+          "dup": "OK:null"
+        },
+        "mismatched_cases": [
+          "first: src='OK:true' vs tgt='OK:null'",
+          "dup: src='OK:false' vs tgt='OK:null'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.set.remove",
+      "category": "sets",
+      "source": {
+        "call": "s.remove(v)",
+        "types": "s: Set<T>, v: Object -> boolean",
+        "imports": [
+          "java.util.Set"
+        ]
+      },
+      "target": {
+        "code": "s.discard(v)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "Java returns boolean (true if present); Python discard returns None (while Python remove raises KeyError if missing)."
+      },
+      "tests": {
+        "source": "s.remove(\"z\")",
+        "target": "s.discard(\"z\")"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "hit": "OK:true",
+          "miss": "OK:false"
+        },
+        "target_results": {
+          "hit": "OK:null",
+          "miss": "OK:null"
+        },
+        "mismatched_cases": [
+          "hit: src='OK:true' vs tgt='OK:null'",
+          "miss: src='OK:false' vs tgt='OK:null'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.set.size",
+      "category": "sets",
+      "source": {
+        "call": "s.size()",
+        "types": "s: Set<T> -> int",
+        "imports": [
+          "java.util.Set"
+        ]
+      },
+      "target": {
+        "code": "len(s)",
+        "imports": []
+      },
+      "relation": "exact",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "NullPointerException vs TypeError.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "new HashSet<>(List.of(\"a\", \"b\")).size()",
+        "target": "len({\"a\", \"b\"})"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "empty": "OK:0",
+          "two": "OK:2"
+        },
+        "target_results": {
+          "empty": "OK:0",
+          "two": "OK:2"
+        },
+        "mismatched_cases": []
+      }
+    },
+    {
+      "id": "j2py.math.abs_int",
+      "category": "maths",
+      "source": {
+        "call": "Math.abs(x)",
+        "types": "x: int -> int",
+        "imports": []
+      },
+      "target": {
+        "code": "abs(x)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "Java Math.abs(Integer.MIN_VALUE) wraps to -2147483648; Python int is arbitrary precision and returns +2147483648.",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "Math.abs(Integer.MIN_VALUE)",
+        "target": "abs(-2147483648)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "neg": "OK:5",
+          "min": "OK:-2147483648"
+        },
+        "target_results": {
+          "neg": "OK:5",
+          "min": "OK:2147483648"
+        },
+        "mismatched_cases": [
+          "min: src='OK:-2147483648' vs tgt='OK:2147483648'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.math.floorDiv",
+      "category": "maths",
+      "source": {
+        "call": "Math.floorDiv(a, b)",
+        "types": "a: long, b: long -> long",
+        "imports": []
+      },
+      "target": {
+        "code": "a // b",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "Java Math.floorDiv(Long.MIN_VALUE, -1L) wraps to Long.MIN_VALUE; Python returns +9223372036854775808.",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "ArithmeticException vs ZeroDivisionError.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "Math.floorDiv(-7L, 3L)",
+        "target": "-7 // 3"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "neg": "OK:-3",
+          "min": "OK:-9223372036854775808",
+          "div0": "ERR:ArithmeticException"
+        },
+        "target_results": {
+          "neg": "OK:-3",
+          "min": "OK:9223372036854775808",
+          "div0": "ERR:ZeroDivisionError"
+        },
+        "mismatched_cases": [
+          "min: src='OK:-9223372036854775808' vs tgt='OK:9223372036854775808'",
+          "div0: src='ERR:ArithmeticException' vs tgt='ERR:ZeroDivisionError'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.math.floorMod",
+      "category": "maths",
+      "source": {
+        "call": "Math.floorMod(a, b)",
+        "types": "a: long, b: long -> long",
+        "imports": []
+      },
+      "target": {
+        "code": "a % b",
+        "imports": []
+      },
+      "relation": "exact",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "ArithmeticException vs ZeroDivisionError on b == 0.",
+        "mutation": "none",
+        "other": "Tested identical for negative dividends/divisors and Long.MIN_VALUE % -1 == 0."
+      },
+      "tests": {
+        "source": "Math.floorMod(-7L, 3L)",
+        "target": "-7 % 3"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "negA": "OK:2",
+          "negB": "OK:-2",
+          "both": "OK:-1",
+          "min": "OK:0"
+        },
+        "target_results": {
+          "negA": "OK:2",
+          "negB": "OK:-2",
+          "both": "OK:-1",
+          "min": "OK:0"
+        },
+        "mismatched_cases": []
+      }
+    },
+    {
+      "id": "j2py.math.round_double",
+      "category": "maths",
+      "source": {
+        "call": "Math.round(x)",
+        "types": "x: double -> long",
+        "imports": []
+      },
+      "target": {
+        "code": "round(x)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "Java clamps NaN->0 and Inf->Long.MAX/MIN_VALUE; Python raises ValueError on NaN and OverflowError on Infinity.",
+        "unicode": "none",
+        "ordering": "Java Math.round rounds halves toward +Infinity (0.5->1, 2.5->3, -0.5->0); Python round() uses ties-to-even (0.5->0, 2.5->2, -0.5->0).",
+        "exceptions": "ValueError / OverflowError in Python for NaN / Infinity.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "Math.round(2.5)",
+        "target": "round(2.5)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "half0": "OK:1",
+          "half2": "OK:3",
+          "neg15": "OK:-1",
+          "nan": "OK:0",
+          "inf": "OK:9223372036854775807"
+        },
+        "target_results": {
+          "half0": "OK:0",
+          "half2": "OK:2",
+          "neg15": "OK:-2",
+          "nan": "ERR:ValueError",
+          "inf": "ERR:OverflowError"
+        },
+        "mismatched_cases": [
+          "half0: src='OK:1' vs tgt='OK:0'",
+          "half2: src='OK:3' vs tgt='OK:2'",
+          "neg15: src='OK:-1' vs tgt='OK:-2'",
+          "nan: src='OK:0' vs tgt='ERR:ValueError'",
+          "inf: src='OK:9223372036854775807' vs tgt='ERR:OverflowError'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.math.sqrt",
+      "category": "maths",
+      "source": {
+        "call": "Math.sqrt(x)",
+        "types": "x: double -> double",
+        "imports": []
+      },
+      "target": {
+        "code": "math.sqrt(x)",
+        "imports": [
+          "math"
+        ]
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "Java Math.sqrt(-1.0) returns NaN; Python math.sqrt(-1.0) raises ValueError.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "Math.sqrt(-1.0)",
+        "target": "math.sqrt(-1.0)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "nine": "OK:3.0",
+          "neg": "OK:NaN"
+        },
+        "target_results": {
+          "nine": "OK:3.0",
+          "neg": "ERR:ValueError"
+        },
+        "mismatched_cases": [
+          "neg: src='OK:NaN' vs tgt='ERR:ValueError'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.math.pow",
+      "category": "maths",
+      "source": {
+        "call": "Math.pow(a, b)",
+        "types": "a: double, b: double -> double",
+        "imports": []
+      },
+      "target": {
+        "code": "math.pow(a, b)",
+        "imports": [
+          "math"
+        ]
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "Java Math.pow(-1.0, 0.5) returns NaN and Math.pow(1.0, Infinity) returns NaN; Python math.pow(-1.0, 0.5) raises ValueError and math.pow(1.0, inf) returns 1.0!",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "Math.pow(-1.0, 0.5)",
+        "target": "math.pow(-1.0, 0.5)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "zeroZero": "OK:1.0",
+          "negFrac": "OK:NaN",
+          "oneInf": "OK:NaN"
+        },
+        "target_results": {
+          "zeroZero": "OK:1.0",
+          "negFrac": "ERR:ValueError",
+          "oneInf": "OK:1.0"
+        },
+        "mismatched_cases": [
+          "negFrac: src='OK:NaN' vs tgt='ERR:ValueError'",
+          "oneInf: src='OK:NaN' vs tgt='OK:1.0'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.math.min_double",
+      "category": "maths",
+      "source": {
+        "call": "Math.min(a, b)",
+        "types": "a: double, b: double -> double",
+        "imports": []
+      },
+      "target": {
+        "code": "min(a, b)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "Java Math.min always returns NaN if EITHER operand is NaN, and returns -0.0 for (0.0, -0.0). Python min(a, b) returns the FIRST operand on ties (so min(0.0, -0.0) == 0.0 and min(1.0, NaN) == 1.0!).",
+        "exceptions": "none",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "Math.min(1.0, Double.NaN)",
+        "target": "min(1.0, float(\"nan\"))"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "negZero": "OK:-0.0",
+          "nanL": "OK:true",
+          "nanR": "OK:true"
+        },
+        "target_results": {
+          "negZero": "OK:0.0",
+          "nanL": "OK:true",
+          "nanR": "OK:false"
+        },
+        "mismatched_cases": [
+          "negZero: src='OK:-0.0' vs tgt='OK:0.0'",
+          "nanR: src='OK:true' vs tgt='OK:false'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.math.floor",
+      "category": "maths",
+      "source": {
+        "call": "Math.floor(x)",
+        "types": "x: double -> double",
+        "imports": []
+      },
+      "target": {
+        "code": "float(math.floor(x))",
+        "imports": [
+          "math"
+        ]
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "Python math.floor returns int (raises ValueError/OverflowError on NaN/Infinity); Java Math.floor returns double (preserving NaN, Infinity, and -0.0).",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "Math.floor(Double.NaN)",
+        "target": "float(math.floor(float(\"nan\")))"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "neg": "OK:-2.0",
+          "nan": "OK:NaN"
+        },
+        "target_results": {
+          "neg": "OK:-2.0",
+          "nan": "ERR:ValueError"
+        },
+        "mismatched_cases": [
+          "nan: src='OK:NaN' vs tgt='ERR:ValueError'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.parse.int",
+      "category": "parsing",
+      "source": {
+        "call": "Integer.parseInt(s)",
+        "types": "s: String -> int",
+        "imports": []
+      },
+      "target": {
+        "code": "int(s)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "Java rejects values outside 32-bit signed int; Python int is arbitrary precision.",
+        "unicode": "Both accept Arabic-Indic digits ('\\u0663' -> 3)!",
+        "ordering": "none",
+        "exceptions": "Java rejects surrounding whitespace (' 42 ') and underscores ('1_000'); Python int() accepts both! NumberFormatException vs ValueError.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "Integer.parseInt(\" 42 \")",
+        "target": "int(\" 42 \")"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "ok": "OK:42",
+          "ws": "ERR:NumberFormatException",
+          "underscore": "ERR:NumberFormatException",
+          "arabic": "OK:3",
+          "big": "ERR:NumberFormatException"
+        },
+        "target_results": {
+          "ok": "OK:42",
+          "ws": "OK:42",
+          "underscore": "OK:1000",
+          "arabic": "OK:3",
+          "big": "OK:9999999999"
+        },
+        "mismatched_cases": [
+          "ws: src='ERR:NumberFormatException' vs tgt='OK:42'",
+          "underscore: src='ERR:NumberFormatException' vs tgt='OK:1000'",
+          "big: src='ERR:NumberFormatException' vs tgt='OK:9999999999'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.parse.double",
+      "category": "parsing",
+      "source": {
+        "call": "Double.parseDouble(s)",
+        "types": "s: String -> double",
+        "imports": []
+      },
+      "target": {
+        "code": "float(s)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "Java accepts trailing 'd'/'f' and hex floats ('0x1.0p2') and rejects underscores; Python accepts underscores ('1_0.5') and rejects 'd'/'f' and hex floats. NumberFormatException vs ValueError.",
+        "mutation": "none",
+        "other": "Case sensitivity: Java 'NaN'/'Infinity' are case-sensitive; Python 'nan'/'inf'/'infinity' are case-insensitive."
+      },
+      "tests": {
+        "source": "Double.parseDouble(\"nan\")",
+        "target": "float(\"nan\")"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "ws": "OK:3.5",
+          "nanLower": "ERR:NumberFormatException",
+          "suffix": "OK:1.5",
+          "under": "ERR:NumberFormatException"
+        },
+        "target_results": {
+          "ws": "OK:3.5",
+          "nanLower": "OK:nan",
+          "suffix": "ERR:ValueError",
+          "under": "OK:10.5"
+        },
+        "mismatched_cases": [
+          "nanLower: src='ERR:NumberFormatException' vs tgt='OK:nan'",
+          "suffix: src='OK:1.5' vs tgt='ERR:ValueError'",
+          "under: src='ERR:NumberFormatException' vs tgt='OK:10.5'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.parse.boolean",
+      "category": "parsing",
+      "source": {
+        "call": "Boolean.parseBoolean(s)",
+        "types": "s: String -> boolean",
+        "imports": []
+      },
+      "target": null,
+      "relation": "none",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none",
+        "other": "Python bool(s) returns True for any non-empty string (even \"false\"!), so it is NOT equivalent to Java equalsIgnoreCase(\"true\")."
+      },
+      "tests": {
+        "source": "Boolean.parseBoolean(\"false\")",
+        "target": "(use: s is not None and s.lower() == 'true')"
+      },
+      "verification": "untested",
+      "notes": "",
+      "test_evidence": {
+        "note": "no direct target equivalent"
+      }
+    },
+    {
+      "id": "j2py.fmt.bool_str",
+      "category": "formatting",
+      "source": {
+        "call": "Boolean.toString(b)",
+        "types": "b: boolean -> String",
+        "imports": []
+      },
+      "target": {
+        "code": "str(b)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none",
+        "other": "Java emits \"true\"/\"false\"; Python emits \"True\"/\"False\"."
+      },
+      "tests": {
+        "source": "Boolean.toString(true)",
+        "target": "str(True)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "t": "OK:true",
+          "f": "OK:false"
+        },
+        "target_results": {
+          "t": "OK:True",
+          "f": "OK:False"
+        },
+        "mismatched_cases": [
+          "t: src='OK:true' vs tgt='OK:True'",
+          "f: src='OK:false' vs tgt='OK:False'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.fmt.double_str",
+      "category": "formatting",
+      "source": {
+        "call": "Double.toString(x)",
+        "types": "x: double -> String",
+        "imports": []
+      },
+      "target": {
+        "code": "str(x)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none",
+        "other": "Java emits \"Infinity\", \"NaN\", \"1.0E7\"; Python emits \"inf\", \"nan\", \"10000000.0\" (exponent threshold 1e16 vs 1e7)."
+      },
+      "tests": {
+        "source": "Double.toString(Double.POSITIVE_INFINITY)",
+        "target": "str(float(\"inf\"))"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "one": "OK:1.0",
+          "tenM": "OK:1.0E7",
+          "inf": "OK:Infinity",
+          "nan": "OK:NaN"
+        },
+        "target_results": {
+          "one": "OK:1.0",
+          "tenM": "OK:10000000.0",
+          "inf": "OK:inf",
+          "nan": "OK:nan"
+        },
+        "mismatched_cases": [
+          "tenM: src='OK:1.0E7' vs tgt='OK:10000000.0'",
+          "inf: src='OK:Infinity' vs tgt='OK:inf'",
+          "nan: src='OK:NaN' vs tgt='OK:nan'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.fmt.hex_int",
+      "category": "formatting",
+      "source": {
+        "call": "Integer.toHexString(x)",
+        "types": "x: int -> String",
+        "imports": []
+      },
+      "target": {
+        "code": "f\"{x & 0xFFFFFFFF:x}\"",
+        "imports": []
+      },
+      "relation": "exact",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none",
+        "other": "Masking with 0xFFFFFFFF matches Java's unsigned 32-bit two's complement representation."
+      },
+      "tests": {
+        "source": "Integer.toHexString(-1)",
+        "target": "f\"{(-1) & 0xFFFFFFFF:x}\""
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "zero": "OK:0",
+          "pos": "OK:ff",
+          "neg": "OK:ffffffff"
+        },
+        "target_results": {
+          "zero": "OK:0",
+          "pos": "OK:ff",
+          "neg": "OK:ffffffff"
+        },
+        "mismatched_cases": []
+      }
+    },
+    {
+      "id": "j2py.fmt.pad_int",
+      "category": "formatting",
+      "source": {
+        "call": "String.format(Locale.ROOT, \"%05d\", x)",
+        "types": "x: int -> String",
+        "imports": [
+          "java.util.Locale"
+        ]
+      },
+      "target": {
+        "code": "f\"{x:05d}\"",
+        "imports": []
+      },
+      "relation": "exact",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none",
+        "other": "Tested exact for positive and negative values: both place '-' within width 5 ('-0042')."
+      },
+      "tests": {
+        "source": "String.format(Locale.ROOT, \"%05d\", -42)",
+        "target": "f\"{-42:05d}\""
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "pos": "OK:00042",
+          "neg": "OK:-0042"
+        },
+        "target_results": {
+          "pos": "OK:00042",
+          "neg": "OK:-0042"
+        },
+        "mismatched_cases": []
+      }
+    },
+    {
+      "id": "j2py.fmt.fixed_double",
+      "category": "formatting",
+      "source": {
+        "call": "String.format(Locale.ROOT, \"%.2f\", x)",
+        "types": "x: double -> String",
+        "imports": [
+          "java.util.Locale"
+        ]
+      },
+      "target": {
+        "code": "f\"{x:.2f}\"",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none",
+        "other": "Java uses HALF_UP on the decimal value of the binary double (0.125->0.13); Python uses ties-to-even (0.125->0.12, 0.375->0.38)."
+      },
+      "tests": {
+        "source": "String.format(Locale.ROOT, \"%.2f\", 0.125)",
+        "target": "f\"{0.125:.2f}\""
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "h1": "OK:0.13",
+          "h2": "OK:0.38",
+          "negZero": "OK:-0.00"
+        },
+        "target_results": {
+          "h1": "OK:0.12",
+          "h2": "OK:0.38",
+          "negZero": "OK:-0.00"
+        },
+        "mismatched_cases": [
+          "h1: src='OK:0.13' vs tgt='OK:0.12'"
+        ]
+      }
+    },
+    {
+      "id": "j2py.fmt.join",
+      "category": "formatting",
+      "source": {
+        "call": "String.join(sep, xs)",
+        "types": "sep: CharSequence, xs: Iterable<? extends CharSequence> -> String",
+        "imports": []
+      },
+      "target": {
+        "code": "sep.join(xs)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "Java formats null elements as \"null\"; Python raises TypeError on None elements.",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "TypeError on None element in Python.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "String.join(\",\", Arrays.asList(\"a\", null))",
+        "target": "\",\".join([\"a\", None])"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "ok": "OK:a,b",
+          "nullEl": "OK:a,null"
+        },
+        "target_results": {
+          "ok": "OK:a,b",
+          "nullEl": "ERR:TypeError"
+        },
+        "mismatched_cases": [
+          "nullEl: src='OK:a,null' vs tgt='ERR:TypeError'"
+        ]
+      }
+    }
+  ]
+}

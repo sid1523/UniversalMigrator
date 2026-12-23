@@ -1,0 +1,590 @@
+// Pending runtime section (NOT connected to the engine yet).
+// Intended destination when wired: compiler_pipeline/java_csharp/runtime/annotations.txt
+// Required existing-file changes when connecting (do NOT make them on this branch):
+//   1. runtime/JRT.cs: add attribute definitions for JavaAnnotationsAttribute,
+//      JavaAnnotationDefaultsAttribute, JavaRepeatableAttribute, and
+//      JavaParameterAnnotationsAttribute (shown in comments right below).
+//   2. Emitter.java: emit those attributes for all RUNTIME-retained annotations on classes,
+//      fields, methods, constructors, and method/constructor parameters, using the exact
+//      self-delimiting encoding parsed by JRT_Annotations.ParseValue below.
+//   3. runtime/lang.txt: replace the /*gap*/ lines on Class (lines 203-206) and AccessibleObject
+//      (lines 1194-1198), plus Method#getAnnotation (line 1252) and Field#getAnnotation (line 1341),
+//      with delegation into JRT_Annotations.
+//   4. World.java: keep annotation interface types, their value/default methods, and any enum or
+//      class referenced by a RUNTIME annotation value when annotation reflection is reached.
+//
+// Self-delimiting value encoding grammar (exact, unambiguous, zero backtracking):
+//   Boolean : "Z0" | "Z1"
+//   Byte    : "B" <signed-int> ";"
+//   Short   : "S" <signed-int> ";"
+//   Char    : "C" <uint16-code-unit> ";"
+//   Int     : "I" <signed-int> ";"
+//   Long    : "J" <signed-long> ";"
+//   Float   : "F" <int32-raw-bits> ";"
+//   Double  : "D" <int64-raw-bits> ";"
+//   String  : "T" <utf16-length> ":" <exact utf16-length chars>
+//   Class   : "L" <length> ":" <Class.getName() string>
+//   Enum    : "E" <type-len> ":" <flat-enum-name> <const-len> ":" <const-name>
+//   Anno    : "A" <type-len> ":" <flat-anno-name> <member-count> ":" (<name-len> ":" <member-name> <value>)*
+//   Array   : "[" <elem-tag: Z|B|S|C|I|J|F|D|T|L|E|A> <count> ":" <value>*
+//
+// Attribute shapes expected in JRT.cs:
+//   [AttributeUsage(AttributeTargets.Class | AttributeTargets.Interface)]
+//   public sealed class JavaAnnotationsAttribute : Attribute {
+//       public readonly bool Present; public readonly string[] ClassAnnos;
+//       public readonly string[] FieldAnnos;   // "fieldName <encoded-A-values...>"
+//       public readonly string[] MethodAnnos;  // "name(paramsCsv) <encoded-A-values...>"
+//       public readonly string[] CtorAnnos;    // "(paramsCsv) <encoded-A-values...>"
+//   }
+//   [AttributeUsage(AttributeTargets.Interface)]
+//   public sealed class JavaAnnotationDefaultsAttribute : Attribute {
+//       public readonly string[] Members;      // "memberName|typeTag|encodedDefaultOrEmpty"
+//       public readonly string RepeatableContainer; // flat name of @Repeatable container, or null
+//   }
+//   [AttributeUsage(AttributeTargets.Class | AttributeTargets.Interface)]
+//   public sealed class JavaParameterAnnotationsAttribute : Attribute {
+//       public readonly string[] Methods;      // "name(paramsCsv)|count|<p0-annos>|..."
+//       public readonly string[] Ctors;        // "(paramsCsv)|count|<p0-annos>|..."
+//   }
+//
+// Note: Any class/member whose annotation metadata attribute is missing traps loudly by name
+// rather than returning null or an empty array.
+
+//@allow java.lang.annotation.Annotation java.lang.annotation.Retention java.lang.annotation.RetentionPolicy java.lang.annotation.Inherited java.lang.annotation.Repeatable java.lang.annotation.Target java.lang.annotation.ElementType java.lang.annotation.IncompleteAnnotationException java.lang.reflect.AnnotatedElement
+
+//@native umig.Annotations uses java.lang.annotation.Annotation java.lang.annotation.IncompleteAnnotationException#<init>(java.lang.Class,java.lang.String) java.lang.Class java.lang.Enum#name() java.lang.Enum#valueOf(java.lang.Class,java.lang.String) java.lang.Boolean#hashCode(boolean) java.lang.Byte#hashCode(byte) java.lang.Short#hashCode(short) java.lang.Character#hashCode(char) java.lang.Integer#hashCode(int) java.lang.Long#hashCode(long) java.lang.Float#hashCode(float) java.lang.Double#hashCode(double) java.lang.Float#floatToIntBits(float) java.lang.Double#doubleToLongBits(double) java.lang.Float#valueOf(float) java.lang.Double#valueOf(double) java.lang.NullPointerException#<init>()
+/// <summary>Parses RUNTIME annotation metadata and synthesizes dynamic Annotation instances matching JDK 17 semantics.</summary>
+public static class JRT_Annotations {
+    public sealed class Instance {
+        public readonly java.lang.Class type;
+        public readonly string[] names;
+        public readonly System.Collections.Generic.Dictionary<string, object> values;
+        public readonly System.Collections.Generic.Dictionary<string, char> tags;
+        internal Instance(java.lang.Class type, string[] names, System.Collections.Generic.Dictionary<string, object> values, System.Collections.Generic.Dictionary<string, char> tags) {
+            this.type = type; this.names = names; this.values = values; this.tags = tags;
+        }
+        public object Read(string name) {
+            if (!values.TryGetValue(name, out var v)) throw new java.lang.annotation.IncompleteAnnotationException(type, name);
+            return CloneIfArray(v);
+        }
+    }
+
+    /// <summary>Base class for synthesized annotation proxy instances; implements Annotation equals/hashCode/toString.</summary>
+    public abstract class AnnotationProxyBase : JavaObject, java.lang.annotation.Annotation {
+        protected readonly Instance data;
+        protected AnnotationProxyBase(Instance data) { this.data = data; }
+        public java.lang.Class annotationType() => data.type;
+        public override bool Equals(object o) => o != null && JRT_Annotations.Equal(data, o);
+        public override int GetHashCode() => JRT_Annotations.Hash(data);
+        public override string ToString() => JRT_Annotations.Format(data);
+    }
+
+    static readonly object sync = new object();
+    static System.Reflection.Emit.ModuleBuilder mod;
+    static readonly System.Collections.Generic.Dictionary<System.Type, System.Type> proxyTypes = new System.Collections.Generic.Dictionary<System.Type, System.Type>();
+
+    static System.Reflection.Emit.ModuleBuilder Module() {
+        if (mod == null) {
+            var an = new System.Reflection.AssemblyName("umig.Annotations.Dynamic");
+            var ab = System.Reflection.Emit.AssemblyBuilder.DefineDynamicAssembly(an, System.Reflection.Emit.AssemblyBuilderAccess.Run);
+            mod = ab.DefineDynamicModule("umig.Annotations.Dynamic");
+        }
+        return mod;
+    }
+
+    public static object CloneIfArray(object v) => v is System.Array a ? a.Clone() : v;
+
+    static System.Type ProxyTypeFor(java.lang.Class annoClass) {
+        var iface = annoClass.type;
+        lock (sync) {
+            if (proxyTypes.TryGetValue(iface, out var existing)) return existing;
+            if (!iface.IsInterface || !annoClass.isAnnotation()) throw JRT.Trap("non-annotation type " + annoClass.getName());
+            if (!iface.IsPublic && !iface.IsNestedPublic) throw JRT.Trap("non-public annotation interface " + annoClass.getName());
+            var tb = Module().DefineType("umig.anno." + iface.FullName.Replace('+', '_').Replace('.', '_') + "_" + proxyTypes.Count,
+                System.Reflection.TypeAttributes.Public | System.Reflection.TypeAttributes.Sealed | System.Reflection.TypeAttributes.Class,
+                typeof(AnnotationProxyBase));
+            tb.AddInterfaceImplementation(iface);
+            var baseCtor = typeof(AnnotationProxyBase).GetConstructor(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance, null, new[] { typeof(Instance) }, null);
+            var cb = tb.DefineConstructor(System.Reflection.MethodAttributes.Public, System.Reflection.CallingConventions.Standard, new[] { typeof(Instance) });
+            var cg = cb.GetILGenerator();
+            cg.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+            cg.Emit(System.Reflection.Emit.OpCodes.Ldarg_1);
+            cg.Emit(System.Reflection.Emit.OpCodes.Call, baseCtor);
+            cg.Emit(System.Reflection.Emit.OpCodes.Ret);
+
+            var dataField = typeof(AnnotationProxyBase).GetField("data", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var readMethod = typeof(Instance).GetMethod("Read", new[] { typeof(string) });
+            foreach (var m in iface.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)) {
+                if (m.DeclaringType == typeof(java.lang.annotation.Annotation) || m.DeclaringType == typeof(object)) continue;
+                var mb = tb.DefineMethod(m.Name,
+                    System.Reflection.MethodAttributes.Public | System.Reflection.MethodAttributes.Virtual | System.Reflection.MethodAttributes.Final | System.Reflection.MethodAttributes.HideBySig | System.Reflection.MethodAttributes.NewSlot,
+                    m.ReturnType, System.Type.EmptyTypes);
+                var ig = mb.GetILGenerator();
+                ig.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+                ig.Emit(System.Reflection.Emit.OpCodes.Ldfld, dataField);
+                ig.Emit(System.Reflection.Emit.OpCodes.Ldstr, m.Name);
+                ig.Emit(System.Reflection.Emit.OpCodes.Callvirt, readMethod);
+                if (m.ReturnType.IsValueType) ig.Emit(System.Reflection.Emit.OpCodes.Unbox_Any, m.ReturnType);
+                else if (m.ReturnType != typeof(object)) ig.Emit(System.Reflection.Emit.OpCodes.Castclass, m.ReturnType);
+                ig.Emit(System.Reflection.Emit.OpCodes.Ret);
+                tb.DefineMethodOverride(mb, m);
+            }
+            var built = tb.CreateType();
+            proxyTypes[iface] = built;
+            return built;
+        }
+    }
+
+    // ================================================================ parser
+    struct Cursor {
+        public readonly string s; public int i;
+        public Cursor(string s) { this.s = s; i = 0; }
+        public char Take() { if (i >= s.Length) throw JRT.Trap("truncated annotation metadata: " + s); return s[i++]; }
+        public char Peek() { if (i >= s.Length) throw JRT.Trap("truncated annotation metadata: " + s); return s[i]; }
+        public string Until(char stop) { int a = i; while (i < s.Length && s[i] != stop) i++; if (i >= s.Length) throw JRT.Trap("malformed annotation metadata: " + s); string r = s.Substring(a, i - a); i++; return r; }
+        public string Sized() { int n = int.Parse(Until(':'), System.Globalization.CultureInfo.InvariantCulture); if (n < 0 || i + n > s.Length) throw JRT.Trap("malformed length in annotation metadata: " + s); string r = s.Substring(i, n); i += n; return r; }
+    }
+
+    static java.lang.Class ResolveType(string name) {
+        switch (name) {
+            case "boolean": case "byte": case "short": case "char": case "int": case "long": case "float": case "double": case "void":
+                return java.lang.Class.getPrimitiveClass(name);
+            default:
+                return java.lang.Class.forNameQuietly(name);
+        }
+    }
+
+    static object ParseValue(ref Cursor c, out char tag) {
+        tag = c.Take();
+        switch (tag) {
+            case 'Z': { char b = c.Take(); if (b == '0') return false; if (b == '1') return true; throw JRT.Trap("bad boolean in annotation metadata"); }
+            case 'B': return sbyte.Parse(c.Until(';'), System.Globalization.CultureInfo.InvariantCulture);
+            case 'S': return short.Parse(c.Until(';'), System.Globalization.CultureInfo.InvariantCulture);
+            case 'C': return (char)ushort.Parse(c.Until(';'), System.Globalization.CultureInfo.InvariantCulture);
+            case 'I': return int.Parse(c.Until(';'), System.Globalization.CultureInfo.InvariantCulture);
+            case 'J': return long.Parse(c.Until(';'), System.Globalization.CultureInfo.InvariantCulture);
+            case 'F': { int bits = int.Parse(c.Until(';'), System.Globalization.CultureInfo.InvariantCulture); return System.BitConverter.ToSingle(System.BitConverter.GetBytes(bits), 0); }
+            case 'D': { long bits = long.Parse(c.Until(';'), System.Globalization.CultureInfo.InvariantCulture); return System.BitConverter.Int64BitsToDouble(bits); }
+            case 'T': return c.Sized();
+            case 'L': return ResolveType(c.Sized());
+            case 'E': {
+                string enumName = c.Sized(), constName = c.Sized();
+                return java.lang.Enum.valueOf(java.lang.Class.forNameQuietly(enumName), constName);
+            }
+            case 'A': return ParseAnnotation(ref c);
+            case '[': {
+                char elemTag = c.Take();
+                int count = int.Parse(c.Until(':'), System.Globalization.CultureInfo.InvariantCulture);
+                System.Type elemType = ElementTypeFor(elemTag, ref c, count);
+                var arr = System.Array.CreateInstance(elemType, count);
+                for (int k = 0; k < count; k++) {
+                    char got;
+                    object v = ParseValue(ref c, out got);
+                    if (got != elemTag) throw JRT.Trap("annotation array element mismatch: expected " + elemTag + ", got " + got);
+                    arr.SetValue(v, k);
+                }
+                return arr;
+            }
+            default: throw JRT.Trap("unknown annotation value tag '" + tag + "'");
+        }
+    }
+
+    static System.Type ElementTypeFor(char tag, ref Cursor c, int count) {
+        switch (tag) {
+            case 'Z': return typeof(bool);
+            case 'B': return typeof(sbyte);
+            case 'S': return typeof(short);
+            case 'C': return typeof(char);
+            case 'I': return typeof(int);
+            case 'J': return typeof(long);
+            case 'F': return typeof(float);
+            case 'D': return typeof(double);
+            case 'T': return typeof(string);
+            case 'L': return typeof(java.lang.Class);
+            case 'E':
+                if (count == 0) return typeof(java.lang.Enum);
+                int save = c.i; if (c.Take() != 'E') throw JRT.Trap("bad enum array element"); string en = c.Sized(); c.i = save;
+                return java.lang.Class.forNameQuietly(en).type;
+            case 'A':
+                if (count == 0) return typeof(java.lang.annotation.Annotation);
+                int saveA = c.i; if (c.Take() != 'A') throw JRT.Trap("bad annotation array element"); string an = c.Sized(); c.i = saveA;
+                return java.lang.Class.forNameQuietly(an).type;
+            default: throw JRT.Trap("unknown annotation array tag '" + tag + "'");
+        }
+    }
+
+    static java.lang.annotation.Annotation ParseAnnotation(ref Cursor c) {
+        string annoName = c.Sized();
+        int count = int.Parse(c.Until(':'), System.Globalization.CultureInfo.InvariantCulture);
+        var annoClass = java.lang.Class.forNameQuietly(annoName);
+        var explicitValues = new System.Collections.Generic.Dictionary<string, object>();
+        var explicitTags = new System.Collections.Generic.Dictionary<string, char>();
+        for (int k = 0; k < count; k++) {
+            string mname = c.Sized();
+            char mtag;
+            object mval = ParseValue(ref c, out mtag);
+            explicitValues[mname] = mval;
+            explicitTags[mname] = mtag;
+        }
+        return Build(annoClass, explicitValues, explicitTags);
+    }
+
+    static java.lang.annotation.Annotation Build(java.lang.Class annoClass, System.Collections.Generic.Dictionary<string, object> values, System.Collections.Generic.Dictionary<string, char> tags) {
+        var defs = (JavaAnnotationDefaultsAttribute)System.Attribute.GetCustomAttribute(annoClass.type, typeof(JavaAnnotationDefaultsAttribute), false);
+        if (defs == null) throw JRT.Trap("default metadata for annotation @" + annoClass.getName());
+        var names = new string[defs.Members.Length];
+        for (int i = 0; i < defs.Members.Length; i++) {
+            var p = defs.Members[i].Split(new[] { '|' }, 3);
+            string mname = p[0];
+            names[i] = mname;
+            if (values.ContainsKey(mname)) continue;
+            if (p.Length < 3 || p[2].Length == 0) throw new java.lang.annotation.IncompleteAnnotationException(annoClass, mname);
+            var cur = new Cursor(p[2]);
+            char dtag;
+            values[mname] = ParseValue(ref cur, out dtag);
+            tags[mname] = dtag;
+        }
+        var inst = new Instance(annoClass, names, values, tags);
+        var pt = ProxyTypeFor(annoClass);
+        return (java.lang.annotation.Annotation)System.Activator.CreateInstance(pt, inst);
+    }
+
+    static java.lang.annotation.Annotation[] ParseAll(string[] encoded) {
+        if (encoded == null || encoded.Length == 0) return new java.lang.annotation.Annotation[0];
+        var res = new java.lang.annotation.Annotation[encoded.Length];
+        for (int i = 0; i < encoded.Length; i++) {
+            var c = new Cursor(encoded[i]);
+            char tag = c.Take();
+            if (tag != 'A') throw JRT.Trap("expected annotation entry 'A', got '" + tag + "'");
+            res[i] = ParseAnnotation(ref c);
+            if (c.i != encoded[i].Length) throw JRT.Trap("trailing bytes in annotation metadata: " + encoded[i]);
+        }
+        return res;
+    }
+
+    // ================================================================ equals / hashCode / toString (JDK 17)
+    static bool MemberEqual(object a, object b) {
+        if (a == null || b == null) return a == b;
+        if (a is bool[] za && b is bool[] zb) return SeqEq(za, zb);
+        if (a is sbyte[] ba && b is sbyte[] bb) return SeqEq(ba, bb);
+        if (a is short[] sa && b is short[] sb) return SeqEq(sa, sb);
+        if (a is char[] ca && b is char[] cb) return SeqEq(ca, cb);
+        if (a is int[] ia && b is int[] ib) return SeqEq(ia, ib);
+        if (a is long[] ja && b is long[] jb) return SeqEq(ja, jb);
+        if (a is float[] fa && b is float[] fb) { if (fa.Length != fb.Length) return false; for (int i = 0; i < fa.Length; i++) if (java.lang.Float.floatToIntBits(fa[i]) != java.lang.Float.floatToIntBits(fb[i])) return false; return true; }
+        if (a is double[] da && b is double[] db) { if (da.Length != db.Length) return false; for (int i = 0; i < da.Length; i++) if (java.lang.Double.doubleToLongBits(da[i]) != java.lang.Double.doubleToLongBits(db[i])) return false; return true; }
+        if (a is object[] oa && b is object[] ob) { if (oa.Length != ob.Length) return false; for (int i = 0; i < oa.Length; i++) if (!MemberEqual(oa[i], ob[i])) return false; return true; }
+        if (a is float f1 && b is float f2) return java.lang.Float.floatToIntBits(f1) == java.lang.Float.floatToIntBits(f2);
+        if (a is double d1 && b is double d2) return java.lang.Double.doubleToLongBits(d1) == java.lang.Double.doubleToLongBits(d2);
+        return JRT.equals(a, b);
+    }
+    static bool SeqEq<T>(T[] a, T[] b) {
+        if (a.Length != b.Length) return false;
+        var cmp = System.Collections.Generic.EqualityComparer<T>.Default;
+        for (int i = 0; i < a.Length; i++) if (!cmp.Equals(a[i], b[i])) return false;
+        return true;
+    }
+    static bool Equal(Instance self, object other) {
+        if (!self.type.isInstance(other)) return false;
+        var t = self.type.type;
+        foreach (var mname in self.names) {
+            var mi = t.GetMethod(mname, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance, null, System.Type.EmptyTypes, null);
+            if (mi == null) return false;
+            object ov = mi.Invoke(other, null);
+            if (!MemberEqual(self.values[mname], ov)) return false;
+        }
+        return true;
+    }
+    static int ValueHash(object v) {
+        switch (v) {
+            case bool z: return java.lang.Boolean.hashCode(z);
+            case sbyte b: return java.lang.Byte.hashCode(b);
+            case short s: return java.lang.Short.hashCode(s);
+            case char c: return java.lang.Character.hashCode(c);
+            case int i: return java.lang.Integer.hashCode(i);
+            case long j: return java.lang.Long.hashCode(j);
+            case float f: return java.lang.Float.hashCode(f);
+            case double d: return java.lang.Double.hashCode(d);
+            case bool[] a: { int h = 1; foreach (var x in a) h = unchecked(31 * h + java.lang.Boolean.hashCode(x)); return h; }
+            case sbyte[] a: { int h = 1; foreach (var x in a) h = unchecked(31 * h + java.lang.Byte.hashCode(x)); return h; }
+            case short[] a: { int h = 1; foreach (var x in a) h = unchecked(31 * h + java.lang.Short.hashCode(x)); return h; }
+            case char[] a: { int h = 1; foreach (var x in a) h = unchecked(31 * h + java.lang.Character.hashCode(x)); return h; }
+            case int[] a: { int h = 1; foreach (var x in a) h = unchecked(31 * h + java.lang.Integer.hashCode(x)); return h; }
+            case long[] a: { int h = 1; foreach (var x in a) h = unchecked(31 * h + java.lang.Long.hashCode(x)); return h; }
+            case float[] a: { int h = 1; foreach (var x in a) h = unchecked(31 * h + java.lang.Float.hashCode(x)); return h; }
+            case double[] a: { int h = 1; foreach (var x in a) h = unchecked(31 * h + java.lang.Double.hashCode(x)); return h; }
+            case object[] a: { int h = 1; foreach (var x in a) h = unchecked(31 * h + (x == null ? 0 : JRT.hashCode(x))); return h; }
+            default: return JRT.hashCode(v);
+        }
+    }
+    static int Hash(Instance self) {
+        int h = 0;
+        foreach (var n in self.names) h = unchecked(h + ((127 * JRT.stringHash(n)) ^ ValueHash(self.values[n])));
+        return h;
+    }
+
+    // JDK 17 AnnotationInvocationHandler.toString formatting:
+    //   @pkg.Name(m=v, ...) ; single member named "value" omits "value=" ; strings quoted & escaped ;
+    //   chars single-quoted ; byte (byte)0xXX ; long <n>L ; float <f>f ; Class <type>.class ; arrays {a, b}.
+    //   Note: JDK 17 iterates memberValues in HashMap order; this implementation uses declaration order.
+    static string Format(Instance self) {
+        var sb = new System.Text.StringBuilder("@").Append(self.type.getName()).Append('(');
+        if (self.names.Length == 1 && self.names[0] == "value") {
+            return sb.Append(FormatValue(self.values["value"])).Append(')').ToString();
+        }
+        for (int i = 0; i < self.names.Length; i++) {
+            if (i > 0) sb.Append(", ");
+            string n = self.names[i];
+            sb.Append(n).Append('=').Append(FormatValue(self.values[n]));
+        }
+        return sb.Append(')').ToString();
+    }
+    static string FormatString(string s) {
+        var sb = new System.Text.StringBuilder("\"");
+        foreach (char c in s) {
+            switch (c) {
+                case '\b': sb.Append("\\b"); break;
+                case '\t': sb.Append("\\t"); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\f': sb.Append("\\f"); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\"': sb.Append("\\\""); break;
+                case '\\': sb.Append("\\\\"); break;
+                default:
+                    if (c < ' ' || c == '\x7f') sb.Append("\\u").Append(((int)c).ToString("x4"));
+                    else sb.Append(c);
+                    break;
+            }
+        }
+        return sb.Append('\"').ToString();
+    }
+    static string FormatChar(char c) {
+        switch (c) {
+            case '\b': return "'\\b'";
+            case '\t': return "'\\t'";
+            case '\n': return "'\\n'";
+            case '\f': return "'\\f'";
+            case '\r': return "'\\r'";
+            case '\'': return "'\\''";
+            case '\\': return "'\\\\'";
+            default: return c < ' ' || c == '\x7f' ? "'\\u" + ((int)c).ToString("x4") + "'" : "'" + c + "'";
+        }
+    }
+    static string FormatValue(object v) {
+        if (v is bool z) return z ? "true" : "false";
+        if (v is sbyte b) return "(byte)0x" + ((byte)b).ToString("x2");
+        if (v is short s) return s.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (v is char c) return FormatChar(c);
+        if (v is int i) return i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (v is long j) return j.ToString(System.Globalization.CultureInfo.InvariantCulture) + "L";
+        if (v is float f) {
+            if (float.IsNaN(f)) return "0.0f/0.0f";
+            if (float.IsPositiveInfinity(f)) return "1.0f/0.0f";
+            if (float.IsNegativeInfinity(f)) return "-1.0f/0.0f";
+            return java.lang.Float.toString(f) + "f";
+        }
+        if (v is double d) {
+            if (double.IsNaN(d)) return "0.0/0.0";
+            if (double.IsPositiveInfinity(d)) return "1.0/0.0";
+            if (double.IsNegativeInfinity(d)) return "-1.0/0.0";
+            return java.lang.Double.toString(d);
+        }
+        if (v is string st) return FormatString(st);
+        if (v is java.lang.Class cl) return cl.getTypeName() + ".class";
+        if (v is java.lang.Enum e) return e.name();
+        if (v is System.Array a) {
+            var sb = new System.Text.StringBuilder("{");
+            for (int k = 0; k < a.Length; k++) {
+                if (k > 0) sb.Append(", ");
+                sb.Append(FormatValue(a.GetValue(k)));
+            }
+            return sb.Append('}').ToString();
+        }
+        return JRT.toString(v);
+    }
+
+    // ================================================================ lookups on Class / Member / Executable
+    static JavaAnnotationsAttribute Meta(System.Type t) {
+        if (t == typeof(object) || t.IsPrimitive || t == typeof(void) || t.IsArray) return null;
+        var a = (JavaAnnotationsAttribute)System.Attribute.GetCustomAttribute(t, typeof(JavaAnnotationsAttribute), false);
+        if (a == null) throw JRT.Trap("annotation metadata of " + JRT.javaName(t));
+        return a;
+    }
+    static bool IsInherited(java.lang.Class annoType) {
+        if (annoType.type.FullName == "java.lang.annotation.Inherited") return false;
+        var all = GetDeclaredAnnotations(annoType);
+        foreach (var a in all) if (a.annotationType().getName() == "java.lang.annotation.Inherited") return true;
+        return false;
+    }
+    static java.lang.Class RepeatableContainer(java.lang.Class annoType) {
+        var defs = (JavaAnnotationDefaultsAttribute)System.Attribute.GetCustomAttribute(annoType.type, typeof(JavaAnnotationDefaultsAttribute), false);
+        if (defs == null) throw JRT.Trap("annotation metadata for @" + annoType.getName());
+        return string.IsNullOrEmpty(defs.RepeatableContainer) ? null : java.lang.Class.forNameQuietly(defs.RepeatableContainer);
+    }
+
+    public static java.lang.annotation.Annotation[] GetDeclaredAnnotations(java.lang.Class c) {
+        var m = Meta(c.type);
+        return m == null ? new java.lang.annotation.Annotation[0] : ParseAll(m.ClassAnnos);
+    }
+    public static java.lang.annotation.Annotation[] GetAnnotations(java.lang.Class c) {
+        var declared = GetDeclaredAnnotations(c);
+        if (c.isInterface() || c.isPrimitive() || c.isArray() || c.type == typeof(object)) return declared;
+        var map = new System.Collections.Generic.Dictionary<java.lang.Class, java.lang.annotation.Annotation>();
+        var order = new System.Collections.Generic.List<java.lang.Class>();
+        foreach (var a in declared) {
+            var at = a.annotationType();
+            if (!map.ContainsKey(at)) order.Add(at);
+            map[at] = a;
+        }
+        var sup = c.getSuperclass();
+        if (sup != null && sup.type != typeof(object)) {
+            foreach (var a in GetAnnotations(sup)) {
+                var at = a.annotationType();
+                if (!IsInherited(at) || map.ContainsKey(at)) continue;
+                map[at] = a; order.Add(at);
+            }
+        }
+        var res = new java.lang.annotation.Annotation[order.Count];
+        for (int i = 0; i < order.Count; i++) res[i] = map[order[i]];
+        return res;
+    }
+    public static java.lang.annotation.Annotation GetDeclaredAnnotation(java.lang.Class c, java.lang.Class annoClass) {
+        JRT.nonNull(annoClass);
+        foreach (var a in GetDeclaredAnnotations(c)) if (a.annotationType() == annoClass) return a;
+        return null;
+    }
+    public static java.lang.annotation.Annotation GetAnnotation(java.lang.Class c, java.lang.Class annoClass) {
+        JRT.nonNull(annoClass);
+        foreach (var a in GetAnnotations(c)) if (a.annotationType() == annoClass) return a;
+        return null;
+    }
+    public static bool IsAnnotationPresent(java.lang.Class c, java.lang.Class annoClass) => GetAnnotation(c, annoClass) != null;
+
+    static java.lang.annotation.Annotation[] ExtractFromContainer(java.lang.annotation.Annotation container) {
+        var mi = container.annotationType().type.GetMethod("value", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance, null, System.Type.EmptyTypes, null);
+        if (mi == null) throw JRT.Trap("repeatable container " + container.annotationType().getName() + " missing value()");
+        var v = mi.Invoke(container, null) as System.Array;
+        if (v == null) throw JRT.Trap("repeatable container " + container.annotationType().getName() + ".value() is not an array");
+        var res = new java.lang.annotation.Annotation[v.Length];
+        for (int i = 0; i < v.Length; i++) res[i] = (java.lang.annotation.Annotation)v.GetValue(i);
+        return res;
+    }
+    public static java.lang.annotation.Annotation[] GetDeclaredAnnotationsByType(java.lang.annotation.Annotation[] declared, java.lang.Class annoClass) {
+        JRT.nonNull(annoClass);
+        if (!annoClass.isAnnotation()) return new java.lang.annotation.Annotation[0];
+        var list = new System.Collections.Generic.List<java.lang.annotation.Annotation>();
+        var container = RepeatableContainer(annoClass);
+        foreach (var a in declared) {
+            if (a.annotationType() == annoClass) list.Add(a);
+            else if (container != null && a.annotationType() == container) list.AddRange(ExtractFromContainer(a));
+        }
+        var arr = System.Array.CreateInstance(annoClass.type, list.Count);
+        for (int i = 0; i < list.Count; i++) arr.SetValue(list[i], i);
+        return (java.lang.annotation.Annotation[])arr;
+    }
+    public static java.lang.annotation.Annotation[] GetClassAnnotationsByType(java.lang.Class c, java.lang.Class annoClass) {
+        var direct = GetDeclaredAnnotationsByType(GetDeclaredAnnotations(c), annoClass);
+        if (direct.Length > 0 || c.isInterface() || c.isPrimitive() || c.isArray() || c.type == typeof(object)) return direct;
+        if (!IsInherited(annoClass)) return direct;
+        var sup = c.getSuperclass();
+        if (sup == null || sup.type == typeof(object)) return direct;
+        return GetClassAnnotationsByType(sup, annoClass);
+    }
+
+    static string[] LookupMemberEntries(string[] table, string key) {
+        if (table == null) return new string[0];
+        foreach (var row in table) {
+            if (row == key) return new string[0];
+            if (row.StartsWith(key + " ", System.StringComparison.Ordinal)) return row.Substring(key.Length + 1).Split(' ');
+        }
+        return new string[0];
+    }
+    public static java.lang.annotation.Annotation[] GetFieldAnnotations(System.Type owner, string fieldName) {
+        var m = Meta(owner);
+        return m == null ? new java.lang.annotation.Annotation[0] : ParseAll(LookupMemberEntries(m.FieldAnnos, fieldName));
+    }
+    public static java.lang.annotation.Annotation[] GetMethodAnnotations(System.Type owner, string methodSig) {
+        var m = Meta(owner);
+        return m == null ? new java.lang.annotation.Annotation[0] : ParseAll(LookupMemberEntries(m.MethodAnnos, methodSig));
+    }
+    public static java.lang.annotation.Annotation[] GetCtorAnnotations(System.Type owner, string ctorSig) {
+        var m = Meta(owner);
+        return m == null ? new java.lang.annotation.Annotation[0] : ParseAll(LookupMemberEntries(m.CtorAnnos, ctorSig));
+    }
+    public static object GetDefaultValue(java.lang.Class owner, string methodName) {
+        if (!owner.isAnnotation()) return null;
+        var defs = (JavaAnnotationDefaultsAttribute)System.Attribute.GetCustomAttribute(owner.type, typeof(JavaAnnotationDefaultsAttribute), false);
+        if (defs == null) throw JRT.Trap("default metadata for annotation @" + owner.getName());
+        foreach (var row in defs.Members) {
+            var p = row.Split(new[] { '|' }, 3);
+            if (p[0] != methodName) continue;
+            if (p.Length < 3 || p[2].Length == 0) return null;
+            var cur = new Cursor(p[2]);
+            char tag;
+            return ParseValue(ref cur, out tag);
+        }
+        return null;
+    }
+    public static java.lang.annotation.Annotation[][] GetParameterAnnotations(System.Type owner, string sig, bool isCtor, int paramCount) {
+        var pa = (JavaParameterAnnotationsAttribute)System.Attribute.GetCustomAttribute(owner, typeof(JavaParameterAnnotationsAttribute), false);
+        if (pa == null) throw JRT.Trap("parameter annotation metadata of " + JRT.javaName(owner));
+        var rows = isCtor ? pa.Ctors : pa.Methods;
+        if (rows != null) {
+            foreach (var row in rows) {
+                var p = row.Split('|');
+                if (p[0] != sig) continue;
+                int n = int.Parse(p[1], System.Globalization.CultureInfo.InvariantCulture);
+                var result = new java.lang.annotation.Annotation[n][];
+                for (int i = 0; i < n; i++) {
+                    string cell = i + 2 < p.Length ? p[i + 2] : "";
+                    result[i] = cell.Length == 0 ? new java.lang.annotation.Annotation[0] : ParseAll(cell.Split(' '));
+                }
+                return result;
+            }
+        }
+        var empty = new java.lang.annotation.Annotation[paramCount][];
+        for (int i = 0; i < paramCount; i++) empty[i] = new java.lang.annotation.Annotation[0];
+        return empty;
+    }
+}
+
+// Drop-in replacements for lang.txt sections once JRT.cs / Emitter.java emit the attributes above:
+//@replace java.lang.Class#getAnnotation(java.lang.Class) uses umig.Annotations java.lang.annotation.Annotation
+    public java.lang.annotation.Annotation getAnnotation(Class c) => JRT_Annotations.GetAnnotation(this, c);
+//@replace java.lang.Class#getDeclaredAnnotation(java.lang.Class) uses umig.Annotations java.lang.annotation.Annotation
+    public java.lang.annotation.Annotation getDeclaredAnnotation(Class c) => JRT_Annotations.GetDeclaredAnnotation(this, c);
+//@replace java.lang.Class#getAnnotations() uses umig.Annotations java.lang.annotation.Annotation
+    public java.lang.annotation.Annotation[] getAnnotations() => JRT_Annotations.GetAnnotations(this);
+//@replace java.lang.Class#getDeclaredAnnotations() uses umig.Annotations java.lang.annotation.Annotation
+    public java.lang.annotation.Annotation[] getDeclaredAnnotations() => JRT_Annotations.GetDeclaredAnnotations(this);
+//@replace java.lang.Class#isAnnotationPresent(java.lang.Class) uses umig.Annotations
+    public bool isAnnotationPresent(Class c) => JRT_Annotations.IsAnnotationPresent(this, c);
+//@replace java.lang.Class#getAnnotationsByType(java.lang.Class) uses umig.Annotations java.lang.annotation.Annotation
+    public java.lang.annotation.Annotation[] getAnnotationsByType(Class c) => JRT_Annotations.GetClassAnnotationsByType(this, c);
+//@replace java.lang.Class#getDeclaredAnnotationsByType(java.lang.Class) uses umig.Annotations java.lang.annotation.Annotation
+    public java.lang.annotation.Annotation[] getDeclaredAnnotationsByType(Class c) => JRT_Annotations.GetDeclaredAnnotationsByType(JRT_Annotations.GetDeclaredAnnotations(this), c);
+
+//@replace java.lang.reflect.Method#getAnnotation(java.lang.Class) uses umig.Annotations java.lang.annotation.Annotation
+    public java.lang.annotation.Annotation getAnnotation(java.lang.Class c) { JRT.nonNull(c); foreach (var a in getDeclaredAnnotations()) if (a.annotationType() == c) return a; return null; }
+//@replace java.lang.reflect.AccessibleObject#getAnnotations() uses umig.Annotations java.lang.annotation.Annotation
+    public virtual java.lang.annotation.Annotation[] getAnnotations() => getDeclaredAnnotations();
+//@replace java.lang.reflect.Method#getDeclaredAnnotations() uses umig.Annotations java.lang.annotation.Annotation
+    public override java.lang.annotation.Annotation[] getDeclaredAnnotations() => JRT_Annotations.GetMethodAnnotations(owner, p[2] + "(" + p[5] + ")");
+//@replace java.lang.reflect.Method#getDefaultValue() uses umig.Annotations
+    public object getDefaultValue() => JRT_Annotations.GetDefaultValue(getDeclaringClass(), getName());
+//@replace java.lang.reflect.Method#getParameterAnnotations() uses umig.Annotations java.lang.annotation.Annotation
+    public java.lang.annotation.Annotation[][] getParameterAnnotations() => JRT_Annotations.GetParameterAnnotations(owner, p[2] + "(" + p[5] + ")", false, getParameterCount());
+
+//@replace java.lang.reflect.Field#getAnnotation(java.lang.Class) uses umig.Annotations java.lang.annotation.Annotation
+    public java.lang.annotation.Annotation getAnnotation(java.lang.Class c) { JRT.nonNull(c); foreach (var a in getDeclaredAnnotations()) if (a.annotationType() == c) return a; return null; }
+//@replace java.lang.reflect.Field#getDeclaredAnnotations() uses umig.Annotations java.lang.annotation.Annotation
+    public override java.lang.annotation.Annotation[] getDeclaredAnnotations() => JRT_Annotations.GetFieldAnnotations(owner, name);
+
+//@replace java.lang.reflect.Constructor#getAnnotation(java.lang.Class) uses umig.Annotations java.lang.annotation.Annotation
+    public java.lang.annotation.Annotation getAnnotation(java.lang.Class c) { JRT.nonNull(c); foreach (var a in getDeclaredAnnotations()) if (a.annotationType() == c) return a; return null; }
+//@replace java.lang.reflect.Constructor#getDeclaredAnnotations() uses umig.Annotations java.lang.annotation.Annotation
+    public override java.lang.annotation.Annotation[] getDeclaredAnnotations() => JRT_Annotations.GetCtorAnnotations(c.DeclaringType, "(" + string.Join(",", System.Array.ConvertAll(getParameterTypes(), pt => pt.getName())) + ")");
+//@replace java.lang.reflect.Constructor#getParameterAnnotations() uses umig.Annotations java.lang.annotation.Annotation
+    public java.lang.annotation.Annotation[][] getParameterAnnotations() => JRT_Annotations.GetParameterAnnotations(c.DeclaringType, "(" + string.Join(",", System.Array.ConvertAll(getParameterTypes(), pt => pt.getName())) + ")", true, getParameterCount());
+//@replace java.lang.reflect.AccessibleObject#isAnnotationPresent(java.lang.Class) uses umig.Annotations java.lang.annotation.Annotation
+    public virtual bool isAnnotationPresent(java.lang.Class c) { JRT.nonNull(c); foreach (var a in getDeclaredAnnotations()) if (a.annotationType() == c) return true; return false; }

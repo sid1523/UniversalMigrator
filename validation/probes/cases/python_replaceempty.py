@@ -1,0 +1,1 @@
+print("x".replace("", "a"))
