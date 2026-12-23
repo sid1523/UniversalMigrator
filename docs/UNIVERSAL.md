@@ -67,7 +67,7 @@ Use a project-relative entry. The input language is inferred from the extension 
 | Language | Entry-mode dependency support | Limits |
 |---|---|---|
 | `python` | Local modules and packages, explicit relative and named imports, import aliases, qualified references and simple package re-exports | Acyclic imports. Use the directory containing the top-level packages as root. Imported modules must be declarative. Selected built-ins and operations from math, typing and sys are recognized. |
-| `javascript`, `typescript` | Relative named ES module imports and export declarations, aliases, .js specifiers referring to .ts, directory index modules | Synchronous functions, top-level arrows, simple constants, loops, arrays, string operations and console output. No npm dependency resolution, JSX, CommonJS, async functions, generics, classes or tsconfig processing. |
+| `javascript`, `typescript` | Relative named ES module imports and export declarations, aliases, .js specifiers referring to .ts, directory index modules | Synchronous functions, top-level arrows, simple constants, loops, arrays, string operations and console output. No npm dependency resolution, JSX, CommonJS, async functions, generics, inheritance or tsconfig processing. |
 | `java`, `csharp` | Direct static calls to a class in a sibling file named for that class, within the same package or namespace | One utility class per file, without overloads or object state. No Maven, Gradle, NuGet or assembly resolution in this mode. |
 | `rust` | External `mod helper;` declarations with calls such as `helper::twice(x)`, using helper.rs or helper/mod.rs | Direct function calls and constants. No Cargo feature resolution or general macro expansion. |
 | `c`, `cpp` | One translation unit with local headers and defines. Entry mode searches the source folder, project-relative `--include-dir` values, root and include/ | This is a bounded preprocessor. It does not supply a system SDK or link separate object files. Pass additional translation units explicitly in merge mode. |
@@ -78,6 +78,16 @@ Each frontend lowers a subset of source constructs. Results can differ for dynam
 
 - Python supports starred unpacking such as `first, *middle, last = [1, 2, 3]` on literal lists and tuples. For dynamic sequences, put the starred target last. Two-name `enumerate` loops accept a signed 64-bit integer literal as the second argument or as `start=`. Chained assignments to simple names evaluate the right-hand side once.
 - C and C++ support macro-expanded header names within the configured include roots, plus `#elifdef` and `#elifndef`. C++ conditionals recognize boolean literals and alternative operators such as `and`, `or` and `not`.
+- Programs in seven of the languages are run in all eight targets by `test_uir_programs.py`, which also lists what each target refuses.
+- Truth values and decimal numbers in text follow the source language: `print(True)` prints `True` in Java too. Decimal numbers as text are supported from Python everywhere, from Java, JavaScript and TypeScript to Python, and are refused otherwise.
+- A loop over a map is refused for a target that keeps its keys in another order (C, C++ and Rust), unless it only adds up whole numbers.
+- A copy of a C, C++ or C# struct that the program then changes is refused for Python, Java and C#, which would share it.
+- A function that changes a list, map or object it is given changes the caller's in every target. For C, C++ and Rust, which copy, a program is refused when it needs two names for one value that changes. The message names both.
+- Library calls are translated from a table for each source language once their types are known. A call that is not in the table is refused by name.
+- Python comprehensions become loops. One inside a conditional expression or after `and`/`or` is refused, as are sets, `sort(key=...)` and decimal places in f-strings.
+- An error stops the program in every target, but the message and exit code are the target's own.
+- Positions in text are refused when the program has characters outside ASCII and the two languages count them differently.
+- Integers are 64-bit. A Python integer that outgrows them stops C++ and Rust output, and wraps in C, Java and C#.
 - JavaScript and TypeScript preserve block-local names across branches and repeated loops. Use `let` for an incrementing loop counter and `let` or `const` in a `for...of` loop. The frontend rejects function-scoped `var` loop declarations.
 
 ### JavaScript and TypeScript

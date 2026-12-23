@@ -40,20 +40,20 @@ Replaces the legacy binary `ROADMAP_PROGRESS.docx` tracker with a diffable Markd
 
 ## Active Roadmap & P0 Freeze (P0–P5)
 
-Status on 22 December 2026. "Done" means implemented and checked on the development machine; CI has not run these changes yet.
+Status on 23 December 2026. "Done" means implemented and checked on the development machine; the draft pull request shows what CI says.
 
 | Item | Status | Done | Open |
 | --- | --- | --- | --- |
-| **P0** Lock the ground | Partly | Freeze check, audit table, CI definitions | Tag `v0.16.0`; a full Linux, Windows and macOS CI run |
+| **P0** Lock the ground | Partly | Freeze check, audit table, CI definitions | Push the tag `v0.16.0` |
 | **P1** One LIR engine | Mostly | UIR, strict javac/Roslyn and `scalar-mir-v2` lower into `umig-lir-v1`; LIR emitters for all targets; disposition ledger; a gate that rejects anything unmodelled before emission; nested conditions rebuilt correctly | Four of 37 pinned corpus entries reported zero counted declarations at the last recheck |
-| **P2** Oracle at scale | Mostly | Generators (nested conditions included), optimizer on/off comparison, shrinking, nightly workflow | A first full nightly run in CI; C# directions, which need .NET; generators for objects, strings and collections |
-| **P3** Flagship migrations | One of three | Apache Commons Codec **Java → C#**, gated by its own tests: 971 of 973 results identical ([results](JAVA_CSHARP.md#measured-results)) | Codec Java → Python; a small C library → Rust; `python-semver` → C++/Rust; signed certificates for these |
+| **P2** Oracle at scale | Mostly | Generators (nested conditions, and for seven source languages text, lists, maps and objects), optimizer on/off comparison, shrinking, nightly workflow | A first full nightly run in CI; C# directions there, which need .NET; list parameters, shared objects and loops over maps in the generator |
+| **P3** Flagship migrations | One of three | **Java → C#**, each gated by its own tests ([results](JAVA_CSHARP.md#measured-results)): Apache Commons Codec 971 of 973 results identical, CLI 497 of 498, Text 1,212 of 1,224, Lang 4,070 of 4,369 | Codec Java → Python; a small C library → Rust; `python-semver` → C++/Rust; signed certificates for these |
 | **P4** Strangler product | Planner done | `strangle-plan` binds suites per component, handles mixed languages, orders Maven modules, proposes only routes that exist. `umig java-csharp --tests` is the test gate for Java → C# components | Component-by-component migration with a wrapper bridge, end to end |
 | **P5** Scale and publish | Not started | | The 1,200-repository corpus with holdout; the reach and reliability matrix |
 
 ### What comes next
 
-1. **More real Java → C# projects**, each with its own test suite. Every trap they reach is the next piece of runtime to write.
+1. **The gaps that Commons Lang and Text name**: methods by reflection, object streams, and dates of other languages.
 2. **Checked rewrites to idiomatic C#.** The output is correct but reads like translated Java. Each rewrite keeps a level per function: `proved`, `bounded`, `tested-only` or `unverified`.
 3. **Native library types where the difference cannot be observed**, or where the user accepts it.
 4. **C → safe Rust**, last.
