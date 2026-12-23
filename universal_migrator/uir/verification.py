@@ -11,6 +11,7 @@ import z3
 
 from . import nodes as ir
 from .optimizer import optimize_uir
+from .whole_numbers import RANGES
 
 
 @dataclass(frozen=True)
@@ -288,6 +289,9 @@ class _Checker:
                     raise ValueError("unsupported floating division assignment")
                 rhs = st.value if isinstance(st, ir.Assign) else ir.Binary(st.op, var, st.value, var.ty)
                 env[var.name] = self.checked(self.expr(rhs, env, guard), var.ty, guard)
+            elif isinstance(st, ir.Throw):
+                self.prove(guard, False, "no error raised")
+                return z3.BoolVal(False)
             else:
                 raise ValueError(f"unsupported statement {type(st).__name__} in {self.stack[-1]}")
         return guard
@@ -312,7 +316,14 @@ class _Checker:
             value = z3.If(cond, a, b)
         elif isinstance(e, (ir.Call, ir.StaticCall)):
             name = e.callee if isinstance(e, ir.Call) else f"{e.owner}.{e.method}"
-            value = self.call(name, [self.expr(arg, env, guard) for arg in e.args], guard)
+            args = [self.expr(arg, env, guard) for arg in e.args]
+            if name == "_um_fit":   # the check that Rust's sums fit their type, made by whole_numbers.py
+                least, most = (arg.value for arg in e.args[1:])
+                kind = next((k for k, limits in RANGES.items() if limits == (least, most)), "integer")
+                self.prove(guard, z3.And(least <= _int(args[0]), args[0] <= most), f"{kind} range")
+                value = args[0]
+            else:
+                value = self.call(name, args, guard)
         elif isinstance(e, ir.Index):
             xs = self.expr(e.receiver, env, guard)
             i = _int(self.expr(e.index, env, guard))

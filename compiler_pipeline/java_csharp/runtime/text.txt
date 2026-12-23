@@ -79,6 +79,8 @@ public static class JRT_Locales {
         }
         var f = new DecimalFormat(choice == 2 ? "#,##0%" : choice == 1 ? l.getCountry() == "US" || l.getCountry() == "GB" || l.getCountry() == "CA" || l.getCountry() == "AU" ? "\u00a4#,##0.00" : throw JRT.Trap("currency format for locale " + l) : "#,##0.###", new DecimalFormatSymbols(l)); if (choice == 4) { f.setMaximumFractionDigits(0); f.setDecimalSeparatorAlwaysShown(false); f.setParseIntegerOnly(true); } return f;
     }
+//@replace java.text.DecimalFormatSymbols#getCurrency()
+    public virtual java.util.Currency getCurrency() => throw JRT.Trap("java.util.Currency of a number format");
 //@replace java.text.DecimalFormatSymbols#initializeCurrency(java.util.Locale) uses umig.English umig.Locales java.text.DecimalFormatSymbols#currencyInitialized java.text.DecimalFormatSymbols#currencySymbol java.text.DecimalFormatSymbols#intlCurrencySymbol java.util.Locale#getCountry()
     private void initializeCurrency(java.util.Locale l) {
         if (_currencyInitialized) return; string c = l.getCountry(); if (!JRT_English.Is(l)) { var e = JRT_Locales.Row(l, "currency"); _intlCurrencySymbol = e[21] ?? throw JRT.Trap("currency of " + l); _currencySymbol = e[22]; _currencyInitialized = true; return; }
