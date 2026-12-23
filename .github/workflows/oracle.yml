@@ -50,6 +50,7 @@ jobs:
               --mode hybrid \
               --per-direction $PER_DIR \
               --exec-per-direction $EXEC_DIR \
+              --data-per-direction $EXEC_DIR \
               --workers 4 \
               --output ci-results/oracle-report.json \
               --summary-md ci-results/oracle-summary.md \

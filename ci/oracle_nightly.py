@@ -81,6 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--directions", default=None, help="Comma-separated src-dst list (default: all 56)")
     parser.add_argument("--per-direction", type=int, default=10000)
     parser.add_argument("--exec-per-direction", type=int, default=50)
+    parser.add_argument("--data-per-direction", type=int, default=0, help="Programs over text, lists, maps and objects to compile and run")
     parser.add_argument("--mode", choices=("lir", "exec", "hybrid"), default="hybrid")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--complexity", type=int, default=2)
@@ -123,6 +124,7 @@ def main(argv: list[str] | None = None) -> int:
             mode=dir_mode,
             base_seed=args.seed,
             complexity=args.complexity,
+            data_count=args.data_per_direction if dir_mode != "lir" else 0,
             timeout=args.timeout,
         )
 
@@ -171,6 +173,7 @@ def main(argv: list[str] | None = None) -> int:
         "mode": args.mode,
         "per_direction": args.per_direction,
         "exec_per_direction": args.exec_per_direction,
+        "data_per_direction": args.data_per_direction,
         "toolchains": toolchains,
         "unavailable": unavailable,
         "totals": totals,

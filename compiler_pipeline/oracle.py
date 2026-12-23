@@ -819,6 +819,11 @@ def _sibling_java(javac_path: str | None) -> str | None:
     return str(sib) if sib.is_file() else shutil.which("java")
 
 
+def _framework_csc() -> list[str] | None:
+    from compiler_pipeline.java_csharp import csc
+    return csc() if os.name == "nt" else None
+
+
 def available_toolchains() -> dict[str, bool]:
     """Report which language toolchains are usable in the current environment."""
     node = shutil.which("node")
@@ -835,10 +840,14 @@ def available_toolchains() -> dict[str, bool]:
         "cpp": bool(shutil.which("g++")),
         "java": bool(javac and _sibling_java(javac)),
         "rust": bool(shutil.which("rustc")),
-        "csharp": bool(shutil.which("dotnet")),
+        "csharp": bool(shutil.which("dotnet") or _framework_csc()),
         "javascript": bool(node),
         "typescript": bool(node and tsc),
     }
+
+
+def _utf8() -> dict[str, str]:
+    return {**os.environ, "PYTHONIOENCODING": "utf-8"}   # what the program prints is read as UTF-8
 
 
 def observe_program(code: str, lang: str, *, timeout: int = 15) -> tuple[int, str, str]:
@@ -848,7 +857,7 @@ def observe_program(code: str, lang: str, *, timeout: int = 15) -> tuple[int, st
         if lang == "python":
             p = root / "prog.py"
             p.write_text(code, encoding="utf-8")
-            proc = subprocess.run([sys.executable, str(p)], capture_output=True, text=True, timeout=timeout)
+            proc = subprocess.run([sys.executable, str(p)], capture_output=True, encoding="utf-8", errors="replace", env=_utf8(), timeout=timeout)
             return proc.returncode, proc.stdout, proc.stderr
         if lang in ("c", "cpp"):
             is_cpp = lang == "cpp"
@@ -864,7 +873,7 @@ def observe_program(code: str, lang: str, *, timeout: int = 15) -> tuple[int, st
             built = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
             if built.returncode != 0:
                 raise RuntimeError((built.stdout + built.stderr)[:1200])
-            proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=timeout)
+            proc = subprocess.run([str(exe)], capture_output=True, encoding="utf-8", errors="replace", env=_utf8(), timeout=timeout)
             return proc.returncode, proc.stdout, proc.stderr
         if lang == "java":
             javac = shutil.which("javac")
@@ -873,10 +882,10 @@ def observe_program(code: str, lang: str, *, timeout: int = 15) -> tuple[int, st
                 raise RuntimeError("missing javac/java")
             src = root / "Main.java"
             src.write_text(code, encoding="utf-8")
-            built = subprocess.run([javac, str(src)], capture_output=True, text=True, timeout=45)
+            built = subprocess.run([javac, "-encoding", "UTF-8", str(src)], capture_output=True, text=True, timeout=45)
             if built.returncode != 0:
                 raise RuntimeError((built.stdout + built.stderr)[:1200])
-            proc = subprocess.run([java, "-cp", str(root), "Main"], capture_output=True, text=True, timeout=timeout)
+            proc = subprocess.run([java, "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-cp", str(root), "Main"], capture_output=True, encoding="utf-8", errors="replace", env=_utf8(), timeout=timeout)
             return proc.returncode, proc.stdout, proc.stderr
         if lang == "rust":
             src = root / "main.rs"
@@ -886,7 +895,15 @@ def observe_program(code: str, lang: str, *, timeout: int = 15) -> tuple[int, st
                                    capture_output=True, text=True, timeout=60)
             if built.returncode != 0:
                 raise RuntimeError((built.stdout + built.stderr)[:1200])
-            proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=timeout)
+            proc = subprocess.run([str(exe)], capture_output=True, encoding="utf-8", errors="replace", env=_utf8(), timeout=timeout)
+            return proc.returncode, proc.stdout, proc.stderr
+        if lang == "csharp" and (csc := _framework_csc()):   # much faster than a project build
+            src, exe = root / "prog.cs", root / "prog.exe"
+            src.write_text(code, encoding="utf-8-sig")
+            built = subprocess.run([*csc, "-nologo", "-langversion:latest", f"-out:{exe}", str(src)], capture_output=True, text=True, errors="replace", timeout=60)
+            if built.returncode != 0:
+                raise RuntimeError((built.stdout + built.stderr)[:1200])
+            proc = subprocess.run([str(exe)], capture_output=True, encoding="utf-8", errors="replace", env=_utf8(), timeout=timeout)
             return proc.returncode, proc.stdout, proc.stderr
         if lang == "csharp":
             from dotnet import PROJECT_FILE, PROJECT_TEXT
@@ -899,7 +916,7 @@ def observe_program(code: str, lang: str, *, timeout: int = 15) -> tuple[int, st
             if built.returncode != 0:
                 raise RuntimeError((built.stdout + built.stderr).decode(errors="replace")[:1200])
             proc = subprocess.run(["dotnet", "out/UniversalMigrator.dll"], cwd=root,
-                                  capture_output=True, text=True, timeout=timeout)
+                                  capture_output=True, encoding="utf-8", errors="replace", env=_utf8(), timeout=timeout)
             return proc.returncode, proc.stdout, proc.stderr
         if lang == "javascript":
             node = shutil.which("node")
@@ -907,7 +924,7 @@ def observe_program(code: str, lang: str, *, timeout: int = 15) -> tuple[int, st
                 raise RuntimeError("missing node")
             src = root / "app.mjs"
             src.write_text(code, encoding="utf-8")
-            proc = subprocess.run([node, str(src)], capture_output=True, text=True, timeout=timeout)
+            proc = subprocess.run([node, str(src)], capture_output=True, encoding="utf-8", errors="replace", env=_utf8(), timeout=timeout)
             return proc.returncode, proc.stdout, proc.stderr
         if lang == "typescript":
             node = shutil.which("node")
@@ -923,7 +940,7 @@ def observe_program(code: str, lang: str, *, timeout: int = 15) -> tuple[int, st
             )
             if built.returncode != 0:
                 raise RuntimeError((built.stdout + built.stderr)[:1200])
-            proc = subprocess.run([node, str(src.with_suffix(".js"))], capture_output=True, text=True, timeout=timeout)
+            proc = subprocess.run([node, str(src.with_suffix(".js"))], capture_output=True, encoding="utf-8", errors="replace", env=_utf8(), timeout=timeout)
             return proc.returncode, proc.stdout, proc.stderr
     raise ValueError(f"unsupported language: {lang!r}")
 
@@ -1046,11 +1063,17 @@ def run_direction_oracle(
     mode: str = "lir",
     base_seed: int = 1,
     complexity: int = 2,
+    data_count: int = 0,
     max_shrink_cases: int = 5,
     max_shrink_steps: int = 120,
     timeout: int = 15,
 ) -> dict[str, Any]:
-    """Run differential fuzzing for one direction and return fixed-denominator metrics."""
+    """Run differential fuzzing for one direction and return fixed-denominator metrics.
+
+    ``data_count`` programs over text, lists, maps and objects are compiled and run as well (see oracle_data; C has none).
+    """
+    from compiler_pipeline import oracle_data
+
     if src not in ALL_LANGS or dst not in ALL_LANGS or src == dst:
         raise ValueError(f"invalid direction: {src!r} -> {dst!r}")
     if mode not in ("lir", "exec", "hybrid"):
@@ -1077,8 +1100,13 @@ def run_direction_oracle(
     mismatches: list[dict[str, Any]] = []
     seen_shrink = 0
 
-    def record_result(prog: OracleProgram, seed: int, res: dict[str, Any], checker: Callable[[str], dict[str, Any]], label: str) -> None:
+    def record_result(prog: Any, seed: int, res: dict[str, Any], checker: Callable[[str], dict[str, Any]], label: str) -> None:
         nonlocal seen_shrink
+        data = isinstance(prog, oracle_data.DataProgram)
+
+        def spell(p: Any) -> str:
+            return oracle_data.render(p) if data else render_program(p, src)
+
         st = res["status"]
         stats["generated"] += 1
         if st == "baseline_failed":
@@ -1096,11 +1124,14 @@ def run_direction_oracle(
         stats[st] += 1
         if seen_shrink < max_shrink_cases:
             seen_shrink += 1
-            def pred(cand: OracleProgram) -> bool:
-                cr = checker(render_program(cand, src))
+            def pred(cand: Any) -> bool:
+                cr = checker(spell(cand))
                 return cr["status"] == st
-            shrunk_prog, shrink_steps = shrink_program(prog, src, pred, max_steps=max_shrink_steps)
-            shrunk_src = render_program(shrunk_prog, src)
+            if data:
+                shrunk_prog, shrink_steps = oracle_data.shrink(prog, pred, max_steps=max_shrink_steps), max_shrink_steps
+            else:
+                shrunk_prog, shrink_steps = shrink_program(prog, src, pred, max_steps=max_shrink_steps)
+            shrunk_src = spell(shrunk_prog)
             shrunk_res = checker(shrunk_src)
             entry = _stability_entry(src, dst, shrunk_src, shrunk_res.get("expected", res.get("expected", [0, "", ""])), seed)
             mismatches.append({
@@ -1128,6 +1159,10 @@ def run_direction_oracle(
             source = render_program(prog, src)
             res = _check_exec_once(source, src, dst, timeout=timeout)
             record_result(prog, seed, res, lambda s: _check_exec_once(s, src, dst, timeout=timeout), "exec")
+    for seed in range(base_seed, base_seed + data_count) if src in oracle_data.SOURCES and mode != "lir" else ():
+        program = oracle_data.generate(seed, src)
+        res = _check_exec_once(oracle_data.render(program), src, dst, timeout=timeout)
+        record_result(program, seed, res, lambda s: _check_exec_once(s, src, dst, timeout=timeout), "data")
 
     elapsed = max(1e-6, time.monotonic() - t0)
     acc = stats["accepted"]
