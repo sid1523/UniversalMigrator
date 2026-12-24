@@ -70,6 +70,15 @@ class StranglePlan(unittest.TestCase):
         gate = self.steps('csharp')['core']['verification_gate']
         self.assertEqual((gate['coverage'], gate['commands']), ('direct', [['mvn', '-o', '-pl', 'core', '-am', 'test']]))
 
+    def test_suite_propagates_through_an_untested_intermediate_module(self):
+        self.maven(dependency('middle'))
+        self.write({'middle/pom.xml': POM.format(parent='', name='middle', body=dependency('core'))})
+        steps = self.steps('csharp')
+        for module in ('middle', 'core'):
+            gate = steps[module]['verification_gate']
+            self.assertEqual(gate['covering_steps'], [steps['app']['step']])
+            self.assertEqual(gate['coverage'], 'through-dependents')
+
     def test_unsupported_pair_has_no_route(self):
         self.maven(dependency('core'))
         for step in self.steps('rust').values():

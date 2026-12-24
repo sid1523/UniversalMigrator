@@ -52,7 +52,7 @@ was frozen before this holdout run.
 
 The raw corpus reports retain the rejected file or source scope, source and
 target languages, pipeline stage, and diagnostic for every direction.
-[The capability dependency graph](portable-capability-gaps.json) describes
+[The capability dependency graph](../universal_migrator/data/portable-capability-gaps.json) describes
 additional downstream requirements observed by inspecting representative
 unchanged sources. The capabilities still needed include scoped production
 entry selection, resolved native and managed dependency graphs, portable

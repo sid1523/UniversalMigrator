@@ -2,26 +2,15 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 import sys
+from collections import defaultdict
+from pathlib import Path
 
 from migration_io import json_bytes, write_new_file
 from repository_engine.engine import analyze
 from repository_engine.inventory import Limits
 from repository_engine.schedule import schedule
 from repository_engine.suite import discover_suite_commands
-
-
-def _target_paths(targets: list[str]) -> list[str]:
-    paths: list[str] = []
-    for raw in targets:
-        s = raw.strip().lower()
-        if s.startswith("target:"):
-            s = s[7:]
-        s = s.split("#", 1)[0].strip()
-        paths.append(s)
-    return paths
-
 
 _MANIFEST_LANGUAGES = (
     ((".csproj", ".sln", ".slnx"), "csharp"),
@@ -48,23 +37,19 @@ _ROUTES = {
 }
 
 
-def _language(graph, target: str) -> str | None:
+def _language(graph, target: str, sources: set[str]) -> str | None:
     """The language of a target: what the build model says, else its sources, else its manifest."""
     declared = str(graph.nodes[target].get("language") or "").lower()
     declared = _LANGUAGE_NAMES.get(declared, declared)
     if declared in {name for _, name in _MANIFEST_LANGUAGES}:
         return declared
-    sources = {
-        graph.nodes[e.target].get("language")
-        for e in graph.edges
-        if e.source == target and graph.nodes[e.target]["kind"] == "file" and graph.nodes[e.target].get("role") != "build"
-    } - {None}
     if len(sources) == 1:
-        return _LANGUAGE_NAMES.get(str(next(iter(sources))).lower(), str(next(iter(sources))).lower())
-    for path in _target_paths([target]):
-        for endings, name in _MANIFEST_LANGUAGES:
-            if path.endswith(endings):
-                return name
+        language = next(iter(sources)).lower()
+        return _LANGUAGE_NAMES.get(language, language)
+    path = target.strip().lower().removeprefix("target:").partition("#")[0].strip()
+    for endings, name in _MANIFEST_LANGUAGES:
+        if path.endswith(endings):
+            return name
     return "python" if target.lower().startswith("module:") else None
 
 
@@ -85,17 +70,24 @@ def _suggest_route(languages: set[str | None], target_language: str) -> tuple[st
     return (" + ".join(sorted(routes)) if routes and not missing else None), missing
 
 
-def _project_of(graph) -> dict[str, dict]:
-    """The project node that declares each target."""
-    return {
-        e.target: graph.nodes[e.source]
-        for e in sorted(graph.edges, key=lambda e: (e.source, e.target, e.kind))
-        if e.kind == "declares" and graph.nodes[e.source]["kind"] == "project" and graph.nodes[e.target]["kind"] == "target"
-    }
+def _target_metadata(graph):
+    owners = {}
+    sources = defaultdict(set)
+    for edge in graph.edges:
+        src, dst = graph.nodes[edge.source], graph.nodes[edge.target]
+        if edge.kind == "declares" and src["kind"] == "project" and dst["kind"] == "target":
+            # Preserve the last declaration in canonical source order.
+            owners[edge.target] = max(edge.source, owners.get(edge.target, ""))
+        if src["kind"] == "target" and dst["kind"] == "file" and dst.get("role") != "build" and dst.get("language"):
+            sources[edge.source].add(dst["language"])
+    return {t: graph.nodes[p].get("root") or "." for t, p in owners.items()}, sources
 
 
-def _inside(path: str, directory: str) -> bool:
-    return directory in ("", ".") or path == directory or path.startswith(directory + "/")
+def _ancestors(directory):
+    while directory and directory != ".":
+        yield directory
+        directory = directory.rpartition("/")[0]
+    yield "."
 
 
 def _suites(root: Path, graph) -> list[dict[str, object]]:
@@ -104,7 +96,7 @@ def _suites(root: Path, graph) -> list[dict[str, object]]:
     found = []
     for directory in sorted(roots):
         folder = root / directory
-        if folder.is_dir() and root in (folder.resolve(), *folder.resolve().parents):
+        if folder.is_dir() and folder.resolve().is_relative_to(root):
             for candidate in discover_suite_commands(folder)["candidates"]:
                 manifest = candidate["manifest"] if directory == "." else f"{directory}/{candidate['manifest']}"
                 found.append({**candidate, "directory": directory, "manifest": manifest})
@@ -114,13 +106,14 @@ def _suites(root: Path, graph) -> list[dict[str, object]]:
 _SUITE_LANGUAGES = {"python": {"python"}, "rust": {"rust"}, "c-cpp": {"c", "cpp"}, "java": {"java"}, "csharp": {"csharp"}}
 
 
-def _bind(directory: str, languages: set[str | None], suites: list[dict[str, object]]) -> dict[str, object] | None:
+def _bind(directory: str, languages: set[str | None], suites: dict[str, list]) -> dict[str, object] | None:
     """The closest test command whose ecosystem and directory cover a component.
 
     A multi-module build is run from its outermost directory, narrowed to the module,
     because a module on its own may not see its siblings.
     """
-    usable = [s for s in suites if _SUITE_LANGUAGES[s["ecosystem"]] & languages and _inside(directory, s["directory"])]
+    usable = [s for folder in _ancestors(directory) for s in suites.get(folder, ())
+              if _SUITE_LANGUAGES[s["ecosystem"]] & languages]
     if not usable:
         return None
     nearest = max(usable, key=lambda s: (len(s["directory"]) if s["directory"] != "." else 0, s["id"]))
@@ -133,14 +126,14 @@ def _bind(directory: str, languages: set[str | None], suites: list[dict[str, obj
     return nearest
 
 
-def _has_tests(graph, directory: str, nested: set[str]) -> bool:
-    """Whether test sources lie in this project and not in a project nested below it."""
-    inner = [n for n in nested if n != directory and _inside(n, directory)]
-    return any(
-        node["kind"] == "file" and node.get("role") == "test" and node.get("language")
-        and _inside(node["path"], directory) and not any(_inside(node["path"], n) for n in inner)
+def _tested_roots(graph, roots):
+    """Assign each test source only to its innermost project."""
+    roots = roots | {"."}
+    return {
+        next(p for p in _ancestors(node["path"].rpartition("/")[0]) if p in roots)
         for node in graph.nodes.values()
-    )
+        if node["kind"] == "file" and node.get("role") == "test" and node.get("language")
+    }
 
 
 def build_strangle_plan(root: Path, *, target_language: str = "rust") -> dict[str, object]:
@@ -149,8 +142,11 @@ def build_strangle_plan(root: Path, *, target_language: str = "rust") -> dict[st
     graph = analyze(root_path, limits=Limits())
     sched = schedule(graph)
     suites = _suites(root_path, graph)
-    owners = _project_of(graph)
-    project_roots = {str(p.get("root") or ".") for p in owners.values()}
+    suites_by_root = defaultdict(list)
+    for suite in suites:
+        suites_by_root[suite["directory"]].append(suite)
+    owners, sources = _target_metadata(graph)
+    tested = _tested_roots(graph, set(owners.values()))
 
     comp_to_step: dict[int, int] = {}
     for idx, comp in enumerate(sched["components"], start=1):
@@ -162,12 +158,12 @@ def build_strangle_plan(root: Path, *, target_language: str = "rust") -> dict[st
         targets = comp["targets"]
         blockers = comp["blockers"]
         deps = [comp_to_step[c] for c in comp["requires_components"] if c in comp_to_step]
-        languages = {_language(graph, t) for t in targets}
+        languages = {_language(graph, t, sources.get(t, set())) for t in targets}
         route, missing = _suggest_route(languages, target_language)
         bound = []
-        for directory in sorted({str(owners[t].get("root") or ".") if t in owners else "." for t in targets}):
-            suite = _bind(directory, languages, suites)
-            if suite is not None and _has_tests(graph, directory, project_roots) and suite not in bound:
+        for directory in sorted({owners.get(t, ".") for t in targets} & tested):
+            suite = _bind(directory, languages, suites_by_root)
+            if suite is not None and suite not in bound:
                 bound.append(suite)
         direct[idx] = bound
         steps.append({
@@ -182,13 +178,17 @@ def build_strangle_plan(root: Path, *, target_language: str = "rust") -> dict[st
             "route_available": route is not None,
         })
 
-    dependents: dict[int, set[int]] = {step["step"]: set() for step in steps}
-    for step in reversed(steps):   # dependents always come later, so their own dependents are complete
-        for needed in step["depends_on_steps"]:
-            dependents[needed] |= {step["step"]} | dependents[step["step"]]
+    # Schedule dependencies already contain the transitive closure. Only
+    # tested dependents can supply a verification gate for an untested step.
+    dependents = defaultdict(list)
+    for step in steps:
+        if direct[step["step"]]:
+            for needed in step["depends_on_steps"]:
+                if not direct[needed]:
+                    dependents[needed].append(step["step"])
     for step in steps:
         own = direct[step["step"]]
-        through = sorted(d for d in dependents[step["step"]] if direct[d]) if not own else []
+        through = dependents.get(step["step"], [])
         chosen = list(own)
         for later in through:
             chosen += [s for s in direct[later] if s not in chosen]

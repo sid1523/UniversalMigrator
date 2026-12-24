@@ -248,7 +248,7 @@ class UIRRealWorldRegressions(unittest.TestCase):
             "}\n"
         )
         parse_to_uir(src, "csharp")  # the syntax is understood
-        with self.assertRaisesRegex(ValueError, "not translated: \?\. near line 13"):
+        with self.assertRaisesRegex(ValueError, r"not translated: \?\. near line 13"):
             migrate_source(src, "csharp", "python", use_cache=False)
 
     def test_cpp_templates_packs_if_constexpr_and_parenthesized_calls(self):

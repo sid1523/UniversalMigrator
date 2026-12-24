@@ -7,6 +7,7 @@ be confused with a source-language equivalence proof.
 from __future__ import annotations
 import copy
 import re
+from importlib import import_module
 from string import Formatter
 from types import MethodType
 from typing import Any, Mapping, Sequence
@@ -638,19 +639,7 @@ _ADAPTER_INSTANCES: dict[str, Adapter] = {}
 def bind_native_adapter(module_globals, catalog_module, error_type):
     """Populate a native adapter module's public globals from a catalog module."""
     values = {attr: getattr(catalog_module, attr) for attr in _CATALOG_ATTRS}
-    adapter = NativeAdapter(
-        error_type,
-        language=values['LANGUAGE'],
-        standard=values['STANDARD'],
-        types=values['TYPES'],
-        type_aliases=values['TYPE_ALIASES'],
-        generic_aliases=values['GENERIC_ALIASES'],
-        profile_aliases=values['PROFILE_ALIASES'],
-        operations=values['OPERATIONS'],
-        modules=values['MODULES'],
-        semantics=values['SEMANTICS'],
-        keywords=values['KEYWORDS'],
-    )
+    adapter = NativeAdapter(error_type, **{key.lower(): value for key, value in values.items()})
     module_globals.update(values)
     module_globals['_adapter'] = adapter
     module_globals['SEMANTIC_IR_VERSION'] = semantic.IR_VERSION
@@ -664,26 +653,27 @@ def get_adapter(language: str) -> Adapter:
     cached = _ADAPTER_INSTANCES.get(language)
     if cached is not None:
         return cached
-    from importlib import import_module
     if language not in ('python', 'c', 'cpp', 'java', 'rust', 'csharp'):
         raise ValueError(f'unsupported adapter language: {language!r}')
-    mod = import_module(f'adapter_catalogs.{language}')
-    cls = NativeAdapter if language in ('c', 'cpp', 'rust') else Adapter
-    inst = cls(
-        ValueError,
-        language=mod.LANGUAGE,
-        standard=mod.STANDARD,
-        types=mod.TYPES,
-        type_aliases=mod.TYPE_ALIASES,
-        generic_aliases=mod.GENERIC_ALIASES,
-        profile_aliases=mod.PROFILE_ALIASES,
-        operations=mod.OPERATIONS,
-        modules=mod.MODULES,
-        semantics=mod.SEMANTICS,
-        keywords=mod.KEYWORDS,
-    )
+    prefix = f'{__package__}.' if __package__ else ''
+    if language in ('c', 'cpp', 'rust'):
+        # MigrationError is a ValueError subclass specific to each public module.
+        return import_module(f'{prefix}{language}_adapter')._adapter
+    mod = import_module(f'{prefix}adapter_catalogs.{language}')
+    inst = Adapter(ValueError, **{key.lower(): getattr(mod, key) for key in _CATALOG_ATTRS})
     _ADAPTER_INSTANCES[language] = inst
     return inst
+
+
+def install_native_adapter(namespace, language):
+    """Keep the standalone modules and command lines backed by one implementation."""
+    package = namespace.get('__package__')
+    catalog = import_module(f'.adapter_catalogs.{language}' if package else f'adapter_catalogs.{language}', package)
+    namespace.update(Adapter=Adapter, SCHEMA_VERSION=SCHEMA_VERSION, semantic=semantic,
+                     _catalog=catalog, bind_native_adapter=bind_native_adapter)
+    adapter = bind_native_adapter(namespace, catalog, namespace['MigrationError'])
+    if namespace['__name__'] == '__main__':
+        _adapter_cli(adapter, namespace['__doc__'])
 
 
 def _adapter_cli(adapter, description):
