@@ -10,6 +10,14 @@ from compiler_pipeline import fuzzing, ir_verify, lir, oracle
 
 
 class OracleFuzzingTests(unittest.TestCase):
+    def test_observer_uses_a_disposable_working_directory(self):
+        source = 'from pathlib import Path\nimport sys\nprint(Path.cwd())\nprint(sys.stdin.read() == "")'
+        code, output, _ = oracle.observe_program(source, "python")
+        self.assertEqual(code, 0)
+        directory, value = output.splitlines()
+        self.assertEqual(value, "True")
+        self.assertFalse(Path(directory).exists())
+
     def test_generator_deterministic_and_compilable_across_languages(self):
         p1 = oracle.generate_program(42, "python", complexity=2)
         p2 = oracle.generate_program(42, "python", complexity=2)

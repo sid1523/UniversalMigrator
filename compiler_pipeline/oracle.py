@@ -4,15 +4,13 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import hashlib
 import json
-import os
 from pathlib import Path
 import random
-import shutil
 import subprocess
-import sys
-from tempfile import TemporaryDirectory
 import time
 from typing import Any, Callable
+
+from .oracle_tools import available_toolchains as available_toolchains, observe_program
 
 ALL_LANGS = ("python", "c", "cpp", "java", "rust", "csharp", "javascript", "typescript")
 _CMP_OPS = ("==", "!=", "<", "<=", ">", ">=")
@@ -25,91 +23,91 @@ _SAFE_SHIFTS = (0, 1, 2, 3)
 # Typed UB-Free Oracle Program AST
 # ---------------------------------------------------------------------------
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OExpr:
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OInt(OExpr):
     value: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OVar(OExpr):
     name: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OBool(OExpr):
     value: bool
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OUnary(OExpr):
     op: str  # "-", "!"
     operand: OExpr
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OBinary(OExpr):
     op: str  # "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "&&", "||", cmp
     left: OExpr
     right: OExpr
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OTernary(OExpr):
     cond: OExpr
     then_expr: OExpr
     else_expr: OExpr
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OCall(OExpr):
     callee: str
     args: tuple[OExpr, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OStmt:
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ODecl(OStmt):
     name: str
     value: OExpr
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OAssign(OStmt):
     name: str
     value: OExpr
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OAugAssign(OStmt):
     name: str
     op: str  # "+", "-", "*"
     value: OExpr
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OIf(OStmt):
     cond: OExpr
     then_body: tuple[OStmt, ...]
     else_body: tuple[OStmt, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OWhile(OStmt):
     counter: str
     limit: int
     body: tuple[OStmt, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OForRange(OStmt):
     var: str
     start: int
@@ -118,22 +116,22 @@ class OForRange(OStmt):
     body: tuple[OStmt, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OBreak(OStmt):
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OContinue(OStmt):
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OPrint(OStmt):
     value: OExpr
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OracleFunc:
     name: str
     params: tuple[str, ...]
@@ -141,7 +139,7 @@ class OracleFunc:
     ret: OExpr
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OracleProgram:
     funcs: tuple[OracleFunc, ...]
     main_stmts: tuple[OStmt, ...]
@@ -805,144 +803,6 @@ def shrink_program(
             if improved or steps >= max_steps:
                 break
     return best, steps
-
-
-# ---------------------------------------------------------------------------
-# Toolchain Execution (All 8 Frozen Languages, Sibling JDK Java Resolution)
-# ---------------------------------------------------------------------------
-
-def _sibling_java(javac_path: str | None) -> str | None:
-    if not javac_path:
-        return shutil.which("java")
-    jp = Path(javac_path)
-    sib = jp.with_name("java.exe" if jp.suffix.lower() == ".exe" else "java")
-    return str(sib) if sib.is_file() else shutil.which("java")
-
-
-def _framework_csc() -> list[str] | None:
-    from compiler_pipeline.java_csharp import csc
-    return csc() if os.name == "nt" else None
-
-
-def available_toolchains() -> dict[str, bool]:
-    """Report which language toolchains are usable in the current environment."""
-    node = shutil.which("node")
-    tsc = None
-    try:
-        from universal_migrator.uir.frontends.ecma import typescript_path
-        tsc = typescript_path().with_name("tsc.js")
-    except Exception:
-        tsc = None
-    javac = shutil.which("javac")
-    return {
-        "python": True,
-        "c": bool(shutil.which("gcc")),
-        "cpp": bool(shutil.which("g++")),
-        "java": bool(javac and _sibling_java(javac)),
-        "rust": bool(shutil.which("rustc")),
-        "csharp": bool(shutil.which("dotnet") or _framework_csc()),
-        "javascript": bool(node),
-        "typescript": bool(node and tsc),
-    }
-
-
-def _utf8() -> dict[str, str]:
-    return {**os.environ, "PYTHONIOENCODING": "utf-8"}   # what the program prints is read as UTF-8
-
-
-def observe_program(code: str, lang: str, *, timeout: int = 15) -> tuple[int, str, str]:
-    """Compile (if needed) and execute source code, returning (exit_code, stdout, stderr)."""
-    with TemporaryDirectory() as directory:
-        root = Path(directory)
-        if lang == "python":
-            p = root / "prog.py"
-            p.write_text(code, encoding="utf-8")
-            proc = subprocess.run([sys.executable, str(p)], capture_output=True, encoding="utf-8", errors="replace", env=_utf8(), timeout=timeout)
-            return proc.returncode, proc.stdout, proc.stderr
-        if lang in ("c", "cpp"):
-            is_cpp = lang == "cpp"
-            src = root / ("prog.cpp" if is_cpp else "prog.c")
-            exe = root / ("prog.exe" if os.name == "nt" else "prog")
-            src.write_text(code, encoding="utf-8")
-            compiler = shutil.which("g++" if is_cpp else "gcc")
-            if not compiler:
-                raise RuntimeError(f"missing compiler for {lang}")
-            cmd = [compiler, "-std=c++17" if is_cpp else "-std=c11", str(src), "-o", str(exe)]
-            if not is_cpp:
-                cmd.append("-lm")
-            built = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
-            if built.returncode != 0:
-                raise RuntimeError((built.stdout + built.stderr)[:1200])
-            proc = subprocess.run([str(exe)], capture_output=True, encoding="utf-8", errors="replace", env=_utf8(), timeout=timeout)
-            return proc.returncode, proc.stdout, proc.stderr
-        if lang == "java":
-            javac = shutil.which("javac")
-            java = _sibling_java(javac)
-            if not javac or not java:
-                raise RuntimeError("missing javac/java")
-            src = root / "Main.java"
-            src.write_text(code, encoding="utf-8")
-            built = subprocess.run([javac, "-encoding", "UTF-8", str(src)], capture_output=True, text=True, timeout=45)
-            if built.returncode != 0:
-                raise RuntimeError((built.stdout + built.stderr)[:1200])
-            proc = subprocess.run([java, "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-cp", str(root), "Main"], capture_output=True, encoding="utf-8", errors="replace", env=_utf8(), timeout=timeout)
-            return proc.returncode, proc.stdout, proc.stderr
-        if lang == "rust":
-            src = root / "main.rs"
-            exe = root / ("app.exe" if os.name == "nt" else "app")
-            src.write_text(code, encoding="utf-8")
-            built = subprocess.run(["rustc", "--edition=2021", str(src), "-o", str(exe)],
-                                   capture_output=True, text=True, timeout=60)
-            if built.returncode != 0:
-                raise RuntimeError((built.stdout + built.stderr)[:1200])
-            proc = subprocess.run([str(exe)], capture_output=True, encoding="utf-8", errors="replace", env=_utf8(), timeout=timeout)
-            return proc.returncode, proc.stdout, proc.stderr
-        if lang == "csharp" and (csc := _framework_csc()):   # much faster than a project build
-            src, exe = root / "prog.cs", root / "prog.exe"
-            src.write_text(code, encoding="utf-8-sig")
-            built = subprocess.run([*csc, "-nologo", "-langversion:latest", f"-out:{exe}", str(src)], capture_output=True, text=True, errors="replace", timeout=60)
-            if built.returncode != 0:
-                raise RuntimeError((built.stdout + built.stderr)[:1200])
-            proc = subprocess.run([str(exe)], capture_output=True, encoding="utf-8", errors="replace", env=_utf8(), timeout=timeout)
-            return proc.returncode, proc.stdout, proc.stderr
-        if lang == "csharp":
-            from dotnet import PROJECT_FILE, PROJECT_TEXT
-            (root / PROJECT_FILE).write_text(PROJECT_TEXT, encoding="utf-8")
-            (root / "Program.cs").write_text(code, encoding="utf-8")
-            built = subprocess.run(
-                ["dotnet", "build", PROJECT_FILE, "--nologo", "-o", "out", "-p:NuGetAudit=false"],
-                cwd=root, capture_output=True, timeout=90,
-            )
-            if built.returncode != 0:
-                raise RuntimeError((built.stdout + built.stderr).decode(errors="replace")[:1200])
-            proc = subprocess.run(["dotnet", "out/UniversalMigrator.dll"], cwd=root,
-                                  capture_output=True, encoding="utf-8", errors="replace", env=_utf8(), timeout=timeout)
-            return proc.returncode, proc.stdout, proc.stderr
-        if lang == "javascript":
-            node = shutil.which("node")
-            if not node:
-                raise RuntimeError("missing node")
-            src = root / "app.mjs"
-            src.write_text(code, encoding="utf-8")
-            proc = subprocess.run([node, str(src)], capture_output=True, encoding="utf-8", errors="replace", env=_utf8(), timeout=timeout)
-            return proc.returncode, proc.stdout, proc.stderr
-        if lang == "typescript":
-            node = shutil.which("node")
-            from universal_migrator.uir.frontends.ecma import typescript_path
-            tsc = typescript_path().with_name("tsc.js")
-            if not node:
-                raise RuntimeError("missing node")
-            src = root / "app.ts"
-            src.write_text(code, encoding="utf-8")
-            built = subprocess.run(
-                [node, str(tsc), "--strict", "--target", "es2020", "--skipLibCheck", "--module", "commonjs", str(src)],
-                capture_output=True, text=True, timeout=45,
-            )
-            if built.returncode != 0:
-                raise RuntimeError((built.stdout + built.stderr)[:1200])
-            proc = subprocess.run([node, str(src.with_suffix(".js"))], capture_output=True, encoding="utf-8", errors="replace", env=_utf8(), timeout=timeout)
-            return proc.returncode, proc.stdout, proc.stderr
-    raise ValueError(f"unsupported language: {lang!r}")
 
 
 # ---------------------------------------------------------------------------

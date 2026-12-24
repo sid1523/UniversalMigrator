@@ -42,7 +42,7 @@ def run(code, target, root):
     else:
         source = root / ("app.ts" if target == "typescript" else "app.mjs")
         source.write_text(code, encoding="utf-8")
-        cmd = ([NODE, str(TSC), "--strict", "--target", "es2020", "--skipLibCheck",
+        cmd = ([NODE, str(TSC), "--strict", "--target", "es2020", "--typeRoots", "./empty", "--skipLibCheck",
                 "--module", "commonjs", str(source)] if target == "typescript" else None)
         program = [NODE, str(source.with_suffix(".js") if cmd else source)]
     if cmd:

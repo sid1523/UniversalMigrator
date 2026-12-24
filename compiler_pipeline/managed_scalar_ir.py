@@ -1,5 +1,8 @@
 """Normalized scalar statements and expressions consumed by strict managed emission."""
 
+from subprocess import TimeoutExpired
+
+from frontend import Unsupported
 from java_scalar import ClosedProgram, Value
 
 
@@ -14,6 +17,74 @@ _BINARY = {
 
 
 class ScalarLowering(ClosedProgram):
+    def to_lir(self):
+        from .lir import from_managed_scalar_ast
+
+        # The builder validates the finished module. Reuse it for every target.
+        if self._source_lir is None:
+            self._source_lir = from_managed_scalar_ast(
+                self.normalized_block, language=self.language, func_name='__main__')
+        return self._source_lir
+
+    def verified_target(self, target):
+        from .ir_verify import verify_lir_transformation
+        from .lir import contract_for_language, lower_lir_for_target
+        from .memory_model import verify_memory_equivalence
+
+        if target in self._verified:
+            return self._verified[target]
+        source = self.to_lir()
+        lowered = lower_lir_for_target(source, contract_for_language(target))
+        memory = verify_memory_equivalence(source, lowered)
+        if memory['status'] != 'EQUIVALENT':
+            raise Unsupported('LIR_MEMORY_VERIFICATION_FAILED: ' + memory['status'])
+        result = verify_lir_transformation(source, lowered, use_smt=False, finite_limit=64)
+        if result['status'] in ('MISMATCH', 'COUNTEREXAMPLE', 'UNSOUND_LOWERING'):
+            raise Unsupported('LIR_VERIFICATION_FAILED: ' + result['status'])
+        self._verified[target] = lowered
+        return lowered
+
+    def program(self, tree):
+        self.normalized_block = self.extract_block(tree)
+        self._source_lir = None
+        self._verified = {}
+        self.block(self.normalized_block)
+        if self.language == 'csharp':
+            self.verified_target('python')
+            return self.render().replace('# Java fixed-width integer semantics', '# Fixed-width integer semantics', 1)
+        return self.render()
+
+    @classmethod
+    def _process(cls, source, finish):
+        try:
+            lowering = cls()
+            rendered = lowering.program(cls.attribute(source)['tree'])
+            return finish(lowering, rendered)
+        except TimeoutExpired as error:
+            raise Unsupported(f'{cls.language.upper()}_FRONTEND_TIMEOUT: {cls.compiler} attribution exceeded its time limit') from error
+        except RecursionError as error:
+            raise Unsupported(f'STRICT_{cls.language.upper()}_SUBSET_UNSUPPORTED: nesting limit') from error
+
+    @classmethod
+    def lower_to_lir(cls, source):
+        """Attribute and lower a strict scalar program to umig-lir-v1."""
+        return cls._process(source, lambda lowering, _: lowering.to_lir())
+
+    @classmethod
+    def translate_to_target(cls, source, target='python'):
+        """Verify and emit the requested target through LIR."""
+        from .lir_emit import emit_lir
+
+        return cls._process(source, lambda lowering, _: emit_lir(lowering.verified_target(target), target))
+
+    @classmethod
+    def translate(cls, source):
+        """Check the Python lowering before returning the fixed-width implementation."""
+        def checked(lowering, rendered):
+            lowering.verified_target('python')
+            return rendered
+        return cls._process(source, checked)
+
     def width(self, node):
         if node['type'] not in _WIDTH:
             self.fail('unsupported scalar type: ' + node['type'])

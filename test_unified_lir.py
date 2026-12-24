@@ -14,6 +14,24 @@ from universal_migrator.uir.typecheck import infer_types
 
 
 class UnifiedLIRTests(unittest.TestCase):
+    def test_dead_chain_preserves_observed_operands_and_input(self):
+        contract = lir.contract_for_language('java')
+        ty = lir.scalar_type('i32')
+        instructions = [lir.make_inst(str(i), 'binop', ty, [str(i - 1), '0'], {'operator': 'xor'})
+                        for i in range(1, 1501)]
+        instructions.append(lir.make_inst(None, 'print', lir.scalar_type('void'), ['2']))
+        block = {'phis': [], 'instructions': instructions, 'predecessors': [],
+                 'terminator': {'kind': 'return', 'targets': [], 'value': '1'}}
+        fn = {'name': 'demo', 'ir_version': 1, 'parameters': [{'id': '0', 'type': ty}],
+              'return_type': ty, 'contract': contract, 'entry': 'start', 'blocks': {'start': block}}
+        source = lir.make_lir_module('demo', {'demo': fn}, contract)
+        result = lir.optimize_lir(source)
+        kept = result['functions']['demo']['blocks']['start']['instructions']
+        self.assertEqual([i['id'] for i in kept], ['1', '2', None])
+        self.assertEqual(len(instructions), 1501)
+        kept[0]['attrs']['operator'] = 'add'
+        self.assertEqual(lir.lir_semantic_digest(source), source['semantic_digest'])
+
     def test_schema_and_all_language_contracts(self):
         for lang in ('c', 'cpp', 'rust', 'python', 'java', 'csharp', 'javascript', 'typescript'):
             c = lir.contract_for_language(lang)
