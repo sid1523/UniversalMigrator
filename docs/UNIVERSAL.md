@@ -84,7 +84,10 @@ Each frontend lowers a subset of source constructs. Results can differ for dynam
 - A copy of a C, C++ or C# struct that the program then changes is refused for Python, Java and C#, which would share it.
 - A function that changes a list, map or object it is given changes the caller's in every target. For C, C++ and Rust, which copy, a program is refused when it needs two names for one value that changes. The message names both.
 - Library calls are translated from a table for each source language once their types are known. A call that is not in the table is refused by name.
-- Python comprehensions become loops. One inside a conditional expression or after `and`/`or` is refused, as are sets, `sort(key=...)` and decimal places in f-strings.
+- Python comprehensions become loops. One inside a conditional expression or after `and`/`or` is refused, as are sets and `sort(key=...)`. `any` and `all` may run over nested loops.
+- Widths and fixed decimals in formats work from C (`%6d`, `%-5s`, `%10.3f`), Rust (`{:>6}`, `{:.2}`) and Python (`{x:8.2f}`), rounded exactly as the source does. Zero-filled numbers from C to C++ and Rust, and other conversions, are refused.
+- C enums, matrices, structs written with braces and `sizeof a / sizeof a[0]` work. A local pointer to a struct must always point to the same one; others are refused.
+- Python `@property` works for reading. A property with a setter, and a base class whose constructor takes arguments, are refused.
 - An error stops the program in every target, but the message and exit code are the target's own.
 - Positions in text are refused when the program has characters outside ASCII and the two languages count them differently.
 - Integers are 64-bit. A Python integer that outgrows them stops the C, C++, Java, C# and Rust output. Rust source that overflows stops every target, as a debug build does.

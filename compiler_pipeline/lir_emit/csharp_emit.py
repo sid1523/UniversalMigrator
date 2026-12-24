@@ -223,7 +223,7 @@ class CSharpEmitter(BaseUIREmitter):
             lines.append(f"    public static readonly {self.cs_type(c.ty)} {self.id(c.name)} = {cv};")
 
         for s in mod.structs:
-            lines.extend(self.emit_struct(s))
+            lines.extend(self.emit_struct(s, mod.structs, mod.source_lang))
 
         for fn in mod.functions:
             lines.extend(self.emit_func(fn, indent=1, is_static=True))
@@ -240,7 +240,35 @@ class CSharpEmitter(BaseUIREmitter):
             lines.insert(at, "        if (Console.IsOutputRedirected) Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });")
         return "\n".join(lines) + "\n"
 
-    def emit_struct(self, st: UIRStruct) -> list[str]:
+    @staticmethod
+    def _dispatch(st: UIRStruct, structs: list[UIRStruct], lang: str) -> dict[str, str]:
+        """C# calls the method of the subclass only if both say so. C++ does not either, unless its source does."""
+        if lang == "cpp":
+            return {}
+        by_name = {s.name: s for s in structs}
+
+        def above(s):
+            seen = {s.name}
+            while s.base in by_name and s.base not in seen:
+                seen.add(s.base)
+                s = by_name[s.base]
+                yield s
+
+        def shape(m):
+            return [p.ty for p in m.params if p.name not in ("self", "this")], m.return_ty
+
+        words = {}
+        for m in st.methods:
+            if m.is_ctor:
+                continue
+            higher = [o for s in above(st) for o in s.methods if o.name == m.name and not o.is_ctor]
+            lower = any(o.name == m.name for s in structs if st in above(s) for o in s.methods)
+            if any(shape(o) != shape(m) for o in higher):
+                raise ValueError(f"source uses constructs this engine does not model: {st.name}.{m.name} overrides a method that has other types")
+            words[m.name] = "override " if higher else "virtual " if lower else ""
+        return words
+
+    def emit_struct(self, st: UIRStruct, structs: list[UIRStruct] = (), lang: str = "") -> list[str]:
         base = f" : {self.id(st.base)}" if st.base else ""
         lines = [f"    public class {self.id(st.name)}{base} {{"]
         for c in st.constants:
@@ -260,14 +288,15 @@ class CSharpEmitter(BaseUIREmitter):
                 for f in st.fields:
                     lines.append(f"            this.{self.id(f.name)} = _{self.id(f.name)};")
                 lines.append("        }")
+        words = self._dispatch(st, structs, lang)
         for m in st.methods:
-            lines.extend(self.emit_func(m, indent=2, is_static=False, struct_name=st.name))
+            lines.extend(self.emit_func(m, indent=2, is_static=False, struct_name=st.name, dispatch=words.get(m.name, '')))
         for m in st.static_methods:
             lines.extend(self.emit_func(m, indent=2, is_static=True))
         lines.append("    }")
         return lines
 
-    def emit_func(self, fn: UIRFunc, indent: int, is_static: bool = True, struct_name: str = "") -> list[str]:
+    def emit_func(self, fn: UIRFunc, indent: int, is_static: bool = True, struct_name: str = "", dispatch: str = "") -> list[str]:
         pad = "    " * indent
         params = [
             f"{self.cs_type(p.ty)} {self.id(p.name)}"
@@ -277,7 +306,7 @@ class CSharpEmitter(BaseUIREmitter):
         if fn.is_ctor:
             sig = f"public {self.id(struct_name)}({', '.join(params)})"
         else:
-            st_kw = "static " if is_static else ""
+            st_kw = "static " if is_static else dispatch
             sig = f"public {st_kw}{self.cs_type(fn.return_ty)} {self.id(fn.name)}({', '.join(params)})"
         lines = [f"{pad}{sig} {{"]
         lines.extend(self.stmts(fn.body, indent + 1))

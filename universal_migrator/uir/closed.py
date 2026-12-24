@@ -356,6 +356,60 @@ _WIDTHS = {"i8": (-1 << 7, (1 << 7) - 1), "i16": (-1 << 15, (1 << 15) - 1), "i32
            "u8": (0, (1 << 8) - 1), "u16": (0, (1 << 16) - 1), "u32": (0, (1 << 32) - 1), "u64": (0, (1 << 64) - 1)}
 
 
+def _fit(e, ty: N.UIRType):
+    if e is None or not e.ty.is_int or ty.kind not in _WIDTHS or e.ty == ty:
+        return e
+    if isinstance(e, N.Lit) and type(e.value) is int and _WIDTHS[ty.kind][0] <= e.value <= _WIDTHS[ty.kind][1]:
+        return N.Lit(ty, e.value)
+    return N.Cast(e, ty)
+
+
+def _fit_list(e, ty: N.UIRType) -> None:
+    """A list that is written out has the type of the place it goes to, also when it is empty or holds lists."""
+    if not isinstance(e, N.ListLit) or ty.kind != "list" or not ty.params:
+        return
+    inner = ty.params[0]
+    if inner.kind == "list":
+        if any(i.ty.kind != "list" for i in e.items):
+            return
+        for item in e.items:
+            _fit_list(item, inner)
+    elif inner.is_int:
+        if any(not i.ty.is_int for i in e.items):
+            return
+        e.items = [_fit(i, inner) for i in e.items]
+    elif e.items:
+        return
+    e.elem_ty, e.ty = inner, ty
+
+
+def settle_lists(mod: N.UIRModule) -> None:
+    params = {f.name: [p.ty for p in f.params] for f in mod.functions}
+    methods: dict[str, list] = {}
+    for s in mod.structs:
+        for m in [*s.methods, *s.static_methods]:
+            methods.setdefault(s.name if m.is_ctor else m.name, []).append([p.ty for p in m.params if p.name not in ("self", "this")])
+    for part in (mod.constants, mod.structs, mod.functions, mod.main_body):
+        for node in walk(part):
+            if isinstance(node, N.UIRFunc):
+                for back in walk(node.body):
+                    if isinstance(back, N.Return):
+                        _fit_list(back.value, node.return_ty)
+            elif isinstance(node, N.Decl):
+                _fit_list(node.init, node.ty)
+            elif isinstance(node, N.Assign):
+                _fit_list(node.value, node.target.ty)
+            elif isinstance(node, N.Intrinsic) and node.name in ("list_push", "list_set") and len(node.args) > 1 and node.args[0].ty.kind == "list" and node.args[0].ty.params:
+                _fit_list(node.args[-1], node.args[0].ty.params[0])
+            elif isinstance(node, (N.Call, N.MethodCall, N.StaticCall, N.NewStruct)):
+                name = node.callee if isinstance(node, N.Call) else node.struct_name if isinstance(node, N.NewStruct) else node.method
+                known = [params[name]] if isinstance(node, N.Call) and name in params else methods.get(name, [])
+                known = [k for k in known if len(k) == len(node.args)]
+                if known and all(k == known[0] for k in known):
+                    for value, ty in zip(node.args, known[0]):
+                        _fit_list(value, ty)
+
+
 def settle_widths(mod: N.UIRModule, target: str) -> None:
     """Whole numbers get the width of the parameter, list or loop they go to, where the target does not convert by itself."""
     count = 0
@@ -372,12 +426,7 @@ def settle_widths(mod: N.UIRModule, target: str) -> None:
     if target not in ("java", "csharp", "rust"):
         return
 
-    def fit(e, ty: N.UIRType):
-        if e is None or not e.ty.is_int or ty.kind not in _WIDTHS or e.ty == ty:
-            return e
-        if isinstance(e, N.Lit) and type(e.value) is int and _WIDTHS[ty.kind][0] <= e.value <= _WIDTHS[ty.kind][1]:
-            return N.Lit(ty, e.value)
-        return N.Cast(e, ty)
+    fit = _fit
 
     params = {f.name: [p.ty for p in f.params] for f in mod.functions}
     params.update({s.name: [p.ty for p in m.params] for s in mod.structs for m in s.methods if m.is_ctor and sum(x.is_ctor for x in s.methods) == 1})
@@ -925,4 +974,4 @@ def validate_closed(mod: N.UIRModule, target: str) -> None:
         raise ValueError("source uses constructs this engine does not model: " + "; ".join(shown[:12]) + more)
 
 
-__all__ = ["bind_implicit_this", "check_text", "drop_idle_references", "inherited_method_types", "character_names", "map_puts", "narrow_wrapping", "reject_copies", "reject_references", "settle_containers", "settle_fields", "settle_indexes", "settle_operators", "settle_widths", "signed_bytes", "spell_characters", "spell_values", "validate_closed", "walk"]
+__all__ = ["bind_implicit_this", "check_text", "drop_idle_references", "inherited_method_types", "character_names", "map_puts", "narrow_wrapping", "reject_copies", "reject_references", "settle_containers", "settle_fields", "settle_indexes", "settle_lists", "settle_operators", "settle_widths", "signed_bytes", "spell_characters", "spell_values", "validate_closed", "walk"]

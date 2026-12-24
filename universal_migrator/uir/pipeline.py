@@ -105,7 +105,7 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
                 raise ValueError(f"{record['location']} unresolved {record['kind']} {record['source']!r}, "
                                  f"did you mean {record['target']!r}? Use --allow-corrections to opt in")
     from universal_migrator.uir.closed import (
-        bind_implicit_this, check_text, drop_idle_references, inherited_method_types, map_puts, narrow_wrapping, reject_copies, reject_references, settle_containers, settle_fields, settle_indexes, settle_operators, settle_widths, signed_bytes, spell_characters, spell_values, validate_closed,
+        bind_implicit_this, check_text, drop_idle_references, inherited_method_types, map_puts, narrow_wrapping, reject_copies, reject_references, settle_containers, settle_fields, settle_indexes, settle_lists, settle_operators, settle_widths, signed_bytes, spell_characters, spell_values, validate_closed,
     )
 
     from universal_migrator.uir.library import settle_library
@@ -143,6 +143,7 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
     settle_operators(mod, target)   # first, since what it adds is settled too
     settle_containers(mod, target)
     check_whole_numbers(mod, target, loose)
+    settle_lists(mod)
     settle_widths(mod, target)
     drop_idle_references(mod, target)
     from compiler_pipeline.ir_verify import verify_lir_transformation, verify_uir_pipeline

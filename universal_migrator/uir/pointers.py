@@ -77,6 +77,11 @@ def settle_pointers(mod: N.UIRModule) -> None:
     for func in [*mod.functions, *(m for s in mod.structs for m in [*s.methods, *s.static_methods])]:
         _settle(func.body, mod.source_lang)
     _settle(mod.main_body, mod.source_lang)
+    from universal_migrator.uir.closed import walk
+
+    for node in walk([mod.functions, mod.structs, mod.main_body]):
+        if isinstance(node, N.ForRange) and node.var_ty.kind == "struct":
+            _refuse(node.var, "which walks through an array")
 
 
 __all__ = ["settle_pointers"]

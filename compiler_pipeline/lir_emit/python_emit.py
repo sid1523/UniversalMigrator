@@ -617,7 +617,7 @@ class PythonEmitter(BaseUIREmitter):
             if t == T_I32:
                 return f"_um_i32({val})"
             if t == T_I64:
-                return f"_um_i64({val})" if self.source_lang in ("java", "csharp") else f"int({val})"
+                return f"_um_i64({val})" if self.source_lang in ("java", "csharp") or e.expr.ty == T_U64 else f"int({val})"
             if t == T_F64:
                 return f"float({val})"
             if t == T_BOOL:

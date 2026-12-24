@@ -1040,5 +1040,24 @@ class TypeInferencer:
         return expr.ty
 
 
+def _plain_formats(mod: UIRModule) -> None:
+    """``%d`` of a signed number and ``%s`` of a text print the value as it is, so nothing is left to settle there."""
+    from universal_migrator.uir.closed import walk
+
+    same = {"signed": ("i32", "i64"), "unsigned": ("u8", "u16", "u32", "u64"), "text": ("str",)}
+
+    def plain(e):
+        return (isinstance(e, MethodCall) and e.method == "format to" and len(e.args) == 2 and not e.args[0].value
+                and e.receiver.ty.kind in same[e.args[1].value.split()[0]] and (e.args[1].value != "signed 32" or e.receiver.ty.kind == "i32"))
+
+    for part in (mod.structs, mod.functions, mod.main_body):
+        for node in walk(part):
+            if isinstance(node, Print):
+                node.args = [e.receiver if plain(e) else e for e in node.args]
+
+
 def infer_types(mod: UIRModule) -> UIRModule:
-    return TypeInferencer(mod).run()
+    made = TypeInferencer(mod).run()
+    if mod.source_lang in ("c", "cpp"):
+        _plain_formats(made)
+    return made
