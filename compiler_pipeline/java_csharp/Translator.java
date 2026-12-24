@@ -62,7 +62,7 @@ public final class Translator {
         Context context = task.getContext(); JavaCompiler compiler = JavaCompiler.instance(context); compiler.keepComments = true;
         List<JCCompilationUnit> units = new ArrayList<>(); for (var u : task.parse()) units.add((JCCompilationUnit) u);
         task.enter();
-        World w = new World(context, Overrides.load(overrides)); Emitter e = new Emitter(w); w.accepted.addAll(accepted);
+        World w = new World(context, Overrides.load(overrides)); Emitter e = new Emitter(w); w.accepted.addAll(accepted); w.serialIds = new SerialIds(all, cp);
         // Class.forName may say "not found" only for names that neither the JDK nor this program has
         TreeSet<String> compiled = new TreeSet<>(); for (JCCompilationUnit u : units) for (var d : u.defs) if (d instanceof JCClassDecl c && c.sym != null) named(c, compiled);
         Overrides.Section reflect = w.overrides.natives.get("java.lang.Class"); String known = reflect.text.toString().replace("$CLASSES$", cp.isBlank() ? String.join(" ", compiled) : "*"); reflect.text.setLength(0); reflect.text.append(known);

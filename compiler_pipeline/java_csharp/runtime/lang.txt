@@ -7,7 +7,7 @@
 //@const jdk.internal.misc.VM#isBooted() true
 //@trap java.util.concurrent.CountedCompleter java.util.DualPivotQuicksort$Sorter java.util.DualPivotQuicksort$Merger java.util.DualPivotQuicksort$RunMerger
 //@trap java.lang.Module java.lang.SecurityManager java.lang.CharacterName java.lang.Process java.lang.ProcessBuilder java.lang.ModuleLayer java.lang.Package java.lang.StackWalker java.lang.CharacterData00$Dummy
-//@trap java.io.ObjectInputStream java.io.ObjectOutputStream java.io.ObjectStreamField java.io.ObjectStreamClass java.io.FileDescriptor java.io.Console java.util.ServiceLoader
+//@trap java.io.ObjectInputFilter java.io.FileDescriptor java.io.Console java.util.ServiceLoader
 //@trap java.util.ArraysParallelSortHelpers java.util.ArrayPrefixHelpers java.text.Collator java.util.jar.JarFile java.util.Currency
 
 //@native umig.Program uses java.lang.System umig.Exceptions 
@@ -967,8 +967,8 @@ public sealed class Unsafe : JavaObject {
     static object Make<T>(System.Reflection.FieldInfo f) { var t = typeof(T); return new Slot<T> { cas = (System.Func<object, T, T, T>)Op(f, t, typeof(System.Func<object, T, T, T>), "CompareExchange", t, t, t), swap = (System.Func<object, T, T>)Op(f, t, typeof(System.Func<object, T, T>), "Exchange", t, t), read = (System.Func<object, T>)Op(f, t, typeof(System.Func<object, T>), "Read", t), write = (System.Action<object, T>)Op(f, t, typeof(System.Action<object, T>), "Write", typeof(void), t) }; }
     public long objectFieldOffset(java.lang.Class c, string n) {
         const System.Reflection.BindingFlags all = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic; var f = c.type.GetField("_" + n, all) ?? c.type.GetField(n, all) ?? c.type.GetField(n + "_", all);
-        if (f == null || f.FieldType.IsValueType && f.FieldType != typeof(int) && f.FieldType != typeof(long)) throw JRT.Trap("Unsafe field " + c.getName() + "." + n);
-        object s = f.FieldType == typeof(int) ? Make<int>(f) : f.FieldType == typeof(long) ? Make<long>(f) : Make<object>(f); lock (slots) { slots.Add(s); return Base + slots.Count - 1; }
+        if (f == null || f.FieldType.IsValueType && f.FieldType != typeof(int) && f.FieldType != typeof(long) && f.FieldType != typeof(float)) throw JRT.Trap("Unsafe field " + c.getName() + "." + n);
+        object s = f.FieldType == typeof(int) ? Make<int>(f) : f.FieldType == typeof(long) ? Make<long>(f) : f.FieldType == typeof(float) ? Make<float>(f) : Make<object>(f); lock (slots) { slots.Add(s); return Base + slots.Count - 1; }
     }
     static Slot<T> At<T>(long k) => (Slot<T>)slots[(int)(k - Base)];
     static readonly object gate = new object();
@@ -985,6 +985,7 @@ public sealed class Unsafe : JavaObject {
     public int getAndBitwiseAndInt(object o, long k, int m) { while (true) { int a = getInt(o, k); if (compareAndSetInt(o, k, a, a & m)) return a; } } public int getAndBitwiseOrInt(object o, long k, int m) { while (true) { int a = getInt(o, k); if (compareAndSetInt(o, k, a, a | m)) return a; } }
     public object getAndSetReference(object o, long k, object v) => At<object>(k).swap(o, v); public void fullFence() => System.Threading.Thread.MemoryBarrier(); public void storeStoreFence() => fullFence(); public void loadFence() => fullFence(); public void storeFence() => fullFence();
     public bool weakCompareAndSetInt(object o, long k, int a, int b) => compareAndSetInt(o, k, a, b); public bool weakCompareAndSetReference(object o, long k, object a, object b) => compareAndSetReference(o, k, a, b);
+    public void putIntVolatile(object o, long k, int v) { putInt(o, k, v); fullFence(); } public void putFloat(object o, long k, float v) { if (k < Base) throw JRT.Trap("Unsafe.putFloat on an array"); At<float>(k).write(o, v); }
     public long allocateInstance(java.lang.Class c) => throw JRT.Trap("Unsafe.allocateInstance"); public void ensureClassInitialized(java.lang.Class c) => System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(c.type.TypeHandle);
 }
 //@native java.lang.invoke.MethodHandle uses java.lang.reflect.Method java.lang.reflect.InvocationTargetException java.lang.Throwable#getCause() java.lang.ClassCastException#<init>(java.lang.String) java.lang.NullPointerException#<init>() java.lang.invoke.WrongMethodTypeException#<init>(java.lang.String) java.lang.Class#isInstance(java.lang.Object) java.lang.Class#getSimpleName()
@@ -1092,6 +1093,8 @@ public sealed class VarHandle : JavaObject {
     public int getAndSet(object o, int v) { while (true) { int a = get_int(o); if (compareAndSet(o, a, v)) return a; } } public object getAndSet(object o, object v) => U.getAndSetReference(o, k, v); public object getAndSet(object[] o, int i, object v) { while (true) { object a = get(o, i); if (compareAndSet(o, i, a, v)) return a; } }
     public int getAndAdd(object o, int d) => U.getAndAddInt(o, k, d); public long getAndAdd(object o, long d) => U.getAndAddLong(o, k, d); public int getAndBitwiseOr(object o, int m) => U.getAndBitwiseOrInt(o, k, m); public int getAndBitwiseAnd(object o, int m) => U.getAndBitwiseAndInt(o, k, m);
 }
+//@replace java.util.Random#resetSeed(long)
+    private void resetSeed(long v) => typeof(java.util.Random).GetField("_seed", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).SetValue(this, new java.util.concurrent.atomic.AtomicLong(v));   // Java writes the final field through its offset
 //@drop java.util.Random#<clinit> java.lang.Object#<clinit>
 //@replace jdk.internal.util.ArraysSupport#vectorizedMismatch(java.lang.Object,long,java.lang.Object,long,int,int)
     public static int vectorizedMismatch(object a, long ao, object b, long bo, int length, int log2) => ~length;   // nothing compared here; the caller checks every element
@@ -1119,6 +1122,7 @@ public sealed class Runtime : JavaObject {
 public static class SharedSecrets {
     static readonly JavaLangAccess lang = new JavaLangAccess(); static readonly JavaUtilCollectionAccess lists = new JavaUtilCollectionAccess();
     public static JavaLangAccess getJavaLangAccess() => lang; public static JavaUtilCollectionAccess getJavaUtilCollectionAccess() => lists; public static void setJavaUtilCollectionAccess(object o) { } public static void setJavaUtilConcurrentTLRAccess(object o) { } public static void setJavaUtilConcurrentFJPAccess(object o) { }
+/*if jdk.internal.access.JavaObjectInputStreamAccess*/ public static JavaObjectInputStreamAccess getJavaObjectInputStreamAccess() => new JavaObjectInputStreamAccess();
 }
 //@native jdk.internal.access.JavaLangAccess uses java.lang.Class java.lang.String#join(java.lang.String,java.lang.String,java.lang.String,java.lang.String[],int) java.nio.charset.Charset
 public class JavaLangAccess : JavaObject {

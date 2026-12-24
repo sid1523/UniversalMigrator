@@ -131,8 +131,9 @@ final class World {
     }
     void useClass(ClassSymbol c) {
         if (frozen || c == syms.objectType.tsym || c == syms.noSymbol || c.type.isErroneous() || !live.add(c)) return;
+        if (!serializes && STREAMS.contains(flat(c))) { serializes = readsModifiers = readsInterfaces = true; for (ClassSymbol k : new ArrayList<>(live)) keepSerial(k); }
         work(c, () -> {
-            tree(c); keepFields(c); keepMethods(c); keepGenerics(c);
+            tree(c); keepFields(c); keepMethods(c); keepGenerics(c); keepSerial(c);
             if (c.owner.kind != Kinds.Kind.PCK) useClass(c.owner.enclClass());
             if (isNative(c)) {
                 sections(nativeText(c));
@@ -290,6 +291,39 @@ final class World {
     /** A program that lists fields sees all of a user class's fields, also the ones it never names. */
     void keepFields(ClassSymbol c) {
         if (listsFields && c.packge().modle == syms.unnamedModule) for (Symbol s : c.members().getSymbols(x -> x instanceof VarSymbol)) useField((VarSymbol) s);
+    }
+    static final Set<String> STREAMS = Set.of("java.io.ObjectInputStream", "java.io.ObjectOutputStream", "java.io.ObjectStreamClass");
+    boolean serializes; SerialIds serialIds;
+    boolean isSerial(ClassSymbol c) { return !isInterface(c) && c.isSubClass(syms.serializableType.tsym, types); }
+    boolean isExternal(ClassSymbol c) { ClassSymbol x = find("java.io.Externalizable"); return c.isSubClass(x, types); }
+    /** What an object stream calls or changes in a class without a visible use: its fields, its hooks and the constructor that reading runs. */
+    void keepSerial(ClassSymbol c) {
+        if (!serializes || isNative(c) || isTrap(c) || !isSerial(c)) return;
+        if (isEnum(c)) { useInit(c); return; }
+        for (Symbol s : c.members().getSymbols()) {
+            if (s instanceof VarSymbol v && ((v.flags() & (Flags.STATIC | Flags.TRANSIENT)) == 0 || isStatic(v) && v.name.toString().matches("serialVersionUID|serialPersistentFields"))) useField(v);
+            else if (s instanceof MethodSymbol m && isSerialHook(m)) useMethod(m, isVirtual(m));
+        }
+        MethodSymbol k = serialMaker(c); if (k != null) useMethod(k, false);
+    }
+    boolean isSerialHook(MethodSymbol m) {
+        if ((m.flags() & (Flags.STATIC | Flags.ABSTRACT)) != 0) return false; boolean hidden = (m.flags() & Flags.PRIVATE) != 0, nothing = m.type.getReturnType().hasTag(TypeTag.VOID);
+        return switch (sig(m)) {
+            case "writeObject(java.io.ObjectOutputStream)", "readObject(java.io.ObjectInputStream)", "readObjectNoData()" -> hidden && nothing;
+            case "writeReplace()", "readResolve()" -> isObject(m.type.getReturnType());
+            default -> false;
+        };
+    }
+    /** The class whose constructor runs when an object is read, or null for Object. */
+    ClassSymbol serialBase(ClassSymbol c) {
+        if (isExternal(c)) return c;
+        while (isSerial(c)) { Type up = types.supertype(c.type); if (!up.hasTag(TypeTag.CLASS) || up.tsym == syms.objectType.tsym) return null; c = (ClassSymbol) up.tsym; }
+        return c;
+    }
+    MethodSymbol serialMaker(ClassSymbol c) {
+        ClassSymbol b = serialBase(c); if (b == null || isNative(b) || isTrap(b) || emitter.hasOuter(b) || emitter.isLocal(b)) return null;
+        for (Symbol s : b.members().getSymbols()) if (s instanceof MethodSymbol m && m.isConstructor() && m.type.getParameterTypes().isEmpty()) return m;
+        return null;
     }
     void useField(VarSymbol v) {
         if (frozen || v.owner.kind != Kinds.Kind.TYP) return;

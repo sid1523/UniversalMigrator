@@ -47,12 +47,18 @@ class JavaCSharp(unittest.TestCase):
 
     def test_conformance_programs_agree_call_by_call(self):
         names = sorted(p.stem for p in CONFORMANCE.glob('*.java') if p.stem != 'Runner')
-        self.assertEqual(len(names), 22)
+        self.assertEqual(len(names), 26)
         result = java_csharp.compare(sorted(CONFORMANCE.glob('*.java')), self.root / 'out', main='Runner', runs=[{'args': [n]} for n in names])
         self.assertEqual({n: r['output'] for n, r in zip(names, result['runs'])}, dict.fromkeys(names, 'match'), [r for r in result['runs'] if r['output'] != 'match'])
         self.assertEqual({r['java_exit'] for r in result['runs']}, {0})   # two programs that fail alike would match as well
         self.assertEqual([k for k, f in result['functions'].items() if f['status'] == 'mismatch'], [])
         self.assertGreaterEqual(sum(f['status'] == 'tested-only' for f in result['functions'].values()), 120)
+
+    def test_an_object_stream_of_a_class_written_by_hand_stops_by_name(self):
+        source = self.write('Held.java', 'import java.io.*; public class Held { public static void main(String[] a) throws IOException { try { new ObjectOutputStream(new ByteArrayOutputStream()).writeObject(new IllegalStateException("x")); } catch (Throwable t) { } System.out.println("went on"); } }')
+        done = subprocess.run([str(java_csharp.build(java_csharp.migrate([source], self.root / 'out', main='Held')))], capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout), (70, ''))   # Java writes it, so a NotSerializableException would be wrong
+        self.assertIn('an object stream with java.lang.IllegalStateException', done.stderr)
 
     def test_random_programs_agree(self):
         result = differential(range(9000, 9250), self.root)

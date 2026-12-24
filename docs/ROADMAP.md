@@ -53,7 +53,7 @@ Status on 23 December 2026. "Done" means implemented and checked on the developm
 
 ### What comes next
 
-1. **The gaps that Commons Lang and Text still name**: object streams, annotations by reflection, and dynamic proxies.
+1. **The gaps that Commons Lang and Text still name**: the contents of annotations by reflection. Object streams and dynamic proxies are connected; the suites have to be measured again.
 2. **Checked rewrites to idiomatic C#.** The output is correct but reads like translated Java. Each rewrite keeps a level per function: `proved`, `bounded`, `tested-only` or `unverified`.
 3. **Native library types where the difference cannot be observed**, or where the user accepts it.
 4. **C → safe Rust**, last.

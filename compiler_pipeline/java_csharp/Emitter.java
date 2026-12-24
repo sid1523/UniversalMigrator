@@ -1420,6 +1420,7 @@ final class Emitter {
             StringJoiner b = new StringJoiner(", "); for (Type t : types.interfaces(c.type)) b.add("typeof(" + name((ClassSymbol) t.tsym, false) + ")");
             line(o, "[JavaInterfaces(" + b + ")]");
         }
+        if (w.serializes && w.isSerial(c)) listSerial(c, d, o);
         if (w.listsMethods) listMethods(c, d, o);
         if (w.readsGenerics) listSignatures(c, o);
         if (w.listsFields) {
@@ -1429,6 +1430,23 @@ final class Emitter {
             if (hasOuter(c)) { int depth = 0; for (Type t = c.type.getEnclosingType(); (t = t.getEnclosingType()).hasTag(TypeTag.CLASS); ) depth++; b.append(", \"this$").append(depth).append(" 4112 -\""); }   // javac's own field, last
             line(o, "[JavaFields(" + hidden[0] + b + ")]");
         }
+    }
+    /** What an object stream needs to know: the serialVersionUID, the constructor that reading runs, the hooks, and the fields that are written. */
+    void listSerial(ClassSymbol c, JCClassDecl d, StringBuilder o) {
+        String id = null, maker; boolean record = (c.flags() & Flags.RECORD) != 0;
+        for (JCTree t : d.defs) if (t instanceof JCVariableDecl v && v.name.contentEquals("serialVersionUID") && w.isStatic(v.sym) && (v.sym.flags() & Flags.FINAL) != 0) id = v.sym.type.isIntegral() && v.sym.getConstValue() instanceof Number n ? "" + n.longValue() : "?";
+        if (id == null) { Long n = w.isEnum(c) || record ? Long.valueOf(0) : c.packge().modle != syms.unnamedModule ? SerialIds.ofJdk(World.flat(c)) : w.serialIds.of(World.flat(c)); id = n == null ? "?" : "" + n; }
+        ClassSymbol b = w.serialBase(c); MethodSymbol k = w.serialMaker(c);
+        if (record) maker = "record"; else if (b == null) maker = "";
+        else if (w.isNative(b) || w.isTrap(b)) maker = "?";
+        else if (k == null || (k.flags() & Flags.PRIVATE) != 0 || b == c && (k.flags() & Flags.PUBLIC) == 0 || (k.flags() & (Flags.PUBLIC | Flags.PROTECTED)) == 0 && k.packge() != c.packge()) maker = "-";
+        else maker = w.reached.contains(k) && !w.ctorCollides(k) ? World.flat(b) : "?";
+        StringBuilder all = new StringBuilder();
+        for (Symbol s : c.members().getSymbols()) if (s instanceof MethodSymbol m && w.isSerialHook(m) && !(record && m.type.getReturnType().hasTag(TypeTag.VOID))) all.append(", ").append(quote(m.name + "()|" + (m.flags() & 7) + "|" + id(w.methodName(m)).replace("@", "")));
+        for (JCTree t : d.defs) if (t instanceof JCVariableDecl v && !w.isStatic(v.sym) && (v.sym.flags() & Flags.TRANSIENT) == 0) all.append(", ").append(quote(v.name + "|" + typeDescriptor(types.erasure(v.sym.type)).replace('.', '/') + "|" + fieldName(v.sym).replace("@", "")));
+        if (hasOuter(c)) { int depth = 0; for (Type t = c.type.getEnclosingType(); (t = t.getEnclosingType()).hasTag(TypeTag.CLASS); ) depth++; all.append(", ").append(quote("this$" + depth + "|" + typeDescriptor(types.erasure(c.type.getEnclosingType())).replace('.', '/') + "|outerThis")); }
+        for (VarSymbol v : captures(c)) all.append(", ").append(quote("val$" + v.name + "|" + typeDescriptor(types.erasure(v.type)).replace('.', '/') + "|val_" + v.name.toString().replace('$', '_')));
+        line(o, "[JavaSerial(" + quote(id) + ", " + quote(maker) + all + ")]");
     }
     /** Java's own list of methods, bridges included: modifiers, whether translated, name, C# name, result, parameters, exceptions, annotations, and a bridge's real parameters. */
     void listMethods(ClassSymbol c, JCClassDecl d, StringBuilder o) {

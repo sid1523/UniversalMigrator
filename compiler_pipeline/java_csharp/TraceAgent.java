@@ -49,7 +49,7 @@ public final class TraceAgent {
                 String id = signature(owner, name, desc);
                 if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE | Opcodes.ACC_SYNTHETIC)) != 0 || !methods.contains(id)) return clocked(super.visitMethod(access, name, desc, sig, thrown));
                 boolean stat = (access & Opcodes.ACC_STATIC) != 0; String body = name + "$traced"; Type[] ps = Type.getArgumentTypes(desc); Type ret = Type.getReturnType(desc);
-                MethodVisitor m = super.visitMethod(access & ~Opcodes.ACC_SYNCHRONIZED, name, desc, sig, thrown); m.visitCode();
+                MethodVisitor m = super.visitMethod(access, name, desc, sig, thrown); m.visitCode();   // all modifiers stay: a serialVersionUID covers them
                 int next = stat ? 0 : 1; for (Type p : ps) next += p.getSize(); int array = next, call = next + 1, result = next + 3;
                 push(m, ps.length + (stat ? 0 : 1)); m.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
                 if (!stat) { m.visitInsn(Opcodes.DUP); push(m, 0); m.visitVarInsn(Opcodes.ALOAD, 0); m.visitInsn(Opcodes.AASTORE); }

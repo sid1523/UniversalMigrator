@@ -9,6 +9,10 @@ public class Runner {
             case "Corners" -> Corners.main(rest);
             case "Dates" -> Dates.main(rest);
             case "DynamicProxies" -> DynamicProxies.main(rest);
+            case "ObjectStreams" -> ObjectStreams.main(rest);
+            case "Serialization" -> Serialization.main(rest);
+            case "StreamBytes" -> StreamBytes.main(rest);
+            case "StreamLibrary" -> StreamLibrary.main(rest);
             case "Files_" -> Files_.main(rest);
             case "Formats" -> Formats.main(rest);
             case "Groups" -> Groups.main(rest);

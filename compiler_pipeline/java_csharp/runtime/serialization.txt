@@ -1,18 +1,3 @@
-// Pending runtime section (NOT connected to the engine yet).
-// Intended destination when wired: compiler_pipeline/java_csharp/runtime/serialization.txt
-// Required existing-file changes when connecting (do NOT make them on this branch):
-//   1. runtime/lang.txt line 10: remove java.io.ObjectInputStream java.io.ObjectOutputStream
-//      java.io.ObjectStreamField java.io.ObjectStreamClass from //@trap.
-//   2. Ensure JavaFieldsAttribute / JavaMethodsAttribute / JavaInterfacesAttribute / JavaConstructorsAttribute
-//      are emitted for every Serializable/Externalizable class (e.g. via World.java reachability triggers
-//      when ObjectOutputStream or ObjectInputStream is referenced), and serialVersionUID /
-//      serialPersistentFields are retained as fields on migrated classes.
-//   3. If java.lang.reflect.Proxy is also connected, replace the TC_PROXYCLASSDESC trap below with
-//      calls into Proxy.getProxyClass / Proxy.getInvocationHandler (and Proxy.isProxyClass).
-// Wire protocol: JDK 17 Object Serialization Stream Protocol (magic 0xACED, version 0x0005).
-// Note: Classes without an explicit serialVersionUID (other than enums, String, and arrays)
-// trap loudly by name rather than guessing a hash when runtime metadata is incomplete.
-
 //@allow java.io.ObjectStreamConstants java.io.ObjectInputValidation java.io.ObjectStreamException java.io.InvalidClassException java.io.InvalidObjectException java.io.NotSerializableException java.io.NotActiveException java.io.StreamCorruptedException java.io.WriteAbortedException java.io.OptionalDataException java.io.Externalizable java.io.Serializable java.io.ObjectOutput java.io.ObjectInput java.io.DataOutput java.io.DataInput
 
 //@native umig.Serialization uses java.io.ObjectStreamConstants java.io.ObjectStreamField java.io.ObjectStreamClass java.io.ObjectOutputStream java.io.ObjectInputStream java.io.IOException#<init>(java.lang.String) java.io.EOFException#<init>() java.io.UTFDataFormatException#<init>(java.lang.String) java.io.InvalidClassException#<init>(java.lang.String,java.lang.String) java.io.InvalidObjectException#<init>(java.lang.String) java.io.NotSerializableException#<init>(java.lang.String) java.io.StreamCorruptedException#<init>(java.lang.String) java.lang.Class java.lang.Class#forName(java.lang.String) java.lang.Enum#name() java.lang.Enum#valueOf(java.lang.Class,java.lang.String) java.lang.IllegalArgumentException#<init>(java.lang.String) umig.Exceptions
@@ -29,17 +14,22 @@ public static class JRT_Serialization {
 
     public static bool IsSerializable(System.Type t) {
         if (t == null) return false;
-        if (t == typeof(string) || t.IsArray || t.IsPrimitive) return true;
-        if (t.BaseType != null && t.BaseType.FullName == "java.lang.Enum") return true;
+        if (t == typeof(string) || t.IsArray) return true;
         foreach (var i in t.GetInterfaces()) if (i.FullName == "java.io.Serializable") return true;
+        if (t.IsInterface || t.IsPrimitive) return false;
+        for (var u = t; u != null && u != typeof(object) && u != typeof(JavaObject); u = u.BaseType)   // a class written by hand may be Serializable in Java
+            if (!System.Attribute.IsDefined(u, typeof(JavaModifiersAttribute), false) && System.Array.IndexOf(Never, JRT.javaName(u)) < 0) throw JRT.Trap("an object stream with " + JRT.javaName(t));
         return false;
     }
+    static readonly string[] Never = { "java.lang.Thread", "java.lang.ThreadLocal", "java.lang.Runtime", "java.lang.ClassLoader", "java.io.FileInputStream", "java.io.FileOutputStream", "java.io.PrintStream", "java.io.RandomAccessFile", "java.io.ObjectInputStream", "java.io.ObjectOutputStream", "java.lang.ref.Reference", "java.lang.ref.WeakReference", "java.lang.ref.SoftReference", "java.lang.reflect.Method", "java.lang.reflect.Field", "java.lang.reflect.Constructor", "java.lang.reflect.Executable", "java.lang.reflect.AccessibleObject" };
+    public static bool IsRecord(System.Type t) => t.IsDefined(typeof(JavaSerialAttribute), false) && Facts(t).Maker == "record";
     public static bool IsExternalizable(System.Type t) {
         if (t == null) return false;
         foreach (var i in t.GetInterfaces()) if (i.FullName == "java.io.Externalizable") return true;
         return false;
     }
-    public static bool IsEnumType(System.Type t) => t != null && t.BaseType != null && t.BaseType.FullName == "java.lang.Enum";
+    /// <summary>Also java.lang.Enum itself and the class of a constant with a body, as in Java.</summary>
+    public static bool IsEnumType(System.Type t) { for (; t != null; t = t.BaseType) if (t.FullName == "java.lang.Enum") return true; return false; }
     public static bool IsProxyType(System.Type t) => t != null && System.Attribute.IsDefined(t, typeof(JavaProxyAttribute), false);
 
     public static string TypeSignature(System.Type t) {
@@ -127,53 +117,29 @@ public static class JRT_Serialization {
         return chars.ToString();
     }
 
-    public static System.Reflection.FieldInfo FindInstanceField(System.Type owner, string realName) {
-        return owner.GetField(realName, System.Reflection.BindingFlags.DeclaredOnly | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
-    }
+    public static JavaSerialAttribute Facts(System.Type t) => (JavaSerialAttribute)System.Attribute.GetCustomAttribute(t, typeof(JavaSerialAttribute), false) ?? throw JRT.Trap("an object stream with " + JRT.javaName(t));
+    const System.Reflection.BindingFlags Own = System.Reflection.BindingFlags.DeclaredOnly | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+    static string[] Entry(System.Type t, string name) { foreach (var e in Facts(t).All) { var p = e.Split('|'); if (p[0] == name + "()") return p; } return null; }
     public static System.Reflection.MethodInfo FindDeclaredHook(System.Type owner, string name, params System.Type[] ps) {
-        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.DeclaredOnly | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
-        foreach (var m in owner.GetMethods(flags)) {
-            if (m.Name != name) continue;
-            var mp = m.GetParameters();
-            if (mp.Length != ps.Length) continue;
-            bool ok = true;
-            for (int i = 0; i < ps.Length; i++) if (mp[i].ParameterType != ps[i]) { ok = false; break; }
-            if (ok) return m;
-        }
-        return null;
+        var p = Entry(owner, name); if (p == null) return null;
+        return owner.GetMethod(p[2], Own, null, ps, null) ?? throw JRT.Trap(JRT.javaName(owner) + "#" + name + " called by an object stream");
     }
-    /// <summary>Finds an inheritable writeReplace/readResolve hook according to JLS/serialization visibility rules.</summary>
+    /// <summary>writeReplace or readResolve of a class or of the nearest class above it, if Java lets the class use it.</summary>
     public static System.Reflection.MethodInfo FindInheritableHook(System.Type start, string name) {
-        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.DeclaredOnly | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
         for (var t = start; t != null && t != typeof(object) && t != typeof(JavaObject); t = t.BaseType) {
-            var m = t.GetMethod(name, flags, null, System.Type.EmptyTypes, null);
-            if (m == null) continue;
-            if (m.ReturnType != typeof(object)) continue;
-            var javaMods = FindMethodModifiers(t, name, "");
-            if (javaMods < 0) throw JRT.Trap("visibility metadata for " + JRT.javaName(t) + "#" + name + "()");
-            bool isPrivate = (javaMods & 2) != 0, isPublic = (javaMods & 1) != 0, isProtected = (javaMods & 4) != 0;
-            if (t == start) return m;
-            if (isPrivate) return null;
-            if (isPublic || isProtected) return m;
-            if (t.Namespace == start.Namespace) return m;
-            return null;
+            if (!IsSerializable(t)) { foreach (var m in t.GetMethods(Own)) if (m.GetParameters().Length == 0 && m.Name.TrimStart('_').StartsWith(name, System.StringComparison.Ordinal)) throw JRT.Trap(JRT.javaName(t) + "#" + name + " in a class that is not Serializable"); continue; }
+            if (!System.Attribute.IsDefined(t, typeof(JavaSerialAttribute), false)) return null;
+            var p = Entry(t, name); if (p == null) continue; int mods = int.Parse(p[1]);
+            bool may = t == start || (mods & 5) != 0 || (mods & 2) == 0 && Package(t) == Package(start);
+            return may ? t.GetMethod(p[2], Own, null, System.Type.EmptyTypes, null) ?? throw JRT.Trap(JRT.javaName(t) + "#" + name + " called by an object stream") : null;
         }
         return null;
     }
-    public static int FindMethodModifiers(System.Type owner, string name, string paramsCsv) {
-        var a = (JavaMethodsAttribute)System.Attribute.GetCustomAttribute(owner, typeof(JavaMethodsAttribute), false);
-        if (a == null) return -1;
-        foreach (var entry in a.All) {
-            var p = entry.Split('|');
-            if (p.Length >= 6 && p[2] == name && p[5] == paramsCsv) return int.Parse(p[0]);
-        }
-        return -1;
-    }
+    static string Package(System.Type t) { string n = JRT.javaName(t); int k = n.LastIndexOf('.'); return k < 0 ? "" : n.Substring(0, k); }
     public static object InvokeHook(System.Reflection.MethodInfo m, object target, params object[] args) {
         try { return m.Invoke(target, args); }
         catch (System.Reflection.TargetInvocationException e) {
-            var mapped = JRT_Exceptions.Map(e.InnerException);
-            throw mapped;
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(JRT_Exceptions.Map(e.InnerException)).Throw(); throw;
         }
     }
     public static int CompareFields(java.io.ObjectStreamField a, java.io.ObjectStreamField b) {
@@ -201,6 +167,9 @@ public static class JRT_Serialization {
     public static void WriteIntBE(byte[] b, int o, int v) {
         b[o] = (byte)(v >> 24); b[o + 1] = (byte)(v >> 16); b[o + 2] = (byte)(v >> 8); b[o + 3] = (byte)v;
     }
+    /// <summary>The bits that Java writes: every NaN is the same one.</summary>
+    public static long Bits(double v) => double.IsNaN(v) ? 0x7ff8000000000000L : System.BitConverter.DoubleToInt64Bits(v);
+    public static int Bits(float v) => float.IsNaN(v) ? 0x7fc00000 : System.BitConverter.ToInt32(System.BitConverter.GetBytes(v), 0);
     public static int PrimitiveSize(char code) {
         switch (code) {
             case 'B': case 'Z': return 1;
@@ -221,28 +190,24 @@ public static class JRT_Serialization {
         if (t == typeof(double)) return 0d;
         return null;
     }
-    /// <summary>Allocates an instance without running its constructor, then runs the nearest non-serializable superclass no-arg constructor.</summary>
-    public static object AllocateForRead(System.Type localType) {
-        System.Type nonSer = localType;
-        while (nonSer != null && nonSer != typeof(object) && nonSer != typeof(JavaObject) && IsSerializable(nonSer))
-            nonSer = nonSer.BaseType;
-        if (nonSer == null || nonSer == typeof(object) || nonSer == typeof(JavaObject))
-            return System.Runtime.Serialization.FormatterServices.GetUninitializedObject(localType);
-        var ca = (JavaConstructorsAttribute)System.Attribute.GetCustomAttribute(nonSer, typeof(JavaConstructorsAttribute), false);
-        if (ca == null || ca.Hidden) throw JRT.Trap("serialization constructor metadata for " + JRT.javaName(nonSer));
-        string noArg = System.Array.Find(ca.All, x => x.Length == 2);
-        if (noArg == null) throw new java.io.InvalidClassException(JRT.javaName(localType), "no valid constructor");
-        if (noArg[1] != 'r') throw JRT.Trap(JRT.javaName(nonSer) + "#<init>() called by deserialization; --keep translates it");
-        int mods = "0123456789abcdef".IndexOf(noArg[0]);
-        if ((mods & 2) != 0) throw new java.io.InvalidClassException(JRT.javaName(localType), "no valid constructor");
-        if ((mods & 1) == 0 && (mods & 4) == 0 && nonSer.Namespace != localType.Namespace)
-            throw new java.io.InvalidClassException(JRT.javaName(localType), "no valid constructor");
-        var ctor = nonSer.GetConstructor(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic, null, System.Type.EmptyTypes, null);
-        if (ctor == null) throw JRT.Trap("no-arg constructor of " + JRT.javaName(nonSer) + " for deserialization");
-        object obj = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(localType);
-        try { ctor.Invoke(obj, null); }
-        catch (System.Reflection.TargetInvocationException e) { throw JRT_Exceptions.Map(e.InnerException); }
-        return obj;
+    /// <summary>A new object on which Java has run only the constructor of the nearest class that is not Serializable.</summary>
+    public static object AllocateForRead(System.Type t) {
+        string maker = IsProxyType(t) ? "" : Facts(t).Maker, name = JRT.javaName(t);
+        if (maker == "-") throw new java.io.InvalidClassException(name, "no valid constructor");
+        if (maker == "?" || t.IsAbstract) throw JRT.Trap("reading " + name + " from an object stream");
+        System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(t.TypeHandle);
+        object made = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t); if (maker == "") return made;
+        var from = t; while (JRT.javaName(from) != maker) from = from.BaseType;
+        var ctor = from.GetConstructor(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic, null, System.Type.EmptyTypes, null) ?? throw JRT.Trap("the constructor of " + maker + " called by an object stream");
+        try { ctor.Invoke(made, null); } catch (System.Reflection.TargetInvocationException e) { System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(JRT_Exceptions.Map(e.InnerException)).Throw(); }
+        return made;
+    }
+    /// <summary>The serialVersionUID of an array class, which Java computes from its name and modifiers alone.</summary>
+    public static long ArrayId(java.lang.Class c) {
+        var e = c.type; while (e.IsArray) e = e.GetElementType();
+        int mods = 0x410 | (e.IsPrimitive || e == typeof(string) || e == typeof(object) ? 1 : java.lang.Class.of(e).getModifiers() & 1); byte[] name = EncodeModifiedUtf8(c.getName()), all = new byte[name.Length + 6];
+        all[0] = (byte)(name.Length >> 8); all[1] = (byte)name.Length; name.CopyTo(all, 2); WriteIntBE(all, name.Length + 2, mods);
+        using (var sha = System.Security.Cryptography.SHA1.Create()) return System.BitConverter.ToInt64(sha.ComputeHash(all), 0);
     }
     /// <summary>Assigns an unboxed CLR field value, validating compatibility.</summary>
     public static void SetFieldValue(System.Reflection.FieldInfo f, object target, object value, string className) {
@@ -257,15 +222,11 @@ public static class JRT_Serialization {
         f.SetValue(target, value);
     }
 }
-/// <summary>Marker attribute placed on dynamic proxy classes so serialization recognises them without coupling files.</summary>
-[System.AttributeUsage(System.AttributeTargets.Class)]
-public sealed class JavaProxyAttribute : System.Attribute { }
-
 //@native java.io.ObjectStreamField uses java.lang.Class java.lang.Comparable java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.NullPointerException#<init>() umig.Serialization
 public class ObjectStreamField : JavaObject, java.lang.Comparable {
     readonly string name;
-    readonly string signature;
-    readonly java.lang.Class type;
+    readonly string signature; internal string Signature => signature;
+    java.lang.Class type;
     readonly bool unshared;
     int offset;
 
@@ -274,20 +235,20 @@ public class ObjectStreamField : JavaObject, java.lang.Comparable {
         this.name = JRT.nonNull(name);
         this.type = JRT.nonNull(type);
         this.unshared = unshared;
-        this.signature = JRT_Serialization.TypeSignature(type.type);
+        this.signature = string.Intern(JRT_Serialization.TypeSignature(type.type));   // one string for equal types, so a stream refers back to it
     }
     internal ObjectStreamField(string name, string signature, bool unshared) {
         this.name = JRT.nonNull(name);
-        this.signature = JRT.nonNull(signature);
+        this.signature = string.Intern(JRT.nonNull(signature));
         this.unshared = unshared;
-        this.type = java.lang.Class.of(JRT_Serialization.ClassFromFieldSignature(signature));
+        this.type = isPrimitive() ? java.lang.Class.of(JRT_Serialization.ClassFromFieldSignature(signature)) : null;
     }
     public virtual string getName() => name;
-    public virtual java.lang.Class getType() => type;
+    public virtual java.lang.Class getType() => type = type ?? java.lang.Class.of(JRT_Serialization.ClassFromFieldSignature(signature));
     public virtual char getTypeCode() => signature[0];
     public virtual string getTypeString() => isPrimitive() ? null : signature;
     public virtual int getOffset() => offset;
-    protected virtual void setOffset(int o) => offset = o;
+    public virtual void setOffset(int o) => offset = o;
     internal void SetOffsetInternal(int o) => offset = o;
     public virtual bool isPrimitive() { char c = signature[0]; return c != 'L' && c != '['; }
     public virtual bool isUnshared() => unshared;
@@ -347,7 +308,7 @@ public class ObjectStreamClass : JavaObject, Serializable {
             d.suid = 0L;
             d.flags = JRT_Serialization.SC_ENUM | JRT_Serialization.SC_SERIALIZABLE;
             d.fields = NO_FIELDS;
-            d.superDesc = LookupInternal(java.lang.Class.forNameQuietly("java.lang.Enum"), false);
+            if (t.FullName != "java.lang.Enum") d.superDesc = LookupInternal(java.lang.Class.of(t.BaseType), false);
             return d;
         }
         if (t == typeof(string)) {
@@ -374,10 +335,7 @@ public class ObjectStreamClass : JavaObject, Serializable {
             return d;
         }
         if (t.IsArray) {
-            // Verified on JDK 17: ObjectStreamClass.lookup(int[].class) computes SHA-1 SUID,
-            // while wire stream header writes the descriptor bytes verified in conformance/Serialization.java.
-            d.suid = t == typeof(int[]) ? 5600894804908749477L : t == typeof(string[]) ? -5921575005990323385L
-                : throw JRT.Trap("computed serialVersionUID for array class " + JRT.javaName(t));
+            d.suid = JRT_Serialization.ArrayId(c);
             d.flags = JRT_Serialization.SC_SERIALIZABLE;
             d.fields = NO_FIELDS;
             return d;
@@ -389,13 +347,13 @@ public class ObjectStreamClass : JavaObject, Serializable {
             return d;
         }
 
-        d.suid = ReadExplicitSerialVersionUID(t);
+        string id = JRT_Serialization.Facts(t).Id; if (id == "?") throw JRT.Trap("the serialVersionUID of " + JRT.javaName(t)); d.suid = long.Parse(id);
         if (d.externalizable) {
             d.flags = JRT_Serialization.SC_EXTERNALIZABLE;
             d.fields = NO_FIELDS;
         } else {
             d.flags = JRT_Serialization.SC_SERIALIZABLE;
-            var spf = ReadSerialPersistentFields(t);
+            var spf = JRT_Serialization.IsRecord(t) ? null : ReadSerialPersistentFields(t);   // records ignore it, and writeObject and readObject
             if (spf != null) {
                 d.hasSerialPersistentFields = true;
                 d.fields = (ObjectStreamField[])spf.Clone();
@@ -420,15 +378,6 @@ public class ObjectStreamClass : JavaObject, Serializable {
         return d;
     }
 
-    static long ReadExplicitSerialVersionUID(System.Type t) {
-        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.DeclaredOnly | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
-        var f = t.GetField("serialVersionUID", flags) ?? t.GetField("_serialVersionUID", flags);
-        if (f != null && f.FieldType == typeof(long) && (f.IsLiteral || f.IsInitOnly)) {
-            return f.IsLiteral ? (long)f.GetRawConstantValue() : (long)f.GetValue(null);
-        }
-        throw JRT.Trap("computed serialVersionUID for " + JRT.javaName(t) + " (declare private static final long serialVersionUID)");
-    }
-
     static ObjectStreamField[] ReadSerialPersistentFields(System.Type t) {
         const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.DeclaredOnly | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
         var f = t.GetField("serialPersistentFields", flags) ?? t.GetField("_serialPersistentFields", flags);
@@ -444,44 +393,14 @@ public class ObjectStreamClass : JavaObject, Serializable {
     }
 
     static ObjectStreamField[] ReadDefaultFields(System.Type t, out System.Collections.Generic.Dictionary<string, System.Reflection.FieldInfo> map) {
-        var a = (JavaFieldsAttribute)System.Attribute.GetCustomAttribute(t, typeof(JavaFieldsAttribute), false);
-        if (a == null || a.Hidden) throw JRT.Trap("serializable fields of " + JRT.javaName(t) + " (JavaFieldsAttribute missing or hidden)");
-        var list = new System.Collections.Generic.List<ObjectStreamField>();
-        map = new System.Collections.Generic.Dictionary<string, System.Reflection.FieldInfo>();
-        foreach (var entry in a.Fields) {
-            var p = entry.Split(' ');
-            string fname = p[0];
-            int mods = int.Parse(p[1]);
-            string real = p[2];
-            if ((mods & 8) != 0 || (mods & 128) != 0 || (mods & 4096) != 0) continue; // static, transient, synthetic
-            var fi = JRT_Serialization.FindInstanceField(t, real);
-            if (fi == null) throw JRT.Trap("serializable field " + JRT.javaName(t) + "." + fname + " missing on C# type");
-            list.Add(new ObjectStreamField(fname, java.lang.Class.of(fi.FieldType)));
-            map[fname] = fi;
-        }
-        var arr = list.ToArray();
-        JRT_Serialization.SortFields(arr);
-        return arr;
+        var list = new System.Collections.Generic.List<ObjectStreamField>(); map = new System.Collections.Generic.Dictionary<string, System.Reflection.FieldInfo>();
+        foreach (var e in JRT_Serialization.Facts(t).All) { var p = e.Split('|'); if (p[0].EndsWith("()", System.StringComparison.Ordinal)) continue; list.Add(new ObjectStreamField(p[0], p[1], false)); map[p[0]] = Real(t, p); }
+        var r = list.ToArray(); JRT_Serialization.SortFields(r); return r;
     }
-
+    internal static System.Reflection.FieldInfo Real(System.Type t, string[] p) => t.GetField(p[2], System.Reflection.BindingFlags.DeclaredOnly | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic) ?? throw JRT.Trap("the field " + JRT.javaName(t) + "." + p[0] + " in an object stream");
     static System.Collections.Generic.Dictionary<string, System.Reflection.FieldInfo> BindRealFields(System.Type t, ObjectStreamField[] fields, bool optional) {
         var map = new System.Collections.Generic.Dictionary<string, System.Reflection.FieldInfo>();
-        var a = (JavaFieldsAttribute)System.Attribute.GetCustomAttribute(t, typeof(JavaFieldsAttribute), false);
-        if (a == null) {
-            if (!optional) throw JRT.Trap("serializable fields of " + JRT.javaName(t));
-            return map;
-        }
-        foreach (var osf in fields) {
-            foreach (var entry in a.Fields) {
-                var p = entry.Split(' ');
-                if (p[0] != osf.getName()) continue;
-                int mods = int.Parse(p[1]);
-                if ((mods & 8) != 0) continue;
-                var fi = JRT_Serialization.FindInstanceField(t, p[2]);
-                if (fi != null && fi.FieldType == osf.getType().type) map[osf.getName()] = fi;
-                break;
-            }
-        }
+        foreach (var f in fields) foreach (var e in JRT_Serialization.Facts(t).All) { var p = e.Split('|'); if (p[0] == f.getName() && p[1] == f.Signature) map[p[0]] = Real(t, p); }
         return map;
     }
 
@@ -513,7 +432,7 @@ public class ObjectStreamClass : JavaObject, Serializable {
     public override string ToString() => name + ": static final long serialVersionUID = " + suid + "L;";
 }
 
-//@native java.io.ObjectOutputStream uses java.io.OutputStream java.io.ObjectOutput java.io.ObjectStreamConstants java.io.ObjectStreamField java.io.ObjectStreamClass java.io.IOException#<init>(java.lang.String) java.io.NotSerializableException#<init>(java.lang.String) java.io.NotActiveException#<init>(java.lang.String) java.io.InvalidClassException#<init>(java.lang.String,java.lang.String) java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.Enum#name() java.lang.Class java.io.Externalizable#writeExternal(java.io.ObjectOutput) umig.Serialization
+//@native java.io.ObjectOutputStream uses java.io.OutputStream#<init>() java.io.OutputStream#write(int) java.io.OutputStream#write(byte[]) java.io.OutputStream#write(byte[],int,int) java.io.OutputStream#flush() java.io.OutputStream#close() java.io.ObjectOutput java.io.ObjectStreamConstants java.io.ObjectStreamField java.io.ObjectStreamClass java.io.IOException#<init>(java.lang.String) java.io.NotSerializableException#<init>(java.lang.String) java.io.NotActiveException#<init>(java.lang.String) java.io.InvalidClassException#<init>(java.lang.String,java.lang.String) java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.Enum#name() java.lang.Class java.io.Externalizable#writeExternal(java.io.ObjectOutput) umig.Serialization
 public class ObjectOutputStream : OutputStream, ObjectOutput, ObjectStreamConstants {
     const int MAX_BLOCK_SIZE = 1024;
     readonly OutputStream sink;
@@ -572,8 +491,8 @@ public class ObjectOutputStream : OutputStream, ObjectOutput, ObjectStreamConsta
         public override void put(string name, short val) { int o = Offset(name, 'S'); prims[o] = (byte)(val >> 8); prims[o + 1] = (byte)val; }
         public override void put(string name, int val) => JRT_Serialization.WriteIntBE(prims, Offset(name, 'I'), val);
         public override void put(string name, long val) => JRT_Serialization.WriteLongBE(prims, Offset(name, 'J'), val);
-        public override void put(string name, float val) => JRT_Serialization.WriteIntBE(prims, Offset(name, 'F'), System.BitConverter.ToInt32(System.BitConverter.GetBytes(val), 0));
-        public override void put(string name, double val) => JRT_Serialization.WriteLongBE(prims, Offset(name, 'D'), System.BitConverter.DoubleToInt64Bits(val));
+        public override void put(string name, float val) => JRT_Serialization.WriteIntBE(prims, Offset(name, 'F'), JRT_Serialization.Bits(val));
+        public override void put(string name, double val) => JRT_Serialization.WriteLongBE(prims, Offset(name, 'D'), JRT_Serialization.Bits(val));
         public override void put(string name, object val) {
             var f = desc.getField(name);
             if (f == null || f.isPrimitive()) throw new java.lang.IllegalArgumentException("no such field " + name + " with type Object");
@@ -605,7 +524,7 @@ public class ObjectOutputStream : OutputStream, ObjectOutput, ObjectStreamConsta
     }
     protected ObjectOutputStream() { enableOverride = true; }
 
-    protected virtual void writeStreamHeader() {
+    public virtual void writeStreamHeader() {
         WriteRawShort(JRT_Serialization.STREAM_MAGIC);
         WriteRawShort(JRT_Serialization.STREAM_VERSION);
     }
@@ -614,14 +533,14 @@ public class ObjectOutputStream : OutputStream, ObjectOutput, ObjectStreamConsta
             throw new java.lang.IllegalArgumentException("unknown version: " + version);
         protocol = version;
     }
-    protected virtual bool enableReplaceObject(bool enable) { bool old = enableReplace; enableReplace = enable; return old; }
-    protected virtual object replaceObject(object obj) => obj;
-    protected virtual void annotateClass(java.lang.Class cl) { }
-    protected virtual void annotateProxyClass(java.lang.Class cl) { }
-    protected virtual void writeClassDescriptor(ObjectStreamClass desc) {
+    public virtual bool enableReplaceObject(bool enable) { bool old = enableReplace; enableReplace = enable; return old; }
+    public virtual object replaceObject(object obj) => obj;
+    public virtual void annotateClass(java.lang.Class cl) { }
+    public virtual void annotateProxyClass(java.lang.Class cl) { }
+    public virtual void writeClassDescriptor(ObjectStreamClass desc) {
         WriteRawUtf(desc.name);
         WriteRawLong(desc.suid);
-        WriteRawByte(desc.flags);
+        WriteRawByte((byte)(desc.externalizable && protocol != JRT_Serialization.PROTOCOL_VERSION_1 ? desc.flags | JRT_Serialization.SC_BLOCK_DATA : desc.flags));
         WriteRawShort((short)desc.fields.Length);
         foreach (var f in desc.fields) {
             WriteRawByte((byte)f.getTypeCode());
@@ -629,13 +548,13 @@ public class ObjectOutputStream : OutputStream, ObjectOutput, ObjectStreamConsta
             if (!f.isPrimitive()) WriteStringInternal(f.getTypeString(), false);
         }
     }
-    protected virtual void writeObjectOverride(object obj) { }
+    public virtual void writeObjectOverride(object obj) { }
 
     void WriteRawByte(byte b) { CheckOpen(); sink.write(b); }
     void WriteRaw(byte[] b, int off, int len) { CheckOpen(); if (len > 0) sink.write(JRT.bytes(Slice(b, off, len)), 0, len); }
     static byte[] Slice(byte[] b, int off, int len) {
         if (off == 0 && len == b.Length) return b;
-        var r = new byte[len]; System.Array.Copy(b, off, r, 0, len); return r;
+        var r = new byte[len]; System.Buffer.BlockCopy(b, off, r, 0, len); return r;
     }
     void WriteRawShort(short v) { WriteRawByte((byte)(v >> 8)); WriteRawByte((byte)v); }
     void WriteRawInt(int v) { var b = new byte[4]; JRT_Serialization.WriteIntBE(b, 0, v); WriteRaw(b, 0, 4); }
@@ -664,7 +583,7 @@ public class ObjectOutputStream : OutputStream, ObjectOutput, ObjectStreamConsta
         while (len > 0) {
             if (blockPos >= block.Length) Drain();
             int n = System.Math.Min(len, block.Length - blockPos);
-            System.Array.Copy(b, off, block, blockPos, n);
+            System.Buffer.BlockCopy(b, off, block, blockPos, n);
             blockPos += n; off += n; len -= n;
         }
     }
@@ -689,22 +608,26 @@ public class ObjectOutputStream : OutputStream, ObjectOutput, ObjectStreamConsta
         depth++;
         try {
             if (obj == null) { WriteRawByte(JRT_Serialization.TC_NULL); return; }
+            if (obj is ObjectStreamClass given) { WriteClassDesc(given, unshared); return; }
             object orig = obj;
             if (!unshared) {
                 if (replaces.TryGetValue(orig, out var rep)) obj = rep;
                 if (handles.TryGetValue(obj, out int h)) { WriteHandle(h); return; }
             }
-            var t = obj.GetType();
-            ObjectStreamClass desc = ObjectStreamClass.LookupInternal(java.lang.Class.of(t), true);
-            if (desc.writeReplaceMethod != null) {
+            if (obj is java.lang.Class known) { WriteClass(known, unshared); return; }
+            ObjectStreamClass desc = ObjectStreamClass.LookupInternal(java.lang.Class.of(obj.GetType()), true);
+            while (desc.writeReplaceMethod != null) {   // again only for a replacement of another class
                 object replaced = JRT_Serialization.InvokeHook(desc.writeReplaceMethod, obj);
                 if (replaced == null) { WriteRawByte(JRT_Serialization.TC_NULL); return; }
+                bool same = replaced.GetType() == obj.GetType();
                 if (!object.ReferenceEquals(replaced, obj)) {
                     if (!unshared) replaces[orig] = replaced;
                     obj = replaced;
                     if (!unshared && handles.TryGetValue(obj, out int h)) { WriteHandle(h); return; }
+                    if (obj is java.lang.Class k) { WriteClass(k, unshared); return; }
                     desc = ObjectStreamClass.LookupInternal(java.lang.Class.of(obj.GetType()), true);
                 }
+                if (same) break;
             }
             if (enableReplace) {
                 object replaced = replaceObject(obj);
@@ -775,7 +698,7 @@ public class ObjectOutputStream : OutputStream, ObjectOutput, ObjectStreamConsta
     }
     void WriteEnum(java.lang.Enum e, ObjectStreamClass desc, bool unshared) {
         WriteRawByte(JRT_Serialization.TC_ENUM);
-        WriteClassDesc(desc, false);
+        WriteClassDesc(desc.superDesc.name == "java.lang.Enum" ? desc : desc.superDesc, false);   // a constant with a body has a class of its own
         AssignHandle(e, unshared);
         WriteStringInternal(e.name(), false);
     }
@@ -792,8 +715,8 @@ public class ObjectOutputStream : OutputStream, ObjectOutput, ObjectStreamConsta
         else if (elem == typeof(short)) { var x = (short[])a; for (int i = 0; i < len; i++) WriteRawShort(x[i]); }
         else if (elem == typeof(int)) { var x = (int[])a; for (int i = 0; i < len; i++) WriteRawInt(x[i]); }
         else if (elem == typeof(long)) { var x = (long[])a; for (int i = 0; i < len; i++) WriteRawLong(x[i]); }
-        else if (elem == typeof(float)) { var x = (float[])a; for (int i = 0; i < len; i++) WriteRawInt(System.BitConverter.ToInt32(System.BitConverter.GetBytes(x[i]), 0)); }
-        else if (elem == typeof(double)) { var x = (double[])a; for (int i = 0; i < len; i++) WriteRawLong(System.BitConverter.DoubleToInt64Bits(x[i])); }
+        else if (elem == typeof(float)) { var x = (float[])a; for (int i = 0; i < len; i++) WriteRawInt(JRT_Serialization.Bits(x[i])); }
+        else if (elem == typeof(double)) { var x = (double[])a; for (int i = 0; i < len; i++) WriteRawLong(JRT_Serialization.Bits(x[i])); }
         else { var x = (object[])a; for (int i = 0; i < len; i++) WriteObject0(x[i], false); }
     }
     void WriteOrdinaryObject(object obj, ObjectStreamClass desc, bool unshared) {
@@ -854,8 +777,8 @@ public class ObjectOutputStream : OutputStream, ObjectOutput, ObjectStreamConsta
             case 'S': WriteRawShort((short)v); break;
             case 'I': WriteRawInt((int)v); break;
             case 'J': WriteRawLong((long)v); break;
-            case 'F': WriteRawInt(System.BitConverter.ToInt32(System.BitConverter.GetBytes((float)v), 0)); break;
-            case 'D': WriteRawLong(System.BitConverter.DoubleToInt64Bits((double)v)); break;
+            case 'F': WriteRawInt(JRT_Serialization.Bits((float)v)); break;
+            case 'D': WriteRawLong(JRT_Serialization.Bits((double)v)); break;
         }
     }
     public virtual void defaultWriteObject() {
@@ -878,7 +801,7 @@ public class ObjectOutputStream : OutputStream, ObjectOutput, ObjectStreamConsta
         WriteRawByte(JRT_Serialization.TC_RESET);
         ClearHandles();
     }
-    protected virtual void drain() => Drain();
+    public virtual void drain() => Drain();
     public override void write(int val) => PutByte((byte)val);
     public override void write(sbyte[] buf) => write(buf, 0, JRT.nonNull(buf).Length);
     public override void write(sbyte[] buf, int off, int len) {
@@ -892,8 +815,8 @@ public class ObjectOutputStream : OutputStream, ObjectOutput, ObjectStreamConsta
     public virtual void writeChar(int v) => PutBytes(new[] { (byte)(v >> 8), (byte)v }, 0, 2);
     public virtual void writeInt(int v) { var b = new byte[4]; JRT_Serialization.WriteIntBE(b, 0, v); PutBytes(b, 0, 4); }
     public virtual void writeLong(long v) { var b = new byte[8]; JRT_Serialization.WriteLongBE(b, 0, v); PutBytes(b, 0, 8); }
-    public virtual void writeFloat(float v) => writeInt(System.BitConverter.ToInt32(System.BitConverter.GetBytes(v), 0));
-    public virtual void writeDouble(double v) => writeLong(System.BitConverter.DoubleToInt64Bits(v));
+    public virtual void writeFloat(float v) => writeInt(JRT_Serialization.Bits(v));
+    public virtual void writeDouble(double v) => writeLong(JRT_Serialization.Bits(v));
     public virtual void writeBytes(string s) { JRT.nonNull(s); for (int i = 0; i < s.Length; i++) PutByte((byte)s[i]); }
     public virtual void writeChars(string s) { JRT.nonNull(s); for (int i = 0; i < s.Length; i++) writeChar(s[i]); }
     public virtual void writeUTF(string s) {
@@ -906,7 +829,7 @@ public class ObjectOutputStream : OutputStream, ObjectOutput, ObjectStreamConsta
     public override void close() { if (closed) return; Drain(); sink.flush(); sink.close(); closed = true; }
 }
 
-//@native java.io.ObjectInputStream uses java.io.InputStream java.io.ObjectInput java.io.ObjectStreamConstants java.io.ObjectStreamField java.io.ObjectStreamClass java.io.ObjectInputValidation#validateObject() java.io.IOException#<init>(java.lang.String) java.io.EOFException#<init>() java.io.StreamCorruptedException#<init>(java.lang.String) java.io.InvalidClassException#<init>(java.lang.String,java.lang.String) java.io.InvalidObjectException#<init>(java.lang.String) java.io.NotActiveException#<init>(java.lang.String) java.io.WriteAbortedException#<init>(java.lang.String,java.lang.Exception) java.io.OptionalDataException java.io.Externalizable#readExternal(java.io.ObjectInput) java.lang.Class java.lang.Class#forName(java.lang.String) java.lang.ClassNotFoundException#<init>(java.lang.String) java.lang.Enum#valueOf(java.lang.Class,java.lang.String) java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.NullPointerException#<init>() umig.Serialization
+//@native java.io.ObjectInputStream uses java.io.InvalidObjectException#<init>(java.lang.String) java.lang.Throwable#getMessage() java.lang.Throwable#initCause(java.lang.Throwable) java.io.OptionalDataException#<init>(int) java.io.OptionalDataException#<init>(boolean) java.io.InputStream#<init>() java.io.InputStream#read() java.io.InputStream#read(byte[],int,int) java.io.InputStream#available() java.io.InputStream#skip(long) java.io.InputStream#close() java.io.ObjectInput java.io.ObjectStreamConstants java.io.ObjectStreamField java.io.ObjectStreamClass java.io.ObjectInputValidation#validateObject() java.io.IOException#<init>(java.lang.String) java.io.EOFException#<init>() java.io.StreamCorruptedException#<init>(java.lang.String) java.io.InvalidClassException#<init>(java.lang.String,java.lang.String) java.io.InvalidObjectException#<init>(java.lang.String) java.io.NotActiveException#<init>(java.lang.String) java.io.WriteAbortedException#<init>(java.lang.String,java.lang.Exception) java.io.OptionalDataException java.io.Externalizable#readExternal(java.io.ObjectInput) java.lang.Class java.lang.Class#forName(java.lang.String) java.lang.ClassNotFoundException#<init>(java.lang.String) java.lang.Enum#valueOf(java.lang.Class,java.lang.String) java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.NullPointerException#<init>() umig.Serialization
 public class ObjectInputStream : InputStream, ObjectInput, ObjectStreamConstants {
     sealed class Validation { public ObjectInputValidation obj; public int priority; public Validation next; }
     static readonly object UNSHARED_MARKER = new object();
@@ -984,18 +907,24 @@ public class ObjectInputStream : InputStream, ObjectInput, ObjectStreamConstants
     }
     protected ObjectInputStream() { enableOverride = true; }
 
-    protected virtual void readStreamHeader() {
+    public virtual void readStreamHeader() {
         short magic = ReadRawShort();
         short version = ReadRawShort();
         if (magic != JRT_Serialization.STREAM_MAGIC || version != JRT_Serialization.STREAM_VERSION)
             throw new java.io.StreamCorruptedException("invalid stream header: " + ((ushort)magic).ToString("X4") + ((ushort)version).ToString("X4"));
     }
-    protected virtual java.lang.Class resolveClass(ObjectStreamClass desc) => java.lang.Class.forName(desc.getName());
-    protected virtual java.lang.Class resolveProxyClass(string[] interfaces) => throw JRT.Trap("ObjectInputStream.resolveProxyClass (connect runtime/proxy.txt)");
-    protected virtual bool enableResolveObject(bool enable) { bool old = enableResolve; enableResolve = enable; return old; }
-    protected virtual object resolveObject(object obj) => obj;
-    protected virtual object readObjectOverride() => null;
-    protected virtual ObjectStreamClass readClassDescriptor() {
+    public virtual java.lang.Class resolveClass(ObjectStreamClass desc) {
+        switch (desc.name) { case "int": case "long": case "short": case "byte": case "char": case "boolean": case "float": case "double": case "void": return java.lang.Class.getPrimitiveClass(desc.name); default: return java.lang.Class.forName(desc.name); }
+    }
+    public virtual java.lang.Class resolveProxyClass(string[] interfaces) => MakeProxyClass(interfaces);
+    java.lang.Class MakeProxyClass(string[] names) {
+/*if java.lang.reflect.Proxy*/     if (names != null) return java.lang.reflect.Proxy.getProxyClass(null, System.Array.ConvertAll(names, n => java.lang.Class.forName(n)));
+        throw JRT.Trap("reading a dynamic proxy in a program that makes none");
+    }
+    public virtual bool enableResolveObject(bool enable) { bool old = enableResolve; enableResolve = enable; return old; }
+    public virtual object resolveObject(object obj) => obj;
+    public virtual object readObjectOverride() => null;
+    public virtual ObjectStreamClass readClassDescriptor() {
         string name = ReadRawUtf();
         long suid = ReadRawLong();
         byte flags = ReadRawByte();
@@ -1059,8 +988,8 @@ public class ObjectInputStream : InputStream, ObjectInput, ObjectStreamConstants
 
     bool RefillBlock() {
         while (blockPos >= blockEnd) {
-            byte tag = peeked >= 0 ? (byte)peeked : (byte)(peeked = source.read());
-            if (peeked < 0) return false;
+            if (peeked < 0) peeked = source.read();
+            if (peeked < 0) return false; byte tag = (byte)peeked;
             if (tag == JRT_Serialization.TC_BLOCKDATA) {
                 peeked = -1;
                 int n = NextRawByte();
@@ -1079,8 +1008,7 @@ public class ObjectInputStream : InputStream, ObjectInput, ObjectStreamConstants
             if (RefillBlock()) { blockPos = blockEnd; continue; }
             byte tag = NextRawByte();
             if (tag == JRT_Serialization.TC_ENDBLOCKDATA) return;
-            if (tag == JRT_Serialization.TC_RESET) { ClearHandles(); continue; }
-            throw new java.io.StreamCorruptedException("unexpected type code while skipping block data: 0x" + tag.ToString("X2"));
+            peeked = tag; ReadObject0(false);   // written by the class, but never read
         }
     }
     byte NextDataByte() {
@@ -1122,6 +1050,7 @@ public class ObjectInputStream : InputStream, ObjectInput, ObjectStreamConstants
 
     object ReadObject0(bool unshared) {
         bool oldBlock = blockMode;
+        if (oldBlock && blockPos < blockEnd) { var left = new java.io.OptionalDataException(blockEnd - blockPos); throw left; }
         blockMode = false;
         depth++;
         try {
@@ -1139,7 +1068,7 @@ public class ObjectInputStream : InputStream, ObjectInput, ObjectStreamConstants
                         return ReadClassDesc(tc, unshared);
                     case JRT_Serialization.TC_STRING:
                     case JRT_Serialization.TC_LONGSTRING:
-                        return ReadStringBody(tc, unshared);
+                        return ReadStringBody(tc, unshared, true);
                     case JRT_Serialization.TC_ARRAY:
                         return ReadArray(unshared);
                     case JRT_Serialization.TC_ENUM:
@@ -1148,7 +1077,7 @@ public class ObjectInputStream : InputStream, ObjectInput, ObjectStreamConstants
                         return ReadOrdinaryObject(unshared);
                     case JRT_Serialization.TC_EXCEPTION:
                         ClearHandles();
-                        var ex = (System.Exception)ReadObject0(false);
+                        var ex = (java.lang.Exception)ReadObject0(false);
                         ClearHandles();
                         throw new java.io.WriteAbortedException("writing aborted", ex);
                     case JRT_Serialization.TC_RESET:
@@ -1156,9 +1085,11 @@ public class ObjectInputStream : InputStream, ObjectInput, ObjectStreamConstants
                     case JRT_Serialization.TC_BLOCKDATA:
                     case JRT_Serialization.TC_BLOCKDATALONG:
                         peeked = tc;
-                        throw new java.io.OptionalDataException();
+                        if (!oldBlock) throw new java.io.StreamCorruptedException("unexpected block data");
+                        blockMode = true; RefillBlock(); throw new java.io.OptionalDataException(blockEnd - blockPos);
                     case JRT_Serialization.TC_ENDBLOCKDATA:
-                        throw new java.io.OptionalDataException();
+                        if (!oldBlock) throw new java.io.StreamCorruptedException("unexpected end of block data");
+                        peeked = tc; throw new java.io.OptionalDataException(true);
                     default:
                         throw new java.io.StreamCorruptedException("invalid type code: " + tc.ToString("X2"));
                 }
@@ -1182,10 +1113,10 @@ public class ObjectInputStream : InputStream, ObjectInput, ObjectStreamConstants
         byte tc = NextRawByte();
         if (tc == JRT_Serialization.TC_NULL) return null;
         if (tc == JRT_Serialization.TC_REFERENCE) return (string)ReadHandle(false);
-        if (tc == JRT_Serialization.TC_STRING || tc == JRT_Serialization.TC_LONGSTRING) return ReadStringBody(tc, false);
+        if (tc == JRT_Serialization.TC_STRING || tc == JRT_Serialization.TC_LONGSTRING) return (string)ReadStringBody(tc, false, false);
         throw new java.io.StreamCorruptedException("invalid type code for string: " + tc.ToString("X2"));
     }
-    string ReadStringBody(byte tc, bool unshared) {
+    object ReadStringBody(byte tc, bool unshared, bool resolve) {
         long len = tc == JRT_Serialization.TC_STRING ? (ushort)ReadRawShort() : ReadRawLong();
         if (len < 0 || len > int.MaxValue) throw new java.io.StreamCorruptedException("invalid string length: " + len);
         var b = new byte[(int)len];
@@ -1193,9 +1124,9 @@ public class ObjectInputStream : InputStream, ObjectInput, ObjectStreamConstants
         string s = JRT_Serialization.DecodeModifiedUtf8(b, 0, (int)len);
         int h = NewHandle(s, unshared);
         passHandle = h;
-        return MaybeResolve(s, h, unshared);
+        return resolve ? MaybeResolve(s, h, unshared) : s;
     }
-    java.lang.Class ReadClass(bool unshared) {
+    object ReadClass(bool unshared) {
         byte tc = NextRawByte();
         ObjectStreamClass d;
         if (tc == JRT_Serialization.TC_NULL) d = null;
@@ -1204,7 +1135,7 @@ public class ObjectInputStream : InputStream, ObjectInput, ObjectStreamConstants
         var c = d == null ? null : d.cl;
         int h = NewHandle(c, unshared);
         passHandle = h;
-        return (java.lang.Class)MaybeResolve(c, h, unshared);
+        return MaybeResolve(c, h, unshared);
     }
     ObjectStreamClass ReadClassDesc(byte tc, bool unshared) {
         if (tc == JRT_Serialization.TC_NULL) return null;
@@ -1226,8 +1157,8 @@ public class ObjectInputStream : InputStream, ObjectInput, ObjectStreamConstants
             return d;
         }
         if (tc != JRT_Serialization.TC_CLASSDESC) throw new java.io.StreamCorruptedException("invalid type code for classDesc: " + tc.ToString("X2"));
-        var desc = readClassDescriptor();
-        int handle = NewHandle(desc, unshared);
+        int handle = NewHandle(null, unshared);   // before the names of field types, which have handles too
+        var desc = readClassDescriptor(); SetHandle(handle, desc, unshared);
         try {
             desc.cl = resolveClass(desc);
         } catch (java.lang.ClassNotFoundException e) {
@@ -1239,7 +1170,7 @@ public class ObjectInputStream : InputStream, ObjectInput, ObjectStreamConstants
         if (desc.cl != null) {
             var local = ObjectStreamClass.LookupInternal(desc.cl, true);
             if (desc.serializable && !local.serializable) throw new java.io.InvalidClassException(desc.name, "class invalid for deserialization");
-            if (desc.suid != local.suid && !desc.isEnum && !desc.cl.isArray())
+            if (desc.suid != local.suid && !desc.isEnum && !desc.cl.isArray() && !JRT_Serialization.IsRecord(desc.cl.type))
                 throw new java.io.InvalidClassException(desc.name, "local class incompatible: stream classdesc serialVersionUID = " + desc.suid + ", local class serialVersionUID = " + local.suid);
             if (desc.isEnum != local.isEnum) throw new java.io.InvalidClassException(desc.name, "enum mismatch");
             if (desc.externalizable != local.externalizable) throw new java.io.InvalidClassException(desc.name, "externalizable mismatch");
@@ -1288,9 +1219,11 @@ public class ObjectInputStream : InputStream, ObjectInput, ObjectStreamConstants
         if (streamDesc == null) throw new java.io.StreamCorruptedException("null class descriptor");
         if (streamDesc.resolveEx != null) throw streamDesc.resolveEx;
         var local = ObjectStreamClass.LookupInternal(streamDesc.cl, true);
-        object obj = JRT_Serialization.AllocateForRead(streamDesc.cl.type);
+        bool record = JRT_Serialization.IsRecord(streamDesc.cl.type);
+        object obj = record ? null : JRT_Serialization.AllocateForRead(streamDesc.cl.type);
         int h = NewHandle(obj, unshared);
-        if (streamDesc.externalizable) {
+        if (record) { obj = ReadRecord(streamDesc); SetHandle(h, obj, unshared); }
+        else if (streamDesc.externalizable) {
             bool useBlock = (streamDesc.flags & JRT_Serialization.SC_BLOCK_DATA) != 0;
             blockMode = useBlock;
             ((Externalizable)obj).readExternal(this);
@@ -1330,6 +1263,21 @@ public class ObjectInputStream : InputStream, ObjectInput, ObjectStreamConstants
         obj = MaybeResolve(obj, h, unshared);
         passHandle = h;
         return obj;
+    }
+    /// <summary>A record is made by its constructor from the components in the stream; a missing one is zero or null.</summary>
+    object ReadRecord(ObjectStreamClass s) {
+        var t = s.cl.type; var prims = new byte[s.primDataSize]; ReadRawFully(prims, 0, prims.Length); var got = new System.Collections.Generic.Dictionary<string, object>();
+        foreach (var f in s.fields) got[f.getName() + "|" + f.Signature] = f.isPrimitive() ? ReadPrimitiveFromBuffer(prims, f.getOffset(), f.getTypeCode()) : ReadObject0(f.isUnshared());
+        if (s.hasWriteObject || s.superDesc != null) throw JRT.Trap("reading the record " + s.name + " from a class of another kind");
+        var types = new System.Collections.Generic.List<System.Type>(); var values = new System.Collections.Generic.List<object>();
+        foreach (var e in JRT_Serialization.Facts(t).All) {
+            var p = e.Split('|'); if (p[0].EndsWith("()", System.StringComparison.Ordinal)) continue;
+            var type = ObjectStreamClass.Real(t, p).FieldType; types.Add(type); if (!got.TryGetValue(p[0] + "|" + p[1], out var v)) { foreach (var f in s.fields) if (f.getName() == p[0]) throw JRT.Trap("reading the record " + s.name + " with another type of " + p[0]); v = type.IsPrimitive ? System.Activator.CreateInstance(type) : null; }
+            values.Add(v);
+        }
+        var ctor = t.GetConstructor(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic, null, types.ToArray(), null) ?? throw JRT.Trap("the constructor of the record " + s.name + " called by an object stream");
+        try { return ctor.Invoke(values.ToArray()); }
+        catch (System.Reflection.TargetInvocationException e) { var x = new java.io.InvalidObjectException(((java.lang.Throwable)JRT_Exceptions.Map(e.InnerException)).getMessage()); x.initCause((java.lang.Throwable)JRT_Exceptions.Map(e.InnerException)); throw x; }
     }
     void ReadSlotDefault(object obj, ObjectStreamClass streamDesc, ObjectStreamClass localDesc) {
         var prims = new byte[streamDesc.primDataSize];
@@ -1464,4 +1412,8 @@ public class ObjectInputStream : InputStream, ObjectInput, ObjectStreamConstants
     }
     public virtual string readLine() => throw JRT.Trap("ObjectInputStream.readLine() (deprecated)");
     public override void close() { if (closed) return; closed = true; source.close(); }
+}
+//@native jdk.internal.access.JavaObjectInputStreamAccess uses java.io.ObjectInputStream java.lang.NegativeArraySizeException#<init>() java.lang.IllegalArgumentException#<init>(java.lang.String)
+public class JavaObjectInputStreamAccess : JavaObject {
+    public void checkArray(java.io.ObjectInputStream s, java.lang.Class c, int n) { if (!c.isArray()) throw new java.lang.IllegalArgumentException("not an array type"); if (n < 0) throw new java.lang.NegativeArraySizeException(); }
 }

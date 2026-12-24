@@ -248,7 +248,7 @@ def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep
     sharing = [f"-XX:SharedArchiveFile={archive}"] if archive.is_file() else [f"-XX:ArchiveClassesAtExit={archive}"]
     if not (archive.is_file() or shutil.disk_usage(tool).free > 200 << 20):   # writing the archive only saves start-up time
         sharing = []
-    done = subprocess.run([str(home / "bin" / "java"), *_JVM, *sharing, *_EXPORTS, "-cp", str(tool / "translator.jar"), "Translator", str(request)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    done = subprocess.run([str(home / "bin" / "java"), *_JVM, *sharing, *_EXPORTS, *_AGENT_EXPORTS, "-cp", str(tool / "translator.jar"), "Translator", str(request)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     if os.environ.get("UMIG_TRAIL") or os.environ.get("UMIG_PROFILE"):
         print(done.stderr)
     request.unlink()
