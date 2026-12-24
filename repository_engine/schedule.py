@@ -9,7 +9,7 @@ import heapq
 from pathlib import Path
 import sys
 from universal_migrator.graph import cyclic_components
-from .engine import plan
+from .engine import iter_plans
 from .impact import restore
 from .inventory import read_manifest
 from migration_io import json_bytes, write_new_file
@@ -57,21 +57,23 @@ def dependency_components(dependencies):
 
 
 def schedule(graph, selected=None, *, before=None):
-    plans={p['target']:p for p in plan(graph)}
-    if selected is not None and (not selected or set(selected)-plans.keys()): raise ValueError('unknown or empty target selection')
+    targets = {n for n, node in graph.nodes.items() if node['kind'] == 'target'}
+    if selected is not None and (not selected or set(selected)-targets): raise ValueError('unknown or empty target selection')
     # Closures already include indirect project-owned dependency links.
-    targets=set(plans)
-    dependencies={t:(set(p['closure_nodes'])&targets)-{t} for t,p in plans.items()}
-    wanted=set(selected) if selected is not None else targets
-    wanted=wanted|set().union(*(dependencies[t] for t in wanted)) if wanted else set()
-    old={p['target']:p for p in plan(before)} if before is not None else {}
+    plans, dependencies = {}, {}
+    for p in iter_plans(graph, summary_only=True):
+        t = p['target']
+        dependencies[t] = targets.intersection(p.pop('closure_nodes')) - {t}
+        plans[t] = p
+    wanted = targets if selected is None else set(selected).union(*(dependencies[t] for t in selected))
+    old = {p['target']: p['input_fingerprint'] for p in iter_plans(before, summary_only=True)} if before is not None else {}
     # Changed evidence is not a reuse authorization. Dependencies of affected
     # targets are listed even when unchanged; build validation remains mandatory.
     batches=[]
     for component in dependency_components({t:dependencies[t] for t in wanted}):
         members=component.pop('members')
         blockers=sorted({b for t in members for b in plans[t]['blockers']})
-        changed=any(t not in old or old[t]['input_fingerprint']!=plans[t]['input_fingerprint'] for t in members)
+        changed=any(old.get(t)!=plans[t]['input_fingerprint'] for t in members)
         batches.append({**component,'targets':members,'mutually_dependent':len(members)>1,
                         'evidence_status':'changed_or_new' if changed else 'unchanged_evidence',
                         'blockers':blockers,'authorization':False})

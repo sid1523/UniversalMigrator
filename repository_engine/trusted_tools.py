@@ -4,6 +4,8 @@ This is not a security sandbox. No untrusted build commands are accepted here.
 On POSIX the child starts a process group so timeout/overflow kills descendants
 that have not escaped the group; Windows only guarantees direct child cleanup.
 """
+from io import BytesIO
+import math
 import os
 import signal
 import subprocess
@@ -12,56 +14,77 @@ import time
 
 
 def run(argv, *, cwd, env=None, timeout=30, max_output=16*1024*1024):
-    if not 0<timeout<=120 or not 0<max_output<=64*1024*1024: raise ValueError('invalid trusted tool limits')
-    process=subprocess.Popen(argv,cwd=cwd,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=os.name=='posix')
-    streams=[bytearray(),bytearray()]; total=0; lock=threading.Lock(); overflow=threading.Event(); done=threading.Event(); errors=[]; finished=0
-    def reader(pipe,index):
-        nonlocal total,finished
+    if not 0 < timeout <= 120 or not 0 < max_output <= 64 * 1024 * 1024:
+        raise ValueError("invalid trusted tool limits")
+    streams = [BytesIO(), BytesIO()]
+    code = stream(argv, cwd=cwd, env=env, timeout=timeout, max_output=max_output,
+                  consume=lambda index, data: streams[index].write(data))
+    return subprocess.CompletedProcess(argv, code, streams[0].getvalue(), streams[1].getvalue())
+
+
+class OutputLimitExceeded(ValueError):
+    """The combined stdout and stderr budget was exhausted."""
+
+
+def stream(argv, *, timeout, max_output, consume, cwd=None, env=None, idle=False):
+    """Bound both streams together. In idle mode, output restarts the timer."""
+    if not math.isfinite(timeout) or timeout <= 0 or type(max_output) is not int or max_output <= 0:
+        raise ValueError("invalid stream limits")
+    process = subprocess.Popen(
+        argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, start_new_session=os.name == "posix",
+    )
+    lock = threading.Lock()
+    ready = threading.Event()
+    deadline = time.monotonic() + timeout
+    total = finished = 0
+    errors = []
+
+    def reader(pipe, index):
+        nonlocal total, finished, deadline
         try:
-            while True:
-                data=pipe.read1(65536)
-                if not data: break
-                with lock:
-                    if total+len(data)>max_output:
-                        overflow.set(); break
-                    total+=len(data); streams[index].extend(data)
-        except OSError as exc:
-            with lock: errors.append(exc)
+            with pipe:
+                while data := pipe.read1(65536):
+                    with lock:
+                        total += len(data)
+                        if total > max_output:
+                            raise OutputLimitExceeded("trusted tool output budget exceeded")
+                        if idle:
+                            deadline = time.monotonic() + timeout
+                    consume(index, data)
+        except BaseException as exc:
+            with lock:
+                errors.append(exc)
         finally:
             with lock:
-                finished+=1
-                if finished==2: done.set()
-    threads=[threading.Thread(target=reader,args=(pipe,i),daemon=True) for i,pipe in enumerate((process.stdout,process.stderr))]
-    for t in threads: t.start()
-    def kill():
-        try:
-            if os.name=='posix': os.killpg(process.pid,signal.SIGKILL)
-            elif process.poll() is None: process.kill()
-        except ProcessLookupError: pass
-    deadline=time.monotonic()+timeout
+                finished += 1
+                if errors or finished == 2:
+                    ready.set()
+
+    threads = []
     try:
-        while not (done.is_set() and process.poll() is not None):
-            if overflow.is_set(): raise ValueError('trusted tool output budget exceeded')
-            remaining = deadline - time.monotonic()
-            if remaining <= 0: raise subprocess.TimeoutExpired(argv,timeout)
-            if not done.is_set():
-                done.wait(timeout=min(0.005, remaining))
-            else:
-                try:
-                    process.wait(timeout=min(0.005, remaining))
-                except subprocess.TimeoutExpired:
-                    pass
-        if overflow.is_set(): raise ValueError('trusted tool output budget exceeded')
-        if errors: raise errors[0]
-        return subprocess.CompletedProcess(argv,process.returncode,bytes(streams[0]),bytes(streams[1]))
-    finally:
-        if process.poll() is None or not done.is_set() or overflow.is_set(): kill()
+        for index, pipe in enumerate((process.stdout, process.stderr)):
+            thread = threading.Thread(target=reader, args=(pipe, index), daemon=True)
+            thread.start()
+            threads.append(thread)
+        while not ready.wait(max(0, deadline - time.monotonic())):
+            # A reader may have extended the deadline while the caller slept.
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(argv, timeout)
+        if errors:
+            raise errors[0]
+        return process.wait(timeout=max(0, deadline - time.monotonic()))
+    except BaseException:
         try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            kill()
-        for t in threads: t.join(timeout=1)
-        # Avoid blocking on a reader whose pipe is held by a descendant that
-        # escaped the process group; this API is intentionally trusted-only.
-        for t,pipe in zip(threads,(process.stdout,process.stderr)):
-            if not t.is_alive(): pipe.close()
+            if os.name == "posix":
+                os.killpg(process.pid, signal.SIGKILL)
+            elif process.poll() is None:
+                process.kill()
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=5)
+        raise
+    finally:
+        # An escaped descendant might hold a pipe open. Readers own their pipes.
+        for thread in threads:
+            thread.join(timeout=1)

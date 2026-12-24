@@ -129,7 +129,7 @@ class AuditMilestone1And2Tests(unittest.TestCase):
             manifest = {"schema": "repository-suite-v1", "cases": [
                 {"id": "t", "original": ["true"], "target": ["true"], "expected_exit_code": 0},
             ]}
-            with patch("repository_engine.suite.subprocess.run", return_value=subprocess.CompletedProcess([], 124, b"out", b"")):
+            with patch("repository_engine.suite.stream", return_value=124):
                 res = repo_suite.verify(orig, tgt, "umig-ci", manifest)
             self.assertFalse(res["matched"])
             self.assertEqual(res["cases"][0]["original"]["status"], "timeout")

@@ -4,7 +4,7 @@ A handoff is a selected-function export request, never a full repository claim.
 from pathlib import Path
 import hashlib
 from .inventory import read_regular
-from .engine import plan
+from .engine import target_closures
 from build_context import load
 from compiler_pipeline.scalar_ir import host_abi
 from project_migration import profile, selection_path
@@ -18,7 +18,8 @@ def native_flow_manifest(graph, root, target_id, selections, target_profile):
     if target.language not in ('c','cpp','rust'): raise ValueError('native flow target required')
     if not selections: raise ValueError('explicit function selections required')
     # Use the exact same target membership rules as reporting and auto-handoff.
-    files=set(next(p for p in plan(graph) if p['target']==target_id)['candidate_files'])
+    _, closure = next(target_closures(graph, target=target_id))
+    files = {node for node in closure if graph.nodes[node]['kind'] == 'file'}
     result=[]; seen=set(); dbs={}
     for e in graph.edges:
         if e.kind=='declares' and graph.nodes[e.source]['kind']=='project' and graph.nodes[e.target]['kind']=='compile-unit':

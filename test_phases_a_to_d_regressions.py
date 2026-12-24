@@ -177,12 +177,10 @@ class PhaseARepoAndPortableTests(unittest.TestCase):
             ]}
             with self.assertRaisesRegex(ValueError, 'comma'):
                 repo_suite.verify(bad, good, 'umig-ci', manifest)
-            with patch('repository_engine.suite.subprocess.run',
-                       return_value=subprocess.CompletedProcess([], 2, b'err\n', b'')):
+            with patch('repository_engine.suite.stream', return_value=2):
                 result = repo_suite.verify(good, good, 'umig-ci', manifest)
             self.assertTrue(result['matched'])
-            with patch('repository_engine.suite.subprocess.run',
-                       return_value=subprocess.CompletedProcess([], 125, b'', b'infra')):
+            with patch('repository_engine.suite.stream', return_value=125):
                 result = repo_suite.verify(good, good, 'umig-ci', manifest)
             self.assertFalse(result['matched'])
             self.assertEqual(result['cases'][0]['original']['status'], 'error')

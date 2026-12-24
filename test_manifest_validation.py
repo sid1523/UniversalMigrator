@@ -11,13 +11,52 @@ from unittest.mock import patch
 
 import discover
 from frontend import Unsupported
-from migration_io import write_new_file
+from migration_io import parse_manifest, read_bounded_bytes, read_regular, write_new_file
 from project import migrate_project
 from proof import domains_checked
 from workspace import migrate_workspace, migrate_workspace_data
 
 
 class MappingValidationTests(unittest.TestCase):
+    def test_java_resources_are_contained_before_copying(self):
+        from compiler_pipeline.java_csharp import JavaCSharpError, _copy_resources
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'resources'
+            source = Path(td) / 'input'
+            source.write_bytes(b'payload')
+            for name in ('../outside', '/outside', 'a/../outside', r'..\outside',
+                         'X:outside', 'bad\noption', 'bad"option', 'a//b'):
+                with self.subTest(name=name), self.assertRaises(JavaCSharpError):
+                    _copy_resources({'first': source, name: source}, root)
+                self.assertFalse(root.exists())
+            copied = _copy_resources({'data/input': source}, root)
+            self.assertEqual(copied['data/input'].read_bytes(), b'payload')
+
+    def test_wide_manifest_depth_bound_in_later_sibling(self):
+        prefix = '[{},[],{"first":0},'
+        parse_manifest(prefix + '[' * 255 + '0' + ']' * 255 + ']')
+        with self.assertRaisesRegex(Unsupported, 'nesting exceeds 256'):
+            parse_manifest(prefix + '[' * 256 + '0' + ']' * 256 + ']')
+
+    def test_bounded_read_checks_metadata_and_open_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'input'
+            path.write_bytes(b'abc')
+            old = path.lstat()
+            self.assertEqual(read_bounded_bytes(path, 3), b'abc')
+            with patch('migration_io.os.open') as opened:
+                with self.assertRaisesRegex(Unsupported, 'size bound'):
+                    read_bounded_bytes(path, 2)
+                opened.assert_not_called()
+            path.write_bytes(b'abcd')
+            with self.assertRaisesRegex(ValueError, 'changed'):
+                read_regular(path, 5, _lstat=old)
+            path.write_bytes(b'')
+            self.assertEqual(read_regular(path, 0), b'')
+            with self.assertRaises(ValueError):
+                read_regular(path, -2)
+
     def test_proof_domain_keys_are_checked_before_sorting(self):
         with self.assertRaises(Unsupported):
             domains_checked({'x': [0, 1], 7: [0, 1]})

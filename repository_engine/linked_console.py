@@ -8,7 +8,7 @@ from discover import _source_root
 from migration_io import json_bytes, write_new_directory
 from universal_migrator.uir.check import check_target
 from universal_migrator.uir.pipeline import migrate_project
-from .engine import analyze, plan
+from .engine import analyze, plan_target
 from .inventory import read_regular
 
 
@@ -20,7 +20,7 @@ def link_console(root, target_id, output):
     target = graph.nodes.get(target_id, {})
     if target.get("entry_kind") != "console" or "import_root" not in target:
         raise ValueError("select a uniquely resolved Python console target")
-    selected = next(p for p in plan(graph, "cpp") if p["target"] == target_id)
+    selected = plan_target(graph, target_id, "cpp")
     # These discovery warnings remain visible. Linking resolves the selected
     # imports independently and makes no packaging or installation claim.
     blockers = set(selected["blockers"]) - {"PYTHON_BINDINGS_UNRESOLVED", "PYTHON_PACKAGING_UNEVALUATED"}

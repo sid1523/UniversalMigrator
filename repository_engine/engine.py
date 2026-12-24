@@ -1,13 +1,13 @@
 """Repository orchestration and conservative target-specific planning."""
-from collections import Counter, defaultdict
-from pathlib import Path
 import hashlib
 import json
-from .model import DIAGNOSTIC_ORDER, EDGE_ORDER, Graph, STAGES
-from .inventory import inventory, Limits
-from .builds import Builds
-from .sources import ParseCache, resolve
+from collections import Counter, defaultdict
+from pathlib import Path
 
+from .builds import Builds
+from .inventory import Limits, inventory
+from .model import DIAGNOSTIC_ORDER, EDGE_ORDER, STAGES, Graph
+from .sources import ParseCache, resolve
 
 _DEFAULT_LIMITS = Limits()
 
@@ -90,101 +90,169 @@ FRAMEWORK_ECOSYSTEMS={'pypi':'python','uv-lock':'python','poetry-lock':'python',
 _PLAN_ENCODER = json.JSONEncoder(sort_keys=True, separators=(',', ':'))
 
 
-def plan(graph, target_language=None, *, max_memberships=1000000):
-    from framework_catalog import _match as framework_matches
-
+def target_closures(graph, *, target=None, max_memberships=1000000):
+    """Yield target membership without constructing actions or fingerprints."""
     nodes = graph.nodes
-    targets = []
-    frameworks = {}
-    for ident, node in nodes.items():
-        kind = node['kind']
-        if kind == 'target':
-            targets.append(ident)
-        elif kind == 'dependency' and (language := FRAMEWORK_ECOSYSTEMS.get(node.get('ecosystem'))):
-            choices = sorted(framework_matches(language, node['name']))
-            if choices:
-                frameworks[ident] = choices
-    if not targets:
-        return []
-    targets.sort()
-
+    if target is None:
+        targets = sorted(n for n, data in nodes.items() if data['kind'] == 'target')
+    elif nodes.get(target, {}).get('kind') == 'target':
+        targets = [target]
+    else:
+        raise ValueError('unknown target')
     # Project-to-project membership edges are inventory relations, not target dependencies.
     # Every target gets its own project metadata and dependency evidence, but does
     # not automatically acquire unrelated sibling targets.
-    adjacency = defaultdict(set)
-    outgoing = defaultdict(list)
-    for edge in sorted(graph.edges, key=EDGE_ORDER):
+    adjacency = defaultdict(list)
+    for edge in graph.edges:
         source_is_project = nodes[edge.source]['kind'] == 'project'
         if edge.kind in FOLLOW and not (edge.kind == 'module' and source_is_project):
-            adjacency[edge.source].add(edge.target)
+            adjacency[edge.source].append(edge.target)
         if edge.kind == 'declares' and source_is_project:
-            adjacency[edge.target].add(edge.source)
-        outgoing[edge.source].append((edge.kind, edge.target, edge.evidence))
-    diagnostics = defaultdict(list)
-    for d in sorted(graph.diagnostics, key=DIAGNOSTIC_ORDER):
-        diagnostics[d.owner].append((d.code, d.detail))
+            adjacency[edge.target].append(edge.source)
+    for ident in targets:
+        try:
+            closure = graph.closure(ident, adjacency=adjacency, max_nodes=max_memberships)
+        except ValueError as exc:
+            raise ValueError('target closure aggregate membership limit exceeded') from exc
+        max_memberships -= len(closure)
+        yield ident, closure
+
+
+def _included(edge, closure, ident):
+    return edge.evidence == ident if edge.kind == 'compiler-link-candidate' else edge.target in closure
+
+
+def _local_edges(edges, closure, ident, indexes):
+    # Wide projects declare thousands of siblings. Probe the smaller closure
+    # instead of scanning all declarations once per sibling.
+    if len(edges) > max(32, 2 * len(closure)):
+        source = edges[0].source
+        if source not in indexes:
+            by_target, by_scope = defaultdict(list), defaultdict(list)
+            for e in edges:
+                if e.kind == 'compiler-link-candidate':
+                    by_scope[e.evidence].append(e)
+                else:
+                    by_target[e.target].append(e)
+            indexes[source] = by_target, by_scope
+        by_target, by_scope = indexes[source]
+        local = [e for n in closure for e in by_target.get(n, ())]
+        local.extend(by_scope.get(ident, ()))
+        local.sort(key=EDGE_ORDER)
+        return [(e.kind, e.target, e.evidence) for e in local]
+    return [(e.kind, e.target, e.evidence) for e in edges if _included(e, closure, ident)]
+
+
+def plan(graph, target_language=None, *, max_memberships=1000000):
+    return list(iter_plans(graph, target_language, max_memberships=max_memberships))
+
+
+def plan_target(graph, target, target_language=None):
+    if target is None:
+        raise ValueError('unknown target')
+    return next(iter_plans(graph, target_language, target=target))
+
+
+def iter_plans(graph, target_language=None, *, target=None, max_memberships=1000000, summary_only=False):
+    """Stream plans, optionally omitting presentation data for schedule and impact."""
+    from framework_catalog import _match as framework_matches
+
+    nodes = graph.nodes
+    closures = target_closures(graph, target=target, max_memberships=max_memberships)
+    scope = None
+    if target is not None:
+        selected = next(closures)
+        scope = selected[1]
+        closures = (selected,)
+        target_count = 1
+    else:
+        target_count = sum(node['kind'] == 'target' for node in nodes.values())
+    if not target_count:
+        return
+    outgoing = defaultdict(list)
+    for edge in graph.edges:
+        if scope is None or (edge.source in scope and _included(edge, scope, target)):
+            outgoing[edge.source].append(edge)
+    for edges in outgoing.values():
+        if len(edges) > 1:
+            edges.sort(key=EDGE_ORDER)
+    indexes = {}
+    diagnostics, scoped = defaultdict(list), defaultdict(list)
+    relevant = (d for d in graph.diagnostics if scope is None or d.owner in scope or d.owner == 'repository')
+    for d in sorted(relevant, key=DIAGNOSTIC_ORDER):
+        if d.code in TARGET_SCOPED_DIAGNOSTICS:
+            scoped[d.owner, d.detail].append((d.code, d.detail))
+        else:
+            diagnostics[d.owner].append((d.code, d.detail))
+
+    def local_diagnostics(owner, ident):
+        common = diagnostics.get(owner, ())
+        extra = scoped.get((owner, ident)) if scoped else None
+        return sorted((*common, *extra)) if extra else common
+
     encoder_encode = _PLAN_ENCODER.encode
     complete_records = {}
-    multi_target = len(targets) > 1
-    result=[]; memberships=0
+    cache_budget = 16 * 1024 * 1024 if target_count > 1 else 0
+    frameworks = {}
     stages_template = {stage: 'not_attempted' for stage in STAGES}
     stages_template['discovery'] = 'partial_evidence'
     stages_template['dependency_resolution'] = 'unverified'
     stages_template['parsing'] = 'partial_evidence'
     stages_template['symbol_resolution'] = 'unverified'
-    for ident in targets:
-        try:
-            closure = graph.closure(ident, adjacency=adjacency,
-                                    max_nodes=max_memberships - memberships)
-        except ValueError as exc:
-            raise ValueError('target closure aggregate membership limit exceeded') from exc
-        memberships+=len(closure)
+    repository_common = json.dumps(diagnostics.get('repository', ()), sort_keys=True).encode()
+    for ident, closure in closures:
         ordered = sorted(closure)
         files = []
         deps = []
-        actions_files = []
-        actions_deps = []
-        repository_diagnostics = [
-            (code, detail) for code, detail in diagnostics.get('repository', ())
-            if code not in TARGET_SCOPED_DIAGNOSTICS or detail == ident
-        ]
+        repository_diagnostics = local_diagnostics('repository', ident)
         blockers = {code for code, _ in repository_diagnostics}
         fingerprint = hashlib.sha256()
         for n in ordered:
             node_data = nodes[n]
             nkind = node_data['kind']
-            if nkind == 'file':
+            if not summary_only and nkind == 'file':
                 files.append(n)
-                actions_files.append({'node': n, 'action': 'retain_pending_semantic_validation'})
-            elif nkind in ('dependency', 'external-reference'):
+            elif not summary_only and nkind in ('dependency', 'external-reference'):
                 deps.append(n)
-                actions_deps.append({'node': n, 'action': 'reject_unverified_dependency_mapping'})
+                if nkind == 'dependency' and n not in frameworks:
+                    language = FRAMEWORK_ECOSYSTEMS.get(node_data.get('ecosystem'))
+                    frameworks[n] = sorted(framework_matches(language, node_data['name'])) if language else []
             edges = outgoing.get(n, ())
-            local_edges = [edge for edge in edges
-                           if (edge[2] == ident if edge[0] == 'compiler-link-candidate'
-                               else edge[1] in closure)]
-            raw_diags = diagnostics.get(n, ())
-            local_diagnostics = [
-                (code, detail) for code, detail in raw_diags
-                if code not in TARGET_SCOPED_DIAGNOSTICS or detail == ident
-            ]
-            for code, _ in local_diagnostics:
+            if not edges and not diagnostics and not scoped and (cached := complete_records.get(n)):
+                fingerprint.update(cached)
+                continue
+            local_edges = _local_edges(edges, closure, ident, indexes) if edges else []
+            diags = local_diagnostics(n, ident)
+            for code, _ in diags:
                 blockers.add(code)
             # Full records can be reused across targets. Records with filtered
             # evidence must always be rendered against the current closure.
-            reusable = (multi_target and len(local_edges) == len(edges)
-                        and len(local_diagnostics) == len(raw_diags))
+            reusable = len(local_edges) == len(edges) and (not scoped or (n, ident) not in scoped)
             encoded = complete_records.get(n) if reusable else None
             if encoded is None:
-                encoded = encoder_encode((n, node_data, local_edges, local_diagnostics)).encode() + b'\n'
-                if reusable:
-                    complete_records[n] = encoded
+                encoded = encoder_encode((n, node_data, local_edges, diags)).encode() + b'\n'
+                # Retain bytes only after a second visit shows the node is shared.
+                if reusable and cache_budget >= 128:
+                    if n not in complete_records:
+                        complete_records[n] = None
+                        cache_budget -= 128
+                    elif len(encoded) <= cache_budget:
+                        complete_records[n] = encoded
+                        cache_budget -= len(encoded)
             fingerprint.update(encoded)
-        fingerprint.update(json.dumps(repository_diagnostics,sort_keys=True).encode())
-        actions = actions_files + actions_deps
-        result.append({'target':ident,'requested_language':target_language,'status':'REVIEW_REQUIRED', 'candidate_files':files,'closure_nodes':ordered,'input_fingerprint':fingerprint.hexdigest(),'dependencies':deps,'blockers':sorted(blockers),'actions':actions,'stages':dict(stages_template),'success_category':None,
-                       'framework_candidates':{dep:frameworks[dep] for dep in deps if dep in frameworks}})
-    return result
+        if scoped and ('repository', ident) in scoped:
+            fingerprint.update(json.dumps(repository_diagnostics, sort_keys=True).encode())
+        else:
+            fingerprint.update(repository_common)
+        result = {'target': ident, 'closure_nodes': ordered, 'input_fingerprint': fingerprint.hexdigest(),
+                  'blockers': sorted(blockers)}
+        if not summary_only:
+            actions = [{'node': n, 'action': 'retain_pending_semantic_validation'} for n in files]
+            actions.extend({'node': n, 'action': 'reject_unverified_dependency_mapping'} for n in deps)
+            result.update(requested_language=target_language, status='REVIEW_REQUIRED', candidate_files=files,
+                          dependencies=deps, actions=actions, stages=dict(stages_template), success_category=None,
+                          framework_candidates={dep: frameworks[dep] for dep in deps if frameworks.get(dep)})
+        yield result
 
 
 def report(graph, target_language=None):

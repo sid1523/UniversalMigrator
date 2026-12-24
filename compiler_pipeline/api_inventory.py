@@ -1,6 +1,5 @@
 """Compiler-backed API inventory; never authorizes emission from a name match."""
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import hashlib
 import json
@@ -39,23 +38,22 @@ def bounded_clang(command, *, cwd, timeout):
             errors.seek(0)
             return run.returncode, output.read(), errors.read(4000)
 
-    with subprocess.Popen(command, stdout=subprocess.PIPE,stderr=subprocess.PIPE,cwd=cwd) as process:
-        def read(stream):
-            output = stream.read(OUTPUT_LIMIT + 1)
-            if len(output) > OUTPUT_LIMIT:
-                process.kill()
-                raise ValueError('Clang output budget exceeded')
-            return output
+    from repository_engine.trusted_tools import stream
 
-        with ThreadPoolExecutor(max_workers=2) as readers:
-            output = readers.submit(read,process.stdout)
-            errors = readers.submit(read,process.stderr)
-            try:
-                status = process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                raise
-            return status, output.result(), errors.result()[:4000]
+    output, errors = bytearray(), bytearray()
+    sizes = [0, 0]
+
+    def collect(index, data):
+        sizes[index] += len(data)
+        if sizes[index] > OUTPUT_LIMIT:
+            raise ValueError('Clang output budget exceeded')
+        if index:
+            errors.extend(data[:4000 - len(errors)])
+        else:
+            output.extend(data)
+
+    status = stream(command, cwd=cwd, timeout=timeout, max_output=2 * OUTPUT_LIMIT, consume=collect)
+    return status, bytes(output), bytes(errors)
 
 
 def _dep_paths(depfile, root):

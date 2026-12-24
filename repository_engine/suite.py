@@ -2,15 +2,16 @@
 
 import argparse
 import hashlib
-from pathlib import Path
 import re
 import subprocess
 import sys
 import uuid
+from pathlib import Path
 
 from migration_io import is_linked, json_bytes, write_new_file
-from .inventory import read_manifest
 
+from .inventory import read_manifest
+from .trusted_tools import OutputLimitExceeded, stream
 
 _SCRIPT = r'''
 mkdir /tmp/work || exit 125
@@ -19,14 +20,8 @@ chmod -R u+w /tmp/work 2>/dev/null || true
 cd /tmp/work || exit 125
 limit=$1
 shift
-(
-    ulimit -f 262144 || exit 125
-    exec timeout --kill-after=3s "${limit}s" "$@"
-) >/tmp/stdout 2>/tmp/stderr
-status=$?
-cat /tmp/stdout
-cat /tmp/stderr >&2
-exit "$status"
+ulimit -f 262144 || exit 125
+exec timeout --kill-after=3s "${limit}s" "$@"
 '''
 
 
@@ -70,34 +65,49 @@ def _run(root, image, argv, timeout, *, expected_exit=0):
     command = [
         'docker', 'run', '--name', name, '--rm', '--pull', 'never', '--network', 'none',
         '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-        '--pids-limit', '128', '--memory', '2g', '--cpus', '2', '--user', '65534:65534',
+        '--pids-limit', '128', '--memory', '2g', '--memory-swap', '2g', '--cpus', '2', '--user', '65534:65534',
+        '--no-healthcheck', '--log-driver', 'none', '--ulimit', 'core=0:0', '--ulimit', 'nofile=1024:1024',
         '--tmpfs', '/tmp:rw,exec,nosuid,nodev,mode=1777,size=1g',
-        '--mount', f'type=bind,source={root},target=/checkout,readonly',
+        '--mount', f'type=bind,source={root},target=/checkout,readonly,bind-recursive=disabled',
         '--env', 'HOME=/tmp', '--env', 'DOTNET_CLI_HOME=/tmp', '--env', 'LC_ALL=C.UTF-8',
         '--entrypoint', '/bin/sh', image, '-c', _SCRIPT, 'umig-suite', str(timeout), *argv,
     ]
+    digests = [hashlib.sha256(), hashlib.sha256()]
+    sizes = [0, 0]
+    prefixes = [bytearray(), bytearray()]
+
+    def consume(index, data):
+        digests[index].update(data)
+        sizes[index] += len(data)
+        prefixes[index].extend(data[:2000 - len(prefixes[index])])
+
     try:
-        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout + 30)
-    except subprocess.TimeoutExpired:
+        code = stream(command, timeout=timeout + 30, max_output=512 * 1024 * 1024, consume=consume)
+    except BaseException as exc:
+        # A stopped or interrupted Docker client may leave its container running.
         try:
-            subprocess.run(['docker', 'rm', '-f', name], capture_output=True, timeout=10, check=False)
+            subprocess.run(['docker', 'rm', '-f', name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=10, check=False)
         except (OSError, subprocess.SubprocessError):
             pass
-        return {'status': 'timeout', 'exit_code': None}
-    if result.returncode == 124:
+        if isinstance(exc, OutputLimitExceeded):
+            return {'status': 'error', 'exit_code': None, 'diagnostic': 'suite output budget exceeded'}
+        if isinstance(exc, subprocess.TimeoutExpired):
+            return {'status': 'timeout', 'exit_code': None}
+        raise
+    if code == 124:
         status = 'timeout'
-    elif result.returncode == 125:
+    elif code == 125:
         status = 'error'
-    elif result.returncode == expected_exit:
+    elif code == expected_exit:
         status = 'passed'
     else:
         status = 'failed'
-    report = {'status': status, 'exit_code': result.returncode}
-    for key in ('stdout', 'stderr'):
-        data = getattr(result, key)
-        report[key] = {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)}
+    report = {'status': status, 'exit_code': code}
+    for index, key in enumerate(('stdout', 'stderr')):
+        report[key] = {'sha256': digests[index].hexdigest(), 'size': sizes[index]}
     if status != 'passed':
-        report['diagnostic'] = (result.stderr or result.stdout)[:2000].decode(errors='replace')
+        report['diagnostic'] = (prefixes[1] or prefixes[0]).decode(errors='replace')
     return report
 
 
@@ -106,8 +116,10 @@ def _validate_root(path):
     if not path.is_dir() or is_linked(path.lstat()):
         raise ValueError('suite root must be a real directory')
     root = path.resolve()
-    if ',' in str(root):
-        raise ValueError('suite root cannot contain a comma')
+    if root == root.parent:
+        raise ValueError('cannot mount a filesystem root as a suite checkout')
+    if any(c in str(root) for c in ',"\r\n'):
+        raise ValueError('suite root cannot contain a comma, quote or newline')
     return root
 
 
@@ -127,62 +139,29 @@ def verify(original, target, image, config):
             'cases': rows, 'proof': False}
 
 
+_SUITES = (
+    ('python-pytest', 'python', ('pyproject.toml', 'setup.cfg', 'pytest.ini'), ('python', '-m', 'pytest')),
+    ('rust-cargo-test', 'rust', ('Cargo.toml',), ('cargo', 'test', '--offline')),
+    ('cmake-ctest', 'c-cpp', ('CMakeLists.txt',), ('ctest', '--test-dir', 'build', '--output-on-failure')),
+    ('java-maven-test', 'java', ('pom.xml',), ('mvn', '-o', 'test')),
+    ('java-gradle-test', 'java', ('build.gradle.kts', 'build.gradle'), ('gradle', '--offline', 'test')),
+    ('dotnet-test', 'csharp', ('*.sln', '*.csproj'), ('dotnet', 'test', '--no-restore')),
+)
+
+
 def discover_suite_commands(root):
     """Inspect build manifests in root and suggest candidate upstream test commands."""
     root_path = _validate_root(root)
     candidates = []
-    if (root_path / 'pyproject.toml').is_file() or (root_path / 'setup.cfg').is_file() or (root_path / 'pytest.ini').is_file():
-        candidates.append({
-            'id': 'python-pytest',
-            'ecosystem': 'python',
-            'manifest': next(m for m in ('pyproject.toml', 'setup.cfg', 'pytest.ini') if (root_path / m).is_file()),
-            'command': ['python', '-m', 'pytest'],
-        })
-    if (root_path / 'Cargo.toml').is_file():
-        candidates.append({
-            'id': 'rust-cargo-test',
-            'ecosystem': 'rust',
-            'manifest': 'Cargo.toml',
-            'command': ['cargo', 'test', '--offline'],
-        })
-    if (root_path / 'CMakeLists.txt').is_file():
-        candidates.append({
-            'id': 'cmake-ctest',
-            'ecosystem': 'c-cpp',
-            'manifest': 'CMakeLists.txt',
-            'command': ['ctest', '--test-dir', 'build', '--output-on-failure'],
-        })
-    if (root_path / 'pom.xml').is_file():
-        candidates.append({
-            'id': 'java-maven-test',
-            'ecosystem': 'java',
-            'manifest': 'pom.xml',
-            'command': ['mvn', '-o', 'test'],
-        })
-    if (root_path / 'build.gradle').is_file() or (root_path / 'build.gradle.kts').is_file():
-        manifest = 'build.gradle.kts' if (root_path / 'build.gradle.kts').is_file() else 'build.gradle'
-        candidates.append({
-            'id': 'java-gradle-test',
-            'ecosystem': 'java',
-            'manifest': manifest,
-            'command': ['gradle', '--offline', 'test'],
-        })
-    if any(root_path.glob('*.csproj')) or any(root_path.glob('*.sln')):
-        manifest = next(
-            (p.name for p in sorted(root_path.glob('*.sln'))),
-            next(p.name for p in sorted(root_path.glob('*.csproj'))),
-        )
-        candidates.append({
-            'id': 'dotnet-test',
-            'ecosystem': 'csharp',
-            'manifest': manifest,
-            'command': ['dotnet', 'test', '--no-restore'],
-        })
-    return {
-        'schema': 'repository-suite-discovery-v1',
-        'root': str(root_path),
-        'candidates': candidates,
-    }
+    for name, ecosystem, patterns, command in _SUITES:
+        for pattern in patterns:
+            paths = root_path.glob(pattern) if '*' in pattern else (root_path / pattern,)
+            manifest = min((p for p in paths if not p.is_symlink() and p.is_file()), default=None)
+            if manifest is not None:
+                candidates.append({'id': name, 'ecosystem': ecosystem, 'manifest': manifest.name,
+                                   'command': list(command)})
+                break
+    return {'schema': 'repository-suite-discovery-v1', 'root': str(root_path), 'candidates': candidates}
 
 
 def discover_main(argv=None):
@@ -214,14 +193,9 @@ def main(argv=None):
     parser.add_argument('--image', required=True)
     args = parser.parse_args(argv)
     try:
-        roots = []
-        for path in (args.original, args.target):
-            if not path.is_dir() or is_linked(path.lstat()):
-                raise ValueError('suite root must be a real directory')
-            root = path.resolve()
-            if ',' in str(root) or args.output.resolve().is_relative_to(root):
-                raise ValueError('suite root cannot contain a comma or the output path')
-            roots.append(root)
+        roots = [_validate_root(path) for path in (args.original, args.target)]
+        if any(args.output.resolve().is_relative_to(root) for root in roots):
+            raise ValueError('suite root cannot contain the output path')
         if args.output.exists() or args.output.is_symlink():
             raise ValueError('suite output must be new')
         config = read_manifest(args.manifest, 1024 * 1024)

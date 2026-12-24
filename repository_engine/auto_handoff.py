@@ -7,7 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 import hashlib
 import re
-from .engine import plan
+from .engine import plan_target
 from .handoff import native_flow_manifest
 from .inventory import read_regular
 from semantic_core import ident
@@ -19,7 +19,7 @@ _OPERATOR_SYM_RE = re.compile(r'(?:^|::)operator(?:[^A-Za-z0-9_]|$)')
 def propose(graph,root,target_id,target_profile):
     root=Path(root).resolve(); target=graph.nodes.get(target_id,{})
     if target.get('kind')!='target' or target.get('target_type') not in ('library','static_library','shared_library','object_library'): raise ValueError('automatic selection supports native library targets only')
-    p=next(x for x in plan(graph) if x['target']==target_id)
+    p=plan_target(graph, target_id)
     closure=set(p['closure_nodes'])
     targets={n for n in closure if graph.nodes[n]['kind']=='target'}
     sources={e.target for e in graph.edges if e.source in targets and e.kind in ('source','source-candidate') and graph.nodes[e.target]['kind']=='file' and graph.nodes[e.target].get('language') in ('c','cpp')}
