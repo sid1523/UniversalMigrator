@@ -37,6 +37,8 @@ public sealed class UntranslatedException : Exception { public UntranslatedExcep
 public static class JRT {
     /// <summary>The language of Locale.getDefault(), which decides how text changes case.</summary>
     public static volatile string CaseLanguage = "en";
+    /// <summary>Java's NaN constants, whose sign bit is not set.</summary>
+    public static readonly double DoubleNaN = BitConverter.Int64BitsToDouble(0x7FF8000000000000L); public static readonly float FloatNaN = BitConverter.ToSingle(new byte[] { 0, 0, 0xC0, 0x7F }, 0);
     public struct Tag { }
     /// <summary>The first untranslated member this process reached, even if the exception was swallowed later.</summary>
     public static volatile string FirstTrap;

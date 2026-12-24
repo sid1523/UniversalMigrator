@@ -163,36 +163,68 @@ public static class JavaSystem {
     }
 }
 
-//@native java.io.PrintStream uses java.nio.charset.StandardCharsets java.io.FilterOutputStream#<init>(java.io.OutputStream) java.io.FilterOutputStream#write(int) java.io.FilterOutputStream#write(byte[],int,int) java.io.FilterOutputStream#flush() java.io.FilterOutputStream#close() java.io.OutputStream#write(int) java.io.OutputStream#write(byte[],int,int) java.io.OutputStream#flush() java.io.OutputStream#close() java.lang.Double#toString(double) java.lang.Float#toString(float) java.lang.CharSequence java.lang.Appendable java.io.IOException java.lang.String#format(java.lang.String,java.lang.Object[])
-public class PrintStream : FilterOutputStream {
-    private readonly OutputStream sink; private readonly bool auto; private bool trouble;
-    public PrintStream(OutputStream o) : base(o) { sink = o; }
-    public PrintStream(OutputStream o, bool autoFlush) : base(o) { sink = o; auto = autoFlush; }
-    public PrintStream(OutputStream o, bool autoFlush, string encoding) : base(o) { sink = o; auto = autoFlush; }
+//@native java.io.PrintStream uses java.lang.Appendable#append(char) java.lang.Appendable#append(java.lang.CharSequence) java.lang.Appendable#append(java.lang.CharSequence,int,int) java.lang.String#substring(int,int) java.nio.charset.StandardCharsets java.io.UnsupportedEncodingException#<init>(java.lang.String) java.lang.NullPointerException#<init>(java.lang.String) java.lang.IllegalArgumentException java.io.FilterOutputStream#<init>(java.io.OutputStream) java.io.FilterOutputStream#write(int) java.io.FilterOutputStream#write(byte[],int,int) java.io.FilterOutputStream#flush() java.io.FilterOutputStream#close() java.io.OutputStream#write(int) java.io.OutputStream#write(byte[],int,int) java.io.OutputStream#flush() java.io.OutputStream#close() java.lang.Double#toString(double) java.lang.Float#toString(float) java.lang.CharSequence java.lang.Appendable java.io.IOException java.util.Locale java.util.Formatter#<init>(java.lang.Appendable) java.util.Formatter#<init>(java.lang.Appendable,java.util.Locale) java.util.Formatter#format(java.util.Locale,java.lang.String,java.lang.Object[]) java.util.Formatter#format(java.lang.String,java.lang.Object[])
+public class PrintStream : FilterOutputStream, java.lang.Appendable {
+    private readonly OutputStream sink; private readonly bool auto; private bool trouble, closed, began; private readonly java.nio.charset.Charset set = java.nio.charset.StandardCharsets.UTF_8;
+    static OutputStream some(OutputStream o) => o ?? throw new java.lang.NullPointerException("Null output stream");
+    static java.nio.charset.Charset named(string n) { try { return java.nio.charset.Charset.forName(n ?? throw new java.lang.NullPointerException("charsetName")); } catch (java.lang.IllegalArgumentException) { throw new UnsupportedEncodingException(n); } }
+    public PrintStream(OutputStream o) : base(some(o)) { sink = o; }
+    public PrintStream(OutputStream o, bool autoFlush) : base(some(o)) { sink = o; auto = autoFlush; }
+    public PrintStream(OutputStream o, bool autoFlush, string encoding) : base(some(o)) { sink = o; auto = autoFlush; set = named(encoding); }
+    public PrintStream(OutputStream o, bool autoFlush, java.nio.charset.Charset c) : base(o) { sink = o; auto = autoFlush; set = JRT.nonNull(c); }
     private char high;   // half of a surrogate pair waits for the next call, as in Java's encoder
     private void put(string s) {
         lock (this) {
-            if (s.Length == 0) return; if (high != 0) { s = high + s; high = '\0'; } if (char.IsHighSurrogate(s[s.Length - 1])) { high = s[s.Length - 1]; s = s.Substring(0, s.Length - 1); }
-            sbyte[] b = java.nio.charset.StandardCharsets.UTF_8.raw(s); try { sink.write(b, 0, b.Length); } catch (IOException) { trouble = true; }
+            if (closed) { trouble = true; return; } if (s.Length == 0) return; if (high != 0) { s = high + s; high = '\0'; } if (char.IsHighSurrogate(s[s.Length - 1])) { high = s[s.Length - 1]; s = s.Substring(0, s.Length - 1); }
+            encode(s); if (auto && s.IndexOf('\n') >= 0) flush();
         }
     }
-    public override void write(int b) { try { sink.write(b); } catch (IOException) { trouble = true; } }
-    public override void write(sbyte[] b, int off, int len) { try { sink.write(b, off, len); } catch (IOException) { trouble = true; } }
-    public override void flush() { try { sink.flush(); } catch (IOException) { trouble = true; } }
-    public override void close() { try { sink.flush(); sink.close(); } catch (IOException) { trouble = true; } }
-    public virtual bool checkError() { flush(); return trouble; }
+    // Java's encoder fills a buffer of 8192 bytes with whole characters and hands that over, through a subclass's write
+    private sbyte[] buffer; private int filled;
+    private void encode(string s) {
+        buffer ??= new sbyte[8192];
+        if (s.Length <= 2000) add(s); else for (int i = 0, n; i < s.Length; i += n) { n = i + 1 < s.Length && char.IsSurrogatePair(s[i], s[i + 1]) ? 2 : 1; add(s.Substring(i, n)); }
+        if (filled > 0) { int n = filled; filled = 0; write(buffer, 0, n); }
+    }
+    private void add(string s) {
+        sbyte[] b = set.raw(s); int skip = began && set == java.nio.charset.StandardCharsets.UTF_16 ? 2 : 0; int n = b.Length - skip; if (n <= 0) return; began = true;
+        if (filled + n > 8192) { int k = filled; filled = 0; write(buffer, 0, k); }
+        global::System.Array.Copy(b, skip, buffer, filled, n); filled += n;
+    }
+    private void sent(global::System.Action a) { lock (this) { if (closed) { trouble = true; return; } try { a(); } catch (IOException) { trouble = true; } } }
+    public override void write(int b) => sent(() => { sink.write(b); if (auto && b == '\n') sink.flush(); });
+    public override void write(sbyte[] b, int off, int len) => sent(() => { sink.write(b, off, len); if (auto) sink.flush(); });
+    public virtual void writeBytes(sbyte[] b) => write(b, 0, b.Length);
+    public override void flush() => sent(sink.flush);
+    public override void close() { lock (this) { if (closed) return; if (high != 0) { string s = high.ToString(); high = '\0'; encode(s); } flush(); try { sink.close(); } catch (IOException) { trouble = true; } closed = true; } }
+    public virtual bool checkError() { if (!closed) flush(); return !closed && sink is PrintStream p ? p.checkError() : trouble; }
     public virtual void print(string s) => put(JRT.str(s)); public virtual void print(object s) => put(JRT.str(s)); public virtual void print(bool b) => put(JRT.str(b)); public virtual void print(char c) => put(JRT.str(c));
     public virtual void print(int i) => put(JRT.str(i)); public virtual void print(long i) => put(JRT.str(i)); public virtual void print(float i) => put(java.lang.Float.toString(i)); public virtual void print(double i) => put(java.lang.Double.toString(i));
     public virtual void print(char[] s) => put(new string(s));
-    private void nl(string s) { put(s + System.Environment.NewLine); if (auto) flush(); }
-    public virtual void println() => nl(""); public virtual void println(string s) => nl(JRT.str(s)); public virtual void println(object s) => nl(JRT.str(s)); public virtual void println(bool b) => nl(JRT.str(b)); public virtual void println(char c) => nl(JRT.str(c));
-    public virtual void println(int i) => nl(JRT.str(i)); public virtual void println(long i) => nl(JRT.str(i)); public virtual void println(float i) => nl(java.lang.Float.toString(i)); public virtual void println(double i) => nl(java.lang.Double.toString(i));
-    public virtual void println(char[] s) => nl(new string(s));
+    // Java's println asks a subclass's print first
+    private bool Plain => GetType() == typeof(PrintStream);
+    private void nl(string s) { put(s + System.Environment.NewLine); }
+    public virtual void println() => nl("");
+    public virtual void println(string s) { if (Plain) nl(JRT.str(s)); else lock (this) { print(s); nl(""); } }
+    public virtual void println(object s) { if (Plain) nl(JRT.str(s)); else lock (this) { print(JRT.str(s)); nl(""); } }
+    public virtual void println(bool b) { if (Plain) nl(JRT.str(b)); else lock (this) { print(b); nl(""); } }
+    public virtual void println(char c) { if (Plain) nl(JRT.str(c)); else lock (this) { print(c); nl(""); } }
+    public virtual void println(int i) { if (Plain) nl(JRT.str(i)); else lock (this) { print(i); nl(""); } }
+    public virtual void println(long i) { if (Plain) nl(JRT.str(i)); else lock (this) { print(i); nl(""); } }
+    public virtual void println(float i) { if (Plain) nl(java.lang.Float.toString(i)); else lock (this) { print(i); nl(""); } }
+    public virtual void println(double i) { if (Plain) nl(java.lang.Double.toString(i)); else lock (this) { print(i); nl(""); } }
+    public virtual void println(char[] s) { if (Plain) nl(new string(s)); else lock (this) { print(s); nl(""); } }
     public virtual PrintStream printf(string f, object[] a) => format(f, a);
-    public virtual PrintStream format(string f, object[] a) { put(java.lang.String.format(f, a)); return this; }
-    public virtual PrintStream append_CharSequence(object s) { put(JRT.str(s)); return this; }
-    public virtual PrintStream append(object s) { put(JRT.str(s)); return this; }
-    public virtual PrintStream append(char c) { put(JRT.str(c)); return this; }
+    public virtual PrintStream format(string f, object[] a) { lock (this) { if (closed) trouble = true; else new java.util.Formatter((java.lang.Appendable)this).format(f, a); return this; } }
+    public virtual PrintStream append_CharSequence(object s) => append(s);
+    public virtual PrintStream printf(java.util.Locale l, string f, object[] a) => format(l, f, a);
+    public virtual PrintStream format(java.util.Locale l, string f, object[] a) { lock (this) { if (closed) trouble = true; else new java.util.Formatter((java.lang.Appendable)this, l).format(l, f, a); return this; } }
+    public virtual PrintStream append(object s) { print(JRT.str(s)); return this; }
+    public virtual PrintStream append(char c) { print(c); return this; }
+    public virtual PrintStream append(object s, int a, int b) => append((object)JRT.str(s).substring(a, b));
+    java.lang.Appendable java.lang.Appendable.append(object s) => append(s);
+    java.lang.Appendable java.lang.Appendable.append(char c) => append(c);
+    java.lang.Appendable java.lang.Appendable.append(object s, int a, int b) => append(s, a, b);
 }
 
 //@native java.lang.Class uses java.lang.InstantiationException#<init>(java.lang.String) java.lang.NoSuchMethodException#<init>(java.lang.String) java.lang.ClassNotFoundException#<init>(java.lang.String) java.lang.reflect.Constructor java.lang.reflect.Field java.lang.NoSuchFieldException#<init>(java.lang.String) java.lang.ClassLoader java.lang.ClassCastException#<init>(java.lang.String)
@@ -687,14 +719,16 @@ public sealed class StringBuilder : AbstractStringBuilder, CharSequence, Compara
     public static string @new(StringBuffer s) => s.ToString();
 //@replace java.lang.String#<init>(byte[]) uses java.nio.charset.Charset
     public static string @new(sbyte[] b) => new global::System.Text.UTF8Encoding(false).GetString((byte[])(object)b);
-//@replace java.lang.String#<init>(byte[],int,int) uses java.nio.charset.Charset
-    public static string @new(sbyte[] b, int off, int n) => new global::System.Text.UTF8Encoding(false).GetString((byte[])(object)b, off, n);
+//@replace java.lang.String#<init>(byte[],int,int) uses java.nio.charset.Charset java.lang.StringIndexOutOfBoundsException#<init>(java.lang.String)
+    public static string @new(sbyte[] b, int off, int n) { if (off < 0 || n < 0 || off > b.Length - n) throw new java.lang.StringIndexOutOfBoundsException("offset " + off + ", count " + n + ", length " + b.Length); return new global::System.Text.UTF8Encoding(false).GetString((byte[])(object)b, off, n); }
 //@replace java.lang.String#<init>(byte[],java.nio.charset.Charset)
     public static string @new(sbyte[] b, java.nio.charset.Charset c) => c.decode(b, 0, b.Length);
-//@replace java.lang.String#<init>(byte[],int,int,java.nio.charset.Charset)
-    public static string @new(sbyte[] b, int off, int n, java.nio.charset.Charset c) => c.decode(b, off, n);
-//@replace java.lang.String#<init>(byte[],java.lang.String) uses java.nio.charset.Charset java.io.UnsupportedEncodingException#<init>(java.lang.String)
-    public static string @new(sbyte[] b, string c) { if (!java.nio.charset.Charset.isSupported(c)) throw new java.io.UnsupportedEncodingException(c); return java.nio.charset.Charset.forName(c).decode(b, 0, b.Length); }
+//@replace java.lang.String#<init>(byte[],int,int,java.nio.charset.Charset) uses java.lang.StringIndexOutOfBoundsException#<init>(java.lang.String)
+    public static string @new(sbyte[] b, int off, int n, java.nio.charset.Charset c) { JRT.nonNull(c); if (off < 0 || n < 0 || off > b.Length - n) throw new java.lang.StringIndexOutOfBoundsException("offset " + off + ", count " + n + ", length " + b.Length); return c.decode(b, off, n); }
+//@replace java.lang.String#<init>(byte[],java.lang.String) uses java.lang.IllegalArgumentException java.nio.charset.Charset java.io.UnsupportedEncodingException#<init>(java.lang.String)
+    public static string @new(sbyte[] b, string c) { JRT.nonNull(c); java.nio.charset.Charset k; try { k = java.nio.charset.Charset.forName(c); } catch (java.lang.IllegalArgumentException) { throw new java.io.UnsupportedEncodingException(c); } return k.decode(b, 0, b.Length); }
+//@replace java.lang.String#<init>(byte[],int,int,java.lang.String) uses java.lang.IllegalArgumentException java.nio.charset.Charset java.io.UnsupportedEncodingException#<init>(java.lang.String) java.lang.StringIndexOutOfBoundsException#<init>(java.lang.String)
+    public static string @new(sbyte[] b, int off, int n, string c) { JRT.nonNull(c); java.nio.charset.Charset k; try { k = java.nio.charset.Charset.forName(c); } catch (java.lang.IllegalArgumentException) { throw new java.io.UnsupportedEncodingException(c); } if (off < 0 || n < 0 || off > b.Length - n) throw new java.lang.StringIndexOutOfBoundsException("offset " + off + ", count " + n + ", length " + b.Length); return k.decode(b, off, n); }
 //@replace java.lang.String#<init>(byte[],int,int,int)
     public static string @new(sbyte[] b, int hi, int off, int n) { var c = new char[n]; for (int i = 0; i < n; i++) c[i] = (char)(hi << 8 | b[off + i] & 0xff); return new string(c); }
 //@replace java.lang.String#<init>(byte[],int)
@@ -703,11 +737,12 @@ public sealed class StringBuilder : AbstractStringBuilder, CharSequence, Compara
     public static sbyte[] getBytes(this string self) => JRT.bytes(new global::System.Text.UTF8Encoding(false).GetBytes(self));
 //@replace java.lang.String#getBytes(java.nio.charset.Charset)
     public static sbyte[] getBytes(this string self, java.nio.charset.Charset c) => c.raw(self);
-//@replace java.lang.String#getBytes(java.lang.String) uses java.nio.charset.Charset java.io.UnsupportedEncodingException#<init>(java.lang.String)
-    public static sbyte[] getBytes(this string self, string c) { if (!java.nio.charset.Charset.isSupported(c)) throw new java.io.UnsupportedEncodingException(c); return java.nio.charset.Charset.forName(c).raw(self); }
+//@replace java.lang.String#getBytes(java.lang.String) uses java.lang.IllegalArgumentException java.nio.charset.Charset java.io.UnsupportedEncodingException#<init>(java.lang.String)
+    public static sbyte[] getBytes(this string self, string c) { JRT.nonNull(c); java.nio.charset.Charset k; try { k = java.nio.charset.Charset.forName(c); } catch (java.lang.IllegalArgumentException) { throw new java.io.UnsupportedEncodingException(c); } return k.raw(self); }
 
 //@replace java.nio.charset.Charset#encode(java.lang.String) uses java.nio.ByteBuffer#allocate(int) java.nio.ByteBuffer#put(byte[],int,int) java.nio.ByteBuffer#flip()
 //@replace java.nio.charset.Charset#decode(java.nio.ByteBuffer) uses java.nio.Buffer#remaining() java.nio.ByteBuffer#get(byte[],int,int) java.nio.CharBuffer#allocate(int) java.nio.CharBuffer#put(char[],int,int) java.nio.CharBuffer#flip()
+//@replace java.nio.charset.Charset#aliases() uses java.util.HashSet#<init>(int) java.util.HashSet#add(java.lang.Object) java.util.Collections#unmodifiableSet(java.util.Set)
 //@native java.nio.charset.Charset uses java.nio.charset.UnsupportedCharsetException#<init>(java.lang.String) java.nio.charset.IllegalCharsetNameException#<init>(java.lang.String) java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.Comparable java.util.SortedMap java.util.TreeMap#<init>(java.util.Comparator) java.util.TreeMap#put(java.lang.Object,java.lang.Object) java.util.Collections#unmodifiableSortedMap(java.util.SortedMap) java.lang.String#CASE_INSENSITIVE_ORDER
 public class Charset : JavaObject, java.lang.Comparable {
     readonly string n; readonly System.Text.Encoding e; Charset(string n, System.Text.Encoding e) { this.n = n; this.e = e; } internal Charset(string n, string[] aliases) { this.n = n; }
@@ -716,33 +751,49 @@ public class Charset : JavaObject, java.lang.Comparable {
     sealed class Utf8 : System.Text.UTF8Encoding { public Utf8() : base(false) { } public override byte[] GetBytes(string s) { byte[] b = base.GetBytes(s); if (s.IndexOfAny(new[] { '\uD800' }) < 0 && !Lone(s)) return b; return base.GetBytes(Fix(s)); }
         static bool Lone(string s) { for (int i = 0; i < s.Length; i++) if (char.IsSurrogate(s[i])) { if (char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) i++; else return true; } return false; }
         static string Fix(string s) { var c = s.ToCharArray(); for (int i = 0; i < c.Length; i++) if (char.IsSurrogate(c[i])) { if (char.IsHighSurrogate(c[i]) && i + 1 < c.Length && char.IsLowSurrogate(c[i + 1])) i++; else c[i] = '?'; } return new string(c); } }
-    static Charset Find(string s) {
-        switch (s.ToUpperInvariant()) {
-            case "ISO-8859-1": case "819": case "8859_1": case "IBM-819": case "IBM819": case "ISO8859-1": case "ISO8859_1": case "ISO_8859-1": case "ISO_8859-1:1987": case "ISO_8859_1": case "CP819": case "CSISOLATIN1": case "ISO-IR-100": case "L1": case "LATIN1": return latin1;
-            case "US-ASCII": case "646": case "ANSI_X3.4-1968": case "ANSI_X3.4-1986": case "ASCII": case "IBM367": case "ISO646-US": case "ISO_646.IRV:1991": case "ASCII7": case "CP367": case "CSASCII": case "DEFAULT": case "ISO-IR-6": case "ISO_646.IRV:1983": case "US": return ascii;
-            case "UTF-16": case "UTF_16": case "UNICODEBIG": case "UNICODE": case "UTF16": return utf16;
-            case "UTF-16BE": case "ISO-10646-UCS-2": case "UTF_16BE": case "UNICODEBIGUNMARKED": case "X-UTF-16BE": return be;
-            case "UTF-16LE": case "UTF_16LE": case "UNICODELITTLEUNMARKED": case "X-UTF-16LE": return le;
-            case "UTF-8": case "UTF8": case "UNICODE-1-1-UTF-8": return utf8;
-            default: return (" " + Known + " ").Contains(" " + s.ToUpperInvariant() + " ") ? throw JRT.Trap("character set " + s) : (Charset)null;
+    /// <summary>What the JDK that translated this program knows, one text per character set: name, older name, aliases, then for one with a byte per character its replacement, how many bytes from 0 stand for themselves, the characters of the other bytes, and the characters that are written differently from how they are read. The translator fills it in.</summary>
+    static readonly string[] Jdk = { "$CHARSETS$" };
+    static readonly global::System.Collections.Generic.Dictionary<string, Charset> names = Names();
+    string old; string[] others; string row; int low; string reads; global::System.Collections.Generic.Dictionary<char, byte> writes; byte unknown;
+    static global::System.Collections.Generic.Dictionary<string, Charset> Names() {
+        var r = new global::System.Collections.Generic.Dictionary<string, Charset>(global::System.StringComparer.OrdinalIgnoreCase); var own = new[] { utf8, ascii, latin1, be, le, utf16 };
+        foreach (string x in Jdk) {
+            var h = x.Split(new[] { '\t' }, 6); var c = global::System.Array.Find(own, k => k.n == h[0]); if (c == null && h.Length == 6) c = new Charset(h[0], new OneByte()) { row = h[5], unknown = byte.Parse(h[3]), low = int.Parse(h[4]) };
+            if (c != null) { c.old = h[1]; c.others = h[2].Split(new[] { ' ' }, global::System.StringSplitOptions.RemoveEmptyEntries); if (c.e is OneByte o) o.c = c; }
+            r[h[0]] = c; foreach (string alias in h[2].Split(new[] { ' ' }, global::System.StringSplitOptions.RemoveEmptyEntries)) r[alias] = c;
         }
+        return r;
     }
-    /// <summary>Names a JDK 17 also accepts. Reaching one is a gap here, not "unsupported".</summary>
-    const string Known = "037 1006 1025 1026 1046 1047 1089 1097 1098 1112 1122 1123 1124 1129 1140 1141 1142 1143 1144 1145 1146 1147 1148 1149 1166 1364 1381 1383 273 277 278 280 284 285 290 29626C 297 300 33722 420 424 437 500 5601 737 775 813 833 834 838 850 852 855 856 857 858 860 861 862 863 864 865 866 868 869 870 871 874 875 8859_13 8859_15 8859_2 8859_3 8859_4 8859_5 8859_6 8859_7 8859_8 8859_9 912 913 914 915 916 918 920 921 922 923 930 932 933 935 937 939 942 942C 943 943C 948 949 949C 950 964 970 ANSI-1251 ARABIC ASMO-708 BIG5 BIG5-HKSCS BIG5-HKSCS-2001 BIG5-HKSCS:UNICODE3.0 BIG5HK BIG5HK-2001 BIG5HKSCS BIG5HKSCS-2001 BIG5_HKSCS BIG5_HKSCS_2001 BIG5_SOLARIS CCSID00858 CCSID01140 CCSID01141 CCSID01142 CCSID01143 CCSID01144 CCSID01145 CCSID01146 CCSID01147 CCSID01148 CCSID01149 CESU-8 CESU8 CNS11643 CP-AR CP-GR CP-IS CP00858 CP01140 CP01141 CP01142 CP01143 CP01144 CP01145 CP01146 CP01147 CP01148 CP01149 CP037 CP1006 CP1025 CP1026 CP1046 CP1047 CP1089 CP1097 CP1098 CP1112 CP1122 CP1123 CP1124 CP1129 CP1140 CP1141 CP1142 CP1143 CP1144 CP1145 CP1146 CP1147 CP1148 CP1149 CP1166 CP1250 CP1251 CP1252 CP1253 CP1254 CP1255 CP1256 CP1257 CP1258 CP1364 CP1381 CP1383 CP273 CP277 CP278 CP280 CP284 CP285 CP290 CP29626C CP297 CP300 CP33722 CP420 CP424 CP437 CP500 CP50220 CP50221 CP5346 CP5347 CP5348 CP5349 CP5350 CP5353 CP737 CP775 CP813 CP833 CP834 CP838 CP850 CP852 CP855 CP856 CP857 CP858 CP860 CP861 CP862 CP863 CP864 CP865 CP866 CP868 CP869 CP870 CP871 CP874 CP875 CP912 CP913 CP914 CP915 CP916 CP918 CP920 CP921 CP922 CP923 CP930 CP932 CP933 CP935 CP936 CP937 CP939 CP942 CP942C CP943 CP943C CP948 CP949 CP949C CP950 CP964 CP970 CPEUCCN CPIBM284 CPIBM285 CPIBM297 CPIBM37 CS-EBCDIC-CP-CA CS-EBCDIC-CP-NL CS-EBCDIC-CP-US CS-EBCDIC-CP-WT CSBIG5 CSCESU-8 CSEUCKR CSEUCPKDFMTJAPANESE CSHALFWIDTHKATAKANA CSIBM037 CSIBM278 CSIBM284 CSIBM285 CSIBM290 CSIBM297 CSIBM420 CSIBM424 CSIBM500 CSIBM857 CSIBM860 CSIBM861 CSIBM862 CSIBM863 CSIBM864 CSIBM865 CSIBM866 CSIBM868 CSIBM869 CSIBM870 CSIBM871 CSISO153GOST1976874 CSISO159JISX02121990 CSISO2022CN CSISO2022JP CSISO2022JP2 CSISO2022KR CSISO87JISX0208 CSISO885915 CSISO885916 CSISOLATIN0 CSISOLATIN2 CSISOLATIN3 CSISOLATIN4 CSISOLATIN5 CSISOLATIN9 CSISOLATINARABIC CSISOLATINCYRILLIC CSISOLATINGREEK CSISOLATINHEBREW CSJISENCODING CSKOI8R CSPC850MULTILINGUAL CSPC862LATINHEBREW CSPC8CODEPAGE437 CSPCP852 CSPCP855 CSSHIFTJIS CSWINDOWS31J CYRILLIC EBCDIC-CP-AR1 EBCDIC-CP-AR2 EBCDIC-CP-BH EBCDIC-CP-CA EBCDIC-CP-CH EBCDIC-CP-FR EBCDIC-CP-GB EBCDIC-CP-HE EBCDIC-CP-IS EBCDIC-CP-NL EBCDIC-CP-ROECE EBCDIC-CP-SE EBCDIC-CP-US EBCDIC-CP-WT EBCDIC-CP-YU EBCDIC-DE-273+EURO EBCDIC-DK-277+EURO EBCDIC-ES-284+EURO EBCDIC-FI-278+EURO EBCDIC-FR-277+EURO EBCDIC-GB EBCDIC-GB-285+EURO EBCDIC-INTERNATIONAL-500+EURO EBCDIC-IT-280+EURO EBCDIC-JP-KANA EBCDIC-NO-277+EURO EBCDIC-S-871+EURO EBCDIC-SE-278+EURO EBCDIC-SV EBCDIC-US-037+EURO ECMA-114 ECMA-118 ELOT_928 EUC-CN EUC-JP EUC-JP-LINUX EUC-KR EUC-TW EUCCN EUCJIS EUCJP EUCJP-OPEN EUCKR EUCTW EUC_CN EUC_JP EUC_JP_LINUX EUC_JP_SOLARIS EUC_KR EUC_TW EXTENDED_UNIX_CODE_PACKED_FORMAT_FOR_JAPANESE GB18030 GB18030-2022 GB2312 GB2312-1980 GB2312-80 GBK GREEK GREEK8 HEBREW IBM-037 IBM-1006 IBM-1025 IBM-1026 IBM-1046 IBM-1047 IBM-1089 IBM-1097 IBM-1098 IBM-1112 IBM-1122 IBM-1123 IBM-1124 IBM-1129 IBM-1140 IBM-1141 IBM-1142 IBM-1143 IBM-1144 IBM-1145 IBM-1146 IBM-1147 IBM-1148 IBM-1149 IBM-1166 IBM-1252 IBM-1364 IBM-1381 IBM-1383 IBM-273 IBM-277 IBM-278 IBM-280 IBM-284 IBM-285 IBM-290 IBM-29626C IBM-297 IBM-300 IBM-33722 IBM-33722_VASCII_VPUA IBM-37 IBM-420 IBM-424 IBM-437 IBM-500 IBM-5050 IBM-737 IBM-775 IBM-813 IBM-833 IBM-834 IBM-838 IBM-850 IBM-852 IBM-855 IBM-856 IBM-857 IBM-858 IBM-860 IBM-861 IBM-862 IBM-863 IBM-864 IBM-865 IBM-866 IBM-868 IBM-869 IBM-870 IBM-871 IBM-874 IBM-875 IBM-912 IBM-913 IBM-914 IBM-915 IBM-916 IBM-918 IBM-920 IBM-921 IBM-922 IBM-923 IBM-930 IBM-932 IBM-933 IBM-935 IBM-937 IBM-939 IBM-942 IBM-942C IBM-943 IBM-943C IBM-948 IBM-949 IBM-949C IBM-950 IBM-964 IBM-970 IBM-EUCCN IBM-EUCJP IBM-EUCKR IBM-EUCTW IBM-THAI IBM00858 IBM01140 IBM01141 IBM01142 IBM01143 IBM01144 IBM01145 IBM01146 IBM01147 IBM01148 IBM01149 IBM037 IBM1006 IBM1025 IBM1026 IBM1046 IBM1047 IBM1089 IBM1097 IBM1098 IBM1112 IBM1122 IBM1123 IBM1124 IBM1129 IBM1140 IBM1141 IBM1142 IBM1143 IBM1144 IBM1145 IBM1146 IBM1147 IBM1148 IBM1149 IBM1166 IBM1252 IBM1364 IBM1381 IBM1383 IBM273 IBM277 IBM278 IBM280 IBM284 IBM285 IBM290 IBM29626C IBM297 IBM300 IBM33722 IBM420 IBM424 IBM437 IBM500 IBM737 IBM775 IBM813 IBM833 IBM834 IBM838 IBM850 IBM852 IBM855 IBM856 IBM857 IBM858 IBM860 IBM861 IBM862 IBM863 IBM864 IBM865 IBM866 IBM868 IBM869 IBM870 IBM871 IBM874 IBM875 IBM912 IBM913 IBM914 IBM915 IBM916 IBM918 IBM920 IBM921 IBM922 IBM923 IBM930 IBM932 IBM933 IBM935 IBM937 IBM939 IBM942 IBM942C IBM943 IBM943C IBM948 IBM949 IBM949C IBM950 IBM964 IBM970 IBMEUCCN ISCII ISCII91 ISO-2022-CN ISO-2022-CN-CNS ISO-2022-CN-GB ISO-2022-JP ISO-2022-JP-2 ISO-2022-KR ISO-8859-11 ISO-8859-13 ISO-8859-15 ISO-8859-16 ISO-8859-2 ISO-8859-3 ISO-8859-4 ISO-8859-5 ISO-8859-6 ISO-8859-7 ISO-8859-8 ISO-8859-9 ISO-IR-101 ISO-IR-109 ISO-IR-110 ISO-IR-126 ISO-IR-127 ISO-IR-138 ISO-IR-144 ISO-IR-148 ISO-IR-153 ISO-IR-159 ISO-IR-226 ISO-IR-87 ISO2022CN ISO2022CN_CNS ISO2022CN_GB ISO2022JP ISO2022JP2 ISO2022KR ISO8859-13 ISO8859-15 ISO8859-2 ISO8859-3 ISO8859-4 ISO8859-5 ISO8859-6 ISO8859-7 ISO8859-8 ISO8859-9 ISO8859_11 ISO8859_13 ISO8859_15 ISO8859_15_FDIS ISO8859_16 ISO8859_2 ISO8859_3 ISO8859_4 ISO8859_5 ISO8859_6 ISO8859_7 ISO8859_8 ISO8859_9 ISO_8859-13 ISO_8859-15 ISO_8859-16 ISO_8859-16:2001 ISO_8859-2 ISO_8859-2:1987 ISO_8859-3 ISO_8859-3:1988 ISO_8859-4 ISO_8859-4:1988 ISO_8859-5 ISO_8859-5:1988 ISO_8859-6 ISO_8859-6:1987 ISO_8859-7 ISO_8859-7:1987 ISO_8859-8 ISO_8859-8:1988 ISO_8859-9 ISO_8859-9:1989 JIS JIS0201 JIS0208 JIS0212 JISAUTODETECT JIS_C6226-1983 JIS_ENCODING JIS_X0201 JIS_X0208-1983 JIS_X0212-1990 JOHAB KOI8 KOI8-R KOI8-U KOI8_R KOI8_U KSC5601 KSC5601-1987 KSC5601-1992 KSC5601_1987 KSC5601_1992 KSC_5601 KS_C_5601-1987 L10 L2 L3 L4 L5 L9 LATIN-9 LATIN0 LATIN10 LATIN2 LATIN3 LATIN4 LATIN5 LATIN9 MACARABIC MACCENTRALEUROPE MACCROATIAN MACCYRILLIC MACDINGBAT MACGREEK MACHEBREW MACICELAND MACROMAN MACROMANIA MACSYMBOL MACTHAI MACTURKISH MACUKRAINE MS-874 MS1361 MS50220 MS50221 MS874 MS932 MS932-0213 MS932:2004 MS932_0213 MS936 MS949 MS950 MS950_HKSCS MS950_HKSCS_XP MS_936 MS_949 MS_KANJI PC-MULTILINGUAL-850+EURO PCK SHIFT-JIS SHIFT_JIS SHIFT_JIS:2004 SHIFT_JIS_0213:2004 SJIS SJIS-0213 SJIS:2004 SJIS_0213 SJIS_0213:2004 ST_SEV_358-88 SUN_EU_GREEK TIS-620 TIS620 TIS620.2533 UNICODELITTLE UTF-32 UTF-32BE UTF-32BE-BOM UTF-32LE UTF-32LE-BOM UTF32 UTF_32 UTF_32BE UTF_32BE_BOM UTF_32LE UTF_32LE_BOM WINDOWS-1250 WINDOWS-1251 WINDOWS-1252 WINDOWS-1253 WINDOWS-1254 WINDOWS-1255 WINDOWS-1256 WINDOWS-1257 WINDOWS-1258 WINDOWS-31J WINDOWS-437 WINDOWS-874 WINDOWS-932 WINDOWS-932-0213 WINDOWS-932:2004 WINDOWS-936 WINDOWS-949 WINDOWS-950 WINDOWS-ISO2022JP WINDOWS949 X-BIG5-HKSCS-2001 X-BIG5-SOLARIS X-EUC-CN X-EUC-JP X-EUC-JP-LINUX X-EUC-TW X-EUCJP X-EUCJP-OPEN X-IBM1006 X-IBM1025 X-IBM1046 X-IBM1097 X-IBM1098 X-IBM1112 X-IBM1122 X-IBM1123 X-IBM1124 X-IBM1129 X-IBM1166 X-IBM1364 X-IBM1381 X-IBM1383 X-IBM29626C X-IBM300 X-IBM33722 X-IBM737 X-IBM833 X-IBM834 X-IBM856 X-IBM874 X-IBM875 X-IBM921 X-IBM922 X-IBM930 X-IBM932 X-IBM933 X-IBM935 X-IBM937 X-IBM939 X-IBM942 X-IBM942C X-IBM943 X-IBM943C X-IBM948 X-IBM949 X-IBM949C X-IBM950 X-IBM964 X-IBM970 X-ISCII91 X-ISO-2022-CN-CNS X-ISO-2022-CN-GB X-ISO-8859-11 X-JIS0208 X-JISAUTODETECT X-JOHAB X-MACARABIC X-MACCENTRALEUROPE X-MACCROATIAN X-MACCYRILLIC X-MACDINGBAT X-MACGREEK X-MACHEBREW X-MACICELAND X-MACROMAN X-MACROMANIA X-MACSYMBOL X-MACTHAI X-MACTURKISH X-MACUKRAINE X-MS932_0213 X-MS950-HKSCS X-MS950-HKSCS-XP X-MSWIN-936 X-PCK X-SJIS X-SJIS_0213 X-UTF-16LE-BOM X-UTF-32BE X-UTF-32BE-BOM X-UTF-32LE X-UTF-32LE-BOM X-WINDOWS-50220 X-WINDOWS-50221 X-WINDOWS-874 X-WINDOWS-949 X-WINDOWS-950 X-WINDOWS-ISO2022JP X0201 X0208 X0212";
-    public static bool isSupported(string s) { if (s == null) throw new java.lang.IllegalArgumentException("Null charset name"); return Find(s) != null; }
-    public static Charset forName(string s) { if (s == null) throw new java.lang.IllegalArgumentException("Null charset name"); foreach (char c in s) if (!(c < 128 && (char.IsLetterOrDigit(c) || "-+.:_".IndexOf(c) >= 0))) throw new IllegalCharsetNameException(s); return Find(s) ?? throw new UnsupportedCharsetException(s); }
+    void ready() {
+        if (writes != null) return; var c = new char[256]; for (int i = 0; i < 256; i++) c[i] = i < low ? (char)i : row[i - low]; var w = new global::System.Collections.Generic.Dictionary<char, byte>();
+        for (int i = 0; i < 256; i++) if (c[i] != '\uFFFD' && !w.ContainsKey(c[i])) w[c[i]] = (byte)i; for (int i = 256 - low; i < row.Length; i += 2) w[row[i]] = (byte)row[i + 1]; reads = new string(c); global::System.Threading.Volatile.Write(ref writes, w);
+    }
+    /// <summary>A character set in which every byte is one character.</summary>
+    sealed class OneByte : global::System.Text.Encoding {
+        internal Charset c;
+        public override int GetByteCount(char[] s, int i, int n) => Write(s, i, n, null, 0); public override int GetBytes(char[] s, int i, int n, byte[] b, int at) => Write(s, i, n, b, at); public override int GetCharCount(byte[] b, int i, int n) => n; public override int GetMaxByteCount(int n) => n; public override int GetMaxCharCount(int n) => n;
+        int Write(char[] s, int i, int n, byte[] b, int at) { c.ready(); int from = at; for (int end = i + n; i < end; i++) { if (!c.writes.TryGetValue(s[i], out byte v)) { v = c.unknown; if (char.IsHighSurrogate(s[i]) && i + 1 < end && char.IsLowSurrogate(s[i + 1])) i++; } if (b != null) b[at] = v; at++; } return at - from; }
+        public override int GetChars(byte[] b, int i, int n, char[] s, int at) { c.ready(); for (int k = 0; k < n; k++) s[at + k] = c.reads[b[i + k]]; return n; }
+    }
+    bool Single => this == ascii || this == latin1 || e is OneByte;
+    static Charset Find(string s) => !names.TryGetValue(s, out var c) ? null : c ?? throw JRT.Trap("character set " + s);
+    static string named(string s) { if (s == null) throw new java.lang.IllegalArgumentException("Null charset name"); for (int i = 0; i < s.Length; i++) if (!(s[i] >= 'a' && s[i] <= 'z' || s[i] >= 'A' && s[i] <= 'Z' || s[i] >= '0' && s[i] <= '9' || i > 0 && "-+.:_".IndexOf(s[i]) >= 0)) throw new IllegalCharsetNameException(s); return s.Length > 0 ? s : throw new IllegalCharsetNameException(s); }
+    internal string historical() => names.Count > 0 ? old ?? n : n;
+/*if java.nio.charset.Charset#aliases()*/    public java.util.Set aliases() { historical(); var r = new java.util.HashSet(others.Length); foreach (string s in others) r.add(s); return java.util.Collections.unmodifiableSet(r); }
+    public static bool isSupported(string s) => Find(named(s)) != null;
+    public static Charset forName(string s) => Find(named(s)) ?? throw new UnsupportedCharsetException(s);
     /// <summary>Only the character sets that this runtime converts; a JVM lists many more.</summary>
-    public static java.util.SortedMap availableCharsets() { var m = new java.util.TreeMap(java.lang.String.CASE_INSENSITIVE_ORDER); foreach (var c in new[] { utf8, ascii, latin1, be, le, utf16 }) m.put(c.n, c); return java.util.Collections.unmodifiableSortedMap(m); }
+    public static java.util.SortedMap availableCharsets() { var m = new java.util.TreeMap(java.lang.String.CASE_INSENSITIVE_ORDER); foreach (var c in names.Values) if (c != null) m.put(c.n, c); return java.util.Collections.unmodifiableSortedMap(m); }
     public static Charset defaultCharset() => utf8;
     public string name() => n; public virtual string displayName() => n; public override string ToString() => n; public override int GetHashCode() => JRT.stringHash(n); public override bool Equals(object o) => o is Charset c && c.n == n; public virtual bool canEncode() => true;
     public int compareTo(Charset c) => string.CompareOrdinal(n.ToUpperInvariant(), c.n.ToUpperInvariant()); public int compareTo(object c) => compareTo((Charset)c);
-    static string Single(string s) { var o = new System.Text.StringBuilder(); for (int i = 0; i < s.Length; i++) if (char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) { o.Append('?'); i++; } else o.Append(s[i]); return o.ToString(); }
-    internal sbyte[] raw(string s) { byte[] b = e.GetBytes(this == ascii || this == latin1 ? Single(s) : s); if (this == utf16 && b.Length > 0) { var x = new byte[b.Length + 2]; x[0] = 0xFE; x[1] = 0xFF; System.Array.Copy(b, 0, x, 2, b.Length); b = x; } return JRT.bytes(b); }
+    static string Pairs(string s) { var o = new System.Text.StringBuilder(); for (int i = 0; i < s.Length; i++) if (char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) { o.Append('?'); i++; } else o.Append(s[i]); return o.ToString(); }
+    internal sbyte[] raw(string s) { byte[] b = e.GetBytes(this == ascii || this == latin1 ? Pairs(s) : s); if (this == utf16 && b.Length > 0) { var x = new byte[b.Length + 2]; x[0] = 0xFE; x[1] = 0xFF; System.Array.Copy(b, 0, x, 2, b.Length); b = x; } return JRT.bytes(b); }
     internal System.Text.Decoder decoder() => this == utf16 ? throw JRT.Trap("streaming UTF-16 decoder") : e.GetDecoder();
     // The buffer Java allocates first, grown the way CharsetEncoder and CharsetDecoder grow it.
     static int room(int first, int needed) { while (first < needed) first = 2 * first + 1; return first; }
-/*if java.nio.charset.Charset#encode(java.lang.String)*/    public java.nio.ByteBuffer encode(string s) { sbyte[] a = raw(s); if (a.Length == 0) return java.nio.ByteBuffer.allocate(0); var r = java.nio.ByteBuffer.allocate(room((int)(s.Length * (this == utf8 ? 1.1f : this == ascii || this == latin1 ? 1.0f : 2.0f)), a.Length)); r.put(a, 0, a.Length); r.flip(); return r; }
-/*if java.nio.charset.Charset#decode(java.nio.ByteBuffer)*/    public java.nio.CharBuffer decode(java.nio.ByteBuffer b) { var a = new sbyte[b.remaining()]; b.get(a, 0, a.Length); string s = decode(a, 0, a.Length); if (a.Length == 0) return java.nio.CharBuffer.allocate(0); var r = java.nio.CharBuffer.allocate(room((int)(a.Length * (this == utf8 || this == ascii || this == latin1 ? 1.0f : 0.5f)), s.Length)); r.put(s.ToCharArray(), 0, s.Length); r.flip(); return r; }
+/*if java.nio.charset.Charset#encode(java.lang.String)*/    public java.nio.ByteBuffer encode(string s) { sbyte[] a = raw(s); if (a.Length == 0) return java.nio.ByteBuffer.allocate(0); var r = java.nio.ByteBuffer.allocate(room((int)(s.Length * (this == utf8 ? 1.1f : Single ? 1.0f : 2.0f)), a.Length)); r.put(a, 0, a.Length); r.flip(); return r; }
+/*if java.nio.charset.Charset#decode(java.nio.ByteBuffer)*/    public java.nio.CharBuffer decode(java.nio.ByteBuffer b) { var a = new sbyte[b.remaining()]; b.get(a, 0, a.Length); string s = decode(a, 0, a.Length); if (a.Length == 0) return java.nio.CharBuffer.allocate(0); var r = java.nio.CharBuffer.allocate(room((int)(a.Length * (this == utf8 || Single ? 1.0f : 0.5f)), s.Length)); r.put(s.ToCharArray(), 0, s.Length); r.flip(); return r; }
     internal string decode(sbyte[] a, int off, int n) { byte[] b = (byte[])(object)a; if (this == utf16 && n >= 2) { if (b[off] == 0xFE && b[off + 1] == 0xFF) { off += 2; n -= 2; } else if (b[off] == 0xFF && b[off + 1] == 0xFE) return le.e.GetString(b, off + 2, n - 2); } return e.GetString(b, off, n); }
 }
 //@native java.nio.charset.StandardCharsets uses java.nio.charset.Charset
@@ -1176,9 +1227,10 @@ public sealed class StreamEncoder : java.io.Writer {
         sbyte[] b = c.raw(s); int skip = began && c == java.nio.charset.Charset.utf16 && b.Length > 1 ? 2 : 0; if (b.Length > 0) began = true; buffer.Write((byte[])(object)b, skip, b.Length - skip); if (buffer.Length >= 8192) drain();
     }
     void drain() { if (buffer.Length == 0) return; var b = JRT.bytes(buffer.ToArray()); buffer.SetLength(0); o.write(b, 0, b.Length); }
-    public override void write(int ch) => put(((char)ch).ToString()); public void write(object chars) => put(chars.ToString()); public override void write(string s, int off, int len) => put(s.Substring(off, len)); public override void write(char[] s, int off, int len) { if (off < 0 || len < 0 || off > s.Length - len) throw new java.lang.IndexOutOfBoundsException(); put(new string(s, off, len)); }
-    public void flushBuffer() => drain(); public override void flush() { if (!open) throw new java.io.IOException("Stream closed"); drain(); o.flush(); } public override void close() { if (!open) return; if (high != 0) { high = '\0'; buffer.WriteByte((byte)'?'); } drain(); o.flush(); o.close(); open = false; }
-    public string getEncoding() => open ? c.name() == "UTF-8" ? "UTF8" : c.name() == "ISO-8859-1" ? "ISO8859_1" : c.name() == "US-ASCII" ? "ASCII" : c.name() : null;
+    public override void write(int ch) => put(((char)ch).ToString()); public override void write(string s, int off, int len) => put(s.Substring(off, len)); public override void write(char[] s, int off, int len) { if (off < 0 || len < 0 || off > s.Length - len) throw new java.lang.IndexOutOfBoundsException(); put(new string(s, off, len)); }
+/*if java.nio.CharBuffer*/    public void write(java.nio.CharBuffer chars) => put(chars.ToString());   // not of an object: C# would choose that one for write(int)
+    public void flushBuffer() => drain(); public override void flush() { if (!open) throw new java.io.IOException("Stream closed"); drain(); o.flush(); } public override void close() { if (!open) return; if (high != 0) { string s = high.ToString(); high = '\0'; sbyte[] b = c.raw(s); int skip = began && c == java.nio.charset.Charset.utf16 ? 2 : 0; buffer.Write((byte[])(object)b, skip, b.Length - skip); } drain(); o.flush(); o.close(); open = false; }
+    public string getEncoding() => open ? c.historical() : null;
 }
 //@native sun.nio.cs.StreamDecoder uses java.io.Reader#<init>(java.lang.Object) java.io.Reader#read(char[],int,int) java.io.Reader#read() java.io.Reader#ready() java.io.Reader#close() java.io.InputStream#read(byte[],int,int) java.io.InputStream#available() java.io.InputStream#close() java.nio.charset.Charset java.io.UnsupportedEncodingException#<init>(java.lang.String) java.io.IOException#<init>(java.lang.String) java.lang.IndexOutOfBoundsException#<init>()
 public sealed class StreamDecoder : java.io.Reader {
@@ -1190,7 +1242,7 @@ public sealed class StreamDecoder : java.io.Reader {
     void check() { if (!open) throw new java.io.IOException("Stream closed"); }
     public override int read() { check(); return fill() ? chars[at++] : -1; }
     public override int read(char[] b, int off, int len) { check(); if (off < 0 || len < 0 || off > b.Length - len) throw new java.lang.IndexOutOfBoundsException(); if (len == 0) return 0; if (!fill()) return -1; int k = global::System.Math.Min(len, n - at); global::System.Array.Copy(chars, at, b, off, k); at += k; return k; }
-    public override bool ready() { check(); return at < n || i.available() > 0; } public override void close() { if (open) { open = false; i.close(); } } public string getEncoding() => open ? c.name() : null;
+    public override bool ready() { check(); return at < n || i.available() > 0; } public override void close() { if (open) { open = false; i.close(); } } public string getEncoding() => open ? c.historical() : null;
 }
 //@native java.lang.Package
 public sealed class Package : JavaObject {

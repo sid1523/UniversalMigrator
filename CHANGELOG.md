@@ -5,6 +5,8 @@ This file preserves the v0.6–v0.14 release history moved from `README.md`. See
 ## v0.16.0 (working tree)
 
 - **Java to C#: dynamic proxies.** `Proxy.newProxyInstance`, `getProxyClass`, `isProxyClass` and `InvocationHandler.invokeDefault` work for translated interfaces, checked by a conformance program.
+- **Java to C#: charsets, buffer views and path hashes.** All 104 one-byte charsets of JDK 17 work, with tables read from your JDK. `asIntBuffer()` and similar views and `Path.hashCode` work.
+- **Fixed in Java to C#:** a call could reach the wrong overload when a subclass has one that also fits; for example `Writer.write(int)` on an `OutputStreamWriter` wrote the number as text. `PrintStream` ignored its charset, and its flushing, closing and overridden `print` methods differed from Java. `Float.NaN` and `Double.NaN` had the wrong sign bit. `String` from bytes now checks its bounds as Java does.
 - **Java to C#: Commons suites measured again.** Lang 4,329 of 4,369 (was 4,269), CLI 498 of 498 (was 497), Codec 971 of 973 and Text 1,220 of 1,224 as before.
 - **Java to C#: fixed.** `--keep` failed for a class of a `--library`. `Constructor` had no `toString`, `equals` and `hashCode` of its own; the same check over all hand-written classes found four more without Java's `toString`, which now stop by name. New: the typed getters and setters of `Field`, `void.class` in a stream, a Greek sigma next to punctuation.
 - **Java to C#: the contents of annotations.** `getAnnotation`, `getAnnotationsByType`, `getParameterAnnotations` and `getDefaultValue` work with inherited and repeated annotations. `getDeclaredFields` works for enums. Fixed: `Field.isSynthetic` was always false.

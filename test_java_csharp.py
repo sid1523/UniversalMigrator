@@ -47,7 +47,7 @@ class JavaCSharp(unittest.TestCase):
 
     def test_conformance_programs_agree_call_by_call(self):
         names = sorted(p.stem for p in CONFORMANCE.glob('*.java') if p.stem != 'Runner')
-        self.assertEqual(len(names), 31)
+        self.assertEqual(len(names), 37)
         result = java_csharp.compare(sorted(CONFORMANCE.glob('*.java')), self.root / 'out', main='Runner', runs=[{'args': [n]} for n in names])
         self.assertEqual({n: r['output'] for n, r in zip(names, result['runs'])}, dict.fromkeys(names, 'match'), [r for r in result['runs'] if r['output'] != 'match'])
         self.assertEqual({r['java_exit'] for r in result['runs']}, {0})   # two programs that fail alike would match as well
@@ -103,6 +103,12 @@ class JavaCSharp(unittest.TestCase):
         self.assertIn('Bad.java:2', text)
         self.assertIn('Bad.java:4', text)
         self.assertFalse((self.root / 'out' / 'src').exists())
+
+    def test_a_super_call_that_csharp_would_give_to_another_overload_is_rejected(self):
+        source = self.write('Over.java', 'class Over {\n  static class A { String f(String s) { return "a"; } }\n  static class B extends A { String f(Object o) { return "b"; } }\n  static class C extends B {\n    String f(String s) { return super.f(s); }\n  }\n}\n')
+        with self.assertRaises(JavaCSharpError) as caught:
+            java_csharp.migrate([source], self.root / 'out')
+        self.assertIn('Over.java:5 (Over.C): a super call that C# would give to another overload', '\n'.join(caught.exception.details))
 
     def test_java_errors_are_reported_as_such(self):
         source = self.write('Broken.java', 'class Broken { int f() { return "x"; } }')

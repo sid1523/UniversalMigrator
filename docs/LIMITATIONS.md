@@ -42,8 +42,8 @@ All statements below are consolidated strictly from the existing repository docu
 
 - **Platform:** Windows only; requires JDK 17 with `lib/src.zip` and Roslyn `csc`; targets `.NET Framework 4.8`.
 - **Style:** Output is correct on tested programs but reads like translated Java (`README.md`, `docs/ROADMAP.md`).
-- **Measured gaps / traps (exit code `70`):** Object streams of exceptions, `StringBuilder`, atomic classes and lambdas, annotations of hand-written library classes, `asIntBuffer()` and similar views, `Path.hashCode`, and reflection calls that access checks might refuse.
-- **Charsets:** UTF-8, UTF-16 (3 forms), US-ASCII, and ISO-8859-1 only; any other JDK charset is a trap.
+- **Measured gaps / traps (exit code `70`):** Object streams of exceptions, `StringBuilder`, atomic classes and lambdas, annotations of hand-written library classes, a `super` call that C# would give to another overload (refused when translating), and reflection calls that access checks might refuse.
+- **Charsets:** UTF-8, UTF-16 (3 forms) and the JDK's one-byte charsets; the others, such as Shift_JIS, are a trap.
 - **Locales:** Numbers, dates, and currencies are formatted in English only (other languages trap). Turkish and Azeri letter case are supported; Lithuanian traps. Programs start in `en_US`.
 - **Numeric / JVM differences:**
   - Text of JVM-made exception messages and identity hashes can differ.

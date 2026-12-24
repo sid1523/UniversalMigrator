@@ -64,7 +64,7 @@ public static class JRT_Files {
 //@allow org.xml.sax.SAXException java.lang.invoke.WrongMethodTypeException java.nio.file.InvalidPathException java.beans.PropertyChangeSupport java.beans.ChangeListenerMap java.beans.PropertyChangeListenerProxy java.beans.PropertyChangeEvent java.beans.IndexedPropertyChangeEvent java.beans.PropertyChangeListener
 //@replace java.io.File#toPath() uses java.nio.file.Path java.io.File#getPath()
     public virtual java.nio.file.Path toPath() => java.nio.file.Path_.of(getPath(), new string[0]);
-//@native java.nio.file.Path uses java.nio.file.InvalidPathException#<init>(java.lang.String,java.lang.String,int) java.nio.file.InvalidPathException#<init>(java.lang.String,java.lang.String) java.lang.IllegalArgumentException#<init>() java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.NullPointerException#<init>() java.io.File java.io.File#<init>(java.lang.String) java.io.File#toString()
+//@native java.nio.file.Path uses java.lang.Character#toUpperCase(int) java.nio.file.InvalidPathException#<init>(java.lang.String,java.lang.String,int) java.nio.file.InvalidPathException#<init>(java.lang.String,java.lang.String) java.lang.IllegalArgumentException#<init>() java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.NullPointerException#<init>() java.io.File java.io.File#<init>(java.lang.String) java.io.File#toString()
 /// <summary>Windows paths as text. Covers what java.io.File can express.</summary>
 public partial interface Path { java.io.File toFile(); Path getFileName(); Path getParent(); Path resolve(string s); Path resolve(Path p); Path resolveSibling(string s); Path resolveSibling(Path p); bool isAbsolute(); Path toAbsolutePath(); Path normalize(); bool startsWith(Path p); bool startsWith(string s); bool endsWith(string s); bool endsWith(Path p); Path getRoot(); int getNameCount(); Path getName(int i); Path subpath(int from, int to); Path relativize(Path p); }
 public static class Path_ { public static Path of(string a, string[] more) => new JRT_Path(a, more);
@@ -105,12 +105,12 @@ public sealed class JRT_Path : JavaObject, Path {
     string root { get { if (p.StartsWith("\\\\")) return p.Substring(0, p.IndexOf('\\', p.IndexOf('\\', 2) + 1) + 1); if (p.Length > 1 && p[1] == ':') return p.Length > 2 && p[2] == '\\' ? p.Substring(0, 3) : p.Substring(0, 2); return p.StartsWith("\\") ? "\\" : ""; } }
     bool driveOnly { get { string r = root; return r.Length == 2 && r[1] == ':'; } }
     string[] names { get { if (p.Length == 0) return new[] { "" }; string r = p.Substring(root.Length); return r.Length == 0 ? new string[0] : (r.EndsWith("\\") ? r.Substring(0, r.Length - 1) : r).Split('\\'); } }
-    static bool same(string a, string b) => string.Equals(a, b, System.StringComparison.OrdinalIgnoreCase);
+    static char up(char c) => c < 128 ? c >= 'a' && c <= 'z' ? (char)(c - 32) : c : (char)java.lang.Character.toUpperCase((int)c); static bool same(string a, string b) { if (a.Length != b.Length) return false; for (int i = 0; i < a.Length; i++) if (a[i] != b[i] && up(a[i]) != up(b[i])) return false; return true; }
     static T nn<T>(T o) where T : class => o ?? throw new java.lang.NullPointerException();
     static JRT_Path of(string s) => new JRT_Path(s);
     static JRT_Path relative(string s) => s.Length > 1 && s[1] == ':' ? throw JRT.Trap("a file name with a colon") : new JRT_Path(s);
     public override string ToString() => p; public override bool Equals(object o) => o is JRT_Path q && same(p, q.p);
-    public override int GetHashCode() { int h = 0; foreach (char c in p) { if (c > 127) throw JRT.Trap("Path.hashCode() of a name that is not ASCII"); h = unchecked(31 * h + (c >= 'a' && c <= 'z' ? c - 32 : c)); } return h; }
+    public override int GetHashCode() { int h = 0; foreach (char c in p) h = unchecked(31 * h + up(c)); return h; }
     public java.io.File toFile() => new java.io.File(p); public bool isAbsolute() => p.Length > 2 && p[1] == ':' && p[2] == '\\' || p.StartsWith("\\\\");
     public Path getRoot() => root.Length == 0 ? null : of(root);
     public Path getFileName() => p.Length == 0 ? this : root.Length == p.Length ? null : relative(p.Substring(System.Math.Max(p.LastIndexOf('\\') + 1, root.Length)));

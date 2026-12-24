@@ -3,6 +3,12 @@ public class Runner {
     public static void main(String[] args) throws Exception {
         String[] rest = new String[0];
         switch (args[0]) {
+            case "BufferViews" -> BufferViews.main(rest);
+            case "CharsetTables" -> CharsetTables.main(rest);
+            case "PrintStreams" -> PrintStreams.main(rest);
+            case "Overloads" -> Overloads.main(rest);
+            case "ByteText" -> ByteText.main(rest);
+            case "WriterHalves" -> WriterHalves.main(rest);
             case "AnnotationPlaces" -> AnnotationPlaces.main(rest);
             case "FieldKinds" -> FieldKinds.main(rest);
             case "Constructors" -> Constructors.main(rest);

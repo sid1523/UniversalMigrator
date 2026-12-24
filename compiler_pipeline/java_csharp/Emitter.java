@@ -134,13 +134,13 @@ final class Emitter {
             }
             case FLOAT: {
                 float f = v instanceof Character c ? c : ((Number) v).floatValue();
-                if (Float.isNaN(f)) return new Code("float.NaN", PRIMARY, t);
+                if (Float.isNaN(f)) return new Code("JRT.FloatNaN", PRIMARY, t);
                 if (Float.isInfinite(f)) return new Code(f > 0 ? "float.PositiveInfinity" : "float.NegativeInfinity", PRIMARY, t);
                 String s = f + "f"; return new Code(s.startsWith("-") ? "(" + s + ")" : s, PRIMARY, t);
             }
             case DOUBLE: {
                 double d = v instanceof Character c ? c : ((Number) v).doubleValue();
-                if (Double.isNaN(d)) return new Code("double.NaN", PRIMARY, t);
+                if (Double.isNaN(d)) return new Code("JRT.DoubleNaN", PRIMARY, t);
                 if (Double.isInfinite(d)) return new Code(d > 0 ? "double.PositiveInfinity" : "double.NegativeInfinity", PRIMARY, t);
                 String s = Double.toString(d); return new Code(s.startsWith("-") ? "(" + s + ")" : s, PRIMARY, t);
             }
@@ -590,6 +590,41 @@ final class Emitter {
         return seen.size() > 1;
     }
 
+    /**
+     * The class to call {@code m} through when the receiver's own class would lead C# to another method: once a subclass has
+     * an overload that fits, C# no longer looks at inherited ones, not even at one that fits better. Null when there is no such overload.
+     */
+    ClassSymbol hiddenBy(MethodSymbol m, Symbol site) {
+        if (!w.frozen || !(site instanceof ClassSymbol from) || (m.flags() & Flags.STATIC) != 0 || m.type.getParameterTypes().isEmpty()) return null;
+        ClassSymbol owner = w.isInterface(m.owner) ? (ClassSymbol) w.interfaceRoot(m).owner : introducer(m); String name = w.methodName(m);
+        List<ClassSymbol> chain = new ArrayList<>(w.supers(from)); chain.add(from);
+        for (ClassSymbol c : chain) if (c != owner && c.isSubClass(owner, types)) {
+            List<MethodSymbol> own = new ArrayList<>(); for (Symbol k : c.members().getSymbolsByName(m.name)) if (k instanceof MethodSymbol o && w.emits(o) && (w.isInterface(c) || introducer(o) == c)) own.add(o);
+            if (!w.isInterface(c) && !w.isNative(c)) for (World.Slot k : w.plan(c).abstracts) if (k.origin.name == m.name) own.add(k.origin);
+            for (MethodSymbol o : own) if (w.methodName(o).equals(name) && !w.sameParams(o, m) && takes(o, m)) return owner;
+        }
+        return null;
+    }
+    /** The innermost enclosing class that has the member, as Java looks it up. */
+    ClassSymbol site(MethodSymbol m) { ClassSymbol c = ctx.cls; while (!c.isSubClass(m.owner, types) && c.owner.enclClass() != null && c.owner.enclClass() != c) c = c.owner.enclClass(); return c; }
+    /** The class whose C# declaration of {@code m} is not an override. */
+    ClassSymbol introducer(MethodSymbol m) {
+        ClassSymbol best = (ClassSymbol) m.owner; if (!World.isVirtual(m) || w.isInterface(best)) return best;
+        for (ClassSymbol c : w.supers((ClassSymbol) m.owner)) if (!w.isInterface(c) && c != syms.objectType.tsym) for (Symbol k : c.members().getSymbolsByName(m.name))
+            if (k instanceof MethodSymbol o && World.isVirtual(o) && w.sameParams(m, o) && m.overrides(o, m.owner.enclClass(), types, false) && w.emits(o) && best.isSubClass(c, types)) best = c;
+        return best;
+    }
+    /** Whether C# would accept arguments of {@code m}'s types for {@code o}. */
+    boolean takes(MethodSymbol o, MethodSymbol m) {
+        List<Type> to = w.er(o.type).getParameterTypes(), from = w.er(m.type).getParameterTypes(); if (to.size() != from.size()) return false;
+        for (int i = 0; i < to.size(); i++) {
+            Type a = from.get(i), b = to.get(i); if (cs(a).equals(cs(b)) || cs(b).equals("object")) continue;
+            if (a.hasTag(TypeTag.INT) && (b.hasTag(TypeTag.BYTE) || b.hasTag(TypeTag.SHORT))) continue;   // C# narrows a constant
+            if (a.isPrimitive() != b.isPrimitive() || !types.isSubtype(a, b)) return false;
+        }
+        return true;
+    }
+
     static final Set<String> OBJECT = Set.of("toString", "equals", "hashCode", "getClass", "wait", "notify", "notifyAll");
     Code apply(JCMethodInvocation t) {
         JCExpression meth = (JCExpression) TreeInfo.skipParens(t.meth); MethodSymbol m = (MethodSymbol) TreeInfo.symbol(meth);
@@ -618,6 +653,7 @@ final class Emitter {
             if (w.isInterface(o)) return new Code(holder(o) + "." + n + "_default(" + ctx.self + (as.isEmpty() ? "" : ", ") + list + ")", PRIMARY, ret);
             if (q != null && q.type.tsym != ctx.cls) throw no(t, "super call on an enclosing instance");
             if (ctx.self.equals("self")) throw no(t, "super call in extension context");
+            if (hiddenBy(m, types.supertype(ctx.cls.type).tsym) != null) throw no(t, "a super call that C# would give to another overload");
             return new Code("base." + n + "(" + list + ")", PRIMARY, ret);
         }
         if (o == syms.stringType.tsym) {
@@ -632,6 +668,7 @@ final class Emitter {
             if (w.isMapped(o)) return dispatch(m, path(t, o, false), list, ret);
             String p = path(t, o, false);
             if (p.equals(ctx.self) && isAmbiguous(m, ctx.cls)) return new Code("((" + name((ClassSymbol) w.interfaceRoot(m).owner, false) + ")" + p + ")." + n + "(" + list + ")", PRIMARY, ret);
+            ClassSymbol through = hiddenBy(m, site(m)); if (through != null) return new Code("((" + name(through, false) + ")" + p + ")." + n + "(" + list + ")", PRIMARY, ret);
             return new Code((p.equals("this") && !ctx.locals.contains(n.startsWith("@") ? n.substring(1) : n) ? "" : p + ".") + n + "(" + list + ")", PRIMARY, ret);
         }
         if (w.isMapped(o)) {
@@ -640,6 +677,7 @@ final class Emitter {
         }
         Code r = expr(recv, o.type);
         if (r.t.hasTag(TypeTag.CLASS) && w.isInterface(r.t.tsym) && isAmbiguous(m, (ClassSymbol) r.t.tsym)) r = cast(r, w.interfaceRoot(m).owner.type);
+        else if (r.t.hasTag(TypeTag.CLASS)) { ClassSymbol through = hiddenBy(m, r.t.tsym); if (through != null) r = new Code("(" + name(through, false) + ")" + par(r, UNARY), UNARY, w.er(through.type)); }
         return new Code(par(r, PRIMARY) + "." + n + "(" + list + ")", PRIMARY, ret);
     }
     boolean stringMethods;
@@ -852,12 +890,13 @@ final class Emitter {
         list = caller(m, list);
         w.useMethod(m, !sup && World.isVirtual(m)); String name = id(w.methodName(m)); Type ret = w.isPolymorphic(m) && ref(w.ret(m)) ? syms.objectType : w.ret(m);
         if (recv == null && !sup) return new Code(holder(o) + "." + name + "(" + list + ")", PRIMARY, ret);
-        if (sup) { if (w.isInterface(o)) throw no(at, "super reference to interface"); return new Code("base." + name + "(" + list + ")", PRIMARY, ret); }
+        if (sup) { if (w.isInterface(o)) throw no(at, "super reference to interface"); if (hiddenBy(m, types.supertype(ctx.cls.type).tsym) != null) throw no(at, "a super call that C# would give to another overload"); return new Code("base." + name + "(" + list + ")", PRIMARY, ret); }
         if (o == syms.stringType.tsym) { stringMethods = true; return name.equals("length") ? new Code(par(coerce(recv, syms.objectType, syms.stringType), PRIMARY) + ".Length", PRIMARY, ret) : new Code(par(recv, PRIMARY) + "." + name + "(" + list + ")", PRIMARY, ret); }
         if (w.isMapped(o)) return dispatch(m, recv.s, list, ret);
         if (w.isInterface(o) && (m.flags() & Flags.PRIVATE) != 0) return new Code(holder(o) + "." + name + "_default(" + recv.s + (as.isEmpty() ? "" : ", ") + list + ")", PRIMARY, ret);
         Code r = assignable(recv.t, w.er(o.type)) ? recv : cast(recv, o.type);
         if (w.isInterface(r.t.tsym) && isAmbiguous(m, (ClassSymbol) r.t.tsym)) r = cast(r, w.interfaceRoot(m).owner.type);
+        else if (r.t.hasTag(TypeTag.CLASS)) { ClassSymbol through = hiddenBy(m, r.t.tsym); if (through != null) r = new Code("(" + name(through, false) + ")" + par(r, UNARY), UNARY, w.er(through.type)); }
         return new Code(par(r, PRIMARY) + "." + name + "(" + list + ")", PRIMARY, ret);
     }
 
@@ -1232,6 +1271,8 @@ final class Emitter {
     }
 
     // ================================================================ members
+    /** Java's NaN has another sign than C#'s constant, so it is a value here. */
+    static String constant(VarSymbol f) { return f.getConstValue() instanceof Double d && d.isNaN() || f.getConstValue() instanceof Float x && x.isNaN() ? " static readonly " : " const "; }
     String access(Symbol s) { return (s.flags() & Flags.PRIVATE) != 0 && !w.crossPrivate.contains(s) && !w.isInterface(s.owner) ? "private" : (s.flags() & Flags.PRIVATE) != 0 ? "internal" : "public"; }
 
     /** Emits one method or constructor declaration with its body. */
@@ -1610,7 +1651,7 @@ final class Emitter {
             if (rep != null) { o.append(rep.text); statics.remove(v); continue; }
             if (w.isUser(c) && w.units.get(c).docComments != null) docText(w.units.get(c).docComments.getCommentText(v), o);
             String vol = (f.flags() & Flags.VOLATILE) != 0 && !(f.type.hasTag(TypeTag.LONG) || f.type.hasTag(TypeTag.DOUBLE)) ? "volatile " : "", acc = access(f), line;
-            if (stat && f.getConstValue() != null) line = acc + " const " + cs(f.type) + " " + fieldName(f) + " = " + coerce(literal(f.getConstValue(), f.type), f.type, f.type).s + ";";
+            if (stat && f.getConstValue() != null) line = acc + constant(f) + cs(f.type) + " " + fieldName(f) + " = " + coerce(literal(f.getConstValue(), f.type), f.type, f.type).s + ";";
             else if (stat && (f.flags() & Flags.ENUM) != 0 && w.isEnum(c)) { enumNames.add(fieldName(f)); line = null; Ctx old = enter(c, v, true); ctx.indent = 1; String e = expr(v.init, f.type).s; int k = e.indexOf('('); line = "public static readonly " + cs(f.type) + " " + fieldName(f) + " = " + e.substring(0, k + 1) + quote(f.name.toString()) + ", " + ordinal(f) + (e.charAt(k + 1) == ')' ? "" : ", ") + e.substring(k + 1) + ";"; ctx = old; statics.remove(v); }
             else {
                 boolean inline = v.init != null && !trap && (stat ? statics.contains(v) && !mixed && !failures.containsKey(f) : allSafe && insts.contains(v) && !failures.containsKey(f)); String init = "";
@@ -1699,7 +1740,7 @@ final class Emitter {
         StringBuilder b = new StringBuilder(); ctx.indent = 1; boolean trap = w.isTrap(c), init = false;
         for (JCTree t : d.defs) if (t instanceof JCVariableDecl v && w.fields.contains(v.sym)) {
             VarSymbol f = v.sym; Overrides.Section rep = w.overrides.replaces.get(World.flat(c) + "#" + f.name); if (rep != null) { b.append(rep.text); continue; }
-            if (f.getConstValue() != null) line(b, "public const " + cs(f.type) + " " + fieldName(f) + " = " + coerce(literal(f.getConstValue(), f.type), f.type, f.type).s + ";");
+            if (f.getConstValue() != null) line(b, "public" + constant(f) + cs(f.type) + " " + fieldName(f) + " = " + coerce(literal(f.getConstValue(), f.type), f.type, f.type).s + ";");
             else { init = true; Ctx old = enter(c, v, true); ctx.indent = 1; line(b, "public static readonly " + cs(f.type) + " " + fieldName(f) + " = " + (trap || failures.containsKey(f) ? "null" : fieldInit(v)) + ";"); ctx = old; }
         }
         if (init) line(b, "static " + simple(c) + "_() { }");

@@ -4,6 +4,7 @@ import com.sun.tools.javac.code.Symbol.*;
 import com.sun.tools.javac.main.JavaCompiler;
 import com.sun.tools.javac.tree.JCTree.*;
 import com.sun.tools.javac.util.Context;
+import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
@@ -14,6 +15,25 @@ import javax.tools.*;
  * jdk DIR, override FILE, source FILE, library FILE, classpath PATH, main CLASS, out DIR, keep SPEC.
  */
 public final class Translator {
+    /** The character sets of this JDK, for the runtime's Charset. One with a byte per character comes with its table, read from the JDK; the others only by name. */
+    static String charsets() throws IOException {
+        StringBuilder all = new StringBuilder(); for (int c = 0; c < 65536; c++) if (!Character.isSurrogate((char) c)) all.append((char) c);
+        String text = all.toString(), pair = "\ud83d\ude00"; byte[] every = new byte[256]; for (int i = 0; i < 256; i++) every[i] = (byte) i;
+        StringJoiner rows = new StringJoiner(", ");
+        for (java.nio.charset.Charset c : java.nio.charset.Charset.availableCharsets().values()) {
+            String old = c.name(); try (InputStreamReader r = new InputStreamReader(new ByteArrayInputStream(new byte[0]), c)) { old = r.getEncoding(); }
+            StringBuilder row = new StringBuilder(c.name()).append('\t').append(old).append('\t').append(String.join(" ", c.aliases()));
+            byte[] none = c.canEncode() ? c.newEncoder().replacement() : new byte[0]; String read = new String(every, c); byte[] written = none.length == 1 && read.length() == 256 ? text.getBytes(c) : new byte[0];
+            if (written.length == text.length() && Arrays.equals((pair + "a" + pair.charAt(0)).getBytes(c), new byte[] {none[0], "a".getBytes(c)[0], none[0]})) {
+                Map<Character, Byte> back = new HashMap<>(); for (int i = 0; i < 256; i++) if (read.charAt(i) != '\ufffd') back.putIfAbsent(read.charAt(i), (byte) i);
+                int low = 0; while (low < 256 && read.charAt(low) == low) low++;
+                row.append('\t').append(none[0] & 255).append('\t').append(low).append('\t').append(read, low, 256);
+                for (int i = 0; i < written.length; i++) if (written[i] != back.getOrDefault(text.charAt(i), none[0])) row.append(text.charAt(i)).append((char) (written[i] & 255));
+            }
+            rows.add(Emitter.quote(row.toString()));
+        }
+        return rows.toString();
+    }
     public static void main(String[] args) throws Exception {
         int[] rc = {2}; Throwable[] fail = {null};
         Thread t = new Thread(null, () -> { try { rc[0] = run(Files.readAllLines(Path.of(args[0]))); } catch (Throwable e) { fail[0] = e; } }, "umig", 1L << 29);
@@ -66,6 +86,7 @@ public final class Translator {
         // Class.forName may say "not found" only for names that neither the JDK nor this program has
         TreeSet<String> compiled = new TreeSet<>(); for (JCCompilationUnit u : units) for (var d : u.defs) if (d instanceof JCClassDecl c && c.sym != null) named(c, compiled);
         Overrides.Section reflect = w.overrides.natives.get("java.lang.Class"); String known = reflect.text.toString().replace("$CLASSES$", cp.isBlank() ? String.join(" ", compiled) : "*"); reflect.text.setLength(0); reflect.text.append(known);
+        Overrides.Section sets = w.overrides.natives.get("java.nio.charset.Charset"); String charsets = sets.text.toString().replace("\"$CHARSETS$\"", charsets()); sets.text.setLength(0); sets.text.append(charsets);
         // properties that describe Java itself, not the machine or the run
         Overrides.Section system = w.overrides.natives.get("java.lang.System"); StringBuilder values = new StringBuilder();
         for (String n : new TreeSet<>(System.getProperties().stringPropertyNames())) if (n.matches("java\\.(class\\.version|runtime\\..*|specification\\..*|vendor.*|version.*|vm\\.(info|name|specification\\..*|vendor|version))|jdk\\.debug|sun\\.(io\\.unicode\\.encoding|java\\.launcher|management\\.compiler)")) values.append(n).append('=').append(n.equals("java.vm.info") ? "mixed mode, sharing" : System.getProperty(n)).append('\n');
