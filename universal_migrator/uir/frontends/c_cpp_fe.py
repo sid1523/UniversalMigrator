@@ -7,6 +7,7 @@ import re
 from universal_migrator.uir.frontends.brace_base import BraceBaseParser
 from universal_migrator.uir.frontends.brace_tokens import tokenize
 from universal_migrator.uir.frontends.c_preproc import CPreprocessor
+from universal_migrator.uir.pointers import settle_pointers
 from universal_migrator.uir.nodes import (
     Assign, Binary, Call, Cast, DoWhile, ExprStmt, FieldAccess, ForEach, ForRange,
     If, Intrinsic, ListLit, Lit, MethodCall, Print, Return, StaticCall,
@@ -227,7 +228,9 @@ class CCppFrontend(BraceBaseParser):
     def parse(self) -> UIRModule:
         mod = UIRModule(name=self.module_name, source_lang=self.lang)
         self._namespace_members: set[tuple[str, str]] = set()
+        self.structs = mod.structs
         self._parse_top_items(mod)
+        settle_pointers(mod)
         if self.lang == "c" and mod.enums:
             self._bind_enumerators(mod)
         if self._namespace_members:

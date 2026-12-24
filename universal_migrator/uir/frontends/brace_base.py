@@ -357,8 +357,34 @@ class BraceBaseParser:
         rows.ty = ty
         return rows
 
+    def _whole_struct(self, init: ListLit, ty: UIRType) -> UIRExpr:
+        """``{"bolts", 120, 0.25}`` where C expects a struct of plain values, with zeros for the ones not named."""
+        fields = next((s.fields for s in getattr(self, "structs", ()) if s.name == ty.name), None)
+        plain = {"str"} | {t.kind for t in (T_I32, T_I64, T_F64, T_U8, T_U32, T_U64)}
+        if not fields or len(init.items) > len(fields) or any(f.ty.kind not in plain for f in fields) or any(isinstance(i, ListLit) for i in init.items):
+            return self.unparsed(f"braces initialize a {ty.name}")
+        items = list(init.items)
+        for field in fields[len(items):]:
+            if field.ty == T_STR:
+                return self.unparsed(f"braces initialize a {ty.name} without its text {field.name}")
+            items.append(Lit(field.ty, 0.0 if field.ty == T_F64 else 0))
+        made = []
+        for item, field in zip(items, fields):
+            if isinstance(item, Lit) and item.ty.is_int and field.ty == T_F64:
+                item = Lit(T_F64, float(item.value))
+            elif field.ty == T_STR and not (isinstance(item, Lit) and item.ty == T_STR):
+                return self.unparsed(f"braces initialize a {ty.name} with a text that is not a literal")
+            elif isinstance(item, Lit) and item.ty.is_int and field.ty.is_int:
+                item = Lit(field.ty, item.value)
+            elif field.ty != T_STR and not (isinstance(item, Lit) and item.ty == field.ty):
+                item = Cast(item, field.ty)
+            made.append(item)
+        return NewStruct(ty.name, made)
+
     def _whole_array(self, init: UIRExpr | None, sizes: list[UIRExpr | None], ty: UIRType) -> UIRExpr | None:
         """``int a[6] = {1, 2}`` has six items, and the ones not named are zero."""
+        if self.lang == "c" and ty.kind == "struct" and isinstance(init, ListLit):
+            return self._whole_struct(init, ty)
         if not sizes or not isinstance(init, ListLit) or self.lang not in ("c", "cpp"):
             return init
         inner = ty.params[0] if ty.kind == "list" and ty.params else T_U8
@@ -372,6 +398,8 @@ class BraceBaseParser:
                 return self.unparsed("an array with fewer values than its size")
             init.items += [Lit(inner, zero.value) for _ in range(missing)]
         init.items = [self._whole_array(item, sizes[1:], inner) for item in init.items]
+        if self.lang == "c" and inner.kind == "struct":
+            init.elem_ty, init.ty = inner, ty
         if len(sizes) > 1 and ty.kind == "list":
             init.elem_ty, init.ty = inner, ty
             for item in init.items:
@@ -1613,6 +1641,10 @@ class BraceBaseParser:
                         self.pop()
                     if self.peek_kind() != "IDENT":
                         break
+                    back = self.i - 1
+                    while self.tokens[back].text == "const":
+                        back -= 1
+                    points = self.lang in ("c", "cpp") and self.tokens[back].text == "*"
                     name = self.pop().text
                     vty = ty
                     arr_len = None
@@ -1658,6 +1690,7 @@ class BraceBaseParser:
                     init = self._whole_array(init, sizes, vty)
                     decls.append(Decl(name, vty, init, is_const=is_const))
                     decls[-1].is_reference = by_name
+                    decls[-1].points = points and vty.kind == "struct"
                     if update is not None:
                         decls.append(update)
                     if not self.take(","):
