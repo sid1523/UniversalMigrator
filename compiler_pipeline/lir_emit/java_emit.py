@@ -52,6 +52,11 @@ public class Main {
         int b = (int)(hi < 0 ? Math.max(0, n + hi) : Math.min(n, hi));
         return b <= a ? "" : s.substring(a, b);
     }
+    static String _um_fixed(double v, long digits, boolean rust) {
+        if (Double.isNaN(v)) return rust ? "NaN" : "nan";
+        String sign = Double.doubleToRawLongBits(v) < 0 ? "-" : "";
+        return sign + (Double.isInfinite(v) ? "inf" : new java.math.BigDecimal(Math.abs(v)).setScale((int)digits, java.math.RoundingMode.HALF_EVEN).toPlainString());
+    }
     static String _um_str_repeat(String s, long n) { if (n <= 0) return ""; StringBuilder sb = new StringBuilder(); for (long i = 0; i < n; i++) sb.append(s); return sb.toString(); }
     static boolean _um_blank(char c) { return c == 0x85 || Character.isWhitespace(c) || Character.isSpaceChar(c); }
     static ArrayList<String> _um_str_split_ws(String s) {
@@ -535,6 +540,7 @@ class JavaEmitter(BaseUIREmitter):
         "str_lower": "({0}).toLowerCase(Locale.ROOT)", "str_upper": "({0}).toUpperCase(Locale.ROOT)",
         "str_from_int": "String.valueOf({0})", "str_from_uint": "Long.toUnsignedString({0})",
         "str_from_float": "String.valueOf({0})", "str_from_bool": "String.valueOf({0})",
+        "f64_fixed": "_um_fixed({0}, {1}, {2})",
         "str_from_py_float": '_um_py_float({0})',
         "str_from_char": "Character.toString((int)(long)({0}))", "chr": "Character.toString((int)(long)({0}))",
         "str_to_int": "Long.parseLong(({0}).trim())", "str_to_int_base": "Long.parseLong(({0}).trim(), (int)({1}))",

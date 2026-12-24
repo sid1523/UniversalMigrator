@@ -345,6 +345,110 @@ class BraceBaseParser:
         self.i = saved
         return None
 
+    def _zeros(self, sizes: list[UIRExpr | None], ty: UIRType) -> UIRExpr:
+        size = sizes[0]
+        if len(sizes) == 1 or self.lang not in ("c", "cpp"):
+            return Intrinsic("bytes_new", [size], T_BYTES) if ty == T_BYTES else Intrinsic("list_zeros", [size], ty)
+        if isinstance(size, Var) and size.name in getattr(self, "enumerators", {}):
+            size = Lit(T_I64, self.enumerators[size.name])
+        if not isinstance(size, Lit) or not isinstance(size.value, int) or size.value > 256 or ty.kind != "list":
+            return self.unparsed("an array of arrays whose length is not a small number")
+        rows = ListLit(ty.params[0], [self._zeros(sizes[1:], ty.params[0]) for _ in range(size.value)])
+        rows.ty = ty
+        return rows
+
+    def _whole_struct(self, init: ListLit, ty: UIRType) -> UIRExpr:
+        """``{"bolts", 120, 0.25}`` where C expects a struct of plain values, with zeros for the ones not named."""
+        fields = next((s.fields for s in getattr(self, "structs", ()) if s.name == ty.name), None)
+        plain = {"str"} | {t.kind for t in (T_I32, T_I64, T_F64, T_U8, T_U32, T_U64)}
+        if not fields or len(init.items) > len(fields) or any(f.ty.kind not in plain for f in fields) or any(isinstance(i, ListLit) for i in init.items):
+            return self.unparsed(f"braces initialize a {ty.name}")
+        items = list(init.items)
+        for field in fields[len(items):]:
+            if field.ty == T_STR:
+                return self.unparsed(f"braces initialize a {ty.name} without its text {field.name}")
+            items.append(Lit(field.ty, 0.0 if field.ty == T_F64 else 0))
+        made = []
+        for item, field in zip(items, fields):
+            if isinstance(item, Lit) and item.ty.is_int and field.ty == T_F64:
+                item = Lit(T_F64, float(item.value))
+            elif field.ty == T_STR and not (isinstance(item, Lit) and item.ty == T_STR):
+                return self.unparsed(f"braces initialize a {ty.name} with a text that is not a literal")
+            elif isinstance(item, Lit) and item.ty.is_int and field.ty.is_int:
+                item = Lit(field.ty, item.value)
+            elif field.ty != T_STR and not (isinstance(item, Lit) and item.ty == field.ty):
+                item = Cast(item, field.ty)
+            made.append(item)
+        return NewStruct(ty.name, made)
+
+    def _whole_array(self, init: UIRExpr | None, sizes: list[UIRExpr | None], ty: UIRType) -> UIRExpr | None:
+        """``int a[6] = {1, 2}`` has six items, and the ones not named are zero."""
+        if self.lang == "c" and ty.kind == "struct" and isinstance(init, ListLit):
+            return self._whole_struct(init, ty)
+        if not sizes or not isinstance(init, ListLit) or self.lang not in ("c", "cpp"):
+            return init
+        inner = ty.params[0] if ty.kind == "list" and ty.params else T_U8
+        size = sizes[0]
+        if isinstance(size, Var) and size.name in getattr(self, "enumerators", {}):
+            size = Lit(T_I64, self.enumerators[size.name])
+        if size is not None:
+            zero = Lit(inner, 0.0 if inner == T_F64 else 0) if len(sizes) == 1 and inner.is_numeric else None
+            missing = size.value - len(init.items) if isinstance(size, Lit) and isinstance(size.value, int) else None
+            if missing is None or missing < 0 or missing and (zero is None or missing > 4096):
+                return self.unparsed("an array with fewer values than its size")
+            init.items += [Lit(inner, zero.value) for _ in range(missing)]
+        init.items = [self._whole_array(item, sizes[1:], inner) for item in init.items]
+        if self.lang == "c" and inner.kind == "struct":
+            init.elem_ty, init.ty = inner, ty
+        if len(sizes) > 1 and ty.kind == "list":
+            init.elem_ty, init.ty = inner, ty
+            for item in init.items:
+                if isinstance(item, ListLit) and inner.kind == "list":
+                    item.elem_ty, item.ty = inner.params[0], inner
+                    for value in item.items:
+                        if isinstance(value, Lit) and value.ty.is_int and inner.params[0].is_int:
+                            value.ty = inner.params[0]
+        return init
+
+    def _array_count(self) -> UIRExpr | None:
+        """``sizeof a / sizeof a[0]``, with or without parentheses, of a name that only ever declares an array of known length."""
+        words = [self.tokens[k].text for k in range(self.i, min(self.i + 14, self._n))]
+        whole = 2 if words[1:2] != ["("] else 4
+        name = words[1 if whole == 2 else 2] if len(words) > 4 else ""
+        if words[:whole] != (["sizeof", name] if whole == 2 else ["sizeof", "(", name, ")"]) or words[whole:whole + 2] != ["/", "sizeof"]:
+            return None
+        rest = words[whole + 2:]
+        for one in ([name, "[", "0", "]"], ["*", name]):
+            for form in (one, ["(", *one, ")"]):
+                if rest[:len(form)] == form and name.isidentifier() and self._is_fixed_array(name):
+                    self.i += whole + 2 + len(form)
+                    return Cast(Intrinsic("list_len", [Var(name)], T_I64), T_U64)
+        return None
+
+    def _is_fixed_array(self, name: str) -> bool:
+        found = False
+        for k in range(1, self._n - 1):
+            before = self.tokens[k - 1]
+            if self.tokens[k].text != name or self.tokens[k].kind != "IDENT" or not (before.kind == "IDENT" or before.text in ("*", "&", "]")):
+                continue
+            if before.text in ("return", "sizeof", "case", "else", "do", "goto"):
+                continue
+            if before.text == "*" and self.tokens[k - 2].kind != "IDENT" and self.tokens[k - 2].text != "*":
+                continue   # a pointer that is read, not a declaration
+            at = k + 1
+            if self.tokens[at].text != "[":
+                return False   # a pointer, a parameter or a plain variable of that name
+            depth = 0
+            while at < self._n:
+                depth += {"[": 1, "]": -1}.get(self.tokens[at].text, 0)
+                at += 1
+                if depth == 0:
+                    break
+            if self.tokens[at].text not in ("=", ";") or before.text == "char" or self.tokens[at + 1].kind == "STR":
+                return False
+            found = True
+        return found
+
     def parse_unary(self) -> UIRExpr:
         tok = self.peek()
         kind = self.peek_kind()
@@ -380,6 +484,8 @@ class BraceBaseParser:
             self.pop()
             return self.parse_unary()
         if kind == "IDENT" and tok == "sizeof" and self.lang in ("c", "cpp"):
+            if (counted := self._array_count()) is not None:
+                return counted
             self.pop()
             if self.lang == "cpp":
                 self.take("...")
@@ -1535,12 +1641,18 @@ class BraceBaseParser:
                         self.pop()
                     if self.peek_kind() != "IDENT":
                         break
+                    back = self.i - 1
+                    while self.tokens[back].text == "const":
+                        back -= 1
+                    points = self.lang in ("c", "cpp") and self.tokens[back].text == "*"
                     name = self.pop().text
                     vty = ty
                     arr_len = None
+                    sizes: list[UIRExpr | None] = []
                     while self.take("["):
                         cur_len = None if self.peek() == "]" else self.parse_expr()
                         self.need("]")
+                        sizes.append(cur_len)
                         if arr_len is None:
                             arr_len = cur_len
                         vty = T_BYTES if vty == T_U8 else t_list(vty)
@@ -1572,11 +1684,13 @@ class BraceBaseParser:
                         if self.peek() == "(":
                             self.skip_balanced("(", ")")
                     elif arr_len is not None:
-                        init = Intrinsic("bytes_new", [arr_len], T_BYTES) if vty == T_BYTES else Intrinsic("list_zeros", [arr_len], vty)
+                        init = self._zeros(sizes, vty)
                     else:
                         init = None
+                    init = self._whole_array(init, sizes, vty)
                     decls.append(Decl(name, vty, init, is_const=is_const))
                     decls[-1].is_reference = by_name
+                    decls[-1].points = points and vty.kind == "struct"
                     if update is not None:
                         decls.append(update)
                     if not self.take(","):

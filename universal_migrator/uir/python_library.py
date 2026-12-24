@@ -193,6 +193,15 @@ def _um_int_fill(value: int, width: int) -> str:
 ''',
 }
 _SPEC = re.compile(r"(?:(?P<fill>.)?(?P<side>[<>^]))?(?P<zero>0)?(?P<width>\d+)?(?P<kind>[ds])?\Z")
+FIXED = re.compile(r"(?:(?P<fill>.)?(?P<side>[<>^]))?(?P<width>[1-9]\d*)?\.(?P<digits>\d{1,2})f\Z")
+
+
+def fixed(value: Any, spec: str, rust: bool = False) -> tuple[Any, Any] | None:
+    """The text of a number with that many decimals, and the match with the width it is to have."""
+    found = FIXED.match(spec)
+    if found is None or value.ty != N.T_F64:
+        return None
+    return N.Intrinsic("f64_fixed", [value, N.Lit(N.T_I64, int(found["digits"])), N.Lit(N.T_BOOL, rust)], N.T_STR), found
 
 
 def _vague(ty: N.UIRType) -> bool:
@@ -228,6 +237,12 @@ class _Python:
         return self._call(name, _TEXT[name], args, ty)
 
     def _format(self, value: Any, spec: str):
+        if (made := fixed(N.Cast(value, N.T_F64) if value.ty == N.T_I64 else value, spec)) is not None:
+            self.changed = True
+            text, found = made
+            before = {"<": 0, ">": 2, "^": 1}[found["side"] or ">"]
+            return self._text("_um_text_fill", [text, N.Lit(N.T_I64, int(found["width"])), N.Lit(N.T_STR, found["fill"] or " "), N.Lit(N.T_I64, before)],
+                              N.T_STR) if found["width"] else text
         found = _SPEC.match(spec)
         if found is None or value.ty not in (N.T_I64, N.T_STR) or value.ty == N.T_STR and (found["zero"] or found["kind"] == "d") or value.ty == N.T_I64 and found["kind"] == "s" or found["zero"] and found["side"]:
             raise ValueError(f"unsupported Python format specifier {spec!r} of a {value.ty}")

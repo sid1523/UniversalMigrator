@@ -294,6 +294,11 @@ def _only_reads(func: N.UIRFunc, name: str) -> bool:
             reads.add(id(node.iterable))
         elif isinstance(node, N.Intrinsic) and node.name == "list_len":
             reads.add(id(node.args[0]))
+    more = True
+    while more:   # m[i][j] only reads m, since m[i] is only read
+        inner = {id(n.receiver) for n in walk(func.body) if isinstance(n, (N.Index, N.FieldAccess)) and id(n) in reads}
+        more = not inner <= reads
+        reads |= inner
     return all(id(n) in reads for n in walk(func.body) if isinstance(n, N.Var) and n.name == name)
 
 
@@ -342,7 +347,8 @@ def drop_idle_references(mod: N.UIRModule, target: str) -> None:
         for param in func.params:
             if not param.is_ref or param.ty.kind != "list":
                 continue
-            if _only_reads(func, param.name):
+            replaced = any(isinstance(n, (N.Assign, N.AugAssign)) and isinstance(n.target, N.Var) and n.target.name == param.name for n in walk(func.body))
+            if _only_reads(func, param.name) or target != "c" and not replaced:   # JavaScript shares every list with its caller
                 param.is_ref = False
 
 

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from universal_migrator.uir.frontends.comprehensions import expand
 from universal_migrator.uir.binding import compatible, recover
 from universal_migrator.uir.math_ops import PYTHON_MATH
+from universal_migrator.uir.python_library import FIXED
 from universal_migrator.uir.nodes import (
     Assign, AugAssign, Binary, Break, Call, Cast, Continue, Decl, DictLit,
     ExprStmt, FieldAccess, ForEach, ForRange, If, Index, Intrinsic, ListLit,
@@ -198,6 +199,7 @@ class PythonFrontend:
         self.records: list[dict] = []
         self.call_scopes: dict[ast.Call, tuple[dict[str, str], set[str], str]] = {}
         self.linked = False
+        self.properties: set[str] = set()
         self.recover_names = True
         self._function_locals = set()
         self._param_types = {}
@@ -212,6 +214,65 @@ class PythonFrontend:
     def _reject(self, node: ast.AST, reason: str = ""):
         location = f"{self.module_name}:{node.lineno}:{node.col_offset + 1}"
         raise ValueError(f"{location}: unsupported Python {type(node).__name__} {reason}".rstrip())
+
+    def _check_base_constructor(self, node: ast.ClassDef, base: str) -> None:
+        """The targets run the constructor of the base class first and without arguments, so nothing else can be kept."""
+        classes = {n.name: n for n in self.tree.body if isinstance(n, ast.ClassDef)}
+
+        def constructor(cls):
+            return next((i for i in cls.body if isinstance(i, ast.FunctionDef) and i.name == "__init__"), None)
+
+        seen, above = {node.name}, None
+        while base in classes and base not in seen and above is None:
+            seen.add(base)
+            above = constructor(classes[base])
+            base = next((b.id for b in classes[base].bases if isinstance(b, ast.Name)), "")
+        own = constructor(node)
+        calls = [n for n in ast.walk(own) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                 and n.func.attr == "__init__"] if own else []
+        if any(c.args or c.keywords for c in calls):
+            self._reject(calls[0], "arguments for the constructor of a base class")
+        if above is None:
+            return
+        if len(above.args.posonlyargs + above.args.args) != 1 or above.args.vararg or above.args.kwonlyargs or above.args.kwarg:
+            self._reject(node, "a base class whose constructor takes parameters")
+        if own is None:
+            return
+        body = own.body[1:] if ast.get_docstring(own) is not None else own.body
+        if len(calls) != 1 or not body or not isinstance(body[0], ast.Expr) or body[0].value is not calls[0]:
+            self._reject(own, "a constructor that does not start with super().__init__()")
+
+    def _collect_properties(self) -> None:
+        """Reading a property calls its method. That is decided by the name alone, so the name may mean nothing else here."""
+        def is_property(item):
+            return (isinstance(item, ast.FunctionDef) and len(item.decorator_list) == 1
+                    and isinstance(item.decorator_list[0], ast.Name) and item.decorator_list[0].id == "property")
+
+        nodes = list(ast.walk(self.tree))
+        members = [item for n in nodes if isinstance(n, ast.ClassDef) for item in n.body]
+        found = {item.name: item for item in members if is_property(item)}
+        if not found:
+            return
+        first = next(iter(found.values()))
+        if "property" in self._bound or any(isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name == "property" for n in nodes):
+            self._reject(first, "decorators")
+        if self.linked:
+            self._reject(first, "property in a project of several files")
+        for item in members:
+            names = ([item.name] if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and not is_property(item)
+                     else [t.id for t in item.targets if isinstance(t, ast.Name)] if isinstance(item, ast.Assign)
+                     else [item.target.id] if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name) else [])
+            if any(name in found for name in names):
+                self._reject(item, "a name that is a property in one place and something else in another")
+            if is_property(item) and (len(item.args.posonlyargs + item.args.args) != 1 or item.args.vararg
+                                      or item.args.kwonlyargs or item.args.kwarg):
+                self._reject(item, "property with parameters")
+        for n in nodes:
+            if isinstance(n, ast.Attribute) and n.attr in found and not isinstance(n.ctx, ast.Load):
+                self._reject(n, "assignment to a name that is a property")
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in found:
+                self._reject(n, "call of a name that is a property")
+        self.properties = set(found)
 
     def parse(self) -> UIRModule:
         mod = UIRModule(name=self.module_name, source_lang="python")
@@ -231,6 +292,7 @@ class PythonFrontend:
                         for n in ast.walk(item) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
         has_script = any(isinstance(n, (ast.If, ast.For, ast.While, ast.AugAssign)) or (
             isinstance(n, ast.Expr) and not isinstance(n.value, ast.Constant)) for n in self.tree.body)
+        self._collect_properties()
         # First pass: collect class names, function param metadata, and imports
         for node in self.tree.body:
             if isinstance(node, ast.ClassDef):
@@ -362,6 +424,8 @@ class PythonFrontend:
                     return None
                 if b.id in self.struct_names:
                     base = b.id
+        if base is not None:
+            self._check_base_constructor(node, base)
         fields: dict[str, UIRField] = {}
         constants: list[UIRConst] = []
         methods: list[UIRFunc] = []
@@ -531,7 +595,8 @@ class PythonFrontend:
     def _func(self, node: ast.FunctionDef | ast.AsyncFunctionDef, is_method: bool = False, is_ctor: bool = False) -> UIRFunc:
         if isinstance(node, ast.AsyncFunctionDef) or self._has_yield_in_scope(node.body):
             self._reject(node, "async or generator function")
-        if any(not isinstance(d, ast.Name) or d.id not in ("staticmethod", "classmethod") for d in node.decorator_list):
+        if any(not isinstance(d, ast.Name) or d.id not in ("staticmethod", "classmethod") and not (
+                d.id == "property" and is_method and node.name in self.properties) for d in node.decorator_list):
             self._reject(node, "decorators")
         sig = _Signature.collect(node.args, is_method)
         params = []
@@ -954,7 +1019,7 @@ class PythonFrontend:
                     inner = self._expr(v.value)
                     if spec is not None:
                         text = "".join(str(p.value) for p in spec.values)
-                        if text.endswith(("f", "e", "g", "%", "x", "X", "b", "o", ",")):
+                        if not FIXED.match(text) and text.endswith(("f", "e", "g", "%", "x", "X", "b", "o", ",")):
                             self._reject(v, "formatted value conversion or format specifier")
                         parts.append(MethodCall(inner, "format to", [Lit(T_STR, text)], T_STR))
                         continue
@@ -1009,6 +1074,8 @@ class PythonFrontend:
                     and not self._is_declared(node.value.id)):
                 if node.attr == "pi": return Lit(T_F64, 3.141592653589793)
                 if node.attr == "e": return Lit(T_F64, 2.718281828459045)
+            if node.attr in self.properties:
+                return MethodCall(self._expr(node.value), node.attr, [])
             return FieldAccess(self._expr(node.value), node.attr)
         if isinstance(node, ast.Call):
             return self._call(node)

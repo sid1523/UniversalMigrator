@@ -1,6 +1,8 @@
 """Real-world Rust 2021 -> UIR frontend."""
 from __future__ import annotations
 
+import re
+
 from universal_migrator.uir.frontends.brace_base import BraceBaseParser
 from universal_migrator.uir.frontends.brace_tokens import tokenize
 from universal_migrator.uir.source_rules import block
@@ -39,6 +41,9 @@ def _format_parts(args):
                 index += 1
             elif key.isidentifier():
                 parts.append(Var(key))
+            elif (padded := re.fullmatch(r"([A-Za-z_]\w*)?:((?:[^{}]?[<>^])?(?:[1-9]\d*)?(?:\.\d{1,2})?)", key)) and padded[2][-1:].isdigit() and (padded[1] or index < len(args)):
+                parts.append(MethodCall(Var(padded[1]) if padded[1] else args[index], "format to", [Lit(T_STR, padded[2] + ("f" if "." in padded[2] else ""))], T_STR))
+                index += not padded[1]
             else:
                 raise ValueError(f"unsupported Rust format field {{{key}}}")
             i = end + 1

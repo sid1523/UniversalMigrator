@@ -44,7 +44,7 @@ INTRINSIC_RETURN_TYPES: dict[str, UIRType] = {
     "str_strip": T_STR, "str_lstrip": T_STR, "str_rstrip": T_STR,
     "str_lower": T_STR, "str_upper": T_STR,
     "str_from_int": T_STR, "str_from_uint": T_STR, "str_from_float": T_STR,
-    "str_from_bool": T_STR, "str_from_py_float": T_STR, "str_from_js_number": T_STR, "str_from_char": T_STR,
+    "str_from_bool": T_STR, "str_from_py_float": T_STR, "str_from_js_number": T_STR, "f64_fixed": T_STR, "str_from_char": T_STR,
     "str_to_int": T_I64, "str_to_int_base": T_I64, "str_to_float": T_F64,
     "str_hex_lower": T_STR, "str_hex_upper": T_STR,
     "str_is_digit": T_BOOL, "str_is_alpha": T_BOOL, "str_is_alnum": T_BOOL,

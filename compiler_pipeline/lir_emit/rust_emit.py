@@ -22,6 +22,7 @@ use std::io::Read;
 
 fn _um_fdiv(a: i64, b: i64) -> i64 { a.div_euclid(b) - if b < 0 && a % b != 0 { 1 } else { 0 } }
 fn _um_fmod_py(a: i64, b: i64) -> i64 { if b == -1 { return 0; } let r = a % b; if r != 0 && ((r < 0) != (b < 0)) { r + b } else { r } }
+fn _um_fixed(v: f64, digits: i64, rust: bool) -> String { if v.is_nan() { return if rust { "NaN" } else { "nan" }.to_string(); } format!("{:.*}", digits as usize, v) }
 fn _um_gcd(mut a: i64, mut b: i64) -> i64 { a = a.abs(); b = b.abs(); while b != 0 { let t = a % b; a = b; b = t; } a }
 fn _um_lcm(a: i64, b: i64) -> i64 { if a == 0 || b == 0 { 0 } else { ((a / _um_gcd(a, b)) * b).abs() } }
 fn _um_isqrt(n: i64) -> i64 { assert!(n >= 0); let mut x = (n as f64).sqrt() as i64; while (x + 1) > 0 && (x + 1) <= n / (x + 1) { x += 1; } while x > 0 && x > n / x { x -= 1; } x }
@@ -876,6 +877,7 @@ class RustEmitter(BaseUIREmitter):
         "log": "(({0}) as f64).ln()", "pow": "(({0}) as f64).powf(({1}) as f64)",
         "atan2": "(({0}) as f64).atan2(({1}) as f64)", "fabs": "(({0}) as f64).abs()",
         "fmod": "((({0}) as f64) % (({1}) as f64))", "isnan": "(({0}) as f64).is_nan()", "isinf": "(({0}) as f64).is_infinite()",
+        "f64_fixed": "_um_fixed({0}, {1}, {2})",
         "str_from_py_float": '_um_py_float({0})',
         "str_from_char": "char::from_u32(({0}) as u32).unwrap().to_string()", "chr": "char::from_u32(({0}) as u32).unwrap().to_string()",
         "str_hex_lower": 'format!("{{:x}}", {0})', "str_hex_upper": 'format!("{{:X}}", {0})',

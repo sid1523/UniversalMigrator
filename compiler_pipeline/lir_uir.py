@@ -126,6 +126,8 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
     def lower_func(fn_name: str, ufn, *, seed_constants: bool = False) -> dict[str, Any]:
         raw_blocks: dict[str, _RawBlock] = {}
         var_types: dict[str, dict[str, Any]] = {}
+        owner = fn_name.rpartition('.')[0]
+        of_object = any(s.name == owner for s in uir_mod.structs) and not getattr(ufn, 'is_static', False)
         tmp = 0
         site_counter = 0
 
@@ -756,7 +758,9 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                 else:
                     st_ty = var_types.get(vn, scalar_type('any'))
                     var_types[vn] = st_ty
-                    raw_blocks[entry].instructions.append(make_inst(f'$var:{vn}', 'const', st_ty, (), {'symbol': vn}))
+                    raw_blocks[entry].instructions.append(make_inst(
+                        f'$var:{vn}', 'const', st_ty, (),
+                        {'symbol': vn, 'struct': owner} if of_object and vn in ('self', 'this') else {'symbol': vn}))
             raw_blocks[entry].instructions.extend(saved_insts)
         fn_doc = _finalize_cfg_to_ssa(fn_name, params, ret_ty, contract, entry, raw_blocks, var_types)
         fn_doc['is_public'] = bool(getattr(ufn, 'is_public', True))

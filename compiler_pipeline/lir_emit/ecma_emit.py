@@ -11,6 +11,21 @@ from compiler_pipeline.lir_emit.base import BaseUIREmitter
 _BROWSER_NAMES = frozenset("alert blur close closed confirm event find focus history length location name open origin parent print prompt screen scroll self status stop top".split())
 
 
+# Every binary fraction is a whole number over a power of two, so the rounding, half to even, is exact.
+FIXED = """function _um_fixed(v<number>, digits<number>, rust<boolean>)<string> {
+    if (Number.isNaN(v)) return rust ? "NaN" : "nan";
+    const sign = v < 0 || Object.is(v, -0) ? "-" : "";
+    let x = Math.abs(v), shift = 0;
+    if (x === Infinity) return sign + "inf";
+    while (!Number.isInteger(x)) { x *= 2; shift++; }
+    const all = BigInt(x) * 10n ** BigInt(digits), unit = 1n << BigInt(shift), rest = 2n * (all % unit);
+    let made = all / unit;
+    if (rest > unit || rest === unit && made % 2n === 1n) made += 1n;
+    const text = String(made).padStart(digits + 1, "0");
+    return sign + (digits ? text.slice(0, -digits) + "." + text.slice(-digits) : text);
+}"""
+
+
 class JavaScriptEmitter(BaseUIREmitter):
     LANG = "javascript"
     typed = False
@@ -80,6 +95,9 @@ class JavaScriptEmitter(BaseUIREmitter):
                 "    return process.argv[i + 1];",
                 "}",
             ])
+        if "fixed" in self.helpers:
+            t = (lambda name: f": {name}") if self.typed else (lambda name: "")
+            preamble.append(FIXED.replace("<number>", t("number")).replace("<bigint>", t("bigint")).replace("<boolean>", t("boolean")).replace("<string>", t("string")))
         if "py_float" in self.helpers:
             ty = ": number" if self.typed else ""
             preamble.extend([
@@ -468,6 +486,9 @@ class JavaScriptEmitter(BaseUIREmitter):
             return f"({x}.has({args[1]}) ? {x}.get({args[1]}){'!' if self.typed else ''} : {args[2]})"
         if n == "str_replace" and isinstance(e.args[1], ir.Lit) and e.args[1].value:   # Python puts text between all characters for ""
             return f"{x}.split({args[1]}).join({args[2]})"
+        if n == "f64_fixed":
+            self.helpers.add("fixed")
+            return f"_um_fixed(Number({args[0]}), {e.args[1].value}, {args[2]})"
         if n == "str_from_py_float":
             self.helpers.add("py_float")
             return f"_um_float({x})"

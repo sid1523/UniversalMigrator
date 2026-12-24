@@ -484,6 +484,73 @@ def _over_letters(mod: N.UIRModule, walk) -> None:
                 body[at:at + 1] = [N.Decl(held.name, T_STR, text), N.ForRange(i.name, T_I64, Lit(T_I64, 0), Intrinsic(length, [held], T_I64), None, loop.body)]
 
 
+_SIGNED, _UNSIGNED = {"i32", "i64"}, {"u8", "u16", "u32", "u64"}
+
+
+def _fill(mod: N.UIRModule, parts, rewrite, walk) -> None:
+    """A width in a format of C or Rust. C counts the bytes of a text and Rust its characters."""
+    if mod.source_lang not in ("c", "cpp", "rust"):
+        return
+    from universal_migrator.uir.frontends.python_fe import parse_python_to_uir
+    from universal_migrator.uir.python_library import _SPEC, _TEXT, fixed
+    from universal_migrator.uir.typecheck import infer_types
+
+    used = set()
+
+    def as_told(value, kind, bits):
+        """``%u`` reads a signed number as an unsigned one and ``%d`` the other way round."""
+        if isinstance(value, Lit) and isinstance(value.value, int) and 0 <= value.value < 1 << 31 or isinstance(value, Intrinsic) and value.ty == T_I64:
+            return value   # what counts something is never negative
+        if kind == "unsigned" and value.ty.kind in _SIGNED:
+            return N.Cast(value, N.T_U32 if bits or value.ty.kind == "i32" else N.T_U64)
+        if kind == "signed" and value.ty.kind in ("u32", "u64"):
+            return N.Cast(value, N.T_I32 if bits or value.ty.kind == "u32" else T_I64)
+        return value
+
+    def change(node):
+        if not isinstance(node, MethodCall) or node.method != "format to":
+            return node
+        value, spec = node.receiver, _SPEC.match(node.args[0].value)
+        if (made := fixed(value, node.args[0].value, mod.source_lang == "rust")) is not None:
+            value, spec = made
+            if not spec["width"]:
+                return value
+            used.add("_um_text_fill")
+            before = {"<": 0, ">": 2, "^": 1}[spec["side"] or ">"]
+            return N.Call("_um_text_fill", [value, Lit(T_I64, int(spec["width"])), Lit(T_STR, spec["fill"] or " "), Lit(T_I64, before)], T_STR)
+        if len(node.args) > 1:
+            kind, _, bits = node.args[1].value.partition(" ")
+            value = as_told(value, kind, bits)
+            if not node.args[0].value:
+                return value
+            wanted = {"str"} if kind == "text" else _SIGNED | _UNSIGNED
+        else:
+            wanted = {"str"} | _SIGNED | _UNSIGNED
+        if spec is None or value.ty.kind not in wanted:
+            raise ValueError(f"unsupported format with a width of {node.args[0].value} for a value of type {value.ty}")
+        width = Lit(T_I64, int(spec["width"]))
+        if spec["zero"]:
+            used.add("_um_int_fill")
+            return N.Call("_um_int_fill", [N.Cast(value, T_I64) if value.ty != T_I64 else value, width], T_STR)
+        used.add("_um_text_fill")
+        text = value if value.ty == T_STR else N.Cast(value, T_STR)
+        before = {"<": 0, ">": 2, "^": 1}[spec["side"] or ("<" if value.ty == T_STR else ">")]
+        return N.Call("_um_text_fill", [text, width, Lit(T_STR, spec["fill"] or " "), Lit(T_I64, before)], T_STR)
+
+    def count(node):
+        if isinstance(node, Intrinsic) and node.name == "str_len":
+            node.name = "str_byte_len"
+        return node
+
+    for part in parts:
+        rewrite(part, change)
+    for name in sorted(used - {f.name for f in mod.functions}):
+        made = infer_types(parse_python_to_uir(_TEXT[name])).functions
+        if mod.source_lang != "rust":
+            rewrite(made, count)
+        mod.functions[:0] = made
+
+
 def settle_library(mod: N.UIRModule) -> None:
     """Replace every call the table knows. Runs once the types are known."""
     lang = mod.source_lang
@@ -507,6 +574,7 @@ def settle_library(mod: N.UIRModule) -> None:
                 raise ValueError("source uses constructs this engine does not model: a comparison of two pointers to text, which is not one of the text")
             _rewrite(part, _compared)
     if lang not in LANGUAGES:
+        _fill(mod, parts, _rewrite, walk)
         return
     _over_letters(mod, walk)
     if lang in ("java", "csharp"):
@@ -559,6 +627,7 @@ def settle_library(mod: N.UIRModule) -> None:
             if isinstance(node, Intrinsic) and node.name == "str_len" and id(node) not in counted:   # what the language itself counts
                 node.name = "str_byte_len" if lang in ("cpp", "rust") else "str_utf16_len"
     _add_checks(mod, parts, _rewrite, walk)
+    _fill(mod, parts, _rewrite, walk)
     if lang == "java":
         _fixed_lists(parts, walk)
     looked_up = [n for n in looked_up if id(n) not in known]

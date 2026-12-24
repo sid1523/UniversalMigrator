@@ -7,6 +7,7 @@ import re
 from universal_migrator.uir.frontends.brace_base import BraceBaseParser
 from universal_migrator.uir.frontends.brace_tokens import tokenize
 from universal_migrator.uir.frontends.c_preproc import CPreprocessor
+from universal_migrator.uir.pointers import settle_pointers
 from universal_migrator.uir.nodes import (
     Assign, Binary, Call, Cast, DoWhile, ExprStmt, FieldAccess, ForEach, ForRange,
     If, Intrinsic, ListLit, Lit, MethodCall, Print, Return, StaticCall,
@@ -14,6 +15,7 @@ from universal_migrator.uir.nodes import (
     T_U8, T_U16, T_U32, T_U64, T_VOID, TryCatch, UIRConst, UIREnum, UIRExpr,
     UIRField, UIRFunc, UIRModule, UIRParam, UIRStmt, UIRStruct, UIRType, Var,
     While, t_dict, t_list, t_struct,
+    Decl, Unary,
 )
 
 _PRINTF_SPEC_RE = re.compile(r"%%|%[-+0 #]*\d*(?:\.\d+)?(?:ll|hh|[hljzt])?[diuoxXfFeEgGaAcs]")
@@ -73,6 +75,8 @@ class CCppFrontend(BraceBaseParser):
         super().__init__(tokens, lang)
         self.module_name = module_name
         self.static_method_names: set[tuple[str, str]] = set()
+        self.enumerators: dict[str, int] = {}
+        self.enum_types: dict[str, UIRType] = {}
 
     def _skip_cpp_attrs(self) -> None:
         while True:
@@ -161,7 +165,7 @@ class CCppFrontend(BraceBaseParser):
             if self.lang == "cpp" and self.peek() == "<":
                 self.skip_angles()
         elif tok in self.enum_names:
-            self.pop(); ty = T_I64
+            self.pop(); ty = self.enum_types.get(tok, T_I64)
         elif self.lang == "cpp" and tok == "decltype" and self.peek(1) == "(":
             self.pop()
             self.skip_balanced("(", ")")
@@ -224,7 +228,11 @@ class CCppFrontend(BraceBaseParser):
     def parse(self) -> UIRModule:
         mod = UIRModule(name=self.module_name, source_lang=self.lang)
         self._namespace_members: set[tuple[str, str]] = set()
+        self.structs = mod.structs
         self._parse_top_items(mod)
+        settle_pointers(mod)
+        if self.lang == "c" and mod.enums:
+            self._bind_enumerators(mod)
         if self._namespace_members:
             from collections import Counter
             from universal_migrator.uir.closure import rewrite_children
@@ -357,7 +365,9 @@ class CCppFrontend(BraceBaseParser):
                 alias = self.pop().text if self.peek_kind() == "IDENT" else tag
                 self.take(";")
                 if alias:
-                    self.enum_names.add(alias)
+                    self.enum_names |= {alias, tag} - {""}
+                    if self.lang == "c":
+                        self.enum_types[alias] = self.enum_types[tag] = self._enum_type(variants)
                     mod.enums.append(UIREnum(name=alias, variants=variants))
                 return
             if tag:
@@ -365,7 +375,7 @@ class CCppFrontend(BraceBaseParser):
             if self.peek_kind() == "IDENT":
                 alias = self.pop().text
                 self.enum_names.add(alias)
-                self.typedefs[alias] = T_I64
+                self.typedefs[alias] = self.enum_types.get(tag, T_I64)
             while self.peek() != ";" and self.peek_kind() != "EOF":
                 self.pop()
             self.take(";")
@@ -386,6 +396,61 @@ class CCppFrontend(BraceBaseParser):
             self.pop()
         self.take(";")
 
+    def _enum_number(self, e: UIRExpr) -> int | None:
+        if isinstance(e, Lit) and isinstance(e.value, int):
+            return int(e.value)
+        if isinstance(e, Var):
+            return self.enumerators.get(e.name)
+        if isinstance(e, Unary) and (of := self._enum_number(e.operand)) is not None:
+            return {"-": -of, "+": of, "~": ~of}.get(e.op)
+        if isinstance(e, Binary):
+            left, right = self._enum_number(e.left), self._enum_number(e.right)
+            if left is not None and right is not None:
+                if e.op == "<<":
+                    return left << right if 0 <= right < 31 else None
+                return {"+": left + right, "-": left - right, "*": left * right, "|": left | right, "&": left & right}.get(e.op)
+        return None
+
+    def _enum_type(self, variants: list[tuple[str, int]]) -> UIRType:
+        """gcc keeps an enum of C as an unsigned int, unless it has a negative value."""
+        if any(not -(1 << 31) <= v < 1 << 31 for _, v in variants):
+            raise ValueError(f"{self.lang} line {self.cur().line}: an enum value of more than 32 bits")
+        return T_I32 if any(v < 0 for _, v in variants) else T_U32
+
+    def _bind_enumerators(self, mod: UIRModule) -> None:
+        """C uses the names of an enum on their own. They are ints, unless something nearer has the name."""
+        from universal_migrator.uir.closed import _locals, _rewrite, walk
+
+        taken = {f.name for f in mod.functions} | {s.name for s in mod.structs} | {c.name for c in mod.constants}
+        for part in (mod.functions, mod.main_body):
+            taken |= {n.name for n in walk(part) if isinstance(n, (Var, Decl, UIRParam))}
+        owner: dict[str, str] = {}
+        for enum in mod.enums:
+            while enum.name in taken or enum.name in owner:   # C keeps the names of enums apart from those of variables
+                enum.name += "Enum"
+            taken.add(enum.name)
+            owner |= {name: enum.name for name, _ in enum.variants}
+
+        def bind(part, local):
+            def constant(e):
+                return isinstance(e, FieldAccess) and isinstance(e.receiver, Var) and owner.get(e.field_name) == e.receiver.name
+
+            def change(node):
+                if isinstance(node, Var) and node.name in owner and node.name not in local:
+                    return FieldAccess(Var(owner[node.name]), node.name)
+                if isinstance(node, Binary) and node.op not in ("==", "!="):
+                    node.left, node.right = (Cast(e, T_I32) if constant(e) else e for e in (node.left, node.right))
+                if isinstance(node, MethodCall) and node.method == "format to" and constant(node.receiver):
+                    node.receiver = Cast(node.receiver, T_I32)
+                return node
+
+            _rewrite(part, change)
+
+        bind(mod.constants, set())
+        bind(mod.main_body, _locals(None, mod.main_body))
+        for func in mod.functions:
+            bind(func.body, _locals(func, func.body))
+
     def _parse_enum_body(self) -> list[tuple[str, int]]:
         self.need("{")
         variants: list[tuple[str, int]] = []
@@ -394,10 +459,12 @@ class CCppFrontend(BraceBaseParser):
             if self.peek_kind() == "IDENT":
                 name = self.pop().text
                 if self.take("="):
-                    e = self.parse_expr()
-                    if isinstance(e, Lit) and isinstance(e.value, int):
-                        val = e.value
+                    given = self._enum_number(self.parse_expr())
+                    if given is None:
+                        raise ValueError(f"{self.lang} line {self.cur().line}: the value of {name} is not a plain whole number")
+                    val = given
                 variants.append((name, val))
+                self.enumerators[name] = val
                 val += 1
             if not self.take(","):
                 if self.peek() != "}":
@@ -411,6 +478,8 @@ class CCppFrontend(BraceBaseParser):
         if self.peek() == "{":
             variants = self._parse_enum_body()
             self.enum_names.add(name)
+            if self.lang == "c":
+                self.enum_types[name] = self._enum_type(variants)
             mod.enums.append(UIREnum(name=name, variants=variants))
         self.take(";")
 
@@ -679,11 +748,14 @@ class CCppFrontend(BraceBaseParser):
                     ty = T_ANY
                 else:
                     pname = self.pop().text if self.peek_kind() == "IDENT" else f"arg{len(params)}"
-                if self.take("["):
+                by_address = param_type[-1:] == ["*"] or self.peek() == "["
+                while self.take("["):
                     while self.peek() != "]" and self.peek_kind() != "EOF":
                         self.pop()
                     self.take("]")
                     ty = T_BYTES if ty == T_U8 else t_list(ty)
+                if by_address and ty.kind in ("list", "bytes") and "const" not in param_type:
+                    is_ref = True   # what the function writes there, its caller sees
                 dv = self.parse_expr() if self.take("=") else None
                 if self.lang == "c" and param_type in (["const", "char", "*"], ["char", "const", "*"]):
                     self._const_chars.add(pname)
@@ -799,13 +871,14 @@ class CCppFrontend(BraceBaseParser):
                 self.take(";")
             return
         # Global constant / table (e.g. static const uint32_t k[64] = {...};)
-        if self.take("["):
-            while self.peek() != "]" and self.peek_kind() != "EOF":
-                self.pop()
-            self.take("]")
+        sizes: list[UIRExpr | None] = []
+        while self.take("["):
+            sizes.append(None if self.peek() == "]" else self.parse_expr())
+            self.need("]")
             ty = T_BYTES if ty == T_U8 else t_list(ty)
         if self.take("="):
             val = self.parse_expr()
+            val = self._whole_array(val, sizes, ty)
             if isinstance(val, ListLit):
                 if ty == T_BYTES:
                     val.elem_ty = T_U8
@@ -884,8 +957,16 @@ class CCppFrontend(BraceBaseParser):
                             ok = False
                             break
                         value = val_args[arg_idx]
-                        if re.fullmatch(r"%(?:ll|hh|[hljzt])?[dius]", tok):
-                            parts.append(value)
+                        if padded := re.fullmatch(r"%([-0]?)([1-9]\d*)?(ll|hh|[hljzt])?([dius])", tok):
+                            side, width, size, kind = padded.groups()
+                            if side and not width or side == "0" and kind != "d" and kind != "i":
+                                raise ValueError(f"unsupported printf conversion {tok}: format would be lost")
+                            kind = {"s": "text", "u": "unsigned"}.get(kind, "signed") + (" 32" if size is None else "")
+                            spec = {"": ">", "-": "<", "0": "0"}[side] + width if width else ""
+                            parts.append(MethodCall(value, "format to", [Lit(T_STR, spec), Lit(T_STR, kind)], T_STR if width else T_ANY))
+                        elif padded := re.fullmatch(r"%(-?)([1-9]\d*)?(\.\d{1,2})?l?[fF]", tok):
+                            spec = (("<" if padded[1] else ">") + padded[2] if padded[2] else "") + (padded[3] or ".6") + "f"
+                            parts.append(MethodCall(value, "format to", [Lit(T_STR, spec)], T_STR))
                         elif re.fullmatch(r"%0?[1-9]?[0-9]{0,2}[dioxX]", tok):
                             parts.append(Intrinsic("printf_integer", [Lit(T_STR, tok), value], T_STR))
                         else:

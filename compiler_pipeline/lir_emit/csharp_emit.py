@@ -1,6 +1,8 @@
 """Idiomatic standalone C# emitter from UIR (compatible with Roslyn csc & .NET 8/10)."""
 from __future__ import annotations
 
+import re
+
 from compiler_pipeline.lir_emit.base import BaseUIREmitter, emit_c_style_char_intrinsic
 from compiler_pipeline.lir_emit.common import escape_json_str
 from universal_migrator.uir.nodes import (
@@ -55,6 +57,38 @@ public class Program {
         int a = (int)(lo < 0 ? Math.Max(0, n + lo) : Math.Min(n, lo));
         int b = (int)(hi < 0 ? Math.Max(0, n + hi) : Math.Min(n, hi));
         return b <= a ? "" : s.Substring(a, b - a);
+    }
+    static string _um_fixed(double v, long digits, bool rust) {   // every binary fraction has an exact decimal one, which is rounded half to even
+        if (double.IsNaN(v)) return rust ? "NaN" : "nan";
+        long bits = BitConverter.DoubleToInt64Bits(v);
+        string sign = bits < 0 ? "-" : "";
+        if (double.IsInfinity(v)) return sign + "inf";
+        int power = (int)((bits >> 52) & 0x7ff);
+        long part = bits & 0xfffffffffffffL;
+        if (power == 0) power = 1; else part |= 1L << 52;
+        power -= 1075;
+        while (part != 0 && (part & 1) == 0 && power < 0) { part >>= 1; power++; }
+        int places = part == 0 ? 0 : Math.Max(0, -power);
+        var limbs = new List<ulong> { (ulong)part % 1000000000UL, (ulong)part / 1000000000UL % 1000000000UL };
+        for (int i = Math.Abs(part == 0 ? 0 : power); i > 0; i--) {
+            ulong carry = 0;
+            for (int k = 0; k < limbs.Count; k++) { ulong t = limbs[k] * (power < 0 ? 5UL : 2UL) + carry; limbs[k] = t % 1000000000UL; carry = t / 1000000000UL; }
+            if (carry != 0) limbs.Add(carry);
+        }
+        var sb = new StringBuilder();
+        for (int k = limbs.Count - 1; k >= 0; k--) sb.Append(limbs[k].ToString("D9"));
+        string all = sb.ToString().TrimStart('0').PadLeft(places + 1, '0');
+        int keep = all.Length - places + (int)digits;
+        char[] kept = all.PadRight(keep, '0').Substring(0, keep).ToCharArray();
+        string rest = keep < all.Length ? all.Substring(keep) : "";
+        string lead = "";
+        if (rest != "" && (rest[0] > '5' || rest[0] == '5' && (rest.TrimEnd('0').Length > 1 || (kept[keep - 1] - '0') % 2 == 1))) {
+            int k = keep - 1;
+            while (k >= 0 && kept[k] == '9') kept[k--] = '0';
+            if (k >= 0) kept[k]++; else lead = "1";
+        }
+        string made = lead + new string(kept);
+        return sign + (digits == 0 ? made : made.Substring(0, made.Length - (int)digits) + "." + made.Substring(made.Length - (int)digits));
     }
     static string _um_str_repeat(string s, long n) { if (n <= 0) return ""; var sb = new StringBuilder(); for (long i = 0; i < n; i++) sb.Append(s); return sb.ToString(); }
     static string _um_str_upper(string s) {   // a letter that .NET leaves small, such as sharp s, is two letters elsewhere
@@ -201,6 +235,9 @@ class CSharpEmitter(BaseUIREmitter):
             lines.append("    }")
 
         lines.append("}")
+        if include_main and mod.main_body and re.search(r"\\u[0-9a-fA-F]{4}|[^\x00-\x7f]|\(char\)|ConvertFromUtf32|_um_args\[|File\.|Console\.In|ReadLine", "\n".join(lines)):
+            at = lines.index("        _um_args = args;") + 1   # what is not a console gets UTF-8, whatever the code page is
+            lines.insert(at, "        if (Console.IsOutputRedirected) Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });")
         return "\n".join(lines) + "\n"
 
     def emit_struct(self, st: UIRStruct) -> list[str]:
@@ -455,6 +492,7 @@ class CSharpEmitter(BaseUIREmitter):
         "str_lower": "_um_str_lower({0})", "str_upper": "_um_str_upper({0})",
         "str_from_int": "_um_to_str({0})", "str_from_uint": "_um_to_str({0})",
         "str_from_float": "_um_to_str({0})", "str_from_bool": "_um_to_str({0})",
+        "f64_fixed": "_um_fixed({0}, {1}, {2})",
         "str_from_py_float": '_um_py_float({0})',
         "str_from_char": "((char)({0})).ToString()", "chr": "((char)({0})).ToString()",
         "str_to_int": "long.Parse(({0}).Trim(), CultureInfo.InvariantCulture)",
