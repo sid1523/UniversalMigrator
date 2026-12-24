@@ -108,7 +108,7 @@ class AdvancedEmit(RichEmit):
 def translate_advanced(source, target):
     ir = AdvancedIR(AdvancedParser(source).program())
     if ir.exception_mode:
-        from exceptions_v06 import ExceptionEmit, ExceptionNormalize
+        from universal_migrator.emit.object_extensions import ExceptionEmit, ExceptionNormalize
         ExceptionNormalize(ir).run()
         emitter = ExceptionEmit
         pure = set()
@@ -119,6 +119,6 @@ def translate_advanced(source, target):
         require(ir.gather_callbacks <= pure, 'gather coroutine must be proven scalar and side-effect-free')
         emitter = AdvancedEmit
     if ir.graph_mode:
-        from graph_v06 import GraphMixin
+        from universal_migrator.emit.object_extensions import GraphMixin
         emitter = type('GraphEmitter', (GraphMixin, emitter), {})
     return emitter(target, ir.classes, pure).render(ir)

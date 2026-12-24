@@ -1,0 +1,73 @@
+//@native umig.Trace uses umig.Exceptions java.lang.Boolean#booleanValue() java.lang.Character#charValue() java.lang.Byte#longValue() java.lang.Short#longValue() java.lang.Integer#longValue() java.lang.Long#longValue() java.lang.Float#floatValue() java.lang.Double#doubleValue() java.lang.Float#floatToIntBits(float) java.lang.Double#doubleToLongBits(double) java.lang.Number java.lang.CharSequence java.util.Set java.util.Collection#size() java.util.Collection#iterator() java.util.Iterator#hasNext() java.util.Iterator#next() java.util.Map#size() java.util.Map#entrySet() java.util.Set#iterator() java.util.Map$Entry#getKey() java.util.Map$Entry#getValue()
+/// <summary>The C# half of TraceAgent.java: the same digests of what each method received, returned and changed.</summary>
+public static class JRT_Trace {
+    const int KEEP = 16; sealed class Row { public long calls, @in, @out; public readonly long[] ins = new long[KEEP], outs = new long[KEEP]; }
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Row> rows = new System.Collections.Concurrent.ConcurrentDictionary<string, Row>(); static readonly string file = System.Environment.GetEnvironmentVariable("UMIG_TRACE_OUT");
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<System.Type, System.Collections.Generic.KeyValuePair<string, System.Reflection.FieldInfo>[]> known = new System.Collections.Concurrent.ConcurrentDictionary<System.Type, System.Collections.Generic.KeyValuePair<string, System.Reflection.FieldInfo>[]>();
+    [System.ThreadStatic] static bool busy; [System.ThreadStatic] static int budget;
+    static JRT_Trace() { if (file != null) System.AppDomain.CurrentDomain.ProcessExit += (s, e) => save(); }
+    public static long Enter(string id, object[] values) {
+        if (busy || file == null) return -1;
+        var r = rows.GetOrAdd(id, k => new Row()); long n; lock (r) n = r.calls++;
+        if (n >= 100 && n % 1009 != 0) return -1;
+        long h = digest(17, null, values, false); lock (r) { r.@in += h; if (n < KEEP) r.ins[n] = h; }
+        return n;
+    }
+    public static void Leave(long n, string id, object result, object[] values) {
+        if (n < 0 || busy) return;
+        var r = rows[id]; long h = digest(19, result, values, true); lock (r) { r.@out += h; if (n < KEEP) r.outs[n] = h; }
+    }
+    public static void Fail(long n, string id, System.Exception e, object[] values) { if (n >= 0 && !busy) Leave(n, id, JRT_Exceptions.Map(e), values); }
+    public static int identityHashCode(object o) => o == null ? 0 : 42;
+    static long ticks; public static long currentTimeMillis() => 1700000000000L + System.Threading.Interlocked.Increment(ref ticks); public static long nanoTime() => System.Threading.Interlocked.Increment(ref ticks) * 1000000L;
+    static long digest(long h, object result, object[] values, bool leaving) {
+        busy = true; try { budget = 160; if (leaving) h = mix(h, hash(result, 3)); foreach (var v in values) { budget = 160; h = mix(h, hash(v, 3)); } return h; } finally { busy = false; }
+    }
+    static long mix(long h, long v) { unchecked { h = (h ^ v) * 1099511628211L; return h ^ (long)((ulong)h >> 29); } }
+    static long text(string s) { long h = 7; int n = System.Math.Min(s.Length, 2000); for (int i = 0; i < n; i++) h = mix(h, s[i]); return mix(h, s.Length); }
+    static long hash(object o, int depth) {
+        if (o == null) return 11;
+        if (--budget < 0) return 12;
+        switch (o) {
+            case string s: return mix(1, text(s)); case bool b: return mix(2, b ? 1 : 0); case java.lang.Boolean b: return mix(2, b.booleanValue() ? 1 : 0); case char c: return mix(3, c); case java.lang.Character c: return mix(3, c.charValue());
+            case sbyte v: return mix(4, v); case short v: return mix(4, v); case int v: return mix(4, v); case long v: return mix(4, v); case java.lang.Byte v: return mix(4, v.longValue()); case java.lang.Short v: return mix(4, v.longValue()); case java.lang.Integer v: return mix(4, v.longValue()); case java.lang.Long v: return mix(4, v.longValue());
+            case float v: return mix(5, java.lang.Float.floatToIntBits(v)); case java.lang.Float v: return mix(5, java.lang.Float.floatToIntBits(v.floatValue())); case double v: return mix(6, java.lang.Double.doubleToLongBits(v)); case java.lang.Double v: return mix(6, java.lang.Double.doubleToLongBits(v.doubleValue()));
+        }
+        var t = o.GetType();
+        if (o is System.Array a) {
+            int n = a.Length; long h = mix(7, n); bool prim = t.GetElementType().IsPrimitive; if (!prim && depth <= 0) return h;
+            for (int i = 0; i < System.Math.Min(n, prim ? 128 : 64); i++) { if (prim) budget++; h = mix(h, hash(a.GetValue(i), depth - 1)); } return h;
+        }
+        if (o is System.Exception) return mix(8, text(JRT.javaName(t)));
+        if (o is java.lang.Enum e) return mix(9, text(e.name()));
+        if (fields(t) != null) {
+            long h = mix(10, text(JRT.javaName(t))); if (depth <= 0) return h;
+            for (var k = t; k != null && fields(k) != null; k = k.BaseType) foreach (var f in fields(k)) h = mix(mix(h, text(f.Key)), hash(f.Value.GetValue(o), depth - 1));
+            return h;
+        }
+        if (!t.FullName.StartsWith("java.")) return 13;
+        try {
+            if (o is java.lang.Number || JRT.isA<java.lang.CharSequence>(o, true)) return mix(14, text(o.ToString()));
+            if (o is java.util.Collection x) {
+                int n = x.size(); long h = mix(15, n); if (depth <= 0) return h;
+                if (o is java.util.Set) { long s = 0; if (n <= 64) for (var i = x.iterator(); i.hasNext();) { budget = 160; s += hash(i.next(), 1); } budget = 160; return mix(h, s); }
+                int c = 0; for (var i = x.iterator(); i.hasNext();) { var v = i.next(); if (c++ == 64) break; h = mix(h, hash(v, depth - 1)); } return h;
+            }
+            if (o is java.util.Map m) {
+                int n = m.size(); long h = mix(16, n), s = 0; if (depth <= 0 || n > 64) return h;
+                for (var i = m.entrySet().iterator(); i.hasNext();) { var v = (java.util.Map_.Entry)i.next(); budget = 160; s += mix(hash(v.getKey(), 1), hash(v.getValue(), 1)); } budget = 160; return mix(h, s);
+            }
+        } catch (System.Exception failed) when (JRT_Exceptions.Map(failed) is java.lang.RuntimeException) { return 14; }   // another thread may be changing it, which .NET reports with errors of its own
+        return 13;
+    }
+    /// <summary>Java names of a migrated class's own fields, from the list the translator leaves in it; null for runtime classes.</summary>
+    static System.Collections.Generic.KeyValuePair<string, System.Reflection.FieldInfo>[] fields(System.Type t) => known.GetOrAdd(t, k => {
+        var list = (string)k.GetField("umigFields", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly)?.GetRawConstantValue(); if (list == null) return null;
+        return System.Array.ConvertAll(list.Split(new[] { ';' }, System.StringSplitOptions.RemoveEmptyEntries), p => { var q = p.Split('='); return new System.Collections.Generic.KeyValuePair<string, System.Reflection.FieldInfo>(q[0], k.GetField(q[1], System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly)); });
+    });
+    static void save() {
+        busy = true; var b = new System.Text.StringBuilder(); var names = new System.Collections.Generic.List<string>(rows.Keys); names.Sort(string.CompareOrdinal);
+        foreach (var id in names) { var r = rows[id]; lock (r) { b.Append(id).Append('\t').Append(r.calls).Append('\t').Append(r.@in).Append('\t').Append(r.@out).Append('\t'); for (int i = 0; i < System.Math.Min(KEEP, r.calls); i++) b.Append(i == 0 ? "" : ",").Append(r.ins[i]).Append(':').Append(r.outs[i]); b.Append('\n'); } }
+        System.IO.File.WriteAllText(file, b.ToString());
+    }
+}

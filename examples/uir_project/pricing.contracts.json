@@ -1,0 +1,10 @@
+{
+  "total": {
+    "requires": ["0 <= quantity <= 1000", "0 <= unit_cents <= 10000"],
+    "ensures": [
+      "0 <= result <= quantity * unit_cents",
+      "quantity >= 10 or result == quantity * unit_cents",
+      "quantity < 10 or 10 * result <= 9 * quantity * unit_cents < 10 * (result + 1)"
+    ]
+  }
+}

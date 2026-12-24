@@ -1,0 +1,554 @@
+[
+  {
+    "id": "python-cpp-unicode-python",
+    "source": "print(len(\"\ud83d\ude00\"))\n",
+    "src": "python",
+    "dst": "cpp",
+    "expected": [
+      0,
+      "1\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "rust-python-extra-rust",
+    "source": "fn main() { let s = \"\u00e9\"; println!(\"{}\", s.len()); }",
+    "src": "rust",
+    "dst": "python",
+    "expected": [
+      0,
+      "2\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-cpp-length-parameter",
+    "source": "def count(s: str) -> int:\n    return len(s)\nprint(count(\"\ud83d\ude00\"))\n",
+    "src": "python",
+    "dst": "cpp",
+    "expected": [
+      0,
+      "1\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-javascript-integer-overflow",
+    "source": "print(9223372036854775807 + 1)\n",
+    "src": "python",
+    "dst": "javascript",
+    "expected": [
+      0,
+      "9223372036854775808\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-cpp-integer-overflow",
+    "source": "print(9223372036854775807 + 1)\n",
+    "src": "python",
+    "dst": "cpp",
+    "expected": [
+      0,
+      "9223372036854775808\n",
+      ""
+    ],
+    "reject": "integer overflow: Python expression exceeds signed 64-bit range"
+  },
+  {
+    "id": "python-javascript-slice",
+    "source": "s = \"abcdef\"\nprint(s[::-1])\n",
+    "src": "python",
+    "dst": "javascript",
+    "expected": [
+      0,
+      "fedcba\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-cpp-slice",
+    "source": "s = \"abcdef\"\nprint(s[::-1])\n",
+    "src": "python",
+    "dst": "cpp",
+    "expected": [
+      0,
+      "fedcba\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-javascript-unicode-index",
+    "source": "s=\"\ud83d\ude00X\"\nprint(ord(s[1]))\n",
+    "src": "python",
+    "dst": "javascript",
+    "expected": [
+      0,
+      "88\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-cpp-unicode-index",
+    "source": "s=\"\ud83d\ude00X\"\nprint(ord(s[1]))\n",
+    "src": "python",
+    "dst": "cpp",
+    "expected": [
+      0,
+      "88\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-javascript-negative",
+    "source": "xs = [1,2,3]\nprint(xs[-1])\n",
+    "src": "python",
+    "dst": "javascript",
+    "expected": [
+      0,
+      "3\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-cpp-negative",
+    "source": "xs = [1,2,3]\nprint(xs[-1])\n",
+    "src": "python",
+    "dst": "cpp",
+    "expected": [
+      0,
+      "3\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-javascript-round",
+    "source": "print(round(2.5))\n",
+    "src": "python",
+    "dst": "javascript",
+    "expected": [
+      0,
+      "2\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-cpp-round",
+    "source": "print(round(2.5))\n",
+    "src": "python",
+    "dst": "cpp",
+    "expected": [
+      0,
+      "2\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-javascript-keyword-order",
+    "source": "def f(a: int, b: int) -> int:\n    return a - b\ndef g(i: int) -> int:\n    print(i)\n    return i\nprint(f(b=g(1), a=g(2)))\n",
+    "src": "python",
+    "dst": "javascript",
+    "expected": [
+      0,
+      "1\n2\n1\n",
+      ""
+    ],
+    "reject": "module:6:7: unsupported Python Call keyword evaluation order for f"
+  },
+  {
+    "id": "python-cpp-keyword-order",
+    "source": "def f(a: int, b: int) -> int:\n    return a - b\ndef g(i: int) -> int:\n    print(i)\n    return i\nprint(f(b=g(1), a=g(2)))\n",
+    "src": "python",
+    "dst": "cpp",
+    "expected": [
+      0,
+      "1\n2\n1\n",
+      ""
+    ],
+    "reject": "module:6:7: unsupported Python Call keyword evaluation order for f"
+  },
+  {
+    "id": "python-javascript-chain",
+    "source": "def f(i: int) -> int:\n    print(i)\n    return i\nif 0 < f(1) < 2:\n    print(99)\n",
+    "src": "python",
+    "dst": "javascript",
+    "expected": [
+      0,
+      "1\n99\n",
+      ""
+    ],
+    "reject": "module:4:4: unsupported Python Compare nontrivial middle operand in chained comparison"
+  },
+  {
+    "id": "python-cpp-chain",
+    "source": "def f(i: int) -> int:\n    print(i)\n    return i\nif 0 < f(1) < 2:\n    print(99)\n",
+    "src": "python",
+    "dst": "cpp",
+    "expected": [
+      0,
+      "1\n99\n",
+      ""
+    ],
+    "reject": "module:4:4: unsupported Python Compare nontrivial middle operand in chained comparison"
+  },
+  {
+    "id": "python-javascript-truth",
+    "source": "if []:\n    print(1)\nelse:\n    print(2)\n",
+    "src": "python",
+    "dst": "javascript",
+    "expected": [
+      0,
+      "2\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-cpp-truth",
+    "source": "if []:\n    print(1)\nelse:\n    print(2)\n",
+    "src": "python",
+    "dst": "cpp",
+    "expected": [
+      0,
+      "2\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-javascript-true-division",
+    "source": "print(1 / 2)\n",
+    "src": "python",
+    "dst": "javascript",
+    "expected": [
+      0,
+      "0.5\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-cpp-true-division",
+    "source": "print(1 / 2)\n",
+    "src": "python",
+    "dst": "cpp",
+    "expected": [
+      0,
+      "0.5\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-javascript-floatdiv",
+    "source": "print(-7.0 // 3.0)\n",
+    "src": "python",
+    "dst": "javascript",
+    "expected": [
+      0,
+      "-3.0\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-cpp-floatdiv",
+    "source": "print(-7.0 // 3.0)\n",
+    "src": "python",
+    "dst": "cpp",
+    "expected": [
+      0,
+      "-3.0\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-javascript-literal",
+    "source": "print(9007199254740993 // 3)\n",
+    "src": "python",
+    "dst": "javascript",
+    "expected": [
+      0,
+      "3002399751580331\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-cpp-literal",
+    "source": "print(9007199254740993 // 3)\n",
+    "src": "python",
+    "dst": "cpp",
+    "expected": [
+      0,
+      "3002399751580331\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-javascript-listmut",
+    "source": "def push(xs: list[int]) -> None:\n    xs.append(9)\nxs = [1, 2]\npush(xs)\nprint(len(xs))\n",
+    "src": "python",
+    "dst": "javascript",
+    "expected": [
+      0,
+      "3\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-cpp-listmut",
+    "source": "def push(xs: list[int]) -> None:\n    xs.append(9)\nxs = [1, 2]\npush(xs)\nprint(len(xs))\n",
+    "src": "python",
+    "dst": "cpp",
+    "expected": [
+      0,
+      "3\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-javascript-unpack",
+    "source": "x=1\ny=2\nx,y=y,x\nprint(x)\nprint(y)\n",
+    "src": "python",
+    "dst": "javascript",
+    "expected": [
+      0,
+      "2\n1\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "python-cpp-unpack",
+    "source": "x=1\ny=2\nx,y=y,x\nprint(x)\nprint(y)\n",
+    "src": "python",
+    "dst": "cpp",
+    "expected": [
+      0,
+      "2\n1\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "javascript-python-div",
+    "source": "console.log(7 / 2);",
+    "src": "javascript",
+    "dst": "python",
+    "expected": [
+      0,
+      "3.5\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "javascript-python-mod",
+    "source": "console.log(-7 % 3);",
+    "src": "javascript",
+    "dst": "python",
+    "expected": [
+      0,
+      "-1\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "javascript-python-ushift",
+    "source": "console.log(-1 >>> 1);",
+    "src": "javascript",
+    "dst": "python",
+    "expected": [
+      0,
+      "2147483647\n",
+      ""
+    ],
+    "reject": "module.js:1:13: unsupported operator >>>"
+  },
+  {
+    "id": "javascript-python-shift",
+    "source": "console.log(1 << 32);",
+    "src": "javascript",
+    "dst": "python",
+    "expected": [
+      0,
+      "1\n",
+      ""
+    ],
+    "reject": "module.js:1:13: unsupported operator <<"
+  },
+  {
+    "id": "javascript-python-add",
+    "source": "console.log(\"1\" + 2);",
+    "src": "javascript",
+    "dst": "python",
+    "expected": [
+      0,
+      "12\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "java-python-divzero",
+    "source": "public class Main {public static void main(String[] args){System.out.println(1.0 / 0.0);}}",
+    "src": "java",
+    "dst": "python",
+    "expected": [
+      0,
+      "Infinity\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "java-python-math",
+    "source": "public class Main {public static void main(String[] args){System.out.println(Math.sqrt(-1.0));}}",
+    "src": "java",
+    "dst": "python",
+    "expected": [
+      0,
+      "NaN\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "java-python-shift",
+    "source": "public class Main {public static void main(String[] args){System.out.println(1 << 32);}}",
+    "src": "java",
+    "dst": "python",
+    "expected": [
+      0,
+      "1\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "c-python-printf-format",
+    "source": "#include <stdio.h>\nint main(void){printf(\"%04d\\n\", 7);}\n",
+    "src": "c",
+    "dst": "python",
+    "expected": [
+      0,
+      "0007\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "c-python-printf-hex",
+    "source": "#include <stdio.h>\nint main(void){printf(\"%x\\n\", 255);}\n",
+    "src": "c",
+    "dst": "python",
+    "expected": [
+      0,
+      "ff\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "c-python-main-code",
+    "source": "#include <stdio.h>\nint main(void){return 7;}\n",
+    "src": "c",
+    "dst": "python",
+    "expected": [
+      7,
+      "",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "c-python-increment",
+    "source": "#include <stdio.h>\nint main(void){int x=3; int y=x++; printf(\"%d %d\\n\",x,y);}\n",
+    "src": "c",
+    "dst": "python",
+    "expected": [
+      0,
+      "4 3\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "cpp-python-destructor",
+    "source": "#include <iostream>\nstruct Guard { ~Guard() { std::cout << 7 << \"\\n\"; } };\nint main() { Guard g; return 0;}",
+    "src": "cpp",
+    "dst": "python",
+    "expected": [
+      0,
+      "7\n",
+      ""
+    ],
+    "reject": "unsupported C++ destructor for Guard: cleanup effects require lowering"
+  },
+  {
+    "id": "cpp-python-namespace",
+    "source": "#include <iostream>\nnamespace N {int twice(int x){return 2*x;}} int main(){std::cout << N::twice(5) << \"\\n\";}",
+    "src": "cpp",
+    "dst": "python",
+    "expected": [
+      0,
+      "10\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "rust-python-string-bytes",
+    "source": "fn main(){println!(\"{}\", \"hello\".len());}",
+    "src": "rust",
+    "dst": "python",
+    "expected": [
+      0,
+      "5\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "rust-python-div",
+    "source": "fn main(){let x: i32 = -7; println!(\"{}\", x / 3);}",
+    "src": "rust",
+    "dst": "python",
+    "expected": [
+      0,
+      "-2\n",
+      ""
+    ],
+    "reject": null
+  },
+  {
+    "id": "rust-python-print",
+    "source": "fn main(){let x = 1; println!(\"value={x}\");}",
+    "src": "rust",
+    "dst": "python",
+    "expected": [
+      0,
+      "value=1\n",
+      ""
+    ],
+    "reject": null
+  }
+]

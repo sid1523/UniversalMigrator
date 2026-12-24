@@ -110,6 +110,8 @@ class PythonConstraints:
         operands, choices = (), ()
         if kind == 'literal':
             choices = ((node[1],),)
+        elif kind == 'portable_array' and node[1] == 'list_appended':
+            operands, choices = node[2], (('list', 'int', 'list'),)
         elif kind == 'list':
             operands = node[1]
             choices = (('int',) * len(operands) + ('list',),)
@@ -157,7 +159,7 @@ class PythonConstraints:
             operands = (receiver, *args)
             choices = tuple((ty, *params, value) for (ty, name), (_, params, value) in METHODS.items()
                             if name == method and len(params) == len(args))
-            if method in STRING_TRIM and len(args) <= 1:
+            if (method in STRING_TRIM and len(args) <= 1) or (method == 'upper' and not args):
                 choices = (('str',) * (2 + len(args)),)
         elif kind == 'membership':
             operands = node[1:3]

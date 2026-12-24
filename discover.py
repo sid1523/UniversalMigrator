@@ -3,6 +3,7 @@
 import ast
 import os
 import re
+import stat
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
@@ -10,7 +11,8 @@ from advanced import require
 from migration_io import is_linked, source_path
 from project import MODULE_NAME
 from repository_engine.engine import analyze
-from repository_engine.inventory import SKIP as _INVENTORY_SKIP, role, system
+from repository_engine.inventory import SKIP as _INVENTORY_SKIP, Limits, read_regular, role, system
+from repository_engine.sources import ParseCache
 from workspace import (SUFFIX, _migrate_workspace, native_include_dirs, package_initializers, python_imports,
                        read_unit, rust_module_files)
 
@@ -50,6 +52,10 @@ def _find_entry(units, lang):
                   if getattr(unit, 'guarded_main', None) is not None or unit.main]
     if len(candidates) == 1:
         return candidates[0]
+    if not candidates:
+        packages = [name for name, (_, unit) in units.items() if getattr(unit, 'package_metadata', None)]
+        if len(packages) == 1:
+            return packages[0]
     if not candidates and 'main' in units:
         return 'main'
     if len(units) == 1:
@@ -78,25 +84,60 @@ def _source_files(root):
             if language is None:
                 continue
             relative = path.relative_to(root)
-            if is_linked(path.lstat()) or not path.is_file():
+            info = path.lstat()
+            if is_linked(info) or not stat.S_ISREG(info.st_mode):
                 if role(relative, system(relative)) == 'production-candidate':
                     require(False, f'source must be a regular non-linked file: {filename}')
                 continue
             yield relative, language
 
 
+class _ScopeCache(ParseCache):
+    """Collect just the C/C++ facts used by the scope walk below."""
+
+    def parse(self, lang, data):
+        # C includes are deliberately not scope edges. Header files are never
+        # entries, and source files without the main token cannot be entries.
+        if lang in ('c-header', 'cpp-header') or (lang in ('c', 'cpp') and b'main' not in data):
+            return dict(parser='entry-filter', entry=False, symbols=[], imports=[], calls=[], flags=[])
+        return super().parse(lang, data)
+
+
+def _scope_graph(root, paths, lang, explicit):
+    """Only build the full dependency graph when a target could be selected."""
+    if lang == 'python':
+        return analyze(root)
+    # Native entry patterns in lexical_facts all require this literal token.
+    # Comments and strings containing it still go through the normal parser.
+    token = b'Main' if lang == 'csharp' else b'main'
+    limits = Limits()
+    remaining = limits.total_bytes
+    cache = _ScopeCache()
+    for path, language in paths:
+        if language != lang:
+            continue
+        if explicit is not None:
+            if path.as_posix() != explicit:
+                continue
+        elif role(path, None) != 'production-candidate':
+            continue
+        try:
+            data = read_regular(root / path, min(limits.file_bytes, remaining))
+            remaining -= len(data)
+            if token in data and cache.parse(lang, data)['entry']:
+                break
+        except (OSError, ValueError, SyntaxError, RecursionError, ImportError):
+            # Inventory applies its own resource limits and diagnostics.
+            break
+    else:
+        return None
+    return analyze(root, cache=cache)
+
+
 def _production_scope(root, paths, lang, entry):
     production = [(path, language) for path, language in paths
                   if role(path, system(path)) == 'production-candidate']
     files = {path.as_posix(): language for path, language in paths}
-    graph = analyze(root)
-    target_sources = defaultdict(set)
-    for edge in graph.edges:
-        if edge.kind in ('source', 'source-candidate') and graph.nodes[edge.source]['kind'] == 'target':
-            path = graph.nodes[edge.target].get('path')
-            if path in files:
-                target_sources[edge.source].add(path)
-
     explicit = None
     if entry is not None:
         require(isinstance(entry, str), 'entry must name a discovered module or filename')
@@ -115,7 +156,15 @@ def _production_scope(root, paths, lang, entry):
         if len(matches) == 1:
             explicit = matches[0].as_posix()
 
-    adjacency = graph.adjacency({'links', 'depends', 'project-reference', 'source', 'source-candidate', 'module', 'imports'})
+    graph = _scope_graph(root, paths, lang, explicit)
+    target_sources = defaultdict(set)
+    if graph is not None:
+        for edge in graph.edges:
+            if edge.kind in ('source', 'source-candidate') and graph.nodes[edge.source]['kind'] == 'target':
+                path = graph.nodes[edge.target].get('path')
+                if path in files:
+                    target_sources[edge.source].add(path)
+        adjacency = graph.adjacency({'links', 'depends', 'project-reference', 'source', 'source-candidate', 'module', 'imports'})
     scopes = set()
     for target, sources in sorted(target_sources.items()):
         if graph.nodes[target].get('target_type') == 'entry-candidate':

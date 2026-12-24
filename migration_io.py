@@ -2,8 +2,9 @@
 
 import json
 import math
-from pathlib import Path
+import os
 import stat
+from pathlib import Path
 
 from frontend import Unsupported
 
@@ -17,23 +18,43 @@ def is_linked(info):
     )
 
 
+def _read_file(path, limit, before, reject_links, error_cls):
+    """Check the opened descriptor too. Parent directories must remain stable."""
+    if reject_links and is_linked(before):
+        raise error_cls(f'linked input file is rejected: {os.path.basename(path)}')
+    if not stat.S_ISREG(before.st_mode):
+        raise error_cls(f'expected a regular input file: {os.path.basename(path)}')
+    if before.st_size > limit:
+        raise error_cls(f'input exceeds {limit} byte size bound: {os.path.basename(path)}')
+    flags = os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
+    if reject_links:
+        flags |= getattr(os, 'O_NOFOLLOW', 0)
+    with os.fdopen(os.open(path, flags), 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        # Windows DirEntry.stat can omit file IDs. Compare them when available.
+        if (not stat.S_ISREG(info.st_mode) or info.st_size != before.st_size
+                or (before.st_ino and not os.path.samestat(before, info))):
+            raise error_cls(f'input changed before reading: {os.path.basename(path)}')
+        # A large configured limit must not reserve that much space per small file.
+        data = stream.read(info.st_size + 1)
+    if len(data) != info.st_size:
+        raise error_cls(f'input changed while reading: {os.path.basename(path)}')
+    return data
+
+
+def read_regular(path, max_bytes, *, _lstat=None):
+    """Read an unlinked repository file, reusing inventory metadata when supplied."""
+    before = os.lstat(path) if _lstat is None else _lstat
+    return _read_file(path, max_bytes, before, True, ValueError)
+
+
 def read_bounded_bytes(path, limit=16 * 1024 * 1024, *, reject_links=False, error_cls=Unsupported):
     """Bound the actual bytes read, optionally rejecting symlinks/junctions."""
-    raw_path = Path(path)
-    if reject_links:
-        try:
-            st = raw_path.lstat()
-        except OSError as exc:
-            raise error_cls(f'expected a regular unlinked input file: {raw_path.name}') from exc
-        if is_linked(st):
-            raise error_cls(f'linked input file is rejected: {raw_path.name}')
-    if not raw_path.is_file():
-        raise error_cls(f'expected a regular input file: {raw_path.name}')
-    with raw_path.open('rb') as stream:
-        data = stream.read(limit + 1)
-    if len(data) > limit:
-        raise error_cls(f'input exceeds {limit} byte size bound: {raw_path.name}')
-    return data
+    try:
+        before = os.stat(path, follow_symlinks=not reject_links)
+    except OSError as exc:
+        raise error_cls(f'expected a regular input file: {os.path.basename(path)}') from exc
+    return _read_file(path, limit, before, reject_links, error_cls)
 
 
 def read_bounded_text(path, limit, *, reject_links=False):
@@ -68,15 +89,17 @@ def parse_manifest(text):
         value = json.loads(text, object_pairs_hook=object_from_pairs,
                            parse_constant=reject_constant, parse_float=finite_float)
         # Avoid interpreter-dependent recursion limits in downstream consumers.
-        stack = [(value, 0)]
+        # One iterator per nesting level, even for very wide arrays.
+        stack = [iter((value,))]
         while stack:
-            node, depth = stack.pop()
-            if depth > 256:
-                raise Unsupported('manifest nesting exceeds 256')
-            if isinstance(node, dict):
-                stack.extend((child, depth + 1) for child in node.values())
-            elif isinstance(node, list):
-                stack.extend((child, depth + 1) for child in node)
+            for node in stack[-1]:
+                if len(stack) > 257:
+                    raise Unsupported('manifest nesting exceeds 256')
+                if isinstance(node, (dict, list)):
+                    stack.append(iter(node.values() if isinstance(node, dict) else node))
+                    break
+            else:
+                stack.pop()
         return value
     except (json.JSONDecodeError, RecursionError) as exc:
         raise Unsupported(f'invalid manifest JSON: {exc}') from exc

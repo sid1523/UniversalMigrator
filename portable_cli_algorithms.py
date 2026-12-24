@@ -102,7 +102,7 @@ def cli_ambiguous(token: str, flags: str, aliases: int, usage: str, program: str
 def cli_parse_schema(start: int, flags: str, positions: list[int], labels: str,
                      required: list[int], switches: list[int], count: int, program: str, usage: str,
                      help_text: str, abbreviate: bool, legacy_short_options: bool, eager_ambiguity: bool,
-                     digits: str, intervals: list[int]) -> list[int]:
+                     positional: list[int], digits: str, intervals: list[int]) -> list[int]:
     parsed = _portable_zeros(count * 2)
     limit = _portable_cli_count()
     if eager_ambiguity:
@@ -116,13 +116,19 @@ def cli_parse_schema(start: int, flags: str, positions: list[int], labels: str,
     unknown = ""
     has_unknown = False
     after_end = False
+    next_positional = 0
     cursor = start
     while cursor < limit:
         token = _portable_cli_arg(cursor)
         match = cli_match(token, flags, len(positions), abbreviate, digits)
         if not after_end and token != "--" and match[0] == 3:
             cli_ambiguous(token, flags, len(positions), usage, program)
-        if after_end or token == "--" or match[0] != 1:
+        if not after_end and token == "--" and next_positional < len(positional):
+            after_end = True
+        elif (after_end or match[0] == 0) and next_positional < len(positional):
+            parsed[2 * positional[next_positional]] = cursor
+            next_positional = next_positional + 1
+        elif after_end or token == "--" or match[0] != 1:
             unknown = unknown + " " + token if has_unknown else token
             has_unknown = True
             after_end = after_end or token == "--"

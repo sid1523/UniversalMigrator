@@ -118,7 +118,8 @@ def main(argv):
     parser.add_argument('target_id')
     parser.add_argument('output', type=Path)
     parser.add_argument('--to', choices=EXT, required=True)
-    parser.add_argument('--legacy-portable', action='store_true', required=True)
+    parser.add_argument('--legacy-portable', action='store_true', required=True,
+                        help='(deprecated) opt into unverified legacy portable generation')
     parser.add_argument('--no-opt', action='store_true')
     args = parser.parse_args(argv)
     try:

@@ -22,12 +22,14 @@ METHODS = {
     ('list', 'copy'): ('list_copy', (), 'list'),
 }
 METHOD_NAMES = frozenset(name for _, name in METHODS)
+METHOD_NAMES |= {'upper'}
 STRING_TRIM = frozenset(('strip', 'lstrip', 'rstrip'))
 METHOD_NAMES |= STRING_TRIM
 
 # Native array APIs share the same value and mutation operations. The native
 # search operation deliberately differs from Python list.index on a miss.
 ARRAY_VALUES = {
+    'list_appended': (('list', 'int'), 'list'),
     'list_equal': (('list', 'list'), 'bool'),
     'list_resize_copy': (('list', 'int'), 'list'),
     'list_find': (('list', 'int'), 'int'),
@@ -83,6 +85,7 @@ static int64_t list_rfind(Arr a,int64_t v) {for(int64_t i=a.n;i>0;--i)if(a.p[i-1
 static int64_t list_index(Arr a,int64_t v) {int64_t i=list_find(a,v);if(i<0)trap();return i;}
 static int list_equal(Arr a,Arr b) {return a.n==b.n && (!a.n||memcmp(a.p,b.p,(size_t)a.n*sizeof(int64_t))==0);}
 static Arr list_resize_copy(Arr a,int64_t n) {if(n<0||n>2147483647)trap();Arr r=zeros_i64(n);int64_t k=n<a.n?n:a.n;if(k)memcpy(r.p,a.p,(size_t)k*sizeof(int64_t));return r;}
+static Arr list_appended(Arr a,int64_t x) {Arr r=list_resize_copy(a,a.n+1);r.p[a.n]=x;return r;}
 static int list_cmp_i64(const void *a,const void *b) {int64_t x=*(const int64_t*)a,y=*(const int64_t*)b;return (x>y)-(x<y);}
 static void list_sort(Arr a) {if(a.n>1)qsort(a.p,(size_t)a.n,sizeof(int64_t),list_cmp_i64);}
 static void list_reverse(Arr a) {for(int64_t i=0;i<a.n/2;++i){int64_t j=a.n-i-1,t=a.p[i];a.p[i]=a.p[j];a.p[j]=t;}}
@@ -108,6 +111,7 @@ JAVA = '''
     static long list_index(long[] a,long v) {long i=list_find(a,v);if(i<0)throw new IllegalArgumentException("value not in list");return i;}
     static boolean list_equal(long[] a,long[] b) {return java.util.Arrays.equals(a,b);}
     static long[] list_resize_copy(long[] a,long n) {if(n<0||n>Integer.MAX_VALUE)throw new IllegalArgumentException();return java.util.Arrays.copyOf(a,(int)n);}
+    static long[] list_appended(long[] a,long x) {long[] r=list_resize_copy(a,a.length+1L);r[a.length]=x;return r;}
     static void list_sort(long[] a) {java.util.Arrays.sort(a);}
     static void list_reverse(long[] a) {for(int i=0;i<a.length/2;++i){int j=a.length-1-i;long t=a[i];a[i]=a[j];a[j]=t;}}
 '''
@@ -133,6 +137,7 @@ CSHARP = '''
     private static long list_index(long[] a,long v) {long i=list_find(a,v);if(i<0)throw new ArgumentException("value not in list");return i;}
     private static bool list_equal(long[] a,long[] b) {if(a.Length!=b.Length)return false;for(int i=0;i<a.Length;++i)if(a[i]!=b[i])return false;return true;}
     private static long[] list_resize_copy(long[] a,long n) {var r=zeros_i64(n);Array.Copy(a,r,Math.Min(a.Length,r.Length));return r;}
+    private static long[] list_appended(long[] a,long x) {var r=list_resize_copy(a,a.LongLength+1);r[a.Length]=x;return r;}
     private static void list_sort(long[] a) => Array.Sort(a);
     private static void list_reverse(long[] a) => Array.Reverse(a);
 '''
@@ -157,6 +162,7 @@ fn list_rfind(a:Arr,v:i64)->i64 {a.borrow().iter().rposition(|&x|x==v).map(|i|i 
 fn list_index(a:Arr,v:i64)->i64 {let i=list_find(a,v);assert!(i>=0,"value not in list");i}
 fn list_equal(a:Arr,b:Arr)->bool {a.borrow().as_slice()==b.borrow().as_slice()}
 fn list_resize_copy(a:Arr,n:i64)->Arr {assert!(n>=0&&n<=2147483647);let a=a.borrow();let mut r=a[..a.len().min(n as usize)].to_vec();r.resize(n as usize,0);Rc::new(RefCell::new(r))}
+fn list_appended(a:Arr,x:i64)->Arr {a.borrow_mut().push(x);a}
 fn list_sort(a:Arr) {a.borrow_mut().sort_unstable();}
 fn list_reverse(a:Arr) {a.borrow_mut().reverse();}
 '''
@@ -184,6 +190,9 @@ def list_resize_copy(a,n):
     return a[:n]+[0]*max(0,n-len(a))
 def list_sort(a): a.sort()
 def list_reverse(a): a.reverse()
+def list_appended(a,x):
+    a.append(x)
+    return a
 '''
 RUNTIMES = {'python': PYTHON, 'c': C, 'cpp': C, 'java': JAVA, 'rust': RUST, 'csharp': CSHARP}
 

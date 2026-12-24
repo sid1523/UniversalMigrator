@@ -28,7 +28,30 @@ The program summary includes direct and transitive call edges, function effects 
 
 ## Remaining extension points
 
-- The portable `universal_migrator` TypedIR and strict scalar HIR/MIR models still use separate type hierarchies. A common LIR and MIR-driven emission across all targets remain separate future milestones.
-- General interprocedural heap/alias proofs and managed exception lowering beyond `scalar-mir-v2` validation remain future work.
+- Full codegen directly from `umig-lir-v1` (replacing per-language UIR emitters) remains a separate future milestone.
+- Concurrency/atomics, arbitrary raw pointer arithmetic, external FFI summaries, and unbounded loop equivalence proofs remain future work.
+
+## Unified Native/Managed LIR (`umig-lir-v1`)
+
+`compiler_pipeline/lir.py` defines `schema: "umig-lir-v1"` (`ir_version: 1`), a single canonical SSA/CFG representation bridging native and managed IRs:
+
+- **Explicit semantic contracts**: Every function and module carries a validated `SemanticContract` (`runtime_model`, `abi`, `signed_overflow`, `unsigned_overflow`, `division_mode`, `invalid_division`, `shift_semantics`, `null_deref`, `bounds_check`, `memory_management`, `aliasing_model`, `evaluation_order`, `exception_model`).
+- **Unified typed handles**: `ptr` (native pointers/borrows) and `ref` (managed object/container references) explicitly encode `elem`, `region` (`stack`, `heap`, `gc_heap`, `arena`, `static`, `managed_cell`, `external`), `mutability` (`const`/`mut`), `nullable`, and `ownership` (`raw`, `unique`, `shared`, `gc_shared`, `borrowed_shared`, `borrowed_mut`, `value`).
+- **Adapters**: `from_scalar_mir` (`scalar-mir-v1`/`v2`), `from_uir` (`UIRModule`), `from_ownership_report` (`ownership_flow`), and `from_managed_scalar_ast` (javac/Roslyn scalar trees).
+- **Sound lowering & optimization**: `optimize_lir` performs contract-aware constant folding, algebraic identities, scalar copy propagation (never collapsing pointer/reference provenance), and dead pure instruction elimination. `lower_lir_for_target` preserves source semantic variants and selects sound native ownership (`unique` for single-owner non-escaping sites; `arena`/`shared` for aliased or externally mutated sites).
+- **Validation & digest**: `validate_lir_function` and `validate_lir_module` check Cooper-Harvey-Kennedy SSA dominance including `exceptional_targets`, memory op attributes, and contracts. `lir_semantic_digest` produces a canonical location-independent SHA-256 digest.
+
+## Memory-Model Equivalence (`umig-memory-equivalence-v1`)
+
+`compiler_pipeline/memory_model.py` combines flow-insensitive Andersen inclusion points-to (`compiler_pipeline/points_to.py`) with bounded path-sensitive ownership, borrow, lifetime, nullability, bounds, and object-mutation exploration over `umig-lir-v1`. `verify_memory_equivalence` verifies five explicit dimensions: `pointers`, `ownership`, `aliasing`, `lifetimes`, and `object_mutation`. It rejects unsound lowerings such as exclusive `unique` ownership for aliased sites, deep clones that break alias-observable mutations, `MUTABLE_ALIAS_CONFLICT` under `xor_mutability`, `STACK_ESCAPE_DANGLING`, `FREE_WHILE_BORROWED`, leaks on normal or exceptional paths, and dropped/spurious observable mutations.
+
+## IR Transformation Verification (`umig-ir-verification-v1`)
+
+`compiler_pipeline/ir_verify.py` verifies source-to-target transformation chains (`verify_lir_transformation` and `verify_pipeline`):
+
+- Pure-Python static semantic-variant preservation matrix (`overflow_variants`, `division_variants`, `shift_variants`, `short_circuit_and_traps`, `null_bounds_exceptions`, `memory_model`).
+- Normalized symbolic DAG equivalence for acyclic scalar functions with automatic Z3 `QF_BV` SMT escalation when `z3-solver` / `libz3` is installed.
+- Deterministic reference LIR interpreter (`eval_lir_function`) supporting fixed-width overflow/division/shift variants, heap aliasing, containers, and exceptional edges for exhaustive bounded proofs or corner-case differential checking.
+- Integrated into `umig verify-ir`, `umig universal --verify-lir` (bypasses cache), `universal_migrator/schemas.py`, and Ed25519 certificate replay (`lir_equivalence_proof` in `compiler_pipeline/certificate.py`).
 
 New serialized IR formats should carry their own explicit version. Format versions are separate from semantic, provenance and artifact digest domains.

@@ -1,4 +1,21 @@
 {
+  "zopefoundation/roman": {
+    "commit": "6c0a134c091df4b63fc60c7e720fe1fb645f521d",
+    "entry": "src/roman/__init__.py",
+    "normalize_newlines": true,
+    "normalize_traceback": true,
+    "cases": [["0"], ["4"], ["9"], ["42"], ["944"], ["1_994"], ["3999"], ["4999"],
+              ["-r", "N"], ["-r", "iv"], ["--reverse", "mcmxciv"], ["MMXXVI", "-r"],
+              ["-r", "MMMMCMXCIX"], ["-r", "IIII"], ["-r", ""], ["-r", "Nonsense"],
+              ["-1"], ["5000"], ["bad"], ["-h"], [], ["--unknown", "3"], ["--", "5"], ["1", "2"]]
+  },
+  "ManiAm/primes-python": {
+    "commit": "0a61a3e63f49e49a28bb8348ac043cff9fe0b6f2",
+    "entry": "src/primes/__init__.py",
+    "python_api_driver": "primes_api.py",
+    "normalize_newlines": true,
+    "cases": [[]]
+  },
   "alfredodeza/basic-python-cli": {
     "commit": "d0379bbc9dae1a5de9b0fd306c2542e0392e493a",
     "entry": "size.py",

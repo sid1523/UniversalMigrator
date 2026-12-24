@@ -2,7 +2,8 @@
 Ordinary libc names are review candidates, never silently treated as builtins.
 """
 from functools import lru_cache
-from string import Formatter
+from copy import deepcopy
+from universal_migrator.stdlib_registry import render_template, template_fields
 from adapter_catalogs.preconditions import RULES
 import semantic_core as core
 
@@ -29,7 +30,9 @@ def _load_language_operations(language: str) -> dict[str, dict]:
         raise core.SemanticError('CATALOG_LANGUAGE_UNSUPPORTED', str(language))
     # Native catalog entries take precedence over unified stdlib defaults so
     # strict native contracts (e.g. C/C++/Rust FFI & ABI rules) stay untouched.
-    merged = {**as_adapter_operations(language), **native[language]}
+    merged = native[language]
+    if language in ('c', 'cpp', 'rust'):
+        merged = {**as_adapter_operations(language), **merged}
     _CATALOG_CACHE[language] = merged
     return merged
 
@@ -56,7 +59,7 @@ def _catalog_bindings_cached(source, target, categories):
 
 def catalog_bindings(source, target, categories):
     """Index unambiguous, catalogued source bindings with a target contract across all 6 languages."""
-    return dict(_catalog_bindings_cached(source, target, tuple(categories)))
+    return deepcopy(_catalog_bindings_cached(source, target, tuple(categories)))
 
 
 def lookup(symbol, profile):
@@ -66,22 +69,19 @@ def lookup(symbol, profile):
     return None
 
 
-@lru_cache(maxsize=512)
-def _template_fields(template):
-    fields = sorted({field for _, field, _, _ in Formatter().parse(template) if field is not None})
-    return fields, frozenset(fields)
-
-
 def catalog_lower_operation(source, target, symbol, arguments, *, categories=('integer', 'compare', 'bool', 'math.f64', 'c_memory')):
     """Lower a single unambiguous catalogued source call to its target template."""
     bindings = _catalog_bindings_cached(source, target, tuple(categories))
     if symbol not in bindings:
         raise core.SemanticError('CATALOG_OPERATION_UNRESOLVED', f'{source}->{target}: {symbol}')
     operation, _src_rule, dst_rule = bindings[symbol]
-    expected_params, expected_set = _template_fields(dst_rule['template'])
+    expected_params, expected_set = template_fields(dst_rule['template'])
     if not isinstance(arguments, dict) or arguments.keys() != expected_set:
-        raise core.SemanticError('CATALOG_ARGUMENTS_MISMATCH', f'{operation}: expected {expected_params}')
-    rendered = dst_rule['template'].format(**arguments)
+        raise core.SemanticError('CATALOG_ARGUMENTS_MISMATCH', f'{operation}: expected {list(expected_params)}')
+    try:
+        rendered = render_template(dst_rule['template'], arguments)
+    except ValueError as exc:
+        raise core.SemanticError('CATALOG_ARGUMENTS_MISMATCH', f'{operation}: {exc}') from exc
     return {
         'operation': operation,
         'source_symbol': symbol,

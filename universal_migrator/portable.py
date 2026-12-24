@@ -8,6 +8,8 @@ from universal_migrator.ir.portable import TypedIR
 
 
 def translate_modules(sources, entry, target, *, optimize_ir=True):
+    import warnings
+    warnings.warn("universal_migrator.portable is deprecated; use umig universal / LIR instead", DeprecationWarning, stacklevel=2)
     if entry not in sources:
         raise Unsupported('entry module missing')
     if any(not re.fullmatch('[A-Za-z_][A-Za-z_0-9]*', n) for n in sources):

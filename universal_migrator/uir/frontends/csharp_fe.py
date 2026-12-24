@@ -19,12 +19,12 @@ _CS_MODS = frozenset({
 
 _CSHARP_PRIM: dict[str, UIRType] = {
     "void": T_VOID, "bool": T_BOOL, "Boolean": T_BOOL,
-    "byte": T_U8, "Byte": T_U8, "sbyte": T_I32,
-    "short": T_I32, "Int16": T_I32, "ushort": T_U16, "UInt16": T_U16,
+    "byte": T_U8, "Byte": T_U8, "sbyte": t_struct("sbyte"),
+    "short": t_struct("short"), "Int16": t_struct("short"), "ushort": T_U16, "UInt16": T_U16,
     "char": T_I64, "Char": T_I64, "int": T_I32, "Int32": T_I32,
     "uint": T_U32, "UInt32": T_U32, "long": T_I64, "Int64": T_I64,
-    "ulong": T_U64, "UInt64": T_U64, "float": T_F64, "Single": T_F64,
-    "double": T_F64, "Double": T_F64, "decimal": T_F64,
+    "ulong": T_U64, "UInt64": T_U64, "float": t_struct("float"), "Single": t_struct("float"),
+    "double": T_F64, "Double": T_F64, "decimal": t_struct("decimal"),
     "string": T_STR, "String": T_STR, "StringBuilder": T_STR,
     "var": T_ANY, "object": T_ANY, "Task": T_VOID,
 }
@@ -47,6 +47,14 @@ class CSharpFrontend(BraceBaseParser):
             tok = self.peek()
         if self.peek() == "(":
             # C# value tuple type (int a, string b)
+            self.pop()
+            first = self.try_parse_type()
+            if first is not None and self.peek_kind() == "IDENT":
+                self.pop()
+            if first is None or self.peek() != ",":
+                self.i = saved   # a value in parentheses
+                return None
+            self.i = saved
             self.skip_balanced("(", ")")
             self.take("?")
             while self.peek() == "[" and self.peek(1) == "]":
@@ -58,7 +66,7 @@ class CSharpFrontend(BraceBaseParser):
             if tok == "Task" and self.peek() == "<":
                 self.skip_angles()
                 ty = T_ANY
-        elif tok in ("List", "IList", "IEnumerable", "IReadOnlyList", "IReadOnlyCollection", "ICollection", "ReadOnlySpan", "Span", "Memory", "ReadOnlyMemory", "HashSet", "Queue", "Stack", "ImmutableArray", "ValueTask") and self.peek(1) != ".":
+        elif tok in ("List", "IList", "IEnumerable", "IReadOnlyList", "IReadOnlyCollection", "ICollection", "ReadOnlySpan", "Span", "Memory", "ReadOnlyMemory", "ImmutableArray") and self.peek(1) != ".":
             self.pop()
             et = T_ANY
             if self.peek() in ("<", "<<"):
@@ -69,6 +77,11 @@ class CSharpFrontend(BraceBaseParser):
                     self.i = saved_a
                     self.skip_angles()
             ty = T_BYTES if et == T_U8 else t_list(et)
+        elif tok in ("HashSet", "SortedSet", "ISet", "Queue", "Stack", "LinkedList", "ValueTask") and self.peek(1) != ".":
+            self.pop()   # not a list: a set drops duplicates, a stack is read from its end
+            if self.peek() in ("<", "<<"):
+                self.skip_angles()
+            ty = t_struct(tok)
         elif tok in ("Dictionary", "IDictionary", "IReadOnlyDictionary", "ConcurrentDictionary") and self.peek(1) != ".":
             self.pop()
             kt, vt = T_STR, T_ANY
@@ -188,9 +201,9 @@ class CSharpFrontend(BraceBaseParser):
                 self.pop()
 
     def _parse_type_decl(self, mod: UIRModule) -> None:
-        self.pop()  # class/struct/record/interface
+        is_value = self.pop().text == "struct"  # class/struct/record/interface
         if self.peek() in ("class", "struct"):
-            self.pop()
+            is_value = self.pop().text == "struct"
         name = self.pop().text
         self.struct_names.add(name)
         if self.peek() == "<":
@@ -293,7 +306,7 @@ class CSharpFrontend(BraceBaseParser):
                     fields[mname] = UIRField(mname, ty, dv)
 
         if fields or methods or (static_methods and not mod.main_body):
-            mod.structs.append(UIRStruct(name=name, fields=list(fields.values()), methods=methods, static_methods=static_methods, constants=list(constants.values())))
+            mod.structs.append(UIRStruct(name=name, fields=list(fields.values()), methods=methods, static_methods=static_methods, constants=list(constants.values()), is_value=is_value))
 
     def _parse_body(self, is_void: bool = False) -> list[UIRStmt]:
         if self.take("=>"):
@@ -346,14 +359,14 @@ class CSharpFrontend(BraceBaseParser):
             return self.parse_stmt_or_block()
         if self.peek() == "using" and self.peek(1) != ";":
             self.pop()
-            return self.parse_decl_or_expr_stmt()
+            return [ExprStmt(self.unparsed("using, which disposes")), *self.parse_decl_or_expr_stmt()]
         if self.peek() == "lock" and self.peek(1) == "(":
             self.pop()
             self.skip_balanced("(", ")")
             return self.parse_stmt_or_block()
         if self.peek() in ("checked", "unchecked") and self.peek(1) == "{":
-            self.pop()
-            return self.parse_block()
+            checks = self.pop().text == "checked"
+            return [*([ExprStmt(self.unparsed("checked arithmetic"))] if checks else []), *self.parse_block()]
         if self.peek() == "fixed" and self.peek(1) == "(":
             self.pop(); self.skip_balanced("(", ")")
             return self.parse_stmt_or_block()
@@ -411,6 +424,8 @@ class CSharpFrontend(BraceBaseParser):
             self.pop(); self.pop(); self.pop()
             args = self.parse_arg_list()
             self.take(";")
+            if len(args) > 1:
+                return [Print(args=self._composite_format(args), newline=nl, sep="")]
             return [Print(args=args, newline=nl)]
         if self.peek() == "(" or (self.peek() == "var" and self.peek(1) == "("):
             decon = self._try_parse_tuple_deconstruct()
@@ -471,6 +486,24 @@ class CSharpFrontend(BraceBaseParser):
             val = Index(Var(tmp, T_ANY), Lit(T_I64, idx))
             stmts.append(Decl(vname, vty, val) if is_decl else Assign(Var(vname, vty), val))
         return stmts
+
+    def _composite_format(self, args):
+        """``Console.WriteLine("{0} of {1}", a, b)`` as the values to print in order."""
+        import re
+
+        if not isinstance(args[0], Lit) or args[0].ty != T_STR:
+            return [self.unparsed("format string that is not a literal")]
+        parts = []
+        for piece in re.split(r"(\{\{|\}\}|\{[^{}]*\})", args[0].value):
+            if piece in ("{{", "}}"):
+                parts.append(Lit(T_STR, piece[0]))
+            elif piece.startswith("{"):
+                if not piece[1:-1].isdigit() or int(piece[1:-1]) + 1 >= len(args):
+                    return [self.unparsed(f"format field {piece}")]
+                parts.append(args[int(piece[1:-1]) + 1])
+            elif piece:
+                parts.append(Lit(T_STR, piece))
+        return parts
 
     def map_interpolated_str(self, raw: str) -> UIRExpr:
         # Parse $"hello {expr} world"
@@ -585,15 +618,6 @@ class CSharpFrontend(BraceBaseParser):
         "IsLetterOrDigit": ("char_is_alnum", T_BOOL), "IsWhiteSpace": ("char_is_space", T_BOOL),
         "ToLower": ("char_to_lower", T_I64), "ToUpper": ("char_to_upper", T_I64),
     }
-    _CS_INST_ARG1 = {
-        "IndexOf": ("str_find", T_I64), "LastIndexOf": ("str_rfind", T_I64),
-        "Contains": ("str_contains", T_BOOL), "StartsWith": ("str_starts", T_BOOL),
-        "EndsWith": ("str_ends", T_BOOL),
-    }
-    _CS_INST_ZERO = {
-        "ToLower": "str_lower", "ToLowerInvariant": "str_lower",
-        "ToUpper": "str_upper", "ToUpperInvariant": "str_upper", "Trim": "str_strip",
-    }
 
     def map_member_call(self, recv: UIRExpr, method: str, args: list[UIRExpr]) -> UIRExpr:
         if isinstance(recv, Var):
@@ -604,7 +628,7 @@ class CSharpFrontend(BraceBaseParser):
                 if m == "ceiling": return Intrinsic("ceil", args, T_F64)
                 if m in self._CS_MATH_F64: return Intrinsic(m, args, T_F64)
             elif r in ("int", "Int32", "long", "Int64") and method == "Parse":
-                return Intrinsic("str_to_int", [args[0]], T_I64)
+                return Intrinsic("str_to_int", [args[0]], T_I32 if r in ("int", "Int32") else T_I64)
             elif r in ("double", "Double"):
                 if method == "IsNaN": return Intrinsic("isnan", args, T_BOOL)
                 if method == "IsInfinity": return Intrinsic("isinf", args, T_BOOL)
@@ -616,16 +640,7 @@ class CSharpFrontend(BraceBaseParser):
                     return Binary("==", Intrinsic("str_len", args, T_I64), Lit(T_I64, 0), T_BOOL)
                 if method == "Join" and len(args) == 2:
                     return Intrinsic("str_join", args, T_STR)
-        if method == "Substring":
-            end = Intrinsic("str_len", [recv], T_I64) if len(args) == 1 else Binary("+", args[0], args[1])
-            return Intrinsic("str_slice", [recv, args[0], end], T_STR)
-        if args and (spec := self._CS_INST_ARG1.get(method)) is not None:
-            return Intrinsic(spec[0], [recv, args[0]], spec[1])
-        if (iname := self._CS_INST_ZERO.get(method)) is not None:
-            return Intrinsic(iname, [recv], T_STR)
-        if method == "Replace" and len(args) == 2: return Intrinsic("str_replace", [recv, args[0], args[1]], T_STR)
         if method == "ToString" and not args: return Cast(recv, T_STR)
-        if method == "Add" and len(args) == 1: return Intrinsic("list_push", [recv, args[0]], T_VOID)
         return MethodCall(recv, method, args)
 
 

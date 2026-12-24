@@ -6,7 +6,7 @@ from pathlib import Path
 from frontend import Unsupported
 from migration_io import read_bounded_bytes, write_new_file
 
-__version__ = '0.15.0'
+__version__ = '0.16.0'
 LANGS=('python','c','cpp','java','rust','csharp')
 UNIVERSAL_LANGS = (*LANGS, 'javascript', 'typescript')
 _COMMAND_MODULES = {
@@ -24,7 +24,10 @@ _COMMAND_MODULES = {
     'cycle': 'compiler_pipeline.polyglot_cycle',
     'pyo3': 'pyo3_backend',
     'managed': 'managed_bridge',
+    'java-csharp': 'compiler_pipeline.java_csharp.cli',
+    'c-rust': 'compiler_pipeline.c_rust.cli',
     'analyze': 'compiler_pipeline.cli',
+    'verify-ir': 'compiler_pipeline.lir_cli',
     'native': 'native_cli',
     'universal': 'universal_migrator.uir.pipeline',
     'doctor': 'universal_migrator.doctor',
@@ -85,7 +88,7 @@ def _translate_advanced(source, source_lang, target):
 
 
 def translate_universal(source, source_lang, target, *, include_main=True,
-                        module_name='module', optimize=True, use_cache=True):
+                        module_name='module', optimize=True, use_cache=True, verify_lir=False):
     """Translate a supported source subset through the Unified IR (UIR)."""
     if source_lang not in UNIVERSAL_LANGS or target not in UNIVERSAL_LANGS:
         raise Unsupported('unknown language')
@@ -99,6 +102,7 @@ def translate_universal(source, source_lang, target, *, include_main=True,
         include_main=include_main,
         optimize=optimize,
         use_cache=use_cache,
+        verify_lir=verify_lir,
     )
 
 
@@ -138,7 +142,9 @@ def _translate_legacy_uncached(source, source_lang, target, *, optimize_ir=True,
 
 
 def translate_legacy(source, source_lang, target, *, optimize_ir=True, rich=False, advanced=False, scalar=False, tasks=False, use_cache=True):
-    """Explicit compatibility API: portable checked-64 model; not source-equivalent."""
+    """Deprecated compatibility API: portable checked-64 model; not source-equivalent."""
+    import warnings
+    warnings.warn("legacy portable translation is deprecated; use umig universal / LIR instead", DeprecationWarning, stacklevel=2)
     if source_lang not in LANGS or target not in LANGS:
         raise Unsupported('unknown language')
     if sum((rich, advanced, scalar, tasks)) > 1:
@@ -228,7 +234,7 @@ def main(argv=None):
     p.add_argument('--universal', action='store_true',
                    help='use the Unified IR (UIR) engine, including javascript and typescript')
     p.add_argument('--legacy-portable', action='store_true',
-                   help='explicitly opt into unverified legacy translation semantics')
+                   help='(deprecated) explicitly opt into unverified legacy translation semantics')
     p.add_argument('--no-opt', action='store_true', help='disable scalar IR optimization')
     p.add_argument('--entry', help='entry module or relative source path for --discover')
     p.add_argument('--unit', action='append', default=[], help='project-relative source file in the discovered build target')
@@ -242,7 +248,7 @@ def main(argv=None):
         if a.universal and a.legacy_portable:
             raise Unsupported('cannot combine --universal and --legacy-portable')
         if a.legacy_portable:
-            print('warning: legacy portable semantics; source equivalence is not established', file=sys.stderr)
+            print('warning: --legacy-portable is deprecated; source equivalence is not established', file=sys.stderr)
         elif a.universal:
             if any((a.scalar, a.rich, a.advanced, a.project, a.workspace, a.discover, a.csharp_tasks,
                     a.cxx_port, a.cython, a.cython_package, a.cython_script)):

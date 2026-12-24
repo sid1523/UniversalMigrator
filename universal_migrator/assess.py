@@ -44,9 +44,6 @@ _DIAGNOSTIC_TO_GAP: dict[str, tuple[str, str]] = {
     ),
 }
 
-_GAP_GRAPH_FILE = Path(__file__).resolve().parent.parent / "validation" / "portable-capability-gaps.json"
-
-
 def _load_gap_descriptions() -> dict[str, str]:
     try:
         pkg_file = resources.files("universal_migrator") / "data" / "portable-capability-gaps.json"
@@ -57,14 +54,6 @@ def _load_gap_descriptions() -> dict[str, str]:
                 return {str(k): str(v) for k, v in caps.items()}
     except (OSError, ValueError, ModuleNotFoundError):
         pass
-    if _GAP_GRAPH_FILE.is_file():
-        try:
-            data = json.loads(_GAP_GRAPH_FILE.read_text(encoding="utf-8"))
-            caps = data.get("capabilities")
-            if isinstance(caps, dict):
-                return {str(k): str(v) for k, v in caps.items()}
-        except (OSError, ValueError):
-            pass
     return {}
 
 

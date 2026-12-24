@@ -14,7 +14,7 @@ from migration_io import json_bytes, write_new_directory
 def build(sources, *, trusted=False, timeout=90):
     if not trusted:
         raise ValueError('trusted local sources required')
-    cc, cxx, linker = (shutil.which(n) for n in ('clang','clang++','ld.lld'))
+    cc, cxx, linker = (shutil.which(n) for n in ('clang','clang++','ld64.lld' if sys.platform=='darwin' else 'ld.lld'))
     if not all((cc,cxx,linker)):
         return {}, {'status':'UNAVAILABLE','reason':'Clang and LLD required'}
     paths=tuple(Path(s).resolve() for s in sources)
@@ -23,11 +23,13 @@ def build(sources, *, trusted=False, timeout=90):
     original={p:hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
     with tempfile.TemporaryDirectory() as d:
         tmp=Path(d); objects=[]; cache=tmp/'cache'; cache.mkdir()
+        machine=subprocess.run([cxx,'-dumpmachine'],capture_output=True,text=True,timeout=timeout).stdout.strip()
+        cache_flag='/lldltocache:' if machine.endswith('-msvc') else '-cache_path_lto,' if '-darwin' in machine or '-macos' in machine else '--thinlto-cache-dir='
         commands=[]
         for i,path in enumerate(paths):
             obj=tmp/f'unit{i}.o';objects.append(str(obj));is_c=path.suffix=='.c'
             commands.append([cc if is_c else cxx,'-std=c17' if is_c else '-std=c++20','-O2','-flto=thin','-c',str(path),'-o',str(obj)])
-        commands.append([cxx,'-O2','-flto=thin','-fuse-ld=lld',*objects,'-Wl,--thinlto-cache-dir='+str(cache),'-o',str(tmp/'program')])
+        commands.append([cxx,'-O2','-flto=thin','-fuse-ld=lld',*objects,'-Wl,'+cache_flag+str(cache),'-o',str(tmp/'program')])
         for cmd in commands:
             run=subprocess.run(cmd,capture_output=True,timeout=timeout,cwd=tmp)
             if run.returncode:

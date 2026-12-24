@@ -1,4 +1,4 @@
-# Universal Migrator — Roadmap & Milestone Progress (v0.15)
+# Universal Migrator — Roadmap & Milestone Progress (v0.16)
 
 Replaces the legacy binary `ROADMAP_PROGRESS.docx` tracker with a diffable Markdown record.
 
@@ -32,7 +32,37 @@ Replaces the legacy binary `ROADMAP_PROGRESS.docx` tracker with a diffable Markd
 - **Expanded e-graph, Ruler wiring & proof replay:** Added bitvector constant folding, idempotence (`&`/`|`), absorbing-zero (`*`/`&`), bounded right-associativity, and `load_ruler_rules()` custom-rule saturation in `compiler_pipeline/egraph.py` + `rewrite.py`; extended `compiler_pipeline/certificate.py` to validate signed `semantic_artifact` digests and replay `affine_proof`, `native_finite_proof`, and `smt_proof` claims alongside `finite_proof`.
 - **Interval-aware MLIR/LLVM export, escape-only boxing & scoped C arena:** Added interval-guided `check_operation`, branch-condition interval refinement, and CFG-branching `select` lowering to `compiler_pipeline/mlir_export.py` and `compiler_pipeline/llvm_export.py`; switched `references.py` to escape-only boxing for unaddressed `int` locals; added `mem_mark()`/`mem_release()` scoped arena helpers to `universal_migrator/emit/runtime.py`.
 
+### Phase F — Unified Native/Managed LIR, Memory-Model Equivalence & IR Transformation Verification
+- **Unified LIR (`compiler_pipeline/lir.py`):** Added `umig-lir-v1` SSA/CFG representation with explicit `SemanticContract`, region/ownership-typed `ptr`/`ref` handles, CHK/Euler-tour validator, canonical semantic digest, adapters from `scalar-mir-v1`/`v2`, `UIRModule`, `ownership_flow`, and managed scalar ASTs, sound contract-aware optimizer, and target lowering.
+- **Memory-model equivalence (`compiler_pipeline/memory_model.py`):** Combined Andersen points-to with bounded path-sensitive ownership, borrow, lifetime, nullability, bounds, and object-mutation analysis to verify `pointers`, `ownership`, `aliasing`, `lifetimes`, and `object_mutation` across source -> target lowerings (`umig-memory-equivalence-v1`).
+- **IR transformation verification (`compiler_pipeline/ir_verify.py`):** Added pure-Python semantic-variant matrix, normalized symbolic DAG equivalence, automatic Z3 `QF_BV` SMT escalation, deterministic reference LIR interpreter, and multi-stage `verify_pipeline` (`umig-ir-verification-v1`).
+- **Integration:** Wired `umig verify-ir` (`compiler_pipeline/lir_cli.py`), `umig universal --verify-lir`, `lir_equivalence_proof` certificate replay, JSON schemas (`universal_migrator/schemas.py`), and `docs/IR.md`.
+
+## Active Roadmap & P0 Freeze (P0–P5)
+
+Status on 23 December 2026. "Done" means implemented and checked on the development machine; the draft pull request shows what CI says.
+
+| Item | Status | Done | Open |
+| --- | --- | --- | --- |
+| **P0** Lock the ground | Partly | Freeze check, audit table, CI definitions | Push the tag `v0.16.0` |
+| **P1** One LIR engine | Mostly | UIR, strict javac/Roslyn and `scalar-mir-v2` lower into `umig-lir-v1`; LIR emitters for all targets; disposition ledger; a gate that rejects anything unmodelled before emission; nested conditions rebuilt correctly | Four of 37 pinned corpus entries reported zero counted declarations at the last recheck |
+| **P2** Oracle at scale | Mostly | Generators (nested conditions, and for seven source languages text, lists, maps and objects), optimizer on/off comparison, shrinking, nightly workflow | A first full nightly run in CI; C# directions there, which need .NET; list parameters, shared objects and loops over maps in the generator |
+| **P3** Flagship migrations | One of three | **Java → C#**, each gated by its own tests ([results](JAVA_CSHARP.md#measured-results)): Apache Commons Codec 971 of 973 results identical, CLI 498 of 498, Text 1,220 of 1,224, Lang 4,329 of 4,369 | Codec Java → Python; a small C library → Rust; `python-semver` → C++/Rust; signed certificates for these |
+| **P4** Strangler product | Planner done | `strangle-plan` binds suites per component, handles mixed languages, orders Maven modules, proposes only routes that exist. `umig java-csharp --tests` is the test gate for Java → C# components | Component-by-component migration with a wrapper bridge, end to end |
+| **P5** Scale and publish | Not started | | The 1,200-repository corpus with holdout; the reach and reliability matrix |
+
+### What comes next
+
+1. **The gaps that Commons Lang and Text still name**: object streams, dynamic proxies and the contents of annotations are connected and measured. In Lang 35 tests still stop by name, most of them in reflection: members of hand-written library classes, access checks, and annotations on types.
+2. **Checked rewrites to idiomatic C#.** The output is correct but reads like translated Java. Each rewrite keeps a level per function: `proved`, `bounded`, `tested-only` or `unverified`.
+3. **Native library types where the difference cannot be observed**, or where the user accepts it.
+4. **C → safe Rust**, last.
+
+### Active P0 Freeze
+- No new languages beyond the 8 frozen languages (`python`, `c`, `cpp`, `java`, `rust`, `csharp`, `javascript`, `typescript`) before P3 exits.
+- No new `*_roundN`, `*_vNN`, or `*_passN` files (enforced against the frozen historical allowlist by `ci/freeze_check.py`).
+- No new IR engines beyond the frozen IR schemas (`scalar-mir-v1`, `scalar-mir-v2`, `umig-lir-v1`).
+
 ## Future Horizons
 
-- Unifying `universal_migrator` portable TypedIR with strict scalar/native MIR into a single LIR backend across all target languages.
-- Interprocedural heap/ownership proofs, full managed exception dispatch lowering, Alive2/TableGen/lit integration, and multi-repository (>10 kLOC) end-to-end migration benchmarks.
+- Interprocedural heap/ownership proofs, concurrency/atomics memory ordering, Alive2/TableGen/lit integration, and multi-repository (>10 kLOC) end-to-end migration benchmarks.

@@ -1,9 +1,10 @@
 """Versioned, JSON-friendly repository graph. Evidence is not a semantic proof."""
-from dataclasses import dataclass, field
-from collections import defaultdict, deque
 import hashlib
 import json
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
 from operator import attrgetter
+
 from universal_migrator.graph import cyclic_components
 
 SCHEMA = 'repository-intelligence-v1'
@@ -11,14 +12,14 @@ STAGES = ('discovery', 'dependency_resolution', 'parsing', 'symbol_resolution',
           'semantic_lowering', 'code_generation', 'dependency_reconstruction',
           'compilation', 'linking', 'execution', 'original_tests', 'behavioral_equivalence')
 
-@dataclass(frozen=True, order=True)
+@dataclass(frozen=True, order=True, slots=True)
 class Edge:
     source: str
     target: str
     kind: str
     evidence: str = ''
 
-@dataclass(frozen=True, order=True)
+@dataclass(frozen=True, order=True, slots=True)
 class Diagnostic:
     owner: str
     code: str

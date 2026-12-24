@@ -1,20 +1,12 @@
 """c adapter: catalog compatibility API and strict systems IR entry points."""
-from __future__ import annotations
-
-try:
-    from .adapter_runtime import Adapter as Adapter, SCHEMA_VERSION as SCHEMA_VERSION, _adapter_cli, bind_native_adapter, semantic as semantic
-    from .adapter_catalogs import c as _catalog
-except ImportError:
-    from adapter_runtime import Adapter as Adapter, SCHEMA_VERSION as SCHEMA_VERSION, _adapter_cli, bind_native_adapter, semantic as semantic
-    from adapter_catalogs import c as _catalog
+if __package__:
+    from .adapter_runtime import install_native_adapter as _install
+else:
+    from adapter_runtime import install_native_adapter as _install
 
 
 class MigrationError(ValueError):
     """Unsupported, ambiguous or invalid fragment migration."""
 
 
-_adapter = bind_native_adapter(globals(), _catalog, MigrationError)
-
-
-if __name__ == '__main__':
-    _adapter_cli(_adapter, __doc__)
+_install(globals(), 'c')

@@ -1,55 +1,27 @@
-"""Target emitters for Universal IR."""
+"""Compatibility facade delegating all target emission to compiler_pipeline.lir_emit."""
 from __future__ import annotations
 
-from universal_migrator.uir.emitters.c_emit import CEmitter
-from universal_migrator.uir.emitters.cpp_emit import CppEmitter
-from universal_migrator.uir.emitters.csharp_emit import CSharpEmitter
-from universal_migrator.uir.emitters.ecma_emit import JavaScriptEmitter, TypeScriptEmitter
-from universal_migrator.uir.emitters.java_emit import JavaEmitter
-from universal_migrator.uir.emitters.python_emit import PythonEmitter
-from universal_migrator.uir.emitters.rust_emit import RustEmitter
-from universal_migrator.uir.nodes import Assign, Decl, TryCatch, UIRModule, Var
-from universal_migrator.uir.typecheck import _iter_stmts, infer_types
-
-EMITTERS = {
-    "python": PythonEmitter,
-    "c": CEmitter,
-    "cpp": CppEmitter,
-    "java": JavaEmitter,
-    "rust": RustEmitter,
-    "csharp": CSharpEmitter,
-    "javascript": JavaScriptEmitter,
-    "typescript": TypeScriptEmitter,
-}
+from compiler_pipeline.lir import contract_for_language, from_uir, lower_lir_for_target
+from compiler_pipeline.lir_emit import EMITTERS, emit_lir
+from universal_migrator.uir.nodes import UIRModule
+from universal_migrator.uir.typecheck import infer_types
 
 
 def emit_target(mod: UIRModule, target: str, *, include_main: bool = True, _infer: bool = True) -> str:
+    """Lower a UIRModule into umig-lir-v1 and emit target source code directly from LIR."""
     if target not in EMITTERS:
         raise ValueError(f"Unsupported target language: {target}")
     if _infer:
         infer_types(mod)
-    if target in ("c", "cpp", "rust"):
-        # These targets currently copy or reconstruct containers. Emitting an
-        # alias as a copy silently loses mutations through the second binding.
-        values = [c.value for c in mod.constants]
-        bodies = [mod.main_body, *(f.body for f in mod.functions)]
-        for struct in mod.structs:
-            bodies.extend(m.body for m in [*struct.methods, *struct.static_methods])
-        for body in bodies:
-            for st in _iter_stmts(body):
-                if isinstance(st, TryCatch) and target in ("c", "rust"):
-                    raise ValueError(f"unsupported exception handling for {target}")
-                if isinstance(st, Decl):
-                    values.append(st.init)
-                elif isinstance(st, Assign) and isinstance(st.target, Var):
-                    values.append(st.value)
-        for value in values:
-            if (mod.source_lang in ("python", "javascript", "typescript")
-                    and isinstance(value, Var) and value.ty.kind in ("list", "dict", "struct")):
-                raise ValueError(f"unsupported mutable alias of {value.name} for {target}")
-    emitter = EMITTERS[target]()
-    emitter.reserve_names(mod, include_main)
-    return emitter.emit(mod, include_main=include_main)
+    from compiler_pipeline.lir_emit import _check_target_constraints
+    from universal_migrator.uir.sharing import settle_sharing
+    settle_sharing(mod, target)
+    _check_target_constraints(mod, target)
+    src_lir = from_uir(mod, source_contract=contract_for_language(mod.source_lang))
+    tgt_lir = lower_lir_for_target(src_lir, contract_for_language(target))
+    code = emit_lir(tgt_lir, target, include_main=include_main)
+    mod.resolutions[:] = tgt_lir.get("module_flags", {}).get("resolutions", mod.resolutions)
+    return code
 
 
-__all__ = ["EMITTERS", "emit_target"]
+__all__ = ["EMITTERS", "emit_lir", "emit_target"]

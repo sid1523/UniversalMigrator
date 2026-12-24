@@ -1,0 +1,141 @@
+import com.sun.tools.javac.api.*;
+import com.sun.tools.javac.code.*;
+import com.sun.tools.javac.code.Symbol.*;
+import com.sun.tools.javac.main.JavaCompiler;
+import com.sun.tools.javac.tree.JCTree.*;
+import com.sun.tools.javac.util.Context;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import javax.tools.*;
+
+/**
+ * Whole-program Java to C# translator. Arguments, one per line in the file named by args[0]:
+ * jdk DIR, override FILE, source FILE, library FILE, classpath PATH, main CLASS, out DIR, keep SPEC.
+ */
+public final class Translator {
+    /** The character sets of this JDK, for the runtime's Charset. One with a byte per character comes with its table, read from the JDK; the others only by name. */
+    static String charsets() throws IOException {
+        StringBuilder all = new StringBuilder(); for (int c = 0; c < 65536; c++) if (!Character.isSurrogate((char) c)) all.append((char) c);
+        String text = all.toString(), pair = "\ud83d\ude00"; byte[] every = new byte[256]; for (int i = 0; i < 256; i++) every[i] = (byte) i;
+        StringJoiner rows = new StringJoiner(", ");
+        for (java.nio.charset.Charset c : java.nio.charset.Charset.availableCharsets().values()) {
+            String old = c.name(); try (InputStreamReader r = new InputStreamReader(new ByteArrayInputStream(new byte[0]), c)) { old = r.getEncoding(); }
+            StringBuilder row = new StringBuilder(c.name()).append('\t').append(old).append('\t').append(String.join(" ", c.aliases()));
+            byte[] none = c.canEncode() ? c.newEncoder().replacement() : new byte[0]; String read = new String(every, c); byte[] written = none.length == 1 && read.length() == 256 ? text.getBytes(c) : new byte[0];
+            if (written.length == text.length() && Arrays.equals((pair + "a" + pair.charAt(0)).getBytes(c), new byte[] {none[0], "a".getBytes(c)[0], none[0]})) {
+                Map<Character, Byte> back = new HashMap<>(); for (int i = 0; i < 256; i++) if (read.charAt(i) != '\ufffd') back.putIfAbsent(read.charAt(i), (byte) i);
+                int low = 0; while (low < 256 && read.charAt(low) == low) low++;
+                row.append('\t').append(none[0] & 255).append('\t').append(low).append('\t').append(read, low, 256);
+                for (int i = 0; i < written.length; i++) if (written[i] != back.getOrDefault(text.charAt(i), none[0])) row.append(text.charAt(i)).append((char) (written[i] & 255));
+            }
+            rows.add(Emitter.quote(row.toString()));
+        }
+        return rows.toString();
+    }
+    public static void main(String[] args) throws Exception {
+        int[] rc = {2}; Throwable[] fail = {null};
+        Thread t = new Thread(null, () -> { try { rc[0] = run(Files.readAllLines(Path.of(args[0]))); } catch (Throwable e) { fail[0] = e; } }, "umig", 1L << 29);
+        t.start();
+        if (System.getenv("UMIG_PROFILE") != null) {   // where translation time goes, by sampling
+            Map<String, Integer> self = new HashMap<>(), all = new HashMap<>(); int n = 0;
+            while (t.isAlive()) {
+                Thread.sleep(5); StackTraceElement[] st = t.getStackTrace(); if (st.length == 0) continue; n++;
+                self.merge(st[0].getClassName() + "." + st[0].getMethodName(), 1, Integer::sum); Set<String> seen = new HashSet<>();
+                for (StackTraceElement e : st) if (seen.add(e.getClassName() + "." + e.getMethodName())) all.merge(e.getClassName() + "." + e.getMethodName(), 1, Integer::sum);
+            }
+            for (var m : List.of(self, all)) { System.err.println("-- samples " + n); m.entrySet().stream().sorted((a, b) -> b.getValue() - a.getValue()).limit(m == self ? 14 : 60).forEach(e -> System.err.println(e.getValue() + " " + e.getKey())); }
+        }
+        t.join();
+        if (fail[0] != null) { fail[0].printStackTrace(); System.exit(3); }
+        System.exit(rc[0]);
+    }
+    static String json(String s) {
+        StringBuilder b = new StringBuilder("\"");
+        for (char c : s.toCharArray()) b.append(c == '"' || c == '\\' ? "\\" + c : c < 32 ? String.format("\\u%04x", (int) c) : String.valueOf(c));
+        return b.append('"').toString();
+    }
+    static String strings(Collection<String> xs) { StringJoiner j = new StringJoiner(",", "[", "]"); for (String x : xs) j.add(json(x)); return j.toString(); }
+
+    static int run(List<String> lines) throws Exception {
+        String jdk = null, trace = null, main = null, out = null, cp = ""; List<Path> overrides = new ArrayList<>(); List<String> sources = new ArrayList<>(), libraries = new ArrayList<>(), keep = new ArrayList<>(), trail = new ArrayList<>(), accepted = new ArrayList<>();
+        for (String l : lines) {
+            int k = l.indexOf(' '); if (k < 0) continue; String v = l.substring(k + 1);
+            switch (l.substring(0, k)) {
+                case "jdk" -> jdk = v; case "main" -> main = v; case "trace" -> trace = v; case "out" -> out = v; case "classpath" -> cp = v; case "keep" -> keep.add(v); case "trail" -> trail.add(v); case "accept" -> accepted.add(v);
+                case "override" -> overrides.add(Path.of(v)); case "source" -> sources.add(v); case "library" -> libraries.add(v);
+                default -> throw new IllegalArgumentException(l);
+            }
+        }
+        long start = System.nanoTime(); Path dir = Path.of(out);
+        JavacTool tool = JavacTool.create(); StandardJavaFileManager fm = tool.getStandardFileManager(null, Locale.ROOT, StandardCharsets.UTF_8);
+        List<String> diagnostics = new ArrayList<>(); boolean[] userError = {false}; Set<String> own = new HashSet<>(); for (String s : sources) own.add(Path.of(s).toAbsolutePath().normalize().toString());
+        DiagnosticListener<JavaFileObject> listener = d -> {
+            if (d.getKind() != Diagnostic.Kind.ERROR || d.getSource() == null) return;
+            if (own.contains(Path.of(d.getSource().getName()).toAbsolutePath().normalize().toString())) { userError[0] = true; diagnostics.add(d.getSource().getName().replace('\\', '/') + ":" + d.getLineNumber() + ": " + d.getMessage(Locale.ROOT)); }
+        };
+        List<String> all = new ArrayList<>(sources); all.addAll(libraries);
+        List<String> options = new ArrayList<>(List.of("-proc:none", "-implicit:none", "-Xprefer:source", "-Xmaxerrs", "100000", "-Xlint:none", "-classpath", cp));
+        try (var jars = Files.newDirectoryStream(Path.of(jdk), "*.jar")) { for (Path p : jars) { String n = p.getFileName().toString(); options.add("--patch-module"); options.add(n.substring(0, n.length() - 4) + "=" + p); } }
+        JavacTaskImpl task = (JavacTaskImpl) tool.getTask(null, fm, listener, options, null, fm.getJavaFileObjectsFromStrings(all));
+        Context context = task.getContext(); JavaCompiler compiler = JavaCompiler.instance(context); compiler.keepComments = true;
+        List<JCCompilationUnit> units = new ArrayList<>(); for (var u : task.parse()) units.add((JCCompilationUnit) u);
+        task.enter();
+        World w = new World(context, Overrides.load(overrides)); Emitter e = new Emitter(w); w.accepted.addAll(accepted); w.serialIds = new SerialIds(all, cp);
+        // Class.forName may say "not found" only for names that neither the JDK nor this program has
+        TreeSet<String> compiled = new TreeSet<>(); for (JCCompilationUnit u : units) for (var d : u.defs) if (d instanceof JCClassDecl c && c.sym != null) named(c, compiled);
+        Overrides.Section reflect = w.overrides.natives.get("java.lang.Class"); String known = reflect.text.toString().replace("$CLASSES$", cp.isBlank() ? String.join(" ", compiled) : "*"); reflect.text.setLength(0); reflect.text.append(known);
+        Overrides.Section sets = w.overrides.natives.get("java.nio.charset.Charset"); String charsets = sets.text.toString().replace("\"$CHARSETS$\"", charsets()); sets.text.setLength(0); sets.text.append(charsets);
+        // properties that describe Java itself, not the machine or the run
+        Overrides.Section system = w.overrides.natives.get("java.lang.System"); StringBuilder values = new StringBuilder();
+        for (String n : new TreeSet<>(System.getProperties().stringPropertyNames())) if (n.matches("java\\.(class\\.version|runtime\\..*|specification\\..*|vendor.*|version.*|vm\\.(info|name|specification\\..*|vendor|version))|jdk\\.debug|sun\\.(io\\.unicode\\.encoding|java\\.launcher|management\\.compiler)")) values.append(n).append('=').append(n.equals("java.vm.info") ? "mixed mode, sharing" : System.getProperty(n)).append('\n');
+        String filled = system.text.toString().replace("\"$PROPERTIES$\"", Emitter.quote(values.toString())); system.text.setLength(0); system.text.append(filled);
+        List<ClassSymbol> tops = new ArrayList<>();
+        for (JCCompilationUnit u : units) if (own.contains(Path.of(u.sourcefile.getName()).toAbsolutePath().normalize().toString()))
+            for (var d : u.defs) if (d instanceof JCClassDecl c && c.sym != null) { w.user.add(c.sym); tops.add(c.sym); }
+        for (ClassSymbol c : tops) w.tree(c);
+        StringBuilder report = new StringBuilder("{\n");
+        Files.createDirectories(dir);
+        if (userError[0]) { report.append("\"status\":\"source_error\",\"errors\":").append(strings(diagnostics)).append("}\n"); Files.writeString(dir.resolve("report.json"), report); return 2; }
+
+        w.useNamed("java.lang.String"); for (String r : w.overrides.roots) w.useNamed(r); for (String r : keep) w.useNamed(r); if (main != null) { w.useNamed("umig.Program"); w.useNamed(main + "#main(java.lang.String[])"); } w.traced = trace != null; if (w.traced) w.useNamed("umig.Trace");
+        Deque<ClassSymbol> todo = new ArrayDeque<>(tops);
+        while (!todo.isEmpty()) { ClassSymbol c = todo.poll(); w.instantiateUser(c); for (Symbol s : c.members().getSymbols()) if (s instanceof ClassSymbol k) todo.add(k); }
+        w.drain(); long scanned = System.nanoTime(); w.freeze();
+
+        if (!trail.isEmpty()) {
+            Map<String, Integer> packages = new TreeMap<>(); for (ClassSymbol c : w.live) packages.merge(c.packge().fullname.toString(), 1, Integer::sum);
+            System.err.println(packages);
+            for (String t : trail) { int n = 0; for (ClassSymbol c : w.live) if (World.flat(c).startsWith(t) && n++ < 2) System.err.println("TRAIL " + w.trail(c)); }
+        }
+        Map<String, String> files = new LinkedHashMap<>(); int userTypes = 0, jdkTypes = 0;
+        List<ClassSymbol> emitted = w.errors.isEmpty() ? new ArrayList<>(w.live) : List.of();   // rejected: the reasons are complete
+        for (ClassSymbol c : emitted) {
+            if (w.isUser(c)) userTypes++; else jdkTypes++;
+            if (c.owner.kind != Kinds.Kind.PCK) continue;
+            boolean user = w.isUser(c), lib = !user && w.units.get(c) != null && libraries.contains(w.units.get(c).sourcefile.getName());
+            files.put((user ? "src/" : lib ? "lib/" : "jdk/") + World.flat(c).replace('.', '/') + ".cs", e.file(c));
+        }
+        // private members reached across nested classes are only known after emission, so emit twice
+        for (ClassSymbol c : emitted) if (c.owner.kind == Kinds.Kind.PCK) {
+            boolean user = w.isUser(c), lib = !user && w.units.get(c) != null && libraries.contains(w.units.get(c).sourcefile.getName());
+            files.put((user ? "src/" : lib ? "lib/" : "jdk/") + World.flat(c).replace('.', '/') + ".cs", e.file(c));
+        }
+        for (String k : w.sections) if (k.startsWith("native umig.") && !k.equals("native umig.Program")) files.put("jdk/" + k.substring(7) + ".cs", w.overrides.natives.get(k.substring(7)).text.toString());
+        if (main != null) files.put("Program.cs", w.overrides.natives.get("umig.Program").text.toString().replace("$MAIN$", Emitter.ns(main).replace('$', '.')));
+        if (w.errors.isEmpty()) for (var f : files.entrySet()) { Path p = dir.resolve(f.getKey()); Files.createDirectories(p.getParent()); Files.writeString(p, f.getValue()); }
+        if (trace != null) { StringBuilder b = new StringBuilder(); for (String c : w.tracedClasses) b.append("C ").append(c).append('\n'); for (String m : w.tracedMethods) b.append("M ").append(m).append('\n'); Files.writeString(Path.of(trace), b); }
+        int um = 0, jm = 0; for (MethodSymbol m : w.reached) if (w.isUser(m)) um++; else jm++;
+        long lines1 = 0, lines2 = 0; for (var f : files.entrySet()) { long n = f.getValue().lines().count(); if (f.getKey().startsWith("src/")) lines1 += n; else lines2 += n; }
+        report.append("\"status\":").append(json(w.errors.isEmpty() ? "translated" : "rejected")).append(",\n\"errors\":").append(strings(w.errors))
+            .append(",\n\"traps\":{"); boolean first = true;
+        for (var t : w.traps.entrySet()) { report.append(first ? "\n" : ",\n").append(json(t.getKey())).append(":").append(json(t.getValue())); first = false; }
+        report.append("},\n\"files\":").append(strings(files.keySet())).append(",\n\"counts\":{\"user_types\":").append(userTypes).append(",\"user_methods\":").append(um).append(",\"user_lines\":").append(lines1)
+            .append(",\"runtime_types\":").append(jdkTypes).append(",\"runtime_methods\":").append(jm).append(",\"runtime_lines\":").append(lines2).append("},\n\"ms\":{\"scan\":").append((scanned - start) / 1_000_000).append(",\"total\":").append((System.nanoTime() - start) / 1_000_000).append("}\n}\n");
+        Files.writeString(dir.resolve("report.json"), report);
+        return w.errors.isEmpty() ? 0 : 1;
+    }
+    /** A class and its member classes; javac numbers the local ones later. */
+    static void named(JCClassDecl c, Set<String> all) { all.add(World.flat(c.sym)); for (var t : c.defs) if (t instanceof JCClassDecl m && m.sym != null) named(m, all); }
+}

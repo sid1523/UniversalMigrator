@@ -21,7 +21,9 @@ def exprfn(op='add', typ=I, source=C, bounds=None, sem=None):
     return s.FunctionIR('calc',ps,typ,s.Expr(op,typ,tuple(s.Expr('parameter',typ,value=p.name) for p in ps),semantics=sem),source)
 class SemanticTests(unittest.TestCase):
     def test_catalogs(self):
+        from adapter_runtime import get_adapter
         for m in (c,cpp,rust):
+            self.assertIs(get_adapter(m.LANGUAGE), m._adapter)
             m.validate_catalog(); self.assertEqual(m.capabilities()['semantic_ir_version'],'3.0')
     def test_signed_overflow(self):
         f=exprfn()

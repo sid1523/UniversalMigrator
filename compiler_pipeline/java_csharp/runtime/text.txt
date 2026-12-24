@@ -1,0 +1,283 @@
+//@allow java.util.zip.Checksum java.security.NoSuchAlgorithmException java.security.GeneralSecurityException java.security.DigestException java.security.MessageDigest java.security.MessageDigestSpi java.security.ProviderException java.security.Key java.security.KeyException java.security.InvalidKeyException java.security.spec.KeySpec java.security.spec.AlgorithmParameterSpec javax.crypto.SecretKey javax.crypto.spec.SecretKeySpec sun.security.provider.DigestBase sun.security.provider.MD2 sun.security.provider.MD5 sun.security.provider.SHA sun.security.provider.SHA2 sun.security.provider.SHA3 sun.security.provider.SHA5 sun.security.jca.MessageDigestSpi2 java.nio.Buffer java.nio.CharBuffer java.nio.HeapCharBuffer java.nio.HeapCharBufferR java.nio.StringCharBuffer java.nio.ByteBuffer java.nio.HeapByteBuffer java.nio.HeapByteBufferR java.nio.ByteOrder java.nio.BufferMismatch java.nio.BufferOverflowException java.nio.BufferUnderflowException java.nio.ReadOnlyBufferException java.nio.InvalidMarkException java.nio.IntBuffer java.nio.HeapIntBuffer java.nio.HeapIntBufferR java.nio.ByteBufferAsIntBufferB java.nio.ByteBufferAsIntBufferL java.nio.ByteBufferAsIntBufferRB java.nio.ByteBufferAsIntBufferRL java.nio.LongBuffer java.nio.HeapLongBuffer java.nio.HeapLongBufferR java.nio.ByteBufferAsLongBufferB java.nio.ByteBufferAsLongBufferL java.nio.ByteBufferAsLongBufferRB java.nio.ByteBufferAsLongBufferRL java.nio.ShortBuffer java.nio.HeapShortBuffer java.nio.HeapShortBufferR java.nio.ByteBufferAsShortBufferB java.nio.ByteBufferAsShortBufferL java.nio.ByteBufferAsShortBufferRB java.nio.ByteBufferAsShortBufferRL java.nio.ByteBufferAsCharBufferB java.nio.ByteBufferAsCharBufferL java.nio.ByteBufferAsCharBufferRB java.nio.ByteBufferAsCharBufferRL java.nio.FloatBuffer java.nio.HeapFloatBuffer java.nio.HeapFloatBufferR java.nio.ByteBufferAsFloatBufferB java.nio.ByteBufferAsFloatBufferL java.nio.ByteBufferAsFloatBufferRB java.nio.ByteBufferAsFloatBufferRL java.nio.DoubleBuffer java.nio.HeapDoubleBuffer java.nio.HeapDoubleBufferR java.nio.ByteBufferAsDoubleBufferB java.nio.ByteBufferAsDoubleBufferL java.nio.ByteBufferAsDoubleBufferRB java.nio.ByteBufferAsDoubleBufferRL
+//@drop java.nio.Buffer#<clinit>
+
+//@replace java.nio.Buffer#scope()
+    internal virtual jdk.@internal.misc.ScopedMemoryAccess.Scope scope() => null;
+//@native jdk.internal.misc.ScopedMemoryAccess
+/// <summary>Byte-level access to heap buffers. Offsets are byte offsets into the backing array.</summary>
+public class ScopedMemoryAccess : JavaObject {
+    public abstract class Scope : JavaObject { }
+    static readonly ScopedMemoryAccess one = new ScopedMemoryAccess(); public static ScopedMemoryAccess getScopedMemoryAccess() => one;
+    static System.Array heap(object o) => o as System.Array ?? throw JRT.Trap("direct (off-heap) buffers");
+    public void copyMemory(Scope a, Scope b, object src, long from, object dst, long to, long bytes) => System.Buffer.BlockCopy(heap(src), checked((int)from), heap(dst), checked((int)to), checked((int)bytes));
+    public void copySwapMemory(Scope a, Scope b, object src, long from, object dst, long to, long bytes, long size) {
+        var from8 = new byte[checked((int)bytes)]; System.Buffer.BlockCopy(heap(src), checked((int)from), from8, 0, from8.Length); int k = (int)size; for (int i = 0; i < from8.Length; i += k) System.Array.Reverse(from8, i, k); System.Buffer.BlockCopy(from8, 0, heap(dst), checked((int)to), from8.Length);
+    }
+    public int vectorizedMismatch(Scope a, Scope b, object x, long xo, object y, long yo, int length, int log2) => ~length;   // nothing compared: the caller's own loop does it all
+    static ulong get(object o, long at, int n, bool big) { var b = (byte[])heap(o); ulong r = 0; for (int i = 0; i < n; i++) r = r << 8 | b[at + (big ? i : n - 1 - i)]; return r; }
+    static void put(object o, long at, int n, bool big, ulong v) { var b = (byte[])heap(o); for (int i = 0; i < n; i++) { b[at + (big ? n - 1 - i : i)] = (byte)v; v >>= 8; } }
+    public short getShortUnaligned(Scope s, object o, long at, bool big) => (short)get(o, at, 2, big); public char getCharUnaligned(Scope s, object o, long at, bool big) => (char)get(o, at, 2, big);
+    public int getIntUnaligned(Scope s, object o, long at, bool big) => (int)get(o, at, 4, big); public long getLongUnaligned(Scope s, object o, long at, bool big) => (long)get(o, at, 8, big);
+    public void putShortUnaligned(Scope s, object o, long at, short v, bool big) => put(o, at, 2, big, (ulong)v); public void putCharUnaligned(Scope s, object o, long at, char v, bool big) => put(o, at, 2, big, v);
+    public void putIntUnaligned(Scope s, object o, long at, int v, bool big) => put(o, at, 4, big, (ulong)v); public void putLongUnaligned(Scope s, object o, long at, long v, bool big) => put(o, at, 8, big, (ulong)v);
+}
+// The address of a heap buffer counts elements here, not bytes, so buffers are copied by element.
+//@replace java.nio.IntBuffer#putBuffer(int,java.nio.IntBuffer,int,int) uses java.nio.IntBuffer#get(int) java.nio.IntBuffer#put(int,int)
+    internal virtual void putBuffer(int pos, IntBuffer src, int srcPos, int n) { var t = new int[n]; for (int i = 0; i < n; i++) t[i] = src.get(srcPos + i); for (int i = 0; i < n; i++) put(pos + i, t[i]); }
+//@replace java.nio.LongBuffer#putBuffer(int,java.nio.LongBuffer,int,int) uses java.nio.LongBuffer#get(int) java.nio.LongBuffer#put(int,long)
+    internal virtual void putBuffer(int pos, LongBuffer src, int srcPos, int n) { var t = new long[n]; for (int i = 0; i < n; i++) t[i] = src.get(srcPos + i); for (int i = 0; i < n; i++) put(pos + i, t[i]); }
+//@replace java.nio.ShortBuffer#putBuffer(int,java.nio.ShortBuffer,int,int) uses java.nio.ShortBuffer#get(int) java.nio.ShortBuffer#put(int,short)
+    internal virtual void putBuffer(int pos, ShortBuffer src, int srcPos, int n) { var t = new short[n]; for (int i = 0; i < n; i++) t[i] = src.get(srcPos + i); for (int i = 0; i < n; i++) put(pos + i, t[i]); }
+//@replace java.nio.CharBuffer#putBuffer(int,java.nio.CharBuffer,int,int) uses java.nio.CharBuffer#get(int) java.nio.CharBuffer#put(int,char)
+    internal virtual void putBuffer(int pos, CharBuffer src, int srcPos, int n) { var t = new char[n]; for (int i = 0; i < n; i++) t[i] = src.get(srcPos + i); for (int i = 0; i < n; i++) put(pos + i, t[i]); }
+//@replace java.nio.FloatBuffer#putBuffer(int,java.nio.FloatBuffer,int,int) uses java.nio.FloatBuffer#get(int) java.nio.FloatBuffer#put(int,float)
+    internal virtual void putBuffer(int pos, FloatBuffer src, int srcPos, int n) { var t = new float[n]; for (int i = 0; i < n; i++) t[i] = src.get(srcPos + i); for (int i = 0; i < n; i++) put(pos + i, t[i]); }
+//@replace java.nio.DoubleBuffer#putBuffer(int,java.nio.DoubleBuffer,int,int) uses java.nio.DoubleBuffer#get(int) java.nio.DoubleBuffer#put(int,double)
+    internal virtual void putBuffer(int pos, DoubleBuffer src, int srcPos, int n) { var t = new double[n]; for (int i = 0; i < n; i++) t[i] = src.get(srcPos + i); for (int i = 0; i < n; i++) put(pos + i, t[i]); }
+//@replace java.text.DecimalFormatSymbols#getInstance(java.util.Locale) uses java.text.DecimalFormatSymbols#<init>(java.util.Locale)
+    public static DecimalFormatSymbols getInstance(java.util.Locale l) => new DecimalFormatSymbols(l);
+//@replace java.text.DecimalFormatSymbols#initialize(java.util.Locale) uses java.text.DecimalFormatSymbols#locale umig.English umig.Locales java.text.DecimalFormatSymbols#setZeroDigit(char) java.text.DecimalFormatSymbols#setGroupingSeparator(char) java.text.DecimalFormatSymbols#setDecimalSeparator(char) java.text.DecimalFormatSymbols#setPerMill(char) java.text.DecimalFormatSymbols#setPercent(char) java.text.DecimalFormatSymbols#setDigit(char) java.text.DecimalFormatSymbols#setPatternSeparator(char) java.text.DecimalFormatSymbols#setInfinity(java.lang.String) java.text.DecimalFormatSymbols#setNaN(java.lang.String) java.text.DecimalFormatSymbols#setMinusSign(char) java.text.DecimalFormatSymbols#setMonetaryDecimalSeparator(char) java.text.DecimalFormatSymbols#setMonetaryGroupingSeparator(char) java.text.DecimalFormatSymbols#setExponentSeparator(java.lang.String) java.text.DecimalFormatSymbols#setExponentialSymbol(char) java.text.DecimalFormatSymbols#percentText java.text.DecimalFormatSymbols#minusSignText java.text.DecimalFormatSymbols#perMillText
+    private void initialize(java.util.Locale l) {
+        _locale = l; if (!JRT_English.Is(l)) {
+            var e = JRT_Locales.Row(l, "number symbols"); setDecimalSeparator(e[5][0]); setGroupingSeparator(e[6][0]); setPatternSeparator(e[7][0]); setPercent(JRT_Locales.Visible(e[8], '%')); _percentText = e[8]; setZeroDigit(e[9][0]); setDigit(e[10][0]);
+            setMinusSign(JRT_Locales.Visible(e[11], '-')); _minusSignText = e[11]; setExponentialSymbol(e[12][0]); setExponentSeparator(e[12]); setPerMill(JRT_Locales.Visible(e[13], '\u2030')); _perMillText = e[13]; setInfinity(e[14]); setNaN(e[15]);
+            setMonetaryDecimalSeparator((e[16] == "" ? e[5] : e[16])[0]); setMonetaryGroupingSeparator((e[17] == "" ? e[6] : e[17])[0]); return;
+        }
+        setZeroDigit('0'); setGroupingSeparator(','); setDecimalSeparator('.'); setPerMill('\u2030'); setPercent('%'); setDigit('#'); setPatternSeparator(';');
+        setInfinity("\u221e"); setNaN("NaN"); setMinusSign('-'); setMonetaryDecimalSeparator('.'); setMonetaryGroupingSeparator(','); setExponentSeparator("E"); setExponentialSymbol('E');
+    }
+//@native umig.English uses java.util.Locale#getVariant() java.util.Locale#hasExtensions() java.util.Locale java.util.Locale#getLanguage() java.util.Locale#getCountry()
+/// <summary>English number formats are written here; those of other languages come from a table.</summary>
+public static class JRT_English {
+    public static bool Is(java.util.Locale l) { string g = l.getLanguage(), c = l.getCountry(); return (g == "" || g == "en") && (c == "" || c == "US") && l.getVariant() == "" && !l.hasExtensions(); }
+}
+//@native umig.Locales uses java.util.Locale java.util.Locale#getLanguage() java.util.Locale#getCountry() java.util.Locale#<init>(java.lang.String,java.lang.String,java.lang.String) java.util.Locale#forLanguageTag(java.lang.String) java.util.Locale#getScript() java.util.Locale#hasExtensions()
+/// <summary>The locales of the JDK that made this program and how each writes numbers: name, language, country, variant, tag, the 13 symbols, the patterns for numbers, money and per cent, the currency's code, symbol and digits.</summary>
+public static class JRT_Locales {
+    static readonly System.Collections.Generic.List<string[]> rows = new System.Collections.Generic.List<string[]>(); static readonly System.Collections.Generic.Dictionary<string, string[]> named = new System.Collections.Generic.Dictionary<string, string[]>();
+    static readonly System.Collections.Generic.Dictionary<string, string> orders = new System.Collections.Generic.Dictionary<string, string>();
+    static JRT_Locales() {
+        using (var s = typeof(JRT).Assembly.GetManifestResourceStream("umig/locales.gz")) {
+            if (s == null) throw JRT.Trap("the table of locales is not embedded");
+            using (var r = new System.IO.StreamReader(new System.IO.Compression.GZipStream(s, System.IO.Compression.CompressionMode.Decompress), new System.Text.UTF8Encoding(false)))
+                for (string l; (l = r.ReadLine()) != null;) { var f = l.Split('\t'); if (f[0].StartsWith("!")) orders[f[0]] = f[1]; else { rows.Add(f); named[f[0]] = f; } }
+        }
+    }
+    public static java.util.Locale[] All() => rows.ConvertAll(f => f[0].IndexOf('#') < 0 || f[3] != "" ? new java.util.Locale(f[1], f[2], f[3]) : java.util.Locale.forLanguageTag(f[4])).ToArray();
+    public static java.util.Locale[] Of(string kind) { var all = All(); return System.Array.ConvertAll(orders["!" + kind + "Provider"].Split(','), i => all[int.Parse(i)]); }
+    public static string[] Row(java.util.Locale l, string what) {
+        if (named.TryGetValue(l.ToString(), out var f)) return f;
+        if (!l.hasExtensions() && l.getScript() == "" && l.getVariant() == "" && named.TryGetValue(l.getLanguage(), out f)) { f = (string[])f.Clone(); f[21] = null; return f; }   // an unknown country of a known language
+        throw JRT.Trap(what + " for locale " + l);
+    }
+    public static char Visible(string text, char other) { foreach (char c in text) if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format) return c; return other; }
+}
+//@replace java.util.Locale#getAvailableLocales() uses umig.Locales
+    public static Locale[] getAvailableLocales() => JRT_Locales.All();
+//@replace java.text.NumberFormat#getAvailableLocales() uses umig.Locales
+    public static java.util.Locale[] getAvailableLocales() => JRT_Locales.Of("NumberFormat");
+//@replace java.text.DecimalFormatSymbols#getAvailableLocales() uses umig.Locales
+    public static java.util.Locale[] getAvailableLocales() => JRT_Locales.Of("DecimalFormatSymbols");
+//@replace java.text.DateFormat#getAvailableLocales() uses umig.Locales
+    public static java.util.Locale[] getAvailableLocales() => JRT_Locales.Of("DateFormat");
+//@replace java.text.DateFormatSymbols#getAvailableLocales() uses umig.Locales
+    public static java.util.Locale[] getAvailableLocales() => JRT_Locales.Of("DateFormatSymbols");
+//@replace java.text.NumberFormat#getInstance(java.util.Locale,java.text.NumberFormat.Style,int) uses umig.English umig.Locales java.text.NumberFormat#getMinimumFractionDigits() java.text.NumberFormat#getMaximumFractionDigits() java.text.NumberFormat#setMinimumFractionDigits(int) java.text.DecimalFormat#<init>(java.lang.String,java.text.DecimalFormatSymbols) java.text.DecimalFormatSymbols#<init>(java.util.Locale) java.text.NumberFormat#setMaximumFractionDigits(int) java.text.NumberFormat#setParseIntegerOnly(boolean) java.text.DecimalFormat#setDecimalSeparatorAlwaysShown(boolean)
+    private static NumberFormat getInstance(java.util.Locale l, NumberFormat.Style style, int choice) {
+        if (choice != 0 && choice != 1 && choice != 2 && choice != 4) throw JRT.Trap("compact number formats");
+        if (!JRT_English.Is(l) || choice == 1) {
+            var e = JRT_Locales.Row(l, "number format"); if (choice == 1 && e[21] == null) throw JRT.Trap("currency format for locale " + l);
+            var o = new DecimalFormat(e[18 + choice % 4], new DecimalFormatSymbols(l)); int digits = choice == 1 ? int.Parse(e[23]) : -1;
+            if (choice == 4) { o.setMaximumFractionDigits(0); o.setDecimalSeparatorAlwaysShown(false); o.setParseIntegerOnly(true); }
+            else if (digits >= 0) { int least = o.getMinimumFractionDigits(); o.setMinimumFractionDigits(least == o.getMaximumFractionDigits() ? digits : System.Math.Min(digits, least)); o.setMaximumFractionDigits(digits); }
+            return o;
+        }
+        var f = new DecimalFormat(choice == 2 ? "#,##0%" : choice == 1 ? l.getCountry() == "US" || l.getCountry() == "GB" || l.getCountry() == "CA" || l.getCountry() == "AU" ? "\u00a4#,##0.00" : throw JRT.Trap("currency format for locale " + l) : "#,##0.###", new DecimalFormatSymbols(l)); if (choice == 4) { f.setMaximumFractionDigits(0); f.setDecimalSeparatorAlwaysShown(false); f.setParseIntegerOnly(true); } return f;
+    }
+//@replace java.text.DecimalFormatSymbols#getCurrency()
+    public virtual java.util.Currency getCurrency() => throw JRT.Trap("java.util.Currency of a number format");
+//@replace java.text.DecimalFormatSymbols#initializeCurrency(java.util.Locale) uses umig.English umig.Locales java.text.DecimalFormatSymbols#currencyInitialized java.text.DecimalFormatSymbols#currencySymbol java.text.DecimalFormatSymbols#intlCurrencySymbol java.util.Locale#getCountry()
+    private void initializeCurrency(java.util.Locale l) {
+        if (_currencyInitialized) return; string c = l.getCountry(); if (!JRT_English.Is(l)) { var e = JRT_Locales.Row(l, "currency"); _intlCurrencySymbol = e[21] ?? throw JRT.Trap("currency of " + l); _currencySymbol = e[22]; _currencyInitialized = true; return; }
+        _intlCurrencySymbol = c == "" ? "XXX" : c == "US" ? "USD" : c == "GB" ? "GBP" : c == "CA" ? "CAD" : c == "AU" ? "AUD" : throw JRT.Trap("currency of " + l); _currencySymbol = c == "" ? "\u00a4" : c == "GB" ? "\u00a3" : "$"; _currencyInitialized = true;
+    }
+//@replace java.text.DateFormat#get(int,int,int,java.util.Locale) uses umig.Dates java.text.SimpleDateFormat#<init>(java.lang.String,java.util.Locale) java.util.Locale#getCountry() java.util.Locale#getLanguage() java.lang.IllegalArgumentException#<init>(java.lang.String)
+    private static DateFormat get(int time, int date, int which, java.util.Locale l) {
+        if ((which & 1) == 0) time = -1; else if (time < 0 || time > 3) throw new java.lang.IllegalArgumentException("Illegal time style " + time); if ((which & 2) == 0) date = -1; else if (date < 0 || date > 3) throw new java.lang.IllegalArgumentException("Illegal date style " + date);
+        if (l.getLanguage() != "en" || l.getCountry() != "" && l.getCountry() != "US") return new SimpleDateFormat(JRT_Dates.Pattern(date, time, l), l);
+        string t = time < 0 ? "" : new[] { "h:mm:ss a zzzz", "h:mm:ss a z", "h:mm:ss a", "h:mm a" }[time], d = date < 0 ? "" : new[] { "EEEE, MMMM d, y", "MMMM d, y", "MMM d, y", "M/d/yy" }[date];
+        return new SimpleDateFormat(time < 0 ? d : date < 0 ? t : d + (date < 2 ? " 'at' " : ", ") + t, l);
+    }
+//@allow java.util.PropertyResourceBundle java.util.ListResourceBundle sun.util.ResourceBundleEnumeration
+//@native java.util.ResourceBundle uses java.util.PropertyResourceBundle#<init>(java.io.Reader) java.io.StringReader#<init>(java.lang.String) java.util.MissingResourceException#<init>(java.lang.String,java.lang.String,java.lang.String) java.util.Locale#getDefault() java.util.Locale#getLanguage() java.util.Locale#getCountry() java.util.Locale#getVariant() java.util.Locale#getScript() java.util.Locale#toString() java.util.Locale#<init>(java.lang.String,java.lang.String,java.lang.String) java.util.Locale#ROOT java.util.HashSet#<init>() java.util.Set#add(java.lang.Object) java.util.Set#addAll(java.util.Collection) java.util.Set#contains(java.lang.Object) java.util.Enumeration#hasMoreElements() java.util.Enumeration#nextElement() java.lang.Class#newInstance() java.lang.ClassLoader java.lang.ClassNotFoundException
+/// <summary>Bundles from .properties resources and from classes, found by Java's default rules. A caller's own Control is not supported.</summary>
+public abstract class ResourceBundle : JavaObject {
+    static readonly System.Collections.Generic.Dictionary<string, ResourceBundle> cache = new System.Collections.Generic.Dictionary<string, ResourceBundle>();
+    public ResourceBundle parent; string bundle; Locale locale; Set names;
+    public abstract object handleGetObject(string k); public abstract Enumeration getKeys(); public virtual void setParent(ResourceBundle p) => parent = p; public virtual Locale getLocale() => locale; public virtual string getBaseBundleName() => bundle;
+    public string getString(string k) => (string)getObject(k); public string[] getStringArray(string k) => (string[])getObject(k);
+    public object getObject(string k) {
+        object o = handleGetObject(k) ?? parent?.getObject(k); if (o != null) return o; string c = JRT.javaName(GetType()); throw new MissingResourceException("Can't find resource for bundle " + c + ", key " + k, c, k);
+    }
+    public virtual bool containsKey(string k) => handleKeySet().contains(JRT.nonNull(k)) || parent != null && parent.containsKey(k);
+    public virtual Set keySet() { var r = new HashSet(); r.addAll(handleKeySet()); if (parent != null) r.addAll(parent.keySet()); return r; }
+    public virtual Set handleKeySet() { lock (this) { if (names == null) { var r = new HashSet(); for (var e = getKeys(); e.hasMoreElements();) { string k = (string)e.nextElement(); if (handleGetObject(k) != null) r.add(k); } names = r; } return names; } }
+    public static void clearCache() { lock (cache) cache.Clear(); } public static void clearCache(java.lang.ClassLoader l) { JRT.nonNull(l); clearCache(); }
+    public static ResourceBundle getBundle(string b) => getBundle(b, Locale.getDefault());
+    public static ResourceBundle getBundle(string b, Locale l, java.lang.ClassLoader from) { JRT.nonNull(from); return getBundle(b, l); }
+    public static ResourceBundle getBundle(string b, Locale l) {
+        JRT.nonNull(b); JRT.nonNull(l);
+        lock (cache) { var r = find(b, l); if (r == null || r.locale == Locale.ROOT && !l.Equals(Locale.ROOT)) { var d = Locale.getDefault(); if (!d.Equals(l)) r = find(b, d) ?? r; } return r ?? throw new MissingResourceException("Can't find bundle for base name " + b + ", locale " + l, b + "_" + l, ""); }
+    }
+    static ResourceBundle find(string b, Locale l) {
+        string g = l.getLanguage(), c = l.getCountry(), v = l.getVariant(); if (l.getScript() != "" || g == "zh" || g == "no" || g == "nb" || g == "nn" || v.IndexOf('_') >= 0) throw JRT.Trap("resource bundles for locale " + l);
+        ResourceBundle r = open(b, b, Locale.ROOT, null); string n = b + "_" + g;
+        if (g != "") r = open(b, n, new Locale(g, "", ""), r) ?? r; n += "_" + c; if (c != "") r = open(b, n, new Locale(g, c, ""), r) ?? r; if (v != "") r = open(b, n + "_" + v, l, r) ?? r; return r;
+    }
+    static ResourceBundle open(string b, string n, Locale l, ResourceBundle above) {
+        if (cache.TryGetValue(n, out var r)) return r; java.lang.Class k = null; try { k = java.lang.Class.forName(n); } catch (java.lang.ClassNotFoundException) { }
+        if (k != null) r = k.newInstance() as ResourceBundle ?? throw new java.lang.ClassCastException(k.getName() + " cannot be cast to ResourceBundle");
+        else using (var s = typeof(JRT).Assembly.GetManifestResourceStream(n.Replace('.', '/') + ".properties")) {
+            if (s == null) return null; var m = new System.IO.MemoryStream(); s.CopyTo(m); string text; try { text = new System.Text.UTF8Encoding(false, true).GetString(m.ToArray()); } catch (System.Text.DecoderFallbackException) { text = System.Text.Encoding.GetEncoding(28591).GetString(m.ToArray()); }
+            r = new PropertyResourceBundle(new java.io.StringReader(text));
+        }
+        r.bundle = b; r.locale = l; if (above != null) r.setParent(above); return cache[n] = r;
+    }
+}
+//@replace java.text.DecimalFormat#<init>() uses java.text.DecimalFormat#<init>(java.lang.String)
+    public DecimalFormat() : this("#,##0.###") { }
+//@native java.security.SecureRandom uses java.util.Random java.util.Random#<init>(long) java.util.Random#next(int) java.util.Random#nextBytes(byte[]) java.util.Random#setSeed(long)
+/// <summary>Random numbers from the operating system.</summary>
+public class SecureRandom : java.util.Random {
+    static readonly System.Security.Cryptography.RandomNumberGenerator g = System.Security.Cryptography.RandomNumberGenerator.Create();
+    public override string ToString() => throw JRT.Trap("java.security.SecureRandom#toString()"); public SecureRandom() : base(0L) { } public SecureRandom(sbyte[] seed) : base(0L) { } public override void setSeed(long s) { }
+    public override void nextBytes(sbyte[] b) => g.GetBytes((byte[])(object)b); public override int next(int bits) { var b = new byte[4]; g.GetBytes(b); return (int)(System.BitConverter.ToUInt32(b, 0) >> (32 - bits)); }
+    public static SecureRandom getInstanceStrong() => new SecureRandom();
+    public string getAlgorithm() => "Windows-PRNG";
+}
+//@drop java.security.MessageDigest#<clinit>
+//@drop javax.crypto.spec.SecretKeySpec#<clinit>
+//@const java.security.MessageDigest#skipDebug true
+//@replace java.security.MessageDigest#getInstance(java.lang.String) uses java.security.NoSuchAlgorithmException#<init>(java.lang.String) java.security.MessageDigest$Delegate#of(java.security.MessageDigestSpi,java.lang.String,java.security.Provider) sun.security.provider.MD2#<init>() sun.security.provider.MD5#<init>() sun.security.provider.SHA#<init>() sun.security.provider.SHA2$SHA224#<init>() sun.security.provider.SHA2$SHA256#<init>() sun.security.provider.SHA5$SHA384#<init>() sun.security.provider.SHA5$SHA512#<init>() sun.security.provider.SHA5$SHA512_224#<init>() sun.security.provider.SHA5$SHA512_256#<init>() sun.security.provider.SHA3$SHA224#<init>() sun.security.provider.SHA3$SHA256#<init>() sun.security.provider.SHA3$SHA384#<init>() sun.security.provider.SHA3$SHA512#<init>()
+    public static MessageDigest getInstance(string n) {
+        MessageDigestSpi s;
+        switch (JRT.nonNull(n).ToUpperInvariant()) {
+            case "SHA": case "SHA1": s = new sun.security.provider.SHA(); break;
+            case "MD2": s = new sun.security.provider.MD2(); break;
+            case "MD5": s = new sun.security.provider.MD5(); break;
+            case "SHA-1": s = new sun.security.provider.SHA(); break;
+            case "SHA-224": s = new sun.security.provider.SHA2.SHA224(); break;
+            case "SHA-256": s = new sun.security.provider.SHA2.SHA256(); break;
+            case "SHA-384": s = new sun.security.provider.SHA5.SHA384(); break;
+            case "SHA-512": s = new sun.security.provider.SHA5.SHA512(); break;
+            case "SHA-512/224": s = new sun.security.provider.SHA5.SHA512_224(); break;
+            case "SHA-512/256": s = new sun.security.provider.SHA5.SHA512_256(); break;
+            case "SHA3-224": s = new sun.security.provider.SHA3.SHA224(); break;
+            case "SHA3-256": s = new sun.security.provider.SHA3.SHA256(); break;
+            case "SHA3-384": s = new sun.security.provider.SHA3.SHA384(); break;
+            case "SHA3-512": s = new sun.security.provider.SHA3.SHA512(); break;
+            default: throw new NoSuchAlgorithmException(n + " MessageDigest not available");
+        }
+        return MessageDigest.Delegate.of(s, n, null);
+    }
+//@replace sun.security.provider.MD5#implCompress0(byte[],int)
+    private void implCompress0(sbyte[] b, int o) {   // the JDK reads words through a VarHandle
+        int a = _state[0], c1 = _state[1], c2 = _state[2], c3 = _state[3]; var x = new int[16]; ByteArrayAccess.b2iLittle(b, o, x, 0, 64);
+        for (int i = 0; i < 64; i++) {
+            int f, g; if (i < 16) { f = c1 & c2 | ~c1 & c3; g = i; } else if (i < 32) { f = c1 & c3 | c2 & ~c3; g = 5 * i + 1 & 15; } else if (i < 48) { f = c1 ^ c2 ^ c3; g = 3 * i + 5 & 15; } else { f = c2 ^ (c1 | ~c3); g = 7 * i & 15; }
+            uint t = unchecked((uint)(a + f + x[g] + (int)(uint)(long)System.Math.Floor(System.Math.Abs(System.Math.Sin(i + 1)) * 4294967296.0))); int s = Turns[(i >> 4) * 4 + (i & 3)]; a = c3; c3 = c2; c2 = c1; c1 = unchecked(c1 + (int)(t << s | t >> 32 - s));
+        }
+        unchecked { _state[0] += a; _state[1] += c1; _state[2] += c2; _state[3] += c3; }
+    }
+    static readonly int[] Turns = { 7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21 };
+//@replace java.security.MessageDigest$Delegate$CloneableDelegate#<init>(java.security.MessageDigestSpi,java.lang.String,java.security.Provider) uses java.security.MessageDigest$Delegate#<init>(java.security.MessageDigestSpi,java.lang.String,java.security.Provider)
+            internal CloneableDelegate(MessageDigestSpi s, string n, Provider p) : base(s, n, p) { }
+//@replace java.security.MessageDigest$Delegate#of(java.security.MessageDigestSpi,java.lang.String,java.security.Provider) uses java.security.MessageDigest$Delegate$CloneableDelegate#<init>(java.security.MessageDigestSpi,java.lang.String,java.security.Provider)
+    public static MessageDigest.Delegate of(MessageDigestSpi s, string n, Provider p) => new MessageDigest.Delegate.CloneableDelegate(s, n, p);
+//@native sun.security.provider.ByteArrayAccess
+/// <summary>Words to bytes and back, in both byte orders.</summary>
+public static class ByteArrayAccess {
+    static uint r(sbyte[] b, int i, bool big) => big ? (uint)(byte)b[i] << 24 | (uint)(byte)b[i + 1] << 16 | (uint)(byte)b[i + 2] << 8 | (byte)b[i + 3] : (uint)(byte)b[i + 3] << 24 | (uint)(byte)b[i + 2] << 16 | (uint)(byte)b[i + 1] << 8 | (byte)b[i];
+    static ulong q(sbyte[] b, int i, bool big) => big ? (ulong)r(b, i, true) << 32 | r(b, i + 4, true) : (ulong)r(b, i + 4, false) << 32 | r(b, i, false);
+    static void w(uint v, sbyte[] b, int i, bool big) { for (int k = 0; k < 4; k++) b[i + k] = (sbyte)(byte)(v >> (big ? 24 - 8 * k : 8 * k)); }
+    static void w(ulong v, sbyte[] b, int i, int n, bool big) { for (int k = 0; k < n; k++) b[i + k] = (sbyte)(byte)(v >> (big ? 56 - 8 * k : 8 * k)); }
+    public static void b2iLittle(sbyte[] a, int i, int[] o, int j, int n) { for (n += i; i < n; i += 4) o[j++] = (int)r(a, i, false); } public static void b2iLittle64(sbyte[] a, int i, int[] o) => b2iLittle(a, i, o, 0, 64);
+    public static void b2iBig(sbyte[] a, int i, int[] o, int j, int n) { for (n += i; i < n; i += 4) o[j++] = (int)r(a, i, true); } public static void b2iBig64(sbyte[] a, int i, int[] o) => b2iBig(a, i, o, 0, 64);
+    public static void i2bLittle(int[] a, int i, sbyte[] o, int j, int n) { for (n += j; j < n; j += 4) w((uint)a[i++], o, j, false); } public static void i2bLittle4(int v, sbyte[] o, int j) => w((uint)v, o, j, false);
+    public static void i2bBig(int[] a, int i, sbyte[] o, int j, int n) { for (n += j; j < n; j += 4) w((uint)a[i++], o, j, true); } public static void i2bBig4(int v, sbyte[] o, int j) => w((uint)v, o, j, true);
+    public static void b2lBig(sbyte[] a, int i, long[] o, int j, int n) { for (n += i; i < n; i += 8) o[j++] = (long)q(a, i, true); } public static void b2lBig128(sbyte[] a, int i, long[] o) => b2lBig(a, i, o, 0, 128);
+    public static void b2lLittle(sbyte[] a, int i, long[] o, int j, int n) { for (n += i; i < n; i += 8) o[j++] = (long)q(a, i, false); }
+    public static void l2bBig(long[] a, int i, sbyte[] o, int j, int n) { for (n += j; j < n; j += 8) w((ulong)a[i++], o, j, System.Math.Min(8, n - j), true); } public static void l2bLittle(long[] a, int i, sbyte[] o, int j, int n) { for (n += j; j < n; j += 8) w((ulong)a[i++], o, j, System.Math.Min(8, n - j), false); }
+}
+//@native javax.crypto.Mac uses java.security.MessageDigest#getInstance(java.lang.String) java.security.MessageDigest#update(byte[]) java.security.MessageDigest#update(byte[],int,int) java.security.MessageDigest#digest() java.security.MessageDigest#digest(byte[]) java.security.MessageDigest#reset() java.security.Key#getEncoded() java.security.InvalidKeyException#<init>(java.lang.String) java.security.NoSuchAlgorithmException#<init>(java.lang.String) java.lang.IllegalStateException#<init>(java.lang.String) java.nio.Buffer#remaining() java.nio.ByteBuffer#get(byte[])
+/// <summary>HMAC (RFC 2104) over the translated digests.</summary>
+public class Mac : JavaObject {
+    readonly string name; readonly java.security.MessageDigest d; readonly int block; sbyte[] inner, outer;
+    Mac(string n, string digest, int block) { name = n; d = java.security.MessageDigest.getInstance(digest); this.block = block; }
+    public static Mac getInstance(string n) {
+        switch (JRT.nonNull(n).ToUpperInvariant()) {
+            case "HMACMD5": return new Mac(n, "MD5", 64); case "HMACSHA1": return new Mac(n, "SHA-1", 64); case "HMACSHA224": return new Mac(n, "SHA-224", 64); case "HMACSHA256": return new Mac(n, "SHA-256", 64);
+            case "HMACSHA384": return new Mac(n, "SHA-384", 128); case "HMACSHA512": return new Mac(n, "SHA-512", 128); case "HMACSHA512/224": return new Mac(n, "SHA-512/224", 128); case "HMACSHA512/256": return new Mac(n, "SHA-512/256", 128);
+            case "HMACSHA3-224": return new Mac(n, "SHA3-224", 144); case "HMACSHA3-256": return new Mac(n, "SHA3-256", 136); case "HMACSHA3-384": return new Mac(n, "SHA3-384", 104); case "HMACSHA3-512": return new Mac(n, "SHA3-512", 72);
+        }
+        if (n.StartsWith("PBE", System.StringComparison.OrdinalIgnoreCase) || n.StartsWith("HmacPBE", System.StringComparison.OrdinalIgnoreCase) || n.StartsWith("Ssl", System.StringComparison.OrdinalIgnoreCase)) throw JRT.Trap("Mac " + n); throw new java.security.NoSuchAlgorithmException("Algorithm " + n + " not available");
+    }
+    public void init(java.security.Key k) {
+        var e = k?.getEncoded(); if (e == null) throw new java.security.InvalidKeyException("Missing key data"); if (e.Length > block) { d.reset(); e = d.digest(e); }
+        inner = new sbyte[block]; outer = new sbyte[block]; for (int i = 0; i < block; i++) { int v = i < e.Length ? e[i] : 0; inner[i] = (sbyte)(v ^ 0x36); outer[i] = (sbyte)(v ^ 0x5c); } reset();
+    }
+    void ready() { if (inner == null) throw new java.lang.IllegalStateException("MAC not initialized"); }
+    public void reset() { ready(); d.reset(); d.update(inner); } public void update(sbyte b) { ready(); d.update(new[] { b }); } public void update(sbyte[] b) { ready(); if (b != null) d.update(b); } public void update(sbyte[] b, int off, int n) { ready(); if (b != null) d.update(b, off, n); }
+    public void update(java.nio.ByteBuffer b) { ready(); var a = new sbyte[b.remaining()]; b.get(a); d.update(a); }
+    public sbyte[] doFinal() { ready(); var r = d.digest(); d.update(outer); r = d.digest(r); d.update(inner); return r; } public sbyte[] doFinal(sbyte[] b) { update(b); return doFinal(); }
+    public string getAlgorithm() => name; public int getMacLength() { ready(); switch (name.ToUpperInvariant()) { case "HMACMD5": return 16; case "HMACSHA1": return 20; default: return int.Parse(name.Substring(name.Length - 3)) / 8; } }
+}
+//@add java.nio.ByteBuffer
+    /// <summary>Memory given out as "direct". It is ordinary memory here; buffers over it behave as Java's direct buffers do.</summary>
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<sbyte[], object> direct = new System.Runtime.CompilerServices.ConditionalWeakTable<sbyte[], object>();
+    internal bool Direct => direct.TryGetValue(hb, out _);
+//@replace java.nio.ByteBuffer#allocateDirect(int) uses java.nio.ByteBuffer#allocate(int)
+    public static ByteBuffer allocateDirect(int n) { var b = allocate(n); direct.Add(b.hb, null); return b; }
+//@replace java.nio.HeapByteBuffer#isDirect() uses java.nio.Buffer#isDirect()
+    public override bool isDirect() => Direct;
+//@replace java.nio.ByteBuffer#hasArray() uses java.nio.Buffer#hasArray() java.nio.Buffer#isReadOnly()
+    public override bool hasArray() => !Direct && !isReadOnly();
+//@replace java.nio.ByteBuffer#array() uses java.nio.Buffer#isReadOnly() java.lang.UnsupportedOperationException#<init>() java.nio.ReadOnlyBufferException#<init>()
+    public sbyte[] array() => Direct ? throw new java.lang.UnsupportedOperationException() : isReadOnly() ? throw new ReadOnlyBufferException() : hb;
+//@replace java.nio.ByteBuffer#arrayOffset() uses java.nio.Buffer#arrayOffset() java.nio.Buffer#isReadOnly() java.lang.UnsupportedOperationException#<init>() java.nio.ReadOnlyBufferException#<init>()
+    public override int arrayOffset() => Direct ? throw new java.lang.UnsupportedOperationException() : isReadOnly() ? throw new ReadOnlyBufferException() : offset;
+//@replace java.nio.ByteBuffer#toString() uses java.nio.Buffer#position() java.nio.Buffer#limit() java.nio.Buffer#capacity() java.nio.Buffer#isReadOnly()
+    public override string ToString() => "java.nio." + (Direct ? "Direct" : "Heap") + "ByteBuffer" + (isReadOnly() ? "R" : "") + "[pos=" + position() + " lim=" + limit() + " cap=" + capacity() + "]";
+//@replace java.nio.ShortBuffer#toString() uses java.nio.Buffer#position() java.nio.Buffer#limit() java.nio.Buffer#capacity() java.nio.Buffer#isDirect() java.lang.Class#getName()
+    public override string ToString() { string n = java.lang.Class.of(GetType()).getName(); if (isDirect()) n = n.Replace("ByteBufferAs", "Direct").Replace("BufferB", "BufferS").Replace("BufferL", "BufferU").Replace("BufferRB", "BufferRS").Replace("BufferRL", "BufferRU"); return n + "[pos=" + position() + " lim=" + limit() + " cap=" + capacity() + "]"; }   // Java has classes of its own for direct memory
+//@replace java.nio.IntBuffer#toString() uses java.nio.Buffer#position() java.nio.Buffer#limit() java.nio.Buffer#capacity() java.nio.Buffer#isDirect() java.lang.Class#getName()
+    public override string ToString() { string n = java.lang.Class.of(GetType()).getName(); if (isDirect()) n = n.Replace("ByteBufferAs", "Direct").Replace("BufferB", "BufferS").Replace("BufferL", "BufferU").Replace("BufferRB", "BufferRS").Replace("BufferRL", "BufferRU"); return n + "[pos=" + position() + " lim=" + limit() + " cap=" + capacity() + "]"; }   // Java has classes of its own for direct memory
+//@replace java.nio.LongBuffer#toString() uses java.nio.Buffer#position() java.nio.Buffer#limit() java.nio.Buffer#capacity() java.nio.Buffer#isDirect() java.lang.Class#getName()
+    public override string ToString() { string n = java.lang.Class.of(GetType()).getName(); if (isDirect()) n = n.Replace("ByteBufferAs", "Direct").Replace("BufferB", "BufferS").Replace("BufferL", "BufferU").Replace("BufferRB", "BufferRS").Replace("BufferRL", "BufferRU"); return n + "[pos=" + position() + " lim=" + limit() + " cap=" + capacity() + "]"; }   // Java has classes of its own for direct memory
+//@replace java.nio.FloatBuffer#toString() uses java.nio.Buffer#position() java.nio.Buffer#limit() java.nio.Buffer#capacity() java.nio.Buffer#isDirect() java.lang.Class#getName()
+    public override string ToString() { string n = java.lang.Class.of(GetType()).getName(); if (isDirect()) n = n.Replace("ByteBufferAs", "Direct").Replace("BufferB", "BufferS").Replace("BufferL", "BufferU").Replace("BufferRB", "BufferRS").Replace("BufferRL", "BufferRU"); return n + "[pos=" + position() + " lim=" + limit() + " cap=" + capacity() + "]"; }   // Java has classes of its own for direct memory
+//@replace java.nio.DoubleBuffer#toString() uses java.nio.Buffer#position() java.nio.Buffer#limit() java.nio.Buffer#capacity() java.nio.Buffer#isDirect() java.lang.Class#getName()
+    public override string ToString() { string n = java.lang.Class.of(GetType()).getName(); if (isDirect()) n = n.Replace("ByteBufferAs", "Direct").Replace("BufferB", "BufferS").Replace("BufferL", "BufferU").Replace("BufferRB", "BufferRS").Replace("BufferRL", "BufferRU"); return n + "[pos=" + position() + " lim=" + limit() + " cap=" + capacity() + "]"; }   // Java has classes of its own for direct memory
+//@native java.util.zip.CRC32 uses java.util.zip.Checksum java.nio.Buffer#remaining() java.nio.ByteBuffer#get(byte[]) java.lang.ArrayIndexOutOfBoundsException#<init>()
+/// <summary>CRC-32 as in zip files.</summary>
+public class CRC32 : JavaObject, Checksum {
+    static readonly uint[] table = make(); static uint[] make() { var t = new uint[256]; for (uint i = 0; i < 256; i++) { uint c = i; for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xEDB88320 ^ c >> 1 : c >> 1; t[i] = c; } return t; }
+    uint v; public virtual void update(int b) { uint c = ~v; v = ~(table[(c ^ (uint)b) & 255] ^ c >> 8); } public virtual void update(sbyte[] b) => update(b, 0, b.Length);
+    public virtual void update(sbyte[] b, int off, int n) { JRT.nonNull(b); if (off < 0 || n < 0 || off > b.Length - n) throw new java.lang.ArrayIndexOutOfBoundsException(); uint c = ~v; for (int e = off + n; off < e; off++) c = table[(c ^ (uint)b[off]) & 255] ^ c >> 8; v = ~c; }
+    public virtual void update(java.nio.ByteBuffer b) { var a = new sbyte[b.remaining()]; b.get(a); update(a, 0, a.Length); } public virtual long getValue() => v; public virtual void reset() => v = 0;
+}
+//@native java.util.zip.CRC32C uses java.util.zip.Checksum java.nio.Buffer#remaining() java.nio.ByteBuffer#get(byte[]) java.lang.ArrayIndexOutOfBoundsException#<init>()
+/// <summary>CRC-32C (Castagnoli).</summary>
+public class CRC32C : JavaObject, Checksum {
+    static readonly uint[] table = make(); static uint[] make() { var t = new uint[256]; for (uint i = 0; i < 256; i++) { uint c = i; for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0x82F63B78 ^ c >> 1 : c >> 1; t[i] = c; } return t; }
+    uint v; public virtual void update(int b) { uint c = ~v; v = ~(table[(c ^ (uint)b) & 255] ^ c >> 8); } public virtual void update(sbyte[] b) => update(b, 0, b.Length);
+    public virtual void update(sbyte[] b, int off, int n) { JRT.nonNull(b); if (off < 0 || n < 0 || off > b.Length - n) throw new java.lang.ArrayIndexOutOfBoundsException(); uint c = ~v; for (int e = off + n; off < e; off++) c = table[(c ^ (uint)b[off]) & 255] ^ c >> 8; v = ~c; }
+    public virtual void update(java.nio.ByteBuffer b) { var a = new sbyte[b.remaining()]; b.get(a); update(a, 0, a.Length); } public virtual long getValue() => v; public virtual void reset() => v = 0;
+}
+//@native java.util.zip.Adler32 uses java.util.zip.Checksum java.nio.Buffer#remaining() java.nio.ByteBuffer#get(byte[]) java.lang.ArrayIndexOutOfBoundsException#<init>()
+/// <summary>The Adler-32 checksum.</summary>
+public class Adler32 : JavaObject, Checksum {
+    uint a = 1, b2; public virtual void update(int b) { a = (a + (uint)(b & 255)) % 65521; b2 = (b2 + a) % 65521; } public virtual void update(sbyte[] b) => update(b, 0, b.Length);
+    public virtual void update(sbyte[] b, int off, int n) { JRT.nonNull(b); if (off < 0 || n < 0 || off > b.Length - n) throw new java.lang.ArrayIndexOutOfBoundsException(); for (int e = off + n; off < e; off++) update((int)b[off]); }
+    public virtual void update(java.nio.ByteBuffer b) { var x = new sbyte[b.remaining()]; b.get(x); update(x, 0, x.Length); } public virtual long getValue() => b2 << 16 | a; public virtual void reset() { a = 1; b2 = 0; }
+}

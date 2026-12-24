@@ -2,6 +2,7 @@ import itertools, pathlib, shutil, tempfile, unittest
 from dataclasses import replace
 from test_migrator import NATIVE_ABI
 import semantic_core as s
+from compiler_pipeline.native_tools import sanitizer_libraries
 import rust_adapter as rust
 C=s.SemanticProfile('c', abi=NATIVE_ABI); CPP=s.SemanticProfile('cpp', abi=NATIVE_ABI); R=s.SemanticProfile('rust',rust_overflow_checks=True,rust_panic='unwind')
 I=s.IntegerType(32,True)
@@ -87,7 +88,7 @@ class NativeScalarSemanticsTests(unittest.TestCase):
                 flags=['-std=c17' if target==C else '-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=undefined']
                 tool, evidence=s.native_verification_tool(target.language,flags,timeout=30)
                 if tool is None: self.skipTest('no working UBSan toolchain: '+repr(evidence))
-                r=s._run([tool,*flags,str(p),'-o',exe],timeout=30)
+                r=s._run([tool,*flags,str(p),*sanitizer_libraries(tool,flags),'-o',exe],timeout=30)
                 self.assertEqual(r['returncode'],0,r['stderr'].decode()); run=s._run([exe]); self.assertEqual(run['returncode'],0,run['stderr'].decode()); self.assertEqual(run['stdout'].decode().splitlines(),expected)
     @unittest.skipUnless(shutil.which('rustc'),'rustc unavailable')
     def test_rust_compiler_frontend(self):

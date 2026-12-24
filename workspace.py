@@ -45,6 +45,29 @@ def package_initializers(module, paths):
             yield candidate
 
 
+def _package_exports(unit):
+    """Recognize a pure re-export package with a complete literal __all__."""
+    if unit.funcs or unit.guarded_main is not None or not unit.imports:
+        return None
+    fields = {}
+    for statement in unit.main:
+        if statement[0] != 'set' or statement[2] is not None or statement[1] in fields:
+            return None
+        _, name, _, value = statement
+        if name in unit.imports:
+            return None
+        if name == '__all__' and value[0] == 'list' and all(v[:2] == ('literal', 'str') for v in value[1]):
+            fields[name] = [v[2] for v in value[1]]
+        elif name == '__version__' and value[:2] == ('literal', 'str'):
+            fields[name] = value[2]
+        else:
+            return None
+    names = fields.get('__all__', [])
+    if sorted(names) != sorted(unit.imports):
+        return None
+    return fields
+
+
 class UnitParser(BraceParser):
     def rust_use(self):
         require(not self.rust_member_public, 'public Rust re-exports require package API resolution')
@@ -220,6 +243,9 @@ def read_unit(path, lang, *, label=None, root=None, headers=None, include_dirs=(
         text = raw.decode('utf-8-sig')
         if lang == 'python':
             unit = RichParser(text, program_name=path.name).program()
+            if path.name == '__init__.py' and (exports := _package_exports(unit)):
+                unit.package_metadata = exports
+                unit.main = []
         elif lang == 'csharp':
             unit = CSharpParser(text, workspace=True).program()
         else:
@@ -411,6 +437,9 @@ def _migrate_workspace(root, data, output, target, source_lang, optimize_ir, *, 
         optimize_typed(ir)
     code = RichEmit(target).render(ir).encode('utf-8')
     metadata = {'format': 'workspace-v1', 'entry': entry, 'languages': languages}
+    if package := getattr(programs[entry], 'package_metadata', None):
+        metadata['package'] = package
+        metadata['exports'] = {alias: ir.maps[entry][alias] for alias in package['__all__']}
     preprocessor = {name: unit.preprocessor_evidence for name, unit in programs.items()
                     if getattr(unit, 'preprocessor_evidence', None)}
     if preprocessor:

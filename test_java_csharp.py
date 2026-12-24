@@ -1,0 +1,185 @@
+"""Java to C#: the same programs on the JVM and as generated C# must behave the same."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+if sys.platform != 'win32':
+    raise unittest.SkipTest('this language pair is checked on Windows only')
+
+from compiler_pipeline import java_csharp
+from compiler_pipeline.java_csharp import JavaCSharpError
+from compiler_pipeline.java_csharp.cli import differential, main as cli
+from compiler_pipeline.java_csharp.generate import program
+
+try:
+    java_csharp.toolchain()
+except JavaCSharpError as error:
+    raise unittest.SkipTest(str(error)) from error
+if java_csharp.csc() is None:
+    raise unittest.SkipTest('no Roslyn csc compiler')
+
+CONFORMANCE = Path(java_csharp.__file__).parent / 'conformance'
+
+
+class JavaCSharp(unittest.TestCase):
+    def setUp(self):
+        self._temporary = TemporaryDirectory()
+        self.root = Path(self._temporary.name)
+        self.addCleanup(self._temporary.cleanup)
+
+    def write(self, name, text):
+        path = self.root / name
+        path.write_text(text, encoding='utf-8')
+        return path
+
+    def test_a_test_program_that_stops_printing_is_ended(self):
+        from compiler_pipeline.java_csharp.suite import _watched
+
+        code, output, _, silent = _watched([sys.executable, '-c', 'import time; print("PASS a#b", flush=True); time.sleep(60)'], None, 3)
+        self.assertEqual((code, output.split()), (None, ['PASS', 'a#b']))
+        code, output, errors, silent = _watched([sys.executable, '-c', 'import sys, time; time.sleep(1); print("x", flush=True); sys.exit("why")'], None, 30)
+        self.assertEqual((code, output.strip(), errors.strip()), (1, 'x', 'why'))
+        self.assertGreater(silent, 0.5)
+
+    def test_conformance_programs_agree_call_by_call(self):
+        names = sorted(p.stem for p in CONFORMANCE.glob('*.java') if p.stem != 'Runner')
+        self.assertEqual(len(names), 37)
+        result = java_csharp.compare(sorted(CONFORMANCE.glob('*.java')), self.root / 'out', main='Runner', runs=[{'args': [n]} for n in names])
+        self.assertEqual({n: r['output'] for n, r in zip(names, result['runs'])}, dict.fromkeys(names, 'match'), [r for r in result['runs'] if r['output'] != 'match'])
+        self.assertEqual({r['java_exit'] for r in result['runs']}, {0})   # two programs that fail alike would match as well
+        self.assertEqual([k for k, f in result['functions'].items() if f['status'] == 'mismatch'], [])
+        self.assertGreaterEqual(sum(f['status'] == 'tested-only' for f in result['functions'].values()), 120)
+
+    def test_an_object_stream_of_a_class_written_by_hand_stops_by_name(self):
+        source = self.write('Held.java', 'import java.io.*; public class Held { public static void main(String[] a) throws IOException { try { new ObjectOutputStream(new ByteArrayOutputStream()).writeObject(new IllegalStateException("x")); } catch (Throwable t) { } System.out.println("went on"); } }')
+        done = subprocess.run([str(java_csharp.build(java_csharp.migrate([source], self.root / 'out', main='Held')))], capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout), (70, ''))   # Java writes it, so a NotSerializableException would be wrong
+        self.assertIn('an object stream with java.lang.IllegalStateException', done.stderr)
+
+    def test_keep_takes_a_constructor_of_a_library_that_only_reflection_reaches(self):
+        source = self.write('Kept.java', 'public class Kept { public static void main(String[] a) throws Exception { System.out.println(new Shelf.Bean(1, 2).s); Class<?> c = Class.forName("Shelf$" + a[0]); System.out.println(((Shelf.Bean) c.getConstructor(String[].class).newInstance((Object) a)).s); } }')
+        library = self.write('Shelf.java', 'public class Shelf { public static class Bean { public final String s; public Bean(String[] a) { s = "array " + a.length; } public Bean(int... n) { s = "ints " + n.length; } } }')
+        for spelling, code, output in ((None, 70, 'ints 2\n'), ('[Ljava.lang.String;', 0, 'ints 2\narray 1\n'), ('java.lang.String[]', 0, 'ints 2\narray 1\n')):
+            with self.subTest(spelling):
+                keep = [f'Shelf$Bean#<init>({spelling})'] if spelling else []
+                done = subprocess.run([str(java_csharp.build(java_csharp.migrate([source], self.root / 'out', main='Kept', libraries=[library], keep=keep))), 'Bean'], capture_output=True, text=True, timeout=60)
+                self.assertEqual((done.returncode, done.stdout), (code, output), done.stderr)
+                if not spelling:
+                    self.assertIn('Shelf$Bean#<init>([Ljava.lang.String;)', done.stderr)
+
+    def test_random_programs_agree(self):
+        result = differential(range(9000, 9250), self.root)
+        self.assertEqual(result['different'], [])
+        self.assertEqual(result['matched'], 250)
+
+    def test_a_wrong_translation_is_caught_and_named(self):
+        source = self.write('Sum.java', 'public class Sum { static int inc(int x) { return x + 1; } static int twice(int x) { return inc(inc(x)); } static int idle() { return 3; } public static void main(String[] a) { System.out.println(twice(5) > 0); } }')
+        real = java_csharp.build
+
+        def sabotaged(migration, **options):
+            path = next(f for f in migration.files if f.name == 'Sum.cs')
+            text = path.read_text(encoding='utf-8')
+            self.assertIn('return x + 1;', text)
+            path.write_text(text.replace('return x + 1;', 'return x + 2;'), encoding='utf-8')
+            return real(migration, **options)
+
+        java_csharp.build = sabotaged
+        self.addCleanup(setattr, java_csharp, 'build', real)
+        result = java_csharp.compare([source], self.root / 'out', main='Sum')
+        self.assertEqual(result['runs'][0]['output'], 'match')   # the printed output alone would have hidden it
+        self.assertEqual(result['status'], 'mismatch')
+        self.assertIn('Sum#inc(int)', result['culprits'])
+        self.assertEqual(result['functions']['Sum#idle()']['status'], 'unverified')
+
+    def test_unsupported_code_is_rejected_with_every_reason(self):
+        source = self.write('Bad.java', 'class Bad {\n  native int f();\n  static Object g() throws Exception {\n    return Bad.class.getProtectionDomain();\n  }\n}\n')
+        with self.assertRaises(JavaCSharpError) as caught:
+            java_csharp.migrate([source], self.root / 'out')
+        text = '\n'.join(caught.exception.details)
+        self.assertIn('Bad.java:2', text)
+        self.assertIn('Bad.java:4', text)
+        self.assertFalse((self.root / 'out' / 'src').exists())
+
+    def test_a_super_call_that_csharp_would_give_to_another_overload_is_rejected(self):
+        source = self.write('Over.java', 'class Over {\n  static class A { String f(String s) { return "a"; } }\n  static class B extends A { String f(Object o) { return "b"; } }\n  static class C extends B {\n    String f(String s) { return super.f(s); }\n  }\n}\n')
+        with self.assertRaises(JavaCSharpError) as caught:
+            java_csharp.migrate([source], self.root / 'out')
+        self.assertIn('Over.java:5 (Over.C): a super call that C# would give to another overload', '\n'.join(caught.exception.details))
+
+    def test_java_errors_are_reported_as_such(self):
+        source = self.write('Broken.java', 'class Broken { int f() { return "x"; } }')
+        with self.assertRaisesRegex(JavaCSharpError, 'Broken.java:1'):
+            java_csharp.migrate([source], self.root / 'out')
+
+    def test_an_accepted_gap_stops_the_program_even_when_the_exception_is_swallowed(self):
+        source = self.write('Gap.java', 'public class Gap { public static void main(String[] a) { try { System.out.println(Gap.class.getProtectionDomain()); } catch (Throwable t) { System.out.println("hidden"); } } }')
+        with self.assertRaises(JavaCSharpError):
+            java_csharp.migrate([source], self.root / 'out', main='Gap')
+        migration = java_csharp.migrate([source], self.root / 'out', main='Gap', accept=['java.lang.Class#getProtectionDomain()'])
+        done = subprocess.run([str(java_csharp.build(migration))], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 70)
+        self.assertIn('getProtectionDomain', done.stderr)
+
+    def test_command_line_writes_a_library_and_its_project(self):
+        shutil.copyfile(CONFORMANCE / 'Basics.java', self.root / 'Basics.java')
+        self.assertEqual(cli([str(self.root / 'Basics.java'), '--out', str(self.root / 'lib')]), 0)
+        self.assertTrue((self.root / 'lib' / 'migrated.dll').is_file())
+        self.assertIn('<OutputType>Library', (self.root / 'lib' / 'Migrated.csproj').read_text(encoding='utf-8'))
+
+    def test_a_projects_own_tests_gate_the_migration(self):
+        greeting = '''package app;
+import java.io.*;
+public class Greeting {
+  public static String read() throws IOException {
+    try (BufferedReader r = new BufferedReader(new InputStreamReader(Greeting.class.getResourceAsStream("/app/word.txt")))) { return r.readLine(); }
+  }
+  public static int half(int x) { if (x % 2 != 0) throw new IllegalArgumentException("odd " + x); return x / 2; }
+}
+'''
+        tests = '''package app;
+import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junitpioneer.jupiter.*;
+import org.junit.jupiter.params.provider.ValueSource;
+public class GreetingTest {
+  @Test public void reads() throws Exception { assertEquals("hello", Greeting.read()); }
+  @ParameterizedTest @ValueSource(ints = {2, 4, 10}) public void halves(int x) { assertEquals(x, 2 * Greeting.half(x)); }
+  @Test public void rejectsOdd() { assertThrows(IllegalArgumentException.class, () -> Greeting.half(3)); }
+  @Test public void readsByAddress() throws Exception {
+    java.net.URL u = Greeting.class.getResource("/app/word.txt");
+    assertEquals("", u.getHost());
+    assertEquals("hello", java.nio.file.Files.readAllLines(java.nio.file.Paths.get(u.toURI())).get(0));
+  }
+  @Test public void isWrong() { assertEquals(3, Greeting.half(8)); }
+  static final java.util.List<String> log = new java.util.ArrayList<>();
+  @BeforeEach public void outer() { log.clear(); log.add("outer"); }
+  @Nested class Inner {
+    @BeforeEach void inner() { log.add("inner"); }
+    @Test void hooksRunFromTheOutside() { assertEquals("[outer, inner]", log.toString()); }
+    @Nested class Deeper { @Test void seesBoth() { assertEquals(2, log.size()); } }
+  }
+  @TestFactory public java.util.List<DynamicTest> made() { return java.util.List.of(DynamicTest.dynamicTest("good", () -> assertEquals(1, Greeting.half(2))), DynamicTest.dynamicTest("bad", () -> Greeting.half(3))); }
+  @Test @DefaultLocale(language = "tr", country = "TR") @DefaultTimeZone("Asia/Tokyo") public void elsewhere() { assertEquals("\\u0130", "i".toUpperCase()); assertEquals("Asia/Tokyo", java.util.TimeZone.getDefault().getID()); }
+  @Test public void home() { assertEquals("I", "i".toUpperCase()); assertEquals("en_US", java.util.Locale.getDefault().toString()); }
+}
+'''
+        for name, text in {'src/app/Greeting.java': greeting, 'src/app/word.txt': 'hello\n', 'test/app/GreetingTest.java': tests}.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text(text, encoding='utf-8')
+        out = self.root / 'out'
+        self.assertEqual(cli([str(self.root / 'src'), '--tests', str(self.root / 'test'), '--resources', str(self.root / 'src'), '--out', str(out)]), 0)
+        result = json.loads((out / 'tests.json').read_text(encoding='utf-8'))
+        self.assertEqual((result['tests'], result['same'], result['passed_on_jvm']), (10, 10, 8), result['different'])
+
+    def test_random_programs_are_reproducible(self):
+        self.assertEqual(program(7), program(7))
+        self.assertNotEqual(program(7), program(8))
+
+
+if __name__ == '__main__':
+    unittest.main()

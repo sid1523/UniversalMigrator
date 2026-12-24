@@ -8,7 +8,6 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
-import py_compile
 import queue
 import re
 import shutil
@@ -259,7 +258,9 @@ def validate_output_file(out_path: Path, target_lang: str) -> tuple[str, str | N
         try:
             text = out_path.read_text(encoding="utf-8")
             ast.parse(text, filename=str(out_path))
-            py_compile.compile(str(out_path), doraise=True)
+            # Compile in memory so deep source trees never require a longer
+            # __pycache__ path or write bytecode into the output directory.
+            compile(text, str(out_path), "exec", dont_inherit=True)
             # Check for raw UIR AST repr leaks outside quoted strings
             for ln in text.splitlines():
                 if ln.lstrip().startswith("#"):

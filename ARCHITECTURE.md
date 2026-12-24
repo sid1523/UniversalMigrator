@@ -7,9 +7,17 @@ The target remains lossless source -> HIR -> MIR -> LIR -> target lowering -> ve
 | Source | Clang AST, narrow native/Rust parsers, and compiler-attributed javac and Roslyn trees for strict managed console programs. |
 | HIR | Typed scalar/native structured flow and explicit source profiles. Legacy object/reference/managed engines remain separate. |
 | MIR | Validated minimal-IDF scalar CFG/SSA (`scalar-mir-v1`) plus `scalar-mir-v2` (explicit external effects, exceptional CFG edges, and ownership annotations), conservative interval fixed point with parameter bounds, call dependency graph, and bounded expression e-graph with Ruler rule ingestion. Actual LLVM analyses run on separate compiler-generated IR. |
-| LIR | Existing native type and arithmetic lowering, separate compiler-generated LLVM inspection, interval-aware LLVM IR and MLIR (`func`/`arith`/`cf`) export with CFG-branching `select`. No common authoritative emission LIR yet. |
-| Lowering | Strict native scalar/flow, shared Java and C# scalar emission to Python, safe Rust for local C allocations (direct `Option<Box<[c_int]>>` for single-owner sites and indexed storage for aliased sites), and selected mixed C/C++ wrapper migration. |
-| Verification | Hash domains, native compilation and finite differential checks, Z3 total-expression checks, and signed certificates replaying `finite_proof`, `affine_proof`, `native_finite_proof`, `smt_proof`, and `semantic_artifact` digests; no general whole-program equivalence proof. |
+| LIR | `compiler_pipeline/lir.py` owns the `umig-lir-v1` API, types, contracts, digests and validation. `lir_adapters.py` handles MIR, ownership and managed scalar input. `lir_uir.py` handles UIR. Both use `lir_ssa.py` for SSA construction. Optimization and target lowering live in `lir_passes.py`. |
+| Lowering | Strict native scalar/flow, shared Java and C# scalar emission to Python, safe Rust for local C allocations (direct `Option<Box<[c_int]>>` for single-owner sites and indexed storage for aliased sites), selected mixed C/C++ wrapper migration, and contract-preserving `lower_lir_for_target`. |
+| Verification | Hash domains, native compilation and finite differential checks, Z3 total-expression checks, pure-Python `umig-ir-verification-v1` + `umig-memory-equivalence-v1` (with automatic Z3 `QF_BV` escalation), and signed certificates replaying `finite_proof`, `affine_proof`, `native_finite_proof`, `smt_proof`, `lir_equivalence_proof`, and `semantic_artifact` digests; no general whole-program equivalence proof. |
+
+## Java to C#
+
+`compiler_pipeline/java_csharp/` is a separate closed-world translator written against javac's own tree and symbols. It does not use LIR: it keeps classes, dispatch and exceptions as they are, because C# has them too. `Translator.java` drives it, `World.java` decides what is reachable, `Emitter.java` writes C#, and `runtime/` holds the hand-written bottom layer. See [docs/JAVA_CSHARP.md](docs/JAVA_CSHARP.md).
+
+## Universal engine gate
+
+`universal_migrator/uir/closed.py` runs after type inference and before every emitter. A frontend that meets something it cannot represent leaves a marker; the gate rejects any module that still contains one, or that uses a name, function, type or method nobody defined.
 
 ## Known Gaps
 

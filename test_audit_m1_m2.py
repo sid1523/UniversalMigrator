@@ -129,7 +129,7 @@ class AuditMilestone1And2Tests(unittest.TestCase):
             manifest = {"schema": "repository-suite-v1", "cases": [
                 {"id": "t", "original": ["true"], "target": ["true"], "expected_exit_code": 0},
             ]}
-            with patch("repository_engine.suite.subprocess.run", return_value=subprocess.CompletedProcess([], 124, b"out", b"")):
+            with patch("repository_engine.suite.stream", return_value=124):
                 res = repo_suite.verify(orig, tgt, "umig-ci", manifest)
             self.assertFalse(res["matched"])
             self.assertEqual(res["cases"][0]["original"]["status"], "timeout")
@@ -240,3 +240,35 @@ class AuditMilestone1And2Tests(unittest.TestCase):
             self.assertIsNone(rc)
             self.assertTrue(fake.killed)
             self.assertEqual(managed_frontend._JAVA_SERVERS, {})
+
+    def test_p0_freeze_check_and_tool_skip_report(self):
+        from ci import freeze_check, test_report
+
+        repo_root = Path(__file__).resolve().parent
+        self.assertEqual(freeze_check.check_freeze(repo_root), [])
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "foo_round9.py").write_text("# forbidden\n", encoding="utf-8")
+            violations = freeze_check.check_freeze(root, check_imports=False)
+            self.assertEqual(len(violations), 1)
+            self.assertIn("foo_round9.py", violations[0])
+
+            platform_xml = root / "platform.xml"
+            platform_xml.write_text(
+                '<testsuite><testcase classname="t" name="posix">'
+                '<skipped message="bounded compiler inventory requires POSIX"/>'
+                '</testcase></testsuite>',
+                encoding="utf-8",
+            )
+            self.assertEqual(test_report.main([str(platform_xml), "--max-skips", "5", "--require-zero-tool-skips"]), 0)
+
+            for msg in ("Clang required", ".NET 10 SDK unavailable", "C# compiler unavailable", "g++ unavailable"):
+                tool_xml = root / "tool.xml"
+                tool_xml.write_text(
+                    f'<testsuite><testcase classname="t" name="tool">'
+                    f'<skipped message="{msg}"/>'
+                    f'</testcase></testsuite>',
+                    encoding="utf-8",
+                )
+                self.assertEqual(test_report.main([str(tool_xml), "--max-skips", "5", "--require-zero-tool-skips"]), 1)

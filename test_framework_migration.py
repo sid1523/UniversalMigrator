@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import random
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -21,7 +22,14 @@ def available(*modules):
 
 
 def pkg(name):
-    return shutil.which('pkg-config') and subprocess.run(['pkg-config','--exists',name]).returncode==0
+    tool=shutil.which('pkg-config')   # a .bat on Windows, which only its full path starts
+    if not tool or not shutil.which('gcc'): return False
+    flags=subprocess.run([tool,'--cflags','--libs',name],capture_output=True,text=True)
+    if flags.returncode: return False
+    # pkg-config may describe a library built for another compiler
+    with tempfile.TemporaryDirectory() as td:
+        source=Path(td)/'probe.c'; source.write_text('int probe(void){return 0;}\n')
+        return subprocess.run(['gcc','-shared','-fPIC',str(source),'-o',str(Path(td)/'probe.bin'),*shlex.split(flags.stdout)],capture_output=True).returncode==0
 
 
 def pyfunction(files):
@@ -78,7 +86,8 @@ class FrameworkMigrationTests(unittest.TestCase):
             self.assertEqual(int(np.sum(a,dtype=np.int64)),f(b)); self.assertEqual(int(b.astype('int64').sum(skipna=False)),g(a)); self.assertEqual(g(a),sum(xs))
         with self.assertRaises(ValueError): f(pd.Series([1,None]))
         with self.assertRaises(ValueError): g(np.array([[1]],dtype=np.int32))
-    @unittest.skipUnless(available('fastapi') and shutil.which('gcc') and pkg('json-c'),'FastAPI, gcc and json-c required')
+    @unittest.skipUnless(available('fastapi') and shutil.which('gcc'),'FastAPI and gcc required')
+    @unittest.skipUnless(pkg('json-c'),'json-c required')
     def test_fastapi_json_c_differential(self):
         from fastapi.responses import JSONResponse
         with tempfile.TemporaryDirectory() as temp:
@@ -86,7 +95,7 @@ class FrameworkMigrationTests(unittest.TestCase):
             libc=ctypes.CDLL(None); libc.free.argtypes=[ctypes.c_void_p]; libc.free.restype=None
             for typ,ctype,values in [('i32',ctypes.c_int32,[-2**31,-1,0,1,2**31-1]),('bool',ctypes.c_bool,[True,False]),('ascii',ctypes.c_char_p,['','hello','"\\/',' '.join(chr(c) for c in range(32,127))])]:
                 files=lower('fastapi','json-c',OPERATIONS['json_scalar']['fastapi'],typ); path=root/typ;write_new_directory(path,files)
-                so=path/'migration.so'; flags=subprocess.check_output(['pkg-config','--cflags','--libs','json-c'],text=True).split()
+                so=path/'migration.so'; flags=subprocess.check_output([shutil.which('pkg-config') or 'pkg-config','--cflags','--libs','json-c'],text=True).split()
                 subprocess.run(['gcc','-shared','-fPIC','-Wall','-Wextra','-Werror',str(path/'migration.c'),'-o',str(so),*flags],check=True,capture_output=True)
                 c=ctypes.CDLL(str(so)); c.migrate.argtypes=[ctype];c.migrate.restype=ctypes.c_void_p
                 # Reverse-direction generated helper compared to native source output.

@@ -1,0 +1,5 @@
+import java.nio.charset.*;
+/** Strings from bytes: bounds, charset names, and formatted output. */
+public class ByteText { interface Run { Object run() throws Exception; } static void t(String n, Run r) { String s; try { s = String.valueOf(r.run()); } catch (Exception e) { s = e.toString(); } System.out.println(n + " " + s); }
+ public static void main(String[] a) { byte[] b = {97, (byte) 0xe9, 98, 99}; for (int[] p : new int[][] {{0, 4}, {1, 2}, {4, 0}, {-1, 2}, {2, 3}, {1, -1}, {5, 0}}) { t("plain", () -> new String(b, p[0], p[1]).length()); t("set", () -> new String(b, p[0], p[1], StandardCharsets.ISO_8859_1).length()); for (String n : new String[] {"windows-1252", "nope", "", null}) t("name", () -> new String(b, p[0], p[1], n).length()); }
+ for (String n : new String[] {"windows-1252", "nope", "", "a b", null}) { t("whole", () -> new String(b, n).length()); t("bytes", () -> "x".getBytes(n).length); } System.out.printf("%5d|%-4s|%s%n", 3, "ab", null); System.out.format(java.util.Locale.ROOT, "%.2f%n", 1.5); } }

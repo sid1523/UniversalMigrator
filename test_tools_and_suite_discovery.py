@@ -27,6 +27,9 @@ class ToolsAndDiscoveryTests(unittest.TestCase):
         self.assertIn("tools", rep)
         self.assertIn("capabilities", rep)
         self.assertTrue(rep["capabilities"]["uir_experimental"]["ready"])
+        self.assertEqual(rep["tools"]["typescript"]["available"], rep["capabilities"]["javascript_typescript_input"]["compiler"] is not None)
+        if rep["capabilities"]["java_csharp"]["ready"]:
+            self.assertTrue(rep["tools"]["csc"]["available"])
 
         proc = subprocess.run(
             [sys.executable, "migrator.py", "doctor", "--json"],
@@ -179,6 +182,29 @@ class ToolsAndDiscoveryTests(unittest.TestCase):
             self.assertEqual(rep_data["fidelity"], "unverified")
             self.assertEqual(validate_against_schema(rep_data, "uir-report-v1"), [])
             self.assertIn("UIR Experimental Migration Report", render_markdown(rep_data))
+
+
+class CoverageGateTests(unittest.TestCase):
+    def test_a_report_with_windows_paths_is_matched_to_git_paths(self):
+        import contextlib
+        import importlib.util
+        import io
+        import json
+        import sys
+        from tempfile import TemporaryDirectory
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location('changed_coverage', Path(__file__).parent / 'ci' / 'changed_coverage.py')
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        with TemporaryDirectory() as folder:
+            report = Path(folder) / 'coverage.json'
+            report.write_text(json.dumps({'files': {'pkg\\sub\\a.py': {'executed_lines': [1, 2, 3], 'missing_lines': [4]}}}), encoding='utf-8')
+            for minimum, code in (('75', 0), ('76', 1)):
+                with mock.patch.object(gate, 'changed_lines', return_value=[('pkg/sub/a.py', {1, 2, 3, 4})]), mock.patch.object(sys, 'argv', ['gate', str(report), 'base', '--minimum', minimum, '--only', 'pkg/sub/']), contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(gate.main(), code)
+                self.assertIn('75.0%', out.getvalue())
+                self.assertNotIn('Missing coverage data', out.getvalue())
 
 
 if __name__ == "__main__":

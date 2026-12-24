@@ -35,6 +35,7 @@ _TOOLS: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 _PYTHON_PACKAGES: tuple[tuple[str, str], ...] = (
     ("pygments", "core"),
+    ("pycparser", "c-rust"),
     ("pytest", "dev"),
     ("ruff", "dev"),
     ("pyright", "dev"),
@@ -49,6 +50,9 @@ _PYTHON_PACKAGES: tuple[tuple[str, str], ...] = (
 
 def _probe_tool(name: str, version_args: tuple[str, ...]) -> dict[str, object]:
     path = shutil.which(name)
+    if not path and name == "csc":   # Visual Studio does not put its compiler on PATH
+        from compiler_pipeline.java_csharp import csc
+        path = next(iter(csc() or ()), None)
     if not path:
         return {"available": False, "path": None, "version": None}
     version = None
@@ -103,8 +107,19 @@ def collect_report() -> dict[str, object]:
         compiler = str(typescript_path())
     except ValueError:
         compiler = None
+    tools["typescript"] = {"available": compiler is not None, "path": compiler, "version": None}
+    from compiler_pipeline.java_csharp import JavaCSharpError, _jdk, csc
+    try:
+        jdk = bool(_jdk())
+    except (JavaCSharpError, OSError, subprocess.SubprocessError):
+        jdk = False
 
     capabilities = {
+        "c_rust": {
+            "ready": bool(packages["pycparser"]["available"] and rust_can_link),
+            "requires": ["pycparser>=3", "rustc with linker"],
+            "comparison_ready": bool(packages["pycparser"]["available"] and rust_can_link and has_c_compiler),
+        },
         "javascript_typescript_input": {
             "ready": bool(tools["node"]["available"] and compiler),
             "requires": ["node", "typescript"],
@@ -113,6 +128,10 @@ def collect_report() -> dict[str, object]:
         "strict_java_to_python": {
             "ready": bool(tools["javac"]["available"]),
             "requires": ["javac>=17"],
+        },
+        "java_csharp": {
+            "ready": jdk and csc() is not None,
+            "requires": ["JDK 17", "Roslyn csc (Visual Studio or UMIG_CSC)"],
         },
         "strict_csharp_to_python": {
             "ready": bool(tools["dotnet"]["available"]),
@@ -161,6 +180,11 @@ def collect_report() -> dict[str, object]:
         "uir_experimental": {
             "ready": True,
             "requires": ["python>=3.12"],
+        },
+        "unified_lir_verification": {
+            "ready": True,
+            "requires": ["python>=3.12"],
+            "smt_escalation": bool(packages["z3"]["available"]),
         },
     }
 

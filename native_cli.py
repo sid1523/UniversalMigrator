@@ -110,8 +110,10 @@ def ownership_source(config, args):
     if args.emit_rust:
         if 'traces' in config or 'candidates' in config:
             raise ValueError('Rust emission and supplied candidates are separate ownership operations')
-        from compiler_pipeline.ownership_rust import emit
+        from compiler_pipeline.ownership_rust import emit, verify_rust_lowering_memory
+        mem_eq = verify_rust_lowering_memory(report, literal_stores)
         code = emit(report, literal_stores)
+        report['memory_equivalence'] = mem_eq
         report['status'] = 'RUST_OWNERSHIP_SUBSET_COMPILE_CHECKED'
         report['emission_authorized'] = True
         report['limitations'] = ['closed void C function with local int allocations, pointer aliases, and literal writes',

@@ -8,6 +8,8 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from repository_engine.trusted_tools import run as run_bounded
+
 
 def _tool(*names: str) -> str:
     for name in names:
@@ -50,9 +52,10 @@ def check_target(code: str, target: str, *, library: bool = False) -> dict[str, 
             else:
                 raise ValueError(f"unknown target for compiler check: {target}")
             (work / cmd[-1]).write_bytes(code.encode())
-            proc = subprocess.run(
-                cmd, cwd=work, stdin=subprocess.DEVNULL, capture_output=True, timeout=45,
-                env={k: v for k, v in os.environ.items() if k.upper() not in {"NODE_OPTIONS", "CLASSPATH"}},
+            excluded = {"NODE_OPTIONS", "CLASSPATH", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"}
+            proc = run_bounded(
+                cmd, cwd=work, timeout=45, max_output=4 * 1024 * 1024,
+                env={k: v for k, v in os.environ.items() if k.upper() not in excluded},
             )
         except subprocess.TimeoutExpired as exc:
             raise ValueError(f"{target} compiler check timed out") from exc

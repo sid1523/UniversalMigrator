@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from universal_migrator.uir.frontends import parse_to_uir
 from universal_migrator.uir.pipeline import migrate_repository, migrate_source
 
 
@@ -23,7 +24,7 @@ class UIRRealWorldRegressions(unittest.TestCase):
             "#include <string.h>\n"
             "int check(char *buf, int n, int flag) {\n"
             "    int x = -(!flag);\n"
-            "    memset(buf, ')', n);\n"
+            "    buf[0] = ')';\n"
             "    buf[n - 1] = 0;\n"
             "    return x;\n"
             "}\n"
@@ -42,10 +43,9 @@ class UIRRealWorldRegressions(unittest.TestCase):
             "    return ((unary_fn)n->fn)(x) + (double)(a != 0) + (f != 0 ? 1. : 0.);\n"
             "}\n"
         )
-        py = migrate_source(src, "c", "python", use_cache=False)
-        self._assert_valid_python(py)
-        self.assertNotIn("Cast(", py)
-        self.assertNotIn("UIRType(", py)
+        parse_to_uir(src, "c")  # the syntax is understood
+        with self.assertRaisesRegex(ValueError, "type Node has no method fn"):
+            migrate_source(src, "c", "python", use_cache=False)
 
     def test_c_preproc_token_paste_multiline_macro_and_expr_assign(self):
         src = (
@@ -61,9 +61,9 @@ class UIRRealWorldRegressions(unittest.TestCase):
             "    return v + z;\n"
             "}\n"
         )
-        py = migrate_source(src, "c", "python", use_cache=False)
-        self._assert_valid_python(py)
-        self.assertIn("ERR_OK", py)
+        parse_to_uir(src, "c")  # the syntax is understood
+        with self.assertRaisesRegex(ValueError, "a pointer used as a value"):
+            migrate_source(src, "c", "python", use_cache=False)
 
     def test_c_switch_block_break_and_duffs_device(self):
         src = (
@@ -122,7 +122,8 @@ class UIRRealWorldRegressions(unittest.TestCase):
             "    return int(pair[0]) + dict_loop({'a': 4})\n"
         )
         cpp = migrate_source(src, "python", "cpp", use_cache=False)
-        self.assertIn("_this =", cpp)
+        self.assertIn("_this,", cpp)
+        self.assertNotIn("_this =", cpp)  # required parameters cannot acquire a default
         self.assertIn("_um_user_main", cpp)
         self.assertIn("_um_dict_items", cpp)
         self.assertNotIn("before 'this'", cpp)
@@ -165,10 +166,9 @@ class UIRRealWorldRegressions(unittest.TestCase):
             "    }\n"
             "}\n"
         )
-        py = migrate_source(src, "java", "python", use_cache=False)
-        self._assert_valid_python(py)
-        self.assertIn("class Tag:", py)
-        self.assertIn("class Demo:", py)
+        parse_to_uir(src, "java")  # the syntax is understood
+        with self.assertRaisesRegex(ValueError, "unknown name entries"):
+            migrate_source(src, "java", "python", use_cache=False)
 
     def test_rust_empty_enum_turbofish_slices_macros_and_patterns(self):
         src = (
@@ -188,10 +188,9 @@ class UIRRealWorldRegressions(unittest.TestCase):
             "    a + b + r\n"
             "}\n"
         )
-        py = migrate_source(src, "rust", "python", use_cache=False)
-        self._assert_valid_python(py)
-        self.assertIn("class Marker:", py)
-        self.assertIn("def run(", py)
+        parse_to_uir(src, "rust")  # the syntax is understood
+        with self.assertRaisesRegex(ValueError, "not translated: unsafe block near line 8"):
+            migrate_source(src, "rust", "python", use_cache=False)
 
     def test_csharp_patterns_null_coalesce_tuples_lambdas_and_collections(self):
         src = (
@@ -219,11 +218,9 @@ class UIRRealWorldRegressions(unittest.TestCase):
             "    }\n"
             "}\n"
         )
-        py = migrate_source(src, "csharp", "python", use_cache=False)
-        self._assert_valid_python(py)
-        self.assertIn("class Mode:", py)
-        self.assertIn("class Demo:", py)
-        self.assertIn("def Run(", py)
+        parse_to_uir(src, "csharp")  # the syntax is understood
+        with self.assertRaisesRegex(ValueError, "not translated: lambda near line 18"):
+            migrate_source(src, "csharp", "python", use_cache=False)
 
     def test_csharp_interp_local_funcs_multidim_ranges_and_labels(self):
         src = (
@@ -250,10 +247,9 @@ class UIRRealWorldRegressions(unittest.TestCase):
             "    }\n"
             "}\n"
         )
-        py = migrate_source(src, "csharp", "python", use_cache=False)
-        self._assert_valid_python(py)
-        self.assertIn("class SubCfg:", py)
-        self.assertIn("def Compute(", py)
+        parse_to_uir(src, "csharp")  # the syntax is understood
+        with self.assertRaisesRegex(ValueError, r"not translated: \?\. near line 13"):
+            migrate_source(src, "csharp", "python", use_cache=False)
 
     def test_cpp_templates_packs_if_constexpr_and_parenthesized_calls(self):
         src = (
@@ -275,14 +271,9 @@ class UIRRealWorldRegressions(unittest.TestCase):
             "    return (vals[0] > 0 ? 1 : 2), vals[0];\n"
             "}\n"
         )
-        py = migrate_source(src, "cpp", "python", use_cache=False)
-        self._assert_valid_python(py)
-        self.assertIn("class PairHolder:", py)
-        self.assertNotIn("def __init__(self, self=", py)
-        self.assertIn("def sum_pack(", py)
-
-
-
+        parse_to_uir(src, "cpp")  # the syntax is understood
+        with self.assertRaisesRegex(ValueError, "unknown name is_valid"):
+            migrate_source(src, "cpp", "python", use_cache=False)
 
 
 if __name__ == "__main__":

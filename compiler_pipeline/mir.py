@@ -135,21 +135,6 @@ def cfg(function, *, loop_blocks=None):
     return entry, {b: v for b, v in blocks.items() if b in reachable}, types
 
 
-def _dominators(entry, blocks, preds):
-    """Cooper-Harvey-Kennedy dominators & dominance frontiers (compat signature)."""
-    def _succs(b):
-        blk = blocks[b]
-        if isinstance(blk, Block):
-            return blk.terminator['targets']
-        term = blk['terminator']
-        exc = term.get('exceptional_targets')
-        return (*term['targets'], *exc) if exc else term['targets']
-
-    rpo, idom, _, _, _, df = dominator_tree(entry, _succs, lambda b: preds[b], compute_df=True)
-    dom = {b: set(anc) for b, anc in dominator_sets(entry, rpo, idom).items()}
-    return dom, idom, df
-
-
 def build(function, *, loop_blocks=None, _validate=True):
     entry, blocks, types = cfg(function, loop_blocks=loop_blocks)
     preds = {b: [] for b in blocks}
@@ -400,10 +385,6 @@ def _validate_ssa_dominance(mir, *, include_exceptional=False, return_dom=True):
                 raise core.SemanticError('SSA_INVALID', 'non-dominating use ' + str(value))
 
     return dominator_sets(entry, rpo, idom) if return_dom else None
-
-
-def _validate_dominance(mir):
-    return _validate_ssa_dominance(mir, include_exceptional=False, return_dom=True)
 
 
 _BIT_SELECTORS = bytes.maketrans(b'01', b'\x00\x01')
@@ -709,12 +690,11 @@ def validate_derivation(graph, function):
     return True
 
 
-def build_v2(function, *, loop_blocks=None, external_effects=None, exceptional_edges=None, ownership=None):
-    """Build scalar-mir-v2 with explicit external effect contracts, exceptional edges, and ownership facts."""
-    base = build(function, loop_blocks=loop_blocks, _validate=False)
-    blocks = {}
+def _upgrade_v1_to_v2(fn_v1, *, external_effects=None, exceptional_edges=None, ownership=None):
+    """Attach v2 external effects, exceptional edges, and ownership facts to a v1 MIR function."""
     exc_map = exceptional_edges or {}
-    for b, block in base['blocks'].items():
+    blocks = {}
+    for b, block in fn_v1['blocks'].items():
         term = dict(block['terminator'])
         term['exceptional_targets'] = list(exc_map.get(b, ()))
         blocks[b] = {**block, 'terminator': term}
@@ -732,7 +712,7 @@ def build_v2(function, *, loop_blocks=None, external_effects=None, exceptional_e
         'sites': [], 'single_owner_sites': [], 'aliased_sites': [], 'escaping_sites': [],
     }
     mir = {
-        **base,
+        **fn_v1,
         'schema': 'scalar-mir-v2',
         'ir_version': IR_VERSION_V2,
         'blocks': blocks,
@@ -741,6 +721,14 @@ def build_v2(function, *, loop_blocks=None, external_effects=None, exceptional_e
     }
     validate_v2(mir, return_dom=False)
     return mir
+
+
+def build_v2(function, *, loop_blocks=None, external_effects=None, exceptional_edges=None, ownership=None):
+    """Build scalar-mir-v2 with explicit external effect contracts, exceptional edges, and ownership facts."""
+    base = build(function, loop_blocks=loop_blocks, _validate=False)
+    return _upgrade_v1_to_v2(
+        base, external_effects=external_effects, exceptional_edges=exceptional_edges, ownership=ownership,
+    )
 
 
 def validate_v2(mir, *, return_dom=True):
@@ -782,47 +770,48 @@ def validate_v2(mir, *, return_dom=True):
     return validate(mir, return_dom=return_dom, include_exceptional=True)
 
 
-def summarize_v2(program, *, loop_blocks=None, external_effects=None, exceptional_edges=None, ownership=None):
-    """Build a validated scalar-mir-v2 program summary without redundant MIR rebuilds."""
-    base = summarize(program, loop_blocks=loop_blocks, _validate=False)
+def summarize_v2(program, *, loop_blocks=None, external_effects=None, exceptional_edges=None, ownership=None, base=None):
+    """Build a validated scalar-mir-v2 program summary; ``base`` is its v1 summary, if already built."""
+    base = base or summarize(program, loop_blocks=loop_blocks, _validate=False)
     ext_map = external_effects or {}
     exc_map = exceptional_edges or {}
     own_map = ownership or {}
     functions = {}
     for f in program.functions:
-        fn_v1 = base['functions'][f.name]
-        exc_fn = exc_map.get(f.name) or {}
-        blocks = {}
-        for b, block in fn_v1['blocks'].items():
-            term = dict(block['terminator'])
-            term['exceptional_targets'] = list(exc_fn.get(b, ()))
-            blocks[b] = {**block, 'terminator': term}
-        if exc_fn:
-            preds = {b: list(blocks[b]['predecessors']) for b in blocks}
-            for b, targets in exc_fn.items():
-                if b in blocks:
-                    for target in targets:
-                        if target in preds and b not in preds[target]:
-                            preds[target].append(b)
-            for b in blocks:
-                blocks[b]['predecessors'] = preds[b]
-        effects = {str(sym): sorted(set(kinds)) for sym, kinds in (ext_map.get(f.name) or {}).items()}
-        own = own_map.get(f.name)
-        if own is None:
-            own = {'sites': [], 'single_owner_sites': [], 'aliased_sites': [], 'escaping_sites': []}
-        fn_v2 = {
-            **fn_v1,
-            'schema': 'scalar-mir-v2',
-            'ir_version': IR_VERSION_V2,
-            'blocks': blocks,
-            'external_effects': effects,
-            'ownership': own,
-        }
-        validate_v2(fn_v2, return_dom=False)
-        functions[f.name] = fn_v2
+        functions[f.name] = _upgrade_v1_to_v2(
+            base['functions'][f.name],
+            external_effects=ext_map.get(f.name),
+            exceptional_edges=exc_map.get(f.name),
+            ownership=own_map.get(f.name),
+        )
     return {
         **base,
         'schema': 'scalar-mir-v2',
         'ir_version': IR_VERSION_V2,
         'functions': functions,
     }
+
+
+def to_lir(
+    program,
+    *,
+    loop_blocks=None,
+    external_effects=None,
+    exceptional_edges=None,
+    ownership=None,
+    source_contract=None,
+    name='mir_module',
+    base=None,
+):
+    """Build scalar-mir-v2 for a program and lift it into a validated umig-lir-v1 module."""
+    from compiler_pipeline import lir
+
+    mir_v2 = summarize_v2(
+        program,
+        loop_blocks=loop_blocks,
+        external_effects=external_effects,
+        exceptional_edges=exceptional_edges,
+        ownership=ownership,
+        base=base,
+    )
+    return lir.from_scalar_mir(mir_v2, source_contract=source_contract, name=name)

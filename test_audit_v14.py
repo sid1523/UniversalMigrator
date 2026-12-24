@@ -261,7 +261,7 @@ class AuditCompiler(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);p=root/'x.c';header=root/'x.h';header.write_text('#define VALUE 0\n')
             p.write_text('#include "x.h"\nunsigned b(unsigned x); unsigned a(unsigned x){if(x==0)return 0;return b(x-1);} unsigned b(unsigned x){if(x==0)return 1;return a(x-1);}')
-            r=inventory(p,'c',trusted=True);self.assertEqual(r['dependency_sha256'][str(header)],sha256(header))
+            r=inventory(p,'c',trusted=True);self.assertEqual(r['dependency_sha256'][str(header.resolve())],sha256(header))
             self.assertIn('clang',r['compiler_version'].lower())
             _,report=mixed.automatic(p,trusted=True)
             self.assertEqual(report['automatic_selection']['dependency_groups'],[['a','b']])

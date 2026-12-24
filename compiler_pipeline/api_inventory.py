@@ -1,11 +1,11 @@
 """Compiler-backed API inventory; never authorizes emission from a name match."""
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import hashlib
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import os
 import re
@@ -27,7 +27,8 @@ def bounded_clang(command, *, cwd, timeout):
 
         def limits():
             resource.setrlimit(resource.RLIMIT_FSIZE,(OUTPUT_LIMIT,OUTPUT_LIMIT))
-            resource.setrlimit(resource.RLIMIT_AS,(1024*1024*1024,1024*1024*1024))
+            if sys.platform != 'darwin':  # macOS refuses this limit
+                resource.setrlimit(resource.RLIMIT_AS,(1024*1024*1024,1024*1024*1024))
 
         with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
             run = subprocess.run(command,stdout=output,stderr=errors,timeout=timeout,cwd=cwd,preexec_fn=limits)
@@ -37,28 +38,27 @@ def bounded_clang(command, *, cwd, timeout):
             errors.seek(0)
             return run.returncode, output.read(), errors.read(4000)
 
-    with subprocess.Popen(command, stdout=subprocess.PIPE,stderr=subprocess.PIPE,cwd=cwd) as process:
-        def read(stream):
-            output = stream.read(OUTPUT_LIMIT + 1)
-            if len(output) > OUTPUT_LIMIT:
-                process.kill()
-                raise ValueError('Clang output budget exceeded')
-            return output
+    from repository_engine.trusted_tools import stream
 
-        with ThreadPoolExecutor(max_workers=2) as readers:
-            output = readers.submit(read,process.stdout)
-            errors = readers.submit(read,process.stderr)
-            try:
-                status = process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                raise
-            return status, output.result(), errors.result()[:4000]
+    output, errors = bytearray(), bytearray()
+    sizes = [0, 0]
+
+    def collect(index, data):
+        sizes[index] += len(data)
+        if sizes[index] > OUTPUT_LIMIT:
+            raise ValueError('Clang output budget exceeded')
+        if index:
+            errors.extend(data[:4000 - len(errors)])
+        else:
+            output.extend(data)
+
+    status = stream(command, cwd=cwd, timeout=timeout, max_output=2 * OUTPUT_LIMIT, consume=collect)
+    return status, bytes(output), bytes(errors)
 
 
 def _dep_paths(depfile, root):
     from migration_io import read_bounded_bytes
-    text = read_bounded_bytes(depfile, 1024 * 1024, error_cls=ValueError).decode('utf-8').replace('\\\n',' ')
+    text = read_bounded_bytes(depfile, 1024 * 1024, error_cls=ValueError).decode('utf-8').replace('\r\n','\n').replace('\\\n',' ')
     prefix, sep, dependencies = text.partition(':')
     if prefix.strip() != 'inventory' or not sep:
         raise ValueError('invalid compiler dependency target')
@@ -128,7 +128,10 @@ def inventory(path, language, *, trusted=False, include_dirs=(), defines=(), tim
             semantic_scope=contexts.get(n.get('parentDeclContextId'),scope)
             previous=declarations.get(n.get('previousDecl'))
             qname = previous['symbol'] if previous else '::'.join((*semantic_scope, name or '<anonymous>'))
-            rec = {'symbol': qname, 'signature': n.get('type', {}).get('qualType'), 'mangled': n.get('mangledName'), 'declaration_file': str(file) if file else None, 'builtin': any(c.get('kind') == 'BuiltinAttr' for c in children(n))}
+            mangled = n.get('mangledName')
+            if language == 'c' and mangled == '_' + (name or ''):
+                mangled = name  # Apple's linker prefix, not part of the C name
+            rec = {'symbol': qname, 'signature': n.get('type', {}).get('qualType'), 'mangled': mangled, 'declaration_file': str(file) if file else None, 'builtin': any(c.get('kind') == 'BuiltinAttr' for c in children(n))}
             declarations[n.get('id')] = rec
             if file == path and not n.get('isImplicit') and 'includedFrom' not in effective and any(c.get('kind') in BODIES for c in children(n)):
                 definitions.append((n, rec))

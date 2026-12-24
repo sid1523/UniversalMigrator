@@ -443,7 +443,7 @@ def _rewrite(raw, ast, filename, prefix, *, projected=False, cxx_standard=17):
     names = sorted(type_keywords | {'restrict'})
     protected = (
         rb'(?m)^[ \t]*#[ \t]*include[ \t]*<[^>\r\n]*>'
-        rb'|(?m)^[ \t]*#[ \t]*(?:pragma|line|error|warning|ifdef|ifndef|endif|undef)\b[^\r\n]*'
+        rb'|^[ \t]*#[ \t]*(?:pragma|line|error|warning|ifdef|ifndef|endif|undef)\b[^\r\n]*'
         rb'|' + LEXICAL_SPAN.pattern
     )
     tokens = re.compile(protected + rb'|(?P<name>\b(?:' + b'|'.join(n.encode() for n in names) + rb')\b)', re.S)

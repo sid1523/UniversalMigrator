@@ -140,7 +140,8 @@ class RepositoryPass2(unittest.TestCase):
         self.assertEqual({diag.detail for diag in graph.diagnostics
                           if diag.owner == app and diag.code == 'CMAKE_TARGET_DEPENDENCY_UNRESOLVED'}, {'missing'})
 
-    @unittest.skipUnless(shutil.which('clang') and sys.platform!='win32','Clang required')
+    @unittest.skipUnless(shutil.which('clang'),'Clang required')
+    @unittest.skipIf(sys.platform=='win32','the bounded inventory needs POSIX resource limits')
     def test_real_clang_cross_translation_unit_candidate(self):
         from compiler_pipeline.api_inventory import inventory
         from repository_engine.compiler_evidence import attach,link_candidates

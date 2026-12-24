@@ -7,8 +7,19 @@ import sys
 import tempfile
 import unittest
 
-from cxx_port import migrate_cxx_workspace, translate_cxx
+from cxx_port import _rewrite, migrate_cxx_workspace, translate_cxx
 from frontend import Unsupported
+
+
+class KeywordFieldRenameTests(unittest.TestCase):
+    def test_a_renamed_field_leaves_includes_and_directives_alone(self):
+        raw = b'#include <class.h>\n#pragma class\nstruct s { int class; };\n'
+        at = raw.index(b'class;')
+        field = {'kind': 'FieldDecl', 'name': 'class', 'loc': {'offset': at, 'tokLen': 5}}
+        ast = {'kind': 'TranslationUnitDecl', 'inner': [{'kind': 'RecordDecl', 'name': 's', 'loc': {'offset': raw.index(b's {'), 'tokLen': 1}, 'inner': [field]}]}
+        output, renamed = _rewrite(raw, ast, 's.c', 'um_')
+        self.assertEqual(renamed, {'class': 'um_class'})
+        self.assertEqual(output, raw.replace(b'int class;', b'int um_class;'))
 
 
 @unittest.skipUnless(shutil.which('clang') and shutil.which('clang++'), 'requires clang and clang++')

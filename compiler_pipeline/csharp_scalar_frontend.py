@@ -1,7 +1,6 @@
 """Lower Roslyn's bound tree for closed C# scalar console programs."""
 
 from pathlib import Path
-from subprocess import TimeoutExpired
 from tempfile import TemporaryDirectory
 
 from compiler_pipeline.managed_frontend import csharp_ast
@@ -37,7 +36,25 @@ _EXPRESSIONS = {
 }
 
 
+def _attribute(source):
+    if len(source) > 100_000:
+        Lowering.fail('source size outside strict subset')
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / 'Program.cs'
+        path.write_text(source, encoding='utf-8', newline='')
+        evidence = csharp_ast(path, trusted=True, executable=True)
+    if evidence['status'] == 'UNAVAILABLE':
+        raise Unsupported('CSHARP_FRONTEND_UNAVAILABLE: ' + evidence['reason'])
+    if evidence['status'] != 'CSHARP_TYPED_AST':
+        raise Unsupported('CSHARP_FRONTEND_REJECTED: ' + evidence['diagnostics'])
+    return evidence
+
+
 class Lowering(ScalarLowering):
+    language = 'csharp'
+    compiler = 'Roslyn'
+    attribute = staticmethod(_attribute)
+
     def __init__(self):
         super().__init__()
         self.classes = set()
@@ -45,12 +62,13 @@ class Lowering(ScalarLowering):
         self.methods = {}
         self.lowering_methods = set()
         self.objects = {}
+        self.normalized_block = None
 
     @staticmethod
     def fail(detail):
         raise Unsupported('STRICT_CSHARP_SUBSET_UNSUPPORTED: ' + detail)
 
-    def program(self, tree):
+    def extract_block(self, tree):
         if tree['kind'] != 'CompilationUnit' or tree['has_directives']:
             self.fail('expected a compilation unit without preprocessor directives')
         members = [node for node in tree['children'] if node['kind'] != 'UsingDirective']
@@ -85,8 +103,7 @@ class Lowering(ScalarLowering):
                     or signature[0]['type'] != 'void'):
                 self.fail('expected static void Main with a braced body')
             statements = signature[-1]['children']
-        self.block(self.node('BLOCK', [self.statement_node(node) for node in statements]))
-        return self.render().replace('# Java fixed-width integer semantics', '# Fixed-width integer semantics', 1)
+        return self.node('BLOCK', [self.statement_node(node) for node in statements])
 
     def collect_method(self, node):
         parts = [child for child in node['children'] if child['kind'] != 'ExplicitInterfaceSpecifier']
@@ -217,20 +234,6 @@ class Lowering(ScalarLowering):
         self.lines.append(f'print({value.code}{ending})')
 
 
-def translate(source):
-    if len(source) > 100_000:
-        Lowering.fail('source size outside strict subset')
-    try:
-        with TemporaryDirectory() as temporary:
-            path = Path(temporary) / 'Program.cs'
-            path.write_text(source, encoding='utf-8', newline='')
-            evidence = csharp_ast(path, trusted=True, executable=True)
-        if evidence['status'] == 'UNAVAILABLE':
-            raise Unsupported('CSHARP_FRONTEND_UNAVAILABLE: ' + evidence['reason'])
-        if evidence['status'] != 'CSHARP_TYPED_AST':
-            raise Unsupported('CSHARP_FRONTEND_REJECTED: ' + evidence['diagnostics'])
-        return Lowering().program(evidence['tree'])
-    except TimeoutExpired as error:
-        raise Unsupported('CSHARP_FRONTEND_TIMEOUT: Roslyn attribution exceeded its time limit') from error
-    except RecursionError as error:
-        raise Unsupported('STRICT_CSHARP_SUBSET_UNSUPPORTED: nesting limit') from error
+lower_to_lir = Lowering.lower_to_lir
+translate_to_target = Lowering.translate_to_target
+translate = Lowering.translate

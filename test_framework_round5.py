@@ -52,7 +52,7 @@ def sqlite_api(stack):
 def native(root,files,package,stack):
     # Free results in the same C runtime that allocated them.
     write_new_directory(root,{**files,'test_free.c':b'#include <stdlib.h>\nvoid release_result(void *p) { free(p); }\n'})
-    flags=subprocess.check_output(['pkg-config','--cflags','--libs',package],text=True).split()
+    flags=subprocess.check_output([shutil.which('pkg-config') or 'pkg-config','--cflags','--libs',package],text=True).split()
     binary = root / ('migration.dll' if os.name == 'nt' else 'lib.so')
     subprocess.run(['gcc','-shared','-fPIC','-std=c99','-Wall','-Wextra','-Werror',str(root/'migration.c'),str(root/'test_free.c'),'-o',str(binary),*flags],check=True,capture_output=True)
     library = load_native(binary, stack)
@@ -70,7 +70,8 @@ class FrameworkRound5Tests(unittest.TestCase):
             for f in OPERATIONS[o]:
                 report=json.loads(gen(o,f,f)['migration-report.json']); self.assertEqual(report['operation'],o); self.assertTrue(report['preconditions'])
                 with self.assertRaises(Unsupported): lower(f,f,OPERATIONS[o][f], 'unknown')
-    @unittest.skipUnless(available('fastapi') and shutil.which('gcc') and pkg('json-c'),'FastAPI and json-c required')
+    @unittest.skipUnless(available('fastapi') and shutil.which('gcc'),'FastAPI and gcc required')
+    @unittest.skipUnless(pkg('json-c'),'json-c required')
     def test_json_vector_native(self):
         from fastapi.responses import JSONResponse
         with tempfile.TemporaryDirectory() as td, ExitStack() as libraries:
@@ -140,7 +141,7 @@ int run(const char *url,long *out){
  curl_easy_cleanup(h);return rc;
 }
 ''')
-                flags=subprocess.check_output(['pkg-config','--cflags','--libs','libcurl'],text=True).split()
+                flags=subprocess.check_output([shutil.which('pkg-config') or 'pkg-config','--cflags','--libs','libcurl'],text=True).split()
                 subprocess.run(['gcc','-shared','-fPIC','-Wall','-Wextra','-Werror',str(wrapper),'-o',str(root/'lib.so'),*flags],check=True,capture_output=True)
                 c=C.CDLL(str(root/'lib.so'));c.run.argtypes=[C.c_char_p,C.POINTER(C.c_long)];c.run.restype=C.c_int
                 for status in (200,204,301,404,500,599):

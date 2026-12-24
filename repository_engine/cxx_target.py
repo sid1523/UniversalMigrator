@@ -5,6 +5,7 @@ from collections import defaultdict
 from dataclasses import asdict
 import hashlib
 import os
+import platform
 from pathlib import Path, PurePosixPath
 import re
 import shlex
@@ -29,11 +30,30 @@ _SYSTEM_LIBRARIES = {'-lm': 'm', '-lpthread': 'pthread', '-ldl': 'dl', '-lz': 'z
 _LOCAL_LIBRARIES = {'static_library', 'shared_library', 'object_library'}
 
 
+# CMake adds these to every Windows link line itself, in the generated project too.
+_WINDOWS_DEFAULT_LIBRARIES = {'-l' + name for name in ('kernel32', 'user32', 'gdi32', 'winspool', 'shell32', 'ole32', 'oleaut32', 'uuid', 'comdlg32', 'advapi32')}
+_MAC_DEFAULT_LINK_FLAGS = {'-Wl,-search_paths_first', '-Wl,-headerpad_max_install_names'}
+
+
+def _without_host_defaults(tokens):
+    """Leave out what CMake adds by itself for the machine it runs on."""
+    result, position = [], 0
+    while position < len(tokens):
+        if sys.platform == 'darwin' and tokens[position:position + 2] == ['-arch', platform.machine()]:
+            position += 2
+            continue
+        if not (sys.platform == 'darwin' and tokens[position] in _MAC_DEFAULT_LINK_FLAGS
+                or os.name == 'nt' and tokens[position] in _WINDOWS_DEFAULT_LIBRARIES):
+            result.append(tokens[position])
+        position += 1
+    return result
+
+
 def _split_fragment(fragment):
     tokens = shlex.split(fragment, posix=os.name != 'nt')
     if os.name == 'nt':
-        return [tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'") else tok for tok in tokens]
-    return tokens
+        return _without_host_defaults([tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'") else tok for tok in tokens])
+    return _without_host_defaults(tokens)
 
 
 def _unit_options(root, group):

@@ -3,6 +3,7 @@ import ctypes.util
 import importlib.util
 from pathlib import Path
 import shutil
+import sys
 import subprocess
 import tempfile
 import unittest
@@ -130,7 +131,7 @@ int main(void) {unsigned x; while(scanf("%u", &x)==1) printf("%u %u\\n",f(x),ret
             p.write_text('#define INC(x) (++(x))\nint f(int x){return INC(x);}')
             with self.assertRaises(ValueError): mixed.generate(p,['f'],trusted=True,allow_constant_macros=True)
 
-    @unittest.skipUnless(shutil.which('ld.lld'),'LLD unavailable')
+    @unittest.skipUnless(shutil.which('ld64.lld' if sys.platform=='darwin' else 'ld.lld'),'LLD unavailable')
     def test_actual_thinlto_link(self):
         from compiler_pipeline.thinlto import build
         with tempfile.TemporaryDirectory() as d:

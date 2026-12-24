@@ -65,25 +65,45 @@ def link_candidates(graph):
     cross-TU candidates never authorize emission or change the native compiler.
     """
     from collections import defaultdict
-    from .engine import plan
-    defs=defaultdict(list); owner={}; calls=defaultdict(list)
+    from .engine import target_closures
+    from .model import Graph
+    defs, calls = defaultdict(list), defaultdict(list)
+    pending = Graph(graph.nodes)
+
+    def signature(report, symbol):
+        return (graph.nodes[report].get('compiler_version'), symbol['mangled'], symbol['symbol'], symbol['signature'])
+
     # Idempotent when multiple report batches are attached.
     graph.edges={e for e in graph.edges if e.kind!='compiler-link-candidate'}
     graph.diagnostics={d for d in graph.diagnostics if not d.code.startswith('COMPILER_LINK_CANDIDATE_')}
-    for e in sorted(graph.edges):
+    for e in graph.edges:
         if graph.nodes[e.source]['kind']!='compiler-evidence': continue
         if e.kind=='declares-symbol':
-            n=graph.nodes[e.target]; owner[e.target]=e.source
-            if n.get('mangled') and n.get('signature'): defs[(n['mangled'],n['symbol'],n['signature'])].append(e.target)
-            graph.edge(e.target,graph.nodes[e.source]['source'],'definition-owner')
+            n = graph.nodes[e.target]
+            if n.get('mangled') and n.get('signature'):
+                defs[e.source].append((signature(e.source, n), e.target))
+            pending.edge(e.target, graph.nodes[e.source]['source'], 'definition-owner')
         elif e.kind=='observed-call': calls[e.source].append(e.target)
-    for target in plan(graph):
-        closure=set(target['closure_nodes']); tid=target['target']
-        for rid in sorted(closure&calls.keys()):
+    graph.edges.update(pending.edges)
+    pending.edges.clear()
+    for tid, closure in target_closures(graph):
+        reports = closure & calls.keys()
+        if not reports:
+            continue
+        # Index only definitions visible in this target, once for all its calls.
+        local = defaultdict(list)
+        for rid in closure & defs.keys():
+            for key, symbol in defs[rid]:
+                local[key].append(symbol)
+        for rid in reports:
             for cid in calls[rid]:
                 call=graph.nodes[cid]
                 if call.get('binding')!='compiler_decl' or not call.get('mangled') or not call.get('signature'): continue
-                found=[s for s in defs.get((call['mangled'],call['symbol'],call['signature']),[]) if owner[s] in closure and graph.nodes[owner[s]].get('compiler_version')==graph.nodes[rid].get('compiler_version')]
-                if len(found)==1: graph.edge(cid,found[0],'compiler-link-candidate',tid)
-                elif len(found)>1: graph.diag(cid,'COMPILER_LINK_CANDIDATE_AMBIGUOUS',tid)
-                else: graph.diag(cid,'COMPILER_LINK_CANDIDATE_MISSING',tid)
+                found = local.get(signature(rid, call), ())
+                if len(found) == 1:
+                    pending.edge(cid, found[0], 'compiler-link-candidate', tid)
+                else:
+                    pending.diag(cid, 'COMPILER_LINK_CANDIDATE_AMBIGUOUS' if found else 'COMPILER_LINK_CANDIDATE_MISSING', tid)
+    # A failed aggregate closure budget must not publish partial candidate links.
+    graph.edges.update(pending.edges)
+    graph.diagnostics.update(pending.diagnostics)

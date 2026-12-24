@@ -1,6 +1,5 @@
 """Lower javac's attributed tree for the closed Java scalar entry subset."""
 from pathlib import Path
-from subprocess import TimeoutExpired
 from tempfile import TemporaryDirectory
 
 from compiler_pipeline.managed_frontend import java_ast
@@ -14,8 +13,33 @@ from semantic_core import IntegerType
 _CONSTANTS = {'MIN_VALUE', 'MAX_VALUE', 'SIZE', 'BYTES'}
 
 
+def _attribute(source):
+    if len(source) > 100_000 or '\\u' in source:
+        Lowering.fail('Unicode escapes or source size outside strict subset')
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / 'Source.java'
+        path.write_text(source, encoding='utf-8', newline='')
+        evidence = java_ast(path, trusted=True, source_text=True)
+    status = evidence['status']
+    if status == 'UNAVAILABLE':
+        raise Unsupported('JAVA_FRONTEND_UNAVAILABLE: ' + evidence['reason'])
+    if status != 'JAVA_TYPED_AST':
+        raise Unsupported('JAVA_FRONTEND_REJECTED: ' + evidence['diagnostics'])
+    if len(evidence['nodes']) > 12000:
+        Lowering.fail('compiler tree budget exceeded')
+    return evidence
+
+
 class Lowering(ScalarLowering):
-    def program(self, roots):
+    language = 'java'
+    compiler = 'javac'
+    attribute = staticmethod(_attribute)
+
+    def __init__(self):
+        super().__init__()
+        self.normalized_block = None
+
+    def extract_block(self, roots):
         if len(roots) != 1 or roots[0]['kind'] != 'COMPILATION_UNIT':
             self.fail('expected one compilation unit')
         classes = roots[0]['children']
@@ -30,8 +54,7 @@ class Lowering(ScalarLowering):
                 or set(method['modifiers']) != {'public', 'static'}
                 or [node['kind'] for node in children] != ['PRIMITIVE_TYPE', 'VARIABLE', 'BLOCK']):
             self.fail('expected public static void main(String[])')
-        self.block(children[-1])
-        return self.render()
+        return children[-1]
 
     def print_call(self, node):
         method, *arguments = node['children']
@@ -91,24 +114,6 @@ class Lowering(ScalarLowering):
         return self.temporary(self.width(node), value, f'_java_integer_api({name!r}, {width}, {arguments_text})')
 
 
-def translate(source):
-    """Attribute an isolated source snapshot and lower the supported javac tree."""
-    if len(source) > 100_000 or '\\u' in source:
-        Lowering.fail('Unicode escapes or source size outside strict subset')
-    try:
-        with TemporaryDirectory() as temporary:
-            path = Path(temporary) / 'Source.java'
-            path.write_text(source, encoding='utf-8', newline='')
-            evidence = java_ast(path, trusted=True, source_text=True)
-        status = evidence['status']
-        if status == 'UNAVAILABLE':
-            raise Unsupported('JAVA_FRONTEND_UNAVAILABLE: ' + evidence['reason'])
-        if status != 'JAVA_TYPED_AST':
-            raise Unsupported('JAVA_FRONTEND_REJECTED: ' + evidence['diagnostics'])
-        if len(evidence['nodes']) > 12000:
-            Lowering.fail('compiler tree budget exceeded')
-        return Lowering().program(evidence['tree'])
-    except TimeoutExpired as error:
-        raise Unsupported('JAVA_FRONTEND_TIMEOUT: javac attribution exceeded its time limit') from error
-    except RecursionError as error:
-        raise Unsupported('STRICT_JAVA_SUBSET_UNSUPPORTED: nesting limit') from error
+lower_to_lir = Lowering.lower_to_lir
+translate_to_target = Lowering.translate_to_target
+translate = Lowering.translate

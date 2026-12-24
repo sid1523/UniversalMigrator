@@ -57,6 +57,40 @@ def compatible(ecosystem, requirement, version, raw=None):
     return None
 
 
+def link_maven_modules(graph, owners, targets):
+    """Link a dependency on a module of the same repository to that module's target.
+
+    Coordinates must be literal, inherited from the declared parent, or the usual
+    ``${project.groupId}`` and ``${project.version}``. A different literal version
+    names a published artifact, not the module, and is left alone.
+    """
+    nodes=graph.nodes; parents={}
+    for ident,n in nodes.items():
+        if n['kind']=='dependency' and n.get('ecosystem')=='maven' and n.get('scope')=='parent':
+            for owner in owners[ident]: parents[owner]=(n['name'].partition(':')[0],n['constraint'])
+    modules=defaultdict(list); identity={}
+    for ident,n in sorted(nodes.items()):
+        known=n.get('coordinates') if n['kind']=='project' and n.get('system')=='maven' else None
+        if not known: continue
+        group,version=parents.get(ident,('',''))
+        identity[ident]=(known.get('groupId') or group,known.get('version') or version)
+        if known.get('artifactId'): modules[identity[ident][0]+':'+known['artifactId']].append(ident)
+    for ident,n in sorted(nodes.items()):
+        if n['kind']!='dependency' or n.get('ecosystem')!='maven' or n.get('scope') in ('parent','managed','system'): continue
+        for owner in sorted(owners[ident]):
+            if owner not in identity: continue
+            group,version=identity[owner]
+            def value(text):
+                for name in ('project','pom'): text=text.replace('${'+name+'.groupId}',group).replace('${'+name+'.version}',version)
+                return text.strip()
+            found=[m for m in modules.get(value(n['name']),[]) if m!=owner]
+            if len(found)!=1: continue
+            wanted=value(n['constraint'] or '')
+            if wanted and '${' not in wanted and wanted!=identity[found[0]][1]: continue
+            graph.edge(ident,found[0],'project-reference','Maven module of the same repository')
+            for t in targets[found[0]]: graph.edge(ident,t,'links','Maven module target candidate')
+
+
 def enrich(graph):
     nodes=graph.nodes; original=sorted(graph.edges)
     owners=defaultdict(set); targets=defaultdict(list); manifest_projects={}; workspace_parents=defaultdict(list)
@@ -78,6 +112,7 @@ def enrich(graph):
         elif src.get('system')=='msbuild-project' and dest.get('system')=='msbuild-project':
             graph.edge(e.source,dst,'project-reference','MSBuild ProjectReference candidate')
             for t in targets[dst]: graph.edge(e.source,t,'links','referenced project target candidate')
+    link_maven_modules(graph, owners, targets)
     # Lock candidates are indexed by exact owner root, not globally by name.
     locks=defaultdict(lambda: defaultdict(list)); lock_roots=defaultdict(set)
     for ident,n in sorted(nodes.items()):

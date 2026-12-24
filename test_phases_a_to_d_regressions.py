@@ -177,12 +177,10 @@ class PhaseARepoAndPortableTests(unittest.TestCase):
             ]}
             with self.assertRaisesRegex(ValueError, 'comma'):
                 repo_suite.verify(bad, good, 'umig-ci', manifest)
-            with patch('repository_engine.suite.subprocess.run',
-                       return_value=subprocess.CompletedProcess([], 2, b'err\n', b'')):
+            with patch('repository_engine.suite.stream', return_value=2):
                 result = repo_suite.verify(good, good, 'umig-ci', manifest)
             self.assertTrue(result['matched'])
-            with patch('repository_engine.suite.subprocess.run',
-                       return_value=subprocess.CompletedProcess([], 125, b'', b'infra')):
+            with patch('repository_engine.suite.stream', return_value=125):
                 result = repo_suite.verify(good, good, 'umig-ci', manifest)
             self.assertFalse(result['matched'])
             self.assertEqual(result['cases'][0]['original']['status'], 'error')
@@ -316,7 +314,7 @@ class PhaseBToDTests(unittest.TestCase):
                 load_manifest(big, limit=2)
         run = subprocess.run([sys.executable, 'migrator.py', '--version'], capture_output=True, text=True, timeout=15)
         self.assertEqual(run.returncode, 0)
-        self.assertIn('0.15.0', run.stdout)
+        self.assertIn(pyproject['project']['version'], run.stdout)
         help_run = subprocess.run([sys.executable, 'migrator.py', '--help'], capture_output=True, text=True, timeout=15)
         for sub in ('repository', 'sign-cert', 'verify-cert', 'strangle', 'prove', 'verify-proof'):
             self.assertIn(sub, help_run.stdout)

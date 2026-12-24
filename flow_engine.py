@@ -384,10 +384,29 @@ def lower(program, target, *, smt_optimize=False, extra_rules=()):
     """
     funcs={f.name:f for f in program.functions}
     if not funcs or len(funcs)!=len(program.functions): fail('DUPLICATE_OR_EMPTY_PROGRAM','functions')
+    from compiler_pipeline import mir
     from compiler_pipeline.pipeline import analyze
+    from compiler_pipeline.ir_verify import verify_lir_transformation
+    from compiler_pipeline.lir import contract_for_language, lower_lir_for_target
+    from compiler_pipeline.memory_model import verify_memory_equivalence
     loop_blocks={}
     analysis=analyze(program,loop_blocks=loop_blocks)
     if len({f.source for f in program.functions})!=1: fail('MIXED_SOURCE_PROFILE_UNSUPPORTED','closed call graph requires one profile')
+    src_contract = contract_for_language(program.functions[0].source.language)
+    src_lir = mir.to_lir(program, loop_blocks=loop_blocks, source_contract=src_contract, base=analysis['mir'])
+    tgt_lir = lower_lir_for_target(src_lir, contract_for_language(target.language))
+    mem_eq = verify_memory_equivalence(src_lir, tgt_lir)
+    if mem_eq['status'] != 'EQUIVALENT':
+        fail('LIR_MEMORY_VERIFICATION_FAILED', mem_eq['status'])
+    ir_ver = verify_lir_transformation(src_lir, tgt_lir, use_smt=False, finite_limit=64)
+    if ir_ver['status'] in ('MISMATCH', 'COUNTEREXAMPLE', 'UNSOUND_LOWERING'):
+        fail('LIR_VERIFICATION_FAILED', ir_ver['status'])
+    lir_verification = {
+        'lir_digest': src_lir['semantic_digest'],
+        'memory_status': mem_eq['status'],
+        'ir_verify_status': ir_ver['status'],
+        'mir_schema': 'scalar-mir-v2',
+    }
     lang=target.language; helpers={}; definitions=[]; provenance=[]; rewrite_evidence=[]; seq=[0]
     if lang=='rust' and (target.rust_overflow_checks is None or target.rust_panic is None): fail('BUILD_PROFILE_REQUIRED','Rust target')
     def nt(t): return s._native_type(t,lang)
@@ -501,4 +520,40 @@ def lower(program, target, *, smt_optimize=False, extra_rules=()):
     code=imports+declarations+'\n'+'\n'.join(helpers.values())+'\n'+'\n'.join(definitions)
     prog_digest = s.semantic_digest(program)
     code_digest = hashlib.sha256(code.encode()).hexdigest()
-    return {'analysis':analysis,'rewrite_validation':rewrite_evidence,'library_rules':{f.name:list(f.library_rules) for f in program.functions},'status':'MODEL_ONLY_UNCOMPILED_SOURCE' if any(f.source_validation=='rust_subset_parsed_not_compiled' for f in program.functions) else 'LOWERED_DEFINED_SCALAR_OPERATIONS','source_validation':{f.name:f.source_validation for f in program.functions},'code':code,'target_profile':target.describe(),'call_graph':analysis['mir']['call_graph'],'source_digests':{f.span.file:f.source_digest for f in program.functions},'provenance':provenance,'ir_digest':prog_digest,'semantic_digest':prog_digest,'provenance_digest':s.provenance_digest(program,provenance),'artifact_digest':s.artifact_digest({'code':code_digest}),'code_digest':code_digest,'proof':False,'limitations':['no termination, resource, native compiler or whole-program equivalence proof','closed scalar call graph only; no globals, addressable memory, exceptions or external calls','full-width loop invariants may reject otherwise safe code','generated interfaces use fixed-width types, not original ABI signatures']}
+    return {'analysis':analysis,'lir_verification':lir_verification,'rewrite_validation':rewrite_evidence,'library_rules':{f.name:list(f.library_rules) for f in program.functions},'status':'MODEL_ONLY_UNCOMPILED_SOURCE' if any(f.source_validation=='rust_subset_parsed_not_compiled' for f in program.functions) else 'LOWERED_DEFINED_SCALAR_OPERATIONS','source_validation':{f.name:f.source_validation for f in program.functions},'code':code,'target_profile':target.describe(),'call_graph':analysis['mir']['call_graph'],'source_digests':{f.span.file:f.source_digest for f in program.functions},'provenance':provenance,'ir_digest':prog_digest,'semantic_digest':prog_digest,'provenance_digest':s.provenance_digest(program,provenance),'artifact_digest':s.artifact_digest({'code':code_digest}),'code_digest':code_digest,'proof':False,'limitations':['no termination, resource, native compiler or whole-program equivalence proof','closed scalar call graph only; no globals, addressable memory, exceptions or external calls','full-width loop invariants may reject otherwise safe code','generated interfaces use fixed-width types, not original ABI signatures']}
+
+
+def lower_via_lir(program, target):
+    """Lower a closed scalar call graph directly through scalar-mir-v2 -> umig-lir-v1 -> lir_emit."""
+    from compiler_pipeline import mir
+    from compiler_pipeline.ir_verify import verify_lir_transformation
+    from compiler_pipeline.lir import contract_for_language, lower_lir_for_target
+    from compiler_pipeline.lir_emit import emit_lir
+    from compiler_pipeline.memory_model import verify_memory_equivalence
+
+    funcs = {f.name: f for f in program.functions}
+    if not funcs or len(funcs) != len(program.functions):
+        fail('DUPLICATE_OR_EMPTY_PROGRAM', 'functions')
+    if len({f.source for f in program.functions}) != 1:
+        fail('MIXED_SOURCE_PROFILE_UNSUPPORTED', 'closed call graph requires one profile')
+    src_lang = program.functions[0].source.language
+    src_contract = contract_for_language(src_lang)
+    src_lir = mir.to_lir(program, source_contract=src_contract)
+    tgt_lir = lower_lir_for_target(src_lir, contract_for_language(target.language))
+    mem_eq = verify_memory_equivalence(src_lir, tgt_lir)
+    if mem_eq['status'] != 'EQUIVALENT':
+        fail('LIR_MEMORY_VERIFICATION_FAILED', mem_eq['status'])
+    ir_ver = verify_lir_transformation(src_lir, tgt_lir, use_smt=False, finite_limit=64)
+    if ir_ver['status'] in ('MISMATCH', 'COUNTEREXAMPLE', 'UNSOUND_LOWERING'):
+        fail('LIR_VERIFICATION_FAILED', ir_ver['status'])
+    code = emit_lir(tgt_lir, target.language, include_main=False)
+    return {
+        'code': code,
+        'lir': tgt_lir,
+        'lir_verification': {
+            'lir_digest': src_lir['semantic_digest'],
+            'memory_status': mem_eq['status'],
+            'ir_verify_status': ir_ver['status'],
+            'mir_schema': 'scalar-mir-v2',
+        },
+    }

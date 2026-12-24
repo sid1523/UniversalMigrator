@@ -42,7 +42,7 @@ def run(code, target, root):
     else:
         source = root / ("app.ts" if target == "typescript" else "app.mjs")
         source.write_text(code, encoding="utf-8")
-        cmd = ([NODE, str(TSC), "--strict", "--target", "es2020", "--skipLibCheck",
+        cmd = ([NODE, str(TSC), "--strict", "--target", "es2020", "--typeRoots", "./empty", "--skipLibCheck",
                 "--module", "commonjs", str(source)] if target == "typescript" else None)
         program = [NODE, str(source.with_suffix(".js") if cmd else source)]
     if cmd:
@@ -117,7 +117,7 @@ class ProjectTests(unittest.TestCase):
             migrate_project(self.root, "../other.py", "python")
         with self.assertRaisesRegex(ValueError, "unresolved local include"):
             migrate_source('#include "absent.h"\nint f(void) { return 3; }', "c", "rust")
-        for src in ("with db() as c:\n    print(c)", "x = [v for v in xs]", "async def f():\n    return 1",
+        for src in ("with db() as c:\n    print(c)", "x = {v for v in xs}", "async def f():\n    return 1",
                     "try:\n    f()\nexcept ValueError:\n    g()\nexcept TypeError:\n    h()"):
             with self.subTest(src=src), self.assertRaisesRegex(ValueError, "unsupported Python"):
                 migrate_source(src, "python", "java")
@@ -191,7 +191,7 @@ class ProjectTests(unittest.TestCase):
         code = dest.read_text(encoding="utf-8")
         self.assertNotIn("def cli(", code)
         self.check(code + "\nprint(run(20))\n", "python", "41\n")
-        with patch("universal_migrator.uir.pipeline.emit_target", return_value="def broken(:"):
+        with patch("compiler_pipeline.lir_emit.emit_lir", return_value="def broken(:"):
             self.assertEqual(main([*args, "--force"]), 2)
         self.assertEqual(dest.read_text(encoding="utf-8"), code)
         with patch("universal_migrator.uir.check.shutil.which", return_value=None):
@@ -207,7 +207,7 @@ class ProjectTests(unittest.TestCase):
         result = migrate_source("#if 0xffu == 255\nint f(void) { return 42; }\n#endif", "c", "python")
         self.assertIn("def f(", result)
         for target in ("rust", "cpp", "c"):
-            with self.assertRaisesRegex(ValueError, "alias"):
+            with self.assertRaisesRegex(ValueError, "another name for"):
                 migrate_source("xs = [1, 2]\nys = xs\nys.append(3)\nprint(len(xs))\n", "python", target)
 
     def test_python_behavior_across_compilers(self):

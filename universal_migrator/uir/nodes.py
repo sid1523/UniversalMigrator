@@ -22,6 +22,7 @@ class UIRType:
     kind: str  # 'i64','i32','u8','u16','u32','u64','f64','bool','char','str','bytes','void','any','list','dict','tuple','opt','struct','enum'
     params: tuple[UIRType, ...] = ()
     name: str = ""
+    bits: int = field(default=0, compare=False, repr=False)   # a signed number of C's that is narrower than its kind
 
     def __str__(self) -> str:
         if self.kind in ("struct", "enum"):
@@ -414,6 +415,7 @@ class UIRStruct:
     constants: list[UIRConst] = field(default_factory=list)
     is_public: bool = True
     base: str | None = None
+    is_value: bool = False   # a C# struct, which assignment copies
 
 
 @dataclass
@@ -431,3 +433,8 @@ class UIRModule:
     uses_regex: bool = False
     uses_json: bool = False
     source_files: list[str] = field(default_factory=list)
+    resolutions: list[dict[str, object]] = field(default_factory=list)
+    dispositions: list[dict[str, str]] = field(default_factory=list, compare=False)
+    char_names: dict[str, bool] = field(default_factory=dict, compare=False, repr=False)
+    verification: dict[str, Any] | None = field(default=None, compare=False, repr=False)
+    lir_verification: dict[str, Any] | None = field(default=None, compare=False, repr=False)

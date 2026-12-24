@@ -2,6 +2,7 @@
 from __future__ import annotations
 from pathlib import Path
 import hashlib
+import os
 import re
 import shutil
 import tempfile
@@ -11,7 +12,7 @@ from compiler_pipeline.native_project import (
     profile_from_flags as profile_from_flags,
     write_cargo_project as write_cargo_project,
 )
-from compiler_pipeline.native_tools import _run, _tool as _tool
+from compiler_pipeline.native_tools import _run, _tool as _tool, sanitizer_libraries
 from compiler_pipeline.ownership_evidence import (
     AllocationFacts as AllocationFacts,
     analyze_ownership as analyze_ownership,
@@ -107,7 +108,7 @@ def native_verification_tool(language, flags, *, timeout=20):
                 continue
             exe.unlink(missing_ok=True)
             try:
-                result = _run([tool, *flags, str(source), '-o', str(exe)], cwd=tmp, timeout=timeout)
+                result = _run([tool, *flags, str(source), *sanitizer_libraries(tool, flags), '-o', str(exe)], cwd=tmp, timeout=timeout)
             except SemanticError as exc:
                 evidence.append({'tool': tool, 'status': 'execution_failed', 'detail': str(exc)})
                 continue
@@ -146,6 +147,7 @@ def differential_verify(source_code, target_code, source: SemanticProfile, targe
                 flags = ['--edition=2021', *_rust_codegen_flags(p)]
             else:
                 flags=['-std=c17' if p.language=='c' else '-std=c++20','-Wall','-Wextra','-Werror']
+                if os.name=='nt': flags+=['-D_CRT_SECURE_NO_WARNINGS']   # Windows' own headers call scanf deprecated
                 if p.signed_wrap: flags+=['-fwrapv']
                 if sanitize: flags+=['-fsanitize=undefined','-fno-sanitize-recover=undefined']
             if p.language != 'rust':
@@ -168,7 +170,7 @@ def differential_verify(source_code, target_code, source: SemanticProfile, targe
                 if cfg['returncode'] != 0 or _rust_pointer_width(p) not in cfg['stdout'].decode(errors='replace').splitlines():
                     cert['status']='ABI_MISMATCH'; cert['certificate_digest']=digest(cert); return cert
             version=_run([tool,'--version'],timeout=timeout)
-            r=_run([tool,*flags,str(f),'-o',str(exe)],cwd=tmp,timeout=max(20,timeout))
+            r=_run([tool,*flags,str(f),*sanitizer_libraries(tool,flags),'-o',str(exe)],cwd=tmp,timeout=max(20,timeout))
             cert['compiler_runs'][label]={'tool':tool,'version':version['stdout'].decode(errors='replace'),'flags':flags,'probes':probes,**_jsonrun(r)}
             if r['returncode']!=0: cert['status']='COMPILE_FAILED'; cert['certificate_digest']=digest(cert); return cert
         def evaluate_case(case):
@@ -178,7 +180,8 @@ def differential_verify(source_code, target_code, source: SemanticProfile, targe
                     runs.append(_run([exe],cwd=cwd,input_bytes=case.encode(),timeout=timeout))
             a,b=runs
             good=all(r['returncode']==0 and not r['timeout'] for r in (a,b))
-            match=good and a['stdout']==b['stdout'] and a['stderr']==b['stderr']
+            lines=[r['stdout'].replace(b'\r\n',b'\n') if os.name=='nt' and p.language!='rust' else r['stdout'] for r,p in zip(runs,(source,target))]   # C on Windows ends each line with CR LF
+            match=good and lines[0]==lines[1] and a['stderr']==b['stderr']
             return {'stdin':case,'status':'MATCH' if match else 'MISMATCH' if good else 'INCONCLUSIVE','source':_jsonrun(a),'target':_jsonrun(b),'source_stdout_sha256':hashlib.sha256(a['stdout']).hexdigest(),'target_stdout_sha256':hashlib.sha256(b['stdout']).hexdigest()}
         cert['cases'].extend(evaluate_case(case) for case in cases)
         if fuzz is not None:

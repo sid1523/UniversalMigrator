@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 import sys
+from collections import defaultdict
+from pathlib import Path
 
 from migration_io import json_bytes, write_new_file
 from repository_engine.engine import analyze
@@ -11,32 +12,128 @@ from repository_engine.inventory import Limits
 from repository_engine.schedule import schedule
 from repository_engine.suite import discover_suite_commands
 
+_MANIFEST_LANGUAGES = (
+    ((".csproj", ".sln", ".slnx"), "csharp"),
+    (("pom.xml", "build.gradle", "build.gradle.kts", "build.xml"), "java"),
+    (("cargo.toml", ".rs"), "rust"),
+    (("pyproject.toml", "setup.cfg", "setup.py", ".py"), "python"),
+    ((".cpp", ".cc", ".cxx", ".hpp", ".hh"), "cpp"),
+    ((".c", ".h", "cmakelists.txt", "meson.build", "makefile"), "c"),
+    ((".java",), "java"),
+    ((".cs",), "csharp"),
+)
+_LANGUAGE_NAMES = {"c#": "csharp", "c++": "cpp", "cxx": "cpp", "cplusplus": "cpp"}
+# Every pair names a command that accepts it. A pair that is absent has no incremental route.
+_ROUTES = {
+    ("java", "csharp"): "umig java-csharp",
+    ("java", "python"): "umig managed (strict single-file frontend)",
+    ("java", "java"): None,
+    ("csharp", "java"): "umig managed (strict single-file frontend)",
+    ("csharp", "python"): "umig managed (strict single-file frontend)",
+    ("c", "rust"): "umig strangle (C/C++ SCC incremental bridge)",
+    ("cpp", "rust"): "umig strangle (C/C++ SCC incremental bridge)",
+    ("c", "cpp"): "umig strangle --to cpp",
+    ("python", "rust"): "umig pyo3",
+}
 
-def _target_paths(targets: list[str]) -> list[str]:
-    paths: list[str] = []
-    for raw in targets:
-        s = raw.strip().lower()
-        if s.startswith("target:"):
-            s = s[7:]
-        s = s.split("#", 1)[0].strip()
-        paths.append(s)
-    return paths
+
+def _language(graph, target: str, sources: set[str]) -> str | None:
+    """The language of a target: what the build model says, else its sources, else its manifest."""
+    declared = str(graph.nodes[target].get("language") or "").lower()
+    declared = _LANGUAGE_NAMES.get(declared, declared)
+    if declared in {name for _, name in _MANIFEST_LANGUAGES}:
+        return declared
+    if len(sources) == 1:
+        language = next(iter(sources)).lower()
+        return _LANGUAGE_NAMES.get(language, language)
+    path = target.strip().lower().removeprefix("target:").partition("#")[0].strip()
+    for endings, name in _MANIFEST_LANGUAGES:
+        if path.endswith(endings):
+            return name
+    return "python" if target.lower().startswith("module:") else None
 
 
-def _suggest_route(targets: list[str], target_language: str) -> str:
-    lower_raw = [t.strip().lower() for t in targets]
-    paths = _target_paths(targets)
-    if any(p.endswith((".csproj", ".sln")) or p.endswith(("pom.xml", "build.gradle", "build.gradle.kts")) for p in paths):
-        return "umig managed / strict single-file frontend"
-    if any(p.endswith((".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", "cmakelists.txt")) for p in paths):
-        if target_language == "cpp":
-            return "umig repository cxx-port / umig strangle"
-        return "umig strangle (C/C++ SCC incremental bridge)"
-    if any(r.startswith("module:") for r in lower_raw) or any(p.endswith(("pyproject.toml", "setup.cfg", ".py")) for p in paths):
-        return "umig pyo3 / umig repository generate"
-    if any(p.endswith(("cargo.toml", ".rs")) for p in paths):
-        return "umig analyze rust / native flow"
-    return "umig repository generate / umig assess"
+def _suggest_route(languages: set[str | None], target_language: str) -> tuple[str | None, list[str]]:
+    """The command for a component and what is missing when there is none."""
+    if languages == {target_language}:
+        return "none needed (already in the target language)", []
+    routes, missing = set(), []
+    for language in sorted(languages, key=str):
+        if language is None:
+            missing.append("source language could not be determined from the build model")
+        elif language != target_language:
+            route = _ROUTES.get((language, target_language))
+            if route:
+                routes.add(route)
+            else:
+                missing.append(f"no incremental route from {language} to {target_language}")
+    return (" + ".join(sorted(routes)) if routes and not missing else None), missing
+
+
+def _target_metadata(graph):
+    owners = {}
+    sources = defaultdict(set)
+    for edge in graph.edges:
+        src, dst = graph.nodes[edge.source], graph.nodes[edge.target]
+        if edge.kind == "declares" and src["kind"] == "project" and dst["kind"] == "target":
+            # Preserve the last declaration in canonical source order.
+            owners[edge.target] = max(edge.source, owners.get(edge.target, ""))
+        if src["kind"] == "target" and dst["kind"] == "file" and dst.get("role") != "build" and dst.get("language"):
+            sources[edge.source].add(dst["language"])
+    return {t: graph.nodes[p].get("root") or "." for t, p in owners.items()}, sources
+
+
+def _ancestors(directory):
+    while directory and directory != ".":
+        yield directory
+        directory = directory.rpartition("/")[0]
+    yield "."
+
+
+def _suites(root: Path, graph) -> list[dict[str, object]]:
+    """Every test command in the repository, with the directory it must run in."""
+    roots = {"."} | {node["root"] for node in graph.nodes.values() if node["kind"] == "project" and node.get("root")}
+    found = []
+    for directory in sorted(roots):
+        folder = root / directory
+        if folder.is_dir() and folder.resolve().is_relative_to(root):
+            for candidate in discover_suite_commands(folder)["candidates"]:
+                manifest = candidate["manifest"] if directory == "." else f"{directory}/{candidate['manifest']}"
+                found.append({**candidate, "directory": directory, "manifest": manifest})
+    return found
+
+
+_SUITE_LANGUAGES = {"python": {"python"}, "rust": {"rust"}, "c-cpp": {"c", "cpp"}, "java": {"java"}, "csharp": {"csharp"}}
+
+
+def _bind(directory: str, languages: set[str | None], suites: dict[str, list]) -> dict[str, object] | None:
+    """The closest test command whose ecosystem and directory cover a component.
+
+    A multi-module build is run from its outermost directory, narrowed to the module,
+    because a module on its own may not see its siblings.
+    """
+    usable = [s for folder in _ancestors(directory) for s in suites.get(folder, ())
+              if _SUITE_LANGUAGES[s["ecosystem"]] & languages]
+    if not usable:
+        return None
+    nearest = max(usable, key=lambda s: (len(s["directory"]) if s["directory"] != "." else 0, s["id"]))
+    outer = min((s for s in usable if s["id"] == nearest["id"]), key=lambda s: len(s["directory"]) if s["directory"] != "." else 0)
+    module = directory if outer["directory"] == "." else directory[len(outer["directory"]) + 1:]
+    if outer is not nearest and nearest["id"] == "java-maven-test":
+        return {**outer, "command": ["mvn", "-o", "-pl", module, "-am", "test"]}
+    if outer is not nearest and nearest["id"] == "java-gradle-test":
+        return {**outer, "command": ["gradle", "--offline", ":" + module.replace("/", ":") + ":test"]}
+    return nearest
+
+
+def _tested_roots(graph, roots):
+    """Assign each test source only to its innermost project."""
+    roots = roots | {"."}
+    return {
+        next(p for p in _ancestors(node["path"].rpartition("/")[0]) if p in roots)
+        for node in graph.nodes.values()
+        if node["kind"] == "file" and node.get("role") == "test" and node.get("language")
+    }
 
 
 def build_strangle_plan(root: Path, *, target_language: str = "rust") -> dict[str, object]:
@@ -44,41 +141,78 @@ def build_strangle_plan(root: Path, *, target_language: str = "rust") -> dict[st
     root_path = Path(root).resolve()
     graph = analyze(root_path, limits=Limits())
     sched = schedule(graph)
-    suite_rep = discover_suite_commands(root_path)
-    gate_cmds = [c["command"] for c in suite_rep["candidates"]]
+    suites = _suites(root_path, graph)
+    suites_by_root = defaultdict(list)
+    for suite in suites:
+        suites_by_root[suite["directory"]].append(suite)
+    owners, sources = _target_metadata(graph)
+    tested = _tested_roots(graph, set(owners.values()))
 
     comp_to_step: dict[int, int] = {}
     for idx, comp in enumerate(sched["components"], start=1):
         comp_to_step[comp["component"]] = idx
 
     steps: list[dict[str, object]] = []
+    direct: dict[int, list[dict[str, object]]] = {}
     for idx, comp in enumerate(sched["components"], start=1):
         targets = comp["targets"]
         blockers = comp["blockers"]
         deps = [comp_to_step[c] for c in comp["requires_components"] if c in comp_to_step]
-        gate: dict[str, object] = {
-            "mode": "upstream-suite" if gate_cmds else "verification-unavailable",
-            "commands": gate_cmds,
-            "requires_blocker_resolution": bool(blockers),
-            **({"missing_requirements": ["no runnable verification suite discovered; manual or harness verification required"]} if not gate_cmds else {}),
-        }
+        languages = {_language(graph, t, sources.get(t, set())) for t in targets}
+        route, missing = _suggest_route(languages, target_language)
+        bound = []
+        for directory in sorted({owners.get(t, ".") for t in targets} & tested):
+            suite = _bind(directory, languages, suites_by_root)
+            if suite is not None and suite not in bound:
+                bound.append(suite)
+        direct[idx] = bound
         steps.append({
             "step": idx,
             "wave": comp["parallel_wave"],
             "targets": targets,
+            "source_languages": sorted(x or "unknown" for x in languages),
             "mutually_dependent": comp["mutually_dependent"],
             "depends_on_steps": deps,
             "blockers": blockers,
-            "suggested_route": _suggest_route(targets, target_language),
-            "verification_gate": gate,
+            "suggested_route": route or "none (" + "; ".join(missing) + ")",
+            "route_available": route is not None,
         })
+
+    # Schedule dependencies already contain the transitive closure. Only
+    # tested dependents can supply a verification gate for an untested step.
+    dependents = defaultdict(list)
+    for step in steps:
+        if direct[step["step"]]:
+            for needed in step["depends_on_steps"]:
+                if not direct[needed]:
+                    dependents[needed].append(step["step"])
+    for step in steps:
+        own = direct[step["step"]]
+        through = dependents.get(step["step"], [])
+        chosen = list(own)
+        for later in through:
+            chosen += [s for s in direct[later] if s not in chosen]
+        needs = []
+        if not chosen:
+            needs.append("no runnable verification suite discovered; manual or harness verification required")
+        elif not own:
+            needs.append("this component has no tests of its own; only the suites of its dependents exercise it")
+        step["verification_gate"] = {
+            "mode": "upstream-suite" if chosen else "verification-unavailable",
+            "coverage": "direct" if own else "through-dependents" if chosen else "none",
+            "covering_steps": [step["step"]] if own else through,
+            "commands": [s["command"] for s in chosen],
+            "directories": [s["directory"] for s in chosen],
+            "requires_blocker_resolution": bool(step["blockers"]),
+            **({"missing_requirements": needs} if needs else {}),
+        }
 
     return {
         "schema": "strangle-plan-v1",
         "root": str(root_path),
         "target_language": target_language,
         "step_count": len(steps),
-        "suite_candidates": suite_rep["candidates"],
+        "suite_candidates": suites,
         "steps": steps,
         "authorization": False,
     }
@@ -99,8 +233,10 @@ def format_text(plan_doc: dict[str, object]) -> str:
         if step["blockers"]:
             lines.append(f"    Blockers: {', '.join(step['blockers'])}")
         gate = step["verification_gate"]
-        cmds = "; ".join(" ".join(c) for c in gate["commands"]) or "none (verification unavailable)"
-        lines.append(f"    Gate ({gate['mode']}): {cmds}")
+        cmds = "; ".join(
+            " ".join(c) + ("" if d == "." else f" (in {d})") for c, d in zip(gate["commands"], gate["directories"])
+        ) or "none (verification unavailable)"
+        lines.append(f"    Gate ({gate['mode']}, {gate['coverage']}): {cmds}")
     if not plan_doc["steps"]:
         lines.append("  No formal build targets discovered; start with `umig assess`.")
     return "\n".join(lines)

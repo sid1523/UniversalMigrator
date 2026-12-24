@@ -1,0 +1,71 @@
+"""Translate C sources into a dependency-free Cargo library or executable."""
+import argparse
+from pathlib import Path
+import random
+import sys
+from tempfile import TemporaryDirectory
+
+from . import migrate
+
+
+def batch(first, last):
+    """Generate deterministic kernels with different expressions and pointer operations."""
+    if not 0 <= first < last <= 2**31 or last - first > 512:
+        raise ValueError("use a nonnegative range of 1 to 512 seeds")
+    functions, calls = [], []
+    for seed in range(first, last):
+        rng = random.Random(seed)
+        op = rng.choice(["+", "-", "^", "*", "|", "&"])
+        step = rng.choice(["i++", "++i", "i += 1"])
+        offset = rng.randrange(256)
+        mask = rng.getrandbits(32)
+        shift = rng.randrange(1, 16)
+        functions.append(f"""static unsigned mix_{seed}(unsigned char *p, int n) {{
+    unsigned x = {mask}u;
+    for (int i = 0; i < n; {step}) {{
+        x = (x {op} p[i]) + (x >> {shift});
+        if (x & 1u) x ^= x << {shift};
+        else x += {offset}u;
+        p[i] = (unsigned char)x;
+    }}
+    return x;
+}}""")
+        calls.append(f"""    for (int i = 0; i < 64; i++) data[i] = (unsigned char)(i * 37);
+    printf("%d %u", {seed}, mix_{seed}(data, {rng.randrange(1, 65)}));
+    for (int j = 0; j < 64; ++j) printf(" %u", (unsigned)data[j]);
+    puts("");""")
+    return "\n".join(["#include <stdio.h>", *functions, "int main(void) {",
+                      "    unsigned char data[64];",
+                      *calls, "    return 0;", "}", ""])
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="umig c-rust", description=__doc__)
+    parser.add_argument("sources", nargs="*", type=Path, help="C files or flat source directories")
+    parser.add_argument("--out", required=True, type=Path, help="new Cargo project directory")
+    parser.add_argument("--tests", action="append", type=Path, default=[], help="C test driver with main(void)")
+    parser.add_argument("--compare", action="store_true", help="compare original and translated program output and exit")
+    parser.add_argument("--trusted", action="store_true", help="allow native execution of trusted C and Rust programs")
+    parser.add_argument("--no-build", action="store_true", help="emit sources only, without compilation or execution")
+    parser.add_argument("--random", metavar="FIRST:LAST", help="compare a generated batch of seeded C byte kernels")
+    args = parser.parse_args(argv)
+    try:
+        if args.random:
+            if args.sources or args.tests or args.no_build:
+                parser.error("--random requires a build and generates its own source")
+            first, last = map(int, args.random.split(":"))
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp) / "batch.c"
+                path.write_text(batch(first, last), encoding="utf-8")
+                report = migrate(path, args.out, compare=True, trusted=args.trusted)
+            print(f"{last - first} seeded kernels matched")
+        else:
+            if not args.sources:
+                parser.error("provide at least one C source file or directory")
+            report = migrate(args.sources, args.out, tests=args.tests, compare=args.compare,
+                             trusted=args.trusted, build=not args.no_build)
+        print(f"{report['status']} - Cargo {report['kind']}, {len(report['functions'])} functions in {args.out}")
+        return 0
+    except (OSError, ValueError) as exc:
+        print(f"C to Rust migration rejected: {exc}", file=sys.stderr)
+        return 1

@@ -1,8 +1,22 @@
-# Deterministic Migrator Lab v0.15
+# Deterministic Migrator Lab v0.16
 
 An offline source-to-source migration lab for Python, C, C++, Java, Rust, C#, JavaScript and TypeScript. Each route supports a subset of its source language. The experimental universal engine can link local dependencies into a single target file. A successful translation or compiler check does not establish equivalent behavior.
 
 The [upstream repository benchmark index](benchmarks/real_codebases/README.md) summarizes trials on 64 pinned repositories across the six source languages, with separate results for unchanged source and manually adapted cores.
+
+## Java to C#
+
+The deepest route migrates whole Java programs and libraries, including the parts of the Java library they use:
+
+```sh
+umig java-csharp src/main/java --tests src/test/java --resources src/main/resources --out out
+```
+
+Apache Commons Codec 1.17.1 migrates with its own test suite: 971 of 973 results are identical, and the other two pass with fewer charsets. Jackson core and ASM produce identical output on the drivers used. Code it cannot translate is an error with every reason listed. See the [guide, results and known differences](docs/JAVA_CSHARP.md).
+
+## v0.16 stability work
+
+Read the [stability results and compatibility changes](validation/V016.md) before upgrading. Universal mode now requires explicit `--allow-corrections` to accept guessed identifiers. Unsupported operations can stop translation earlier. The strict default remains unchanged.
 
 ## Strict-by-default policy
 
@@ -32,6 +46,8 @@ node converted/migrated.mjs
 
 Change `--to` to `python`, `c`, `cpp`, `java`, `rust`, `csharp` or `typescript` and choose a fresh destination. Node.js and a TypeScript installation on PATH are needed for JS/TS input. Only the target compiler is required for `--check`. Generation does not execute the application.
 
+For [optional UIR verification](docs/UNIVERSAL.md#verify-function-contracts), install `.[smt]`. Use `--verify-uir` for automatic safety checks or `--contracts FILE` for named functions with preconditions and postconditions. Both check that optimization preserves return values within the supported UIR model. Source lowering and generated code remain outside the proof.
+
 Strict Java-to-Python and native/repository workflows:
 
 ```sh
@@ -51,13 +67,14 @@ umig repository generate ./checkout 'target:pyproject.toml#demo' ./generated --t
 
 ## Development and Testing
 
-`python -m pip install -e .` installs `umig` (exposing 28 subcommands, `--version`, and 14 `repository` subcommands). Optional extras include `.[certificates]`, `.[packaging]`, `.[llvm]`, `.[smt]`, `.[wasm]`, `.[cython]`, `.[dev]`, and `.[all]`. Run `umig doctor` to inspect locally available compilers (`gcc`, `g++`, `clang`, `javac`, `dotnet`, `rustc`), LLVM/Alive2 tools, and Python extras.
+`python -m pip install -e .` installs `umig` (exposing 30 subcommands, `--version`, and 15 `repository` subcommands). Optional extras include `.[certificates]`, `.[packaging]`, `.[llvm]`, `.[smt]`, `.[wasm]`, `.[cython]`, `.[dev]`, and `.[all]`. Run `umig doctor` to inspect locally available compilers (`gcc`, `g++`, `clang`, `javac`, `dotnet`, `rustc`), LLVM/Alive2 tools, and Python extras.
 
 ```sh
 python -m pytest -ra
 python -m unittest discover
 ruff check --select E9,F .
 python ci/uir_matrix.py -o matrix.json
+python ci/uir_bounds.py
 ```
 
 The [toolchain workflow](.github/workflows/ci.yml) checks Linux (`ci/Dockerfile`), Windows, and macOS. The [nightly corpus workflow](.github/workflows/corpus.yml) reruns the verified archive set with the benchmark container's network disabled.
@@ -66,14 +83,16 @@ The [toolchain workflow](.github/workflows/ci.yml) checks Linux (`ci/Dockerfile`
 
 - Strict Java-to-Python and C#-to-Python console subsets share a scalar emission IR; mutable objects and exception handling remain open.
 - Native scalar MIR builds minimal IDF SSA (`scalar-mir-v1`) and validates `scalar-mir-v2` external-effect contracts, exceptional CFG edges, and ownership annotations; escaping pointers, general lifetimes, and a unified native/managed emission LIR remain open.
-- The offline Linux recheck verified all 64 pinned archives and matched behavior in 15 of 320 whole-repository portable directions ([corpus engineering report](validation/CORPUS_ENGINE_PASS.md)).
+- The [64-repository Windows recheck](validation/CORPUS_64.md) matched 15 of 320 whole-repository portable directions across three repositories. The [earlier Linux report](validation/CORPUS_ENGINE_PASS.md) recorded 10 whole-repository matches and five separate declared-entry matches.
 - Signed migration certificates verify Ed25519 signatures, artifact hashes, optional `semantic_artifact` digests, and replay `finite_proof`, `affine_proof`, `native_finite_proof`, and `smt_proof` claims; `umig repository verify-suite` runs declared upstream and migrated commands in offline containers (`umig repository discover-suite` inspects manifests to suggest candidate test commands).
-- `umig universal` (UIR) is experimental and does not yet enforce strict semantic profiles across all language pairs.
+- `umig universal` (UIR) is experimental. It rejects what it does not model, which is a lot: 117 of 140 translations in a check of 63 small idiomatic programs were rejected, 21 matched, 2 did not compile and none gave a wrong result. On 60 other, longer programs it matched 21 of 420 (all from C) and rejected the rest; none gave a wrong result. Smaller probes did find wrong results, now fixed or rejected, so check its output with `--check`.
+- `umig java-csharp` runs on Windows only and its output reads like translated Java.
 
 ## Documentation
 
-- [CHANGELOG.md](CHANGELOG.md) — v0.6–v0.14 release history
-- [docs/ROADMAP.md](docs/ROADMAP.md) — completed Phases A–E milestone ledger and future horizons
+- [CHANGELOG.md](CHANGELOG.md) — release history and v0.16 changes
+- [docs/ROADMAP.md](docs/ROADMAP.md) — completed Phases A–F milestone ledger, P0 freeze, and P0–P5 roadmap
+- [docs/JAVA_CSHARP.md](docs/JAVA_CSHARP.md) — Java to C#: use, results, known differences
 - [docs/IR.md](docs/IR.md) — `scalar-mir-v1` / `scalar-mir-v2` specifications
-- [ARCHITECTURE.md](ARCHITECTURE.md) · [COMPILER_PIPELINE.md](COMPILER_PIPELINE.md) · [REPOSITORY_ENGINE.md](REPOSITORY_ENGINE.md) · [CORPUS_PIPELINE.md](CORPUS_PIPELINE.md) · [FRAMEWORK_INTEGRATION.md](FRAMEWORK_INTEGRATION.md) · [AUDIT_REMEDIATION.md](AUDIT_REMEDIATION.md)
+- [ARCHITECTURE.md](ARCHITECTURE.md) · [COMPILER_PIPELINE.md](COMPILER_PIPELINE.md) · [REPOSITORY_ENGINE.md](REPOSITORY_ENGINE.md) · [CORPUS_PIPELINE.md](CORPUS_PIPELINE.md) · [FRAMEWORK_INTEGRATION.md](FRAMEWORK_INTEGRATION.md) · [AUDIT_REMEDIATION.md](AUDIT_REMEDIATION.md) · [docs/audit-2026-12-14/STATUS.md](docs/audit-2026-12-14/STATUS.md)
 - [validation/README.md](validation/README.md) · [benchmarks/real_codebases/README.md](benchmarks/real_codebases/README.md)

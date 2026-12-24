@@ -42,6 +42,22 @@ generated artifact. Run behavior checks independently for the target you build.
 
 This is an additive repository-analysis layer, **not a universal build evaluator or a certified whole-repository translator**. It emits evidence and an explicit plan, then hands selected native functions to the original strict compiler pipeline. No LLM, dependency installation, build-script execution, or automatic legacy-portable fallback is involved.
 
+## Measure planning performance
+
+Run the same fixture on each revision and compare the SHA-256 values first.
+The first command measures planning for one target and for all targets in an
+in-memory graph. The second includes discovery, parsing, scheduling and suite
+selection for a generated Makefile. It never executes the Makefile.
+
+```sh
+python benchmarks/repository_planning.py --targets 4000 --memory
+python benchmarks/repository_planning.py --targets 1200 --makefile
+```
+
+Times are medians of three warm runs. The optional memory figure measures peak
+Python allocations in a separate run. Results depend on project structure and
+exclude compilation and translation.
+
 ## Commands
 
 Python 3.12+; the dependency Pygments is required for non-Python lexical evidence. Use a fresh destination outside the source tree.
@@ -113,7 +129,7 @@ Graph file roles are heuristics, not exclusions from explicit target membership.
 
 ## Interfaces and security
 
-- `repository_engine.inventory.Limits` and `inventory`: bounded read-only inventory and hashes. Symlink and nonregular files skipped; selected directories such as dependency caches excluded explicitly. Assumes a quiescent tree, not secure against concurrent parent-path substitution.
+- `repository_engine.inventory.Limits` and `inventory` bound the read-only scan and file hashes. The default scan covers up to 100,000 files and 200,000 directory entries, including skipped entries. The entry budget is always at least the file budget. If a directory exceeds the remaining entry budget, the scan reports `FILE_LIMIT` and stops before processing that directory. The scanner skips links, nonregular files and selected cache directories. Keep the tree stable during inspection because a parent directory could change between checks.
 - `repository_engine.model.Graph`: stable IDs, node types, explicit edges, diagnostics, iterative SCC and closure. `report()` serializes a sorted versioned graph. Mutable graph construction is internal; schema v1 is the integration boundary.
 - `repository_engine.builds.Builds`: static manifest extraction, separated from source facts.
 - `repository_engine.sources.ParseCache`: bounded in-process LRU by content hash/language, rebuilt path bindings after each scan; no persistent cache or semantic fingerprints yet. The memory charge is approximate, not a hard RSS limit.
@@ -126,6 +142,13 @@ Run declared upstream and target suites with a local Linux toolchain image.
 Each invocation gets a separate offline container and a writable copy of its
 own checkout. Both commands must exit successfully. Exact mode also compares
 stdout and stderr. Use `exit-only` for suites that print timing information.
+The host hashes both streams incrementally, keeping up to 2,000 bytes per stream
+for failure diagnostics. A combined output above 512 MiB fails the run in either
+mode. Containers disable image health checks, Docker logging and core dumps,
+limit open descriptors to 1,024 and set the combined memory and swap limit to
+2 GiB. Use a dedicated checkout without secrets. The entire checkout is readable
+by the suite. Filesystem roots are rejected and the read-only bind mount excludes
+nested mounts. Docker must support `bind-recursive=disabled`.
 
 ```sh
 umig repository verify-suite original generated suite.json suite-report.json --image umig-ci

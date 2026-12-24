@@ -52,7 +52,7 @@ TEST_LANGS = LANGS
 STANDARDS = {'c': '-std=c11', 'cpp': '-std=c++17'}
 SOURCE_NAMES = {'python': 'main.py', 'c': 'main.c', 'cpp': 'main.cpp', 'java': 'Main.java',
                 'rust': 'main.rs', 'csharp': 'Program.cs'}
-LEAK_DETECTION_SUPPORTED = sys.platform.startswith('linux') or sys.platform == 'darwin'
+LEAK_DETECTION_SUPPORTED = sys.platform.startswith('linux')  # Apple's compiler has no leak checker
 
 
 @lru_cache(maxsize=None)

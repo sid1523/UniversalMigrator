@@ -1,0 +1,1549 @@
+{
+  "schema": "umig-handoff-library-mapping-v1",
+  "source_language": "csharp",
+  "target_language": "java",
+  "tested_runtimes": {
+    "java": "OpenJDK 17.0.16",
+    "csharp": "Roslyn 5.0.0 / .NET Framework 4.8.1 (Release 534296)",
+    "python": "CPython 3.13.14"
+  },
+  "note": "Exactness refers to the tested expression form under the listed runtime versions. To compare numeric values without formatting drift, the harness normalizes bool to lowercase and raw double values to IEEE-754 style (including '-0.0' via sign bit and '.0' for integer doubles) except where the row itself returns a string (e.g., bool.ToString(), Double.toString(), ToString(\"F2\")).",
+  "summary": {
+    "total": 35,
+    "exact": 6,
+    "differs": 25,
+    "none": 4,
+    "tested": 31,
+    "untested": 4
+  },
+  "rows": [
+    {
+      "id": "cs2j.text.length",
+      "category": "text",
+      "source": {
+        "call": "s.Length",
+        "types": "s: string -> int",
+        "imports": []
+      },
+      "target": {
+        "code": "s.length()",
+        "imports": []
+      },
+      "relation": "exact",
+      "differences": {
+        "null": "NullReferenceException vs NullPointerException.",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "Both count UTF-16 code units.",
+        "ordering": "none",
+        "exceptions": "NullReferenceException vs NullPointerException.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "\"h\\u00e9\\uD83D\\uDE00\".Length",
+        "target": "\"h\\u00e9\\uD83D\\uDE00\".length()"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "empty": "OK:0",
+          "emoji": "OK:2"
+        },
+        "target_results": {
+          "empty": "OK:0",
+          "emoji": "OK:2"
+        },
+        "mismatched_cases": []
+      }
+    },
+    {
+      "id": "cs2j.text.substring_len",
+      "category": "text",
+      "source": {
+        "call": "s.Substring(start, len)",
+        "types": "s: string, start: int, len: int -> string",
+        "imports": []
+      },
+      "target": {
+        "code": "s.substring(start, start + len)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "Both reject negative start/len; different exception types.",
+        "overflow": "`start + len` can overflow 32-bit int in Java when len is near int.MaxValue.",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "ArgumentOutOfRangeException vs StringIndexOutOfBoundsException.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "\"abcdef\".Substring(2, 3)",
+        "target": "\"abcdef\".substring(2, 2 + 3)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "ok": "OK:cde",
+          "zero": "OK:",
+          "oob": "ERR:ArgumentOutOfRangeException"
+        },
+        "target_results": {
+          "ok": "OK:cde",
+          "zero": "OK:",
+          "oob": "ERR:StringIndexOutOfBoundsException"
+        },
+        "mismatched_cases": [
+          "oob: src='ERR:ArgumentOutOfRangeException' vs tgt='ERR:StringIndexOutOfBoundsException'"
+        ]
+      }
+    },
+    {
+      "id": "cs2j.text.isNullOrWhiteSpace",
+      "category": "text",
+      "source": {
+        "call": "string.IsNullOrWhiteSpace(s)",
+        "types": "s: string -> bool",
+        "imports": []
+      },
+      "target": {
+        "code": "s == null || s.isBlank()",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "JDK 17 String.isBlank() uses Character.isWhitespace (excludes U+00A0 NBSP and U+202F); C# IsNullOrWhiteSpace uses char.IsWhiteSpace (includes U+00A0 NBSP and U+202F)!",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "string.IsNullOrWhiteSpace(\"\\u00A0\")",
+        "target": "\"\\u00A0\".isBlank()"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "null": "OK:true",
+          "empty": "OK:true",
+          "ascii": "OK:true",
+          "nbsp": "OK:true"
+        },
+        "target_results": {
+          "null": "OK:true",
+          "empty": "OK:true",
+          "ascii": "OK:true",
+          "nbsp": "OK:false"
+        },
+        "mismatched_cases": [
+          "nbsp: src='OK:true' vs tgt='OK:false'"
+        ]
+      }
+    },
+    {
+      "id": "cs2j.text.indexOf_default",
+      "category": "text",
+      "source": {
+        "call": "s.IndexOf(sub)",
+        "types": "s: string, sub: string -> int",
+        "imports": []
+      },
+      "target": {
+        "code": "s.indexOf(sub)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "ArgumentNullException vs NullPointerException.",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "C# IndexOf(string) uses CurrentCulture (can treat soft-hyphen '\\u00AD' as ignorable or match ligatures); Java uses exact UTF-16 code-unit matching.",
+        "ordering": "none",
+        "exceptions": "ArgumentNullException vs NullPointerException.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "\"a\\u00ADb\".IndexOf(\"ab\")",
+        "target": "\"a\\u00ADb\".indexOf(\"ab\")"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "hit": "OK:1",
+          "softHyphen": "OK:0"
+        },
+        "target_results": {
+          "hit": "OK:1",
+          "softHyphen": "OK:-1"
+        },
+        "mismatched_cases": [
+          "softHyphen: src='OK:0' vs tgt='OK:-1'"
+        ]
+      }
+    },
+    {
+      "id": "cs2j.text.replace",
+      "category": "text",
+      "source": {
+        "call": "s.Replace(oldVal, newVal)",
+        "types": "s: string, oldVal: string, newVal: string -> string",
+        "imports": []
+      },
+      "target": {
+        "code": "s.replace(oldVal, newVal)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "ArgumentNullException vs NullPointerException.",
+        "empty": "C# throws ArgumentException when oldVal is \"\"; Java returns \"xaxbx\".",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "ArgumentException on empty oldVal in C#.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "\"ab\".Replace(\"\", \"x\")",
+        "target": "\"ab\".replace(\"\", \"x\")"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "normal": "OK:zbz",
+          "emptyOld": "ERR:ArgumentException"
+        },
+        "target_results": {
+          "normal": "OK:zbz",
+          "emptyOld": "OK:xaxbx"
+        },
+        "mismatched_cases": [
+          "emptyOld: src='ERR:ArgumentException' vs tgt='OK:xaxbx'"
+        ]
+      }
+    },
+    {
+      "id": "cs2j.text.trim",
+      "category": "text",
+      "source": {
+        "call": "s.Trim()",
+        "types": "s: string -> string",
+        "imports": []
+      },
+      "target": {
+        "code": "s.strip()",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "Both strip spaces and tabs, but C# char.IsWhiteSpace includes U+00A0 NBSP while Java Character.isWhitespace (used by strip()) does NOT strip U+00A0.",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "\"\\u00A0a\\u00A0\".Trim()",
+        "target": "\"\\u00A0a\\u00A0\".strip()"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "ascii": "OK:2",
+          "nbsp": "OK:1"
+        },
+        "target_results": {
+          "ascii": "OK:2",
+          "nbsp": "OK:3"
+        },
+        "mismatched_cases": [
+          "nbsp: src='OK:1' vs tgt='OK:3'"
+        ]
+      }
+    },
+    {
+      "id": "cs2j.text.compare_ordinal",
+      "category": "text",
+      "source": {
+        "call": "string.CompareOrdinal(a, b)",
+        "types": "a: string, b: string -> int",
+        "imports": []
+      },
+      "target": {
+        "code": "a.compareTo(b)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "C# CompareOrdinal handles null (null < non-null, null == null); Java a.compareTo(b) throws NullPointerException if a or b is null.",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "Both compare UTF-16 code units; exact negative/positive magnitude may differ for strings of unequal length vs differing chars.",
+        "exceptions": "NullPointerException in Java when either operand is null.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "string.CompareOrdinal(null, \"a\")",
+        "target": "((String)null).compareTo(\"a\")"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "sign": "OK:-1",
+          "lenSign": "OK:-1",
+          "nullA": "OK:-1"
+        },
+        "target_results": {
+          "sign": "OK:-1",
+          "lenSign": "OK:-1",
+          "nullA": "ERR:NullPointerException"
+        },
+        "mismatched_cases": [
+          "nullA: src='OK:-1' vs tgt='ERR:NullPointerException'"
+        ]
+      }
+    },
+    {
+      "id": "cs2j.text.split_char",
+      "category": "text",
+      "source": {
+        "call": "s.Split(',')",
+        "types": "s: string -> string[]",
+        "imports": []
+      },
+      "target": {
+        "code": "s.split(\",\", -1)",
+        "imports": []
+      },
+      "relation": "exact",
+      "differences": {
+        "null": "NullReferenceException vs NullPointerException.",
+        "empty": "Both keep trailing empty strings and return [\"\"] for \"\".",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "NullReferenceException vs NullPointerException.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "\"a,,b,\".Split(',')",
+        "target": "\"a,,b,\".split(\",\", -1)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "trail": "OK:a||b|",
+          "empty": "OK:#1"
+        },
+        "target_results": {
+          "trail": "OK:a||b|",
+          "empty": "OK:#1"
+        },
+        "mismatched_cases": []
+      }
+    },
+    {
+      "id": "cs2j.text.equals_ordinalIgnoreCase",
+      "category": "text",
+      "source": {
+        "call": "string.Equals(a, b, StringComparison.OrdinalIgnoreCase)",
+        "types": "a: string, b: string -> bool",
+        "imports": [
+          "System"
+        ]
+      },
+      "target": null,
+      "relation": "none",
+      "differences": {
+        "null": "C# static string.Equals allows nulls.",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "C# OrdinalIgnoreCase uses a fixed 1:1 Unicode uppercase mapping table (differs from Java equalsIgnoreCase on characters like Turkish I, Kelvin sign, sharp-s, and non-BMP pairs).",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "string.Equals(\"a\", \"A\", StringComparison.OrdinalIgnoreCase)",
+        "target": "(no exact single-call Java equivalent)"
+      },
+      "verification": "untested",
+      "notes": "Java equalsIgnoreCase can disagree on edge Unicode folding pairs.",
+      "test_evidence": {
+        "note": "no direct target equivalent"
+      }
+    },
+    {
+      "id": "cs2j.list.count",
+      "category": "lists",
+      "source": {
+        "call": "xs.Count",
+        "types": "xs: List<T> -> int",
+        "imports": [
+          "System.Collections.Generic"
+        ]
+      },
+      "target": {
+        "code": "xs.size()",
+        "imports": [
+          "java.util.List"
+        ]
+      },
+      "relation": "exact",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "NullReferenceException vs NullPointerException.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "new List<int> { 1, 2 }.Count",
+        "target": "new ArrayList<>(List.of(1, 2)).size()"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "two": "OK:2"
+        },
+        "target_results": {
+          "two": "OK:2"
+        },
+        "mismatched_cases": []
+      }
+    },
+    {
+      "id": "cs2j.list.indexer",
+      "category": "lists",
+      "source": {
+        "call": "xs[i]",
+        "types": "xs: List<T>, i: int -> T",
+        "imports": [
+          "System.Collections.Generic"
+        ]
+      },
+      "target": {
+        "code": "xs.get(i)",
+        "imports": [
+          "java.util.List"
+        ]
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "Both throw on negative index; different exception types.",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "ArgumentOutOfRangeException vs IndexOutOfBoundsException.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "new List<string> { \"a\", \"b\" }[1]",
+        "target": "new ArrayList<>(List.of(\"a\", \"b\")).get(1)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "ok": "OK:b",
+          "neg": "ERR:ArgumentOutOfRangeException"
+        },
+        "target_results": {
+          "ok": "OK:b",
+          "neg": "ERR:IndexOutOfBoundsException"
+        },
+        "mismatched_cases": [
+          "neg: src='ERR:ArgumentOutOfRangeException' vs tgt='ERR:IndexOutOfBoundsException'"
+        ]
+      }
+    },
+    {
+      "id": "cs2j.list.add",
+      "category": "lists",
+      "source": {
+        "call": "xs.Add(v)",
+        "types": "xs: List<T>, v: T -> void",
+        "imports": [
+          "System.Collections.Generic"
+        ]
+      },
+      "target": {
+        "code": "xs.add(v)",
+        "imports": [
+          "java.util.List"
+        ]
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "Both append in place; C# Add returns void, Java List.add returns boolean (true for ArrayList)."
+      },
+      "tests": {
+        "source": "xs.Add(1)",
+        "target": "xs.add(1)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "add": "OK:1"
+        },
+        "target_results": {
+          "add": "OK:1"
+        },
+        "mismatched_cases": []
+      }
+    },
+    {
+      "id": "cs2j.list.removeAt",
+      "category": "lists",
+      "source": {
+        "call": "xs.RemoveAt(i)",
+        "types": "xs: List<T>, i: int -> void",
+        "imports": [
+          "System.Collections.Generic"
+        ]
+      },
+      "target": {
+        "code": "xs.remove(i)",
+        "imports": [
+          "java.util.List"
+        ]
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "ArgumentOutOfRangeException vs IndexOutOfBoundsException.",
+        "mutation": "C# RemoveAt returns void; Java List.remove(int) returns the removed element."
+      },
+      "tests": {
+        "source": "xs.RemoveAt(1)",
+        "target": "xs.remove(1)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "rm": "OK:10,30",
+          "oob": "ERR:ArgumentOutOfRangeException"
+        },
+        "target_results": {
+          "rm": "OK:10,30",
+          "oob": "ERR:IndexOutOfBoundsException"
+        },
+        "mismatched_cases": [
+          "oob: src='ERR:ArgumentOutOfRangeException' vs tgt='ERR:IndexOutOfBoundsException'"
+        ]
+      }
+    },
+    {
+      "id": "cs2j.list.reverse",
+      "category": "lists",
+      "source": {
+        "call": "xs.Reverse()",
+        "types": "xs: List<T> -> void",
+        "imports": [
+          "System.Collections.Generic"
+        ]
+      },
+      "target": {
+        "code": "Collections.reverse(xs)",
+        "imports": [
+          "java.util.Collections"
+        ]
+      },
+      "relation": "exact",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "Both reverse in place and return void/unit."
+      },
+      "tests": {
+        "source": "xs.Reverse()",
+        "target": "Collections.reverse(xs)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "rev": "OK:3,2,1"
+        },
+        "target_results": {
+          "rev": "OK:3,2,1"
+        },
+        "mismatched_cases": []
+      }
+    },
+    {
+      "id": "cs2j.list.sort",
+      "category": "lists",
+      "source": {
+        "call": "xs.Sort()",
+        "types": "xs: List<T> -> void",
+        "imports": [
+          "System.Collections.Generic"
+        ]
+      },
+      "target": {
+        "code": "Collections.sort(xs)",
+        "imports": [
+          "java.util.Collections"
+        ]
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "C# places null first; Java throws NullPointerException on null elements.",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "C# IntroSort is unstable; Java TimSort is stable.",
+        "exceptions": "NullPointerException in Java for null elements.",
+        "mutation": "Both sort in place."
+      },
+      "tests": {
+        "source": "xs.Sort()",
+        "target": "Collections.sort(xs)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "nums": "OK:1,2,3",
+          "nulls": "OK:null,b"
+        },
+        "target_results": {
+          "nums": "OK:1,2,3",
+          "nulls": "ERR:NullPointerException"
+        },
+        "mismatched_cases": [
+          "nulls: src='OK:null,b' vs tgt='ERR:NullPointerException'"
+        ]
+      }
+    },
+    {
+      "id": "cs2j.map.indexer_get",
+      "category": "maps",
+      "source": {
+        "call": "d[k]",
+        "types": "d: Dictionary<K, V>, k: K -> V",
+        "imports": [
+          "System.Collections.Generic"
+        ]
+      },
+      "target": {
+        "code": "m.get(k)",
+        "imports": [
+          "java.util.Map"
+        ]
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "C# throws ArgumentNullException on null key; Java HashMap allows null key.",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "C# throws KeyNotFoundException when key is missing; Java returns null.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "d[\"missing\"]",
+        "target": "m.get(\"missing\")"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "hit": "OK:1",
+          "miss": "ERR:KeyNotFoundException"
+        },
+        "target_results": {
+          "hit": "OK:1",
+          "miss": "OK:null"
+        },
+        "mismatched_cases": [
+          "miss: src='ERR:KeyNotFoundException' vs tgt='OK:null'"
+        ]
+      }
+    },
+    {
+      "id": "cs2j.map.containsKey",
+      "category": "maps",
+      "source": {
+        "call": "d.ContainsKey(k)",
+        "types": "d: Dictionary<K, V>, k: K -> bool",
+        "imports": [
+          "System.Collections.Generic"
+        ]
+      },
+      "target": {
+        "code": "m.containsKey(k)",
+        "imports": [
+          "java.util.Map"
+        ]
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "C# throws ArgumentNullException on null key; Java HashMap returns false/true.",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "ArgumentNullException on null key in C#.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "d.ContainsKey(\"a\")",
+        "target": "m.containsKey(\"a\")"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "hit": "OK:true",
+          "nullKey": "ERR:ArgumentNullException"
+        },
+        "target_results": {
+          "hit": "OK:true",
+          "nullKey": "OK:false"
+        },
+        "mismatched_cases": [
+          "nullKey: src='ERR:ArgumentNullException' vs tgt='OK:false'"
+        ]
+      }
+    },
+    {
+      "id": "cs2j.map.add",
+      "category": "maps",
+      "source": {
+        "call": "d.Add(k, v)",
+        "types": "d: Dictionary<K, V>, k: K, v: V -> void",
+        "imports": [
+          "System.Collections.Generic"
+        ]
+      },
+      "target": {
+        "code": "m.put(k, v)",
+        "imports": [
+          "java.util.Map"
+        ]
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "C# throws ArgumentNullException on null key; Java allows null key.",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "C# Dictionary.Add throws ArgumentException on duplicate key; Java HashMap.put overwrites and returns old value.",
+        "mutation": "C# returns void; Java returns previous value."
+      },
+      "tests": {
+        "source": "d.Add(\"a\", 2)",
+        "target": "m.put(\"a\", 2)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "dup": "ERR:ArgumentException"
+        },
+        "target_results": {
+          "dup": "OK:1->2"
+        },
+        "mismatched_cases": [
+          "dup: src='ERR:ArgumentException' vs tgt='OK:1->2'"
+        ]
+      }
+    },
+    {
+      "id": "cs2j.map.remove",
+      "category": "maps",
+      "source": {
+        "call": "d.Remove(k)",
+        "types": "d: Dictionary<K, V>, k: K -> bool",
+        "imports": [
+          "System.Collections.Generic"
+        ]
+      },
+      "target": {
+        "code": "m.containsKey(k) && (m.remove(k) != null || true)",
+        "imports": [
+          "java.util.Map"
+        ]
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "C# throws ArgumentNullException on null key; Java allows null key.",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "ArgumentNullException on null key in C#.",
+        "mutation": "Single call m.remove(k) returns removed value (ambiguous if stored value is null); checking containsKey first preserves bool return."
+      },
+      "tests": {
+        "source": "d.Remove(\"a\")",
+        "target": "m.containsKey(\"a\") && (m.remove(\"a\") != null || true)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "hit": "OK:true",
+          "presentNull": "OK:true",
+          "miss": "OK:false"
+        },
+        "target_results": {
+          "hit": "OK:true",
+          "presentNull": "OK:true",
+          "miss": "OK:false"
+        },
+        "mismatched_cases": []
+      }
+    },
+    {
+      "id": "cs2j.map.tryGetValue",
+      "category": "maps",
+      "source": {
+        "call": "d.TryGetValue(k, out var v)",
+        "types": "d: Dictionary<K, V>, k: K, out v: V -> bool",
+        "imports": [
+          "System.Collections.Generic"
+        ]
+      },
+      "target": null,
+      "relation": "none",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none",
+        "other": "Java has no `out` parameters; requires a two-step containsKey + get (or custom holder class)."
+      },
+      "tests": {
+        "source": "d.TryGetValue(\"a\", out var v)",
+        "target": "(no Java out-parameter equivalent)"
+      },
+      "verification": "untested",
+      "notes": "",
+      "test_evidence": {
+        "note": "no direct target equivalent"
+      }
+    },
+    {
+      "id": "cs2j.set.add",
+      "category": "sets",
+      "source": {
+        "call": "s.Add(x)",
+        "types": "s: HashSet<T>, x: T -> bool",
+        "imports": [
+          "System.Collections.Generic"
+        ]
+      },
+      "target": {
+        "code": "s.add(x)",
+        "imports": [
+          "java.util.HashSet"
+        ]
+      },
+      "relation": "exact",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "Hash iteration order differs between runtimes.",
+        "exceptions": "none",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "new HashSet<string>().Add(\"a\")",
+        "target": "new HashSet<String>().add(\"a\")"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "first": "OK:true",
+          "dup": "OK:false"
+        },
+        "target_results": {
+          "first": "OK:true",
+          "dup": "OK:false"
+        },
+        "mismatched_cases": []
+      }
+    },
+    {
+      "id": "cs2j.set.exceptWith",
+      "category": "sets",
+      "source": {
+        "call": "s.ExceptWith(other)",
+        "types": "s: HashSet<T>, other: IEnumerable<T> -> void",
+        "imports": [
+          "System.Collections.Generic"
+        ]
+      },
+      "target": {
+        "code": "s.removeAll(other)",
+        "imports": [
+          "java.util.Set"
+        ]
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "ArgumentNullException vs NullPointerException.",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "ArgumentNullException vs NullPointerException.",
+        "mutation": "C# returns void; Java returns boolean (true if changed). Note: Java removeAll also accepts a Collection (not arbitrary Iterable)."
+      },
+      "tests": {
+        "source": "s.ExceptWith(new[] { \"b\" })",
+        "target": "s.removeAll(List.of(\"b\"))"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "diff": "OK:a"
+        },
+        "target_results": {
+          "diff": "OK:a"
+        },
+        "mismatched_cases": []
+      }
+    },
+    {
+      "id": "cs2j.set.symmetricExceptWith",
+      "category": "sets",
+      "source": {
+        "call": "s.SymmetricExceptWith(other)",
+        "types": "s: HashSet<T>, other: IEnumerable<T> -> void",
+        "imports": [
+          "System.Collections.Generic"
+        ]
+      },
+      "target": null,
+      "relation": "none",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none",
+        "other": "Java Set has no single built-in symmetric-difference method; requires a helper loop."
+      },
+      "tests": {
+        "source": "s.SymmetricExceptWith(other)",
+        "target": "(no single-call Java Set method)"
+      },
+      "verification": "untested",
+      "notes": "",
+      "test_evidence": {
+        "note": "no direct target equivalent"
+      }
+    },
+    {
+      "id": "cs2j.math.abs_int",
+      "category": "maths",
+      "source": {
+        "call": "Math.Abs(x)",
+        "types": "x: int -> int",
+        "imports": [
+          "System"
+        ]
+      },
+      "target": {
+        "code": "Math.abs(x)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "C# throws OverflowException on int.MinValue; Java wraps silently to Integer.MIN_VALUE.",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "OverflowException vs no exception.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "Math.Abs(int.MinValue)",
+        "target": "Math.abs(Integer.MIN_VALUE)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "neg": "OK:9",
+          "min": "ERR:OverflowException"
+        },
+        "target_results": {
+          "neg": "OK:9",
+          "min": "OK:-2147483648"
+        },
+        "mismatched_cases": [
+          "min: src='ERR:OverflowException' vs tgt='OK:-2147483648'"
+        ]
+      }
+    },
+    {
+      "id": "cs2j.math.round_default",
+      "category": "maths",
+      "source": {
+        "call": "Math.Round(x)",
+        "types": "x: double -> double",
+        "imports": [
+          "System"
+        ]
+      },
+      "target": {
+        "code": "Math.rint(x)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none",
+        "other": "Tested exact on 2.5->2.0, 3.5->4.0, and -0.5->-0.0 (both use ties-to-even; compare IEEE-754 sign bit)."
+      },
+      "tests": {
+        "source": "Math.Round(2.5)",
+        "target": "Math.rint(2.5)"
+      },
+      "verification": "tested",
+      "notes": "Both return IEEE-754 double using ties-to-even; .NET Fx 4.8.1 double.ToString('R') drops the '-' sign on -0.0, so the harness inspects BitConverter.DoubleToInt64Bits.",
+      "test_evidence": {
+        "source_results": {
+          "h2": "OK:2.0",
+          "h3": "OK:4.0",
+          "neg05": "OK:-0.0"
+        },
+        "target_results": {
+          "h2": "OK:2.0",
+          "h3": "OK:4.0",
+          "neg05": "OK:-0.0"
+        },
+        "mismatched_cases": []
+      }
+    },
+    {
+      "id": "cs2j.math.ceiling",
+      "category": "maths",
+      "source": {
+        "call": "Math.Ceiling(x)",
+        "types": "x: double -> double",
+        "imports": [
+          "System"
+        ]
+      },
+      "target": {
+        "code": "Math.ceil(x)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none",
+        "other": "Tested on .NET Fx 4.8.1 vs JDK 17: Math.Ceiling(-0.5) returns +0.0 on .NET Fx 4.8.1 (sign bit 0), whereas JDK 17 Math.ceil(-0.5) returns -0.0 (sign bit 1)."
+      },
+      "tests": {
+        "source": "Math.Ceiling(-1.2)",
+        "target": "Math.ceil(-1.2)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "pos": "OK:2.0",
+          "neg": "OK:-1.0",
+          "negSmall": "OK:0.0"
+        },
+        "target_results": {
+          "pos": "OK:2.0",
+          "neg": "OK:-1.0",
+          "negSmall": "OK:-0.0"
+        },
+        "mismatched_cases": [
+          "negSmall: src='OK:0.0' vs tgt='OK:-0.0'"
+        ]
+      }
+    },
+    {
+      "id": "cs2j.math.log",
+      "category": "maths",
+      "source": {
+        "call": "Math.Log(x)",
+        "types": "x: double -> double",
+        "imports": [
+          "System"
+        ]
+      },
+      "target": {
+        "code": "Math.log(x)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none",
+        "other": "Special cases (0 -> -Infinity, negative -> NaN) match; last-ULP rounding may differ across libm implementations."
+      },
+      "tests": {
+        "source": "Math.Log(0.0)",
+        "target": "Math.log(0.0)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "one": "OK:0.0",
+          "zero": "OK:-Infinity",
+          "neg": "OK:true"
+        },
+        "target_results": {
+          "one": "OK:0.0",
+          "zero": "OK:-Infinity",
+          "neg": "OK:true"
+        },
+        "mismatched_cases": []
+      }
+    },
+    {
+      "id": "cs2j.math.sign",
+      "category": "maths",
+      "source": {
+        "call": "Math.Sign(x)",
+        "types": "x: double -> int",
+        "imports": [
+          "System"
+        ]
+      },
+      "target": {
+        "code": "(int)Math.signum(x)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "C# Math.Sign(double.NaN) throws ArithmeticException; Java (int)Math.signum(Double.NaN) returns 0.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "Math.Sign(double.NaN)",
+        "target": "(int)Math.signum(Double.NaN)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "pos": "OK:1",
+          "neg": "OK:-1",
+          "zero": "OK:0",
+          "nan": "ERR:ArithmeticException"
+        },
+        "target_results": {
+          "pos": "OK:1",
+          "neg": "OK:-1",
+          "zero": "OK:0",
+          "nan": "OK:0"
+        },
+        "mismatched_cases": [
+          "nan: src='ERR:ArithmeticException' vs tgt='OK:0'"
+        ]
+      }
+    },
+    {
+      "id": "cs2j.parse.int_invariant",
+      "category": "parsing",
+      "source": {
+        "call": "int.Parse(s, CultureInfo.InvariantCulture)",
+        "types": "s: string -> int",
+        "imports": [
+          "System.Globalization"
+        ]
+      },
+      "target": {
+        "code": "Integer.parseInt(s)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "ArgumentNullException vs NumberFormatException.",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "C# rejects Arabic-Indic digits; Java accepts them.",
+        "ordering": "none",
+        "exceptions": "C# accepts leading/trailing whitespace (' 42 '); Java rejects it.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "int.Parse(\" 42 \", CultureInfo.InvariantCulture)",
+        "target": "Integer.parseInt(\" 42 \")"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "ok": "OK:42",
+          "ws": "OK:42",
+          "bad": "ERR:FormatException"
+        },
+        "target_results": {
+          "ok": "OK:42",
+          "ws": "ERR:NumberFormatException",
+          "bad": "ERR:NumberFormatException"
+        },
+        "mismatched_cases": [
+          "ws: src='OK:42' vs tgt='ERR:NumberFormatException'",
+          "bad: src='ERR:FormatException' vs tgt='ERR:NumberFormatException'"
+        ]
+      }
+    },
+    {
+      "id": "cs2j.parse.bool",
+      "category": "parsing",
+      "source": {
+        "call": "bool.Parse(s)",
+        "types": "s: string -> bool",
+        "imports": []
+      },
+      "target": {
+        "code": "Boolean.parseBoolean(s)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "ArgumentNullException vs returns false.",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "C# throws FormatException on invalid text like \"yes\" and trims whitespace; Java returns false for anything other than \"true\" (ignoring case).",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "bool.Parse(\"false\")",
+        "target": "Boolean.parseBoolean(\"false\")"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "t": "OK:true",
+          "ws": "OK:true",
+          "bad": "ERR:FormatException"
+        },
+        "target_results": {
+          "t": "OK:true",
+          "ws": "OK:false",
+          "bad": "OK:false"
+        },
+        "mismatched_cases": [
+          "ws: src='OK:true' vs tgt='OK:false'",
+          "bad: src='ERR:FormatException' vs tgt='OK:false'"
+        ]
+      }
+    },
+    {
+      "id": "cs2j.parse.tryParse_int",
+      "category": "parsing",
+      "source": {
+        "call": "int.TryParse(s, out var x)",
+        "types": "s: string, out x: int -> bool",
+        "imports": []
+      },
+      "target": null,
+      "relation": "none",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none",
+        "other": "Java has no out-parameter non-throwing TryParse; requires catching NumberFormatException plus matching C# whitespace/culture rules."
+      },
+      "tests": {
+        "source": "int.TryParse(\"42\", out var x)",
+        "target": "(no non-throwing Java equivalent)"
+      },
+      "verification": "untested",
+      "notes": "",
+      "test_evidence": {
+        "note": "no direct target equivalent"
+      }
+    },
+    {
+      "id": "cs2j.fmt.bool_toString",
+      "category": "formatting",
+      "source": {
+        "call": "b.ToString()",
+        "types": "b: bool -> string",
+        "imports": []
+      },
+      "target": {
+        "code": "Boolean.toString(b)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none",
+        "other": "C# returns \"True\"/\"False\"; Java returns \"true\"/\"false\"."
+      },
+      "tests": {
+        "source": "true.ToString()",
+        "target": "Boolean.toString(true)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "t": "OK:True",
+          "f": "OK:False"
+        },
+        "target_results": {
+          "t": "OK:true",
+          "f": "OK:false"
+        },
+        "mismatched_cases": [
+          "t: src='OK:True' vs tgt='OK:true'",
+          "f: src='OK:False' vs tgt='OK:false'"
+        ]
+      }
+    },
+    {
+      "id": "cs2j.fmt.int_hex",
+      "category": "formatting",
+      "source": {
+        "call": "x.ToString(\"x\", CultureInfo.InvariantCulture)",
+        "types": "x: int -> string",
+        "imports": [
+          "System.Globalization"
+        ]
+      },
+      "target": {
+        "code": "Integer.toHexString(x)",
+        "imports": []
+      },
+      "relation": "exact",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "(-1).ToString(\"x\", CultureInfo.InvariantCulture)",
+        "target": "Integer.toHexString(-1)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "pos": "OK:ff",
+          "neg": "OK:ffffffff"
+        },
+        "target_results": {
+          "pos": "OK:ff",
+          "neg": "OK:ffffffff"
+        },
+        "mismatched_cases": []
+      }
+    },
+    {
+      "id": "cs2j.fmt.join",
+      "category": "formatting",
+      "source": {
+        "call": "string.Join(sep, xs)",
+        "types": "sep: string, xs: IEnumerable<string> -> string",
+        "imports": []
+      },
+      "target": {
+        "code": "String.join(sep, xs)",
+        "imports": []
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "C# formats null elements as \"\" and null sep as \"\"; Java formats null elements as \"null\" and throws NullPointerException on null sep.",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "NullPointerException on null sep in Java.",
+        "mutation": "none"
+      },
+      "tests": {
+        "source": "string.Join(\",\", new string[] { \"a\", null, \"b\" })",
+        "target": "String.join(\",\", Arrays.asList(\"a\", null, \"b\"))"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "ok": "OK:a,b",
+          "nullEl": "OK:a,,b"
+        },
+        "target_results": {
+          "ok": "OK:a,b",
+          "nullEl": "OK:a,null,b"
+        },
+        "mismatched_cases": [
+          "nullEl: src='OK:a,,b' vs tgt='OK:a,null,b'"
+        ]
+      }
+    },
+    {
+      "id": "cs2j.fmt.int_d5",
+      "category": "formatting",
+      "source": {
+        "call": "x.ToString(\"D5\", CultureInfo.InvariantCulture)",
+        "types": "x: int -> string",
+        "imports": [
+          "System.Globalization"
+        ]
+      },
+      "target": {
+        "code": "String.format(Locale.ROOT, \"%05d\", x)",
+        "imports": [
+          "java.util.Locale"
+        ]
+      },
+      "relation": "differs",
+      "differences": {
+        "null": "none",
+        "empty": "none",
+        "negative_index": "none",
+        "overflow": "none",
+        "unicode": "none",
+        "ordering": "none",
+        "exceptions": "none",
+        "mutation": "none",
+        "other": "For negative -42, C# emits \"-00042\" (5 digits plus sign); Java \"%05d\" emits \"-0042\" (total width 5)."
+      },
+      "tests": {
+        "source": "(-42).ToString(\"D5\", CultureInfo.InvariantCulture)",
+        "target": "String.format(Locale.ROOT, \"%05d\", -42)"
+      },
+      "verification": "tested",
+      "notes": "",
+      "test_evidence": {
+        "source_results": {
+          "pos": "OK:00042",
+          "neg": "OK:-00042"
+        },
+        "target_results": {
+          "pos": "OK:00042",
+          "neg": "OK:-0042"
+        },
+        "mismatched_cases": [
+          "neg: src='OK:-00042' vs tgt='OK:-0042'"
+        ]
+      }
+    }
+  ]
+}

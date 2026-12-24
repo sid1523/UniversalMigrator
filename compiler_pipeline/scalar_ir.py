@@ -1,5 +1,6 @@
 """Fixed-width scalar IR, validation and reference evaluation."""
 from __future__ import annotations
+from ctypes import c_long, c_void_p, sizeof
 from dataclasses import dataclass, fields as dc_fields
 from enum import Enum
 from functools import lru_cache
@@ -56,6 +57,11 @@ class IntegerType:
     def hi(self): return _INT_META[(self.width, self.signed)][1]
     @property
     def id(self): return _INT_META[(self.width, self.signed)][2]
+
+
+def host_abi() -> str:
+    """Name the integer model of this machine's C compiler."""
+    return 'ILP32' if sizeof(c_void_p) == 4 else 'LP64' if sizeof(c_long) == 8 else 'LLP64'
 
 
 @dataclass(frozen=True)

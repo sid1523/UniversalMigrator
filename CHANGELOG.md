@@ -2,6 +2,56 @@
 
 This file preserves the v0.6–v0.14 release history moved from `README.md`. See [docs/ROADMAP.md](docs/ROADMAP.md) for the v0.15 Phases A–E milestone ledger.
 
+## v0.16.0 (working tree)
+
+- **Java to C#: dynamic proxies.** `Proxy.newProxyInstance`, `getProxyClass`, `isProxyClass` and `InvocationHandler.invokeDefault` work for translated interfaces, checked by a conformance program.
+- **Universal engine:** widths and fixed decimals in formats from C, Rust and Python; C enums, matrices, structs written with braces and local pointers to structs; Python properties, and `any`/`all` over nested loops.
+- **Fixed wrong results in the universal engine:** changes to a row, a field or an array given to a function were lost in C++ and Rust; `%u` of a negative number; arrays with fewer values than their size; hex and octal escapes in C text; letters such as é in C# output that goes to a file; an overridden Python method that its base class calls, in C#; a cast of a large unsigned number to `long long`, in Python. Written-out lists take the type of the place they go to, so more programs compile.
+- **Java to C#: charsets, buffer views and path hashes.** All 104 one-byte charsets of JDK 17 work, with tables read from your JDK. `asIntBuffer()` and similar views and `Path.hashCode` work.
+- **Fixed in Java to C#:** a call could reach the wrong overload when a subclass has one that also fits; for example `Writer.write(int)` on an `OutputStreamWriter` wrote the number as text. `PrintStream` ignored its charset, and its flushing, closing and overridden `print` methods differed from Java. `Float.NaN` and `Double.NaN` had the wrong sign bit. `String` from bytes now checks its bounds as Java does.
+- **Java to C#: Commons suites measured again.** Lang 4,329 of 4,369 (was 4,269), CLI 498 of 498 (was 497), Codec 971 of 973 and Text 1,220 of 1,224 as before.
+- **Java to C#: fixed.** `--keep` failed for a class of a `--library`. `Constructor` had no `toString`, `equals` and `hashCode` of its own; the same check over all hand-written classes found four more without Java's `toString`, which now stop by name. New: the typed getters and setters of `Field`, `void.class` in a stream, a Greek sigma next to punctuation.
+- **Java to C#: the contents of annotations.** `getAnnotation`, `getAnnotationsByType`, `getParameterAnnotations` and `getDefaultValue` work with inherited and repeated annotations. `getDeclaredFields` works for enums. Fixed: `Field.isSynthetic` was always false.
+- **Java to C#: object streams.** `ObjectOutputStream` and `ObjectInputStream` give the same bytes as Java 17, checked by four conformance programs. Exceptions, `StringBuilder`, atomic classes and lambdas in a stream stop by name.
+- **C to Rust (`umig c-rust`), first version:** functions over integers and byte buffers become a Cargo project without `unsafe`. `--compare` and `--tests` run the C original beside it. Everything else is refused by name.
+- Repository planning reads and plans large projects with bounded memory, and the container suite limits output, swap and open files.
+- `compiler_pipeline/lir.py` is split into adapters, passes and SSA construction. The `umig-lir-v1` format is unchanged.
+- **Fixed: 45 more wrong results in the universal engine**, found by 50 small probe programs and now a test. Among them: arguments dropped from Python's `find`, `startswith`, `replace`, `split`, `encode` and `hex`, a missing text found at -1 by `index`, `isinstance(1.5, int)`, division of floats by zero, `divmod` of floats, ties in `round`, Java's and C#'s division by zero in C, C#'s `Math.Abs`, `leading_zeros` of a Rust `u8`, and lists compared by content instead of identity. Each now gives the source's result, stops, or is refused.
+- **`float` of 32 bits is refused** instead of being computed with 64.
+- **Java to C#: methods by reflection, method handles, `PropertyChangeSupport`, and other languages.** `Class.getMethod`, `getMethods` and `Method.invoke` work for your own classes, and generic types can be read. Numbers, money and dates are written as the JDK does in all of its locales, with the Buddhist and Japanese calendars.
+- **Fixed in Java to C#:** a write to a `volatile` field could be overtaken by a later read, so two threads could each miss the other's write. `equalsIgnoreCase` and `regionMatches` missed the case of letters outside the basic plane, such as Deseret. `en_AU`, `en_CA` and `en_GB` used US number symbols, which is wrong for exponents in Australia. Every Java thread took 64 MB, so a program with many threads could fail or hang. `--compare` could hang when an exception escaped the tracer in a second thread.
+- **Fixed wrong results in the universal engine:** `switch` fall-through, `finally` and `catch` order, names hidden by an inner block, C and C++ `unsigned` and narrow arithmetic, compound assignment between whole and decimal numbers, Java's division of the smallest number by -1, shift counts wider than the number from Java and C#, text lost when a C++ program stops on an error, and the exit code of a C program whose `main` ends without `return`.
+- **Whole numbers that no longer fit stop the program** instead of wrapping: Python's in C, C++, Java, C# and Rust, and Rust's in every target.
+- Rust `panic!`, `assert!`, `assert_eq!`, `unreachable!` and `todo!` translate. Java `==` on texts and functions that change a global variable are refused by name.
+- **Java to C#: Apache Commons CLI, Text and Lang** translate with their own test suites. New in the runtime: dates, time zones, currencies, `Locale`, resource bundles, files, system properties, thread groups and uncaught exception handlers, fields and arrays by reflection. The JUnit gate runs nested and dynamic tests, passes options to the JVM, and stops a test that hangs.
+- **Fixed wrong results in the universal engine**, found by running small programs in every target: slices with a step (`s[::-1]`) lost the step in C, Java, C# and Rust; integer powers went through floating point; copies of C, C++ and C# structs were shared in Python, Java and C# (now refused); truth values and decimal numbers in text were written the target's way.
+- **The universal engine reads classes, maps and library calls by type.** Constructors, fields and methods of simple classes, lists, maps, text methods and text builders translate between the languages from one table per source language. JavaScript without type annotations gets its types from use. Python comprehensions, `any`, `all`, `zip`, `sorted`, `del`, f-string widths and the list, map and text methods translate to all targets that can keep their meaning. Anything outside the tables is refused by name.
+- **Fixed: a list or object changed by a function stayed unchanged in C, C++ and Rust** when it came from a language that shares it. Such parameters now go by reference. A program that needs two names for one changing value is refused for these targets.
+- **Fixed: errors that went unnoticed.** Reading outside a list or text, a missing map key, `pop` on an empty list and text that is not a number now stop the C, C++, JavaScript and TypeScript output too.
+- **Fixed: calls that were guessed.** Python's `set(x)` was read as `x`, `dict(x)` as an empty map, `sort(reverse=True)` as `sort()`; field values and constructor bodies were lost in C; C++ `cout << a << f()` called `f` first.
+- The oracle also generates programs over text, lists, maps and objects (`--data-per-direction` in `ci/oracle_nightly.py`).
+- Functions that mix signed and unsigned numbers are no longer refused by the self-check.
+- **Java to C# (`umig java-csharp`)**: whole programs and libraries, with the Java library code they use translated from your own JDK. Apache Commons Codec 1.17.1 migrates with its test suite: 971 of 973 results are identical, and the other two pass with fewer charsets. `--compare` checks every method call against the JVM; `--tests` uses the project's JUnit tests as the gate. See [docs/JAVA_CSHARP.md](docs/JAVA_CSHARP.md).
+- **Fixed wrong results in the step shared by all LIR emitters**: conditions with three or more terms (`a and b and c`), nested conditional expressions, calls on the right of `and`/`or`, `while` with a compound condition, `do … while` to Python, and endless loops whose body starts with `if` were translated incorrectly.
+- **The universal engine no longer guesses.** Lambdas, `goto`, labelled jumps, function pointers, output parameters, unknown names and other unmodelled source used to be replaced by `0` or `null`, or dropped. They are now rejected with a reason. Sources that migrated only because of this will stop migrating.
+- C-style `for` loops that are not plain counting loops lost their step on `continue`, which could hang the result; loops whose end or counter changes in the body used the first value of the end. Both now behave as written.
+- Plain Rust ranges (`for i in 1..7`) translate again, and Rust to Java is no longer refused when a sum could overflow.
+- Characters stay characters: C++ `cout << '\n'`, Java `"" + c`, C# `$"{c}"` and Rust `println!("{}", c)` used to print the character's number.
+- Rust `format!`, `(a..b).step_by(n)` and `(a..b).rev()`, C# `Console.WriteLine("{0}", x)`, and `sizeof` give the right result. `format!` and the C# form used to lose their arguments; `sizeof` was always 8.
+- Casts to `byte`, `short`, `i8` and `i16` wrap as signed numbers, as do Java `byte[]` elements. Variables of these types are rejected. Casts to 32 bits and fewer wrap in JavaScript and TypeScript output.
+- Java output no longer contains unreachable `break` statements, which javac rejects.
+- The oracle's generator now nests conditions. It could not produce `a && b && c` before, which is why it had missed the first bug above.
+- Strict Java to Python accepts sums of any length again (1,900 terms tested), and scalar lowering no longer builds its control-flow graph twice.
+- Added a nightly Windows workflow for Java to C#. It has not run yet.
+- `strangle-plan` handles mixed-language repositories, names the test suites that cover each component, and only proposes routes that exist. Sibling Maven modules are ordered by dependency.
+
+- Added an optimizer-on/off regression suite with 46 source observations and a native C++ bounds driver.
+- Updated Python sequence, mutation and numeric lowering, Java arithmetic, Rust formatting, selected C print conversions and simple namespace calls.
+- Made identifier corrections opt-in. Added transitive header evidence, compiler output limits and earlier rejections for unsupported constructs.
+- Replaced two incompatible mapping templates for C++17 and Java 17. Catalog completeness now explicitly describes template presence.
+
+See the [stability report](validation/V016.md) for test results, known coverage regressions and outstanding checks.
+
 ## v0.14
 
 See [AUDIT_REMEDIATION.md](AUDIT_REMEDIATION.md) for the disposition of all 17 reported audit symptoms and outstanding release gates. This release restricts memory compatibility, hardens keyword and budget checks, adds deterministic ownership analysis and MIR derivation replay, corrects API inventory and corpus accounting, and introduces dependency-ordered SCC selection. It does not complete the original migration coverage targets. The audit source and fresh test evidence are in `validation/`.

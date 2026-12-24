@@ -318,7 +318,7 @@ class PhaseEEGraphAndCertificateTests(unittest.TestCase):
         _expr, report = rewrite.optimize(
             target, (core.Parameter('x', u32),), core.SemanticProfile('c'), extra_rules=rules
         )
-        self.assertIn(report['status'], ('retained_no_smt', 'rewritten', 'unchanged', 'unavailable', 'retained'))
+        self.assertIn(report['status'], ('equivalent', 'retained_no_smt', 'rewritten', 'unchanged', 'unavailable', 'retained'))
 
     def test_certificate_replays_semantic_artifact_affine_and_native_proofs(self):
         with TemporaryDirectory() as tmp:

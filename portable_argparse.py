@@ -30,6 +30,7 @@ class Schema:
     abbreviate: bool
     legacy_short_options: bool
     eager_ambiguity: bool
+    positional: tuple = ()
 
 
 def fail(node, message):
@@ -149,6 +150,7 @@ class Bindings(ast.NodeTransformer):
         fields = {}
         flags, positions, labels, required = [], [], [], []
         switches = []
+        positional = []
         if settings.get('add_help', True):
             flags.extend(('-h', '--help'))
             positions.extend((-1, -1))
@@ -157,8 +159,9 @@ class Bindings(ast.NodeTransformer):
             fail(constructor, 'schema exceeds 32 actions')
         for call in declarations:
             names = [literal(arg, (str,)) for arg in call.args]
-            if not 1 <= len(names) <= 8 or any(
-                    not _FLAG_NAME_RE.fullmatch(name) for name in names):
+            is_positional = len(names) == 1 and names[0].isascii() and names[0].isidentifier()
+            if not is_positional and (not 1 <= len(names) <= 8 or any(
+                    not _FLAG_NAME_RE.fullmatch(name) for name in names)):
                 fail(call, 'requires one-character short options or named long options')
             settings_arg = call_arguments(call, {
                 'action': (str,), 'default': (str, bool, type(None)), 'dest': (str,),
@@ -168,6 +171,8 @@ class Bindings(ast.NodeTransformer):
                     settings_arg['help'].replace('%%', '')):
                 fail(call, 'unsupported help interpolation')
             action = settings_arg.get('action', 'store')
+            if is_positional and (action != 'store' or settings_arg.keys() - {'help', 'metavar', 'action'}):
+                fail(call, 'positional arguments require a single string value')
             switch = action in ('store_true', 'store_false')
             if action not in ('store', 'help') and not switch:
                 fail(call, 'unsupported action (expected store, store_true, store_false, or help)')
@@ -180,7 +185,8 @@ class Bindings(ast.NodeTransformer):
                 declared = parser.add_argument(*names, **settings_arg)
             except (argparse.ArgumentError, TypeError, ValueError) as exc:
                 fail(call, str(exc))
-            flags.extend(names)
+            if not is_positional:
+                flags.extend(names)
             if action == 'help':
                 positions.extend((-1,) * len(names))
                 if not labels:
@@ -198,12 +204,15 @@ class Bindings(ast.NodeTransformer):
             fields[declared.dest] = (index, declared.default, declared.required, action)
             if switch:
                 switches.append(index)
-            positions.extend((index,) * len(names))
+            if is_positional:
+                positional.append(index)
+            else:
+                positions.extend((index,) * len(names))
             if declared.required:
                 required.append(index)
             if not labels:
                 labels.append('')
-            labels.append('/'.join(names))
+            labels.append((declared.metavar or declared.dest) if is_positional else '/'.join(names))
         usage_template = settings.get('usage')
         if usage_template and _USAGE_PCT_RE.search(usage_template.replace('%%', '')):
             fail(constructor, 'unsupported usage interpolation')
@@ -213,7 +222,7 @@ class Bindings(ast.NodeTransformer):
             fail(constructor, f'invalid help formatting: {exc}')
         schema = Schema('\n'.join(flags) + '\n', tuple(positions), '\n'.join(labels) + '\n',
                         tuple(required), tuple(switches), len(fields), parser.prog, usage, help_text,
-                        settings.get('allow_abbrev', True), *option_semantics())
+                        settings.get('allow_abbrev', True), *option_semantics(), tuple(positional))
         return schema, fields
 
     def scope(self, body):
@@ -386,6 +395,9 @@ def bind(source, prefix, program):
                 constructors.add(item.asname or item.name)
     if not aliases and not constructors:
         return source, {}
+    if 'parse_args' in source:
+        from universal_migrator.frontends.python_cli import normalize_factory
+        normalize_factory(tree)
     imported = [item.asname or item.name.split('.')[0] for node in tree.body
                 if isinstance(node, (ast.Import, ast.ImportFrom)) for item in node.names]
     for name in aliases | constructors | sys_names:

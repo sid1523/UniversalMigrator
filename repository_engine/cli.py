@@ -10,6 +10,7 @@ from .engine import analyze, report
 from .inventory import Limits, read_manifest
 
 _COMMANDS={
+    'link':('.linked_console','main'),
     'cxx-port':('.cxx_target','main'), 'generate':('.generate','main'),
     'ninja-collect':(None,'ninja_collect_main'), 'java-collect':(None,'java_collect_main'),
     'corpus':('.corpus','main'), 'snapshot':('.verification','snapshot_main'),

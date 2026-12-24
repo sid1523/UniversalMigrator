@@ -1,0 +1,280 @@
+//@allow java.sql.Types java.net.URI java.net.URISyntaxException java.nio.file.OpenOption java.nio.file.StandardOpenOption java.nio.file.CopyOption java.nio.file.LinkOption java.nio.file.FileSystemException java.nio.file.NoSuchFileException java.nio.file.FileAlreadyExistsException java.nio.file.DirectoryNotEmptyException java.nio.file.attribute.FileAttribute java.time java.time.chrono java.time.format java.time.temporal java.time.zone
+
+//@native java.io.FileInputStream uses umig.Files java.io.File java.io.File#getPath() java.io.FileNotFoundException#<init>(java.lang.String) java.io.InputStream#<init>() java.io.InputStream#read() java.io.InputStream#read(byte[],int,int) java.io.InputStream#available() java.io.InputStream#skip(long) java.io.InputStream#close() java.io.IOException#<init>(java.lang.String) java.lang.IndexOutOfBoundsException#<init>()
+public class FileInputStream : InputStream {
+    readonly System.IO.FileStream s; bool open = true;
+    public FileInputStream(string n) { try { s = new System.IO.FileStream(JRT.nonNull(n), System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete); } catch (System.Exception e) when (!(e is System.NullReferenceException)) { throw new FileNotFoundException(n + " (" + JRT_Files.Why(e, n) + ")"); } }
+    public FileInputStream(File f) : this(f.getPath()) { }
+    void check() { if (!open) throw new IOException("Stream Closed"); }
+    public override int read() { check(); return s.ReadByte(); }
+    public override int read(sbyte[] b, int off, int len) { check(); if (off < 0 || len < 0 || off > b.Length - len) throw new java.lang.IndexOutOfBoundsException(); if (len == 0) return 0; int n = s.Read((byte[])(object)b, off, len); return n == 0 ? -1 : n; }
+    public override int available() { check(); return (int)System.Math.Min(int.MaxValue, System.Math.Max(0, s.Length - s.Position)); }
+    public override long skip(long n) { check(); long at = s.Position; s.Position = System.Math.Max(0, at + n); return s.Position - at; }
+    public override void close() { open = false; s.Dispose(); }
+}
+//@native java.io.FileOutputStream uses java.io.File java.io.File#getPath() java.io.FileNotFoundException#<init>(java.lang.String) java.io.OutputStream#<init>() java.io.OutputStream#write(int) java.io.OutputStream#write(byte[],int,int) java.io.OutputStream#close() java.io.IOException#<init>(java.lang.String) java.lang.IndexOutOfBoundsException#<init>() umig.Files
+public class FileOutputStream : OutputStream {
+    readonly System.IO.FileStream s; bool open = true;
+    public FileOutputStream(string n, bool append) { try { s = new System.IO.FileStream(JRT.nonNull(n), append ? System.IO.FileMode.Append : System.IO.FileMode.Create, System.IO.FileAccess.Write, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete); } catch (System.Exception e) when (!(e is System.NullReferenceException)) { throw new FileNotFoundException(n + " (" + JRT_Files.Why(e, n) + ")"); } }
+    public FileOutputStream(string n) : this(n, false) { } public FileOutputStream(File f) : this(f.getPath(), false) { } public FileOutputStream(File f, bool append) : this(f.getPath(), append) { }
+    public override void write(int b) { if (!open) throw new IOException("Stream Closed"); s.WriteByte((byte)b); s.Flush(); }
+    public override void write(sbyte[] b, int off, int len) { if (!open) throw new IOException("Stream Closed"); if (off < 0 || len < 0 || off > b.Length - len) throw new java.lang.IndexOutOfBoundsException(); s.Write((byte[])(object)b, off, len); s.Flush(); }
+    public override void close() { open = false; s.Dispose(); }
+}
+//@native umig.Files
+/// <summary>File system primitives behind java.io, with Windows' own error texts.</summary>
+public static class JRT_Files {
+    public static string Why(System.Exception e, string n) => e is System.UnauthorizedAccessException ? "Access is denied" : e is System.IO.DirectoryNotFoundException ? "The system cannot find the path specified" : e is System.IO.FileNotFoundException ? "The system cannot find the file specified" : e.Message;
+    public static bool Try(System.Action a) { try { a(); return true; } catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException || e is System.ArgumentException || e is System.NotSupportedException) { return false; } }
+    public static T Get<T>(System.Func<T> f, T failed) { try { return f(); } catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException || e is System.ArgumentException || e is System.NotSupportedException) { return failed; } }
+    public static System.IO.FileSystemInfo Info(string p) => System.IO.Directory.Exists(p) ? new System.IO.DirectoryInfo(p) : (System.IO.FileSystemInfo)new System.IO.FileInfo(p);
+    public static readonly System.DateTime Epoch = new System.DateTime(1970, 1, 1, 0, 0, 0, System.DateTimeKind.Utc);
+}
+//@replace java.io.DefaultFileSystem#getFileSystem() uses java.io.WinNTFileSystem#<init>()
+    public static FileSystem getFileSystem() => new WinNTFileSystem();
+//@replace java.io.WinNTFileSystem#<init>() uses java.io.FileSystem#<init>() java.io.WinNTFileSystem#semicolon java.io.WinNTFileSystem#slash java.io.WinNTFileSystem#altSlash java.io.WinNTFileSystem#userDir
+    public WinNTFileSystem() { _slash = '\\'; _semicolon = ';'; _altSlash = '/'; _userDir = System.Environment.CurrentDirectory; }
+//@drop java.io.WinNTFileSystem#<clinit>
+//@replace java.io.WinNTFileSystem#canonicalize(java.lang.String) uses java.io.IOException#<init>(java.lang.String)
+    public override string canonicalize(string p) { try { return System.IO.Path.GetFullPath(p); } catch (System.Exception e) { throw new IOException(e.Message); } }
+//@replace java.io.WinNTFileSystem#getBooleanAttributes(java.io.File) uses java.io.File#getPath() umig.Files
+    public override int getBooleanAttributes(File f) => JRT_Files.Get(() => { var i = JRT_Files.Info(f.getPath()); if (!i.Exists) return 0; return 1 | (i is System.IO.DirectoryInfo ? 4 : 2) | ((i.Attributes & System.IO.FileAttributes.Hidden) != 0 ? 8 : 0); }, 0);
+//@replace java.io.WinNTFileSystem#checkAccess(java.io.File,int) uses java.io.File#getPath() umig.Files
+    public override bool checkAccess(File f, int a) => JRT_Files.Get(() => { var i = JRT_Files.Info(f.getPath()); return i.Exists && ((a & 2) == 0 || i is System.IO.DirectoryInfo || (i.Attributes & System.IO.FileAttributes.ReadOnly) == 0); }, false);
+//@replace java.io.WinNTFileSystem#getLastModifiedTime(java.io.File) uses java.io.File#getPath() umig.Files
+    public override long getLastModifiedTime(File f) => JRT_Files.Get(() => { var i = JRT_Files.Info(f.getPath()); return i.Exists ? (i.LastWriteTimeUtc - JRT_Files.Epoch).Ticks / 10000 : 0L; }, 0L);
+//@replace java.io.WinNTFileSystem#getLength(java.io.File) uses java.io.File#getPath() umig.Files
+    public override long getLength(File f) => JRT_Files.Get(() => JRT_Files.Info(f.getPath()) is System.IO.FileInfo i && i.Exists ? i.Length : 0L, 0L);
+//@replace java.io.WinNTFileSystem#createFileExclusively(java.lang.String) uses java.io.IOException#<init>(java.lang.String)
+    public override bool createFileExclusively(string p) { if (System.IO.File.Exists(p) || System.IO.Directory.Exists(p)) return false; try { new System.IO.FileStream(p, System.IO.FileMode.CreateNew).Dispose(); return true; } catch (System.IO.DirectoryNotFoundException) { throw new IOException("The system cannot find the path specified"); } catch (System.UnauthorizedAccessException) { throw new IOException("Access is denied"); } }
+//@replace java.io.WinNTFileSystem#delete(java.io.File) uses java.io.File#getPath() umig.Files
+    public override bool delete(File f) { string p = f.getPath(); return System.IO.Directory.Exists(p) ? JRT_Files.Try(() => System.IO.Directory.Delete(p)) : System.IO.File.Exists(p) && JRT_Files.Try(() => System.IO.File.Delete(p)); }
+//@replace java.io.WinNTFileSystem#list(java.io.File) uses java.io.File#getPath() umig.Files
+    public override string[] list(File f) => JRT_Files.Get(() => System.IO.Directory.Exists(f.getPath()) ? System.Array.ConvertAll(System.IO.Directory.GetFileSystemEntries(f.getPath()), x => System.IO.Path.GetFileName(x)) : null, null);
+//@replace java.io.WinNTFileSystem#createDirectory(java.io.File) uses java.io.File#getPath() umig.Files
+    public override bool createDirectory(File f) { string p = f.getPath(); string up = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(p)); return !System.IO.Directory.Exists(p) && !System.IO.File.Exists(p) && (up == null || System.IO.Directory.Exists(up)) && JRT_Files.Try(() => System.IO.Directory.CreateDirectory(p)); }
+//@replace java.io.WinNTFileSystem#rename(java.io.File,java.io.File) uses java.io.File#getPath() umig.Files
+    public override bool rename(File a, File b) { string x = a.getPath(), y = b.getPath(); if (System.IO.Directory.Exists(x)) return JRT_Files.Try(() => System.IO.Directory.Move(x, y)); return System.IO.File.Exists(x) && !System.IO.Directory.Exists(y) && JRT_Files.Try(() => { if (System.IO.File.Exists(y)) System.IO.File.Delete(y); System.IO.File.Move(x, y); }); }
+//@replace java.io.WinNTFileSystem#setLastModifiedTime(java.io.File,long) uses java.io.File#getPath() umig.Files
+    public override bool setLastModifiedTime(File f, long t) => JRT_Files.Try(() => { var i = JRT_Files.Info(f.getPath()); if (!i.Exists) throw new System.IO.IOException(); i.LastWriteTimeUtc = JRT_Files.Epoch.AddTicks(t * 10000); });
+//@replace java.io.WinNTFileSystem#setReadOnly(java.io.File) uses java.io.File#getPath() umig.Files
+    public override bool setReadOnly(File f) => JRT_Files.Try(() => { var i = JRT_Files.Info(f.getPath()); if (!i.Exists) throw new System.IO.IOException(); i.Attributes |= System.IO.FileAttributes.ReadOnly; });
+
+//@replace java.nio.file.Path#toUri() uses java.net.URI#<init>(java.lang.String,java.lang.String,java.lang.String,java.lang.String)
+//@allow org.xml.sax.SAXException java.lang.invoke.WrongMethodTypeException java.nio.file.InvalidPathException java.beans.PropertyChangeSupport java.beans.ChangeListenerMap java.beans.PropertyChangeListenerProxy java.beans.PropertyChangeEvent java.beans.IndexedPropertyChangeEvent java.beans.PropertyChangeListener
+//@replace java.io.File#toPath() uses java.nio.file.Path java.io.File#getPath()
+    public virtual java.nio.file.Path toPath() => java.nio.file.Path_.of(getPath(), new string[0]);
+//@native java.nio.file.Path uses java.lang.Character#toUpperCase(int) java.nio.file.InvalidPathException#<init>(java.lang.String,java.lang.String,int) java.nio.file.InvalidPathException#<init>(java.lang.String,java.lang.String) java.lang.IllegalArgumentException#<init>() java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.NullPointerException#<init>() java.io.File java.io.File#<init>(java.lang.String) java.io.File#toString()
+/// <summary>Windows paths as text. Covers what java.io.File can express.</summary>
+public partial interface Path { java.io.File toFile(); Path getFileName(); Path getParent(); Path resolve(string s); Path resolve(Path p); Path resolveSibling(string s); Path resolveSibling(Path p); bool isAbsolute(); Path toAbsolutePath(); Path normalize(); bool startsWith(Path p); bool startsWith(string s); bool endsWith(string s); bool endsWith(Path p); Path getRoot(); int getNameCount(); Path getName(int i); Path subpath(int from, int to); Path relativize(Path p); }
+public static class Path_ { public static Path of(string a, string[] more) => new JRT_Path(a, more);
+    internal static Path OfUri(string uri) {
+        if (!uri.StartsWith("file:/", System.StringComparison.OrdinalIgnoreCase) || uri.StartsWith("file://", System.StringComparison.OrdinalIgnoreCase) && !uri.StartsWith("file:///", System.StringComparison.OrdinalIgnoreCase)) throw JRT.Trap("a path from the address " + uri);
+        string path = System.Uri.UnescapeDataString(uri.Substring(5)).TrimStart('/'); return new JRT_Path(path.Length > 1 && path[1] == ':' ? path : "/" + path, new string[0]);
+    }
+/*if java.nio.file.Path#of(java.net.URI)*/    public static Path of(java.net.URI uri) => OfUri(uri.ToString());
+}
+/*if java.nio.file.Path#toUri()*/public partial interface Path { java.net.URI toUri(); }
+public sealed class JRT_Path : JavaObject, Path {
+/*if java.nio.file.Path#toUri()*/    public java.net.URI toUri() { string a = toAbsolutePath().ToString(); if (a.StartsWith("\\\\")) throw JRT.Trap("the URI of a network path"); return new java.net.URI("file", "", "/" + a.Replace('\\', '/') + (System.IO.Directory.Exists(a) && !a.EndsWith("\\") ? "/" : ""), null); }
+    readonly string p; public JRT_Path(string a, params string[] more) { p = a; foreach (var m in more) if (m.Length > 0) p = p.Length == 0 ? m : p + "\\" + m; p = parse(p); }
+    JRT_Path(string normal, bool asIs) { p = normal; }
+    static bool slash(char c) => c == '\\' || c == '/'; static bool letter(char c) => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z';
+    static System.Exception bad(string s, string why, int at) => new InvalidPathException(s, why, at);
+    static int skip(string s, int i) { while (i < s.Length && slash(s[i])) i++; return i; }
+    static int part(string s, int i) { for (; i < s.Length && !slash(s[i]); i++) if (s[i] < ' ' || "<>:\"|?*".IndexOf(s[i]) >= 0) throw bad(s, "Illegal character [" + s[i] + "] in path", i); return i; }
+    /// <summary>The rules of Java's WindowsPathParser: one kind of slash, no doubled ones, and no names Windows forbids.</summary>
+    static string parse(string s) {
+        var o = new System.Text.StringBuilder(); int i = 0;
+        if (s.Length > 1 && slash(s[0]) && slash(s[1])) {
+            int h = skip(s, 2), e = part(s, h); if (h == e) throw new InvalidPathException(s, "UNC path is missing hostname"); int n = skip(s, e), f = part(s, n); if (n == f) throw new InvalidPathException(s, "UNC path is missing sharename");
+            o.Append("\\\\").Append(s, h, e - h).Append('\\').Append(s, n, f - n).Append('\\'); i = f;
+        }
+        else if (s.Length > 1 && letter(s[0]) && s[1] == ':') { o.Append(s, 0, 2); i = 2; if (s.Length > 2 && slash(s[2])) { o.Append('\\'); i = 3; } }
+        else if (s.Length > 0 && slash(s[0])) o.Append('\\');
+        i = skip(s, i); int start = i; char last = '\0';
+        while (i < s.Length) {
+            char c = s[i];
+            if (slash(c)) { if (last == ' ') throw bad(s, "Trailing char < >", i - 1); o.Append(s, start, i - start); i = skip(s, i); if (i != s.Length) o.Append('\\'); start = i; }
+            else { if (c < ' ' || "<>:\"|?*".IndexOf(c) >= 0) throw bad(s, "Illegal char <" + c + ">", i); last = c; i++; }
+        }
+        if (start != i) { if (last == ' ') throw bad(s, "Trailing char < >", i - 1); o.Append(s, start, i - start); }
+        return o.ToString();
+    }
+    // From here on each member follows the one with its name in Java's WindowsPath.
+    string root { get { if (p.StartsWith("\\\\")) return p.Substring(0, p.IndexOf('\\', p.IndexOf('\\', 2) + 1) + 1); if (p.Length > 1 && p[1] == ':') return p.Length > 2 && p[2] == '\\' ? p.Substring(0, 3) : p.Substring(0, 2); return p.StartsWith("\\") ? "\\" : ""; } }
+    bool driveOnly { get { string r = root; return r.Length == 2 && r[1] == ':'; } }
+    string[] names { get { if (p.Length == 0) return new[] { "" }; string r = p.Substring(root.Length); return r.Length == 0 ? new string[0] : (r.EndsWith("\\") ? r.Substring(0, r.Length - 1) : r).Split('\\'); } }
+    static char up(char c) => c < 128 ? c >= 'a' && c <= 'z' ? (char)(c - 32) : c : (char)java.lang.Character.toUpperCase((int)c); static bool same(string a, string b) { if (a.Length != b.Length) return false; for (int i = 0; i < a.Length; i++) if (a[i] != b[i] && up(a[i]) != up(b[i])) return false; return true; }
+    static T nn<T>(T o) where T : class => o ?? throw new java.lang.NullPointerException();
+    static JRT_Path of(string s) => new JRT_Path(s);
+    static JRT_Path relative(string s) => s.Length > 1 && s[1] == ':' ? throw JRT.Trap("a file name with a colon") : new JRT_Path(s);
+    public override string ToString() => p; public override bool Equals(object o) => o is JRT_Path q && same(p, q.p);
+    public override int GetHashCode() { int h = 0; foreach (char c in p) h = unchecked(31 * h + up(c)); return h; }
+    public java.io.File toFile() => new java.io.File(p); public bool isAbsolute() => p.Length > 2 && p[1] == ':' && p[2] == '\\' || p.StartsWith("\\\\");
+    public Path getRoot() => root.Length == 0 ? null : of(root);
+    public Path getFileName() => p.Length == 0 ? this : root.Length == p.Length ? null : relative(p.Substring(System.Math.Max(p.LastIndexOf('\\') + 1, root.Length)));
+    public Path getParent() { if (root.Length == p.Length) return null; int i = p.LastIndexOf('\\'); return i < root.Length ? getRoot() : of(p.Substring(0, i)); }
+    public int getNameCount() => names.Length;
+    public Path getName(int i) { var n = names; if (i < 0 || i >= n.Length) throw new java.lang.IllegalArgumentException(); return relative(n[i]); }
+    public Path subpath(int from, int to) { var n = names; if (from < 0 || from >= n.Length || to > n.Length || from >= to) throw new java.lang.IllegalArgumentException(); return relative(string.Join("\\", n, from, to - from)); }
+    public Path resolve(string s) => resolve(of(nn(s)));
+    public Path resolve(Path other) {
+        var o = (JRT_Path)nn(other); string r = root, q = o.root; if (o.p.Length == 0) return this; if (o.isAbsolute()) return o;
+        if (q.Length == 0) return of(p.EndsWith("\\") || r.Length == p.Length ? p + o.p : p + "\\" + o.p);
+        if (!o.driveOnly) return of(r.EndsWith("\\") ? r + o.p.Substring(1) : r + o.p);
+        if (!r.EndsWith("\\") || !same(r.Substring(0, r.Length - 1), q)) return o;
+        string rest = o.p.Substring(2); return new JRT_Path(p.EndsWith("\\") ? p + rest : p + "\\" + rest, true); // Java keeps the last slash when rest is empty
+    }
+    public Path resolveSibling(string s) => resolveSibling(of(nn(s))); public Path resolveSibling(Path o) { nn(o); var up = getParent(); return up == null ? o : up.resolve(o); }
+    public Path toAbsolutePath() {
+        if (isAbsolute()) return this; string here = System.Environment.CurrentDirectory, r = root;
+        if (r == "\\") return of(System.IO.Path.GetPathRoot(here) + p.Substring(1));
+        if (r.Length > 0 && !same(r, here.Substring(0, 2))) throw JRT.Trap("the current folder of another drive");
+        string rest = p.Substring(r.Length); return of(rest.Length == 0 ? here : here.EndsWith("\\") ? here + rest : here + "\\" + rest);
+    }
+    public Path normalize() {
+        if (p.Length == 0) return this; var n = names; var kept = new System.Collections.Generic.List<string>(); bool top = root.EndsWith("\\");
+        foreach (string x in n) if (x == ".") { } else if (x != "..") kept.Add(x); else if (kept.Count > 0 && kept[kept.Count - 1] != "..") kept.RemoveAt(kept.Count - 1); else if (!top) kept.Add(x);
+        return kept.Count == n.Length ? this : of(root + string.Join("\\", kept));
+    }
+    public bool startsWith(string s) => startsWith(of(nn(s)));
+    public bool startsWith(Path other) {
+        var o = (JRT_Path)nn(other); if (!same(root, o.root)) return false; if (o.p.Length == 0) return p.Length == 0; string[] a = names, b = o.names;
+        if (b.Length > a.Length) return false; for (int i = 0; i < b.Length; i++) if (!same(a[i], b[i])) return false; return true;
+    }
+    public bool endsWith(string s) => endsWith(of(nn(s)));
+    public bool endsWith(Path other) {
+        var o = (JRT_Path)nn(other); if (o.p.Length > p.Length) return false; if (o.p.Length == 0) return p.Length == 0; string[] a = names, b = o.names;
+        if (b.Length > a.Length || o.root.Length > 0 && (b.Length < a.Length || !same(root, o.root))) return false;
+        for (int i = 0; i < b.Length; i++) if (!same(a[a.Length - b.Length + i], b[i])) return false; return true;
+    }
+    public Path relativize(Path other) {
+        var o = (JRT_Path)nn(other); if (Equals(o)) return of(""); string r = root, q = o.root;
+        if (isAbsolute() != o.isAbsolute() || r.StartsWith("\\\\") != q.StartsWith("\\\\") || (r == "\\") != (q == "\\") || driveOnly != o.driveOnly) throw new java.lang.IllegalArgumentException("'other' is different type of Path");
+        if (!same(r, q)) throw new java.lang.IllegalArgumentException("'other' has different root"); if (p.Length == 0) return o;
+        string[] a = names, b = o.names; System.Predicate<string> dots = x => x == "." || x == "..";
+        if (System.Array.Exists(a, dots) || System.Array.Exists(b, dots)) { a = ((JRT_Path)normalize()).names; b = ((JRT_Path)o.normalize()).names; }
+        int i = 0; while (i < a.Length && i < b.Length && same(a[i], b[i])) i++;
+        string rest = string.Join("\\", b, i, b.Length - i); if (i == a.Length) return relative(rest);
+        for (int j = i; j < a.Length; j++) if (dots(a[j])) throw new java.lang.IllegalArgumentException("Unable to compute relative  path from " + this + " to " + other);
+        if (string.Join("\\", a, i, a.Length - i).Length == 0) return relative(rest);
+        var up = new System.Text.StringBuilder(); for (int j = i; j < a.Length; j++) up.Append("..\\"); up.Append(rest); if (rest.Length == 0) up.Length--; return of(up.ToString());
+    }
+}
+//@native java.nio.file.Paths uses java.nio.file.Path
+public static class Paths { public static Path get(string a, string[] more) => Path_.of(a, more);
+/*if java.nio.file.Paths#get(java.net.URI)*/    public static Path get(java.net.URI uri) => Path_.OfUri(uri.ToString());
+}
+//@replace java.nio.file.Files#lines(java.nio.file.Path) uses java.util.Collection#stream()
+//@replace java.nio.file.Files#lines(java.nio.file.Path,java.nio.charset.Charset) uses java.util.Collection#stream()
+//@native java.nio.file.Files uses umig.Files java.nio.file.Path java.nio.file.OpenOption java.nio.file.LinkOption java.nio.file.StandardOpenOption#APPEND java.nio.file.StandardOpenOption#CREATE_NEW java.nio.file.StandardOpenOption#CREATE java.nio.file.StandardOpenOption#TRUNCATE_EXISTING java.nio.file.StandardOpenOption#WRITE java.nio.file.StandardOpenOption#READ java.nio.file.attribute.FileAttribute java.io.FileInputStream#<init>(java.lang.String) java.io.FileOutputStream#<init>(java.lang.String,boolean) java.nio.file.NoSuchFileException#<init>(java.lang.String) java.nio.file.FileAlreadyExistsException#<init>(java.lang.String) java.nio.file.DirectoryNotEmptyException#<init>(java.lang.String) java.nio.file.FileSystemException#<init>(java.lang.String,java.lang.String,java.lang.String) java.nio.charset.StandardCharsets java.util.ArrayList#<init>() java.util.ArrayList#add(java.lang.Object) java.util.List java.util.Iterator#hasNext() java.util.Iterator#next() java.lang.Iterable#iterator() java.io.BufferedReader#<init>(java.io.Reader) java.io.InputStreamReader#<init>(java.io.InputStream,java.nio.charset.Charset) java.io.BufferedWriter#<init>(java.io.Writer) java.io.OutputStreamWriter#<init>(java.io.OutputStream,java.nio.charset.Charset)
+/// <summary>The common part of java.nio.file.Files.</summary>
+public static class Files {
+    static string s(Path p) => JRT.nonNull(p).ToString(); static bool there(string p) => System.IO.File.Exists(p) || System.IO.Directory.Exists(p); static bool has(OpenOption[] o, OpenOption x) => System.Array.IndexOf(o, x) >= 0;
+    static T run<T>(string p, System.Func<T> f) { try { return f(); } catch (System.Exception e) when (e is System.IO.FileNotFoundException || e is System.IO.DirectoryNotFoundException) { throw new NoSuchFileException(p); } catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException) { throw new FileSystemException(p, null, JRT_Files.Why(e, p)); } }
+    public static bool exists(Path p, LinkOption[] o) => there(s(p)); public static bool notExists(Path p, LinkOption[] o) => !there(s(p)); public static bool isDirectory(Path p, LinkOption[] o) => System.IO.Directory.Exists(s(p)); public static bool isRegularFile(Path p, LinkOption[] o) => System.IO.File.Exists(s(p));
+    public static long size(Path p) => run(s(p), () => new System.IO.FileInfo(s(p)).Length); public static java.io.InputStream newInputStream(Path p, OpenOption[] o) { if (!System.IO.File.Exists(s(p))) throw new NoSuchFileException(s(p)); return new java.io.FileInputStream(s(p)); }
+    public static java.io.OutputStream newOutputStream(Path p, OpenOption[] o) {
+        bool plain = o.Length == 0, there_ = there(s(p)); if (has(o, StandardOpenOption.CREATE_NEW) && there_) throw new FileAlreadyExistsException(s(p)); if (!plain && !there_ && !has(o, StandardOpenOption.CREATE) && !has(o, StandardOpenOption.CREATE_NEW)) throw new NoSuchFileException(s(p));
+        if (!plain && there_ && !has(o, StandardOpenOption.APPEND) && !has(o, StandardOpenOption.TRUNCATE_EXISTING)) throw JRT.Trap("Files.newOutputStream over an existing file without TRUNCATE_EXISTING"); if (!System.IO.Directory.Exists(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(s(p))))) throw new NoSuchFileException(s(p)); return new java.io.FileOutputStream(s(p), has(o, StandardOpenOption.APPEND));
+    }
+    public static sbyte[] readAllBytes(Path p) => run(s(p), () => JRT.bytes(System.IO.File.ReadAllBytes(s(p)))); public static string readString(Path p) => readString(p, java.nio.charset.StandardCharsets.UTF_8); public static string readString(Path p, java.nio.charset.Charset c) { var b = readAllBytes(p); string r = c.decode(b, 0, b.Length); if (r.IndexOf('\ufffd') >= 0) throw JRT.Trap("Files.readString of malformed input"); return r; }
+    public static Path write(Path p, sbyte[] b, OpenOption[] o) { var w = newOutputStream(p, o); try { w.write(b, 0, b.Length); } finally { w.close(); } return p; } public static Path writeString(Path p, object t, OpenOption[] o) => write(p, java.nio.charset.StandardCharsets.UTF_8.raw(t.ToString()), o); public static Path writeString(Path p, object t, java.nio.charset.Charset c, OpenOption[] o) => write(p, c.raw(t.ToString()), o);
+    public static Path write(Path p, java.lang.Iterable lines, OpenOption[] o) { var b = new System.Text.StringBuilder(); for (var i = lines.iterator(); i.hasNext();) b.Append(i.next()).Append(System.Environment.NewLine); return writeString(p, b.ToString(), o); }
+/*if java.nio.file.Files#lines(java.nio.file.Path)*/    public static java.util.stream.Stream lines(Path p) => readAllLines(p).stream();
+/*if java.nio.file.Files#lines(java.nio.file.Path,java.nio.charset.Charset)*/    public static java.util.stream.Stream lines(Path p, java.nio.charset.Charset c) => readAllLines(p, c).stream();
+    public static java.util.List readAllLines(Path p) => readAllLines(p, java.nio.charset.StandardCharsets.UTF_8); public static java.util.List readAllLines(Path p, java.nio.charset.Charset c) { var r = new java.util.ArrayList(); var t = new System.IO.StringReader(readString(p, c)); for (string l; (l = t.ReadLine()) != null;) r.add(l); return r; }
+    public static java.io.BufferedReader newBufferedReader(Path p) => newBufferedReader(p, java.nio.charset.StandardCharsets.UTF_8); public static java.io.BufferedReader newBufferedReader(Path p, java.nio.charset.Charset c) => new java.io.BufferedReader(new java.io.InputStreamReader(newInputStream(p, new OpenOption[0]), c));
+    public static java.io.BufferedWriter newBufferedWriter(Path p, OpenOption[] o) => newBufferedWriter(p, java.nio.charset.StandardCharsets.UTF_8, o); public static java.io.BufferedWriter newBufferedWriter(Path p, java.nio.charset.Charset c, OpenOption[] o) => new java.io.BufferedWriter(new java.io.OutputStreamWriter(newOutputStream(p, o), c));
+    public static void delete(Path p) { if (!deleteIfExists(p)) throw new NoSuchFileException(s(p)); } public static bool deleteIfExists(Path p) { string x = s(p); if (System.IO.Directory.Exists(x)) { if (System.IO.Directory.GetFileSystemEntries(x).Length > 0) throw new DirectoryNotEmptyException(x); return run(x, () => { System.IO.Directory.Delete(x); return true; }); } return System.IO.File.Exists(x) && run(x, () => { System.IO.File.Delete(x); return true; }); }
+    public static Path createDirectory(Path p, java.nio.file.attribute.FileAttribute[] a) { if (there(s(p))) throw new FileAlreadyExistsException(s(p)); return createDirectories(p, a); } public static Path createDirectories(Path p, java.nio.file.attribute.FileAttribute[] a) { if (System.IO.File.Exists(s(p))) throw new FileAlreadyExistsException(s(p)); return run(s(p), () => { System.IO.Directory.CreateDirectory(s(p)); return p; }); }
+    public static Path createFile(Path p, java.nio.file.attribute.FileAttribute[] a) { if (there(s(p))) throw new FileAlreadyExistsException(s(p)); return run(s(p), () => { new System.IO.FileStream(s(p), System.IO.FileMode.CreateNew).Dispose(); return p; }); }
+    static string fresh(string pre, string post) => System.IO.Path.Combine(java.lang.JavaSystem.temp(), pre + System.BitConverter.ToUInt64(System.Guid.NewGuid().ToByteArray(), 0) + post);
+    public static Path createTempFile(string pre, string post, java.nio.file.attribute.FileAttribute[] a) => createFile(new JRT_Path(fresh(pre, post ?? ".tmp")), a); public static Path createTempDirectory(string pre, java.nio.file.attribute.FileAttribute[] a) => createDirectory(new JRT_Path(fresh(pre, "")), a);
+}
+//@native java.io.RandomAccessFile uses umig.Files java.io.File java.io.File#getPath() java.io.FileNotFoundException#<init>(java.lang.String) java.io.EOFException#<init>() java.io.IOException#<init>(java.lang.String) java.io.Closeable java.nio.channels.FileChannel java.lang.IllegalArgumentException#<init>(java.lang.String)
+public class RandomAccessFile : JavaObject, Closeable {
+    internal readonly System.IO.FileStream f; public RandomAccessFile(File p, string mode) : this(p.getPath(), mode) { }
+    public RandomAccessFile(string p, string mode) { if (mode != "r" && mode != "rw" && mode != "rws" && mode != "rwd") throw new java.lang.IllegalArgumentException("Illegal mode \"" + mode + "\" must be one of \"r\", \"rw\", \"rws\", or \"rwd\""); try { f = new System.IO.FileStream(p, mode == "r" ? System.IO.FileMode.Open : System.IO.FileMode.OpenOrCreate, mode == "r" ? System.IO.FileAccess.Read : System.IO.FileAccess.ReadWrite, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete); } catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException) { throw new FileNotFoundException(p + " (" + JRT_Files.Why(e, p) + ")"); } }
+    public java.nio.channels.FileChannel getChannel() => new java.nio.channels.FileChannel(f); public int read() => f.ReadByte(); public int read(sbyte[] b) => read(b, 0, b.Length); public int read(sbyte[] b, int o, int n) { if (n == 0) return 0; int k = f.Read((byte[])(object)b, o, n); return k == 0 ? -1 : k; }
+    public void readFully(sbyte[] b) => readFully(b, 0, b.Length); public void readFully(sbyte[] b, int o, int n) { while (n > 0) { int k = read(b, o, n); if (k < 0) throw new EOFException(); o += k; n -= k; } }
+    public void write(int v) { f.WriteByte((byte)v); f.Flush(); } public void write(sbyte[] b) => write(b, 0, b.Length); public void write(sbyte[] b, int o, int n) { f.Write((byte[])(object)b, o, n); f.Flush(); }
+    public long getFilePointer() => f.Position; public void seek(long p) { if (p < 0) throw new IOException("Negative seek offset"); f.Position = p; } public long length() => f.Length; public void setLength(long n) => f.SetLength(n); public void close() => f.Dispose();
+}
+//@native java.nio.channels.FileChannel uses java.nio.Buffer#remaining() java.nio.ByteBuffer#put(byte[],int,int) java.nio.ByteBuffer#get(byte[])
+/// <summary>Reading and writing through the file a RandomAccessFile opened.</summary>
+public class FileChannel : JavaObject {
+    readonly System.IO.FileStream f; internal FileChannel(System.IO.FileStream f) { this.f = f; }
+    public int read(java.nio.ByteBuffer b) { int n = b.remaining(); if (n == 0) return 0; var a = new sbyte[n]; int k = f.Read((byte[])(object)a, 0, n); if (k == 0) return -1; b.put(a, 0, k); return k; }
+    public int write(java.nio.ByteBuffer b) { var a = new sbyte[b.remaining()]; b.get(a); f.Write((byte[])(object)a, 0, a.Length); f.Flush(); return a.Length; } public long size() => f.Length; public long position() => f.Position; public FileChannel position(long p) { f.Position = p; return this; } public void close() => f.Dispose(); public bool isOpen() => f.CanRead || f.CanWrite;
+}
+//@allow java.net.URL java.net.MalformedURLException java.net.URLStreamHandler sun.net.util.IPAddressUtil sun.net.www.ParseUtil sun.net.www.protocol.file.Handler sun.net.www.protocol.http.Handler sun.net.www.protocol.https.Handler sun.net.www.protocol.ftp.Handler sun.net.www.protocol.mailto.Handler sun.net.www.protocol.jar.Handler
+//@drop java.net.URL#<clinit>
+//@replace java.net.URL#getURLStreamHandler(java.lang.String) uses sun.net.www.protocol.file.Handler#<init>() sun.net.www.protocol.http.Handler#<init>() sun.net.www.protocol.https.Handler#<init>() sun.net.www.protocol.ftp.Handler#<init>() sun.net.www.protocol.mailto.Handler#<init>() sun.net.www.protocol.jar.Handler#<init>()
+    static readonly System.Collections.Generic.Dictionary<string, URLStreamHandler> umigHandlers = new System.Collections.Generic.Dictionary<string, URLStreamHandler>();
+    /// <summary>The protocols of the JDK. Parsing is Java's own code; opening a connection is a trap.</summary>
+    internal static URLStreamHandler getURLStreamHandler(string protocol) {
+        lock (umigHandlers) {
+            if (umigHandlers.TryGetValue(protocol, out var h)) return h;
+            switch (protocol) {
+                case "file": h = new sun.net.www.protocol.file.Handler(); break; case "http": h = new sun.net.www.protocol.http.Handler(); break; case "https": h = new sun.net.www.protocol.https.Handler(); break;
+                case "ftp": h = new sun.net.www.protocol.ftp.Handler(); break; case "mailto": h = new sun.net.www.protocol.mailto.Handler(); break; case "jar": h = new sun.net.www.protocol.jar.Handler(); break;
+                case "jmod": case "jrt": throw JRT.Trap("URL protocol " + protocol); default: return null;
+            }
+            return umigHandlers[protocol] = h;
+        }
+    }
+//@replace java.net.URL#openStream() uses java.net.URL#getProtocol() java.net.URL#getHost() java.net.URL#getPath() sun.net.www.ParseUtil#decode(java.lang.String) java.io.File#<init>(java.lang.String) java.io.File#isDirectory() java.io.FileInputStream#<init>(java.io.File) java.io.InputStream
+    public java.io.InputStream openStream() {
+        if (getProtocol() != "file" || !string.IsNullOrEmpty(getHost())) throw JRT.Trap("opening " + this);
+        var f = new java.io.File(sun.net.www.ParseUtil.decode(getPath())); if (f.isDirectory()) throw JRT.Trap("opening a directory as a URL"); return new java.io.FileInputStream(f);
+    }
+//@replace java.net.URLStreamHandler#hostsEqual(java.net.URL,java.net.URL) uses java.net.URL#getHost()
+    /// <summary>Java compares the addresses of the two hosts. The same name has the same address; two names need the network.</summary>
+    public virtual bool hostsEqual(URL a, URL b) {
+        string x = a.getHost(), y = b.getHost(); if (string.IsNullOrEmpty(x) || string.IsNullOrEmpty(y)) return string.IsNullOrEmpty(x) == string.IsNullOrEmpty(y) && (x == null) == (y == null);
+        return string.Equals(x, y, System.StringComparison.OrdinalIgnoreCase) ? true : throw JRT.Trap("comparing the addresses of " + x + " and " + y);
+    }
+//@drop java.net.URI#<clinit>
+//@replace java.net.URI#decode(java.lang.String,boolean)
+    private static string decode(string s, bool keepInBrackets) {
+        if (string.IsNullOrEmpty(s) || s.IndexOf('%') < 0) return s; var o = new System.Text.StringBuilder(); var run = new System.Collections.Generic.List<byte>(); bool inside = false;
+        for (int i = 0; i < s.Length;) {
+            char c = s[i]; if (c == '[') inside = true; else if (inside && c == ']') inside = false; if (c != '%' || inside && keepInBrackets) { o.Append(c); i++; continue; }
+            run.Clear(); while (i < s.Length && s[i] == '%') { run.Add(System.Convert.ToByte(s.Substring(i + 1, 2), 16)); i += 3; } o.Append(System.Text.Encoding.UTF8.GetString(run.ToArray()));
+        }
+        return o.ToString();
+    }
+//@allow java.net.URLEncoder java.net.URLDecoder java.net.UnknownHostException java.security.InvalidParameterException
+//@native java.net.InetAddress uses java.net.UnknownHostException#<init>(java.lang.String)
+/// <summary>Addresses and names as this machine's resolver gives them, IPv4 before IPv6 as Java prefers.</summary>
+public class InetAddress : JavaObject {
+    [JavaName("java.net.Inet4Address")] sealed class V4 : InetAddress { internal V4(string n, System.Net.IPAddress a) : base(n, a) { } }
+    [JavaName("java.net.Inet6Address")] sealed class V6 : InetAddress { internal V6(string n, System.Net.IPAddress a) : base(n, a) { } }
+    string host, canonical; readonly System.Net.IPAddress a; InetAddress(string n, System.Net.IPAddress a) { host = n; this.a = a; }
+    static InetAddress of(string n, System.Net.IPAddress a) => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? (InetAddress)new V4(n, a) : new V6(n, a);
+    public static InetAddress getLoopbackAddress() => of("localhost", System.Net.IPAddress.Loopback);
+    public static InetAddress getLocalHost() { string n = System.Net.Dns.GetHostName(); return n == "localhost" ? getLoopbackAddress() : of(n, resolve(n)[0]); }
+    // Java compares the bytes and leaves the scope out
+    static bool same(System.Net.IPAddress x, System.Net.IPAddress y) => System.Linq.Enumerable.SequenceEqual(x.GetAddressBytes(), y.GetAddressBytes());
+    static System.Net.IPAddress literal(string n) {
+        string s = n.StartsWith("[") ? n.EndsWith("]") ? n.Substring(1, n.Length - 2) : throw new UnknownHostException(n + ": invalid IPv6 address") : n;
+        if (s.IndexOf(':') >= 0) return (s.IndexOf('%') < 0 || long.TryParse(s.Substring(s.IndexOf('%') + 1), out _) ? true : throw JRT.Trap("an IPv6 scope given by name")) && System.Net.IPAddress.TryParse(s, out var x) ? !x.IsIPv4MappedToIPv6 ? x : throw JRT.Trap("an IPv4 address written as IPv6") : throw new UnknownHostException(n + ": invalid IPv6 address");
+        foreach (char c in s) if (c != '.' && (c < '0' || c > '9')) return null; var p = s.Split('.'); if (p.Length != 4) throw JRT.Trap("the host " + n);
+        foreach (var q in p) if (q.Length == 0 || q.Length > 3 || q.Length > 1 && q[0] == '0' || int.Parse(q) > 255) throw JRT.Trap("the host " + n); return System.Net.IPAddress.Parse(s);
+    }
+    static System.Net.IPAddress[] resolve(string n) {
+        try { var r = System.Net.Dns.GetHostAddresses(n); System.Net.IPAddress[] four = System.Array.FindAll(r, x => x.GetAddressBytes().Length == 4), six = System.Array.FindAll(r, x => x.GetAddressBytes().Length == 16); var o = new System.Net.IPAddress[four.Length + six.Length]; four.CopyTo(o, 0); six.CopyTo(o, four.Length); if (o.Length > 0) return o; }
+        catch (System.Net.Sockets.SocketException e) when (e.SocketErrorCode != System.Net.Sockets.SocketError.HostNotFound && e.SocketErrorCode != System.Net.Sockets.SocketError.NoData) { throw JRT.Trap("the resolver's error " + e.SocketErrorCode); } catch (System.Net.Sockets.SocketException) { }
+        throw new UnknownHostException("No such host is known (" + n + ")");
+    }
+    public static InetAddress[] getAllByName(string n) { if (string.IsNullOrEmpty(n)) return new[] { getLoopbackAddress() }; var x = literal(n); return x != null ? new[] { of(null, x) } : System.Array.ConvertAll(resolve(n), a => of(n, a)); }
+    public static InetAddress getByName(string n) => getAllByName(n)[0];
+    // a name counts only when it leads back to the address
+    string lookUp() { try { string n = System.Net.Dns.GetHostEntry(a).HostName; if (System.Array.Exists(resolve(n), x => same(x, a))) return n; } catch (System.Net.Sockets.SocketException) { } catch (UnknownHostException) { } return getHostAddress(); }
+    public virtual string getHostName() => host ?? (host = lookUp()); public virtual string getCanonicalHostName() => canonical ?? (canonical = lookUp()); public virtual sbyte[] getAddress() => JRT.bytes(a.GetAddressBytes());
+    public virtual string getHostAddress() { var b = a.GetAddressBytes(); if (b.Length == 4) return a.ToString(); var s = new string[8]; for (int i = 0; i < 8; i++) s[i] = (b[2 * i] << 8 | b[2 * i + 1]).ToString("x"); return string.Join(":", s) + (a.ScopeId == 0 ? "" : "%" + a.ScopeId); }
+    public virtual bool isLoopbackAddress() => System.Net.IPAddress.IsLoopback(a); public override string ToString() => host + "/" + getHostAddress(); public override bool Equals(object o) => o is InetAddress i && same(i.a, a);
+    public override int GetHashCode() { var b = a.GetAddressBytes(); int h = 0; for (int i = 0; i < b.Length; i += 4) h += b[i] << 24 | b[i + 1] << 16 | b[i + 2] << 8 | b[i + 3]; return h; }
+}
