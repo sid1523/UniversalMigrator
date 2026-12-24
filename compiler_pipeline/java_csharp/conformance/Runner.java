@@ -4,6 +4,8 @@ public class Runner {
         String[] rest = new String[0];
         switch (args[0]) {
             case "AnnotationPlaces" -> AnnotationPlaces.main(rest);
+            case "FieldKinds" -> FieldKinds.main(rest);
+            case "Constructors" -> Constructors.main(rest);
             case "Annotations" -> Annotations.main(rest);
             case "AnnotationsReflect" -> AnnotationsReflect.main(rest);
             case "Basics" -> Basics.main(rest);

@@ -53,20 +53,20 @@ files with relative, slash-separated names.
 
 ## Measured results
 
-Windows 11, JDK 17.0.16, .NET Framework 4.8. The conformance programs were run on 24 December 2026, the four Commons test suites on 23 December, the other rows on 22 December.
+Windows 11, JDK 17.0.16, .NET Framework 4.8. The conformance programs were run on 24 December 2026, the four Commons test suites too, the other rows on 22 December.
 
 | Subject | Check | Result |
 | --- | --- | --- |
 | Apache Commons Codec 1.17.1 | its own JUnit tests, 973 results | 971 identical. The other 2 pass, but loop over 6 charsets instead of 173 |
 | | every call, 228.5 million | 376 methods agree, 379 not called, 16 differ (explained below) |
-| Apache Commons Lang 3.17.0 | its own JUnit tests, 4,369 results | 4,269 identical. 95 stop with the name of a member that is not translated (37 object streams, 12 contents of annotations, 7 dynamic proxies, and smaller ones). 4 look for a method name in the stack trace of an exception that was never thrown. In 1 the JVM skipped cases in the long run; on its own it gives the same count as C# |
+| Apache Commons Lang 3.17.0 | its own JUnit tests, 4,369 results | 4,329 identical. 35 stop with the name of a member that is not translated: 29 are in reflection (6 of them only need more `--keep` options), 2 are exceptions in an object stream, and 4 are other library classes. 4 look for a method name in the stack trace of an exception that was never thrown. In 1 the JVM skipped cases in the long run; on its own it gives the same count as C# |
 | Apache Commons Text 1.12.0 | its own JUnit tests, 1,224 results | 1,220 identical. 2 need a network address, 1 needs a script engine, and 1 that fills the memory was not run |
-| Apache Commons CLI 1.9.0 | its own JUnit tests, 498 results | 497 identical; the other needs object streams |
+| Apache Commons CLI 1.9.0 | its own JUnit tests, 498 results | all identical |
 | Jackson core 2.17.2 | 8,002 output lines | all identical |
 | | every call, 1.37 million | 525 methods agree, 1,839 not called, 0 differ |
 | ASM 9.6 | 4,002 output lines | all identical |
 | | every call, 11.8 million | 254 methods agree, 257 not called, 0 differ |
-| Conformance programs | 29 programs, 5,621 output lines | all identical |
+| Conformance programs | 31 programs, 5,788 output lines | all identical |
 | Random programs | seeds 1400–1949 and 5000–5699 | 1,250 of 1,250 identical |
 | Letter case | every code point from U+0000 to U+1FFFF | identical |
 

@@ -1575,12 +1575,13 @@ final class Emitter {
         String mods = "public " + (ext ? "static " : abs ? "abstract " : (c.flags() & Flags.FINAL) != 0 ? "sealed " : "");
         for (Type t : types.interfaces(c.type)) if (t.tsym.flatName().contentEquals("java.lang.Comparable") && t.getTypeArguments().nonEmpty() && t.getTypeArguments().head.tsym == c && t.getTypeArguments().head.getTypeArguments().isEmpty()) line(o, "[JavaSelfComparable]");
         if (w.findsConstructors) {
-            StringBuilder b = new StringBuilder().append(w.isEnum(c) || isLocal(c) || !captures(c).isEmpty());
+            StringBuilder b = new StringBuilder().append(w.isEnum(c) || isLocal(c) || !captures(c).isEmpty()); StringJoiner thrown = new StringJoiner(", "); boolean throwing = false;
             for (Symbol s : c.members().getSymbols()) if (s instanceof MethodSymbol k && k.isConstructor()) {
                 StringJoiner ps = new StringJoiner(","); if (hasOuter(c)) ps.add(World.flat((ClassSymbol) c.type.getEnclosingType().tsym)); for (Type p : k.type.getParameterTypes()) ps.add(javaName(types.erasure(p)));
                 b.append(", ").append(quote(Long.toHexString(k.flags() & 7 | (k.isVarArgs() ? 8 : 0)) + (w.reached.contains(k) ? "r" : "-") + ps));
+                StringJoiner ts = new StringJoiner(","); for (Type t : k.type.getThrownTypes()) { ts.add(javaName(types.erasure(t))); throwing = true; } thrown.add(quote(ts.toString()));
             }
-            line(o, "[JavaConstructors(" + b + ")]");
+            line(o, "[JavaConstructors(" + b + (throwing ? ", Throws = new string[] {" + thrown + "}" : "") + ")]");
         }
         listFields(c, d, o);
         line(o, mods + "partial class " + simple(c) + (bases.isEmpty() ? "" : " : " + String.join(", ", bases)) + " {");

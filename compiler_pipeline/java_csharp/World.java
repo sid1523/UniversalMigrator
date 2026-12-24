@@ -149,6 +149,13 @@ final class World {
         if (s == null || frozen || !sections.add(s.key)) return;
         for (String u : s.uses) useNamed(u);
     }
+    /** {@code [Ljava.lang.String;}, as reflection and the traps spell it, becomes {@code java.lang.String[]}. */
+    static String plain(String type) {
+        int d = 0; while (d < type.length() && type.charAt(d) == '[') d++;
+        if (d == 0) return type;
+        String e = switch (type.charAt(d)) { case 'Z' -> "boolean"; case 'B' -> "byte"; case 'S' -> "short"; case 'C' -> "char"; case 'I' -> "int"; case 'J' -> "long"; case 'F' -> "float"; case 'D' -> "double"; default -> type.substring(d + 1, type.length() - 1); };
+        return e + "[]".repeat(d);
+    }
     /** Marks {@code a.b.C}, {@code a.b.C#field} or {@code a.b.C#m(sig)} reachable. */
     void useNamed(String spec) {
         if (spec.startsWith("umig.")) { Overrides.Section x = overrides.natives.get(spec); if (x == null) throw new IllegalStateException(spec); sections(x); return; }
@@ -158,6 +165,7 @@ final class World {
         useClass(c);
         if (hash < 0) return;
         String member = spec.substring(hash + 1);
+        if (member.contains("[")) { StringJoiner ps = new StringJoiner(",", member.substring(0, member.indexOf('(') + 1), ")"); for (String t : member.substring(member.indexOf('(') + 1, member.length() - 1).split(",")) ps.add(plain(t)); member = ps.toString(); }
         for (Symbol s : c.members().getSymbols()) {
             if (s instanceof MethodSymbol m && sig(m).equals(member)) {
                 if (m.isConstructor()) useNew(c, m); else useMethod(m, isVirtual(m));
@@ -175,8 +183,8 @@ final class World {
     }
     ClassSymbol find(String flat) {
         String top = flat.contains("$") ? flat.substring(0, flat.indexOf('$')) : flat;
-        ClassSymbol c = null;
-        for (ModuleSymbol m : List.of(syms.java_base, syms.unnamedModule)) {
+        ClassSymbol c = syms.getClass(syms.unnamedModule, names.fromString(top));   // a class of the program; asking java.base for it would spoil its symbol
+        if (c == null || !c.exists()) for (ModuleSymbol m : List.of(syms.java_base, syms.unnamedModule)) {
             c = syms.enterClass(m, names.fromString(top));
             try { c.complete(); } catch (CompletionFailure e) { c = null; continue; }
             if (c.exists()) break; c = null;

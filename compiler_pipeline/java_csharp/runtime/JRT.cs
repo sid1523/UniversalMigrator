@@ -15,7 +15,7 @@ using System.Threading;
 /// <summary>The Java methods of a class, bridges included. Hidden when javac adds methods of its own for lambdas.</summary>
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Interface)] public sealed class JavaMethodsAttribute : Attribute { public readonly bool Hidden; public readonly string[] All; public JavaMethodsAttribute(bool hidden, params string[] all) { Hidden = hidden; All = all; } }
 /// <summary>The Java constructors of a class: "p" if public, "r" if translated, then the parameter types. Hidden when Java would add parameters of its own.</summary>
-[AttributeUsage(AttributeTargets.Class)] public sealed class JavaConstructorsAttribute : Attribute { public readonly bool Hidden; public readonly string[] All; public JavaConstructorsAttribute(bool hidden, params string[] all) { Hidden = hidden; All = all; } }
+[AttributeUsage(AttributeTargets.Class)] public sealed class JavaConstructorsAttribute : Attribute { public readonly bool Hidden; public readonly string[] All; /** <summary>What each constructor in <c>All</c> declares to throw, joined by commas.</summary> */ public string[] Throws; public JavaConstructorsAttribute(bool hidden, params string[] all) { Hidden = hidden; All = all; } }
 /// <summary>Marks "class C implements Comparable&lt;C&gt;", which hash tables use to order colliding keys.</summary>
 [AttributeUsage(AttributeTargets.Class)] public sealed class JavaSelfComparableAttribute : Attribute { }
 /// <summary>What object streams need of a class: its serialVersionUID, the class whose constructor reading runs, then hooks "name()|modifiers|C# name" and fields "name|type|C# name".</summary>

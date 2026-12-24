@@ -49,7 +49,7 @@ public class Annotations {
         String[] ta() default { "x", "y" };
         Class<?>[] ka() default { String.class, void.class };
         Level[] ea() default { Level.LOW, Level.HIGH };
-        Inner[] na() default { @Inner(id = 1), @Inner(id = 2, note = "two") };
+        Inner[] nn() default { @Inner(id = 1), @Inner(id = 2, note = "two") };
     }
 
     @Inherited

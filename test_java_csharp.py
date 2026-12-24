@@ -47,7 +47,7 @@ class JavaCSharp(unittest.TestCase):
 
     def test_conformance_programs_agree_call_by_call(self):
         names = sorted(p.stem for p in CONFORMANCE.glob('*.java') if p.stem != 'Runner')
-        self.assertEqual(len(names), 29)
+        self.assertEqual(len(names), 31)
         result = java_csharp.compare(sorted(CONFORMANCE.glob('*.java')), self.root / 'out', main='Runner', runs=[{'args': [n]} for n in names])
         self.assertEqual({n: r['output'] for n, r in zip(names, result['runs'])}, dict.fromkeys(names, 'match'), [r for r in result['runs'] if r['output'] != 'match'])
         self.assertEqual({r['java_exit'] for r in result['runs']}, {0})   # two programs that fail alike would match as well
@@ -59,6 +59,17 @@ class JavaCSharp(unittest.TestCase):
         done = subprocess.run([str(java_csharp.build(java_csharp.migrate([source], self.root / 'out', main='Held')))], capture_output=True, text=True, timeout=60)
         self.assertEqual((done.returncode, done.stdout), (70, ''))   # Java writes it, so a NotSerializableException would be wrong
         self.assertIn('an object stream with java.lang.IllegalStateException', done.stderr)
+
+    def test_keep_takes_a_constructor_of_a_library_that_only_reflection_reaches(self):
+        source = self.write('Kept.java', 'public class Kept { public static void main(String[] a) throws Exception { System.out.println(new Shelf.Bean(1, 2).s); Class<?> c = Class.forName("Shelf$" + a[0]); System.out.println(((Shelf.Bean) c.getConstructor(String[].class).newInstance((Object) a)).s); } }')
+        library = self.write('Shelf.java', 'public class Shelf { public static class Bean { public final String s; public Bean(String[] a) { s = "array " + a.length; } public Bean(int... n) { s = "ints " + n.length; } } }')
+        for spelling, code, output in ((None, 70, 'ints 2\n'), ('[Ljava.lang.String;', 0, 'ints 2\narray 1\n'), ('java.lang.String[]', 0, 'ints 2\narray 1\n')):
+            with self.subTest(spelling):
+                keep = [f'Shelf$Bean#<init>({spelling})'] if spelling else []
+                done = subprocess.run([str(java_csharp.build(java_csharp.migrate([source], self.root / 'out', main='Kept', libraries=[library], keep=keep))), 'Bean'], capture_output=True, text=True, timeout=60)
+                self.assertEqual((done.returncode, done.stdout), (code, output), done.stderr)
+                if not spelling:
+                    self.assertIn('Shelf$Bean#<init>([Ljava.lang.String;)', done.stderr)
 
     def test_random_programs_agree(self):
         result = differential(range(9000, 9250), self.root)

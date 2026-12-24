@@ -46,7 +46,7 @@ public class AnnotationsReflect {
         Class<?> type() default Void.class;
         Level level() default Level.LOW;
         Inner inner() default @Inner(code = 1);
-        String[] items() default {"x", "y"};
+        String[] parts() default {"x", "y"};
     }
 
     @Retention(RetentionPolicy.RUNTIME)
@@ -70,7 +70,7 @@ public class AnnotationsReflect {
     @DirectMeta(name = "base-dir")
     @Tag("base-1")
     @Tag("base-2")
-    @Rich(num = 42, flag = false, text = "hi", type = String.class, level = Level.HIGH, inner = @Inner(code = 9), items = {"a", "b"})
+    @Rich(num = 42, flag = false, text = "hi", type = String.class, level = Level.HIGH, inner = @Inner(code = 9), parts = {"a", "b"})
     static class Base {
         @Rich(text = "field")
         public int count;
@@ -161,10 +161,10 @@ public class AnnotationsReflect {
         // Rich element values and defaults
         Rich r = Base.class.getAnnotation(Rich.class);
         show("rich.values", () -> r.num() + "|" + r.flag() + "|" + r.text() + "|" + r.type().getSimpleName()
-            + "|" + r.level() + "|" + r.inner().code() + "|" + Arrays.toString(r.items()));
+            + "|" + r.level() + "|" + r.inner().code() + "|" + Arrays.toString(r.parts()));
         Rich d = Defaulted.class.getAnnotation(Rich.class);
         show("rich.defaults", () -> d.num() + "|" + d.flag() + "|" + d.text() + "|" + d.type().getSimpleName()
-            + "|" + d.level() + "|" + d.inner().code() + "|" + Arrays.toString(d.items()));
+            + "|" + d.level() + "|" + d.inner().code() + "|" + Arrays.toString(d.parts()));
         show("rich.methodDefault", () -> Rich.class.getDeclaredMethod("num").getDefaultValue());
         show("rich.requiredDefault", () -> Label.class.getDeclaredMethod("value").getDefaultValue());
 

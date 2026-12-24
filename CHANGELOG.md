@@ -5,6 +5,8 @@ This file preserves the v0.6–v0.14 release history moved from `README.md`. See
 ## v0.16.0 (working tree)
 
 - **Java to C#: dynamic proxies.** `Proxy.newProxyInstance`, `getProxyClass`, `isProxyClass` and `InvocationHandler.invokeDefault` work for translated interfaces, checked by a conformance program.
+- **Java to C#: Commons suites measured again.** Lang 4,329 of 4,369 (was 4,269), CLI 498 of 498 (was 497), Codec 971 of 973 and Text 1,220 of 1,224 as before.
+- **Java to C#: fixed.** `--keep` failed for a class of a `--library`. `Constructor` had no `toString`, `equals` and `hashCode` of its own; the same check over all hand-written classes found four more without Java's `toString`, which now stop by name. New: the typed getters and setters of `Field`, `void.class` in a stream, a Greek sigma next to punctuation.
 - **Java to C#: the contents of annotations.** `getAnnotation`, `getAnnotationsByType`, `getParameterAnnotations` and `getDefaultValue` work with inherited and repeated annotations. `getDeclaredFields` works for enums. Fixed: `Field.isSynthetic` was always false.
 - **Java to C#: object streams.** `ObjectOutputStream` and `ObjectInputStream` give the same bytes as Java 17, checked by four conformance programs. Exceptions, `StringBuilder`, atomic classes and lambdas in a stream stop by name.
 - **C to Rust (`umig c-rust`), first version:** functions over integers and byte buffers become a Cargo project without `unsafe`. `--compare` and `--tests` run the C original beside it. Everything else is refused by name.

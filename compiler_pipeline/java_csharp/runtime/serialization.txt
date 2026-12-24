@@ -16,7 +16,7 @@ public static class JRT_Serialization {
         if (t == null) return false;
         if (t == typeof(string) || t.IsArray) return true;
         foreach (var i in t.GetInterfaces()) if (i.FullName == "java.io.Serializable") return true;
-        if (t.IsInterface || t.IsPrimitive) return false;
+        if (t.IsInterface || t.IsPrimitive || t == typeof(void)) return false;
         for (var u = t; u != null && u != typeof(object) && u != typeof(JavaObject); u = u.BaseType)   // a class written by hand may be Serializable in Java
             if (!System.Attribute.IsDefined(u, typeof(JavaModifiersAttribute), false) && System.Array.IndexOf(Never, JRT.javaName(u)) < 0) throw JRT.Trap("an object stream with " + JRT.javaName(t));
         return false;

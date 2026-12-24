@@ -135,7 +135,7 @@ public abstract class ResourceBundle : JavaObject {
 /// <summary>Random numbers from the operating system.</summary>
 public class SecureRandom : java.util.Random {
     static readonly System.Security.Cryptography.RandomNumberGenerator g = System.Security.Cryptography.RandomNumberGenerator.Create();
-    public SecureRandom() : base(0L) { } public SecureRandom(sbyte[] seed) : base(0L) { } public override void setSeed(long s) { }
+    public override string ToString() => throw JRT.Trap("java.security.SecureRandom#toString()"); public SecureRandom() : base(0L) { } public SecureRandom(sbyte[] seed) : base(0L) { } public override void setSeed(long s) { }
     public override void nextBytes(sbyte[] b) => g.GetBytes((byte[])(object)b); public override int next(int bits) { var b = new byte[4]; g.GetBytes(b); return (int)(System.BitConverter.ToUInt32(b, 0) >> (32 - bits)); }
     public static SecureRandom getInstanceStrong() => new SecureRandom();
     public string getAlgorithm() => "Windows-PRNG";

@@ -238,6 +238,7 @@ public sealed partial class Class : JavaObject {
         foreach (var x in known.Split(' ')) if (n == x || n.StartsWith(x + "$", global::System.StringComparison.Ordinal) && n.Length > x.Length + 1 && char.IsDigit(n[x.Length + 1])) return false;
         foreach (char c in n) if (c != '.' && !char.IsLetterOrDigit(c) && c != '_' && c != '$') return true;
         int dot = n.LastIndexOf('.'); if (dot > 0) for (int i = 0; i < dot; i++) if (char.IsUpper(n[i]) && (i == 0 || n[i - 1] == '.')) return true;   // no package of the JDK starts with a capital, so java.util.Map.Entry is not a class's name
+        if (n.StartsWith("java.", global::System.StringComparison.Ordinal) && (dot + 1 == n.Length || n[dot + 1] >= 'a' && n[dot + 1] <= 'z')) return true;   // every class of JDK 17 in java.* starts with a capital
         foreach (var x in new[] { "java.", "javax.", "jdk.", "sun.", "com.sun.", "com.oracle.", "org.w3c.", "org.xml.", "org.ietf.", "org.jcp.", "netscape.", "apple." }) if (n.StartsWith(x, global::System.StringComparison.Ordinal)) return false;
         return true;
     }
@@ -268,6 +269,7 @@ public sealed partial class Class : JavaObject {
 /*if sun.reflect.annotation.AnnotationType*/    public global::java.lang.annotation.Annotation[] getAnnotations() => JRT_Annotations.OfClass(this); public global::java.lang.annotation.Annotation[] getDeclaredAnnotations() => JRT_Annotations.All(type, ""); public global::java.lang.annotation.Annotation[] getAnnotationsByType(Class c) => JRT_Annotations.ByTypeInClass(this, c); public global::java.lang.annotation.Annotation[] getDeclaredAnnotationsByType(Class c) => JRT_Annotations.ByType(JRT_Annotations.Map(type, ""), c);
     public Class[] getInterfaces() {
         if (type.IsPrimitive || type == typeof(void) || type == typeof(object)) return new Class[0]; if (type.IsArray) return new[] { forName("java.lang.Cloneable"), forName("java.io.Serializable") };
+/*if java.lang.reflect.Proxy*/        if (type == typeof(global::java.lang.reflect.Proxy)) return new[] { forName("java.io.Serializable") };
         var a = (JavaInterfacesAttribute)global::System.Attribute.GetCustomAttribute(type, typeof(JavaInterfacesAttribute), false); return a != null ? global::System.Array.ConvertAll(a.All, of) : throw JRT.Trap("interfaces of " + getName());
     }
     /// <summary>The class written around this one; Java's name for a class shows it.</summary>
@@ -349,6 +351,7 @@ public sealed partial class Class : JavaObject {
     }
     public object newInstance() {
         if (type == typeof(string)) return new string(new char[0]); if (type == typeof(object)) return new object();
+/*if java.lang.StringBuilder#<init>()*/        if (type == typeof(global::java.lang.StringBuilder)) return new global::java.lang.StringBuilder();
         var a = (JavaConstructorsAttribute)global::System.Attribute.GetCustomAttribute(type, typeof(JavaConstructorsAttribute), false); string found = a == null ? null : global::System.Array.Find(a.All, x => x.Length == 2);
         if (type.IsInterface || type.IsArray || type.IsPrimitive || a != null && !a.Hidden && found == null) throw new InstantiationException(getName()); if (a == null || a.Hidden || found[1] != 'r' || type.IsAbstract) throw JRT.Trap("creating " + getName() + " by reflection");
         try { return global::System.Activator.CreateInstance(type, true); } catch (global::System.Reflection.TargetInvocationException e) { global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e.InnerException).Throw(); throw; }
@@ -606,10 +609,10 @@ public sealed class StringBuilder : AbstractStringBuilder, CharSequence, Compara
         }
         return o.ToString();
     }
-    /// <summary>Whether a capital sigma ends its word. Java asks a word iterator; only plain neighbours are decided here.</summary>
+    /// <summary>Whether a capital sigma ends its word. Java asks a word iterator. Decided here: a letter next to it, and the characters at which JDK 17 always starts a new word.</summary>
     static bool Final(string s, int i) {
-        if (i == 0 || char.IsWhiteSpace(s[i - 1])) return false; bool cased(char c) => char.IsUpper(c) || char.IsLower(c); if (!cased(s[i - 1])) throw JRT.Trap("String.toLowerCase of a sigma after '" + s[i - 1] + "'");
-        if (i + 1 == s.Length || char.IsWhiteSpace(s[i + 1])) return true; return cased(s[i + 1]) ? false : throw JRT.Trap("String.toLowerCase of a sigma before '" + s[i + 1] + "'");
+        bool apart(char c) => char.IsWhiteSpace(c) || "!#$%&()*+,/:;<=>?@[\\]^`{|}~".IndexOf(c) >= 0; if (i == 0 || apart(s[i - 1])) return false; bool cased(char c) => char.IsUpper(c) || char.IsLower(c); if (!cased(s[i - 1])) throw JRT.Trap("String.toLowerCase of a sigma after '" + s[i - 1] + "'");
+        if (i + 1 == s.Length || apart(s[i + 1])) return true; return cased(s[i + 1]) ? false : throw JRT.Trap("String.toLowerCase of a sigma before '" + s[i + 1] + "'");
     }
 //@replace java.lang.String#toLowerCase(java.util.Locale) uses java.lang.String#toLowerCase() java.util.Locale#getLanguage()
     public static string toLowerCase(this string self, java.util.Locale l) => Lower(self, JRT.nonNull(l).getLanguage());
@@ -1071,7 +1074,7 @@ public static class MethodHandles {
 public sealed class VarHandle : JavaObject {
     static readonly jdk.@internal.misc.Unsafe U = jdk.@internal.misc.Unsafe.getUnsafe(); readonly long k; internal VarHandle(long k, object unused) { this.k = k; }
     public static void fullFence() => System.Threading.Thread.MemoryBarrier(); public static void acquireFence() => fullFence(); public static void releaseFence() => fullFence(); public static void loadLoadFence() => fullFence(); public static void storeStoreFence() => fullFence();
-    public VarHandle withInvokeExactBehavior() => this;
+    public VarHandle withInvokeExactBehavior() => this; public override string ToString() => throw JRT.Trap("java.lang.invoke.VarHandle#toString()");
     // A byte array seen as longs or ints: k is the width in bytes.
     readonly bool view, big; internal VarHandle(int width, bool big) { k = width; view = true; this.big = big; }
     int at(sbyte[] b, int i, int width) { if (!view || k != width) throw JRT.Trap("a VarHandle used with another type"); int n = b.Length - width + 1; if (i < 0 || i >= n) throw new java.lang.IndexOutOfBoundsException("Index " + i + " out of bounds for length " + n); return i; }
@@ -1140,9 +1143,9 @@ public class JavaLangAccess : JavaObject {
 //@native jdk.internal.access.JavaUtilCollectionAccess uses java.util.ImmutableCollections#listFromTrustedArray(java.lang.Object[]) java.util.ImmutableCollections#listFromTrustedArrayNullsAllowed(java.lang.Object[])
 public class JavaUtilCollectionAccess : JavaObject { public java.util.List listFromTrustedArray(object[] a) => java.util.ImmutableCollections.listFromTrustedArray(a); public java.util.List listFromTrustedArrayNullsAllowed(object[] a) => java.util.ImmutableCollections.listFromTrustedArrayNullsAllowed(a); }
 //@native java.security.Permission
-public abstract class Permission : JavaObject { readonly string n; public Permission(string n) { this.n = n; } public string getName() => n; }
+public abstract class Permission : JavaObject { readonly string n; public Permission(string n) { this.n = n; } public string getName() => n; public override string ToString() => throw JRT.Trap("java.security.Permission#toString()"); }
 //@native java.security.BasicPermission uses java.security.Permission
-public abstract class BasicPermission : Permission { public BasicPermission(string n) : base(n) { } public BasicPermission(string n, string a) : base(n) { } }
+public abstract class BasicPermission : Permission { public BasicPermission(string n) : base(n) { } public BasicPermission(string n, string a) : base(n) { } public override bool Equals(object o) => o == (object)this || o is BasicPermission p && p.GetType() == GetType() && p.getName() == getName(); public override int GetHashCode() => JRT.hashCode(getName()); }
 //@native sun.nio.cs.ISO_8859_1 uses java.nio.charset.Charset
 public static class ISO_8859_1 { public static readonly java.nio.charset.Charset INSTANCE = java.nio.charset.Charset.latin1; }
 //@native sun.nio.cs.UTF_8 uses java.nio.charset.Charset
@@ -1153,7 +1156,7 @@ public static class US_ASCII { public static readonly java.nio.charset.Charset I
 /// <summary>The common pool has parallelism 1, so asynchronous stages get a thread each and streams run sequentially.</summary>
 public class ForkJoinPool : JavaObject {
     public interface ManagedBlocker { bool block(); bool isReleasable(); }
-    public static int getCommonPoolParallelism() => 1; public static void managedBlock(ManagedBlocker b) { while (!b.isReleasable() && !b.block()) { } }
+    public override string ToString() => throw JRT.Trap("java.util.concurrent.ForkJoinPool#toString()"); public static int getCommonPoolParallelism() => 1; public static void managedBlock(ManagedBlocker b) { while (!b.isReleasable() && !b.block()) { } }
 }
 //@native java.util.concurrent.ForkJoinTask
 public abstract class ForkJoinTask : JavaObject { public virtual object getRawResult() => null; public virtual void setRawResult(object o) { } public virtual bool exec() => false;
@@ -1227,7 +1230,7 @@ public abstract partial class Executable : AccessibleObject {
 }
 //@native java.lang.reflect.Constructor uses java.lang.reflect.Executable java.lang.reflect.InvocationTargetException#<init>(java.lang.Throwable) umig.Exceptions java.lang.Class
 public sealed class Constructor : Executable {
-    readonly System.Reflection.ConstructorInfo c; readonly int mods; internal Constructor(System.Reflection.ConstructorInfo c, int mods) { this.c = c; this.mods = mods < 0 ? mods : "0123456789abcdef".IndexOf((char)mods); } public override int getModifiers() => mods >= 0 ? mods & 7 | (mods & 8) << 4 : throw JRT.Trap("modifiers of a constructor of " + getName());
+    readonly System.Reflection.ConstructorInfo c; readonly int mods; internal Constructor(System.Reflection.ConstructorInfo c, int mods) { this.c = c; this.mods = mods < 0 ? mods : "0123456789abcdef".IndexOf((char)mods); } public override int getModifiers() => c.DeclaringType == typeof(object) ? 1 : mods >= 0 ? mods & 7 | (mods & 8) << 4 : throw JRT.Trap("modifiers of a constructor of " + getName());
     public object newInstance(object[] a) {
         if (c == null) return new string(new char[0]);   // java.lang.String()
         foreach (var p in c.GetParameters()) if (p.ParameterType.IsPrimitive) throw JRT.Trap("reflective constructor with primitive parameters");
@@ -1236,6 +1239,15 @@ public sealed class Constructor : Executable {
     internal override System.Type noted() => c == null ? throw JRT.Trap("annotations of a constructor of java.lang.String") : c.DeclaringType; internal override string note() => "c:(" + string.Join(",", System.Array.ConvertAll(getParameterTypes(), k => k.getName())) + ")";
 /*if sun.reflect.annotation.AnnotationType*/    public override bool isAnnotationPresent(java.lang.Class k) => getAnnotation(k) != null;
     public override java.lang.Class[] getParameterTypes() => System.Array.ConvertAll(c.GetParameters(), p => java.lang.Class.of(p.ParameterType)); public override int getParameterCount() => c.GetParameters().Length; public override string getName() => JRT.javaName(c.DeclaringType); public override java.lang.Class getDeclaringClass() => java.lang.Class.of(c.DeclaringType);
+    public override string ToString() {
+        if (c == null) return "public java.lang.String()"; int m = getModifiers() & 7; string thrown = "";
+        if (c.DeclaringType != typeof(object)) {
+            var a = (JavaConstructorsAttribute)System.Attribute.GetCustomAttribute(c.DeclaringType, typeof(JavaConstructorsAttribute), false); string want = string.Join(",", System.Array.ConvertAll(getParameterTypes(), k => k.getName())); int i = a == null ? -1 : System.Array.FindIndex(a.All, x => x.Substring(2) == want);
+            if (i < 0) throw JRT.Trap("the text of a constructor of " + getName()); if (a.Throws != null && a.Throws[i] != "") thrown = " throws " + a.Throws[i];
+        }
+        return (m == 0 ? "" : java.lang.reflect.Modifier.toString(m) + " ") + getName() + "(" + string.Join(",", System.Array.ConvertAll(getParameterTypes(), k => k.getTypeName())) + ")" + thrown;
+    }
+    public override bool Equals(object o) => o is Constructor x && Equals(x.c, c); public override int GetHashCode() => JRT.hashCode(c == null ? "java.lang.String" : getName());
 }
 //@replace java.lang.Class#getFields() uses java.lang.reflect.Field
 //@replace java.lang.Class#getMethods() uses java.lang.reflect.Method
@@ -1380,6 +1392,13 @@ public sealed partial class Field : AccessibleObject {
 /*if java.lang.reflect.Field#getGenericType()*/    global::sun.reflect.generics.repository.FieldRepository repository;
 /*if java.lang.reflect.Field#getGenericType()*/    public Type getGenericType() { if (repository != null) return repository.getGenericType(); string s = java.lang.Class.Signature(owner, name); if (s == "") return getType(); var c = getDeclaringClass(); return (repository = global::sun.reflect.generics.repository.FieldRepository.make(s, global::sun.reflect.generics.factory.CoreReflectionFactory.make(c, global::sun.reflect.generics.scope.ClassScope.make(c)))).getGenericType(); }
     public int getInt(object o) => f.FieldType == typeof(int) ? ((java.lang.Integer)get(o)).intValue() : throw JRT.Trap("Field.getInt of another type");
+    public bool getBoolean(object o) => f.FieldType == typeof(bool) ? ((java.lang.Boolean)get(o)).booleanValue() : throw JRT.Trap("Field.getBoolean of another type"); public void setBoolean(object o, bool v) { if (f.FieldType != typeof(bool)) throw JRT.Trap("Field.setBoolean of another type"); store(o, v, "(boolean)" + (v ? "true" : "false")); }
+    public long getLong(object o) => f.FieldType == typeof(long) ? ((java.lang.Long)get(o)).longValue() : throw JRT.Trap("Field.getLong of another type"); public void setLong(object o, long v) { if (f.FieldType != typeof(long)) throw JRT.Trap("Field.setLong of another type"); store(o, v, "(long)" + v); }
+    public double getDouble(object o) => f.FieldType == typeof(double) ? ((java.lang.Double)get(o)).doubleValue() : throw JRT.Trap("Field.getDouble of another type"); public void setDouble(object o, double v) { if (f.FieldType != typeof(double)) throw JRT.Trap("Field.setDouble of another type"); store(o, v, "(double)" + java.lang.Double.toString(v)); }
+    public float getFloat(object o) => f.FieldType == typeof(float) ? ((java.lang.Float)get(o)).floatValue() : throw JRT.Trap("Field.getFloat of another type"); public void setFloat(object o, float v) { if (f.FieldType != typeof(float)) throw JRT.Trap("Field.setFloat of another type"); store(o, v, "(float)" + java.lang.Float.toString(v)); }
+    public short getShort(object o) => f.FieldType == typeof(short) ? ((java.lang.Short)get(o)).shortValue() : throw JRT.Trap("Field.getShort of another type"); public void setShort(object o, short v) { if (f.FieldType != typeof(short)) throw JRT.Trap("Field.setShort of another type"); store(o, v, "(short)" + v); }
+    public sbyte getByte(object o) => f.FieldType == typeof(sbyte) ? ((java.lang.Byte)get(o)).byteValue() : throw JRT.Trap("Field.getByte of another type"); public void setByte(object o, sbyte v) { if (f.FieldType != typeof(sbyte)) throw JRT.Trap("Field.setByte of another type"); store(o, v, "(byte)" + v); }
+    public char getChar(object o) => f.FieldType == typeof(char) ? ((java.lang.Character)get(o)).charValue() : throw JRT.Trap("Field.getChar of another type"); public void setChar(object o, char v) { if (f.FieldType != typeof(char)) throw JRT.Trap("Field.setChar of another type"); store(o, v, "(char)" + v); }
     public void setInt(object o, int v) { if (f.FieldType != typeof(int)) throw JRT.Trap("Field.setInt of another type"); store(o, v, "(int)" + v); }
     public void set(object o, object v) {
         string named = v == null ? "null value" : java.lang.Class.of(v.GetType()).getName(); var t = f.FieldType; if (!t.IsPrimitive) { if (v != null && !t.IsInstanceOfType(v)) throw JRT.Trap("Field.set of a value of another type"); store(o, v, named); return; }
