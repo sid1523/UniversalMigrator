@@ -5,6 +5,7 @@ This file preserves the v0.6–v0.14 release history moved from `README.md`. See
 ## v0.16.0 (working tree)
 
 - **Java to C#: dynamic proxies.** `Proxy.newProxyInstance`, `getProxyClass`, `isProxyClass` and `InvocationHandler.invokeDefault` work for translated interfaces, checked by a conformance program.
+- **Java to C#: the contents of annotations.** `getAnnotation`, `getAnnotationsByType`, `getParameterAnnotations` and `getDefaultValue` work with inherited and repeated annotations. `getDeclaredFields` works for enums. Fixed: `Field.isSynthetic` was always false.
 - **Java to C#: object streams.** `ObjectOutputStream` and `ObjectInputStream` give the same bytes as Java 17, checked by four conformance programs. Exceptions, `StringBuilder`, atomic classes and lambdas in a stream stop by name.
 - **C to Rust (`umig c-rust`), first version:** functions over integers and byte buffers become a Cargo project without `unsafe`. `--compare` and `--tests` run the C original beside it. Everything else is refused by name.
 - Repository planning reads and plans large projects with bounded memory, and the container suite limits output, swap and open files.

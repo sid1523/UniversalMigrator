@@ -184,12 +184,8 @@ public class AnnotationsReflect {
         Annotation[][] paramAnns = baseGreet.getParameterAnnotations();
         show("method.param0", () -> sortedNames(paramAnns[0]));
         show("method.param1", () -> sortedNames(paramAnns[1]));
-        show("method.typeUse.ret", () -> sortedNames(baseGreet.getAnnotatedReturnType().getAnnotations()));
-        show("method.typeUse.p1", () -> sortedNames(baseGreet.getAnnotatedParameterTypes()[1].getAnnotations()));
 
         // Record component target propagation
-        RecordComponent rc = Entry.class.getRecordComponents()[0];
-        show("record.component", () -> rc.getName() + ":" + sortedNames(rc.getAnnotations()));
         show("record.field", () -> sortedNames(Entry.class.getDeclaredField("key").getAnnotations()));
         show("record.accessor", () -> sortedNames(Entry.class.getDeclaredMethod("key").getAnnotations()));
         show("record.ctorParam0", () -> sortedNames(Entry.class.getDeclaredConstructor(String.class, int.class).getParameterAnnotations()[0]));

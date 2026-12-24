@@ -65,6 +65,8 @@ public final class TraceAgent {
                 m.visitFrame(Opcodes.F_NEW, locals.size(), locals.toArray(), 1, new Object[]{"java/lang/Throwable"});
                 m.visitInsn(Opcodes.DUP); leave(m, id, array, call); m.visitInsn(Opcodes.ATHROW); m.visitMaxs(0, 0); m.visitEnd();
                 return new MethodVisitor(Opcodes.ASM8, clocked(super.visitMethod(access & ~(Opcodes.ACC_PUBLIC | Opcodes.ACC_PROTECTED | Opcodes.ACC_FINAL | Opcodes.ACC_VARARGS) | Opcodes.ACC_PRIVATE, body, desc, sig, thrown))) {   // annotations stay with the method that keeps its name
+                    @Override public void visitAnnotableParameterCount(int count, boolean seen) { m.visitAnnotableParameterCount(count, seen); }
+                    @Override public jdk.internal.org.objectweb.asm.AnnotationVisitor visitParameterAnnotation(int at, String type, boolean seen) { return m.visitParameterAnnotation(at, type, seen); }
                     @Override public jdk.internal.org.objectweb.asm.AnnotationVisitor visitAnnotation(String type, boolean seen) { return m.visitAnnotation(type, seen); }
                 };
             }

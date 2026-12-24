@@ -200,10 +200,13 @@ public class PrintStream : FilterOutputStream {
 /*if java.lang.reflect.Type*/public partial class Class : global::java.lang.reflect.Type { }
 /*if java.lang.reflect.GenericDeclaration*/public partial class Class : global::java.lang.reflect.GenericDeclaration { }
 /*gap java.lang.reflect.GenericDeclaration#getTypeParameters()*/public partial class Class { global::java.lang.reflect.TypeVariable[] global::java.lang.reflect.GenericDeclaration.getTypeParameters() => getTypeParameters(); }
-/*gap java.lang.reflect.AnnotatedElement#getAnnotation(java.lang.Class)*/public partial class Class { global::java.lang.annotation.Annotation global::java.lang.reflect.AnnotatedElement.getAnnotation(global::java.lang.Class c) => throw JRT.Trap("java.lang.reflect.AnnotatedElement#getAnnotation(java.lang.Class)"); }
-/*gap java.lang.reflect.AnnotatedElement#getAnnotations()*/public partial class Class { global::java.lang.annotation.Annotation[] global::java.lang.reflect.AnnotatedElement.getAnnotations() => throw JRT.Trap("java.lang.reflect.AnnotatedElement#getAnnotations()"); }
-/*gap java.lang.reflect.AnnotatedElement#getDeclaredAnnotations()*/public partial class Class { global::java.lang.annotation.Annotation[] global::java.lang.reflect.AnnotatedElement.getDeclaredAnnotations() => throw JRT.Trap("java.lang.reflect.AnnotatedElement#getDeclaredAnnotations()"); }
-/*gap java.lang.reflect.AnnotatedElement#isAnnotationPresent(java.lang.Class)*/public partial class Class { bool global::java.lang.reflect.AnnotatedElement.isAnnotationPresent(global::java.lang.Class c) => throw JRT.Trap("java.lang.reflect.AnnotatedElement#isAnnotationPresent(java.lang.Class)"); }
+/*gap java.lang.reflect.AnnotatedElement#getAnnotation(java.lang.Class)*/public partial class Class { global::java.lang.annotation.Annotation global::java.lang.reflect.AnnotatedElement.getAnnotation(global::java.lang.Class c) => getAnnotation(c); }
+/*gap java.lang.reflect.AnnotatedElement#getAnnotations()*/public partial class Class { global::java.lang.annotation.Annotation[] global::java.lang.reflect.AnnotatedElement.getAnnotations() => getAnnotations(); }
+/*gap java.lang.reflect.AnnotatedElement#getDeclaredAnnotations()*/public partial class Class { global::java.lang.annotation.Annotation[] global::java.lang.reflect.AnnotatedElement.getDeclaredAnnotations() => getDeclaredAnnotations(); }
+/*gap java.lang.reflect.AnnotatedElement#isAnnotationPresent(java.lang.Class)*/public partial class Class { bool global::java.lang.reflect.AnnotatedElement.isAnnotationPresent(global::java.lang.Class c) => isAnnotationPresent(c); }
+/*gap java.lang.reflect.AnnotatedElement#getAnnotationsByType(java.lang.Class)*/public partial class Class { global::java.lang.annotation.Annotation[] global::java.lang.reflect.AnnotatedElement.getAnnotationsByType(global::java.lang.Class c) => getAnnotationsByType(c); }
+/*gap java.lang.reflect.AnnotatedElement#getDeclaredAnnotation(java.lang.Class)*/public partial class Class { global::java.lang.annotation.Annotation global::java.lang.reflect.AnnotatedElement.getDeclaredAnnotation(global::java.lang.Class c) => getDeclaredAnnotation(c); }
+/*gap java.lang.reflect.AnnotatedElement#getDeclaredAnnotationsByType(java.lang.Class)*/public partial class Class { global::java.lang.annotation.Annotation[] global::java.lang.reflect.AnnotatedElement.getDeclaredAnnotationsByType(global::java.lang.Class c) => getDeclaredAnnotationsByType(c); }
 public sealed partial class Class : JavaObject {
     static readonly global::System.Collections.Generic.Dictionary<global::System.Type, Class> all = new global::System.Collections.Generic.Dictionary<global::System.Type, Class>();
     public readonly global::System.Type type; private Class(global::System.Type t) { type = t; }
@@ -261,6 +264,8 @@ public sealed partial class Class : JavaObject {
         var up = getSuperclass(); return up?.open(n);
     }
     public bool isAnnotation() => type.IsInterface && (getModifiers() & 0x2000) != 0;
+/*if sun.reflect.annotation.AnnotationType*/    public global::java.lang.annotation.Annotation getAnnotation(Class c) => JRT_Annotations.FindInClass(this, c); public global::java.lang.annotation.Annotation getDeclaredAnnotation(Class c) => JRT_Annotations.Find(type, "", c); public bool isAnnotationPresent(Class c) => getAnnotation(c) != null;
+/*if sun.reflect.annotation.AnnotationType*/    public global::java.lang.annotation.Annotation[] getAnnotations() => JRT_Annotations.OfClass(this); public global::java.lang.annotation.Annotation[] getDeclaredAnnotations() => JRT_Annotations.All(type, ""); public global::java.lang.annotation.Annotation[] getAnnotationsByType(Class c) => JRT_Annotations.ByTypeInClass(this, c); public global::java.lang.annotation.Annotation[] getDeclaredAnnotationsByType(Class c) => JRT_Annotations.ByType(JRT_Annotations.Map(type, ""), c);
     public Class[] getInterfaces() {
         if (type.IsPrimitive || type == typeof(void) || type == typeof(object)) return new Class[0]; if (type.IsArray) return new[] { forName("java.lang.Cloneable"), forName("java.io.Serializable") };
         var a = (JavaInterfacesAttribute)global::System.Attribute.GetCustomAttribute(type, typeof(JavaInterfacesAttribute), false); return a != null ? global::System.Array.ConvertAll(a.All, of) : throw JRT.Trap("interfaces of " + getName());
@@ -1129,6 +1134,8 @@ public class JavaLangAccess : JavaObject {
     public string join(string prefix, string suffix, string delimiter, string[] elements, int size) => java.lang.String.join(prefix, suffix, delimiter, elements, size);
     public object[] getEnumConstantsShared(java.lang.Class c) => c.getEnumConstantsShared(); public string newStringNoRepl(sbyte[] b, java.nio.charset.Charset c) => c.decode(b, 0, b.Length); public sbyte[] getBytesNoRepl(string s, java.nio.charset.Charset c) => c.raw(s); public string newStringUnsafe(char[] c) => new string(c);
     public string fastUUID(long lsb, long msb) { string a = ((ulong)msb).ToString("x16"), b = ((ulong)lsb).ToString("x16"); return a.Substring(0, 8) + "-" + a.Substring(8, 4) + "-" + a.Substring(12) + "-" + b.Substring(0, 4) + "-" + b.Substring(4); }
+/*if sun.reflect.annotation.AnnotationType*/    static readonly System.Collections.Concurrent.ConcurrentDictionary<java.lang.Class, global::sun.reflect.annotation.AnnotationType> notes = new System.Collections.Concurrent.ConcurrentDictionary<java.lang.Class, global::sun.reflect.annotation.AnnotationType>();
+/*if sun.reflect.annotation.AnnotationType*/    public global::sun.reflect.annotation.AnnotationType getAnnotationType(java.lang.Class c) => notes.TryGetValue(c, out var t) ? t : null; public bool casAnnotationType(java.lang.Class c, global::sun.reflect.annotation.AnnotationType old, global::sun.reflect.annotation.AnnotationType t) => notes.TryAdd(c, t); public java.util.Map getDeclaredAnnotationMap(java.lang.Class c) => JRT_Annotations.Map(c.type, "");
 }
 //@native jdk.internal.access.JavaUtilCollectionAccess uses java.util.ImmutableCollections#listFromTrustedArray(java.lang.Object[]) java.util.ImmutableCollections#listFromTrustedArrayNullsAllowed(java.lang.Object[])
 public class JavaUtilCollectionAccess : JavaObject { public java.util.List listFromTrustedArray(object[] a) => java.util.ImmutableCollections.listFromTrustedArray(a); public java.util.List listFromTrustedArrayNullsAllowed(object[] a) => java.util.ImmutableCollections.listFromTrustedArrayNullsAllowed(a); }
@@ -1195,10 +1202,17 @@ public class UndeclaredThrowableException : java.lang.RuntimeException {
 }
 //@native java.lang.reflect.AccessibleObject uses java.lang.Class
 /*if java.lang.reflect.AnnotatedElement*/public partial class AccessibleObject : AnnotatedElement { }
-/*gap java.lang.reflect.AnnotatedElement#getAnnotation(java.lang.Class)*/public partial class AccessibleObject { global::java.lang.annotation.Annotation global::java.lang.reflect.AnnotatedElement.getAnnotation(global::java.lang.Class c) => throw JRT.Trap("java.lang.reflect.AnnotatedElement#getAnnotation(java.lang.Class)"); }
-/*gap java.lang.reflect.AnnotatedElement#getAnnotations()*/public partial class AccessibleObject { global::java.lang.annotation.Annotation[] global::java.lang.reflect.AnnotatedElement.getAnnotations() => throw JRT.Trap("java.lang.reflect.AnnotatedElement#getAnnotations()"); }
-/*gap java.lang.reflect.AnnotatedElement#getDeclaredAnnotations()*/public partial class AccessibleObject { global::java.lang.annotation.Annotation[] global::java.lang.reflect.AnnotatedElement.getDeclaredAnnotations() => throw JRT.Trap("java.lang.reflect.AnnotatedElement#getDeclaredAnnotations()"); }
+/*gap java.lang.reflect.AnnotatedElement#getAnnotation(java.lang.Class)*/public partial class AccessibleObject { global::java.lang.annotation.Annotation global::java.lang.reflect.AnnotatedElement.getAnnotation(global::java.lang.Class c) => getAnnotation(c); }
+/*gap java.lang.reflect.AnnotatedElement#getAnnotations()*/public partial class AccessibleObject { global::java.lang.annotation.Annotation[] global::java.lang.reflect.AnnotatedElement.getAnnotations() => getAnnotations(); }
+/*gap java.lang.reflect.AnnotatedElement#getDeclaredAnnotations()*/public partial class AccessibleObject { global::java.lang.annotation.Annotation[] global::java.lang.reflect.AnnotatedElement.getDeclaredAnnotations() => getDeclaredAnnotations(); }
+/*gap java.lang.reflect.AnnotatedElement#isAnnotationPresent(java.lang.Class)*/public partial class AccessibleObject { bool global::java.lang.reflect.AnnotatedElement.isAnnotationPresent(global::java.lang.Class c) => isAnnotationPresent(c); }
+/*gap java.lang.reflect.AnnotatedElement#getAnnotationsByType(java.lang.Class)*/public partial class AccessibleObject { global::java.lang.annotation.Annotation[] global::java.lang.reflect.AnnotatedElement.getAnnotationsByType(global::java.lang.Class c) => getAnnotationsByType(c); }
+/*gap java.lang.reflect.AnnotatedElement#getDeclaredAnnotation(java.lang.Class)*/public partial class AccessibleObject { global::java.lang.annotation.Annotation global::java.lang.reflect.AnnotatedElement.getDeclaredAnnotation(global::java.lang.Class c) => getDeclaredAnnotation(c); }
+/*gap java.lang.reflect.AnnotatedElement#getDeclaredAnnotationsByType(java.lang.Class)*/public partial class AccessibleObject { global::java.lang.annotation.Annotation[] global::java.lang.reflect.AnnotatedElement.getDeclaredAnnotationsByType(global::java.lang.Class c) => getDeclaredAnnotationsByType(c); }
 public abstract partial class AccessibleObject : JavaObject {
+    internal virtual System.Type noted() => throw JRT.Trap("annotations by reflection"); internal virtual string note() => null;   // where the annotations are written down
+/*if sun.reflect.annotation.AnnotationType*/    public virtual java.lang.annotation.Annotation getAnnotation(java.lang.Class c) => JRT_Annotations.Find(noted(), note(), c); public virtual java.lang.annotation.Annotation getDeclaredAnnotation(java.lang.Class c) => getAnnotation(c); public virtual java.lang.annotation.Annotation[] getAnnotations() => getDeclaredAnnotations(); public virtual java.lang.annotation.Annotation[] getDeclaredAnnotations() => JRT_Annotations.All(noted(), note());
+/*if sun.reflect.annotation.AnnotationType*/    public virtual java.lang.annotation.Annotation[] getDeclaredAnnotationsByType(java.lang.Class c) => JRT_Annotations.ByType(JRT_Annotations.Map(noted(), note()), c); public virtual java.lang.annotation.Annotation[] getAnnotationsByType(java.lang.Class c) => getDeclaredAnnotationsByType(c);
     protected bool open; public virtual void setAccessible(bool b) => open = b; public virtual bool isAnnotationPresent(java.lang.Class c) => throw JRT.Trap("annotations of a constructor or method"); public virtual bool isAccessible() => open; public static void setAccessible(AccessibleObject[] a, bool b) { foreach (var x in a) x.setAccessible(b); }
 }
 //@native java.lang.reflect.Executable uses java.lang.reflect.AccessibleObject java.lang.Class
@@ -1207,6 +1221,7 @@ public abstract partial class AccessibleObject : JavaObject {
 /*gap java.lang.reflect.GenericDeclaration#getTypeParameters()*/public partial class Executable { TypeVariable[] GenericDeclaration.getTypeParameters() => typeParameters(); }
 /*if java.lang.reflect.TypeVariable*/public partial class Executable { internal virtual TypeVariable[] typeParameters() => throw JRT.Trap("the type parameters of a constructor"); }
 public abstract partial class Executable : AccessibleObject {
+/*if sun.reflect.annotation.AnnotationType*/    public virtual java.lang.annotation.Annotation[][] getParameterAnnotations() => JRT_Annotations.OfParameters(noted(), note(), getParameterCount());
     public virtual string getName() => throw JRT.Trap("a method's name"); public virtual int getModifiers() => throw JRT.Trap("a method's modifiers"); public virtual java.lang.Class getDeclaringClass() => throw JRT.Trap("a method's class");
     public virtual java.lang.Class[] getParameterTypes() => throw JRT.Trap("a method's parameter types"); public virtual int getParameterCount() => getParameterTypes().Length; public virtual bool isVarArgs() => (getModifiers() & 128) != 0; public virtual bool isSynthetic() => (getModifiers() & 4096) != 0;
 }
@@ -1218,6 +1233,8 @@ public sealed class Constructor : Executable {
         foreach (var p in c.GetParameters()) if (p.ParameterType.IsPrimitive) throw JRT.Trap("reflective constructor with primitive parameters");
         try { return c.Invoke(a); } catch (System.Reflection.TargetInvocationException e) { throw new InvocationTargetException(JRT_Exceptions.Map(e.InnerException)); }
     }
+    internal override System.Type noted() => c == null ? throw JRT.Trap("annotations of a constructor of java.lang.String") : c.DeclaringType; internal override string note() => "c:(" + string.Join(",", System.Array.ConvertAll(getParameterTypes(), k => k.getName())) + ")";
+/*if sun.reflect.annotation.AnnotationType*/    public override bool isAnnotationPresent(java.lang.Class k) => getAnnotation(k) != null;
     public override java.lang.Class[] getParameterTypes() => System.Array.ConvertAll(c.GetParameters(), p => java.lang.Class.of(p.ParameterType)); public override int getParameterCount() => c.GetParameters().Length; public override string getName() => JRT.javaName(c.DeclaringType); public override java.lang.Class getDeclaringClass() => java.lang.Class.of(c.DeclaringType);
 }
 //@replace java.lang.Class#getFields() uses java.lang.reflect.Field
@@ -1225,7 +1242,6 @@ public sealed class Constructor : Executable {
 //@replace java.lang.Class#getDeclaredMethods() uses java.lang.reflect.Method
 //@replace java.lang.Class#getMethod(java.lang.String,java.lang.Class[]) uses java.lang.reflect.Method
 //@replace java.lang.Class#getDeclaredMethod(java.lang.String,java.lang.Class[]) uses java.lang.reflect.Method
-//@replace java.lang.reflect.Method#getAnnotation(java.lang.Class) uses java.lang.annotation.Annotation
 //@allow sun.reflect.generics.factory sun.reflect.generics.parser sun.reflect.generics.reflectiveObjects sun.reflect.generics.repository sun.reflect.generics.scope sun.reflect.generics.tree sun.reflect.generics.visitor java.lang.reflect.Type java.lang.reflect.TypeVariable java.lang.reflect.ParameterizedType java.lang.reflect.WildcardType java.lang.reflect.GenericArrayType java.lang.reflect.MalformedParameterizedTypeException java.lang.reflect.GenericSignatureFormatError
 //@replace java.lang.Class#getTypeParameters() uses java.lang.reflect.Type java.lang.reflect.TypeVariable java.lang.reflect.GenericDeclaration sun.reflect.generics.repository.ClassRepository#make(java.lang.String,sun.reflect.generics.factory.GenericsFactory) sun.reflect.generics.repository.GenericDeclRepository#getTypeParameters() sun.reflect.generics.factory.CoreReflectionFactory#make(java.lang.reflect.GenericDeclaration,sun.reflect.generics.scope.Scope) sun.reflect.generics.scope.ClassScope#make(java.lang.Class)
 //@replace java.lang.Class#getGenericSuperclass() uses sun.reflect.generics.repository.ClassRepository#getSuperclass()
@@ -1238,23 +1254,23 @@ public sealed class Constructor : Executable {
     public java.lang.reflect.GenericDeclaration getGenericDeclaration() => _genericDeclaration;
 //@replace sun.reflect.generics.scope.ClassScope#computeEnclosingScope() uses java.lang.Class#getEnclosingClass() java.lang.Class#getDeclaringClass() sun.reflect.generics.scope.ClassScope#make(java.lang.Class) sun.reflect.generics.scope.DummyScope#make() sun.reflect.generics.scope.AbstractScope#getRecvr()
     public override Scope computeEnclosingScope() { var c = (java.lang.Class)getRecvr(); var outer = c.getEnclosingClass(); if (outer == null) return DummyScope.make(); if (c.getDeclaringClass() == null) throw JRT.Trap("a type variable around the local class " + c.getName()); return make(outer); }
-//@replace java.lang.reflect.Field#getAnnotation(java.lang.Class) uses java.lang.annotation.Annotation
 //@native java.lang.reflect.Method uses java.lang.reflect.Executable java.lang.reflect.Modifier#toString(int) java.lang.reflect.InvocationTargetException#<init>(java.lang.Throwable) java.lang.IllegalArgumentException#<init>() java.lang.IllegalArgumentException#<init>(java.lang.String) umig.Exceptions java.lang.Class java.lang.Integer#valueOf(int) java.lang.Long#valueOf(long) java.lang.Short#valueOf(short) java.lang.Byte#valueOf(byte) java.lang.Character#valueOf(char) java.lang.Boolean#valueOf(boolean) java.lang.Float#valueOf(float) java.lang.Double#valueOf(double) java.lang.Integer#intValue() java.lang.Long#longValue() java.lang.Short#shortValue() java.lang.Byte#byteValue() java.lang.Character#charValue() java.lang.Boolean#booleanValue() java.lang.Float#floatValue() java.lang.Double#doubleValue()
 /// <summary>A method of a migrated class. What Java's access checks might refuse is a trap, and so is calling a method that was not translated.</summary>
 public sealed class Method : Executable {
     internal static readonly string[] ofObject = { "273|r|getClass||java.lang.Class|||||", "257|r|hashCode||int|||||", "1|r|equals||boolean|java.lang.Object||||", "260|-|clone||java.lang.Object||java.lang.CloneNotSupportedException|||", "1|r|toString||java.lang.String|||||", "273|-|notify||void|||||", "273|-|notifyAll||void|||||", "17|-|wait||void||java.lang.InterruptedException|||", "273|-|wait||void|long|java.lang.InterruptedException|||", "17|-|wait||void|long,int|java.lang.InterruptedException|||", "4|-|finalize||void||java.lang.Throwable|||" };
     readonly System.Type owner; readonly string[] p; System.Reflection.MethodInfo found; bool self; java.lang.Class[] taken; java.lang.Class given;
     internal Method(System.Type owner, string entry) { this.owner = owner; p = entry.Split('|'); }
+    internal override System.Type noted() => owner; internal override string note() => "m:" + p[2] + "(" + p[5] + ")" + p[4];
+/*if sun.reflect.annotation.AnnotationType*/    public object getDefaultValue() => JRT_Annotations.Default(owner, p[2]);
     static java.lang.Class named(string n) { switch (n) { case "int": case "long": case "short": case "byte": case "char": case "boolean": case "float": case "double": case "void": return java.lang.Class.getPrimitiveClass(n); default: return java.lang.Class.forNameQuietly(n); } }
     static string[] split(string s) => s.Length == 0 ? new string[0] : s.Split(',');
     internal bool takes(java.lang.Class[] c) { var w = split(p[5]); if (w.Length != c.Length) return false; for (int i = 0; i < w.Length; i++) if (c[i] == null || c[i].getName() != w[i]) return false; return true; }
     internal bool alike(Method m) => m.p[2] == p[2] && m.p[4] == p[4] && m.p[5] == p[5];
     internal string RawParams() => p[5]; internal string RawReturn() => p[4]; internal string[] RawThrows() => split(p[6]); internal bool RawTranslated() => p[1] == "r";
-    public override string getName() => p[2]; public override int getModifiers() => int.Parse(p[0]); public override java.lang.Class getDeclaringClass() => java.lang.Class.of(owner);
+    public override string getName() => string.Intern(p[2]); public override int getModifiers() => int.Parse(p[0]); public override java.lang.Class getDeclaringClass() => java.lang.Class.of(owner);
     public override java.lang.Class[] getParameterTypes() => (java.lang.Class[])(taken = taken ?? System.Array.ConvertAll(split(p[5]), named)).Clone(); public override int getParameterCount() => split(p[5]).Length; public java.lang.Class getReturnType() => given = given ?? named(p[4]);
     public java.lang.Class[] getExceptionTypes() => System.Array.ConvertAll(split(p[6]), named); public bool isBridge() => (getModifiers() & 64) != 0; public bool isDefault() => owner.IsInterface && (getModifiers() & 0x409) == 1;
     public override bool isAnnotationPresent(java.lang.Class c) => System.Array.IndexOf(p[7].Split(' '), JRT.nonNull(c).getName()) >= 0;
-/*if java.lang.reflect.Method#getAnnotation(java.lang.Class)*/    public java.lang.annotation.Annotation getAnnotation(java.lang.Class c) => isAnnotationPresent(c) ? throw JRT.Trap("the annotation " + c.getName() + " of a method") : (java.lang.annotation.Annotation)null;
 /*if sun.reflect.generics.repository.MethodRepository*/    global::sun.reflect.generics.repository.MethodRepository repository; bool noRepository;
 /*if sun.reflect.generics.repository.MethodRepository*/    global::sun.reflect.generics.repository.MethodRepository generic() { if (repository == null && !noRepository) { string s = isBridge() ? "" : java.lang.Class.Signature(owner, p[2] + "(" + p[5] + ")" + p[4]); if (s == "") noRepository = true; else repository = global::sun.reflect.generics.repository.MethodRepository.make(s, global::sun.reflect.generics.factory.CoreReflectionFactory.make(this, global::sun.reflect.generics.scope.MethodScope.make(this))); } return repository; }
 /*if sun.reflect.generics.repository.MethodRepository*/    internal override TypeVariable[] typeParameters() => generic()?.getTypeParameters() ?? new TypeVariable[0];
@@ -1357,12 +1373,12 @@ public class URLClassLoader : java.lang.ClassLoader {
 /*if java.lang.reflect.Member*/public partial class Field : Member { }
 public sealed partial class Field : AccessibleObject {
     readonly System.Type owner; readonly string name, real; readonly int mods; readonly string[] notes; internal Field(System.Type owner, string name, int mods, string real, string[] notes) { this.notes = notes; this.owner = owner; this.name = name; this.mods = mods; this.real = real; }
+    internal override System.Type noted() => owner; internal override string note() => "f:" + name;
     // an interface keeps its constants in the class beside it
     System.Reflection.FieldInfo f => (owner.IsInterface ? owner.Assembly.GetType(owner.FullName + "_") ?? owner : owner).GetField(real, System.Reflection.BindingFlags.DeclaredOnly | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic) ?? throw JRT.Trap("field " + name + " read by reflection");
-    public string getName() => name; public int getModifiers() => mods; public java.lang.Class getType() => java.lang.Class.of(f.FieldType); public java.lang.Class getDeclaringClass() => java.lang.Class.of(owner); public override bool isAnnotationPresent(java.lang.Class c) => System.Array.IndexOf(notes, c.getName()) >= 0;
+    public string getName() => name; public int getModifiers() => mods; public bool isEnumConstant() => (mods & 0x4000) != 0; public java.lang.Class getType() => java.lang.Class.of(f.FieldType); public java.lang.Class getDeclaringClass() => java.lang.Class.of(owner); public override bool isAnnotationPresent(java.lang.Class c) => System.Array.IndexOf(notes, c.getName()) >= 0;
 /*if java.lang.reflect.Field#getGenericType()*/    global::sun.reflect.generics.repository.FieldRepository repository;
 /*if java.lang.reflect.Field#getGenericType()*/    public Type getGenericType() { if (repository != null) return repository.getGenericType(); string s = java.lang.Class.Signature(owner, name); if (s == "") return getType(); var c = getDeclaringClass(); return (repository = global::sun.reflect.generics.repository.FieldRepository.make(s, global::sun.reflect.generics.factory.CoreReflectionFactory.make(c, global::sun.reflect.generics.scope.ClassScope.make(c)))).getGenericType(); }
-/*if java.lang.reflect.Field#getAnnotation(java.lang.Class)*/    public java.lang.annotation.Annotation getAnnotation(java.lang.Class c) => isAnnotationPresent(JRT.nonNull(c)) ? throw JRT.Trap("the annotation " + c.getName() + " of a field") : (java.lang.annotation.Annotation)null;
     public int getInt(object o) => f.FieldType == typeof(int) ? ((java.lang.Integer)get(o)).intValue() : throw JRT.Trap("Field.getInt of another type");
     public void setInt(object o, int v) { if (f.FieldType != typeof(int)) throw JRT.Trap("Field.setInt of another type"); store(o, v, "(int)" + v); }
     public void set(object o, object v) {
@@ -1374,7 +1390,7 @@ public sealed partial class Field : AccessibleObject {
     object of(object o) => (mods & 8) != 0 ? null : owner.IsInstanceOfType(JRT.nonNull(o)) ? o : throw new java.lang.IllegalArgumentException(refused(java.lang.Class.of(o.GetType()).getName()));
     public override bool Equals(object o) => o is Field x && x.owner == owner && x.name == name; public override int GetHashCode() => JRT.stringHash(getDeclaringClass().getName()) ^ JRT.stringHash(name);
     public override string ToString() => (mods == 0 ? "" : java.lang.reflect.Modifier.toString(mods) + " ") + getType().getTypeName() + " " + getDeclaringClass().getTypeName() + "." + name;
-    public bool isSynthetic() => false;
+    public bool isSynthetic() => (getModifiers() & 0x1000) != 0;
     public object get(object o) { if ((mods & 1) == 0 && !open) throw JRT.Trap("Field.get of a non-public field"); object v = f.GetValue(of(o));
         switch (f.FieldType.IsPrimitive ? v : null) { case int x: return java.lang.Integer.valueOf(x); case long x: return java.lang.Long.valueOf(x); case short x: return java.lang.Short.valueOf(x); case sbyte x: return java.lang.Byte.valueOf(x); case char x: return java.lang.Character.valueOf(x); case bool x: return java.lang.Boolean.valueOf(x); case float x: return java.lang.Float.valueOf(x); case double x: return java.lang.Double.valueOf(x); default: return v; }
     }

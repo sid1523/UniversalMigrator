@@ -1422,12 +1422,14 @@ final class Emitter {
         }
         if (w.serializes && w.isSerial(c)) listSerial(c, d, o);
         if (w.listsMethods) listMethods(c, d, o);
+        if (w.readsAnnotations) listAnnotations(c, d, o);
         if (w.readsGenerics) listSignatures(c, o);
         if (w.listsFields) {
-            boolean[] hidden = {w.isEnum(c) || !captures(c).isEmpty()}; StringBuilder b = new StringBuilder();
+            boolean[] hidden = {!captures(c).isEmpty()}; StringBuilder b = new StringBuilder();
             new TreeScanner() { @Override public void visitAssert(JCAssert t) { hidden[0] = true; } @Override public void visitClassDef(JCClassDecl t) { if (t == d) super.visitClassDef(t); } }.scan(d);
-            for (JCTree t : d.defs) if (t instanceof JCVariableDecl v) b.append(", ").append(quote(v.name + " " + (v.sym.flags() & Flags.StandardFlags) + " " + fieldName(v.sym).replace("@", "") + kept(v.sym)));
+            for (JCTree t : d.defs) if (t instanceof JCVariableDecl v) b.append(", ").append(quote(v.name + " " + (v.sym.flags() & (Flags.StandardFlags | Flags.ENUM)) + " " + fieldName(v.sym).replace("@", "") + kept(v.sym)));
             if (hasOuter(c)) { int depth = 0; for (Type t = c.type.getEnclosingType(); (t = t.getEnclosingType()).hasTag(TypeTag.CLASS); ) depth++; b.append(", \"this$").append(depth).append(" 4112 -\""); }   // javac's own field, last
+            if (w.isEnum(c)) b.append(", \"$VALUES 4122 -\"");
             line(o, "[JavaFields(" + hidden[0] + b + ")]");
         }
     }
@@ -1506,6 +1508,52 @@ final class Emitter {
     void above(ClassSymbol c, Set<ClassSymbol> to) {
         to.add(c); Type s = types.supertype(c.type); if (s.hasTag(TypeTag.CLASS)) above((ClassSymbol) s.tsym, to); for (Type i : types.interfaces(c.type)) above((ClassSymbol) i.tsym, to);
     }
+    /** Every annotation that Java keeps at run time: the element it is on, its type and its values. See runtime/annotations.txt. */
+    void listAnnotations(ClassSymbol c, JCClassDecl d, StringBuilder o) {
+        List<String> all = new ArrayList<>(); boolean own = c.packge().modle == syms.unnamedModule;
+        notes("", c, true, all);
+        for (Symbol s : c.members().getSymbols()) {
+            if (s instanceof VarSymbol v) notes("f:" + v.name, v, own, all);
+            else if (s instanceof MethodSymbol m && m.isConstructor()) {
+                StringJoiner ps = new StringJoiner(","); if (hasOuter(c)) ps.add(World.flat((ClassSymbol) c.type.getEnclosingType().tsym)); for (Type p : m.type.getParameterTypes()) ps.add(javaName(types.erasure(p)));
+                notes("c:(" + ps + ")", m, own, all); if (w.isEnum(c) || isLocal(c)) all.add("c:(" + ps + ")#|?|?"); else parameterNotes("c:(" + ps + ")", m, hasOuter(c) ? 1 : 0, own, all);
+            }
+            else if (s instanceof MethodSymbol m && !m.name.toString().startsWith("<") && (m.flags() & (Flags.SYNTHETIC | Flags.BRIDGE)) == 0) {
+                String key = "m:" + m.name + "(" + shape(m); notes(key, m, own, all); parameterNotes(key, m, 0, own, all);
+                if ((c.flags() & Flags.ANNOTATION) != 0 && m.getDefaultValue() != null) { String v = noteValue(m.getDefaultValue()); all.add("d:" + m.name + "||" + (v == null ? "?" : v)); }
+            }
+        }
+        for (MethodSymbol[] e : bridges(c)) { String key = "m:" + e[1].name + "(" + shape(e[0]); notes(key, e[1], own, all); parameterNotes(key, e[1], 0, own, all); }
+        StringJoiner b = new StringJoiner(", "); for (String x : all) b.add(quote(x)); line(o, "[JavaAnnotations(" + b + ")]");
+    }
+    void parameterNotes(String key, MethodSymbol m, int first, boolean own, List<String> to) { if (m.params != null) for (VarSymbol p : m.params) notes(key + "#" + first++, p, own, to); }
+    void notes(String key, Symbol s, boolean known, List<String> to) {
+        for (Attribute.Compound a : s.getDeclarationAttributes()) if (types.getRetention(a) == Attribute.RetentionPolicy.RUNTIME) { String v = known ? noteValue(a) : null; to.add(key + "|" + World.flat((ClassSymbol) a.type.tsym) + "|" + (v == null ? "?" : v)); }
+    }
+    /** An annotation's value as text, or null when it needs a class that is not part of the program. */
+    String noteValue(Attribute a) {
+        if (a instanceof Attribute.Constant k) {
+            Object v = k.value;
+            return switch (k.type.getTag()) {
+                case BOOLEAN -> "Z" + v + ";"; case BYTE -> "B" + v + ";"; case SHORT -> "S" + v + ";"; case CHAR -> "C" + v + ";"; case INT -> "I" + v + ";"; case LONG -> "J" + v + ";";
+                case FLOAT -> "F" + Float.floatToIntBits((Float) v) + ";"; case DOUBLE -> "D" + Double.doubleToLongBits((Double) v) + ";";
+                default -> { StringBuilder b = new StringBuilder(); for (char x : ((String) v).toCharArray()) if (x == '\\') b.append("\\\\"); else if (Character.isSurrogate(x)) b.append(String.format("\\u%04x", (int) x)); else b.append(x); yield "T" + sized(b.toString()); }
+            };
+        }
+        if (a instanceof Attribute.Class k) return usable(k.classType) ? "L" + sized(javaName(types.erasure(k.classType))) : null;
+        if (a instanceof Attribute.Enum k) return usable(k.type) ? "E" + sized(World.flat((ClassSymbol) k.value.owner)) + sized(k.value.name.toString()) : null;
+        if (a instanceof Attribute.Array k) {
+            Type e = types.erasure(types.elemtype(k.type)); if (!usable(e)) return null; StringBuilder b = new StringBuilder("[" + sized(javaName(e)) + k.values.length + ":");
+            for (Attribute v : k.values) { String x = noteValue(v); if (x == null) return null; b.append(x); } return b.toString();
+        }
+        if (a instanceof Attribute.Compound k && usable(k.type)) {
+            StringBuilder b = new StringBuilder("A" + sized(World.flat((ClassSymbol) k.type.tsym)) + k.values.size() + ":");
+            for (var v : k.values) { String x = noteValue(v.snd); if (x == null) return null; b.append(sized(v.fst.name.toString())).append(x); } return b.toString();
+        }
+        return null;
+    }
+    static String sized(String s) { return s.length() + ":" + s; }
+    boolean usable(Type t) { while (t.hasTag(TypeTag.ARRAY)) t = types.elemtype(t); return !(t.tsym instanceof ClassSymbol c) || !t.hasTag(TypeTag.CLASS) || c == syms.objectType.tsym || w.live.contains(c) && !w.isTrap(c); }
     /** The annotations Java keeps at run time, by name. */
     String kept(Symbol s) {
         StringBuilder b = new StringBuilder();

@@ -66,7 +66,7 @@ Windows 11, JDK 17.0.16, .NET Framework 4.8. The conformance programs were run o
 | | every call, 1.37 million | 525 methods agree, 1,839 not called, 0 differ |
 | ASM 9.6 | 4,002 output lines | all identical |
 | | every call, 11.8 million | 254 methods agree, 257 not called, 0 differ |
-| Conformance programs | 26 programs, 5,519 output lines | all identical |
+| Conformance programs | 29 programs, 5,621 output lines | all identical |
 | Random programs | seeds 1400–1949 and 5000–5699 | 1,250 of 1,250 identical |
 | Letter case | every code point from U+0000 to U+1FFFF | identical |
 
@@ -84,7 +84,8 @@ Codec needed one `--accept`: `java.lang.System#getProperties()`, used only by a 
 - **Dates:** formats, time zones and their names come from tables taken from your JDK when the translator is built.
 - **Dynamic proxies** now support translated interfaces and default method dispatch. Unmapped interface methods can still trap. The library results above were measured before this was added.
 - **Object streams** write the bytes that Java writes, `serialVersionUID` included, and read them back. Enums, records, `Externalizable`, `writeReplace`, `readResolve` and subclasses of the streams work. A trap: exceptions, `StringBuilder`, the `java.util.concurrent.atomic` classes, lambdas and `ObjectInputFilter`. The library results above were measured before this was added.
-- **Traps:** the contents of annotations read by reflection, `asIntBuffer()` and similar views, `Path.hashCode`.
+- **Annotations** on your classes, fields, methods, constructors and parameters are read with their values and defaults, and behave as Java's own objects. A trap: annotations on hand-written library classes such as `String`, and annotations inside the JDK's own members. Annotations on types (`getAnnotatedReturnType`) and record components are refused. When several members with defaults share a place in Java's hash table, `toString()` lists them in source order; in Java that order can change between runs.
+- **Traps:** `asIntBuffer()` and similar views, `Path.hashCode`.
 - **Stack traces:** an exception that was created but never thrown has no stack trace.
 - **Threads** are real, but parallel streams run in order. Reads and writes of `volatile` fields keep Java's order.
 - **Reflection** covers class names, interfaces, modifiers, constructors, arrays, generic types, and the fields and methods of your own classes. A method handle can be made from such a method and turned into an interface with one method; other uses are a trap. What an access check might refuse is a trap.

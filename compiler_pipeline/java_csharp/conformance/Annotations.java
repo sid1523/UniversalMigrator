@@ -134,6 +134,14 @@ public class Annotations {
 
     public static class Unannotated { }
 
+    @Retention(RetentionPolicy.RUNTIME)
+    @interface Words { String[] value(); }
+    @Words({ "a|b;c:d", "", "\u00e9\ud83d\ude00\\u0041", "\ud800x\\", "\0\t'\"" })
+    static class Texts { }
+    interface Put<T> { void put(T t); }
+    static class Box implements Put<String> { @Single("put") public void put(@Mark String s) { } }
+    static class Holder { class Member { Member(@Mark int x, String y) { } } }
+
     public static void main(String[] args) throws Exception {
         // 1. Retention policies & basic presence
         show("sourceOnly", () -> Base.class.getAnnotation(SourceOnly.class));
@@ -147,7 +155,8 @@ public class Annotations {
         // 2. All member types & defaults & toString (JDK 17 exact format)
         Rich rich = Base.class.getAnnotation(Rich.class);
         show("richToString", rich::toString);
-        show("richHashCode", rich::hashCode);
+        show("hashCodes", () -> Base.class.getAnnotation(Single.class).hashCode() + " " + Base.class.getAnnotation(Tags.class).hashCode() + " " + rich.n().hashCode() + " " + FloatHostA.class.getAnnotation(SpecialFloats.class).hashCode());   // a class or an enum constant in it would add an identity hash
+        show("sameObject", () -> (Base.class.getAnnotation(Rich.class) == rich) + " " + (Base.class.getMethod("method", int.class, String.class).getAnnotation(Single.class) == Base.class.getMethod("method", int.class, String.class).getAnnotation(Single.class)));
         show("richType", () -> rich.annotationType().getName());
         show("richValues", () -> rich.z() + " " + rich.b() + " " + rich.s() + " " + (int) rich.c() + " " + rich.i() + " " + rich.j()
             + " " + Float.floatToRawIntBits(rich.f()) + " " + Double.doubleToRawLongBits(rich.d())
@@ -228,5 +237,15 @@ public class Annotations {
         show("tagMeta", () -> "retained=" + Tag.class.getAnnotation(Retention.class).value()
             + " inherited=" + Tag.class.isAnnotationPresent(Inherited.class)
             + " repeatable=" + Tag.class.getAnnotation(Repeatable.class).value().getSimpleName());
+
+        // 11. Texts that need care, elements seen through an interface, nested and generic owners
+        show("texts", () -> Texts.class.getAnnotation(Words.class));
+        show("textsValue", () -> { StringBuilder b = new StringBuilder(); for (String w : Texts.class.getAnnotation(Words.class).value()) for (char c : w.toCharArray()) b.append((int) c).append(' '); return b; });
+        AnnotatedElement[] all = { Base.class, f, m, ctor, subM, int.class, Object.class, Tag[].class };
+        for (AnnotatedElement e : all) show("element", () -> e.isAnnotationPresent(Single.class) + " " + e.getAnnotation(Single.class) + " " + e.getDeclaredAnnotation(Mark.class) + " " + e.getAnnotationsByType(Mark.class).length + " " + e.getDeclaredAnnotationsByType(Tag.class).length + " " + e.getAnnotations().length + " " + e.getDeclaredAnnotations().length);
+        show("bridge", () -> { int n = 0; for (Method x : Box.class.getDeclaredMethods()) if (x.getName().equals("put") && x.isAnnotationPresent(Single.class) && x.getParameterAnnotations()[0].length == 1) n++; return n; });
+        show("memberCtor", () -> Arrays.deepToString(Holder.Member.class.getDeclaredConstructors()[0].getParameterAnnotations()));
+        show("missing", () -> Arrays.toString(Iface.class.getAnnotations()) + Arrays.toString(FunctionalInterface.class.getAnnotationsByType(Tag.class)) + Runnable.class.isAnnotationPresent(FunctionalInterface.class));
+        show("invoke", () -> Single.class.getMethod("value").invoke(Base.class.getAnnotation(Single.class)) + " " + Base.class.getAnnotation(Mark.class).equals(Base.class.getAnnotation(Mark.class)) + " " + Base.class.getAnnotation(Mark.class).equals("x"));
     }
 }

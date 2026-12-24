@@ -133,7 +133,7 @@ final class World {
         if (frozen || c == syms.objectType.tsym || c == syms.noSymbol || c.type.isErroneous() || !live.add(c)) return;
         if (!serializes && STREAMS.contains(flat(c))) { serializes = readsModifiers = readsInterfaces = true; for (ClassSymbol k : new ArrayList<>(live)) keepSerial(k); }
         work(c, () -> {
-            tree(c); keepFields(c); keepMethods(c); keepGenerics(c); keepSerial(c);
+            tree(c); keepFields(c); keepMethods(c); keepGenerics(c); keepSerial(c); keepAnnotations(c);
             if (c.owner.kind != Kinds.Kind.PCK) useClass(c.owner.enclClass());
             if (isNative(c)) {
                 sections(nativeText(c));
@@ -250,6 +250,9 @@ final class World {
         if (m.name.toString().matches("getTypeParameters|getGeneric(Superclass|Interfaces|Type|ReturnType|ParameterTypes)") && flat((ClassSymbol) m.owner).matches("java\\.lang\\.(Class|reflect\\..*)") && !readsGenerics) { readsGenerics = readsInterfaces = readsModifiers = true; useNamed("java.lang.Class#getTypeParameters()"); for (ClassSymbol k : new ArrayList<>(live)) keepGenerics(k); }
         if (m.name.contentEquals("getInterfaces") && flat((ClassSymbol) m.owner).equals("java.lang.Class")) readsInterfaces = true;
         if (m.name.toString().matches("getModifiers|isAnnotation") && flat((ClassSymbol) m.owner).equals("java.lang.Class")) readsModifiers = true;
+        if (!readsAnnotations && m.name.toString().matches("get(Declared)?Annotations?(ByType)?|getParameterAnnotations|getDefaultValue|isAnnotationPresent") && flat((ClassSymbol) m.owner).matches("java\\.lang\\.(Class|reflect\\.\\w+)") && !flat((ClassSymbol) m.owner).equals("java.lang.reflect.AccessibleObject")) {
+            readsAnnotations = readsInterfaces = readsModifiers = true; useNamed("umig.Annotations"); for (ClassSymbol k : new ArrayList<>(live)) keepAnnotations(k);
+        }
         if (m.name.toString().matches("newInstance|get(Declared)?Constructors?") && flat((ClassSymbol) m.owner).equals("java.lang.Class") && !findsConstructors) { findsConstructors = true; for (ClassSymbol k : new ArrayList<>(literals)) keepConstructor(k); }
         if (m.owner == syms.objectType.tsym || !reached.add(m)) return;
         ClassSymbol c = (ClassSymbol) m.owner;
@@ -291,6 +294,21 @@ final class World {
     /** A program that lists fields sees all of a user class's fields, also the ones it never names. */
     void keepFields(ClassSymbol c) {
         if (listsFields && c.packge().modle == syms.unnamedModule) for (Symbol s : c.members().getSymbols(x -> x instanceof VarSymbol)) useField((VarSymbol) s);
+    }
+    boolean readsAnnotations;
+    /** The annotation types and values that a program can find on a class it uses. */
+    void keepAnnotations(ClassSymbol c) {
+        if (!readsAnnotations || isNative(c) || isTrap(c)) return;
+        keepNotes(c);
+        if ((c.flags() & Flags.ANNOTATION) != 0) for (Symbol s : c.members().getSymbols()) if (s instanceof MethodSymbol m && !m.name.toString().startsWith("<")) { useMethod(m, true); if (m.getDefaultValue() != null) keepValue(m.getDefaultValue()); }
+        if (c.packge().modle == syms.unnamedModule) for (Symbol s : c.members().getSymbols()) { keepNotes(s); if (s instanceof MethodSymbol m && m.params != null) for (VarSymbol p : m.params) keepNotes(p); }
+    }
+    void keepNotes(Symbol s) { for (Attribute.Compound a : s.getDeclarationAttributes()) if (types.getRetention(a) == Attribute.RetentionPolicy.RUNTIME) keepValue(a); }
+    void keepValue(Attribute a) {
+        if (a instanceof Attribute.Compound k) { if (isTrap((ClassSymbol) k.type.tsym)) return; useClass((ClassSymbol) k.type.tsym); for (var v : k.values) keepValue(v.snd); }
+        else if (a instanceof Attribute.Array k) { useType(k.type); for (Attribute v : k.values) keepValue(v); }
+        else if (a instanceof Attribute.Enum k) { if (!isTrap((ClassSymbol) k.value.owner)) useInit((ClassSymbol) k.value.owner); }
+        else if (a instanceof Attribute.Class k) useType(k.classType);
     }
     static final Set<String> STREAMS = Set.of("java.io.ObjectInputStream", "java.io.ObjectOutputStream", "java.io.ObjectStreamClass");
     boolean serializes; SerialIds serialIds;

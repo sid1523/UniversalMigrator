@@ -3,6 +3,9 @@ public class Runner {
     public static void main(String[] args) throws Exception {
         String[] rest = new String[0];
         switch (args[0]) {
+            case "AnnotationPlaces" -> AnnotationPlaces.main(rest);
+            case "Annotations" -> Annotations.main(rest);
+            case "AnnotationsReflect" -> AnnotationsReflect.main(rest);
             case "Basics" -> Basics.main(rest);
             case "Collections_" -> Collections_.main(rest);
             case "Control" -> Control.main(rest);
