@@ -164,7 +164,8 @@ def _reconstruct_function(
             ssa_types[phi['id']] = _lir_type_to_uir(phi['type'])
         for inst in blk['instructions']:
             if inst['id'] is not None:
-                ssa_types[inst['id']] = _lir_type_to_uir(inst['type'])
+                ssa_types[inst['id']] = (ir.t_struct(inst['attrs']['struct']) if 'struct' in inst['attrs'] and 'symbol' in inst['attrs']
+                                         else _lir_type_to_uir(inst['type']))
 
     # Map every SSA value ID to its source variable name (if it came from a named local/param)
     ssa_to_var: dict[str, str] = {}
@@ -321,7 +322,7 @@ def _reconstruct_function(
         attrs = inst['attrs']
         if op == 'const':
             if 'symbol' in attrs:
-                return ir.Var(attrs['symbol'], ty)
+                return ir.Var(attrs['symbol'], ir.t_struct(attrs['struct']) if 'struct' in attrs else ty)
             if attrs.get('encoding') == 'bytes_hex':
                 return ir.Lit(ty, bytes.fromhex(attrs.get('value', '')))
             return ir.Lit(ty, attrs.get('value'))

@@ -949,7 +949,7 @@ class CEmitter(BaseUIREmitter):
         if isinstance(e, MethodCall):
             if e.receiver.ty.kind == "struct":
                 recv = self.expr(e.receiver)
-                ref = recv if isinstance(e.receiver, Var) and e.receiver.name in ("self", "this") else f"&({recv})"
+                ref = "self" if isinstance(e.receiver, Var) and e.receiver.name in ("self", "this") else f"&({recv})"
                 args = ", ".join([ref] + [self.expr(a) for a in e.args])
                 return f"{self.id(e.receiver.ty.name)}_{self.id(e.method)}({args})"
             return f"{self.id(e.method)}({', '.join(self.expr(a) for a in e.args)})"
