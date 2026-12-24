@@ -345,12 +345,26 @@ class BraceBaseParser:
         self.i = saved
         return None
 
+    def _zeros(self, sizes: list[UIRExpr | None], ty: UIRType) -> UIRExpr:
+        size = sizes[0]
+        if len(sizes) == 1 or self.lang not in ("c", "cpp"):
+            return Intrinsic("bytes_new", [size], T_BYTES) if ty == T_BYTES else Intrinsic("list_zeros", [size], ty)
+        if isinstance(size, Var) and size.name in getattr(self, "enumerators", {}):
+            size = Lit(T_I64, self.enumerators[size.name])
+        if not isinstance(size, Lit) or not isinstance(size.value, int) or size.value > 256 or ty.kind != "list":
+            return self.unparsed("an array of arrays whose length is not a small number")
+        rows = ListLit(ty.params[0], [self._zeros(sizes[1:], ty.params[0]) for _ in range(size.value)])
+        rows.ty = ty
+        return rows
+
     def _whole_array(self, init: UIRExpr | None, sizes: list[UIRExpr | None], ty: UIRType) -> UIRExpr | None:
         """``int a[6] = {1, 2}`` has six items, and the ones not named are zero."""
         if not sizes or not isinstance(init, ListLit) or self.lang not in ("c", "cpp"):
             return init
         inner = ty.params[0] if ty.kind == "list" and ty.params else T_U8
         size = sizes[0]
+        if isinstance(size, Var) and size.name in getattr(self, "enumerators", {}):
+            size = Lit(T_I64, self.enumerators[size.name])
         if size is not None:
             zero = Lit(inner, 0.0 if inner == T_F64 else 0) if len(sizes) == 1 and inner.is_numeric else None
             missing = size.value - len(init.items) if isinstance(size, Lit) and isinstance(size.value, int) else None
@@ -1638,7 +1652,7 @@ class BraceBaseParser:
                         if self.peek() == "(":
                             self.skip_balanced("(", ")")
                     elif arr_len is not None:
-                        init = Intrinsic("bytes_new", [arr_len], T_BYTES) if vty == T_BYTES else Intrinsic("list_zeros", [arr_len], vty)
+                        init = self._zeros(sizes, vty)
                     else:
                         init = None
                     init = self._whole_array(init, sizes, vty)

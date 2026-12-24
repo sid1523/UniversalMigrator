@@ -267,6 +267,11 @@ static double _um_text_float(const char* s) {
     if (strpbrk(s, "xX")) end = (char*)s;
     _um_text_end(s, end); return v;
 }
+static const char* _um_fixed(double v, int64_t digits, bool rust) {
+    if (isnan(v)) return rust ? "NaN" : "nan";
+    int n = snprintf(NULL, 0, "%.*f", (int)digits, v);
+    char* r = (char*)_um_alloc((size_t)n + 1); snprintf(r, (size_t)n + 1, "%.*f", (int)digits, v); return r;
+}
 static const char* _um_str_hex(uint64_t v, bool upper) { char* r = (char*)_um_alloc(24); snprintf(r, 24, upper ? "%" PRIX64 : "%" PRIx64, v); return r; }
 
 /* Dynamic byte buffer */
@@ -1009,6 +1014,7 @@ class CEmitter(BaseUIREmitter):
         "str_contains": "(strstr({0}, {1}) != NULL)",
         "str_from_int": "_um_str_from_i64((int64_t)({0}))", "str_from_uint": "_um_str_from_u64((uint64_t)({0}))",
         "str_from_float": "_um_str_from_f64((double)({0}))", "str_from_bool": '(({0}) ? "true" : "false")',
+        "f64_fixed": "_um_fixed({0}, {1}, {2})",
         "str_from_py_float": '_um_py_float((double)({0}))',
         "str_from_char": "_um_str_from_char({0})", "chr": "_um_str_from_char({0})",
         "str_to_int": "_um_text_int({0}, 10)", "str_to_int_base": "_um_text_int({0}, (int)({1}))",

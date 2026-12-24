@@ -177,6 +177,11 @@ static inline double _um_text_float(const std::string& s) {
     if (s.find_first_of("xX") != std::string::npos) throw std::invalid_argument("not a number: " + s);
     size_t at = 0; double v = std::stod(s, &at); _um_text_end(s, at); return v;
 }
+static inline std::string _um_fixed(double v, int64_t digits, bool rust) {
+    if (std::isnan(v)) return rust ? "NaN" : "nan";
+    int n = std::snprintf(nullptr, 0, "%.*f", (int)digits, v);
+    std::string r((size_t)n + 1, 0); std::snprintf(&r[0], r.size(), "%.*f", (int)digits, v); r.resize((size_t)n); return r;
+}
 static inline std::string _um_str_hex(uint64_t v, bool upper) {
     std::ostringstream oss; if (upper) oss << std::uppercase; oss << std::hex << v; return oss.str();
 }

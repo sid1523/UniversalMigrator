@@ -26,7 +26,7 @@ CANONICAL_INTRINSICS: frozenset[str] = frozenset({
     "str_find", "str_rfind", "str_count", "str_contains",
     "str_starts", "str_ends", "str_replace", "str_split", "str_join",
     "str_strip", "str_lstrip", "str_rstrip", "str_lower", "str_upper",
-    "str_from_int", "str_from_uint", "str_from_float", "str_from_bool", "str_from_char", "str_from_py_float", "str_from_js_number",
+    "str_from_int", "str_from_uint", "str_from_float", "str_from_bool", "str_from_char", "str_from_py_float", "str_from_js_number", "f64_fixed",
     "str_to_int", "str_to_int_base", "str_to_float",
     "str_hex_lower", "str_hex_upper",
     "str_is_digit", "str_is_alpha", "str_is_alnum",

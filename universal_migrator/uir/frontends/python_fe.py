@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from universal_migrator.uir.frontends.comprehensions import expand
 from universal_migrator.uir.binding import compatible, recover
 from universal_migrator.uir.math_ops import PYTHON_MATH
+from universal_migrator.uir.python_library import FIXED
 from universal_migrator.uir.nodes import (
     Assign, AugAssign, Binary, Break, Call, Cast, Continue, Decl, DictLit,
     ExprStmt, FieldAccess, ForEach, ForRange, If, Index, Intrinsic, ListLit,
@@ -1018,7 +1019,7 @@ class PythonFrontend:
                     inner = self._expr(v.value)
                     if spec is not None:
                         text = "".join(str(p.value) for p in spec.values)
-                        if text.endswith(("f", "e", "g", "%", "x", "X", "b", "o", ",")):
+                        if not FIXED.match(text) and text.endswith(("f", "e", "g", "%", "x", "X", "b", "o", ",")):
                             self._reject(v, "formatted value conversion or format specifier")
                         parts.append(MethodCall(inner, "format to", [Lit(T_STR, text)], T_STR))
                         continue

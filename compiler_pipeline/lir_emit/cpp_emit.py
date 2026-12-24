@@ -994,6 +994,7 @@ class CppEmitter(BaseUIREmitter):
         "str_concat": "({0} + {1})", "str_contains": "(({0}).find({1}) != std::string::npos)",
         "str_from_int": "_um_to_str({0})", "str_from_uint": "_um_to_str({0})",
         "str_from_float": "_um_to_str({0})", "str_from_bool": "_um_to_str({0})",
+        "f64_fixed": "_um_fixed({0}, {1}, {2})",
         "str_from_py_float": '_um_py_float({0})',
         "str_from_char": "std::string(1, (char)({0}))", "chr": "std::string(1, (char)({0}))",
         "str_to_int": "_um_text_int({0}, 10)", "str_to_int_base": "_um_text_int({0}, (int)({1}))",

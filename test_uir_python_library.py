@@ -41,7 +41,7 @@ d["q"] = 4
 del d["j"]
 print(len(d), d.get("zz", 4), "q" in d)"""
 STOPS = ["a.pop()\n    a.pop()\n    a.pop()\n    a.pop()\n    a.pop()", "a.remove(77)", "print(a.index(77))", 'print(s.index("q"))', "a[i + 5] = 1", 'print(int("4x"))', 'print(int(""))', 'print(float("4x"))', "print(max(a[9:]))"]
-REFUSED = ["print(len(set(a)))", "print(sum([0.1, 0.2]))", "print(len([1 for v in a]) if i > 1 else 0)", "a.sort(key=str)", 'print(f"{i / 2:.3f}")', "print(dict(x=1))"]
+REFUSED = ["print(len(set(a)))", "print(sum([0.1, 0.2]))", "print(len([1 for v in a]) if i > 1 else 0)", "a.sort(key=str)", 'print(f"{i / 2:.3e}")', "print(dict(x=1))"]
 
 
 def program(body: str, start: str = START) -> str:

@@ -492,7 +492,7 @@ def _fill(mod: N.UIRModule, parts, rewrite, walk) -> None:
     if mod.source_lang not in ("c", "cpp", "rust"):
         return
     from universal_migrator.uir.frontends.python_fe import parse_python_to_uir
-    from universal_migrator.uir.python_library import _SPEC, _TEXT
+    from universal_migrator.uir.python_library import _SPEC, _TEXT, fixed
     from universal_migrator.uir.typecheck import infer_types
 
     used = set()
@@ -511,6 +511,13 @@ def _fill(mod: N.UIRModule, parts, rewrite, walk) -> None:
         if not isinstance(node, MethodCall) or node.method != "format to":
             return node
         value, spec = node.receiver, _SPEC.match(node.args[0].value)
+        if (made := fixed(value, node.args[0].value, mod.source_lang == "rust")) is not None:
+            value, spec = made
+            if not spec["width"]:
+                return value
+            used.add("_um_text_fill")
+            before = {"<": 0, ">": 2, "^": 1}[spec["side"] or ">"]
+            return N.Call("_um_text_fill", [value, Lit(T_I64, int(spec["width"])), Lit(T_STR, spec["fill"] or " "), Lit(T_I64, before)], T_STR)
         if len(node.args) > 1:
             kind, _, bits = node.args[1].value.partition(" ")
             value = as_told(value, kind, bits)

@@ -138,6 +138,7 @@ def _reconstruct_function(
     fn: dict[str, Any],
     *,
     is_main: bool = False,
+    target: str = '',
 ) -> tuple[ir.UIRFunc, set[str]]:
     """Reconstruct a structured UIRFunc from a single umig-lir-v1 function dict."""
     blocks = fn['blocks']
@@ -412,6 +413,37 @@ def _reconstruct_function(
             return ir.Intrinsic(iname, args, ty)
         return None
 
+    def _used_in_place(iid: str, expr: ir.UIRExpr, insts: list[dict[str, Any]], at: int) -> bool:
+        """Whether a row or a field that holds other values can be named again where it is used.
+
+        In a temporary, C, C++ and Rust would hold a copy of it, and a write to the copy would be lost. The others share it."""
+        if target not in ('c', 'cpp', 'rust'):
+            return False
+        users = [(j, inst) for j, inst in enumerate(insts) if iid in inst['args']]
+        def base(inst):
+            return inst['op'] in ('load', 'store', 'mutate_container') and inst['args'][0] == iid and iid not in inst['args'][1:]
+
+        path, names = [expr], set()
+        while path:
+            node = path.pop()
+            if isinstance(node, ir.Var):
+                names.add(node.name)
+            path += [v for v in vars(node).values() if isinstance(v, ir.UIRExpr)]
+        quiet = iid not in used_outside_def_block and all(base(inst) or inst['op'] == 'call' for _, inst in users)
+        for inst in insts[at + 1:users[-1][0]] if quiet else ():
+            if ssa_to_var.get(inst['id']) in names and inst['op'] != 'const':
+                quiet = False
+            elif inst['op'] == 'intrinsic' and inst['attrs'].get('name', '').startswith(('post_', 'pre_', 'file_', 'stdin_', 'cli_', 'c_char_')):
+                quiet = False
+            elif inst['op'] in ('store', 'mutate_container') and not base(inst):
+                quiet = False
+            elif inst['op'] not in _NOOP_OPS and inst['op'] not in ('overflow_check', 'bounds_check', 'const', 'binop', 'cmp', 'unary', 'cast', 'load', 'copy', 'intrinsic', 'store', 'mutate_container', 'select'):
+                quiet = False
+        if not quiet and any(
+                inst['op'] in ('store', 'mutate_container') and inst['args'][0] == iid for b in blocks.values() for inst in b['instructions']):
+            raise ValueError(f"source uses constructs this engine does not model: a value inside another one that is changed while something else runs, which {target} would copy")
+        return quiet
+
     def _emit_block_instructions(bname: str, *, skip_tail_copy: bool = False, in_loop: bool = False) -> list[ir.UIRStmt]:
         blk = blocks[bname]
         stmts: list[ir.UIRStmt] = []
@@ -503,7 +535,9 @@ def _reconstruct_function(
                 and insts[i + 1]['attrs'].get('name') in ('post_inc', 'post_dec', 'c_char_next', 'c_char_peek')
                 and iid in insts[i + 1]['args']
             )
-            if is_inline_alloc or is_inline_intrinsic or is_inline_postfix_load or (uses == 1 and iid not in used_outside_def_block and not is_side_effect and op not in ('alloc', 'clone')):
+            if op == 'load' and uses and ty.kind in ('list', 'dict', 'struct', 'bytes') and _used_in_place(iid, expr, insts, i):
+                block_locals[iid] = expr
+            elif is_inline_alloc or is_inline_intrinsic or is_inline_postfix_load or (uses == 1 and iid not in used_outside_def_block and not is_side_effect and op not in ('alloc', 'clone')):
                 block_locals[iid] = expr
             elif uses == 0 and op in _PURE_FOLDABLE_OPS:
                 continue
@@ -958,6 +992,7 @@ def lir_to_structured(lir_mod: dict[str, Any]) -> ir.UIRModule:
     validate_lir_module(lir_mod)
     flags = lir_mod.get('module_flags', {})
     source_lang = lir_mod['source_contract']['language']
+    target = (lir_mod.get('target_contract') or {}).get('language', '')
     mod = ir.UIRModule(
         name=lir_mod['name'],
         source_lang=source_lang,
@@ -1003,7 +1038,7 @@ def lir_to_structured(lir_mod: dict[str, Any]) -> ir.UIRModule:
         for mname in sspec.get('static_method_names', ()):
             fkey = f'{sname}.{mname}'
             if fkey in funcs:
-                ufn, _ = _reconstruct_function(funcs[fkey])
+                ufn, _ = _reconstruct_function(funcs[fkey], target=target)
                 ufn.name = mname
                 ufn.is_static = True
                 static_methods.append(ufn)
@@ -1011,7 +1046,7 @@ def lir_to_structured(lir_mod: dict[str, Any]) -> ir.UIRModule:
         for mname in sspec.get('method_names', ()):
             fkey = f'{sname}.{mname}'
             if fkey in funcs:
-                ufn, _ = _reconstruct_function(funcs[fkey])
+                ufn, _ = _reconstruct_function(funcs[fkey], target=target)
                 ufn.name = mname
                 methods.append(ufn)
                 struct_methods_owned.add(fkey)
@@ -1030,10 +1065,10 @@ def lir_to_structured(lir_mod: dict[str, Any]) -> ir.UIRModule:
         if fname in struct_methods_owned:
             continue
         if fname == '__main__':
-            ufn, _ = _reconstruct_function(fspec, is_main=True)
+            ufn, _ = _reconstruct_function(fspec, is_main=True, target=target)
             mod.main_body = ufn.body
             continue
-        ufn, seeded = _reconstruct_function(fspec)
+        ufn, seeded = _reconstruct_function(fspec, target=target)
         seeded_const_names.update(seeded)
         mod.functions.append(ufn)
 

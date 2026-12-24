@@ -137,6 +137,8 @@ def _um_list_find(items, item):
         return -1
 def _um_coalesce(value, fallback):
     return fallback() if value is None else value
+def _um_fixed(v, digits, rust):
+    return ("NaN" if rust else "nan") if v != v else format(float(v), f".{digits}f")
 def _um_text_float(s):
     if "_" in s: raise ValueError("not a number: " + s)
     return float(s)
@@ -675,7 +677,7 @@ class PythonEmitter(BaseUIREmitter):
         "str_starts": "({0}).startswith({1})", "str_ends": "({0}).endswith({1})",
         "str_replace": "({0}).replace({1}, {2})", "str_join": "({0}).join({1})",
         "str_lower": "({0}).lower()", "str_upper": "({0}).upper()",
-        "str_from_int": "str({0})", "str_from_uint": "str({0})", "str_from_float": "str({0})", "str_from_char": "str({0})", "str_from_js_number": "_um_js_number({0})", "str_from_py_float": "repr({0})",
+        "str_from_int": "str({0})", "str_from_uint": "str({0})", "str_from_float": "str({0})", "str_from_char": "str({0})", "str_from_js_number": "_um_js_number({0})", "f64_fixed": "_um_fixed({0}, {1}, {2})", "str_from_py_float": "repr({0})",
         "str_from_bool": "('true' if {0} else 'false')",
         "str_to_int": "int({0})", "str_to_int_base": "int({0}, {1})", "str_to_float": "_um_text_float({0})",
         "str_hex_lower": "format({0}, 'x')", "str_hex_upper": "format({0}, 'X')",
