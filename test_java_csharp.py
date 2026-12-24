@@ -47,7 +47,7 @@ class JavaCSharp(unittest.TestCase):
 
     def test_conformance_programs_agree_call_by_call(self):
         names = sorted(p.stem for p in CONFORMANCE.glob('*.java') if p.stem != 'Runner')
-        self.assertEqual(len(names), 21)
+        self.assertEqual(len(names), 22)
         result = java_csharp.compare(sorted(CONFORMANCE.glob('*.java')), self.root / 'out', main='Runner', runs=[{'args': [n]} for n in names])
         self.assertEqual({n: r['output'] for n, r in zip(names, result['runs'])}, dict.fromkeys(names, 'match'), [r for r in result['runs'] if r['output'] != 'match'])
         self.assertEqual({r['java_exit'] for r in result['runs']}, {0})   # two programs that fail alike would match as well

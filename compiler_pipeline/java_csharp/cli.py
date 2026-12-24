@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 
-from . import JavaCSharpError, build, compare, csc, migrate, toolchain
+from . import JavaCSharpError, _compile_java, build, compare, csc, migrate, toolchain
 from .generate import batch
 from .suite import run_suite
 
@@ -31,10 +31,12 @@ def in_utf8(files, encoding, directory) -> list[Path]:
         name = codecs.lookup(encoding).name
     except LookupError:
         raise JavaCSharpError(f"unknown source encoding: {encoding}") from None
+    if name == "utf-8":
+        return list(files)
     result = []
     for number, path in enumerate(files):
         data = path.read_bytes()
-        if name != "utf-8" and not data.isascii():
+        if not data.isascii():
             try:
                 text = data.decode(name)
             except UnicodeDecodeError as error:
@@ -50,20 +52,16 @@ def differential(seeds, directory, *, timeout=300) -> dict:
     """Run seeded random programs on the JVM and as C#; list the seeds whose logs differ."""
     seeds, directory = list(seeds), Path(directory)
     home, _, _ = toolchain()
-    source, classes = directory / "random", directory / "random-classes"
-    for old in (source, classes):
-        shutil.rmtree(old, ignore_errors=True)
-        old.mkdir(parents=True)
+    source = directory / "random"
+    shutil.rmtree(source, ignore_errors=True)
+    source.mkdir(parents=True)
     texts = batch(seeds)
     for name, text in texts.items():
         (source / name).write_text(text, encoding="utf-8")
-    listing = directory / "random.txt"
-    listing.write_text("\n".join('"' + str((source / n).resolve()).replace("\\", "/") + '"' for n in texts), encoding="utf-8")
-    done = subprocess.run([str(home / "bin" / "javac"), "-nowarn", "-encoding", "UTF-8", "-d", str(classes), f"@{listing}"], capture_output=True, text=True, timeout=timeout)
-    if done.returncode:
-        raise JavaCSharpError("the generator wrote Java that javac rejects", [done.stderr[-3000:]])
-    java = subprocess.run([str(home / "bin" / "java"), "-Dfile.encoding=UTF-8", "-cp", str(classes), "Batch"], capture_output=True, timeout=timeout)
-    program = build(migrate([source / n for n in texts], directory / "csharp", main="Batch", timeout=timeout), timeout=timeout)
+    files = [source / n for n in texts]
+    path = _compile_java(home, directory, files, (), None, timeout, folder="random-classes")
+    java = subprocess.run([str(home / "bin" / "java"), "-Dfile.encoding=UTF-8", "-cp", path, "Batch"], capture_output=True, timeout=timeout)
+    program = build(migrate(files, directory / "csharp", main="Batch", timeout=timeout), timeout=timeout)
     csharp = subprocess.run([str(program)], capture_output=True, timeout=timeout)
     left, right = (r.stdout.decode("utf-8", "replace").replace("\r\n", "\n").splitlines() for r in (java, csharp))
     if java.returncode or len(left) != len(seeds):

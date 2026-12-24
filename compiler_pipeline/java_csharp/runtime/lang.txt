@@ -1245,6 +1245,7 @@ public sealed class Method : Executable {
     static string[] split(string s) => s.Length == 0 ? new string[0] : s.Split(',');
     internal bool takes(java.lang.Class[] c) { var w = split(p[5]); if (w.Length != c.Length) return false; for (int i = 0; i < w.Length; i++) if (c[i] == null || c[i].getName() != w[i]) return false; return true; }
     internal bool alike(Method m) => m.p[2] == p[2] && m.p[4] == p[4] && m.p[5] == p[5];
+    internal string RawParams() => p[5]; internal string RawReturn() => p[4]; internal string[] RawThrows() => split(p[6]); internal bool RawTranslated() => p[1] == "r";
     public override string getName() => p[2]; public override int getModifiers() => int.Parse(p[0]); public override java.lang.Class getDeclaringClass() => java.lang.Class.of(owner);
     public override java.lang.Class[] getParameterTypes() => (java.lang.Class[])(taken = taken ?? System.Array.ConvertAll(split(p[5]), named)).Clone(); public override int getParameterCount() => split(p[5]).Length; public java.lang.Class getReturnType() => given = given ?? named(p[4]);
     public java.lang.Class[] getExceptionTypes() => System.Array.ConvertAll(split(p[6]), named); public bool isBridge() => (getModifiers() & 64) != 0; public bool isDefault() => owner.IsInterface && (getModifiers() & 0x409) == 1;
@@ -1297,6 +1298,25 @@ public sealed class Method : Executable {
         if (p[8].Length > 0) { var inner = split(p[8]); for (int i = 0; i < real.Length; i++) if (real[i] != null && !real[i].GetType().IsPrimitive && !named(inner[i]).isInstance(real[i])) throw JRT.Trap("a bridge method given another type"); }
         var m = target(); if (!stat && !self && !m.DeclaringType.IsInstanceOfType(o)) throw JRT.Trap("Method.invoke on a " + java.lang.Class.of(o.GetType()).getName()); if (self) { var with = new object[real.Length + 1]; with[0] = o; real.CopyTo(with, 1); real = with; }
         object v; try { v = m.Invoke(stat || self ? null : o, real); } catch (System.Reflection.TargetInvocationException e) { throw new InvocationTargetException(JRT_Exceptions.Map(e.InnerException)); }
+        switch (v != null && v.GetType().IsPrimitive ? v : null) { case int x: return java.lang.Integer.valueOf(x); case long x: return java.lang.Long.valueOf(x); case short x: return java.lang.Short.valueOf(x); case sbyte x: return java.lang.Byte.valueOf(x); case char x: return java.lang.Character.valueOf(x); case bool x: return java.lang.Boolean.valueOf(x); case float x: return java.lang.Float.valueOf(x); case double x: return java.lang.Double.valueOf(x); default: return v; }
+    }
+    internal object InvokeDefault(object proxy, object[] a) {
+        if (p[1] != "r") throw JRT.Trap(getDeclaringClass().getName() + "#" + p[2] + "(" + p[5] + ") default method not translated");
+        var to = getParameterTypes(); a = a ?? new object[0];
+        if (a.Length != to.Length) throw new java.lang.IllegalArgumentException("wrong number of arguments");
+        var real = new object[a.Length + 1]; real[0] = proxy;
+        for (int i = 0; i < to.Length; i++) real[i + 1] = fit(a[i], to[i]);
+        var beside = owner.Assembly.GetType(owner.FullName + "_");
+        if (beside == null) throw JRT.Trap(getDeclaringClass().getName() + "#" + p[2] + "(" + p[5] + ") default companion missing");
+        var want = split(p[8].Length > 0 ? p[8] : p[5]); string dn = p[3] + "_default";
+        System.Reflection.MethodInfo dm = null;
+        for (int loose = 0; loose < 2 && dm == null; loose++) foreach (var m in beside.GetMethods(System.Reflection.BindingFlags.DeclaredOnly | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)) {
+            if (m.Name != dn) continue; var ps = m.GetParameters(); if (ps.Length != want.Length + 1) continue; bool fits = true;
+            for (int i = 0; i < want.Length && fits; i++) { var c = ps[i + 1].ParameterType; fits = java.lang.Class.of(c).getName() == want[i] || loose == 1 && plain(c) == typeof(object); }
+            if (fits) { dm = m; break; }
+        }
+        if (dm == null) throw JRT.Trap(getDeclaringClass().getName() + "#" + p[2] + "(" + p[5] + ") default method not found");
+        object v; try { v = dm.Invoke(null, real); } catch (System.Reflection.TargetInvocationException e) { System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(JRT_Exceptions.Map(e.InnerException)).Throw(); throw; }
         switch (v != null && v.GetType().IsPrimitive ? v : null) { case int x: return java.lang.Integer.valueOf(x); case long x: return java.lang.Long.valueOf(x); case short x: return java.lang.Short.valueOf(x); case sbyte x: return java.lang.Byte.valueOf(x); case char x: return java.lang.Character.valueOf(x); case bool x: return java.lang.Boolean.valueOf(x); case float x: return java.lang.Float.valueOf(x); case double x: return java.lang.Double.valueOf(x); default: return v; }
     }
 }

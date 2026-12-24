@@ -8,6 +8,7 @@ public class Runner {
             case "Control" -> Control.main(rest);
             case "Corners" -> Corners.main(rest);
             case "Dates" -> Dates.main(rest);
+            case "DynamicProxies" -> DynamicProxies.main(rest);
             case "Files_" -> Files_.main(rest);
             case "Formats" -> Formats.main(rest);
             case "Groups" -> Groups.main(rest);

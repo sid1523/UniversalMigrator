@@ -20,6 +20,8 @@ import time
 from xml.sax.saxutils import quoteattr
 import zipfile
 
+from migration_io import is_linked
+
 HERE = Path(__file__).resolve().parent
 _PACKAGES = ("api", "code", "comp", "file", "main", "parser", "tree", "util")
 _EXPORTS = [flag for name in _PACKAGES for flag in ("--add-exports", f"jdk.compiler/com.sun.tools.javac.{name}=ALL-UNNAMED")]
@@ -138,7 +140,8 @@ def toolchain() -> tuple[Path, Path, Path]:
             raise JavaCSharpError("cannot read the date names of the JDK", [done.stderr[-2000:]])
         for name in _TABLES:
             with open(work / f"{name}.gz", "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as packed:
-                packed.write((work / f"{name}.txt").read_bytes())
+                with (work / f"{name}.txt").open("rb") as source:
+                    shutil.copyfileobj(source, packed)
             (work / f"{name}.txt").unlink()
         for name in ("tzdb.dat", "tzmappings"):
             shutil.copyfile(home / "lib" / name, work / name)
@@ -165,12 +168,66 @@ def csc() -> list[str] | None:
     return None
 
 
+_reserved = getattr(os.path, "isreserved", lambda part: Path(part).is_reserved())
+
+
+def _validate_resources(resources):
+    for name, source in (resources or {}).items():
+        # Names enter both a filesystem path and a quoted Roslyn response file.
+        if (not isinstance(name, str) or any(c in name for c in '\\:"\r\n\0')
+                or any(part in ("", ".", "..") or part.endswith((" ", "."))
+                       or _reserved(part)
+                       for part in name.split("/"))):
+            raise JavaCSharpError(f"invalid resource name {name!r}")
+        path = Path(source)
+        if is_linked(path.lstat()) or not path.is_file():
+            raise JavaCSharpError(f"expected a regular resource file: {source}")
+
+
+def _copy_resources(resources, root):
+    _validate_resources(resources)
+    copied = {}
+    for name, source in (resources or {}).items():
+        dest = root / name
+        for directory in [root, *(root / p for p in reversed(Path(name).parents) if p.name)]:
+            directory.mkdir(exist_ok=True)
+            if is_linked(directory.lstat()):
+                raise JavaCSharpError(f"linked resource directory: {directory}")
+        if dest.absolute() != Path(source).absolute():
+            if dest.is_symlink() or (dest.exists() and (not dest.is_file() or dest.stat().st_nlink != 1)):
+                raise JavaCSharpError(f"unsafe resource destination: {dest}")
+            shutil.copyfile(source, dest)
+        copied[name] = dest
+    return copied
+
+
+def _compile_java(home, destination, sources, classpath, resources, timeout, *, folder="java"):
+    """Compile a comparison baseline without annotation processing."""
+    classes = destination / folder
+    files = [Path(p).resolve().as_posix() for p in sources]
+    if any(any(c in f for c in '"\n\r\\') for f in files):
+        raise JavaCSharpError("invalid Java source filename")
+    shutil.rmtree(classes, ignore_errors=True)
+    classes.mkdir()
+    listing = destination / "sources.txt"
+    listing.write_text("\n".join(f'"{f}"' for f in files), encoding="utf-8")
+    path = os.pathsep.join([str(classes.resolve()), *(str(Path(c).resolve()) for c in classpath)])
+    done = subprocess.run([str(home / "bin" / "javac"), "-nowarn", "-proc:none", "-encoding", "UTF-8",
+                           "-cp", path, "-d", str(classes), f"@{listing}"],
+                          capture_output=True, text=True, timeout=timeout)
+    if done.returncode:
+        raise JavaCSharpError("the Java sources do not compile", [done.stderr[-3000:]])
+    _copy_resources(resources, classes)
+    return path
+
+
 def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep=(), accept=(), resources=None, trace=False, timeout=300) -> Migration:
     """Translate Java ``sources`` and their reachable runtime into C# under ``destination``.
 
     ``accept`` names runtime members (``pkg.Class#member(params)``) whose loss the
     caller agrees to; each becomes a loud trap and is listed in the report.
     """
+    _validate_resources(resources)
     home, tool, jdk = toolchain()
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
@@ -179,6 +236,8 @@ def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep
     lines += [f"source {Path(p).resolve()}" for p in sources] + [f"library {Path(p).resolve()}" for p in libraries]
     lines += [f"accept {a}" for a in accept] + [f"keep {k}" for k in keep] + ([f"main {main}"] if main else []) + ([f"trace {destination / 'methods.txt'}"] if trace else [])
     lines += [f"trail {t}" for t in os.environ.get("UMIG_TRAIL", "").split()]
+    if any("\n" in line or "\r" in line for line in lines):
+        raise JavaCSharpError("line breaks are invalid in translator arguments")
     report_path = destination / "report.json"
     report_path.unlink(missing_ok=True)   # never read the report of an earlier run
     for stale in ("src", "lib", "jdk"):
@@ -201,16 +260,14 @@ def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep
     shutil.copyfile(HERE / "runtime" / "JRT.cs", destination / "JRT.cs")
     files = [destination / "JRT.cs"] + [destination / f for f in report["files"]]
     tables = {}
+    table_root = None
     for needs, names in {"umig.Dates": ("dates.gz", "more-dates.gz", "tzdb.dat", "tzmappings"), "umig.Locales": ("locales.gz",)}.items():
         for name in names if f"jdk/{needs}.cs" in report["files"] else ():   # copied, so that the C# project builds without the cache
-            (destination / "jdk" / name).write_bytes((_date_tables(_jdk()[1]) / name).read_bytes())
+            if table_root is None:
+                table_root = _date_tables(_jdk()[1])
+            shutil.copyfile(table_root / name, destination / "jdk" / name)
             tables["umig/" + name] = destination / "jdk" / name
-    embedded = {}
-    for name, path in (resources or {}).items():
-        embedded[name] = destination / "resources" / name
-        embedded[name].parent.mkdir(parents=True, exist_ok=True)
-        if embedded[name].resolve() != Path(path).resolve():
-            shutil.copyfile(path, embedded[name])
+    embedded = _copy_resources(resources, destination / "resources")
     items = "".join(f"    <EmbeddedResource Include={quoteattr(str(path.relative_to(destination)))} LogicalName={quoteattr(name)} />\n" for name, path in {**embedded, **tables}.items())
     (destination / "Migrated.csproj").write_text(_PROJECT.format(kind="Exe" if main else "Library", items=f"  <ItemGroup>\n{items}  </ItemGroup>\n" if items else ""), encoding="utf-8")
     return Migration(destination, report, files, embedded, tables)
@@ -222,11 +279,7 @@ def build(migration: Migration, *, output=None, library=False, timeout=300) -> P
     if compiler is None:
         raise JavaCSharpError("no C# compiler found; set UMIG_CSC to a Roslyn csc")
     output = Path(output or migration.directory / ("migrated.dll" if library else "migrated.exe"))
-    for name, resource in migration.resources.items():   # for code that opens a resource by its address
-        copy = output.parent / "resources" / name
-        copy.parent.mkdir(parents=True, exist_ok=True)
-        if copy.resolve() != Path(resource).resolve():
-            shutil.copyfile(resource, copy)
+    _copy_resources(migration.resources, output.parent / "resources")
     response = migration.directory / "build.rsp"
     response.write_text("\n".join([*_CSC_FLAGS, f'-out:"{output}"', "-target:" + ("library" if library else "exe"), *(f'-resource:"{path}","{name}"' for name, path in {**migration.resources, **migration.data}.items()), *(f'"{f}"' for f in migration.files)]), encoding="utf-8")
     done = subprocess.run([*compiler, "-noconfig", "-r:System.dll", "-r:System.Core.dll", f"@{response}"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
@@ -256,18 +309,7 @@ def compare(sources, destination, *, main, runs=({},), classpath=(), libraries=(
     destination = Path(destination)
     migration = migrate(sources, destination, main=main, libraries=libraries, classpath=classpath, keep=keep, accept=accept, resources=resources, trace=True, timeout=timeout)
     program = build(migration, timeout=timeout)
-    classes = destination / "java"
-    shutil.rmtree(classes, ignore_errors=True)
-    classes.mkdir()
-    listing = destination / "sources.txt"
-    listing.write_text("\n".join('"' + str(Path(p).resolve()).replace("\\", "/") + '"' for p in [*sources, *libraries]), encoding="utf-8")
-    path = os.pathsep.join([str(classes), *map(str, classpath)])
-    done = subprocess.run([str(home / "bin" / "javac"), "-nowarn", "-proc:none", "-encoding", "UTF-8", "-cp", path, "-d", str(classes), f"@{listing}"], capture_output=True, text=True, timeout=timeout)
-    if done.returncode:
-        raise JavaCSharpError("the Java sources do not compile", [done.stderr[-3000:]])
-    for name, resource in (resources or {}).items():
-        (classes / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(resource, classes / name)
+    path = _compile_java(home, destination, [*sources, *libraries], classpath, resources, timeout)
     methods = destination / "methods.txt"
     names = [line[2:] for line in methods.read_text(encoding="utf-8").splitlines() if line.startswith("M ")]
     functions = {name: {"status": "unverified", "calls": 0} for name in names}

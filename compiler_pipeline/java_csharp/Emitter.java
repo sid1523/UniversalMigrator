@@ -832,7 +832,7 @@ final class Emitter {
     /** Java looks at who calls these two, so here the caller says it. */
     String caller(MethodSymbol m, String list) {
         String o = World.flat((ClassSymbol) m.owner), n = m.name.toString();
-        return n.equals("lookup") && o.equals("java.lang.invoke.MethodHandles") || n.equals("invoke") && o.equals("java.lang.reflect.Method") ? "typeof(" + name(ctx.cls, false) + ")" + (list.isEmpty() ? "" : ", ") + list : list;
+        return n.equals("lookup") && o.equals("java.lang.invoke.MethodHandles") || n.equals("invoke") && o.equals("java.lang.reflect.Method") || n.equals("invokeDefault") && o.equals("java.lang.reflect.InvocationHandler") ? "typeof(" + name(ctx.cls, false) + ")" + (list.isEmpty() ? "" : ", ") + list : list;
     }
     Code invoke(JCTree at, MethodSymbol m, Code recv, Type recvType, boolean sup, List<String> as) {
         ClassSymbol o = (ClassSymbol) m.owner; touch(m); String n = m.name.toString(), list = String.join(", ", as);

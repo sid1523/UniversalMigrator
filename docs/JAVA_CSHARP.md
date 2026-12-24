@@ -20,6 +20,11 @@ umig java-csharp src/main/java --tests src/test/java --resources src/main/resour
 
 Needs Windows, JDK 17 with `lib/src.zip`, and a Roslyn `csc` (Visual Studio or its build tools; set `UMIG_CSC` to choose one). The generated code targets .NET Framework 4.8.
 
+Use a dedicated output directory. These commands replace generated subdirectories.
+`--compare` and `--tests` run code directly on the host and require trusted inputs.
+Each JUnit process has a 64 MiB combined output limit. Supply regular resource
+files with relative, slash-separated names.
+
 | Option | Meaning |
 | --- | --- |
 | `--library DIR` | Java sources the program depends on; translated too, not reported as yours |
@@ -77,7 +82,8 @@ Codec needed one `--accept`: `java.lang.System#getProperties()`, used only by a 
 - **Charsets:** UTF-8, UTF-16 (3 forms), US-ASCII and ISO-8859-1. Any other charset Java knows is a trap.
 - **Locales:** `Locale` itself is Java's. Numbers and money are formatted as your JDK does for every locale it has. So are dates, with the Buddhist and Japanese calendars where Java uses them. A locale the JDK does not list is a trap for dates. Turkish and Azeri letter case is supported; Lithuanian is a trap. A program starts in `en_US`.
 - **Dates:** formats, time zones and their names come from tables taken from your JDK when the translator is built.
-- **Traps:** object streams (`ObjectOutputStream`), the contents of annotations read by reflection, dynamic proxies, `asIntBuffer()` and similar views, `Path.hashCode`.
+- **Dynamic proxies** now support translated interfaces and default method dispatch. Unmapped interface methods can still trap. The library results above were measured before this was added.
+- **Traps:** object streams (`ObjectOutputStream`), the contents of annotations read by reflection, `asIntBuffer()` and similar views, `Path.hashCode`.
 - **Stack traces:** an exception that was created but never thrown has no stack trace.
 - **Threads** are real, but parallel streams run in order. Reads and writes of `volatile` fields keep Java's order.
 - **Reflection** covers class names, interfaces, modifiers, constructors, arrays, generic types, and the fields and methods of your own classes. A method handle can be made from such a method and turned into an interface with one method; other uses are a trap. What an access check might refuse is a trap.

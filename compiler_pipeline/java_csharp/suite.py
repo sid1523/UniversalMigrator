@@ -3,10 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from collections import Counter
-import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import threading
 import time
@@ -319,33 +317,30 @@ def _watched(command, directory, stall) -> tuple[int | None, str, str, float]:
 
     The last value is the longest time it printed nothing.
     """
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=directory)
-    parts, heard, stuck = ([], []), [time.monotonic(), 0.0], False
+    from repository_engine.trusted_tools import OutputLimitExceeded, stream
+    from . import JavaCSharpError
 
-    def read(pipe, into):
-        while data := pipe.read1(65536):
-            into.append(data)
+    buffers = [bytearray(), bytearray()]
+    last, longest = time.monotonic(), 0.0
+    lock = threading.Lock()
+
+    def consume(index, data):
+        nonlocal last, longest
+        with lock:
             now = time.monotonic()
-            heard[:] = now, max(heard[1], now - heard[0])
+            longest = max(longest, now - last)
+            last = now
+        buffers[index].extend(data)
 
-    readers = [threading.Thread(target=read, args=pair, daemon=True) for pair in zip((process.stdout, process.stderr), parts)]
-    for reader in readers:
-        reader.start()
-    while True:
-        try:
-            process.wait(timeout=min(1, stall))
-            break
-        except subprocess.TimeoutExpired:
-            if stuck := time.monotonic() - heard[0] > stall:
-                process.kill()
-                process.wait()
-                break
-    for reader in readers:
-        reader.join(10)
-    process.stdout.close()
-    process.stderr.close()
-    output, errors = (b"".join(p).decode("utf-8", "replace") for p in parts)
-    return None if stuck else process.returncode, output, errors, heard[1]
+    try:
+        code = stream(command, cwd=directory, timeout=stall, idle=True,
+                      max_output=64 * 1024 * 1024, consume=consume)
+    except subprocess.TimeoutExpired:
+        code = None
+    except OutputLimitExceeded as error:
+        raise JavaCSharpError("test program exceeded 64 MiB of output") from error
+    output, errors = (buf.decode("utf-8", "replace") for buf in buffers)
+    return code, output, errors, longest
 
 
 def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept=(), keep=(), resources=None, directory=None, timeout=1200, stall=180, java_options=()) -> dict:
@@ -355,7 +350,7 @@ def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept
     ``java_options`` go to the JVM that runs the tests, such as the ``--add-opens`` of the library's own build.
     A test is ``same`` when both sides report the same result for the same number of cases.
     """
-    from . import JavaCSharpError, build, migrate, toolchain
+    from . import JavaCSharpError, _compile_java, build, migrate, toolchain
 
     home, _, _ = toolchain()
     destination = Path(destination)
@@ -365,19 +360,8 @@ def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept
     if not count:
         raise JavaCSharpError("no JUnit tests found")
     extra = [*libraries, *tests, *sorted(JUNIT.rglob("*.java")), *runner]
-    classes = destination / "java"
-    shutil.rmtree(classes, ignore_errors=True)
-    classes.mkdir()
-    listing = destination / "sources.txt"
-    listing.write_text("\n".join('"' + str(Path(p).resolve()).replace("\\", "/") + '"' for p in [*sources, *extra]), encoding="utf-8")
-    path = os.pathsep.join([str(classes.resolve()), *(str(Path(c).resolve()) for c in classpath)])
-    done = subprocess.run([str(home / "bin" / "javac"), "-nowarn", "-proc:none", "-encoding", "UTF-8", "-cp", path, "-d", str(classes), f"@{listing}"], capture_output=True, text=True, timeout=timeout)
-    if done.returncode:
-        raise JavaCSharpError("the Java sources do not compile", [done.stderr[-3000:]])
+    path = _compile_java(home, destination, [*sources, *extra], classpath, resources, timeout)
     program = build(migration := migrate(sources, destination / "csharp", main="UmigTests", libraries=extra, classpath=classpath, accept=accept, keep=keep, resources=resources, timeout=timeout), timeout=timeout)
-    for name, resource in (resources or {}).items():
-        (classes / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(resource, classes / name)
 
     def results(command, limit, order=()) -> tuple[dict[str, str], float]:
         """One line per test, and the longest wait for one. With ``order``, a test that ends the program is recorded and the rest still run."""

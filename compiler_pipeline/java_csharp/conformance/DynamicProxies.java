@@ -54,7 +54,7 @@ public class DynamicProxies {
         try {
             System.out.println(label + " = " + supplier.get());
         } catch (Throwable t) {
-            System.out.println(label + " ! " + t.getClass().getName() + ": " + t.getMessage());
+            String msg = t.getMessage(); System.out.println(label + " ! " + t.getClass().getName() + (t instanceof NullPointerException || msg != null && msg.contains("cannot be cast") ? "" : ": " + msg));
         }
     }
 
