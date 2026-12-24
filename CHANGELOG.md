@@ -4,6 +4,10 @@ This file preserves the v0.6–v0.14 release history moved from `README.md`. See
 
 ## v0.16.0 (working tree)
 
+- **Java to C#: dynamic proxies.** `Proxy.newProxyInstance`, `getProxyClass`, `isProxyClass` and `InvocationHandler.invokeDefault` work for translated interfaces, checked by a conformance program.
+- **C to Rust (`umig c-rust`), first version:** functions over integers and byte buffers become a Cargo project without `unsafe`. `--compare` and `--tests` run the C original beside it. Everything else is refused by name.
+- Repository planning reads and plans large projects with bounded memory, and the container suite limits output, swap and open files.
+- `compiler_pipeline/lir.py` is split into adapters, passes and SSA construction. The `umig-lir-v1` format is unchanged.
 - **Fixed: 45 more wrong results in the universal engine**, found by 50 small probe programs and now a test. Among them: arguments dropped from Python's `find`, `startswith`, `replace`, `split`, `encode` and `hex`, a missing text found at -1 by `index`, `isinstance(1.5, int)`, division of floats by zero, `divmod` of floats, ties in `round`, Java's and C#'s division by zero in C, C#'s `Math.Abs`, `leading_zeros` of a Rust `u8`, and lists compared by content instead of identity. Each now gives the source's result, stops, or is refused.
 - **`float` of 32 bits is refused** instead of being computed with 64.
 - **Java to C#: methods by reflection, method handles, `PropertyChangeSupport`, and other languages.** `Class.getMethod`, `getMethods` and `Method.invoke` work for your own classes, and generic types can be read. Numbers, money and dates are written as the JDK does in all of its locales, with the Buddhist and Japanese calendars.
