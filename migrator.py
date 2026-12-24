@@ -25,6 +25,7 @@ _COMMAND_MODULES = {
     'pyo3': 'pyo3_backend',
     'managed': 'managed_bridge',
     'java-csharp': 'compiler_pipeline.java_csharp.cli',
+    'c-rust': 'compiler_pipeline.c_rust.cli',
     'analyze': 'compiler_pipeline.cli',
     'verify-ir': 'compiler_pipeline.lir_cli',
     'native': 'native_cli',

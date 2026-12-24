@@ -15,6 +15,7 @@ dependencies = ["pygments>=2.17"]
 umig = "migrator:main"
 
 [project.optional-dependencies]
+c-rust = ["pycparser>=3.0,<4"]
 certificates = ["cryptography>=46,<47"]
 packaging = ["packaging>=24"]
 llvm = ["llvmlite>=0.43"]
@@ -23,6 +24,7 @@ wasm = ["wasmtime>=25"]
 cython = ["cython>=3.0"]
 dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.16", "pyright>=1.1"]
 all = [
+    "pycparser>=3.0,<4",
     "cryptography>=46,<47",
     "packaging>=24",
     "llvmlite>=0.43",
@@ -33,7 +35,7 @@ all = [
 
 [tool.setuptools]
 packages = [
-    "adapter_catalogs", "compiler_pipeline", "compiler_pipeline.java_csharp", "compiler_pipeline.lir_emit", "repository_engine", "universal_migrator",
+    "adapter_catalogs", "compiler_pipeline", "compiler_pipeline.c_rust", "compiler_pipeline.java_csharp", "compiler_pipeline.lir_emit", "repository_engine", "universal_migrator",
     "universal_migrator.frontends", "universal_migrator.ir", "universal_migrator.emit",
     "universal_migrator.frameworks", "universal_migrator.uir",
     "universal_migrator.uir.frontends", "universal_migrator.uir.emitters",

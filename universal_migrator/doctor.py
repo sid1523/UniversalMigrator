@@ -35,6 +35,7 @@ _TOOLS: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 _PYTHON_PACKAGES: tuple[tuple[str, str], ...] = (
     ("pygments", "core"),
+    ("pycparser", "c-rust"),
     ("pytest", "dev"),
     ("ruff", "dev"),
     ("pyright", "dev"),
@@ -114,6 +115,11 @@ def collect_report() -> dict[str, object]:
         jdk = False
 
     capabilities = {
+        "c_rust": {
+            "ready": bool(packages["pycparser"]["available"] and rust_can_link),
+            "requires": ["pycparser>=3", "rustc with linker"],
+            "comparison_ready": bool(packages["pycparser"]["available"] and rust_can_link and has_c_compiler),
+        },
         "javascript_typescript_input": {
             "ready": bool(tools["node"]["available"] and compiler),
             "requires": ["node", "typescript"],
