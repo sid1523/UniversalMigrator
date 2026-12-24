@@ -38,7 +38,8 @@ def main():
     if not options.report.is_file():
         print(f'Coverage report missing: {options.report}')
         return 1
-    files = json.loads(options.report.read_text(encoding='utf-8'))['files']
+    # coverage.py writes a path as the system does, git always with /
+    files = {path.replace('\\', '/'): data for path, data in json.loads(options.report.read_text(encoding='utf-8'))['files'].items()}
     covered = total = 0
     unmeasured, gaps = [], []
     for path, lines in changed_lines(options.base):

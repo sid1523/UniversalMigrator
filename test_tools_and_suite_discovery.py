@@ -184,5 +184,28 @@ class ToolsAndDiscoveryTests(unittest.TestCase):
             self.assertIn("UIR Experimental Migration Report", render_markdown(rep_data))
 
 
+class CoverageGateTests(unittest.TestCase):
+    def test_a_report_with_windows_paths_is_matched_to_git_paths(self):
+        import contextlib
+        import importlib.util
+        import io
+        import json
+        import sys
+        from tempfile import TemporaryDirectory
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location('changed_coverage', Path(__file__).parent / 'ci' / 'changed_coverage.py')
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        with TemporaryDirectory() as folder:
+            report = Path(folder) / 'coverage.json'
+            report.write_text(json.dumps({'files': {'pkg\\sub\\a.py': {'executed_lines': [1, 2, 3], 'missing_lines': [4]}}}), encoding='utf-8')
+            for minimum, code in (('75', 0), ('76', 1)):
+                with mock.patch.object(gate, 'changed_lines', return_value=[('pkg/sub/a.py', {1, 2, 3, 4})]), mock.patch.object(sys, 'argv', ['gate', str(report), 'base', '--minimum', minimum, '--only', 'pkg/sub/']), contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(gate.main(), code)
+                self.assertIn('75.0%', out.getvalue())
+                self.assertNotIn('Missing coverage data', out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
