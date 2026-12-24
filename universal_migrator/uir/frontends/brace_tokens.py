@@ -47,6 +47,28 @@ def decode_escapes(raw: str) -> str:
     return _ESC_RE.sub(_repl, raw)
 
 
+_C_NUMBER = re.compile(r"\\(?:x([0-9a-fA-F]+)|([0-7]{1,3})|(?s:.))|[^\\]+")
+
+
+def decode_c_escapes(raw: str, where: str) -> str:
+    """C text. ``\\x`` takes every hex digit that follows and ``\\033`` is octal, and both name bytes, not characters."""
+    if not re.search(r"\\[x0-7]", raw):
+        return decode_escapes(raw)
+    out = bytearray()
+    for m in _C_NUMBER.finditer(raw):
+        if m[1] is None and m[2] is None:
+            out += decode_escapes(m[0]).encode("utf-8")
+            continue
+        value = int(m[1], 16) if m[1] is not None else int(m[2], 8)
+        if value > 255:
+            raise ValueError(f"{where}: an escape in a text that is more than a byte")
+        out.append(value)
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError(f"{where}: a text whose bytes are not UTF-8") from None
+
+
 _OPS_PATTERN = (
     r"[(),;{}\[\]]|"
     r">>>=|<<=|>>=|\?\?=|\.\.=|\.\.\.|"
@@ -357,7 +379,7 @@ def tokenize(text: str, lang: str = "c") -> list[Tok]:
                 line_start = start + raw.rfind("\n") + 1
         elif kind == "STR":
             col = start - line_start + 1
-            val = decoded_opt if decoded_opt is not None else decode_escapes(raw[1:-1])
+            val = decoded_opt if decoded_opt is not None else (decode_c_escapes(raw[1:-1], f"{lang} line {line}") if lang in ("c", "cpp") else decode_escapes(raw[1:-1]))
             append(tok_cls("STR", val, line, col))
             nl = raw.count("\n")
             if nl:
@@ -371,7 +393,7 @@ def tokenize(text: str, lang: str = "c") -> list[Tok]:
                 line += nl
                 line_start = start + raw.rfind("\n") + 1
         elif kind == "CHAR":
-            append(tok_cls("CHAR", decode_escapes(raw[1:-1]), line, start - line_start + 1))
+            append(tok_cls("CHAR", decode_c_escapes(raw[1:-1], f"{lang} line {line}") if lang in ("c", "cpp") else decode_escapes(raw[1:-1]), line, start - line_start + 1))
         elif kind == "LIFETIME":
             append(tok_cls("LIFETIME", raw, line, start - line_start + 1))
         elif kind == "BSTR":

@@ -799,13 +799,14 @@ class CCppFrontend(BraceBaseParser):
                 self.take(";")
             return
         # Global constant / table (e.g. static const uint32_t k[64] = {...};)
-        if self.take("["):
-            while self.peek() != "]" and self.peek_kind() != "EOF":
-                self.pop()
-            self.take("]")
+        sizes: list[UIRExpr | None] = []
+        while self.take("["):
+            sizes.append(None if self.peek() == "]" else self.parse_expr())
+            self.need("]")
             ty = T_BYTES if ty == T_U8 else t_list(ty)
         if self.take("="):
             val = self.parse_expr()
+            val = self._whole_array(val, sizes, ty)
             if isinstance(val, ListLit):
                 if ty == T_BYTES:
                     val.elem_ty = T_U8
@@ -884,8 +885,13 @@ class CCppFrontend(BraceBaseParser):
                             ok = False
                             break
                         value = val_args[arg_idx]
-                        if re.fullmatch(r"%(?:ll|hh|[hljzt])?[dius]", tok):
-                            parts.append(value)
+                        if padded := re.fullmatch(r"%([-0]?)([1-9]\d*)?(ll|hh|[hljzt])?([dius])", tok):
+                            side, width, size, kind = padded.groups()
+                            if side and not width or side == "0" and kind != "d" and kind != "i":
+                                raise ValueError(f"unsupported printf conversion {tok}: format would be lost")
+                            kind = {"s": "text", "u": "unsigned"}.get(kind, "signed") + (" 32" if size is None else "")
+                            spec = {"": ">", "-": "<", "0": "0"}[side] + width if width else ""
+                            parts.append(MethodCall(value, "format to", [Lit(T_STR, spec), Lit(T_STR, kind)], T_STR if width else T_ANY))
                         elif re.fullmatch(r"%0?[1-9]?[0-9]{0,2}[dioxX]", tok):
                             parts.append(Intrinsic("printf_integer", [Lit(T_STR, tok), value], T_STR))
                         else:

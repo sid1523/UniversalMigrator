@@ -87,17 +87,17 @@ class _Loops:
             if kind == "all":
                 test = ast.UnaryOp(ast.Not(), test)
             store = [ast.If(test, ast.parse(f"{out} = {kind == 'any'}\nbreak").body, [])]
-            if len(comp.generators) > 1:
-                raise ValueError(f"unsupported Python {kind} over two loops")
         else:
             source = [f"{out} = []"]
             store = [ast.Expr(ast.Call(ast.Attribute(ast.Name(out, ast.Load()), "append", ast.Load()), [rename.visit(comp.elt)], []))]
-        for g in reversed(comp.generators):
+        for depth, g in reversed(list(enumerate(comp.generators))):
             if g.is_async:
                 raise ValueError("unsupported Python async comprehension")
             for test in reversed(g.ifs):
                 store = [ast.If(test, store, [])]
             store = [ast.For(g.target, g.iter, store, [])]
+            if depth and kind in ("any", "all"):   # the loops around it stop too
+                store += ast.parse(f"if {'' if kind == 'any' else 'not '}{out}:\n    break").body
         made = [*ast.parse("\n".join(source)).body, *store]
         for st in made:
             for n in ast.walk(st):

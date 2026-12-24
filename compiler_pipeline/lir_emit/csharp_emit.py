@@ -1,6 +1,8 @@
 """Idiomatic standalone C# emitter from UIR (compatible with Roslyn csc & .NET 8/10)."""
 from __future__ import annotations
 
+import re
+
 from compiler_pipeline.lir_emit.base import BaseUIREmitter, emit_c_style_char_intrinsic
 from compiler_pipeline.lir_emit.common import escape_json_str
 from universal_migrator.uir.nodes import (
@@ -201,6 +203,9 @@ class CSharpEmitter(BaseUIREmitter):
             lines.append("    }")
 
         lines.append("}")
+        if include_main and mod.main_body and re.search(r"\\u[0-9a-fA-F]{4}|[^\x00-\x7f]|\(char\)|ConvertFromUtf32|_um_args\[|File\.|Console\.In|ReadLine", "\n".join(lines)):
+            at = lines.index("        _um_args = args;") + 1   # what is not a console gets UTF-8, whatever the code page is
+            lines.insert(at, "        if (Console.IsOutputRedirected) Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });")
         return "\n".join(lines) + "\n"
 
     def emit_struct(self, st: UIRStruct) -> list[str]:
