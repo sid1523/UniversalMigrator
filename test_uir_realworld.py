@@ -275,6 +275,28 @@ class UIRRealWorldRegressions(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown name is_valid"):
             migrate_source(src, "cpp", "python", use_cache=False)
 
+    def test_semver_255_differential_gate(self):
+        import shutil
+        from benchmarks.real_codebases.semver_universal import run_gate
+
+        targets = [t for t, tool in (("cpp", "g++"), ("rust", "rustc")) if shutil.which(tool)]
+        if not targets:
+            self.skipTest("requires g++ or rustc")
+        rep = run_gate(targets=tuple(targets))
+        self.assertEqual(rep["python_source"]["matched"], 255)
+        for t in targets:
+            self.assertEqual(rep["targets"][t]["status"], "tested-only", rep["targets"][t])
+            self.assertEqual(rep["targets"][t]["matched"], 255)
+
+    def test_codec_core_245_java_to_python_gate(self):
+        from benchmarks.real_codebases.codec_python import run_gate
+
+        rep = run_gate()
+        if "java_source" in rep:
+            self.assertEqual(rep["java_source"]["matched"], 245, rep["java_source"])
+        self.assertEqual(rep["python_target"]["status"], "tested-only", rep["python_target"])
+        self.assertEqual(rep["python_target"]["matched"], 245)
+
 
 if __name__ == "__main__":
     unittest.main()
