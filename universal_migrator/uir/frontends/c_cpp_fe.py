@@ -7,15 +7,18 @@ import re
 from universal_migrator.uir.frontends.brace_base import BraceBaseParser
 from universal_migrator.uir.frontends.brace_tokens import tokenize
 from universal_migrator.uir.frontends.c_preproc import CPreprocessor
+from universal_migrator.uir.classes import POINTER
 from universal_migrator.uir.pointers import settle_pointers
+from universal_migrator.uir.maps import key_order
+from universal_migrator.uir.sequences import QUEUE, STACK, ends
 from universal_migrator.uir.nodes import (
     Assign, Binary, Call, Cast, DoWhile, ExprStmt, FieldAccess, ForEach, ForRange,
-    If, Intrinsic, ListLit, Lit, MethodCall, Print, Return, StaticCall,
+    If, Intrinsic, ListLit, Lit, MethodCall, NewStruct, Print, Return, StaticCall,
     Switch, T_ANY, T_BOOL, T_BYTES, T_CHAR, T_F64, T_I32, T_I64, T_STR,
     T_U8, T_U16, T_U32, T_U64, T_VOID, TryCatch, UIRConst, UIREnum, UIRExpr,
     UIRField, UIRFunc, UIRModule, UIRParam, UIRStmt, UIRStruct, UIRType, Var,
     While, t_dict, t_list, t_struct,
-    Decl, Unary,
+    AugAssign, Decl, Index, Unary,
 )
 
 _PRINTF_SPEC_RE = re.compile(r"%%|%[-+0 #]*\d*(?:\.\d+)?(?:ll|hh|[hljzt])?[diuoxXfFeEgGaAcs]")
@@ -111,7 +114,7 @@ class CCppFrontend(BraceBaseParser):
         ty: UIRType | None = _C_SIMPLE_TYPES.get(tok)
         if ty is not None:
             self.pop()
-        elif tok in ("vector", "array", "deque", "list", "span") and self.peek(1) == "<":
+        elif tok in ("vector", "array", "deque", "list", "span", "queue", "stack") and self.peek(1) == "<":
             self.pop()
             saved_a = self.i
             self.pop()  # '<'
@@ -122,7 +125,7 @@ class CCppFrontend(BraceBaseParser):
                 et = et or T_I64
             else:
                 self.pop()  # '>'
-            ty = T_BYTES if et == T_U8 else t_list(et)
+            ty = ends(et, QUEUE if tok == "queue" else STACK) if tok in ("queue", "stack") else T_BYTES if et == T_U8 else t_list(et)
         elif tok in ("map", "unordered_map") and self.peek(1) == "<":
             self.pop()
             saved_a = self.i
@@ -138,6 +141,12 @@ class CCppFrontend(BraceBaseParser):
             else:
                 self.pop()
             ty = t_dict(kt, vt)
+        elif tok in ("shared_ptr", "unique_ptr") and self.peek(1) == "<" and self.peek(2) in self.struct_names and self.peek(3) in (">", ">>"):
+            # Both hold the object itself, as every variable of a class does in the targets.
+            self.pop(); self.pop()
+            ty = UIRType("struct", name=self.pop().text, bits=POINTER)
+            self.take(">")   # a ">>" closes the type around it too, which skips to it
+            self.smart = True
         elif tok in ("shared_ptr", "unique_ptr", "weak_ptr", "optional", "set", "unordered_set", "pair", "tuple", "initializer_list") and self.peek(1) == "<":
             self.pop()
             self.skip_angles()
@@ -160,6 +169,8 @@ class CCppFrontend(BraceBaseParser):
             self.pop(); ty = self.typedefs[tok]
             if self.lang == "cpp" and self.peek() == "<":
                 self.skip_angles()
+        elif self.lang == "c" and tok in self.enum_types and self.i and self.tokens[self.i - 1].text == "enum":
+            self.pop(); ty = self.enum_types[tok]
         elif tok in self.struct_names:
             self.pop(); ty = t_struct(tok)
             if self.lang == "cpp" and self.peek() == "<":
@@ -226,8 +237,9 @@ class CCppFrontend(BraceBaseParser):
         return ty
 
     def parse(self) -> UIRModule:
-        mod = UIRModule(name=self.module_name, source_lang=self.lang)
+        mod = UIRModule(name=self.module_name, source_lang=self.lang, key_order=key_order(self.lang, {t.text for t in self.tokens}) if self.lang == "cpp" else "")
         self._namespace_members: set[tuple[str, str]] = set()
+        self.readers: dict[str, tuple[str, str]] = {}   # streams that are read word by word
         self.structs = mod.structs
         self._parse_top_items(mod)
         settle_pointers(mod)
@@ -494,16 +506,28 @@ class CCppFrontend(BraceBaseParser):
                 self.pop(); continue
             if self.peek_kind() == "IDENT":
                 fname = self.pop().text
-                if self.take("["):
-                    while self.peek() != "]" and self.peek_kind() != "EOF":
-                        if self.peek() == "[":
-                            self.skip_balanced("[", "]")
-                        else:
-                            self.pop()
-                    self.take("]")
-                    ty = T_BYTES if ty == T_U8 else t_list(ty)
-                dv = self.parse_expr() if self.take("=") else None
-                fields.append(UIRField(fname, ty, dv))
+                base, length, from_ = ty, None, self.i
+                while True:
+                    if self.take("["):
+                        if self.peek_kind() in ("INT", "NUMBER") and self.peek(1) == "]" and self.peek().isdigit():
+                            length = int(self.peek())
+                        elif self.peek(1) == "]" and self.peek() in getattr(self, "enumerators", {}):
+                            length = self.enumerators[self.peek()]
+                        while self.peek() != "]" and self.peek_kind() != "EOF":
+                            if self.peek() == "[":
+                                self.skip_balanced("[", "]")
+                            else:
+                                self.pop()
+                        self.take("]")
+                        ty = T_BYTES if ty == T_U8 else t_list(ty)
+                    dv = self.parse_expr() if self.take("=") else None
+                    fields.append(UIRField(fname, ty, dv))
+                    if length is not None and self.peek() != "[":
+                        fields[-1].length = length
+                    if self.peek() != "," or self.tokens[from_ - 2].text == "*" or self.peek_kind(1) != "IDENT":   # int w, h;
+                        break
+                    self.pop()
+                    fname, ty, length = self.pop().text, base, None
             while self.peek() not in (";", "}") and self.peek_kind() != "EOF":
                 self.pop()
             self.take(";")
@@ -527,20 +551,31 @@ class CCppFrontend(BraceBaseParser):
         if self.lang == "cpp" and self.peek() in ("<", "<<"):
             self.skip_angles()
         self.take("final")
+        bases: list[str] = []
         if self.take(":"):
+            last = None
             while self.peek() not in ("{", ";") and self.peek_kind() != "EOF":
-                prev_b = self.i
-                if self.peek() in ("<", "<<"): self.skip_angles()
-                elif self.peek() == "(": self.skip_balanced("(", ")")
-                if self.i == prev_b:
-                    self.pop()
+                if self.peek() in ("<", "<<"):
+                    self.skip_angles()
+                    last = f"{last}<>"
+                elif self.peek() == "(":
+                    self.skip_balanced("(", ")")
+                elif (tok := self.pop()).text == "," and last:
+                    bases.append(last)
+                    last = None
+                elif tok.text == "virtual":
+                    last = "virtual"
+                    bases.append(last)
+                elif tok.kind == "IDENT" and tok.text not in ("public", "private", "protected"):
+                    last = tok.text
+            bases += [last] if last else []
         if not self.take("{"):
             self.take(";"); return
         fields: list[UIRField] = []
         methods: list[UIRFunc] = []
         static_methods: list[UIRFunc] = []
         constants: list[UIRConst] = []
-        set_first: list[tuple[list[UIRStmt], dict[str, UIRExpr]]] = []
+        set_first: list[tuple[list[UIRStmt], dict[str, UIRExpr], list[UIRStmt]]] = []
         while not self.take("}") and self.peek_kind() != "EOF":
             self._skip_cpp_attrs()
             if self.peek() in ("public", "private", "protected") and self.peek(1) == ":":
@@ -568,7 +603,7 @@ class CCppFrontend(BraceBaseParser):
                 self.take(";"); continue
             if self.peek() == "typedef":
                 self._parse_typedef(mod); continue
-            if self.peek() == "enum":
+            if self.peek() == "enum" and "{" in (self.peek(1), self.peek(2), self.peek(3)):
                 self._parse_enum(mod); continue
             if self.peek() in ("struct", "class") and (
                 self.peek(1) == "{" or (
@@ -588,6 +623,16 @@ class CCppFrontend(BraceBaseParser):
                 if self.peek(1) == "~" and self.peek(2) == name:
                     self.pop()
             if self.peek() == "~" and self.peek(1) == name:
+                start = self.i
+                self.pop(); self.pop()
+                if self.take("(") and self.take(")"):
+                    while self.peek() in ("noexcept", "override", "final"):
+                        self.pop()
+                    if self.peek() == "=" and self.peek(1) == "default" and self.peek(2) == ";":
+                        self.pop(); self.pop(); self.pop(); continue
+                    if self.peek() == "{" and self.peek(1) == "}":
+                        self.pop(); self.pop(); continue
+                self.i = start
                 raise ValueError(f"unsupported C++ destructor for {name}: cleanup effects require lowering")
             # Constructor (possibly with explicit/inline/constexpr)
             saved_ctor = self.i
@@ -598,22 +643,34 @@ class CCppFrontend(BraceBaseParser):
                 params = self._parse_params()
                 self._skip_cpp_method_tail()
                 begins: dict[str, UIRExpr] = {}
+                ups: list[UIRStmt] = []
                 if self.take(":"):
                     while True:
                         member = self.pop().text
+                        while self.take("::"):
+                            member = self.pop().text
+                        if self.peek() in ("<", "<<"):
+                            self.skip_angles()
                         if self.peek() == "{":
                             given = self.parse_brace_init().items
                         elif self.peek() == "(":
                             given = self.parse_arg_list()
                         else:
                             given = []
+                        if member in bases or member == name:
+                            if member == name:
+                                given = [self.unparsed("a constructor that calls another")]
+                            ups.append(ExprStmt(Call("super", given)))
+                            if not self.take(","):
+                                break
+                            continue
                         begins[member] = given[0] if len(given) == 1 else self.unparsed(f"initializer of {member}")
                         if not self.take(","):
                             break
                 if self.peek() == "{":
                     body = self.parse_block()
                     # C++ sets the members in the order the class declares them, whatever the list says.
-                    set_first.append((body, begins))
+                    set_first.append((body, begins, ups))
                     methods.append(UIRFunc(name=name, params=params, return_ty=T_VOID, body=body, is_ctor=True))
                 else:
                     self.take(";")
@@ -628,11 +685,11 @@ class CCppFrontend(BraceBaseParser):
                     self.take(";")
                 continue
             self.i = saved_ctor
-            is_static = False
+            is_static = virtual = False
             while self.peek() in ("static", "virtual", "explicit", "inline", "constexpr", "mutable"):
                 if self.peek() == "static":
                     is_static = True
-                self.pop()
+                virtual |= self.pop().text == "virtual"
             ty = self.try_parse_type()
             if ty is None:
                 self.pop(); continue
@@ -656,33 +713,48 @@ class CCppFrontend(BraceBaseParser):
             mname = self.pop().text
             if self.peek() == "(":
                 params = self._parse_params()
+                tail = self.i
                 self._skip_cpp_method_tail()
+                words = [t.text for t in self.tokens[tail:self.i]]
                 if is_static:
                     self.static_method_names.add((name, mname))
                 if self.peek() == "{":
                     body = self.parse_block()
-                    fn = UIRFunc(name=mname, params=params, return_ty=ty, body=body, is_static=is_static)
+                    fn = UIRFunc(name=mname, params=params, return_ty=ty, body=body, is_static=is_static, virtual=virtual or "override" in words, override="override" in words)
                     (static_methods if is_static else methods).append(fn)
                 else:
                     self.take(";")
+                    if "=" in words and words[-1] == "0":
+                        methods.append(UIRFunc(name=mname, params=params, return_ty=ty, body=[], abstract=True, virtual=True))
             else:
+                length = None
                 if self.take("["):
+                    if self.peek(1) == "]":
+                        length = int(self.peek()) if self.peek().isdigit() else getattr(self, "enumerators", {}).get(self.peek())
                     while self.peek() != "]" and self.peek_kind() != "EOF":
                         self.pop()
                     self.take("]")
                     ty = T_BYTES if ty == T_U8 else t_list(ty)
                 dv = self.parse_expr() if self.take("=") else None
+                while self.peek() == "," and self.peek_kind(1) == "IDENT" and self.peek(2) in (",", ";", "=") and not is_static and not ty.kind in ("list", "bytes"):
+                    fields.append(UIRField(mname, ty, dv))
+                    self.pop()
+                    mname = self.pop().text
+                    dv = self.parse_expr() if self.take("=") else None
                 self.take(";")
                 if is_static and dv is not None:
                     constants.append(UIRConst(mname, ty, dv))
                 else:
                     fields.append(UIRField(mname, ty, dv))
-        for body, begins in set_first:
+                    if length is not None:
+                        fields[-1].length = length
+        for body, begins, ups in set_first:
             known = [f.name for f in fields if f.name in begins]
             body[:0] = [Assign(FieldAccess(Var("this", t_struct(name)), n), begins[n]) for n in known]
             body[:0] = [ExprStmt(self.unparsed(f"initializer of {n}")) for n in begins if n not in known]
+            body[:0] = ups
         self.take(";")
-        mod.structs.append(UIRStruct(name=name, fields=fields, methods=methods, static_methods=static_methods, constants=constants))
+        mod.structs.append(UIRStruct(name=name, fields=fields, methods=methods, static_methods=static_methods, constants=constants, bases=bases))
 
     def _parse_params(self) -> list[UIRParam]:
         self.need("(")
@@ -775,6 +847,56 @@ class CCppFrontend(BraceBaseParser):
             if isinstance(n, Var) and n.name in names and id(n) not in reads:
                 raise ValueError(f"unsupported pointer increment or alias of {n.name}")
 
+    def parse_primary(self) -> UIRExpr:
+        at = 2 if self.peek() == "std" and self.peek(1) == "::" else 0
+        if self.lang == "cpp" and self.peek(at) == "vector" and self.peek(at + 1) == "<":
+            saved = self.i
+            ty = self.try_parse_type()
+            if ty is not None and ty.kind == "list" and ty.params and self.peek() == "(" and ty.params[0].kind in ("i32", "i64", "u32", "u64", "f64", "bool", "str"):
+                given = self.parse_arg_list()
+                if len(given) > 2 or given and given[0].ty.kind in ("list", "str"):
+                    return self.unparsed("construction of a std::vector from other values")
+                return self._filled(given, ty) if given else ListLit(ty.params[0], [])
+            self.i = saved
+        if (self.lang == "cpp" and self.peek(at) in ("make_unique", "make_shared") and self.peek(at + 1) == "<"
+                and self.peek(at + 2) in self.struct_names and self.peek(at + 3) == ">" and self.peek(at + 4) == "("):
+            name = self.peek(at + 2)
+            for _ in range(at + 4):
+                self.pop()
+            self.smart = True
+            return NewStruct(name, self.parse_arg_list())
+        return super().parse_primary()
+
+    def _global_variables(self, start: int, mod: UIRModule) -> bool:
+        """``static int count, table[64];`` read as the same words inside a function are."""
+        end, words = self.i, {t.text for t in self.tokens[start:self.i]}
+        if "extern" in words:
+            return False
+        self.i = start
+        while self.peek() == "static":
+            self.pop()
+        try:
+            found = self.parse_decl_or_expr_stmt()
+        except ValueError:
+            found = []
+        if not found or not all(isinstance(d, Decl) and not getattr(d, "is_reference", False) and not getattr(d, "points", False) for d in found):
+            self.i = end
+            return False
+        for d in found:
+            if isinstance(d.init, ListLit) and d.ty == T_BYTES:
+                d.init.elem_ty = T_U8
+                d.init.ty = T_BYTES
+                for it in d.init.items:
+                    if isinstance(it, Lit) and it.ty.is_int:
+                        it.ty = T_U8
+            elif isinstance(d.init, ListLit) and d.ty.kind == "list" and d.ty.params:
+                d.init.elem_ty, d.init.ty = d.ty.params[0], d.ty
+                for it in d.init.items:
+                    if isinstance(it, Lit) and it.ty.is_int and d.ty.params[0].is_int:
+                        it.ty = d.ty.params[0]
+            mod.constants.append(UIRConst(name=d.name, ty=d.ty, value=d.init))
+        return True
+
     def _parse_func_or_global(self, mod: UIRModule) -> None:
         # Check out-of-line C++ constructor/destructor: Class::Class(...) or Class::~Class(...)
         if self.lang == "cpp" and self.peek_kind() == "IDENT" and self.peek() in self.struct_names and self.peek(1) == "::":
@@ -785,16 +907,20 @@ class CCppFrontend(BraceBaseParser):
                 self.pop()
                 params = self._parse_params() if self.peek() == "(" else []
                 self._skip_cpp_method_tail()
+                first = []
                 if self.take(":"):
+                    first = [ExprStmt(self.unparsed("the initializers of a constructor outside its class"))]
                     while self.peek() not in ("{", ";") and self.peek_kind() != "EOF":
                         if self.peek() == "(": self.skip_balanced("(", ")")
                         elif self.peek() == "{": self.skip_balanced("{", "}")
                         else: self.pop()
                 if self.peek() == "{":
                     if is_dtor:
+                        if self.peek(1) != "}":
+                            mod.main_body.append(ExprStmt(self.unparsed("a destructor with code")))
                         self.skip_balanced("{", "}")
                     else:
-                        body = self.parse_block()
+                        body = [*first, *self.parse_block()]
                         for s in mod.structs:
                             if s.name == cname:
                                 s.methods.append(UIRFunc(name=cname, params=params, return_ty=T_VOID, body=body, is_ctor=True))
@@ -802,9 +928,12 @@ class CCppFrontend(BraceBaseParser):
                 else:
                     self.take(";")
                 return
+        start = self.i
         ty = self.try_parse_type()
         if ty is None:
             self.pop(); return
+        if self.peek_kind() == "IDENT" and self.peek(1) in ("=", ";", ",", "[") + (("{",) if self.lang == "cpp" else ()) and self._global_variables(start, mod):
+            return
         if self.peek() == "operator":
             while self.peek() not in (";", "{", "}") and self.peek_kind() != "EOF":
                 if self.peek() == "(": self.skip_balanced("(", ")")
@@ -897,7 +1026,31 @@ class CCppFrontend(BraceBaseParser):
             self.pop()
         self.take(";")
 
+    def parse_while(self) -> list[UIRStmt]:
+        """``while (in >> word)`` over the words of a std::istringstream."""
+        t = [self.peek(k) for k in range(6)]
+        if self.lang != "cpp" or t[1] != "(" or t[2] not in self.readers or t[3] != ">>" or t[5] != ")":
+            return super().parse_while()
+        words, at = self.readers[t[2]]
+        for _ in range(6):
+            self.pop()
+        body = self.parse_stmt_or_block()
+        step = [Assign(Var(t[4]), Index(Var(words, t_list(T_STR)), Var(at, T_I64), T_STR)), AugAssign(Var(at, T_I64), "+", Lit(T_I64, 1))]
+        step[0].is_word = True   # >> into a number would read a number
+        return [While(Binary("<", Var(at, T_I64), Intrinsic("list_len", [Var(words, t_list(T_STR))], T_I64), T_BOOL), [*step, *body])]
+
     def parse_decl_or_expr_stmt(self, consume_semi: bool = True) -> list[UIRStmt]:
+        at = 2 if self.peek() == "std" and self.peek(1) == "::" else 0
+        if self.lang == "cpp" and self.peek(at) in ("istringstream", "stringstream") and self.peek_kind(at + 1) == "IDENT" and self.peek(at + 2) == "(":
+            for _ in range(at + 1):
+                self.pop()
+            name = self.pop().text
+            given = self.parse_arg_list()
+            self.take(";")
+            words, place = f"um_words_{self.i}", f"um_place_{self.i}"
+            self.readers[name] = (words, place)
+            text = given[0] if len(given) == 1 else self.unparsed("a stream of something else than a text")
+            return [Decl(words, t_list(T_STR), Call("_um_plain_words", [text], t_list(T_STR))), Decl(place, T_I64, Lit(T_I64, 0))]
         stmts = super().parse_decl_or_expr_stmt(consume_semi=consume_semi)
         return [part for st in stmts for part in self._in_order(self._lower_c_print_stmt(st), st)]
 
@@ -967,6 +1120,8 @@ class CCppFrontend(BraceBaseParser):
                         elif padded := re.fullmatch(r"%(-?)([1-9]\d*)?(\.\d{1,2})?l?[fF]", tok):
                             spec = (("<" if padded[1] else ">") + padded[2] if padded[2] else "") + (padded[3] or ".6") + "f"
                             parts.append(MethodCall(value, "format to", [Lit(T_STR, spec)], T_STR))
+                        elif tok == "%c":
+                            parts.append(Call("_um_c_char", [value], T_STR))
                         elif re.fullmatch(r"%0?[1-9]?[0-9]{0,2}[dioxX]", tok):
                             parts.append(Intrinsic("printf_integer", [Lit(T_STR, tok), value], T_STR))
                         else:
@@ -1082,8 +1237,10 @@ class CCppFrontend(BraceBaseParser):
                 return Intrinsic("abs", args, args[0].ty)
             if method == "sort" and len(args) == 2 and all(isinstance(a, MethodCall) and a.method == end and not a.args for a, end in zip(args, ("begin", "end"))) and args[0].receiver == args[1].receiver:
                 return Intrinsic("list_sort", [args[0].receiver], T_VOID)
-            if method == "string" and len(args) == 1:
+            if method in ("string", "move") and len(args) == 1:   # what is moved from is not read again, so a copy is the same
                 return args[0]
+            if method in ("isdigit", "isalpha", "isalnum", "isspace", "tolower", "toupper") and len(args) == 1:
+                return self.map_call(method, args)
             if method == "to_string" and len(args) == 1:
                 return Cast(args[0], T_STR)
             if method in ("domain_error", "invalid_argument", "out_of_range", "length_error",

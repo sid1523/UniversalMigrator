@@ -72,7 +72,7 @@ def local_names(body, params) -> set[str]:
             if isinstance(node, ForEach) and node.index_var:
                 names.add(node.index_var)
         elif isinstance(node, TryCatch) and node.catch_var:
-            names.add(node.catch_var)
+            names |= {node.catch_var, node.kind_var or node.catch_var}
     return names
 
 

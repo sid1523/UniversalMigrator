@@ -129,12 +129,8 @@ int main(){ vector<int> v{1,2}; add(v,5); cout<<v[0]<<" "<<v.size()<<endl; cp(v)
 """),
 }
 REFUSED = {
-    "py_over": ["c", "cpp", "rust", "javascript", "typescript"],
-    "py_prop": ["c", "cpp", "rust", "javascript", "typescript"],
-    "py_empty": ["c"],
-    "py_nested": ["c"],
-    "cpp_lists": ["c"],
-    "cpp_ref": ["python", "c", "java", "csharp", "javascript", "typescript"],
+    "py_over": ["cpp"],
+    "py_prop": ["cpp"],
 }
 CASES = [(name, target) for name, (source, _) in PROGRAMS.items() for target in oracle.ALL_LANGS if target != source]
 

@@ -527,7 +527,7 @@ def _default_effects(op: str, attrs: dict[str, Any]) -> tuple[str, ...]:
             return ('may_trap',)
         if name in ('list_push', 'list_pop', 'list_set', 'list_clear', 'list_extend', 'list_sort', 'list_reverse', 'dict_set', 'dict_del'):
             return ('memory_write', 'mutation')
-        if name in ('file_read', 'file_write', 'file_exists', 'file_size', 'stdin_read', 'cli_exit'):
+        if name in ('file_read', 'file_write', 'file_exists', 'file_size', 'stdin_read', 'cli_exit', 'error_set', 'error_is', 'error_kind', 'error_text', 'error_clear', 'error_stop'):
             return ('io',)
         return ('pure',)
     if op == 'alloc':

@@ -3,17 +3,20 @@ from __future__ import annotations
 
 from copy import deepcopy
 
+from universal_migrator.uir.classes import caught
 from universal_migrator.uir.frontends.brace_tokens import Tok, parse_float_literal, parse_int_literal
+from universal_migrator.uir.library import grid
 from universal_migrator.uir.source_rules import block
 from universal_migrator.uir.nodes import (
     Assign, AugAssign, Binary, Break, Call, Cast, Continue, Decl, DictLit, DoWhile,
     ExprStmt, FieldAccess, ForEach, ForRange, If, Index, Intrinsic, ListLit,
     Lit, MethodCall, NewStruct, Return, Slice, StaticCall, Switch, SwitchCase,
-    T_ANY, T_BOOL, T_BYTES, T_F64, T_I32, T_I64, T_STR, T_U8, T_U16,
+    T_ANY, T_BOOL, T_BYTES, T_F64, T_I32, T_I64, T_LETTER, T_STR, T_U8, T_U16,
     T_U32, T_U64, Ternary, Throw, TryCatch, TupleLit, UIRExpr, UIRStmt, UIRType,
     Unary, Var, While, t_list, t_struct,
 )
 
+_RUST_PREC = {"|": 62, "^": 64, "&": 66, "<": 50, "<=": 50, ">": 50, ">=": 50}   # these bind tighter than a comparison
 BIN_PREC: dict[str, int] = {
     "??": 15,
     "||": 10,
@@ -51,7 +54,6 @@ def _step_before_continue(stmts: list[UIRStmt], step: list[UIRStmt]) -> list[UIR
 
 
 # Catching these is catching whatever the body can raise.
-_ANY_ERROR = frozenset({"Exception", "Throwable", "RuntimeException", "...", "exception"})
 
 
 def _leaves(body: list[UIRStmt]) -> bool:
@@ -111,7 +113,8 @@ def sign_extend(value: UIRExpr, bits: int) -> UIRExpr:
 
 
 _LIMITS = {"i8": (8, 1), "i16": (16, 1), "i32": (32, 1), "i64": (64, 1), "isize": (64, 1), "u8": (8, 0), "u16": (16, 0), "u32": (32, 0), "u64": (64, 0), "usize": (64, 0)}
-_NUMBER_WORDS = {"byte", "short", "int", "long", "float", "double", "char", "uint", "ulong", "ushort", "sbyte"}
+_NUMBER_WORDS = {"byte", "short", "int", "long", "float", "double", "char", "uint", "ulong", "ushort", "sbyte",
+                 "uint8_t", "uint16_t", "uint32_t", "uint64_t", "int8_t", "int16_t", "int32_t", "int64_t", "size_t"}
 
 
 class BraceBaseParser:
@@ -122,6 +125,9 @@ class BraceBaseParser:
         self.lang = lang
         self.i = 0
         self.struct_names: set[str] = set()
+        self._caught_names: list[str | None] = []
+        self._tries = 0
+        self.grids = False   # C#: whether ``int[,]`` is used
         self.enum_names: set[str] = set()
         self.typedefs: dict[str, UIRType] = {}
         self._pending_stmts: list[UIRStmt] = []
@@ -302,7 +308,7 @@ class BraceBaseParser:
                     self.parse_expr(4)
                 left = self.unparsed("range used as a value")
                 continue
-            prec = BIN_PREC.get(op)
+            prec = _RUST_PREC.get(op, BIN_PREC.get(op)) if self.lang == "rust" else BIN_PREC.get(op)
             if prec is None or prec < min_prec:
                 break
             self.pop()
@@ -357,6 +363,28 @@ class BraceBaseParser:
         rows.ty = ty
         return rows
 
+    def _filled(self, given: list[UIRExpr], ty: UIRType) -> UIRExpr:
+        """``std::vector<int>(count, value)``"""
+        zero = Lit(ty.params[0], {"f64": 0.0, "bool": False, "str": ""}.get(ty.params[0].kind, 0))
+        return Intrinsic("list_fill", [given[0], given[1] if len(given) == 2 else zero], ty)
+
+    def _typed_rows(self, init: UIRExpr, ty: UIRType) -> None:
+        """``{{1, 2}, {3, 4}}`` where an array of arrays is wanted: the numbers have the type of its items."""
+        if not isinstance(init, ListLit) or ty.kind != "list" or not ty.params:
+            return
+        inner = ty.params[0]
+        if inner.kind != "list" and init.ty.kind == "list" and not init.items:
+            init.elem_ty, init.ty = inner, ty
+        for item in init.items if inner.kind == "list" else ():
+            self._typed_rows(item, inner)
+        if inner.kind == "list":
+            init.elem_ty, init.ty = inner, ty
+        elif inner in (T_I32, T_I64, T_F64) and init.items:
+            for item in init.items:
+                if isinstance(item, Lit) and item.ty.is_int:
+                    item.ty, item.value = inner, float(item.value) if inner == T_F64 else item.value
+            init.elem_ty, init.ty = inner, ty
+
     def _whole_struct(self, init: ListLit, ty: UIRType) -> UIRExpr:
         """``{"bolts", 120, 0.25}`` where C expects a struct of plain values, with zeros for the ones not named."""
         fields = next((s.fields for s in getattr(self, "structs", ()) if s.name == ty.name), None)
@@ -372,7 +400,7 @@ class BraceBaseParser:
         for item, field in zip(items, fields):
             if isinstance(item, Lit) and item.ty.is_int and field.ty == T_F64:
                 item = Lit(T_F64, float(item.value))
-            elif field.ty == T_STR and not (isinstance(item, Lit) and item.ty == T_STR):
+            elif field.ty == T_STR and not (item.ty == T_STR or isinstance(item, (Var, Index, FieldAccess)) and item.ty.kind == "any"):   # validate_closed looks at its type
                 return self.unparsed(f"braces initialize a {ty.name} with a text that is not a literal")
             elif isinstance(item, Lit) and item.ty.is_int and field.ty.is_int:
                 item = Lit(field.ty, item.value)
@@ -385,6 +413,8 @@ class BraceBaseParser:
         """``int a[6] = {1, 2}`` has six items, and the ones not named are zero."""
         if self.lang == "c" and ty.kind == "struct" and isinstance(init, ListLit):
             return self._whole_struct(init, ty)
+        if self.lang in ("java", "csharp"):
+            self._typed_rows(init, ty)
         if not sizes or not isinstance(init, ListLit) or self.lang not in ("c", "cpp"):
             return init
         inner = ty.params[0] if ty.kind == "list" and ty.params else T_U8
@@ -433,7 +463,7 @@ class BraceBaseParser:
                 continue
             if before.text in ("return", "sizeof", "case", "else", "do", "goto"):
                 continue
-            if before.text == "*" and self.tokens[k - 2].kind != "IDENT" and self.tokens[k - 2].text != "*":
+            if before.text in ("*", "&") and self.tokens[k - 2].kind != "IDENT" and self.tokens[k - 2].text not in ("*", ">"):
                 continue   # a pointer that is read, not a declaration
             at = k + 1
             if self.tokens[at].text != "[":
@@ -454,6 +484,12 @@ class BraceBaseParser:
         kind = self.peek_kind()
         if kind == "OP" and tok in ("-", "+", "!", "~"):
             self.pop()
+            if tok == "-" and self.lang == "csharp" and self.peek_kind() == "INT" and self.peek(1) != ".":
+                digits = self.peek().lower().replace("_", "").rstrip("l")
+                if digits in ("2147483648", "9223372036854775808"):   # the least int and long are one literal with their sign
+                    long = self.peek().lower().endswith("l") or digits[0] == "9"
+                    self.pop()
+                    return Lit(T_I64 if long else T_I32, -int(digits))
             return Unary(tok, self.parse_unary())
         if kind == "OP" and tok == "^" and self.lang == "csharp":
             self.pop()
@@ -464,21 +500,33 @@ class BraceBaseParser:
             if self.lang in ("c", "cpp") and isinstance(operand, (Var, Index, FieldAccess)):
                 self._pending_stmts.append(AugAssign(operand, "+" if tok == "++" else "-", Lit(T_I64, 1)))
                 return operand
-            return Binary("+" if tok == "++" else "-", operand, Lit(T_I64, 1))
+            return Intrinsic("pre_inc" if tok == "++" else "pre_dec", [operand])
         if kind == "OP" and tok in ("*", "&") and self.lang in ("c", "cpp", "rust"):
             # Pointer deref / address-of / Rust &mut
             self.pop()
-            if self.lang == "rust" and self.peek() == "mut":
-                self.pop()
+            changing = self.lang == "rust" and self.take("mut")
             inner = self.parse_unary()
+            if self.lang == "rust":
+                if tok == "&":
+                    inner.borrowed = "mut" if changing else "ref"
+                elif isinstance(inner, Var):
+                    inner.deref = True
             cursors = getattr(self, "_char_cursors", ())
             if tok == "*" and cursors:
                 advance = isinstance(inner, Intrinsic) and inner.name == "post_inc"
                 ptr = inner.args[0] if advance else inner
                 if isinstance(ptr, Var) and ptr.name in cursors:
                     return Intrinsic("c_char_next" if advance else "c_char_peek", [ptr], T_I32)
+            if self.lang == "c" and tok == "*" and isinstance(inner, Intrinsic) and inner.name == "post_inc" and isinstance(inner.args[0], Var):
+                return Intrinsic("c_char_next", [inner.args[0]], T_I32)
             if isinstance(inner, Intrinsic) and inner.name in ("post_inc", "post_dec"):
                 raise ValueError("unsupported pointer increment inside expression")
+            if self.lang == "c" and tok == "*" and isinstance(inner, Var):
+                inner.deref = True
+            if self.lang == "cpp" and tok == "*":
+                inner.starred = True
+            if self.lang == "c" and tok == "&":
+                inner.address = True
             return inner
         if kind == "IDENT" and tok == "typename" and self.lang == "cpp":
             self.pop()
@@ -495,6 +543,11 @@ class BraceBaseParser:
                 while words.count("(") == 0 or words.count("(") != words.count(")"):
                     words.append(self.pop().text)
                 size = _SIZES.get(" ".join(w for w in words[1:-1] if w not in ("const", "signed", "unsigned")) or "int")
+                if not size and self.lang == "c":
+                    return Var("sizeof " + ("*" + words[2] if words[1] == "*" else " ".join(words[1:-1])))   # only malloc and calloc take this
+            elif self.lang == "c" and self.peek() == "*" and self.peek_kind(1) == "IDENT":
+                self.pop()
+                return Var("sizeof *" + self.pop().text)
             else:
                 self.pop()
             return Lit(T_I64, size) if size else self.unparsed("sizeof something whose size depends on the platform")
@@ -557,6 +610,8 @@ class BraceBaseParser:
                 if isinstance(expr, FieldAccess) and isinstance(expr.receiver, Var) and expr.receiver.name == "std" and expr.field_name == "string":
                     expr = init.items[0] if isinstance(init, ListLit) and len(init.items) == 1 else Lit(T_STR, "")
                 else:
+                    if isinstance(expr, Var) and expr.name in self.struct_names:
+                        init.of = expr.name
                     expr = init
             elif self.lang == "rust" and kind == "OP" and tok == "{" and not self._no_struct_lit and (
                 (isinstance(expr, Var) and (expr.name[:1].isupper() or expr.name == "Self"))
@@ -610,7 +665,8 @@ class BraceBaseParser:
                     while self.take(","):
                         idxs.append(self.parse_expr())
                     self.need("]")
-                    expr = Index(expr, TupleLit(idxs))
+                    self.grids = True
+                    expr = Index(Index(expr, idx), idxs[1]) if len(idxs) == 2 else self.unparsed("an array with more than two dimensions")
                     continue
                 if self.lang in ("rust", "csharp") and self.peek() in ("..", "..="):
                     self.pop()
@@ -692,7 +748,13 @@ class BraceBaseParser:
                 # Skip turbofish ::<T> in Rust or template call <T>(...) / <T>::... in C++
                 if self.lang == "rust" and self.peek() == "::" and self.peek(1) in ("<", "<<"):
                     self.pop()
+                    angle = self.i
+                    self.pop()
+                    fish = self.try_parse_type()
+                    self.i = angle
                     self.skip_angles()
+                    if self.peek() == "(" and self.peek(1) == ")":
+                        self._fish = fish
                 elif self.lang == "cpp" and self.peek() == "<":
                     saved_t = self.i
                     self.skip_angles()
@@ -716,7 +778,8 @@ class BraceBaseParser:
                 mname = expr.name if isinstance(expr, Var) else expr.field_name
                 expr = self.parse_rust_macro_expr(mname)
             elif kind == "OP" and tok == "?" and self.lang == "rust":
-                self.pop()  # Rust try operator `?`
+                self.pop()
+                expr = Intrinsic("rust_try", [expr])
             else:
                 break
         return expr
@@ -724,7 +787,11 @@ class BraceBaseParser:
     def parse_rust_macro_expr(self, name: str) -> UIRExpr:
         open_ch = self.pop().text
         close_ch = {"(": ")", "[": "]", "{": "}"}[open_ch]
-        if name in ("vec", "format"):
+        writes = name in ("write", "writeln") and self.lang == "rust" and self._writer and self.peek() == self._writer and self.peek(1) in (",", ")")
+        if writes:
+            self.pop()
+            self.take(",")
+        if name in ("vec", "format") or writes:
             saved_m = self.i
             try:
                 args: list[UIRExpr] = []
@@ -733,6 +800,14 @@ class BraceBaseParser:
                         if self.peek() == close_ch:
                             break
                         args.append(self.parse_expr())
+                        if name == "vec" and len(args) == 1 and self.take(";"):   # vec![value; count]
+                            count, value = self.parse_expr(), args[0]
+                            self.need(close_ch)
+                            if isinstance(value, Intrinsic) and value.name == "list_fill":
+                                return Intrinsic("grid_fill", [count, *value.args], t_list(value.ty))
+                            if not isinstance(value, Lit):
+                                return self.unparsed("vec! of a value that is worked out")
+                            return Intrinsic("list_fill", [count, value], t_list(value.ty))
                         if not self.take(","):
                             break
                 self.need(close_ch)
@@ -746,7 +821,9 @@ class BraceBaseParser:
                 for k, part in enumerate(parts):
                     piece = part if isinstance(part, Lit) and part.ty == T_STR else Cast(part, T_STR)
                     text = Intrinsic("str_concat", [text, piece], T_STR) if k else piece
-                return text
+                if name == "writeln":
+                    text = Intrinsic("str_concat", [text, Lit(T_STR, "\n")], T_STR)
+                return Intrinsic("rust_write", [text]) if writes else text
             except ValueError:
                 self.i = saved_m
         self.i -= 1
@@ -823,8 +900,9 @@ class BraceBaseParser:
                         mod_kw = self.pop().text
                         if mod_kw == "out":
                             saved_o = self.i
-                            if self.try_parse_type() is not None and self.peek_kind() == "IDENT":
+                            if (out_ty := self.try_parse_type()) is not None and self.peek_kind() == "IDENT":
                                 args.append(Var(self.pop().text))
+                                args[-1].out_as = out_ty   # what map_member_call declares for TryGetValue
                                 if not self.take(","):
                                     break
                                 if self.peek() == ")":
@@ -864,6 +942,11 @@ class BraceBaseParser:
                     if val >= 1 << width:
                         raise ValueError("Java integer literal exceeds its declared width")
                     val -= 1 << width
+            if self.lang == "csharp":   # the first of int, uint, long and ulong that holds it
+                last = t.text.lower().replace("_", "")
+                last = last[len(last.rstrip("ul")):]
+                ty = next((k for k, bits, wide, sign in ((T_I32, 31, 0, 1), (T_U32, 32, 0, 0), (T_I64, 63, 1, 1), (T_U64, 64, 1, 0))
+                           if val < 1 << bits and wide >= ("l" in last) and sign <= ("u" not in last)), T_U64)
             if self.lang == "rust" and t.text.endswith(("i64", "isize")):
                 ty = UIRType("i64", bits=64)   # written, so not to be found from its use
             elif self.lang == "rust" and ty == T_I64 and val >= 2**63:
@@ -890,6 +973,8 @@ class BraceBaseParser:
             ch = t.text[0] if t.text else "\0"
             lit = Lit(T_U8 if t.kind == "BCHAR" else T_I64, ord(ch))
             lit.is_char = t.kind == "CHAR" and self.lang != "c"  # prints as a letter, unlike a number
+            if lit.is_char and self.lang == "rust":
+                lit.ty = T_LETTER
             return lit
         if t.text == "true":
             self.pop()
@@ -914,24 +999,12 @@ class BraceBaseParser:
             self.need("(")
             val = self.parse_expr()
             self.need(")")
-            return Cast(val, ty) if ty is not None else self.unparsed("cast to an unknown type")
+            made = Cast(val, ty) if ty is not None else self.unparsed("cast to an unknown type")
+            if ty is not None and [t.text for t in self.tokens[saved_sc:saved_sc + 3]] == ["<", "char", ">"]:
+                made.is_char = True
+            return made
         if self.lang == "rust" and (t.text in ("|", "||") or (t.text == "move" and self.peek(1) in ("|", "||"))):
-            if t.text == "move":
-                self.pop()
-            if self.peek() == "||":
-                self.pop()
-            else:
-                self.pop()  # '|'
-                while self.peek() != "|" and self.peek_kind() != "EOF":
-                    self.pop()
-                self.take("|")
-            if self.take("->"):
-                self.try_parse_type()
-            if self.peek() == "{":
-                self.skip_balanced("{", "}")
-            else:
-                self.parse_expr()
-            return self.unparsed("closure")
+            return self._closure()
         if self.lang == "rust" and t.text in ("..", "..="):
             self.pop()
             if self.peek() not in (")", "]", "}", ",", ";", "{"):
@@ -1078,7 +1151,14 @@ class BraceBaseParser:
                 if self.take(";"):
                     cnt = self.parse_expr()
                     self.need("]")
-                    return Intrinsic("list_fill", [cnt, first], t_list(first.ty))
+                    if isinstance(first, Intrinsic) and first.name == "list_fill":   # each row is a list of its own
+                        made = Intrinsic("grid_fill", [cnt, *first.args], t_list(first.ty))
+                    elif isinstance(first, (Lit, Unary)):
+                        made = Intrinsic("list_fill", [cnt, first], t_list(first.ty))
+                    else:
+                        return self.unparsed("an array of a value that is worked out")
+                    made.fixed = True
+                    return made
                 items.append(first)
                 while self.take(","):
                     if self.peek() == "]":
@@ -1086,7 +1166,9 @@ class BraceBaseParser:
                     items.append(self.parse_expr())
                 self.need("]")
             et = items[0].ty if items else T_I64
-            return ListLit(et, items)
+            made = ListLit(et, items)
+            made.fixed = self.lang == "rust"
+            return made
         if self.lang == "cpp" and t.text == "...":
             self.pop()
             if self.peek() in BIN_PREC:
@@ -1095,7 +1177,7 @@ class BraceBaseParser:
             return self.unparsed("parameter pack")
         if t.kind == "IDENT":
             self.pop()
-            return Var(t.text)
+            return Var("super" if t.text == "base" and self.lang == "csharp" and self.peek() == "." else t.text)
         raise ValueError(f"{self.lang} line {t.line}:{t.col}: unexpected token {t.text!r}")
 
     def parse_brace_init(self) -> UIRExpr:
@@ -1122,6 +1204,7 @@ class BraceBaseParser:
 
     def parse_new_expr(self) -> UIRExpr:
         self.need("new")
+        made_of = self.peek()
         if self.lang == "csharp" and self.peek() in ("(", "{", "["):
             ty = T_ANY
             if self.peek() == "(":
@@ -1152,16 +1235,20 @@ class BraceBaseParser:
                     return lit
                 return ListLit(ty or T_I64, [])
             size = self.parse_expr()
-            rectangular = False
+            sizes = [size]
             while self.lang == "csharp" and self.take(","):
-                rectangular = True
-                if self.peek() != "]":
-                    size = Binary("*", size, self.parse_expr())
+                self.grids = True
+                sizes.append(self.parse_expr())
             self.need("]")
-            if self.peek() == "[" and self.peek(1) != "]" or rectangular:
+            while self.lang == "java" and self.peek() == "[" and self.peek(1) != "]":
+                self.pop()
+                sizes.append(self.parse_expr())
+                self.need("]")
+            if len(sizes) > 1:
+                made = grid(*sizes, ty) if len(sizes) == 2 and ty is not None and self.peek() not in ("[", "{") else None
                 while self.peek() == "[":
                     self.skip_balanced("[", "]")
-                return self.unparsed("array with more than one dimension")
+                return made or self.unparsed("array with more than two dimensions, or of something else than numbers")
             while self.take("["):
                 self.need("]")
                 ty = t_list(ty or T_I64)
@@ -1170,16 +1257,20 @@ class BraceBaseParser:
             return Intrinsic("list_zeros", [size], t_list(ty or T_I64))
         args = self.parse_arg_list() if self.peek() == "(" else []
         if self.peek() == "{":
-            if self.lang == "java":
+            if self.lang == "java" and self.tokens[self.i - 1].text != "]":
                 self.skip_balanced("{", "}")
                 return self.unparsed("anonymous class")
             # Collection initializer new List<T> { ... }
             init = self.parse_brace_init()
+            if isinstance(init, ListLit) and ty is not None and ty.kind == "list" and not args:
+                self._typed_rows(init, ty)
             if args or ty is not None and ty.kind == "struct":
                 return self.unparsed("an object initializer")
             if isinstance(init, ListLit) and ty is not None and ty.kind == "dict":
                 if not all(isinstance(x, ListLit) and len(x.items) == 2 for x in init.items):
                     return self.unparsed("the values of a map")
+                if made_of == "SortedDictionary" and ty.params and ty.params[0] == T_STR:
+                    return self.unparsed("a SortedDictionary in the order of a culture, without StringComparer.Ordinal")
                 return DictLit(*(ty.params if len(ty.params) == 2 else (T_ANY, T_ANY)), [tuple(x.items) for x in init.items])
             return init
         if ty is not None and ty.kind == "struct":
@@ -1189,9 +1280,15 @@ class BraceBaseParser:
             return Cast(made, T_STR)
         if ty is not None and ty.kind == "list":
             empty = ListLit(ty.params[0] if ty.params else T_ANY, [])
+            empty.ty = ty
             if len(args) > 1:
                 return self.unparsed("construction of a list from several values")
             return MethodCall(args[0], "new list", [empty]) if args else empty   # a copy, or a size to start with: library.py knows
+        if ty is not None and ty.kind == "dict" and self.lang == "csharp":
+            ordinal = len(args) == 1 and isinstance(args[0], FieldAccess) and args[0].field_name == "Ordinal" and getattr(args[0].receiver, "name", "") == "StringComparer"
+            if made_of == "SortedDictionary" and ty.params and ty.params[0] == T_STR and not ordinal:
+                return self.unparsed("a SortedDictionary in the order of a culture, without StringComparer.Ordinal")
+            args = [] if ordinal and ty.params and ty.params[0] == T_STR else args
         if ty is not None and ty.kind == "dict" and not args:
             return DictLit(*(ty.params if len(ty.params) == 2 else (T_ANY, T_ANY)), [])
         return self.unparsed("construction of a library type")
@@ -1243,7 +1340,15 @@ class BraceBaseParser:
         if tok == "throw":
             self.pop()
             if self.take(";"):
-                return [Throw("Exception", Lit(T_STR, "rethrow"))]
+                return [Throw("rethrow", Lit(T_STR, ""))]
+            if self.peek_kind() == "IDENT" and self.peek(1) == ";" and self._caught_names and self._caught_names[-1] == self.peek():
+                if self.lang == "cpp":
+                    return [ExprStmt(self.unparsed("a copy of the caught error thrown"))]
+                self.pop(); self.pop()
+                return [Throw("rethrow", Lit(T_STR, ""))]
+            made = self._new_error()
+            if made is not None:
+                return [*self._drain_pending(), made]
             msg = self.parse_expr()
             self.take(";")
             pre = self._drain_pending()
@@ -1414,6 +1519,17 @@ class BraceBaseParser:
         self.take(";")
         return DoWhile(body, cond)
 
+    def _pairs_loop(self, names: list[str], over: UIRExpr, body: list[UIRStmt], by_reference: bool = False) -> ForEach:
+        """A loop that takes each entry of a map apart; maps.py settles it."""
+        from universal_migrator.uir.closed import walk
+
+        if len(names) != 2 or by_reference and any(isinstance(n, (Assign, AugAssign)) and getattr(n.target, "name", None) in names for n in walk(body)):
+            over = self.unparsed("a loop over pairs")
+        whole = f"_um_pair_{self.i}"
+        parts = [Decl(name, T_ANY, MethodCall(Var(whole), part, [])) for name, part in zip(names, ("getKey", "getValue")) if name != "_"]
+        loop = ForEach(whole, T_ANY, over, [*parts, *body])
+        return loop
+
     def parse_for(self) -> list[UIRStmt]:
         self.need("for")
         self.need("(")
@@ -1422,6 +1538,17 @@ class BraceBaseParser:
         if self.lang == "java":
             self.take("final")
         ty = self.try_parse_type()
+        if ty is not None and self.lang == "cpp" and self.peek() == "[":   # for (const auto& [word, n] : counts)
+            by_reference = self.tokens[self.i - 1].text == "&" and "const" not in [t.text for t in self.tokens[saved:self.i]]
+            self.pop()
+            names = [self.pop().text]
+            while self.take(","):
+                names.append(self.pop().text)
+            self.need("]")
+            self.need(":")
+            over = self.parse_expr()
+            self.need(")")
+            return [self._pairs_loop(names, over, self.parse_stmt_or_block(), by_reference)]
         if ty is not None and self.peek_kind() == "IDENT" and self.peek(1) == ":":
             vname = self.pop().text
             self.pop()  # ':'
@@ -1534,6 +1661,52 @@ class BraceBaseParser:
                 cases[i].body = [*cases[i].body, *deepcopy(cases[i + 1].body)]
         return Switch(scrut, cases)
 
+    def declared_classes(self) -> set[str]:
+        """The names of the classes of the file, which may be used before they are declared."""
+        return {b.text for a, b in zip(self.tokens, self.tokens[1:]) if a.text in ("class", "interface", "record", "struct") and b.kind == "IDENT"}
+
+    def parse_bases(self) -> list[str]:
+        """What stands between the name of a Java or C# class and its body."""
+        bases, last = [], None
+        while self.peek() not in ("{", ";") and self.peek_kind() != "EOF":
+            if self.peek() == "where":
+                while self.peek() not in ("{", ";") and self.peek_kind() != "EOF":
+                    self.pop()
+                break
+            if self.peek() in ("<", "<<"):
+                self.skip_angles()
+            elif self.peek() == "(":
+                self.skip_balanced("(", ")")
+                last = "a class with arguments"
+            elif (tok := self.pop()).text in ("extends", "implements", ",", ":", "permits"):
+                if last:
+                    bases.append(last)
+                last = None
+                if tok.text == "permits":
+                    while self.peek() not in ("{", ";") and self.peek_kind() != "EOF":
+                        self.pop()
+            elif tok.kind == "IDENT":
+                last = tok.text
+        return [*bases, last] if last else bases
+
+    def _new_error(self) -> Throw | None:
+        """``new X("text")``, or ``X("text")`` in C++, right after ``throw``."""
+        start = self.i
+        if self.lang in ("java", "csharp") and not self.take("new") or self.lang not in ("java", "csharp", "cpp"):
+            return None
+        name = ""
+        while self.peek_kind() == "IDENT":
+            name = self.pop().text
+            if not self.take("::" if self.lang == "cpp" else "."):
+                break
+        if name and self.peek() == "(":
+            args = self.parse_arg_list()
+            if self.peek() == ";" and len(args) <= 1:
+                self.pop()
+                return Throw(name, args[0] if args else Lit(T_ANY, None))
+        self.i = start
+        return None
+
     def parse_try(self) -> TryCatch:
         self.need("try")
         res_stmts: list[UIRStmt] = []
@@ -1543,36 +1716,42 @@ class BraceBaseParser:
             self.skip_balanced("(", ")")
             res_stmts.append(ExprStmt(self.unparsed("try with resources, which closes them")))
         try_b = res_stmts + self.parse_block()
-        cvar = None
-        catch_b: list[UIRStmt] = []
+        clauses: list[tuple[list[str], str | None, list[UIRStmt]]] = []
         fin_b: list[UIRStmt] = []
-        handlers = 0
+        anything = {"java": "Throwable", "csharp": "Exception", "cpp": "exception"}.get(self.lang, "Exception")
         while self.take("catch"):
-            handlers += 1
-            if handlers == 2:
-                try_b.append(ExprStmt(self.unparsed("more than one catch")))
+            cvar, names = None, [anything]
             if self.take("("):
-                words = []
-                k = 0
-                while self.peek(k) not in (")", "") and k < 24:
-                    words.append(self.peek(k))
-                    k += 1
-                if not _ANY_ERROR & {w for w in words[:-1] or words}:
-                    try_b.append(ExprStmt(self.unparsed("catch of one kind of error")))
-                self.try_parse_type()
-                if self.peek_kind() == "IDENT":
-                    cvar = self.pop().text
+                names, words = [], []
                 while self.peek() != ")" and self.peek_kind() != "EOF":
-                    self.pop()
+                    tok = self.pop()
+                    if tok.text in ("final", "const", "&"):
+                        continue
+                    if tok.text in ("::", ".") and words:
+                        words[-1:] = []
+                    elif tok.text == "|":
+                        names.append(words.pop() if words else "?")
+                    elif tok.text == "...":
+                        words.append(anything)
+                    elif tok.kind == "IDENT":
+                        words.append(tok.text)
+                    else:
+                        words += ["?", "?", "?"]   # *, <> and the like
                 self.need(")")
+                if len(words) == 2:
+                    cvar = words.pop()
+                names += words if len(words) == 1 else ["?"]
             if self.lang == "csharp" and self.take("when"):
                 try_b.append(ExprStmt(self.unparsed("catch with a condition")))
                 while self.peek() != "{" and self.peek_kind() != "EOF":
                     self.pop()
-            catch_b = self.parse_block()
+            self._caught_names.append(cvar)
+            clauses.append((names, cvar, self.parse_block()))
+            self._caught_names.pop()
         if self.take("finally"):
             fin_b = self.parse_block()
-        return TryCatch(try_b, cvar, None, catch_b, fin_b)
+        self._tries += 1
+        return caught(try_b, clauses, fin_b, self._tries)
 
     def parse_decl_or_expr_stmt(self, consume_semi: bool = True) -> list[UIRStmt]:
         saved = self.i
@@ -1672,9 +1851,13 @@ class BraceBaseParser:
                         self.need(")")
                         if vty.kind == "struct":
                             init = NewStruct(vty.name, given)
+                        elif vty.kind == "list" and vty.params and vty.params[0].kind == "list":
+                            row = given[1] if len(given) == 2 else None
+                            of = vty.params[0].params
+                            init = (grid(given[0], row.args[0], of[0], row.args[1]) if isinstance(row, Intrinsic) and row.name == "list_fill" and of else None
+                                    ) or self.unparsed(f"the value of {name}")
                         elif vty.kind == "list" and len(given) <= 2 and vty.params:
-                            zero = Lit(vty.params[0], {"f64": 0.0, "bool": False, "str": ""}.get(vty.params[0].kind, 0))
-                            init = Intrinsic("list_fill", [given[0], given[1] if len(given) == 2 else zero], vty)
+                            init = self._filled(given, vty)
                         elif len(given) == 1 and vty.is_numeric:
                             init = given[0]
                         else:
@@ -1688,6 +1871,8 @@ class BraceBaseParser:
                     else:
                         init = None
                     init = self._whole_array(init, sizes, vty)
+                    if init is None and vty == T_STR and self.lang == "cpp":
+                        init = Lit(T_STR, "")   # std::string starts out empty, each time round a loop
                     decls.append(Decl(name, vty, init, is_const=is_const))
                     decls[-1].is_reference = by_name
                     decls[-1].points = points and vty.kind == "struct"
@@ -1737,6 +1922,8 @@ class BraceBaseParser:
                     self.i = saved_cast
                     break
         lhs = self.parse_postfix(allow_inc=False)
+        if self.lang == "c" and has_deref and isinstance(lhs, Var):
+            lhs.deref = True
         pre_stmts: list[UIRStmt] = []
         if pre_inc_lhs is not None:
             pre_stmts.append(AugAssign(lhs, pre_inc_lhs, Lit(T_I64, 1)))

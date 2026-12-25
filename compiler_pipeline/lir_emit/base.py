@@ -51,6 +51,8 @@ CANONICAL_INTRINSICS: frozenset[str] = frozenset({
     # CLI / IO
     "cli_argc", "cli_arg", "cli_exit",
     "file_read", "file_write", "file_exists", "file_size", "stdin_read",
+    # Errors in C and Rust, see ``uir.error_flags``
+    "error_set", "error_is", "error_kind", "error_text", "error_clear", "error_stop", "zero_value",
 })
 
 
@@ -69,6 +71,12 @@ def emit_c_style_char_intrinsic(name: str, arg: str) -> str | None:
     if name == "char_to_upper":
         return f"((({arg}) >= 97 && ({arg}) <= 122) ? (({arg}) - 32) : ({arg}))"
     return None
+
+
+_PYTHON_CALLS = frozenset({
+    "abs", "all", "any", "bool", "bytearray", "bytes", "chr", "dict", "divmod", "enumerate", "float", "format", "int", "isinstance", "iter", "len", "list", "map", "max", "min", "next",
+    "open", "ord", "pow", "print", "range", "repr", "reversed", "round", "set", "sorted", "str", "sum", "tuple", "type", "zip", "math", "sys", "re",
+})
 
 
 class BaseUIREmitter:
@@ -91,7 +99,7 @@ class BaseUIREmitter:
                 if item.name.startswith(("math.", "Math.")):
                     external.append(item)
                 continue
-            for field in ("name", "var", "index_var", "catch_var", "field_name"):
+            for field in ("name", "var", "index_var", "catch_var", "kind_var", "field_name"):
                 if value := getattr(item, field, None):
                     names.add(value)
         # A module can be emitted for several targets. Retain source binding
@@ -104,6 +112,15 @@ class BaseUIREmitter:
         taken = {"_um_math"} if self.LANG == "python" else {"java", "Math"} if self.LANG == "java" else set()
         if include_main and mod.main_body and self.LANG in ("python", "c", "rust", "cpp"):
             taken.add("main")
+        if self.LANG == "python" and mod.source_lang != "python":   # a variable named len would hide what the written code calls
+            from universal_migrator.uir.closed import walk
+            from universal_migrator.uir.nodes import Decl, ForEach, ForRange, UIRFunc
+
+            parts = [mod.functions, mod.structs, mod.main_body]
+            own = {c.name for c in mod.constants} | {f.name for f in mod.functions}
+            for n in walk(parts):
+                own |= {n.name} if isinstance(n, Decl) else {n.var} if isinstance(n, (ForEach, ForRange)) else {p.name for p in n.params} if isinstance(n, UIRFunc) else set()
+            taken |= own & _PYTHON_CALLS
         # Allocate escaped keywords first to retain stable spellings for old clients.
         for name in sorted(names, key=lambda n: (safe_ident(n, self.LANG) == n, n)):
             base = self.id(name)
@@ -115,6 +132,21 @@ class BaseUIREmitter:
                 i += 1
             taken.add(candidate)
             self._identifiers[name] = candidate
+
+    @staticmethod
+    def uses(mod, prefix: str) -> bool:
+        """Whether a program calls an intrinsic of this family."""
+        from universal_migrator.uir.closed import walk
+        from universal_migrator.uir.nodes import Intrinsic
+        return any(isinstance(n, Intrinsic) and n.name.startswith(prefix) for n in walk([mod.structs, mod.functions, mod.main_body]))
+
+    @staticmethod
+    def typed_errors(mod) -> bool:
+        """Whether errors carry the name of their class, see ``universal_migrator.uir.classes``."""
+        from universal_migrator.uir.closed import walk
+        from universal_migrator.uir.nodes import Throw, TryCatch
+        return any(isinstance(n, Throw) and n.exc_type.startswith("um:") or isinstance(n, TryCatch) and n.kind_var
+                   for n in walk([mod.structs, mod.functions, mod.main_body]))
 
     def id(self, name: str) -> str:
         return getattr(self, "_identifiers", {}).get(name) or safe_ident(name, self.LANG)
@@ -232,12 +264,18 @@ class BaseUIREmitter:
             return f"{pad}{self._unused(st.expr)};"
         return None
 
-    def _emit_brace_try_catch(self, st, indent: int, catch_var_fmt: str) -> list[str]:
+    def _emit_brace_try_catch(self, st, indent: int, catch_var_fmt: str, kind_fmt: str = "") -> list[str]:
         pad = "    " * indent
-        out = [f"{pad}try {{", *self.stmts(st.try_body, indent + 1), f"{pad}}} catch (Exception _um_e) {{"]
+        out = [f"{pad}try {{", *self.stmts(st.try_body, indent + 1)]
+        self._caught = getattr(self, "_caught", [])
+        self._caught.append(f"_um_e{len(self._caught) or ''}")
+        out.append(f"{pad}}} catch (Exception {self._caught[-1]}) {{")
         if st.catch_var:
-            out.append(f"{pad}    {catch_var_fmt.format(var=self.id(st.catch_var))}")
+            out.append(f"{pad}    {catch_var_fmt.format(var=self.id(st.catch_var)).replace('_um_e.', self._caught[-1] + '.')}")
+        if st.kind_var:
+            out.append(f"{pad}    " + kind_fmt.format(var=self.id(st.kind_var), e=self._caught[-1]))
         out.extend(self.stmts(st.catch_body, indent + 1))
+        self._caught.pop()
         if st.finally_body:
             out.append(f"{pad}}} finally {{")
             out.extend(self.stmts(st.finally_body, indent + 1))

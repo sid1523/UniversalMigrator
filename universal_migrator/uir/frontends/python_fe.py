@@ -6,6 +6,7 @@ import builtins
 import math
 from dataclasses import dataclass
 
+from universal_migrator.uir.classes import caught, is_error
 from universal_migrator.uir.frontends.comprehensions import expand
 from universal_migrator.uir.binding import compatible, recover
 from universal_migrator.uir.math_ops import PYTHON_MATH
@@ -187,6 +188,7 @@ class PythonFrontend:
         self._loop_flags: list[str | None] = []
         self._reserved: set[str] = set()
         self.struct_names: set[str] = set()
+        self.own_get = False   # whether a class has a method ``get``, which a map has too
         self.tmp_counter = 0
         self.declared_stack: list[set[str]] = []
         self.uses_cli = False
@@ -214,6 +216,24 @@ class PythonFrontend:
     def _reject(self, node: ast.AST, reason: str = ""):
         location = f"{self.module_name}:{node.lineno}:{node.col_offset + 1}"
         raise ValueError(f"{location}: unsupported Python {type(node).__name__} {reason}".rstrip())
+
+    def _needs_one_record(self) -> bool:
+        """Whether some class asks for more than the targets do by themselves, see ``classes``."""
+        classes = [n for n in self.tree.body if isinstance(n, ast.ClassDef)]
+        names = {c.name for c in classes}
+        for cls in classes:
+            bases = [b.id for b in cls.bases if isinstance(b, ast.Name) and b.id in names]
+            if len(bases) > 1:
+                return True
+            if any(isinstance(n, ast.Attribute) and n.attr != "__init__" and isinstance(n.value, ast.Call)
+                   and isinstance(n.value.func, ast.Name) and n.value.func.id == "super" for n in ast.walk(cls)):
+                return True
+            if bases:
+                try:
+                    self._check_base_constructor(cls, bases[0])
+                except ValueError:
+                    return True
+        return False
 
     def _check_base_constructor(self, node: ast.ClassDef, base: str) -> None:
         """The targets run the constructor of the base class first and without arguments, so nothing else can be kept."""
@@ -293,10 +313,12 @@ class PythonFrontend:
         has_script = any(isinstance(n, (ast.If, ast.For, ast.While, ast.AugAssign)) or (
             isinstance(n, ast.Expr) and not isinstance(n.value, ast.Constant)) for n in self.tree.body)
         self._collect_properties()
+        self.flat = not self.linked and self._needs_one_record()
         # First pass: collect class names, function param metadata, and imports
         for node in self.tree.body:
             if isinstance(node, ast.ClassDef):
                 self.struct_names.add(node.name)
+                self.own_get |= any(isinstance(m, ast.FunctionDef) and m.name == "get" for m in node.body)
                 for item in node.body:
                     if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == "__init__":
                         self.func_params[node.name] = _Signature.collect(item.args, skip_self=True)
@@ -415,16 +437,18 @@ class PythonFrontend:
         )
 
     def _class(self, node: ast.ClassDef) -> UIRStruct | None:
-        # Skip exception-only subclasses (pass-only)
-        base = None
+        base, bases = None, []
         for b in node.bases:
             if isinstance(b, ast.Name):
-                if b.id in ("Exception", "ValueError", "RuntimeError", "TypeError", "KeyError", "IndexError"):
+                if self.linked and b.id in ("Exception", "ValueError", "RuntimeError", "TypeError", "KeyError", "IndexError"):
                     self.struct_names.discard(node.name)
                     return None
+                bases.append(b.id)
                 if b.id in self.struct_names:
                     base = b.id
-        if base is not None:
+            elif isinstance(b, ast.Attribute) and b.attr == "ABC":
+                bases.append("ABC")
+        if base is not None and not self.flat:
             self._check_base_constructor(node, base)
         fields: dict[str, UIRField] = {}
         constants: list[UIRConst] = []
@@ -481,7 +505,9 @@ class PythonFrontend:
             methods=methods,
             static_methods=static_methods,
             constants=constants,
-            base=base,
+            base=None if self.flat else base,
+            bases=[b for b in bases if b not in ("ABC", "object", "Protocol")],
+            flat=self.flat,
         )
 
     @staticmethod
@@ -729,8 +755,26 @@ class PythonFrontend:
                 return [Decl(flag, T_BOOL, Lit(T_BOOL, True)), *loop, If(Var(flag, T_BOOL), self._stmts(node.orelse))]
             return loop
         if isinstance(node, ast.Try):
-            if node.orelse or len(node.handlers) != 1:
-                self._reject(node, "only a single except without else is supported")
+            if node.orelse:
+                self._reject(node, "except with else")
+            known = {n.name for n in self.tree.body if isinstance(n, ast.ClassDef)}
+            clauses, plain = [], len(node.handlers) == 1
+            for handler in node.handlers:
+                kinds = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+                plain = plain and not handler.name and (kinds == [None] or isinstance(kinds[0], ast.Name) and len(kinds) == 1
+                                                        and kinds[0].id in ("IndexError", "ValueError", "ZeroDivisionError"))
+                clauses.append((["Exception" if k is None else k.id if isinstance(k, ast.Name) else "?" for k in kinds], handler.name, handler))
+            if not node.handlers:
+                self._reject(node, "try without except")
+            if not plain and not self.linked and all(
+                    k in known or is_error("python", k) and k not in self._user_bindings and not self._is_declared(k) for c in clauses for k in c[0]):
+                body, made = self._stmts(node.body), []
+                for kinds, name, handler in clauses:
+                    made.append((kinds, name, self._stmts(handler.body)))
+                self._tries = getattr(self, "_tries", 0) + 1
+                return [caught(body, made, self._stmts(node.finalbody), self._tries)]
+            if len(node.handlers) != 1:
+                self._reject(node, "handlers for these errors")
             handler = node.handlers[0]
             exc = None
             if handler.type is not None:
@@ -742,6 +786,11 @@ class PythonFrontend:
             return [TryCatch(self._stmts(node.body), handler.name, exc,
                              self._stmts(handler.body), self._stmts(node.finalbody))]
         if isinstance(node, ast.Raise):
+            if node.exc is None and not node.cause:
+                return [Throw("rethrow", Lit(T_STR, ""))]
+            if isinstance(node.exc, ast.Name) and not node.cause and not self._is_declared(node.exc.id) and (
+                    node.exc.id in self.struct_names or is_error("python", node.exc.id)):
+                return [Throw(node.exc.id, Lit(T_STR, ""))]
             if (not isinstance(node.exc, ast.Call) or not isinstance(node.exc.func, ast.Name)
                     or node.cause or len(node.exc.args) > 1 or node.exc.keywords):
                 self._reject(node)
@@ -851,7 +900,12 @@ class PythonFrontend:
             if step is not None:
                 if isinstance(step, Unary) and step.op == "-" and isinstance(step.operand, Lit):
                     step = Lit(T_I64, -step.operand.value)
-                if not isinstance(step, Lit) or not isinstance(step.value, int) or not step.value:
+                if not isinstance(step, Lit):   # the number of rounds is worked out first
+                    step, var = once(step), self._tmp("i")
+                    rounds = Call("_um_rounds", [start, stop, step], T_I64)
+                    body.insert(0, Assign(Var(node.target.id, T_I64), Binary("+", start, Binary("*", Var(var, T_I64), step, T_I64), T_I64)))
+                    return [*prefix, ForRange(var, T_I64, Lit(T_I64, 0), rounds, None, body)]
+                if not isinstance(step.value, int) or not step.value:
                     self._reject(node, "range step must be a nonzero integer literal")
             var = self._tmp("i")
             body.insert(0, Assign(Var(node.target.id, T_I64), Var(var, T_I64)))
@@ -1211,7 +1265,14 @@ class PythonFrontend:
 
         if isinstance(node.func, ast.Attribute):
             meth = node.func.attr
+            above = node.func.value
+            if isinstance(above, ast.Call) and isinstance(above.func, ast.Name) and above.func.id == "super" and not self._is_declared("super") and not self.linked:
+                if above.args or node.keywords:
+                    self._reject(node, "super with arguments")
+                return Call("super", args) if meth == "__init__" else MethodCall(Var("super"), meth, args)
             if meth == "__init__":
+                if self.flat:
+                    self._reject(node, "a constructor called by the name of its class")
                 return Lit(T_ANY, None)
             # Module calls: math.sqrt, sys.exit, os.path.getsize
             recv_node = node.func.value
@@ -1334,7 +1395,7 @@ class PythonFrontend:
                 return Intrinsic("str_format", [recv, *args, *(self._expr(kw.value) for kw in node.keywords if kw.arg is not None)], T_STR)
             if meth == "partition" and len(args) == 1 and recv.ty in (T_STR, T_ANY):
                 return Intrinsic("str_partition", [recv, args[0]], t_tuple(T_STR, T_STR, T_STR))
-            if meth == "get" and len(args) in (1, 2):
+            if meth == "get" and len(args) in (1, 2) and not self.own_get:
                 if len(args) == 2:
                     return Intrinsic("dict_get_or", [recv, args[0], args[1]])
                 return Intrinsic("dict_get", [recv, args[0]])

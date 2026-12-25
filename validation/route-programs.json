@@ -1,0 +1,221 @@
+{
+ "small": {
+  "incr_16": [
+   "c",
+   "#include <stdio.h>\n#include <string.h>\nvoid up(int *n) { (*n)++; *n += 2; } void swap(int *a, int *b) { int t = *a; *a = *b; *b = t; }\nint main(void) { int n = 1; up(&n); up(&n); printf(\"%d\\n\", n); int a = 3, b = 8; swap(&a, &b); printf(\"%d %d\\n\", a, b); return 0; }\n"
+  ],
+  "onward_16": [
+   "c",
+   "#include <stdio.h>\n#include <string.h>\nvoid up(int *n) { *n = *n * 2; } void two(int *p, int k) { for (int i = 0; i < k; i++) up(p); if (*p > 7) *p = 7; } void divide(int a, int b, int *q, int *r) { *q = a / b; *r = a % b; }\nint main(void) { int n = 1, m = 5; two(&n, 3); printf(\"%d\\n\", n); int q, r; divide(17, 5, &q, &r); printf(\"%d %d %d\\n\", q, r, m); return 0; }\n"
+  ],
+  "elem_16": [
+   "c",
+   "#include <stdio.h>\n#include <string.h>\ntypedef struct { int x; } P; void up(int *n) { (*n)++; } void swap(int *a, int *b) { int t = *a; *a = *b; *b = t; }\nint main(void) { int v[3] = {3, 1, 2}; swap(&v[0], &v[2]); up(&v[1]); printf(\"%d %d %d\\n\", v[0], v[1], v[2]); P p = {4}; up(&p.x); printf(\"%d\\n\", p.x); return 0; }\n"
+  ],
+  "arrp_16": [
+   "c",
+   "#include <stdio.h>\n#include <string.h>\nint sum(int *v, int n) { int s = 0; for (int i = 0; i < n; i++) s += v[i]; return s; }\nint main(void) { int v[3] = {1, 2, 3}; printf(\"%d\\n\", sum(v, 3)); int k = 4; printf(\"%d\\n\", sum(&k, 1)); return 0; }\n"
+  ],
+  "ret_16": [
+   "c",
+   "#include <stdio.h>\n#include <string.h>\nint next(int *n) { *n += 1; return *n; }\nint main(void) { int n = 0; int k = next(&n); k += next(&n); printf(\"%d %d\\n\", n, k); while (next(&n) < 5) printf(\".\"); printf(\"%d\\n\", n); return 0; }\n"
+  ],
+  "cref_16": [
+   "cpp",
+   "#include <iostream>\n#include <vector>\n#include <string>\nvoid f(int& n, std::string& s) { n += 4; s += \"b\"; if (n > 5) { s = s + \"!\"; } } void g(int& a, int& b) { int t = a; a = b; b = t; }\nint main() { int n = 1; std::string s = \"a\"; f(n, s); std::cout << n << s << \"\\n\"; std::vector<int> v{5, 6, 7}; g(v[0], v[2]); std::cout << v[0] << v[2] << \"\\n\"; f(v[1], s); std::cout << v[1] << s << \"\\n\"; }\n"
+  ],
+  "cparam_16": [
+   "cpp",
+   "#include <iostream>\n#include <vector>\n#include <string>\nvoid f(int& n) { n *= 2; } int h(int k) { f(k); f(k); return k; } struct C { int n = 0; void add(int k) { bump(n, k); } static void bump(int& a, int b) { a += b; } };\nint main() { std::cout << h(3) << \"\\n\"; C c; c.add(4); c.add(5); std::cout << c.n << \"\\n\"; }\n"
+  ],
+  "rref_16": [
+   "rust",
+   "fn inc(n: &mut i32) { *n += 1; } fn say(s: &mut String, k: usize) { for i in 0..k { s.push_str(&i.to_string()); } if k > 1 { s.push('x'); } }\nfn main() { let mut n = 1; inc(&mut n); inc(&mut n); println!(\"{}\", n); let mut s = String::new(); say(&mut s, 3); println!(\"{}\", s); let mut v = vec![1, 2]; inc(&mut v[1]); println!(\"{}\", v[1]); let (mut a, mut b) = (1, 2); std::mem::swap(&mut a, &mut b); println!(\"{}{}\", a, b); }\n"
+  ],
+  "rref2_16": [
+   "rust",
+   "fn inc(n: &mut i32) { *n += 1; } fn say(s: &mut String, k: usize) { for i in 0..k { s.push_str(&i.to_string()); } if k > 1 { s.push('x'); } }\nfn main() { let mut n = 1; inc(&mut n); println!(\"{}\", n); let mut s = String::new(); say(&mut s, 3); println!(\"{}\", s); }\n"
+  ],
+  "prec_16": [
+   "rust",
+   "\nfn main() { let n = 6u64; if n & 1 == 0 { println!(\"even\"); } println!(\"{} {}\", n | 1 == 7, (n ^ 2) & 4 != 0); let k = 1 << 2 | 1; println!(\"{}\", k); }\n"
+  ],
+  "cglob_17": [
+   "c",
+   "#include <stdio.h>\n#include <stdint.h>\nstatic int count; int hits = 3; void tick(void) { count++; hits += 2; } int all(void) { tick(); return count + hits; } int main(void) { tick(); int k = all(); printf(\"%d %d %d\\n\", k, count, hits); return 0; }"
+  ],
+  "ctab_17": [
+   "c",
+   "#include <stdio.h>\n#include <stdint.h>\nstatic uint32_t table[256]; static void init(void) { for (uint32_t i = 0; i < 256; i++) { uint32_t c = i; for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1; table[i] = c; } } static uint32_t crc(const char *s, int n) { uint32_t c = 0xFFFFFFFFu; for (int i = 0; i < n; i++) c = table[(c ^ (uint32_t)s[i]) & 0xFF] ^ (c >> 8); return c ^ 0xFFFFFFFFu; } int main(void) { init(); printf(\"%u\\n\", crc(\"hello\", 5)); return 0; }"
+  ],
+  "cmulti_17": [
+   "c",
+   "#include <stdio.h>\n#include <stdint.h>\nstatic const int days[] = {31, 28, 31}; int a = 1, b, grid[2][3]; double f = 1.5; int sum(int n) { int s = 0; for (int i = 0; i < n; i++) s += days[i]; grid[1][2] = s; b = s + a; return s; } int main(void) { printf(\"%d \", sum(3)); printf(\"%d %d %.1f\\n\", b, grid[1][2], f); return 0; }"
+  ],
+  "cstruct_17": [
+   "c",
+   "#include <stdio.h>\n#include <stdint.h>\ntypedef struct { int x; int y; } P; P home = {1, 2}; void go(int d) { home.x += d; } int main(void) { go(4); go(5); printf(\"%d %d\\n\", home.x, home.y); return 0; }"
+  ],
+  "cpp_17": [
+   "cpp",
+   "#include <iostream>\n#include <vector>\n#include <string>\n#include <map>\nstd::vector<int> g = {1, 2}; std::map<std::string, int> seen; std::string log_; int n = 0; std::vector<int> get() { return g; } void note(const std::string& s) { seen[s]++; log_ += s; n++; g.push_back(n); } int main() { std::vector<int> b = get(); b.push_back(3); note(\"a\"); note(\"b\"); note(\"a\"); std::cout << g.size() << b.size() << seen[\"a\"] << log_ << n << \"\\n\"; }"
+  ],
+  "cppm_17": [
+   "cpp",
+   "#include <iostream>\n#include <vector>\n#include <string>\n#include <map>\nint made = 0; const int LIM = 5; std::vector<int> all_; struct A { int v; void keep(int k) { v += k; made += k; all_.push_back(v); } }; int main() { A a{1}; a.keep(2); a.keep(LIM); std::cout << made << all_.size() << all_[1] << \"\\n\"; }"
+  ],
+  "rs_17": [
+   "rust",
+   "const DAYS: [i32; 3] = [31, 28, 31]; static NAMES: [&str; 2] = [\"a\", \"b\"]; const N: usize = 3; fn total(n: usize) -> i32 { let mut s = 0; for i in 0..n { s += DAYS[i]; } s } fn main() { println!(\"{} {} {}\", total(N), NAMES[1], DAYS.len()); }"
+  ],
+  "shadow_17": [
+   "c",
+   "#include <stdio.h>\n#include <stdint.h>\nint n = 5; int f(int n) { return n * 2; } int g(void) { int n = 7; return n; } void up(void) { n++; } int main(void) { up(); printf(\"%d %d %d\\n\", f(3), g(), n); return 0; }"
+  ],
+  "reset_17": [
+   "cpp",
+   "#include <iostream>\n#include <vector>\n#include <string>\n#include <map>\nvoid reset(std::vector<int>& a, int k) { a = std::vector<int>{7, k}; if (k > 3) { std::vector<int> t = a; t.push_back(1); a = t; } } int main() { std::vector<int> v{1, 2, 3}; reset(v, 2); std::cout << v[0] << v.size(); reset(v, 9); std::cout << v[1] << v.size() << \"\\n\"; }"
+  ],
+  "jdeque_18": [
+   "java",
+   "import java.util.*;\nclass Main {  public static void main(String[] args) { Deque<Integer> q = new ArrayDeque<>(); q.add(1); q.offer(2); q.addLast(3); q.push(0); System.out.println(q.poll() + \" \" + q.peek() + \" \" + q.peekLast() + \" \" + q.size()); while (!q.isEmpty()) System.out.println(q.removeFirst()); } }\n"
+  ],
+  "jstack_18": [
+   "java",
+   "import java.util.*;\nclass Main {  public static void main(String[] args) { Stack<String> s = new Stack<>(); s.push(\"a\"); s.push(\"b\"); System.out.println(s.peek() + s.size()); String t = s.pop(); System.out.println(t + s.pop() + s.isEmpty()); } }\n"
+  ],
+  "jqobj_18": [
+   "java",
+   "import java.util.*;\nclass Main { static class P { final int x; P(int x) { this.x = x; } } public static void main(String[] args) { Queue<P> q = new LinkedList<>(); q.add(new P(1)); q.add(new P(2)); while (!q.isEmpty()) { P p = q.poll(); System.out.println(p.x); if (p.x == 2) q.add(new P(3)); } } }\n"
+  ],
+  "jlist_18": [
+   "java",
+   "import java.util.*;\nclass Main {  public static void main(String[] args) { List<String> v = new ArrayList<>(); v.add(\"a\"); v.add(\"c\"); v.add(1, \"b\"); v.remove(0); System.out.println(v.get(0) + v.get(1) + v.size()); int[] a = {5, 2, 9}; Arrays.sort(a); System.out.println(Arrays.toString(a)); Arrays.fill(a, -1); System.out.println(a[0] + a[2]); List<Integer> n = new ArrayList<>(List.of(4, 8, 6)); System.out.println(Collections.max(n) + \" \" + Collections.min(n)); } }\n"
+  ],
+  "csq_18": [
+   "csharp",
+   "using System; using System.Linq; using System.Collections.Generic;\nclass App {  static void Main() { var q = new Queue<int>(); q.Enqueue(4); q.Enqueue(5); Console.WriteLine(q.Peek()); int k = q.Dequeue(); Console.WriteLine(k + \" \" + q.Count); var s = new Stack<string>(); s.Push(\"x\"); s.Push(\"y\"); Console.WriteLine(s.Pop() + s.Peek()); var v = new List<int> { 3, 1, 2 }; v.RemoveAt(0); v.Insert(1, 9); Console.WriteLine(v[0] + \" \" + v[1] + \" \" + v[2] + \" \" + v.Sum() + \" \" + v.Max() + \" \" + v.Min()); } }\n"
+  ],
+  "cppv_18": [
+   "cpp",
+   "#include <iostream>\n#include <vector>\n#include <string>\n#include <deque>\n#include <queue>\n#include <stack>\n#include <numeric>\n#include <algorithm>\n\nint main() { std::vector<int> v{5, 1, 4}; v.erase(v.begin() + 1); v.insert(v.begin(), 7); v.insert(v.end(), 8); std::vector<int> q(v); std::reverse(q.begin(), q.end()); std::cout << q[0] << q[3] << v[0] << \"\\n\"; std::cout << std::accumulate(v.begin(), v.end(), 0) << *std::max_element(v.begin(), v.end()) << *std::min_element(q.begin(), q.end()) << \"\\n\"; std::sort(q.begin(), q.end()); std::vector<int> w(q.begin(), q.end()); w.push_back(1); std::cout << w[0] << w.size() << q.size() << \"\\n\"; std::fill(w.begin(), w.end(), 3); std::cout << w[4] << \"\\n\"; }\n"
+  ],
+  "cppq_18": [
+   "cpp",
+   "#include <iostream>\n#include <vector>\n#include <string>\n#include <deque>\n#include <queue>\n#include <stack>\n#include <numeric>\n#include <algorithm>\n\nint main() { std::queue<int> q; q.push(1); q.push(2); std::cout << q.front() << q.size(); q.pop(); std::cout << q.front() << q.empty() << \"\\n\"; std::stack<std::string> s; s.push(\"a\"); s.push(\"b\"); std::cout << s.top(); s.pop(); std::cout << s.top() << \"\\n\"; std::deque<int> d; d.push_back(2); d.push_front(1); std::cout << d.front() << d.back(); d.pop_front(); std::cout << d.size() << \"\\n\"; }\n"
+  ],
+  "cppobj_18": [
+   "cpp",
+   "#include <iostream>\n#include <vector>\n#include <string>\n#include <deque>\n#include <queue>\n#include <stack>\n#include <numeric>\n#include <algorithm>\nstruct J { std::string name; int n; };\nint main() { std::vector<J> v; v.push_back({\"a\", 1}); v.push_back({\"b\", 2}); v.erase(v.begin()); J j = v[0]; v.erase(v.begin()); std::cout << j.name << v.size() << \"\\n\"; }\n"
+  ],
+  "rsv_18": [
+   "rust",
+   "use std::collections::VecDeque;\n\nfn main() { let mut v = vec![3, 1, 2]; v.insert(1, 9); let x = v.remove(0); println!(\"{} {} {}\", x, v[0], v.len()); let mut q: VecDeque<i32> = VecDeque::new(); q.push_back(1); q.push_front(0); println!(\"{} {}\", q[0], q.len()); }\n"
+  ],
+  "tsq_18": [
+   "typescript",
+   "const q: number[] = [1, 2]; q.push(3); const a = q.shift(); q.unshift(7); console.log(q.length, q[0]);\n"
+  ],
+  "iflet_19": [
+   "rust",
+   "use std::collections::{HashMap, VecDeque};\n\nfn main() { let mut m: HashMap<String, i32> = HashMap::new(); m.insert(\"a\".to_string(), 4); if let Some(v) = m.get(\"a\") { println!(\"{}\", v); } else { println!(\"no\"); } if let Some(v) = m.get(\"b\") { println!(\"{}\", v); } else { println!(\"no\"); } if let Some(v) = m.get_mut(\"a\") { *v += 5; } match m.get(\"a\") { Some(&n) if n > 8 => println!(\"big {}\", n), Some(n) => println!(\"{}\", n), None => println!(\"none\"), } }\n"
+  ],
+  "whilelet_19": [
+   "rust",
+   "use std::collections::{HashMap, VecDeque};\n\nfn main() { let mut s = vec![1, 2, 3]; while let Some(x) = s.pop() { println!(\"{}\", x); if x == 2 { s.push(10); } if x == 10 { continue; } } let mut q: VecDeque<i32> = VecDeque::new(); q.push_back(4); q.push_back(5); while let Some(k) = q.pop_front() { println!(\"{} {}\", k, q.len()); if k == 4 { q.push_back(6); } } println!(\"{}\", s.is_empty()); }\n"
+  ],
+  "optfn_19": [
+   "rust",
+   "use std::collections::{HashMap, VecDeque};\nfn find(v: &[i32], x: i32) -> Option<usize> { for i in 0..v.len() { if v[i] == x { return Some(i); } } None }\nfn half(n: i32) -> Option<i32> { if n % 2 == 0 { Some(n / 2) } else { None } }\nfn main() { println!(\"{:?}\", 1); if let Some(i) = find(&[4, 5, 6], 5) { println!(\"at {}\", i); } let r = find(&[4], 9); println!(\"{} {}\", r.is_none(), r.unwrap_or(77)); match half(7) { Some(h) => println!(\"{}\", h), None => println!(\"odd\"), } println!(\"{}\", half(8).unwrap()); }\n"
+  ],
+  "optfield_19": [
+   "rust",
+   "use std::collections::{HashMap, VecDeque};\nstruct Cfg { name: Option<String>, size: Option<u32> }\nfn main() { let mut c = Cfg { name: None, size: Some(3) }; if c.name.is_none() { c.name = Some(String::from(\"x\")); } if let Some(n) = &c.name { println!(\"{}\", n); } if let Some(s) = c.size { println!(\"{}\", s + 1); } c.size = None; println!(\"{}\", c.size.is_some()); }\n"
+  ],
+  "optget_19": [
+   "rust",
+   "use std::collections::{HashMap, VecDeque};\nstruct St { m: HashMap<i32, i32>, v: Vec<i32> } impl St { fn get(&self, k: i32) -> Option<i32> { self.m.get(&k).copied() } fn at(&self, i: usize) -> Option<i32> { self.v.get(i).copied() } }\nfn main() { let s = St { m: HashMap::from([(1, 5)]), v: vec![7, 8] }; println!(\"{} {}\", s.get(1).unwrap_or(0), s.get(2).unwrap_or(-1)); println!(\"{}\", s.at(1).unwrap()); }\n"
+  ],
+  "tuples_19": [
+   "rust",
+   "use std::collections::{HashMap, VecDeque};\n\nfn main() { for (name, n) in [(\"a\", 4), (\"b\", 20)] { println!(\"{} {}\", name, n); } }\n"
+  ],
+  "unwrapnone_19": [
+   "rust",
+   "use std::collections::{HashMap, VecDeque};\n\nfn main() { println!(\"x\"); let r: Option<i32> = None; println!(\"{}\", r.unwrap()); }\n"
+  ],
+  "minkey_20": [
+   "python",
+   "\ndef main() -> None:\n    xs: list[str] = [\"ccc\", \"a\", \"bb\", \"d\"]\n    print(min(xs, key=len), max(xs, key=lambda w: len(w)))\n    d: dict[str, int] = {\"x\": 3, \"y\": 1}\n    print(min(d, key=lambda k: d[k]))\n\nmain()\n"
+  ],
+  "sorted_20": [
+   "python",
+   "\ndef main() -> None:\n    xs: list[str] = [\"ccc\", \"a\", \"bb\", \"d\", \"ee\"]\n    for w in sorted(xs, key=lambda w: (-len(w), w)):\n        print(w)\n    print(sorted([3, 1, 2], reverse=True)[0])\n    n: int = 2\n    print(sorted([5, 4, 7, 2], key=lambda v: v % n)[1])\n\nmain()\n"
+  ],
+  "objs_20": [
+   "python",
+   "class P:\n    def __init__(self, name: str, n: int):\n        self.name = name\n        self.n = n\n\ndef main() -> None:\n    ps: list[P] = [P(\"a\", 3), P(\"b\", 1), P(\"c\", 2)]\n    best = max(ps, key=lambda p: p.n)\n    print(best.name)\n    for p in sorted(ps, key=lambda p: p.n):\n        print(p.name)\n\nmain()\n"
+  ],
+  "sq_21": [
+   "c",
+   "#include <stdio.h>\n#include <string.h>\nstatic void squeeze(char *s, char c) {\n    int j = 0;\n    for (int i = 0; s[i] != '\\0'; i++)\n        if (s[i] != c) s[j++] = s[i];\n    s[j] = '\\0';\n}\nint main(void) {\n    char buf[64];\n    strcpy(buf, \"banana\");\n    squeeze(buf, 'a');\n    printf(\"[%s]\\n\", buf);\n    return 0;\n}\n"
+  ],
+  "chain_21": [
+   "c",
+   "#include <stdio.h>\n#include <string.h>\nstatic void put(char *s,int i,int v){s[i]=v;}\nstatic void both(char *s,int n){for(int i=0;i<n;i++)put(s,i,'a'+i);s[n]=0;}\nint main(void){char b[16];both(b,5);printf(\"%s %zu\\n\",b,strlen(b));put(b,1,200);printf(\"%d\\n\",b[1]);return 0;}"
+  ],
+  "ret_21": [
+   "c",
+   "#include <stdio.h>\n#include <string.h>\nstatic char *up(char *s){s[0]='X';return s;}\nint main(void){char b[16]=\"abc\";up(b);printf(\"%s\\n\",b);return 0;}"
+  ],
+  "cpy_21": [
+   "c",
+   "#include <stdio.h>\n#include <string.h>\nstatic void name(char *out,const char *a){strcpy(out,a);strcat(out,\"!\");}\nint main(void){char b[16];name(b,\"hey\");printf(\"%s\\n\",b);return 0;}"
+  ],
+  "rev_21": [
+   "c",
+   "#include <stdio.h>\n#include <string.h>\nstatic void rev(char *s){int i=0,j=(int)strlen(s)-1;while(i<j){char t=s[i];s[i]=s[j];s[j]=t;i++;j--;}}\nint main(void){char b[16]=\"abcd\";rev(b);printf(\"%s\\n\",b);return 0;}"
+  ],
+  "vec_22": [
+   "rust",
+   "\nfn main(){\nlet v: Vec<char> = vec!['a','b']; println!(\"{}\", v[0]); for c in &v { print!(\"{} \", c); } println!();\n}\n"
+  ],
+  "collect_22": [
+   "rust",
+   "\nfn main(){\nlet v: Vec<char> = \"xyz\".chars().collect(); println!(\"{} {}\", v[1], v.len()); let d = v[2]; println!(\"{}\", d);\n}\n"
+  ],
+  "pop_22": [
+   "rust",
+   "\nfn main(){\nlet mut v = vec!['a','b']; if let Some(c) = v.pop() { println!(\"{}\", c); } while let Some(k) = v.pop() { println!(\"{}\", k); }\n}\n"
+  ],
+  "opt_22": [
+   "rust",
+   "fn f(b: bool) -> Option<char> { if b { Some('q') } else { None } }\nfn main(){\nprintln!(\"{}\", f(true).unwrap()); if let Some(z) = f(true) { println!(\"{}\", z); }\n}\n"
+  ],
+  "enum_22": [
+   "rust",
+   "enum T { Num(i64), Op(char) }\nfn main(){\nlet t = T::Op('+'); match t { T::Op(c) => println!(\"{}\", c), T::Num(n) => println!(\"{}\", n) } let u = T::Num(7); if let T::Num(n) = u { println!(\"{}\", n); }\n}\n"
+  ],
+  "field_22": [
+   "rust",
+   "struct P { c: char, n: i64 }\nfn main(){\nlet p = P{c:'z',n:4}; println!(\"{} {}\", p.c, p.n); let k = p.c; println!(\"{}\", k);\n}\n"
+  ],
+  "map_22": [
+   "rust",
+   "\nfn main(){\nuse std::collections::BTreeMap; let mut m: BTreeMap<char,i32> = BTreeMap::new(); m.insert('b',2); m.insert('a',1); for (k,v) in &m { println!(\"{}={}\", k, v); }\n}\n"
+  ],
+  "enumv_22": [
+   "rust",
+   "enum T { Named { mark: char, n: i64 } }\nfn main(){ let t = T::Named{mark:'m',n:3}; match t { T::Named{mark,n} => println!(\"{} {}\", mark, n) } }"
+  ],
+  "tupl_22": [
+   "rust",
+   "\nfn main(){\nlet v = vec![('a',1),('b',2)]; for (x,y) in v.iter() { println!(\"{}{}\", x, y); }\n}\n"
+  ],
+  "nums_22": [
+   "rust",
+   "\nfn main(){\nlet v: Vec<i64> = vec![97,98]; println!(\"{}\", v[0]); let c = 'a'; println!(\"{} {}\", c, c as u32);\n}\n"
+  ]
+ },
+ "matches": {}
+}

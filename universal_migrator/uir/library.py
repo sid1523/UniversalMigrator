@@ -57,6 +57,43 @@ def _js_replace_all(recv, args):
     return _replace(recv, args) if isinstance(args[1], Lit) and "$" not in str(args[1].value) else None
 
 
+def _debug_list(recv, args):
+    kind = item_type(recv.ty)
+    made = joined(recv, Lit(T_STR, ", ")) if kind.is_int and kind.bits != N.T_LETTER.bits else None
+    return made and Binary("+", Binary("+", Lit(T_STR, "["), made, T_STR), Lit(T_STR, "]"), T_STR)
+
+
+def _java_split(recv, args):
+    """The mark is a regular expression: here one that stands for itself."""
+    mark = args[0].value if isinstance(args[0], Lit) and args[0].ty == T_STR else None
+    if mark and len(mark) == 2 and mark[0] == "\\" and not mark[1].isalnum():
+        mark = mark[1]
+    elif not mark or set(mark) & set("\\.$|()[]{}^?*+"):
+        return None
+    return N.Call("_um_java_split", [recv, Lit(T_STR, mark)], N.t_list(T_STR))
+
+
+def _letters(args) -> str | None:
+    """The characters that are the arguments of ``Trim('.', ',')``, as one text."""
+    got = [a.value if isinstance(a, Lit) and isinstance(a.value, str) else chr(a.value) if isinstance(a, Lit) and type(a.value) is int else "" for a in args]
+    return "".join(got) if all(len(g) == 1 for g in got) else None
+
+
+def _cs_split(recv, args):
+    mark = _letters(args) or (args[0].value if isinstance(args[0], Lit) and args[0].ty == T_STR else None)
+    return Intrinsic("str_split", [recv, Lit(T_STR, mark)], N.t_list(T_STR)) if mark else None
+
+
+def _cs_trim(recv, args):
+    letters = _letters(args)
+    return N.Call("_um_trim_letters", [recv, Lit(T_STR, letters)], T_STR) if letters else None
+
+
+def _value_or_zero(recv, args):
+    zero = {"i32": 0, "i64": 0, "f64": 0.0, "bool": False}.get(item_type(recv.ty).kind)
+    return None if zero is None else Intrinsic("dict_get_or", [recv, args[0], Lit(item_type(recv.ty), zero)], item_type(recv.ty))
+
+
 def _js_split(recv, args):
     return Intrinsic("str_split", [recv, args[0]], N.t_list(T_STR)) if isinstance(args[0], Lit) and args[0].value else None
 
@@ -85,6 +122,135 @@ def _js_char(recv, args):
 
 # What these languages check and the others let pass: the ends of a part of a text, and that a text is a whole number.
 _CHECKED = {
+    "_um_java_split": '''
+def _um_java_split(text: str, between: str) -> list[str]:
+    parts: list[str] = text.split(between)
+    stop: int = len(parts)
+    if stop == 1:
+        return parts
+    while stop > 0 and len(parts[stop - 1]) == 0:
+        stop -= 1
+    out: list[str] = []
+    for i in range(stop):
+        out.append(parts[i])
+    return out
+''',
+    "_um_rounds": '''
+def _um_rounds(start: int, stop: int, step: int) -> int:
+    if step == 0:
+        raise ValueError("range() arg 3 must not be zero")
+    if step > 0:
+        return 0 if start >= stop else (stop - start - 1) // step + 1
+    return 0 if start <= stop else (start - stop - 1) // (0 - step) + 1
+''',
+    "_um_text_words": '''
+def _um_text_words(text: str) -> list[str]:
+    out: list[str] = []
+    start: int = 0
+    at: int = 0
+    while at <= len(text):
+        code: int = 32
+        if at < len(text):
+            code = ord(text[at])
+        if code == 32 or (code >= 9 and code <= 13) or code == 133 or code == 160 or code == 5760 or (code >= 8192 and code <= 8202) or code == 8232 or code == 8233 or code == 8239 or code == 8287 or code == 12288:
+            if at > start:
+                out.append(text[start:at])
+            start = at + 1
+        at += 1
+    return out
+''',
+    "_um_hex": '''
+def _um_hex(value: int, width: int, fill: str, capital: bool) -> str:
+    if value < 0:
+        raise ValueError("a number below zero written in hexadecimal")
+    digits: str = "0123456789abcdef"
+    if capital:
+        digits = "0123456789ABCDEF"
+    left: int = value
+    out: str = ""
+    while left > 0 or len(out) == 0:
+        at: int = left % 16
+        out = digits[at] + out
+        left = left // 16
+    while len(out) < width:
+        out = fill + out
+    return out
+''',
+    "_um_plain_words": '''
+def _um_plain_words(text: str) -> list[str]:
+    out: list[str] = []
+    start: int = 0
+    at: int = 0
+    while at <= len(text):
+        if at == len(text) or ord(text[at]) == 32 or (ord(text[at]) >= 9 and ord(text[at]) <= 13):
+            if at > start:
+                out.append(text[start:at])
+            start = at + 1
+        at += 1
+    return out
+''',
+    "_um_plain_letter": '''
+def _um_plain_letter(code: int) -> bool:
+    if code > 127:
+        raise ValueError("a question about a letter that is not in ASCII")
+    return (code >= 65 and code <= 90) or (code >= 97 and code <= 122)
+''',
+    "_um_trim_letters": '''
+def _um_trim_letters(text: str, letters: str) -> str:
+    start: int = 0
+    stop: int = len(text)
+    while start < stop and text[start] in letters:
+        start += 1
+    while stop > start and text[stop - 1] in letters:
+        stop -= 1
+    return text[start:stop]
+''',
+    "_um_js_trunc": '''
+def _um_js_trunc(a: int, b: int) -> int:
+    if b == 0:
+        raise ValueError("a division by zero, which gives no whole number")
+    if a == 0 and b < 0 or a < 0 and b > 0 and 0 - a < b or a > 0 and b < 0 and a < 0 - b:
+        raise ValueError("a division that gives minus zero")
+    size: int = (abs(a) - abs(a) % abs(b)) // abs(b)
+    return 0 - size if (a < 0) != (b < 0) else size
+''',
+    "_um_js_floor": '''
+def _um_js_floor(a: int, b: int) -> int:
+    if b == 0:
+        raise ValueError("a division by zero, which gives no whole number")
+    if a == 0 and b < 0:
+        raise ValueError("a division that gives minus zero")
+    left: int = abs(a) % abs(b)
+    size: int = (abs(a) - left) // abs(b)
+    if (a < 0) != (b < 0):
+        return 0 - size if left == 0 else 0 - size - 1
+    return size
+''',
+    "_um_js_number": '''
+def _um_js_number(text: str) -> int:
+    start: int = 0
+    stop: int = len(text)
+    while start < stop and (ord(text[start]) == 32 or (ord(text[start]) >= 9 and ord(text[start]) <= 13)):
+        start += 1
+    while stop > start and (ord(text[stop - 1]) == 32 or (ord(text[stop - 1]) >= 9 and ord(text[stop - 1]) <= 13)):
+        stop -= 1
+    if start == stop:
+        return 0
+    below: bool = ord(text[start]) == 45
+    if ord(text[start]) == 45 or ord(text[start]) == 43:
+        start += 1
+    if start == stop:
+        raise ValueError("Number of a text that is not a whole number")
+    value: int = 0
+    digit: int = 0
+    while start < stop:
+        digit = ord(text[start]) - 48
+        if digit < 0 or digit > 9 or value > 900719925474098:
+            raise ValueError("Number of a text that is not a whole number")
+        value = value * 10 + digit
+        start += 1
+    return -value if below else value
+''',
     "_um_text_part": '''
 def _um_text_part(text: str, start: int, stop: int) -> str:
     if start < 0 or start > stop or stop > len(text):
@@ -159,6 +325,162 @@ def _parsed(node, lang: str):
     return N.Cast(made, N.T_I32) if bits == 31 else made
 
 
+_JOINED = """
+def _um_joined_KIND(items: list[int], between: str) -> str:
+    out: str = ""
+    first: bool = True
+    for item in items:
+        if not first:
+            out += between
+        out += str(item)
+        first = False
+    return out
+"""
+_SORTED = """
+def _um_sorted_KIND(items: list[int]) -> list[int]:
+    out: list[int] = []
+    for item in items:
+        out.append(item)
+    out.sort()
+    return out
+"""
+_GRID = """
+def _um_row_KIND(columns: int, value: int) -> list[int]:
+    row: list[int] = []
+    for c in range(columns):
+        row.append(value)
+    return row
+def _um_grid_KIND(rows: int, columns: int, value: int) -> list[list[int]]:
+    if rows < 0 or columns < 0:
+        raise ValueError("an array of a negative size")
+    out: list[list[int]] = []
+    for r in range(rows):
+        out.append(_um_row_KIND(columns, value))
+    return out
+"""
+_COLUMNS = """
+def _um_columns_KIND(items: list[list[int]]) -> int:
+    if len(items) == 0:
+        raise ValueError("the second length of an array without rows")
+    return len(items[0])
+"""
+_OF_LISTS = {"_um_joined_": _JOINED, "_um_sorted_": _SORTED, "_um_grid_": _GRID, "_um_columns_": _COLUMNS}
+GRID_KINDS = {"i32": 0, "i64": 0, "f64": 0.0, "bool": False}
+
+
+def grid(rows: UIRExpr, columns: UIRExpr, kind: N.UIRType, value: UIRExpr | None = None) -> UIRExpr | None:
+    """Rows that are each a list of their own, as ``new int[rows][columns]`` makes them."""
+    if kind.kind not in GRID_KINDS or kind.bits:
+        return None
+    rows, columns = (e if e.ty in (T_I64, T_ANY) or isinstance(e, Lit) else N.Cast(e, T_I64) for e in (rows, columns))
+    return N.Call(f"_um_grid_{kind.kind}", [rows, columns, value or Lit(kind, GRID_KINDS[kind.kind])], N.t_list(N.t_list(kind)))
+
+
+def _get_length(recv, args):
+    which = args[0].value if isinstance(args[0], Lit) else None
+    if which == 0:
+        return Intrinsic("list_len", [recv], T_I64)
+    kind = item_type(item_type(recv.ty)) if which == 1 and item_type(recv.ty).kind == "list" else T_ANY
+    return N.Call(f"_um_columns_{kind.kind}", [recv], T_I64) if kind.kind in GRID_KINDS and not kind.bits else None
+
+
+def _check_grids(mod: N.UIRModule, walk) -> None:
+    """``int[,]`` becomes a list of rows, but its Length counts every item and a loop over it meets every item."""
+    def rows(e) -> bool:
+        return e.ty.kind == "list" and item_type(e.ty).kind == "list"
+
+    for node in walk([mod.constants, mod.structs, mod.functions, mod.main_body]):
+        if (isinstance(node, N.ForEach) and rows(node.iterable) or isinstance(node, N.FieldAccess) and rows(node.receiver)
+                or isinstance(node, MethodCall) and rows(node.receiver) and node.method != "GetLength"
+                or isinstance(node, (MethodCall, N.StaticCall)) and any(rows(a) for a in node.args) and not _own(mod, node)):
+            raise ValueError("source uses constructs this engine does not model: an array with two dimensions used as one list")
+
+
+def _own(mod: N.UIRModule, call) -> bool:
+    name = call.method
+    return any(m.name == name for s in mod.structs for m in (*s.methods, *s.static_methods)) or any(f.name == name for f in mod.functions)
+
+
+def _add_list_helpers(mod: N.UIRModule) -> None:
+    """The helpers above, for each kind of element they are called with."""
+    from universal_migrator.uir.closed import walk
+    from universal_migrator.uir.frontends.python_fe import parse_python_to_uir
+    from universal_migrator.uir.typecheck import infer_types
+
+    called = {n.callee for n in walk([mod.constants, mod.structs, mod.functions, mod.main_body]) if isinstance(n, N.Call)}
+    for name in sorted(called - {f.name for f in mod.functions}):
+        start = next((p for p in _OF_LISTS if name.startswith(p)), None)
+        if start is None:
+            continue
+        kind = N.UIRType(name[len(start):])
+        made = parse_python_to_uir(_OF_LISTS[start].replace("KIND", kind.kind).replace("list[int]", "list[str]" if kind == T_STR else "list[int]"))
+
+        def of(ty):
+            return N.t_list(of(ty.params[0])) if ty.kind == "list" and ty.params else kind
+
+        for f in (made := infer_types(made)).functions:
+            for n in walk(f):
+                if isinstance(n, N.UIRFunc) and n.return_ty.kind == "list":
+                    n.return_ty = of(n.return_ty)
+                if isinstance(n, N.ForEach):
+                    n.var_ty = kind
+                for at in ("ty", "elem_ty"):
+                    ty = getattr(n, at, None)
+                    if isinstance(ty, N.UIRType) and ty.kind == "list":
+                        setattr(n, at, of(ty))
+                    elif isinstance(ty, N.UIRType) and (at == "elem_ty" or isinstance(n, (Var, N.Decl, N.UIRParam)) and n.name in ("item", "value")):
+                        setattr(n, at, kind)
+            mod.functions.insert(0, f)
+
+
+def joined(items: UIRExpr, between: UIRExpr) -> UIRExpr | None:
+    kind = item_type(items.ty)
+    if kind == T_STR:
+        return Intrinsic("str_join", [between, items], T_STR)
+    return N.Call(f"_um_joined_{kind.kind}", [items, between], T_STR) if kind.is_int and not kind.bits and between.ty == T_STR else None
+
+
+def settle_shown(mod: N.UIRModule, target: str) -> None:
+    """A whole list turned into text. Java, Python and Rust write ``[1, 2]`` for one of whole numbers."""
+    from universal_migrator.uir.closed import _rewrite, walk
+
+    lang = mod.source_lang
+
+    def text(e):
+        kind = item_type(e.ty) if e.ty.kind == "list" else None
+        if kind is None or not (kind.is_int or kind == T_STR and lang == "java") or getattr(e, "is_bytes", False):
+            return None
+        if lang in ECMA:
+            return joined(e, Lit(T_STR, ","))
+        made = joined(e, Lit(T_STR, ", ")) if lang in ("python", "java", "rust") else None
+        return made and Intrinsic("str_concat", [Intrinsic("str_concat", [Lit(T_STR, "["), made], T_STR), Lit(T_STR, "]")], T_STR)
+
+    says = {"rust": "to_string", "java": "toString", "csharp": "ToString"}.get(lang, "")
+    above = {s.name: [b for b in (s.base, *s.bases) if b] for s in mod.structs}
+    own = {s.name for s in mod.structs if any(m.name == says and len([p for p in m.params if p.name not in ("self", "this")]) == 0 for m in s.methods)}
+    displayed = {name for name in above if name in own or any(b in own for b in above[name])}
+
+    def display(e):   # what ``impl Display`` or ``toString`` says
+        return N.MethodCall(e, says, [], T_STR) if e.ty.kind == "struct" and e.ty.name in displayed else None
+
+    def change(e):
+        if isinstance(e, Binary) and e.op == "+" and T_STR in (e.left.ty, e.right.ty):   # "at " + point
+            e.left, e.right = display(e.left) or e.left, display(e.right) or e.right
+        return text(e.expr) or display(e.expr) or e if isinstance(e, N.Cast) and e.ty == T_STR else e
+
+    if displayed and lang == target:
+        displayed = set()
+    if lang != target:
+        arrays = {n.name for n in walk([mod.functions, mod.main_body, mod.structs]) if getattr(n, "is_array", False)}
+        for part in (mod.constants, mod.structs, mod.functions, mod.main_body):
+            if lang != "java" or not arrays:
+                _rewrite(part, change)
+            for n in walk(part):
+                if isinstance(n, N.Print) and (lang in ("python", "java") and not arrays or displayed):
+                    n.args = [text(a) or display(a) or a for a in n.args]
+    _add_list_helpers(mod)
+
+
 def _add_checks(mod: N.UIRModule, parts, rewrite, walk) -> None:
     from universal_migrator.uir.frontends.python_fe import parse_python_to_uir
     from universal_migrator.uir.typecheck import infer_types
@@ -185,7 +507,7 @@ def _same_kind(name: str, ty: N.UIRType) -> Builder:
 
 
 def _join(recv, args):
-    return Intrinsic("str_join", [args[0], recv], T_STR) if item_type(recv.ty) == T_STR else None
+    return joined(recv, args[0])
 
 
 def _last(recv, args):
@@ -202,6 +524,19 @@ def _copy(recv, args):
 
 def _get_or(recv, args):
     return Intrinsic("dict_get_or", [recv, *args], item_type(recv.ty))
+
+
+def _at_or(length: str, ty: N.UIRType | None) -> Builder:
+    """The item at a position, or another value past the end."""
+    def fixed(e) -> bool:
+        return isinstance(e, (Var, Lit)) or isinstance(e, N.FieldAccess) and fixed(e.receiver)
+
+    def build(recv, args):
+        if not fixed(recv) or not fixed(args[0]) or not isinstance(args[1], Lit):
+            return None
+        item = ty or item_type(recv.ty)
+        return N.Ternary(Binary("<", args[0], Intrinsic(length, [recv], T_I64), T_BOOL), N.Index(recv, args[0], item), Lit(item, args[1].value), item)
+    return build
 
 
 def _has_count(recv, args):
@@ -231,11 +566,13 @@ _JAVA: dict[tuple[str, str, int], Builder] = {
     ("str", "trim", 0): _to("str_strip", T_STR), ("str", "strip", 0): _to("str_strip", T_STR),
     ("str", "substring", 1): _substring, ("str", "substring", 2): _substring,
     ("str", "charAt", 1): lambda r, a: Intrinsic("ord", [Intrinsic("str_char_at", [r, a[0]], T_STR)], T_I64),
-    ("str", "equals", 1): _equals, ("str", "concat", 1): lambda r, a: Binary("+", r, a[0], T_STR),
+    ("str", "split", 1): _java_split, ("str", "equals", 1): _equals, ("str", "concat", 1): lambda r, a: Binary("+", r, a[0], T_STR),
     ("str", "toString", 0): _itself, ("list", "get", 1): _to("list_get"), ("list", "contains", 1): _same_kind("list_contains", T_BOOL), ("list", "indexOf", 1): _same_kind("list_find", T_I64),
     ("dict", "get", 1): _to("dict_get"), ("dict", "getOrDefault", 2): _get_or, ("dict", "containsKey", 1): _to("dict_has", T_BOOL),
 }
 _CSHARP = {
+    ("str", "Split", 1): _cs_split, **{("str", "Trim", n): _cs_trim for n in range(1, 9)}, ("dict", "value_or_zero", 1): _value_or_zero,
+    ("list", "GetLength", 1): _get_length,
     ("str", "IndexOf", 1): _with_text("str_find", T_I64), ("str", "LastIndexOf", 1): _with_text("str_rfind", T_I64),
     ("str", "Contains", 1): _with_text("str_contains", T_BOOL), ("str", "StartsWith", 1): _with_text("str_starts", T_BOOL), ("str", "EndsWith", 1): _with_text("str_ends", T_BOOL),
     ("str", "ToString", 0): _itself, ("str", "Replace", 2): _replace, ("str", "Substring", 1): _cs_substring, ("str", "Substring", 2): _cs_substring, ("str", "Equals", 1): _equals,
@@ -255,10 +592,17 @@ _RUST = {
     ("str", "len", 0): _to("str_byte_len", T_I64), ("list", "len", 0): _LEN["list"], ("dict", "len", 0): _LEN["dict"], **_both((("is_empty", 0),), _EMPTY),
     ("str", "contains", 1): _with_text("str_contains", T_BOOL), ("str", "starts_with", 1): _with_text("str_starts", T_BOOL), ("str", "ends_with", 1): _with_text("str_ends", T_BOOL),
     ("str", "to_lowercase", 0): _to("str_lower", T_STR), ("str", "to_uppercase", 0): _to("str_upper", T_STR), ("str", "trim", 0): _to("str_strip", T_STR),
+    ("str", "split_whitespace", 0): lambda r, a: N.Call("_um_text_words", [r], N.t_list(T_STR)),
+    **{(kind, "in debug", 0): lambda r, a: N.Cast(r, T_STR) if r.ty.bits != N.T_LETTER.bits else None for kind in ("i32", "i64", "u32", "u64", "bool")}, ("list", "in debug", 0): _debug_list,
+    **{(kind, "in hex", 3): lambda r, a: N.Call("_um_hex", [N.Cast(r, T_I64), *a], T_STR) for kind in ("u8", "u16", "u32", "i32", "i64")},
     ("str", "replace", 2): _replace, ("str", "repeat", 1): _rust_repeat,
     **{("str", name, 0): _itself for name in ("as_str", "to_owned", "to_string", "clone", "into", "as_ref")},
     ("list", "contains", 1): _to("list_contains", T_BOOL), ("list", "join", 1): _join, ("list", "clone", 0): _copy, ("list", "to_vec", 0): _copy, ("list", "iter", 0): _itself,
-    ("dict", "contains_key", 1): _to("dict_has", T_BOOL),
+    ("dict", "contains_key", 1): _to("dict_has", T_BOOL), ("dict", "has item", 1): _to("dict_has", T_BOOL), ("list", "last there", 0): _last,
+    ("list", "has item", 0): lambda r, a: Binary(">", Intrinsic("list_len", [r], T_I64), Lit(T_I64, 0), T_BOOL),
+    ("list", "has item", 1): lambda r, a: Binary("<", a[0] if a[0].ty == T_I64 else N.Cast(a[0], T_I64), Intrinsic("list_len", [r], T_I64), T_BOOL),
+    ("dict", "get_or", 2): _get_or, ("dict", "value_or_zero", 1): _value_or_zero,
+    ("bytes", "get_or", 2): _at_or("bytes_len", N.T_U8), ("list", "get_or", 2): _at_or("list_len", None),
 }
 _ECMA = {
     ("str", "includes", 1): _to("str_contains", T_BOOL), ("str", "startsWith", 1): _to("str_starts", T_BOOL), ("str", "endsWith", 1): _to("str_ends", T_BOOL),
@@ -268,7 +612,10 @@ _ECMA = {
     ("str", "repeat", 1): _repeat, ("str", "replaceAll", 2): _js_replace_all, ("str", "split", 1): _js_split,
     ("list", "includes", 1): _to("list_contains", T_BOOL), ("list", "indexOf", 1): _to("list_find", T_I64), ("list", "join", 1): _join,
     ("list", "slice", 0): _copy, ("list", "slice", 1): _slice, ("list", "slice", 2): _slice,
-    ("dict", "has", 1): _to("dict_has", T_BOOL), ("dict", "get_or", 2): _get_or,
+    ("dict", "has", 1): _to("dict_has", T_BOOL), ("dict", "get_or", 2): _get_or, **{("dict", name, 1): _to("dict_get") for name in ("get", "get_there")},
+    ("list", "sort_text", 0): lambda r, a: N.Call("_um_sorted_str", [r], r.ty) if item_type(r.ty) == T_STR else None,
+    ("list", "copy_of", 0): _copy, ("dict", "keys_of", 0): lambda r, a: Intrinsic("dict_keys", [r], N.t_list(r.ty.params[0])) if len(r.ty.params) == 2 else None,
+    ("dict", "values_of", 0): lambda r, a: Intrinsic("dict_values", [r], N.t_list(r.ty.params[1])) if len(r.ty.params) == 2 else None,
 }
 for _table in (_JAVA, _CSHARP):   # new ArrayList<>(xs) copies a list, and new ArrayList<>(10) makes an empty one
     _table["list", "new list", 1] = lambda recv, args: Intrinsic("list_copy", [recv], recv.ty)
@@ -309,9 +656,9 @@ STATEMENTS: dict[str, dict[tuple[str, str, int], Callable]] = {
     "java": {("list", "add", 1): _PUSH, ("list", "set", 2): _set_item, ("list", "clear", 0): _do("list_clear"), ("list", "addAll", 1): _do("list_extend"), ("dict", "put", 2): _set_item},
     "csharp": {("list", "Add", 1): _PUSH, ("list", "Clear", 0): _do("list_clear"), ("list", "Reverse", 0): _do("list_reverse"), ("list", "Sort", 0): _sort_numbers, ("list", "AddRange", 1): _do("list_extend")},
     "cpp": {("list", "push_back", 1): _PUSH, ("list", "emplace_back", 1): _PUSH, ("list", "pop_back", 0): _do("list_pop"), ("list", "clear", 0): _do("list_clear"), ("str", "append", 1): _append_text,
-            ("str", "push_back", 1): _append_text},
+            ("str", "push_back", 1): lambda r, a: _append_text(r, [Intrinsic("chr", [a[0]], T_STR) if a[0].ty.is_int and not isinstance(a[0], Lit) else a[0]])},
     "rust": {("list", "push", 1): _PUSH, ("list", "clear", 0): _do("list_clear"), ("list", "sort", 0): _sort, ("list", "reverse", 0): _do("list_reverse"), ("dict", "insert", 2): _set_item,
-             ("str", "push_str", 1): _append_text, ("str", "push", 1): _append_text},
+             ("str", "push_str", 1): _append_text, ("str", "push", 1): lambda r, a: _append_text(r, [Intrinsic("chr", [a[0]], T_STR) if a[0].ty.is_int and not isinstance(a[0], Lit) else a[0]])},
     **dict.fromkeys(ECMA, {("list", "push", 1): _PUSH, ("list", "reverse", 0): _do("list_reverse"), ("dict", "set", 2): _set_item, ("list", "sort_numbers", 0): _sort_numbers}),
 }
 # Numbers a class names.
@@ -474,7 +821,20 @@ def _over_letters(mod: N.UIRModule, walk) -> None:
                     continue
                 if text.ty != T_STR:
                     continue
+                if getattr(loop, "is_reference", False) and any(
+                        isinstance(n, (N.Assign, N.AugAssign)) and isinstance(n.target, Var) and n.target.name == loop.var or
+                        isinstance(n, Intrinsic) and n.name.startswith(("pre_", "post_")) and any(isinstance(a, Var) and a.name == loop.var for a in n.args) or
+                        isinstance(n, N.Call) and any(f.name == n.callee and i < len(f.params) and f.params[i].is_ref for f in mod.functions
+                                                      for i, a in enumerate(n.args) if isinstance(a, Var) and a.name == loop.var) for n in walk(loop.body)):
+                    raise ValueError("source uses constructs this engine does not model: a loop that changes the letters of a text")
                 count += 1
+                inside = {id(n) for n in walk(loop.body)}
+                if not any(isinstance(n, N.Decl) and n.name == loop.var for n in walk(loop.body)) and any(
+                        isinstance(n, N.Decl) and n.name == loop.var or isinstance(n, N.ForRange) and n.var == loop.var for p in (mod.structs, mod.functions, mod.main_body) for n in walk(p) if id(n) not in inside):
+                    old, loop.var = loop.var, f"um_letter{count}_{loop.var}"   # the name means a number somewhere else
+                    for n in walk(loop.body):
+                        if isinstance(n, Var) and n.name == old:
+                            n.name = loop.var
                 held, i = Var(f"um_text{count}", T_STR), Var(loop.index_var or f"um_at{count}", T_I64)
                 kind = loop.var_ty if loop.var_ty.is_int else T_I64
                 letter = N.Decl(loop.var, kind, Intrinsic("ord", [Intrinsic("str_char_at", [held, i], T_STR)], T_I64))
@@ -482,6 +842,16 @@ def _over_letters(mod: N.UIRModule, walk) -> None:
                 length = "str_len" if lang == "rust" else "str_byte_len" if lang == "cpp" else "str_utf16_len"
                 loop.body.insert(0, letter)
                 body[at:at + 1] = [N.Decl(held.name, T_STR, text), N.ForRange(i.name, T_I64, Lit(T_I64, 0), Intrinsic(length, [held], T_I64), None, loop.body)]
+
+
+    copies = [n for n in walk([mod.structs, mod.functions, mod.main_body]) if isinstance(n, N.Decl)]
+    more = True
+    while more:   # let d = c
+        more = False
+        for d in copies:
+            if isinstance(d.init, Var) and mod.char_names.get(d.init.name) and d.ty.is_int and d.name not in mod.char_names:
+                mod.char_names[d.name] = all(o is d or isinstance(o.init, Var) and bool(mod.char_names.get(o.init.name)) for o in copies if o.name == d.name)
+                more = True
 
 
 _SIGNED, _UNSIGNED = {"i32", "i64"}, {"u8", "u16", "u32", "u64"}
@@ -508,9 +878,13 @@ def _fill(mod: N.UIRModule, parts, rewrite, walk) -> None:
         return value
 
     def change(node):
+        if isinstance(node, MethodCall) and node.method == "in debug" and node.receiver.ty.name.startswith("Option_"):
+            node.method, node.ty = "um_debug", T_STR
         if not isinstance(node, MethodCall) or node.method != "format to":
             return node
         value, spec = node.receiver, _SPEC.match(node.args[0].value)
+        if value.ty.kind == "i64" and value.ty.bits == N.T_LETTER.bits:   # {:>3} of a character
+            value = Intrinsic("chr", [value], T_STR)
         if (made := fixed(value, node.args[0].value, mod.source_lang == "rust")) is not None:
             value, spec = made
             if not spec["width"]:
@@ -557,6 +931,8 @@ def settle_library(mod: N.UIRModule) -> None:
     from universal_migrator.uir.closed import _rewrite, walk
 
     parts = (mod.constants, mod.structs, mod.functions, mod.main_body)
+    if any(isinstance(n, N.Call) and n.callee in ("_um_rounds", "_um_hex") for part in parts for n in walk(part)):
+        _add_checks(mod, parts, _rewrite, walk)
     if lang == "python":
         from universal_migrator.uir.python_library import settle_python
 
@@ -577,6 +953,30 @@ def settle_library(mod: N.UIRModule) -> None:
         _fill(mod, parts, _rewrite, walk)
         return
     _over_letters(mod, walk)
+    if mod.grids:
+        _check_grids(mod, walk)
+    if lang in ("rust", "cpp"):
+        def rows(e):
+            if isinstance(e, Intrinsic) and e.name == "list_fill" and e.args[0].ty.kind == "u64" and not isinstance(e.args[0], Lit):
+                e.args[0] = N.Cast(e.args[0], T_I64)
+            if isinstance(e, Intrinsic) and e.name == "grid_fill":
+                if (made := grid(e.args[0], e.args[1], item_type(item_type(e.ty)), e.args[2])) is None:
+                    raise ValueError("source uses constructs this engine does not model: vec! of lists of these values")
+                return made
+            return e
+
+        for part in parts:
+            _rewrite(part, rows)
+    if lang == "csharp":
+        def written(e):   # string.Join writes each item as text
+            if isinstance(e, Intrinsic) and e.name == "str_join" and item_type(e.args[1].ty) != T_STR:
+                if (made := joined(e.args[1], e.args[0])) is None:
+                    raise ValueError("source uses constructs this engine does not model: string.Join of these items")
+                return made
+            return e
+
+        for part in parts:
+            _rewrite(part, written)
     if lang in ("java", "csharp"):
         _builders(mod, walk)
 
@@ -604,6 +1004,15 @@ def settle_library(mod: N.UIRModule) -> None:
     def change(node):
         if (made := _parsed(node, lang)) is not node:
             return made
+        if isinstance(node, Intrinsic) and node.name == "truthy":
+            what = node.args[0]
+            if what.ty == T_BOOL:
+                return what
+            if what.ty == T_STR:
+                return Binary("!=", what, Lit(T_STR, ""), T_BOOL)
+            if what.ty.is_int:
+                return Binary("!=", what, Lit(what.ty, 0), T_BOOL)
+            raise ValueError(f"source uses constructs this engine does not model: a condition of the type {what.ty}")
         if (made := _ordering(node, lang)) is not None or (made := _presence(node)) is not None:
             return made
         if (made := meaning(node, lang)) is not None:

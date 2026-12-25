@@ -628,6 +628,8 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                     try_b, catch_b, join_b = new_block(), new_block(), new_block()
                     if st.catch_var:
                         var_types[st.catch_var] = scalar_type('str')
+                    if st.kind_var:
+                        var_types[st.kind_var] = scalar_type('str')
                     raw_blocks[cur].terminator = {
                         'kind': 'jump', 'targets': [try_b], 'exceptional_targets': [catch_b], 'value': None,
                         'attrs': {
@@ -638,6 +640,8 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                     try_end = lower_stmts(st.try_body, try_b, loop_ctx, catch_b)
                     if st.catch_var:
                         raw_blocks[catch_b].instructions.append(make_inst(f'$var:{st.catch_var}', 'const', scalar_type('str'), (), {'value': st.catch_type or 'Exception'}))
+                    if st.kind_var:
+                        raw_blocks[catch_b].instructions.append(make_inst(f'$var:{st.kind_var}', 'const', scalar_type('str'), (), {'value': st.catch_type}))
                     catch_end = lower_stmts(st.catch_body, catch_b, loop_ctx, exc_target)
                     for end in (try_end, catch_end):
                         if end is not None:

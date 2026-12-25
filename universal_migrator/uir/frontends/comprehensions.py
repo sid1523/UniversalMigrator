@@ -19,7 +19,8 @@ def _quiet(node: ast.AST, inside: ast.AST) -> bool:
     if isinstance(node, (ast.NamedExpr, ast.Await, ast.Yield, ast.YieldFrom)):
         return False
     if isinstance(node, ast.Call):
-        name = node.func.id in _PURE if isinstance(node.func, ast.Name) else isinstance(node.func, ast.Attribute) and node.func.attr in _PURE_METHODS
+        name = node.func.id in _PURE if isinstance(node.func, ast.Name) else isinstance(node.func, ast.Attribute) and (
+            node.func.attr in _PURE_METHODS or isinstance(node.func.value, ast.Name) and node.func.value.id.startswith("_um_made"))   # a list made here
         if not name:
             return False
     return all(_quiet(child, inside) for child in ast.iter_child_nodes(node))
@@ -32,6 +33,25 @@ class _Names(ast.NodeTransformer):
     def visit_Name(self, node: ast.Name) -> ast.Name:
         node.id = self.names.get(node.id, node.id)
         return node
+
+
+def _by_key(node: ast.AST) -> tuple[str, ast.expr, bool] | None:
+    """(the name of an item, its key, whether the largest comes first) of ``sorted(xs, key=..., reverse=True)``, ``min`` and ``max``."""
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("min", "max", "sorted") and len(node.args) == 1 and node.keywords):
+        return None
+    given = {k.arg: k.value for k in node.keywords}
+    back = given.pop("reverse", None)
+    key = given.pop("key", None)
+    if given or back is not None and not (node.func.id == "sorted" and isinstance(back, ast.Constant) and isinstance(back.value, bool)):
+        return None
+    if key is None:
+        return "_um_x", ast.Name("_um_x", ast.Load()), bool(back and back.value)
+    if isinstance(key, ast.Name):
+        return "_um_x", ast.Call(ast.Name(key.id, ast.Load()), [ast.Name("_um_x", ast.Load())], []), bool(back and back.value)
+    a = key.args if isinstance(key, ast.Lambda) else None
+    if a is None or len(a.args) != 1 or a.vararg or a.kwarg or a.kwonlyargs or a.defaults or a.posonlyargs:
+        return None
+    return a.args[0].arg, key.body, bool(back and back.value)
 
 
 class _Loops:
@@ -53,7 +73,7 @@ class _Loops:
 
     def _find(self, node: ast.AST) -> ast.AST | None:
         """The first comprehension that is always worked out, in the order Python does it."""
-        if isinstance(node, _COMPREHENSIONS) or self._generator_of(node):
+        if isinstance(node, _COMPREHENSIONS) or self._generator_of(node) or _by_key(node) is not None:
             return node
         if isinstance(node, (ast.Lambda, ast.GeneratorExp, ast.SetComp)):
             return None
@@ -63,9 +83,53 @@ class _Loops:
                 return found
         return None
 
+    def _keyed(self, node: ast.Call, out: str) -> list[ast.stmt]:
+        """``min(xs, key=lambda x: ...)``, ``max`` and ``sorted``. The sort puts each item after its equals, so it keeps their order."""
+        n, what = self.count, node.func.id
+        param, body, back = _by_key(node)
+        item, of = f"_um_item{n}", node.args[0]
+        if isinstance(of, ast.GeneratorExp):
+            of = ast.copy_location(ast.ListComp(of.elt, of.generators), of)
+        keys = body.elts if isinstance(body, ast.Tuple) else [body]
+        names = [f"_um_key{n}_{i}" for i in range(len(keys))]
+        less = "<" if (what == "min" or what == "sorted") and not back else ">"
+
+        def before(other: str) -> str:
+            made = ""
+            for i, name in reversed(list(enumerate(names))):
+                them = other.format(i=i)
+                made = f"{name} {less} {them}" + (f" or ({name} == {them} and ({made}))" if made else "")
+            return made
+
+        worked = "".join(f"    {name} = 0\n" for name in names)   # the key itself is put there below
+        if what == "sorted":
+            text = f"{out} = []\n" + "".join(f"_um_keys{n}_{i} = []\n" for i in range(len(keys))) + f"for {item} in []:\n{worked}    _um_at{n} = len({out})\n    while _um_at{n} > 0 and ({before(f'_um_keys{n}_{{i}}[_um_at{n} - 1]')}):\n        _um_at{n} -= 1\n"
+            for held, value in [(out, item), *((f"_um_keys{n}_{i}", name) for i, name in enumerate(names))]:
+                text += f"    {held}.append({value})\n    _um_to{n} = len({held}) - 1\n    while _um_to{n} > _um_at{n}:\n        {held}[_um_to{n}] = {held}[_um_to{n} - 1]\n        _um_to{n} -= 1\n    {held}[_um_at{n}] = {value}\n"
+        else:
+            text = (f"_um_held{n} = []\n_um_at{n} = 0\n" + "".join(f"_um_keys{n}_{i} = []\n" for i in range(len(keys)))
+                    + f"for {item} in []:\n{worked}    if len(_um_held{n}) == 0 or ({before(f'_um_keys{n}_{{i}}[_um_at{n}]')}):\n        _um_at{n} = len(_um_held{n})\n        _um_held{n}.append({item})\n"
+                    + "".join(f"        _um_keys{n}_{i}.append({name})\n" for i, name in enumerate(names))
+                    + f"if len(_um_held{n}) == 0:\n    raise ValueError('{what}() iterable argument is empty')\n{out} = _um_held{n}[_um_at{n}]\n")
+        made = ast.parse(text).body
+        loop = next(st for st in made if isinstance(st, ast.For))
+        loop.iter = of
+        rename = _Names({param: item})
+        for i, key in enumerate(keys):
+            loop.body[i].value = rename.visit(key)
+        return made
+
     def _loop(self, node: ast.AST) -> tuple[list[ast.stmt], str]:
         self.count += 1
         out = f"_um_made{self.count}"
+        if _by_key(node) is not None:
+            made = self._keyed(node, out)
+            for st in made:
+                for n in ast.walk(st):
+                    if not hasattr(n, "lineno") or n.lineno <= len(made) + 40:
+                        ast.copy_location(n, node)
+                ast.fix_missing_locations(st)
+            return made, out
         kind = None if isinstance(node, _COMPREHENSIONS) else self._generator_of(node)
         comp = node if kind is None else node.args[0]
         names = {n.id: f"_um_{n.id}{self.count}" for g in comp.generators for n in ast.walk(g.target) if isinstance(n, ast.Name) and n.id != "_"}
@@ -125,7 +189,7 @@ class _Loops:
             for part in self._own(st):
                 while (value := getattr(st, part)) is not None and (node := self._find(value)) is not None and _quiet(value, node):
                     before, name = self._loop(node)
-                    kind = None if isinstance(node, _COMPREHENSIONS) else self._generator_of(node)
+                    kind = None if isinstance(node, _COMPREHENSIONS) or _by_key(node) is not None else self._generator_of(node)
                     new = ast.copy_location(ast.Name(name, ast.Load()), node)
                     if kind in (None, "any", "all"):
                         if value is node:

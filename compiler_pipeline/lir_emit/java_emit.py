@@ -138,6 +138,7 @@ public class Main {
     static <T> void _um_unused(T value) { }
     static <T> ArrayList<T> _um_list_concat(ArrayList<T> a, ArrayList<T> b) { ArrayList<T> r = new ArrayList<>(a); r.addAll(b); return r; }
     static ArrayList<Long> _um_list_zeros(long n) { ArrayList<Long> r = new ArrayList<>((int)n); for (int i = 0; i < (int)n; i++) r.add(0L); return r; }
+    static <K, V> V _um_known(Map<K, V> m, Object k) { if (!m.containsKey(k)) throw new java.util.NoSuchElementException("no such key"); return m.get(k); }
     static <T> ArrayList<T> _um_list_fill(long n, T v) { ArrayList<T> r = new ArrayList<>((int)n); for (int i = 0; i < (int)n; i++) r.add(v); return r; }
     static String _um_file_read(String path) { try { return Files.readString(Path.of(path), StandardCharsets.UTF_8); } catch (IOException e) { throw new RuntimeException(e); } }
     static void _um_file_write(String path, String data) { try { Files.writeString(Path.of(path), data, StandardCharsets.UTF_8); } catch (IOException e) { throw new RuntimeException(e); } }
@@ -198,6 +199,8 @@ class JavaEmitter(BaseUIREmitter):
         self.enum_names = {e.name for e in mod.enums}
         header = JAVA_RUNTIME.replace("public class Main {", f"public class {class_name} {{\n    static void _um_assert(boolean b) {{ if (!b) throw new AssertionError(); }}", 1)
         lines: list[str] = [header]
+        if self.typed_errors(mod):
+            lines.append("    static class _UmError extends RuntimeException { final String kind; _UmError(String kind, String message) { super(message); this.kind = kind; } }")
         for enum in mod.enums:
             lines.append(f"    public static class {self.id(enum.name)} {{")
             for vname, val in enum.variants:
@@ -270,6 +273,16 @@ class JavaEmitter(BaseUIREmitter):
         lines.append(f"{pad}}}")
         return lines
 
+    @staticmethod
+    def _wider(e: UIRExpr) -> bool:
+        """Whether Java works this out with 64 bits."""
+        return e.ty.kind in ("i64", "u64", "u32") or isinstance(e, Binary) and (JavaEmitter._wider(e.left) or JavaEmitter._wider(e.right))
+
+    def _boxed(self, e: UIRExpr, ty: UIRType) -> str:
+        """A value for a map of ``Integer``, which takes no ``long``."""
+        text = self.expr(e)
+        return f"(int)({text})" if ty.params[1:] == (T_I32,) and self._wider(e) and not (isinstance(e, Lit) and not text.endswith("L")) else text
+
     def _cast_val(self, val: str, ty: UIRType) -> str:
         if ty == T_U8: return f"((int)(((long)({val})) & 0xFFL))"
         if ty == T_U16: return f"((int)(((long)({val})) & 0xFFFFL))"
@@ -299,7 +312,7 @@ class JavaEmitter(BaseUIREmitter):
                             v = f"((long)({v}))"
                     out.append(f"{pad}({self.expr(st.target.receiver)}).set((int)({self.expr(st.target.index)}), {v});")
                 elif isinstance(st.target, Index) and st.target.receiver.ty.kind == "dict":
-                    out.append(f"{pad}({self.expr(st.target.receiver)}).put({self.expr(st.target.index)}, {self.expr(st.value)});")
+                    out.append(f"{pad}({self.expr(st.target.receiver)}).put({self.expr(st.target.index)}, {self._boxed(st.value, st.target.receiver.ty)});")
                 else:
                     v = self.expr(st.value)
                     if st.target.ty in (T_I32, T_U8, T_U16, T_U32):
@@ -313,6 +326,8 @@ class JavaEmitter(BaseUIREmitter):
                     if st.target.receiver.ty.kind == "dict":
                         cur = f"({recv}).get({idx})"
                         nv = f"Math.floorDiv({cur}, {rhs})" if st.op == "//" else f"({cur} {st.op} {rhs})"
+                        if self._wider(st.value) and st.target.receiver.ty.params[1:] == (T_I32,):
+                            nv = f"(int){nv}"
                         out.append(f"{pad}({recv}).put({idx}, {nv});")
                     else:
                         cur = f"({recv}).get((int)({idx}))"
@@ -368,7 +383,12 @@ class JavaEmitter(BaseUIREmitter):
                 cmp_fn = (lambda s, v: f"{s}.equals({v})") if st.expr.ty == T_STR else None
                 out.extend(self._emit_brace_switch(st, indent, self.java_type(st.expr.ty), cmp_fn))
             elif isinstance(st, TryCatch):
-                out.extend(self._emit_brace_try_catch(st, indent, "String {var} = String.valueOf(_um_e.getMessage());"))
+                out.extend(self._emit_brace_try_catch(st, indent, "String {var} = String.valueOf(_um_e.getMessage());",
+                                                      'String {var} = {e} instanceof _UmError ? ((_UmError){e}).kind : "";'))
+            elif isinstance(st, Throw) and st.exc_type == "rethrow" and getattr(self, "_caught", None):
+                out.append(f"{pad}throw {self._caught[-1]};")
+            elif isinstance(st, Throw) and st.exc_type.startswith("um:"):
+                out.append(f"{pad}throw new _UmError({escape_json_str(st.exc_type[3:])}, {self.expr(st.message)});")
             elif isinstance(st, Throw):
                 out.append(f"{pad}throw new RuntimeException(String.valueOf({self.expr(st.message)}));")
             elif (simple := self._emit_brace_simple(st, pad)) is not None:
@@ -485,7 +505,7 @@ class JavaEmitter(BaseUIREmitter):
             if e.receiver.ty == T_STR:
                 return f"String.valueOf(({self.expr(e.receiver)}).charAt((int)({self.expr(e.index)})))"
             if e.receiver.ty.kind == "dict":
-                return f"({self.expr(e.receiver)}).get({self.expr(e.index)})"
+                return f"_um_known({self.expr(e.receiver)}, {self.expr(e.index)})"
             return f"({self.expr(e.receiver)}).get((int)({self.expr(e.index)}))"
         if isinstance(e, Slice):
             recv = self.expr(e.receiver)
@@ -560,7 +580,7 @@ class JavaEmitter(BaseUIREmitter):
         "list_sort": "Collections.sort({0})", "list_reverse": "Collections.reverse({0})",
         "list_contains": "({0}).contains({1})", "list_find": "(long)({0}).indexOf({1})",
         "list_fill": "_um_list_fill({0}, {1})", "list_clear": "({0}).clear()", "list_extend": "({0}).addAll({1})",
-        "dict_keys": "new ArrayList<>(({0}).keySet())", "dict_len": "(long)({0}).size()", "dict_get": "({0}).get({1})", "dict_get_or": "({0}).getOrDefault({1}, {2})",
+        "dict_keys": "new ArrayList<>(({0}).keySet())", "dict_values": "new ArrayList<>(({0}).values())", "dict_len": "(long)({0}).size()", "dict_get": "_um_known({0}, {1})", "dict_get_or": "({0}).getOrDefault({1}, {2})",
         "dict_set": "({0}).put({1}, {2})", "dict_has": "({0}).containsKey({1})", "dict_del": "({0}).remove({1})",
         "assert": "_um_assert({0})", "cli_argc": "((long)_um_args.length + 1L)",
         "cli_arg": "_um_cli_arg({0})", "cli_exit": "System.exit((int)({0}))",

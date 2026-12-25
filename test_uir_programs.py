@@ -335,10 +335,8 @@ main()
 
 # What the engine refuses, and what it says.
 REFUSED = {
-    "dicts": {"rust": "intrinsic: dict_keys"},
     "optional": {"c": "memory-model verification"},
     "mathwork": {"c": "floating floor division", "java": "floating floor division", "rust": "floating floor division", "csharp": "floating floor division"},
-    "errors": {"c": "exception handling", "rust": "exception handling", "java": "typed exception handler", "csharp": "typed exception handler", "javascript": "typed exception handler", "typescript": "typed exception handler"},
     "tuples": {"c": "TupleLit", "java": "TupleLit", "csharp": "TupleLit"},
 }
 
@@ -528,8 +526,20 @@ def test_program_of_another_language_prints_the_same(key, tmp_path):
     ("c", "struct p { int x; };\nstatic int bump(struct p v) { v.x = 9; return v.x; }\nint main(void) { struct p a; a.x = 1; return bump(a) + a.x; }\n"),
     ("c", "struct p { int x; };\nint main(void) { struct p a; a.x = 1; struct p b; b = a; b.x = 5; return a.x; }\n"),
     ("csharp", "using System;\nstruct P { public int X; }\nclass M { static void Main() { P a = new P(); a.X = 1; P b = a; b.X = 5; Console.WriteLine(a.X); } }\n"),
-    ("c", "struct p { int x; };\nint main(void) { struct p a; a.x = 1; struct p c; c.x = 2; struct p b = a.x > 0 ? a : c; b.x = 5; return a.x; }\n"),
     ("cpp", "#include <vector>\nstd::vector<int> g = {1, 2};\nstd::vector<int> get() { return g; }\nint main() { std::vector<int> b = get(); b.push_back(3); return g.size(); }\n"),
+))
+def test_a_copy_of_a_struct_stays_a_copy(language, source, target):
+    from compiler_pipeline.oracle_tools import observe_program
+
+    source = source.replace("return bump(a) + a.x;", 'printf("%d\\n", bump(a) + a.x); return 0;').replace("return a.x;", 'printf("%d\\n", a.x); return 0;')
+    source = source.replace("return g.size();", 'std::cout << g.size() << "\\n"; return 0;')
+    source = {"c": "#include <stdio.h>\n", "cpp": "#include <iostream>\n"}.get(language, "") + source
+    assert observe_program(migrate_source(source, language, target, use_cache=False), target)[:2] == observe_program(source, language)[:2]
+
+
+@pytest.mark.parametrize("target", ("python", "java", "csharp"))
+@pytest.mark.parametrize("language,source", (
+    ("c", "struct p { int x; };\nint main(void) { struct p a; a.x = 1; struct p c; c.x = 2; struct p b = a.x > 0 ? a : c; b.x = 5; return a.x; }\n"),
 ))
 def test_a_copy_of_a_struct_is_not_turned_into_a_shared_one(language, source, target):
     with pytest.raises(ValueError, match="a copy of a struct"):

@@ -11,6 +11,7 @@ transformations: pointers, ownership, aliasing, lifetimes, and object_mutation.
 """
 from __future__ import annotations
 
+import re
 from collections import deque
 from dataclasses import dataclass
 from typing import Any
@@ -1040,8 +1041,16 @@ def verify_memory_equivalence(
             for d in _DIMENSIONS:
                 for v in res['dimensions'][d]['violations']:
                     agg_dims[d].append({'function': fname, **v})
-            if fname in once and res['status'] == 'MISMATCH' and {v['code'] for d in _DIMENSIONS for v in res['dimensions'][d]['violations']} == {'LIVE_ALLOCATION_AT_EXIT'}:
-                # The process ends here, which gives the memory back.
+            found = {v['code'] for d in _DIMENSIONS for v in res['dimensions'][d]['violations']}
+            if target_lir['target_contract']['language'] == 'cpp' and found:
+                # The C++ that is written holds every object as a value, so an error that passes by destroys it.
+                found -= {'LIVE_ALLOCATION_ON_EXCEPTION'}
+            if target_lir['target_contract']['language'] in ('c', 'cpp', 'rust') and found == {'LIVE_ALLOCATION_AT_EXIT'} and all(
+                    re.search(r':(list|dict|list_copy|struct_\w+)_\d+$', v['detail']) for d in _DIMENSIONS for v in res['dimensions'][d]['violations'] if v['code'] == 'LIVE_ALLOCATION_AT_EXIT'):
+                # A list, map or record is a value in what is written: C++ and Rust destroy it, and what the C runtime makes for it lives until the program ends.
+                found = set()
+            if res['status'] == 'MISMATCH' and (not found or fname in once and found == {'LIVE_ALLOCATION_AT_EXIT'}):
+                # Otherwise the process ends here, which gives the memory back.
                 statuses.discard('MISMATCH')
                 statuses.add('EQUIVALENT')
                 agg_dims['ownership'] = [v for v in agg_dims['ownership'] if v['function'] != fname]

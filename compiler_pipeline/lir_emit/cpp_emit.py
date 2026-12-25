@@ -1,6 +1,8 @@
 """Idiomatic standalone C++17 emitter from UIR."""
 from __future__ import annotations
 
+import re
+
 from universal_migrator.graph import reverse_postorder
 from universal_migrator.uir.closure import symbol_refs, walk_ir
 from compiler_pipeline.lir_emit.base import BaseUIREmitter, emit_c_style_char_intrinsic
@@ -310,12 +312,10 @@ class CppEmitter(BaseUIREmitter):
                         walk_stmts(c.body, locals_set)
                 elif isinstance(st, TryCatch):
                     walk_stmts(st.try_body, locals_set)
-                    cv_added = bool(st.catch_var) and st.catch_var not in locals_set
-                    if cv_added:
-                        locals_set.add(st.catch_var)
+                    caught = {n for n in (st.catch_var, st.kind_var) if n and n not in locals_set}
+                    locals_set |= caught
                     walk_stmts(st.catch_body, locals_set)
-                    if cv_added:
-                        locals_set.discard(st.catch_var)
+                    locals_set -= caught
                     walk_stmts(st.finally_body, locals_set)
                 else:
                     walk_expr(st, locals_set)
@@ -428,12 +428,22 @@ class CppEmitter(BaseUIREmitter):
         if missing_bases:
             raise ValueError(f"unresolved C++ base class: {missing_bases[0]}")
 
+        if self.typed_errors(mod):
+            lines.append("struct _um_error : std::runtime_error { std::string kind; _um_error(std::string k, const std::string& message) : std::runtime_error(message), kind(std::move(k)) {} };")
         for s in mod.structs:
             lines.append(f"struct {self.id(s.name)};")
         if mod.structs:
             lines.append("")
 
-        ordered_structs = _dependency_order(mod.structs, {s.name: symbol_refs(s) for s in mod.structs})
+        references = {s.name: symbol_refs(s) for s in mod.structs}
+        ordered_structs = _dependency_order(mod.structs, references)
+        held = {s.name: {t.name for f in s.fields for t in [f.ty] if t.kind == "struct"} for s in mod.structs}
+        place = {s.name: i for i, s in enumerate(ordered_structs)}
+        if any(place.get(other, -1) > place[name] for name, others in held.items() for other in others):   # a method above names a record that holds this one
+            ordered_structs = _dependency_order(mod.structs, held)
+            place = {s.name: i for i, s in enumerate(ordered_structs)}
+        apart = {name for name, others in references.items() if any(place.get(other, -1) > place[name] for other in others)}
+        bodies_below: list[str] = []
 
         # Place default arguments at the earliest declaration with all dependencies in scope.
         tier1_fns, tier2_fns, funcs_with_defaults = set(), [], []
@@ -465,7 +475,7 @@ class CppEmitter(BaseUIREmitter):
             lines.append("")
 
         for s in ordered_structs:
-            lines.extend(self.emit_struct(s))
+            lines.extend(self.emit_struct(s, bodies_below if s.name in apart else None))
             lines.append("")
 
         for c in post_struct_consts:
@@ -473,6 +483,8 @@ class CppEmitter(BaseUIREmitter):
             lines.append(f"static {self.cpp_type(c.ty, allow_void=False)} {cname} = {self._coerce_to_type(c.value, c.ty)};")
         if post_struct_consts:
             lines.append("")
+
+        lines.extend(bodies_below)
 
         # Tier 3: remaining defaulted functions (referencing structs/post_struct_consts)
         for fn in funcs_with_defaults:
@@ -505,7 +517,14 @@ class CppEmitter(BaseUIREmitter):
             return self._const_rename[name]
         return self.id(name)
 
-    def emit_struct(self, st: UIRStruct) -> list[str]:
+    def _apart(self, st: UIRStruct, made: list[str], below: list[str]) -> list[str]:
+        """The method ``made`` as a declaration. Its body goes below all records, since it names one that is not complete yet."""
+        head = made[0].strip()
+        below.append(re.sub(r"(\w+)\(", rf"{self.id(st.name)}::\1(", head.removeprefix("static ").removeprefix("virtual "), count=1))
+        below.extend([line.removeprefix("    ") for line in made[1:]] + [""])
+        return [f"    {head.removesuffix('{').rstrip()};"]
+
+    def emit_struct(self, st: UIRStruct, below: list[str] | None = None) -> list[str]:
         base = f" : public {self.id(st.base)}" if st.base else ""
         lines = [f"struct {self.id(st.name)}{base} {{"]
         for c in st.constants:
@@ -528,9 +547,11 @@ class CppEmitter(BaseUIREmitter):
         self._cur_struct_fields = {f.name for f in st.fields} | {c.name for c in st.constants}
         self._cur_struct_methods = {m.name for m in st.methods} | {m.name for m in st.static_methods}
         for m in st.methods:
-            lines.extend(self.emit_func(m, indent=1, is_method=True, struct_name=st.name))
+            made = self.emit_func(m, indent=1, is_method=True, struct_name=st.name)
+            lines.extend(made if below is None or m.is_ctor or not made[0].endswith("{") else self._apart(st, made, below))
         for m in st.static_methods:
-            lines.extend(self.emit_func(m, indent=1, is_method=False, is_static=True, struct_name=st.name))
+            made = self.emit_func(m, indent=1, is_method=False, is_static=True, struct_name=st.name)
+            lines.extend(made if below is None or not made[0].endswith("{") else self._apart(st, made, below))
         if getattr(self, "_source_lang", "") == "python":
             lines.append("    explicit operator bool() const { return true; }")
             if "__eq__" not in self._cur_struct_methods:
@@ -684,14 +705,21 @@ class CppEmitter(BaseUIREmitter):
                 out.append(f"{pad}try {{")
                 out.extend(self.stmts(st.try_body, indent + 1))
                 cv = self.id(st.catch_var) if st.catch_var else "_um_ex"
-                kind = _EXCEPTION_TYPES.get(st.catch_type, "std::exception") if self._source_lang == "python" else "std::exception"
+                kind = _EXCEPTION_TYPES.get(st.catch_type or "", "std::exception") if self._source_lang == "python" else "std::exception"
                 out.append(f"{pad}}} catch (const {kind}& _um_e) {{")
                 if st.catch_var:
                     out.append(f"{pad}    std::string {cv} = _um_e.what();")
+                if st.kind_var:
+                    out.append(f"{pad}    const auto* _um_named = dynamic_cast<const _um_error*>(&_um_e);")
+                    out.append(f"{pad}    std::string {self.id(st.kind_var)} = _um_named ? _um_named->kind : std::string();")
                 out.extend(self.stmts(st.catch_body, indent + 1))
                 out.append(f"{pad}}}")
                 if st.finally_body:
                     out.extend(self.stmts(st.finally_body, indent))
+            elif isinstance(st, Throw) and st.exc_type == "rethrow":
+                out.append(f"{pad}throw;")
+            elif isinstance(st, Throw) and st.exc_type.startswith("um:"):
+                out.append(f'{pad}throw _um_error("{st.exc_type[3:]}", {self._coerce_to_type(st.message, T_STR)});')
             elif isinstance(st, Throw):
                 kind = _EXCEPTION_TYPES.get(st.exc_type, "std::runtime_error") if self._source_lang == "python" else "std::runtime_error"
                 out.append(f"{pad}throw {kind}({self._coerce_to_type(st.message, T_STR)});")

@@ -101,7 +101,7 @@ print(take(xs))
 print(len(xs))
 """
         self.assertEqual(self.execute(src, "python"), self.execute(migrate_source(src, "python", "cpp"), "cpp"))
-        with self.assertRaisesRegex(ValueError, "typed exception"):
+        with self.assertRaisesRegex(ValueError, "int.from_bytes for java"):
             migrate_source(src, "python", "java")
         with self.assertRaisesRegex(ValueError, "finally"):
             migrate_source(src.replace("return 27", "return 27\n    finally:\n        print(4)"), "python", "cpp")

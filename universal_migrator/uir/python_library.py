@@ -67,6 +67,26 @@ def _um_list_same_{0}(left: list[{1}], right: list[{1}]) -> bool:
         i += 1
     return True
 ''',
+    "sum_f64": '''
+def _um_list_sum_f64_{0}(items: list[{1}]) -> {1}:
+    if len(items) == 0:
+        raise ValueError("the sum of no numbers is a whole number")
+    total: float = 0.0 + items[0]
+    lost: float = 0.0
+    i: int = 1
+    while i < len(items):
+        x: float = items[i]
+        t: float = total + x
+        if abs(total) >= abs(x):
+            lost += (total - t) + x
+        else:
+            lost += (x - t) + total
+        total = t
+        i += 1
+    if lost - lost == 0.0:
+        return total + lost
+    return total
+''',
     "sum": '''
 def _um_list_sum_{0}(items: list[{1}]) -> {1}:
     total: {1} = 0
@@ -166,6 +186,41 @@ def _um_text_trim(text: str, letters: str, left: bool, right: bool) -> str:
         stop -= 1
     return text[start:stop]
 ''',
+    "_um_texts_shown": '''
+def _um_text_shown(text: str) -> str:
+    quote: str = "'"
+    if "'" in text and '"' not in text:
+        quote = '"'
+    out: str = quote
+    i: int = 0
+    while i < len(text):
+        c: str = text[i]
+        n: int = ord(c)
+        if c == quote or n == 92:
+            out = out + chr(92) + c
+        elif n == 10:
+            out = out + chr(92) + "n"
+        elif n == 13:
+            out = out + chr(92) + "r"
+        elif n == 9:
+            out = out + chr(92) + "t"
+        elif n >= 32 and n < 127 or n > 160 and n < 592 and n != 173:
+            out = out + c
+        else:
+            raise ValueError("a letter that is not shown as itself in a list")
+        i += 1
+    return out + quote
+
+def _um_texts_shown(items: list[str]) -> str:
+    out: str = "["
+    i: int = 0
+    while i < len(items):
+        if i > 0:
+            out = out + ", "
+        out = out + _um_text_shown(items[i])
+        i += 1
+    return out + "]"
+''',
     "_um_text_fill": '''
 def _um_text_fill(text: str, width: int, fill: str, before: int) -> str:
     out: str = text
@@ -212,6 +267,7 @@ class _Python:
     def __init__(self, mod: N.UIRModule) -> None:
         self.mod = mod
         self.made: dict[str, str] = {}
+        self.built: dict[str, N.UIRFunc] = {}   # those for objects, which no text can name
         self.known = {f.name for f in mod.functions} | {s.name for s in mod.structs}
         self.changed = False
 
@@ -232,6 +288,45 @@ class _Python:
         if len(kinds) != 2 or not all(k in _NAMES for k in kinds) or args[0].ty != of.ty.params[0] or len(args) > 1 and args[1].ty != of.ty.params[1]:
             return None
         return self._call(f"_um_map_{what}_{kinds[0]}_{kinds[1]}", _MAP[what].format(kinds[0], _NAMES[kinds[0]], kinds[1], _NAMES[kinds[1]]), [of, *args], ty or of.ty.params[1])
+
+    def _objects(self, what: str, of: Any, args: list):
+        """The same for a list of objects or lists, from an end or a place that is written out."""
+        if of.ty.kind != "list" or not of.ty.params or of.ty.params[0].kind not in ("struct", "list") or not (isinstance(args[0], N.Lit) and args[0].value >= 0):
+            return None
+        from universal_migrator.uir.sequences import _fresh, _Sequences
+
+        work = _Sequences("python")
+        made = _fresh(getattr(work, what)(of, *args))
+        self.built |= work.made
+        self.changed = True
+        return made
+
+    def _drop(self, of: Any, key: Any):
+        if len(of.ty.params) != 2 or key.ty != of.ty.params[0]:
+            return None
+        name = "_um_map_drop_" + "".join(c if c.isalnum() else "_" for c in str(of.ty))
+
+        def var(called: str, ty: N.UIRType) -> N.Var:
+            return N.Var(called, ty)
+
+        self.built[name] = N.UIRFunc(name, [N.UIRParam("items", of.ty), N.UIRParam("key", key.ty)], N.T_VOID, [
+            N.If(N.Unary("!", N.Intrinsic("dict_has", [var("items", of.ty), var("key", key.ty)], N.T_BOOL), N.T_BOOL), [N.Throw("KeyError", N.Lit(N.T_STR, "no such key"))], []),
+            N.ExprStmt(N.Intrinsic("dict_del", [var("items", of.ty), var("key", key.ty)], N.T_VOID))])
+        self.changed = True
+        return N.Call(name, [of, key], N.T_VOID)
+
+    def shown(self, parts: tuple) -> None:
+        """``print(names)`` of a list of text."""
+        from universal_migrator.uir.closed import _rewrite, walk
+
+        def text(e: Any) -> Any:
+            return self._text("_um_texts_shown", [e], N.T_STR) if e.ty == N.t_list(N.T_STR) else e
+
+        for part in parts:
+            _rewrite(part, lambda e: text(e.expr) if isinstance(e, N.Cast) and e.ty == N.T_STR and e.expr.ty == N.t_list(N.T_STR) else e)
+            for n in walk(part):
+                if isinstance(n, N.Print):
+                    n.args = [text(a) for a in n.args]
 
     def _text(self, name: str, args: list, ty: N.UIRType):
         return self._call(name, _TEXT[name], args, ty)
@@ -264,10 +359,17 @@ class _Python:
             of = e.args[0]
             if e.callee == "sum" and of.ty.params and of.ty.params[0] == N.T_I64:   # floats are added with a correction in Python
                 return self._list("sum", of, [])
+            if e.callee == "sum" and of.ty.params and of.ty.params[0] == N.T_F64:
+                return self._list("sum_f64", of, [])
             if e.callee in ("max", "min"):
                 return self._list(e.callee, of, [])
             if e.callee in ("sorted", "list"):
                 return self._list("sorted", of, [], of.ty) if e.callee == "sorted" else self._copy(of)
+        if (isinstance(e, N.Call) and e.callee == "sorted" and "sorted" not in self.known and len(e.args) == 1 and e.args[0].ty.kind == "dict" and e.args[0].ty.params
+                and e.args[0].ty.params[0].kind in ("str", "i64")):
+            kind = e.args[0].ty.params[0]
+            self.changed = True
+            return N.Call(f"_um_sorted_{kind.kind}", [N.Intrinsic("dict_keys", e.args, N.t_list(kind))], N.t_list(kind))
         if isinstance(e, N.Call) and e.callee == "list" and "list" not in self.known and len(e.args) == 1 and e.args[0].ty.kind in ("str", "dict"):
             self.changed = True
             if e.args[0].ty == N.T_STR:
@@ -280,7 +382,7 @@ class _Python:
             self.changed = True
             return made
         if isinstance(e, N.Intrinsic) and e.name == "list_pop" and len(e.args) == 2:
-            return self._list("take", e.args[0], e.args[1:])
+            return self._list("take", e.args[0], e.args[1:]) or self._objects("take", e.args[0], e.args[1:])
         if isinstance(e, N.Intrinsic) and e.name in ("str_strip", "str_lstrip", "str_rstrip") and len(e.args) == 2 and e.args[1].ty == N.T_STR:
             return self._text("_um_text_trim", [*e.args, N.Lit(N.T_BOOL, e.name != "str_rstrip"), N.Lit(N.T_BOOL, e.name != "str_lstrip")], N.T_STR)
         if isinstance(e, N.Binary) and e.op in ("==", "!=") and e.left.ty == e.right.ty and e.left.ty.kind == "list":
@@ -293,7 +395,7 @@ class _Python:
             return self._format(e.receiver, args[0].value)
         if kind == "list":
             if e.method == "insert" and len(args) == 2:
-                return self._list("insert", e.receiver, args, N.T_VOID)
+                return self._list("insert", e.receiver, args, N.T_VOID) or self._objects("insert", e.receiver, args)
             if e.method in ("index", "count") and len(args) == 1:
                 return self._list(e.method, e.receiver, args, N.T_I64)
             if e.method == "remove" and len(args) == 1 and (at := self._list("index", e.receiver, args, N.T_I64)) is not None:
@@ -305,7 +407,10 @@ class _Python:
                 return self._list("take", e.receiver, args)
         if kind == "dict":
             if e.method == "del item":
-                return self._map("drop", e.receiver, args, N.T_VOID)
+                return self._map("drop", e.receiver, args, N.T_VOID) or self._drop(e.receiver, args[0])
+            if e.method == "get" and len(args) in (1, 2):
+                self.changed = True
+                return N.Intrinsic("dict_get" if len(args) == 1 else "dict_get_or", [e.receiver, *args], e.receiver.ty.params[1] if len(e.receiver.ty.params) == 2 else N.T_ANY)
             if e.method == "pop" and len(args) in (1, 2):
                 return self._map("take" if len(args) == 1 else "take_or", e.receiver, args)
         if kind == "str" and e.method == "index" and len(args) == 1:
@@ -348,6 +453,12 @@ class _Python:
 
         for part in [*(f.body for f in self.mod.functions), *(m.body for s in self.mod.structs for m in [*s.methods, *s.static_methods]), self.mod.main_body]:
             nodes = list(walk(part))
+            for n in nodes:
+                made = n.value if isinstance(n, N.Assign) else None   # row = [] where row is known to be a list of numbers
+                if isinstance(made, N.ListLit) and not made.items and made.elem_ty == N.T_ANY and n.target.ty.kind == "list" and n.target.ty.params and n.target.ty.params[0].kind != "any":
+                    made.elem_ty, made.ty, self.changed = n.target.ty.params[0], n.target.ty, True
+                elif isinstance(made, N.DictLit) and not made.pairs and N.T_ANY in (made.key_ty, made.val_ty) and n.target.ty.kind == "dict" and len(n.target.ty.params) == 2 and N.T_ANY not in n.target.ty.params:
+                    (made.key_ty, made.val_ty), made.ty, self.changed = n.target.ty.params, n.target.ty, True
             for d in nodes:
                 empty = d.init if isinstance(d, N.Decl) else None
                 if isinstance(empty, N.ListLit) and not empty.items and empty.elem_ty == N.T_ANY:
@@ -355,6 +466,15 @@ class _Python:
                     if put and all(t == put[0] for t in put) and put[0].kind != "any" and not any(p.kind == "any" for p in put[0].params):
                         empty.elem_ty, empty.ty = put[0], N.t_list(put[0])
                         d.ty, self.changed = empty.ty, True
+                elif isinstance(d, N.Decl) and d.init is None and d.ty.kind == "any":   # row = [] inside a loop is declared before it
+                    set_to = [n for n in nodes if isinstance(n, N.Assign) and isinstance(n.target, N.Var) and n.target.name == d.name]
+                    fresh = [n.value for n in set_to if isinstance(n.value, N.ListLit) and not n.value.items and n.value.elem_ty == N.T_ANY]
+                    put = [n.args[1].ty for n in nodes if isinstance(n, N.Intrinsic) and n.name == "list_push" and isinstance(n.args[0], N.Var) and n.args[0].name == d.name]
+                    if fresh and put and all(t == put[0] for t in put) and put[0].kind != "any" and not any(p.kind == "any" for p in put[0].params) and all(
+                            n.value in fresh or n.value.ty == N.t_list(put[0]) for n in set_to):
+                        d.ty, self.changed = N.t_list(put[0]), True
+                        for made in fresh:
+                            made.elem_ty, made.ty = put[0], d.ty
                 elif isinstance(empty, N.DictLit) and not empty.pairs and N.T_ANY in (empty.key_ty, empty.val_ty):
                     put = [(n.target.index.ty, n.value.ty) for n in nodes if isinstance(n, N.Assign) and isinstance(n.target, N.Index) and isinstance(n.target.receiver, N.Var) and n.target.receiver.name == d.name]
                     if put and all(t == put[0] for t in put) and not any(p.kind == "any" for p in put[0]):
@@ -393,6 +513,49 @@ class _Python:
             self.changed = True
 
 
+def _declare_where_made(mod: N.UIRModule, body: list) -> None:
+    """``row = []`` in a loop makes a new list each time round, so it is declared there and not before the loop."""
+    from universal_migrator.uir.closed import walk
+
+    def names(part) -> bool:
+        return any(isinstance(n, N.Var) and n.name == name or isinstance(n, (N.ForRange, N.ForEach)) and name in (n.var, getattr(n, "index_var", None)) for n in walk(part))
+
+    def place(stmts: list, found: list) -> bool:
+        """Whether every use in here comes after an assignment in the same block, or in a block inside it."""
+        for at, st in enumerate(stmts):
+            if not names([st]):
+                continue
+            if isinstance(st, N.Assign) and isinstance(st.target, N.Var) and st.target.name == name:
+                if names([st.value]):
+                    return False
+                found.append((stmts, at))
+                return True
+            inner = [v for v in vars(st).values() if isinstance(v, list) and v and isinstance(v[0], N.UIRStmt)]
+            if any(isinstance(v, (N.UIRExpr, list)) and not any(v is i for i in inner) and names(v if isinstance(v, list) else [v]) for v in vars(st).values()):
+                return False
+            if isinstance(st, (N.TryCatch, N.Switch)) or not all(place(i, found) for i in inner):
+                return False
+        return True
+
+    for d in body:
+        if isinstance(d, N.Decl) and d.init is None and d.ty.kind == "any":
+            types = {n.target.ty for n in walk(body) if isinstance(n, N.Assign) and isinstance(n.target, N.Var) and n.target.name == d.name}
+            if len(types) == 1 and next(iter(types)).kind in ("list", "dict", "struct") and N.T_ANY not in next(iter(types)).params:
+                d.ty = types.pop()
+    for d in [d for d in body if isinstance(d, N.Decl) and d.init is None and d.ty.kind in ("list", "dict", "struct")]:
+        name, found = d.name, []
+        if body is mod.main_body and any(isinstance(n, N.Var) and n.name == name for part in (mod.functions, mod.structs) for n in walk(part)):
+            continue
+        rest = [st for st in body if st is not d]
+        if sum(isinstance(x, N.Decl) and x.name == name for x in body) == 1 and place(rest, found) and found:
+            for stmts, at in found:
+                if stmts is rest:
+                    body[next(i for i, st in enumerate(body) if st is rest[at])] = N.Decl(name, d.ty, rest[at].value)
+                else:
+                    stmts[at] = N.Decl(name, d.ty, stmts[at].value)
+            body[:] = [st for st in body if st is not d]
+
+
 def settle_python(mod: N.UIRModule) -> None:
     """Replace what the tables know, until every type that depends on it is known too."""
     from universal_migrator.uir.closed import _rewrite, walk
@@ -410,6 +573,8 @@ def settle_python(mod: N.UIRModule) -> None:
                         work.loops(value)
         work.loops(mod.main_body)
         work.learn(parts)
+        if not work.changed:
+            work.shown(parts)
         added = []
         for name, text in work.made.items():
             if name in work.known:
@@ -419,8 +584,11 @@ def settle_python(mod: N.UIRModule) -> None:
                 if isinstance(node, N.ExprStmt) and isinstance(node.expr, N.MethodCall) and node.expr.method == "del item":
                     node.expr = N.Intrinsic("dict_del", [node.expr.receiver, *node.expr.args], N.T_VOID)
             added += functions
+        added += [f for name, f in work.built.items() if name not in work.known]
         mod.functions[:0] = added
         if not work.changed:
+            for body in [*(f.body for f in mod.functions), *(m.body for s in mod.structs for m in [*s.methods, *s.static_methods]), mod.main_body]:
+                _declare_where_made(mod, body)
             return
         for part in parts:   # what was read before the type was known is read again
             for node in walk(part):

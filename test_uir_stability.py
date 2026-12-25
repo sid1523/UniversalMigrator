@@ -21,7 +21,7 @@ class StabilityTests(unittest.TestCase):
     def test_prepublication_rejection(self):
         with TemporaryDirectory() as tmp:
             src = Path(tmp) / "sample.cpp"
-            src.write_text("struct X { ~X() {} }; int main() { X x; }")
+            src.write_text("struct X { int n; ~X() { n = 0; } }; int main() { X x; }")
             out, report = Path(tmp) / "out.py", Path(tmp) / "report.json"
             out.write_text("original")
             self.assertEqual(main([str(src), "--to", "python", "--force", "--check",
@@ -78,8 +78,9 @@ class StabilityTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             proc = run(migrate_source(src, "c", "python"), "python", Path(tmp))
             self.assertEqual(proc.stdout, "2\n1\n0\n", proc.stderr)
-        with self.assertRaisesRegex(ValueError, "pointer increment"):
-            migrate_source("int read(char *p){return *p++;}", "c", "python")
+            read = '#include <stdio.h>\nint read(char *p){return *p++;}\nint main(){printf("%d\\n",read("A"));return 0;}'
+            proc = run(migrate_source(read, "c", "python"), "python", Path(tmp))
+            self.assertEqual(proc.stdout, "65\n", proc.stderr)
 
     def test_dynamic_placeholders_rejected(self):
         with self.assertRaisesRegex(ValueError, "unresolved"):

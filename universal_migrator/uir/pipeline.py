@@ -105,25 +105,58 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
                 raise ValueError(f"{record['location']} unresolved {record['kind']} {record['source']!r}, "
                                  f"did you mean {record['target']!r}? Use --allow-corrections to opt in")
     from universal_migrator.uir.closed import (
-        bind_implicit_this, check_text, drop_idle_references, inherited_method_types, map_puts, narrow_wrapping, reject_copies, reject_references, settle_containers, settle_fields, settle_indexes, settle_lists, settle_operators, settle_widths, signed_bytes, spell_characters, spell_values, validate_closed,
+        bind_implicit_this, check_text, drop_idle_references, drop_read_references, inherited_method_types, map_puts, narrow_wrapping, reject_copies, reject_references, settle_containers, settle_fields, settle_indexes, settle_lists, settle_operators, settle_widths, signed_bytes, spell_characters, spell_values, validate_closed,
     )
 
-    from universal_migrator.uir.library import settle_library
+    from universal_migrator.uir.c_rules import settle_braces, settle_c, settle_c_text, settle_char_buffers
+    from universal_migrator.uir.classes import settle_classes, settle_errors
+    from universal_migrator.uir.copies import settle_clones
+    from universal_migrator.uir.error_flags import lower_errors
+    from universal_migrator.uir.library import settle_library, settle_shown
+    from universal_migrator.uir.maps import check_map_loops, in_key_order, lower_map_loops
     from universal_migrator.uir.python_rules import settle_python_rules
+    from universal_migrator.uir.globals import settle_globals
+    from universal_migrator.uir.references import settle_boxes, settle_number_pointers
+    from universal_migrator.uir.rust_rules import settle_containers_of_rust
+    from universal_migrator.uir.sequences import mark_ends, settle_sequences
     from universal_migrator.uir.sharing import settle_sharing
     from universal_migrator.uir.source_checks import settle_source_checks
+    from universal_migrator.uir.steps import settle_chosen, settle_steps, settle_text_pointers
+    from universal_migrator.uir.type_names import rename_types
     from universal_migrator.uir.whole_numbers import check_whole_numbers, loose_numbers
-    from universal_migrator.uir.source_rules import reject_changed_globals, reject_identity, reject_null_text, usual_conversions
+    from universal_migrator.uir.source_rules import reject_changed_globals, reject_identity, settle_counts, settle_floats, reject_null_text, usual_conversions
 
+    mark_ends(mod)
+    settle_errors(mod, target)
+    settle_classes(mod, target)
     bind_implicit_this(mod)
+    rename_types(mod, target)
+    settle_globals(mod, target)
+    settle_number_pointers(mod)
+    settle_braces(mod)
+    settle_c(mod)
+    settle_text_pointers(mod)
+    settle_steps(mod)
+    settle_char_buffers(mod)
+    lower_map_loops(mod)
+    settle_containers_of_rust(mod)
     loose = loose_numbers(mod)
     infer_types(mod)
+    settle_c_text(mod)
+    check_map_loops(mod)
+    settle_counts(mod)
+    settle_floats(mod)
     reject_identity(mod, target)
     reject_changed_globals(mod)
     usual_conversions(mod, target)
     reject_null_text(mod, target)
+    in_key_order(mod, target)
+    settle_clones(mod, target)
+    settle_sequences(mod)
+    settle_chosen(mod, target)
     settle_library(mod)
     settle_python_rules(mod, target)
+    settle_shown(mod, target)
     settle_source_checks(mod, target)
     inherited_method_types(mod)
     narrow_wrapping(mod)
@@ -132,9 +165,12 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
     spell_characters(mod)
     if linked:
         validate_project_calls(mod)
+    drop_read_references(mod)
+    settle_boxes(mod, target)
     validate_closed(mod, target)
     reject_copies(mod, target)
     reject_references(mod, target)
+    drop_read_references(mod)
     settle_sharing(mod, target)
     check_text(mod, target)
     settle_fields(mod, target)
@@ -151,6 +187,7 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
     from compiler_pipeline.lir_emit import _check_target_constraints, emit_lir
     from compiler_pipeline.memory_model import verify_memory_equivalence
 
+    lower_errors(mod, target)
     _check_target_constraints(mod, target)
     source_lir = from_uir(mod, source_contract=contract_for_language(mod.source_lang))
     if contracts is not None:
@@ -220,7 +257,7 @@ def migrate_source(
             and current_file is None and not include_dirs):
         key_payload = json.dumps(
             [
-                "lir-pipeline-v15", bool(allow_corrections),
+                "lir-pipeline-v18", bool(allow_corrections),
                 jdk_key() if "java" in (source_lang, target_lang) and ("math" in source or "Math" in source) else None,
                 source_lang,
                 target_lang,

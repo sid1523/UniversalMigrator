@@ -49,7 +49,7 @@ def main() -> None:
 main()
 """
 
-REFUSED = {
+ONCE_REFUSED = {
     "arguments for the constructor of a base class": """
 class A:
     def __init__(self, n: int) -> None:
@@ -119,18 +119,6 @@ def main() -> None:
 
 main()
 """,
-    "a name that is a property": """
-class A:
-    def __init__(self) -> None:
-        self.n: int = 1
-    @property
-    def v(self) -> int:
-        return 2
-class B:
-    def __init__(self) -> None:
-        self.v: int = 3
-print(A().v, B().v)
-""",
 }
 
 
@@ -151,8 +139,33 @@ def test_prints_the_same(target, calls):
 
 
 @pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("name", ONCE_REFUSED)
+def test_constructors_of_base_classes(name, target):
+    if not oracle.available_toolchains()[target]:
+        pytest.skip(f"cannot run {target} here")
+    want = oracle.observe_program(ONCE_REFUSED[name], "python")
+    assert want[0] == 0 and want[1]
+    assert oracle.observe_program(migrate_source(ONCE_REFUSED[name], "python", target, use_cache=False), target)[:2] == want[:2]
+
+
+REFUSED = {
+    "a name that is a property": """
+class A:
+    def __init__(self) -> None:
+        self.n: int = 1
+    @property
+    def v(self) -> int:
+        return 2
+class B:
+    def __init__(self) -> None:
+        self.v: int = 3
+print(A().v, B().v)
+""",
+}
+
+
+@pytest.mark.parametrize("target", TARGETS)
 @pytest.mark.parametrize("reason", REFUSED)
 def test_refused_by_name(reason, target):
-    with pytest.raises(ValueError) as error:
+    with pytest.raises(ValueError, match=reason):
         migrate_source(REFUSED[reason], "python", target, use_cache=False)
-    assert reason in str(error.value)

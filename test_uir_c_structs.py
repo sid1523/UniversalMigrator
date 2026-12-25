@@ -14,7 +14,7 @@ int main(void) {
     printf("%s %d\\n", one.name, one.qty); return 0;
 }
 """),
-    "pointer_to_an_element": (("javascript", "typescript"), """
+    "pointer_to_an_element": ((), """
 #include <stdio.h>
 typedef struct { int qty; int cost; } Item;
 static void raise_cost(Item *p, int by) { p->cost += by; }

@@ -56,6 +56,10 @@ def test_a_change_is_seen_by_every_name(name):
 def test_what_a_copy_would_change_is_refused(name):
     source, why = REFUSED[name]
     for target in COPYING:
+        if name == "in a loop" and target != "rust":   # translated with a place in the list
+            if oracle.available_toolchains()[target]:
+                assert oracle.observe_program(migrate_source(source, "java", target, use_cache=False), target)[:2] == (0, "2\n")
+            continue
         with pytest.raises(ValueError, match=why):
             migrate_source(source, "java", target, use_cache=False)
     migrate_source(source, "java", "csharp", use_cache=False)   # which shares as Java does

@@ -6,12 +6,12 @@ from . import nodes as ir
 
 
 def validate_lowering(mod, target):
-    if target != "python" and mod.source_lang in ("java", "csharp", "c", "cpp"):
+    if mod.source_lang in ("java", "csharp", "c", "cpp", "javascript", "typescript"):   # ``steps`` took the others apart
         for node in walk_ir(mod):
-            if isinstance(node, ir.Intrinsic) and node.name in ("c_char_next", "c_char_peek"):
+            if isinstance(node, ir.Intrinsic) and node.name in ("c_char_next", "c_char_peek") and target != "python":
                 raise ValueError(f"unsupported pointer increment or read for {target}")
-            if isinstance(node, ir.Intrinsic) and node.name in ("post_inc", "post_dec"):
-                raise ValueError(f"unsupported postfix side effect for {target}")
+            if isinstance(node, ir.Intrinsic) and node.name in ("post_inc", "post_dec", "pre_inc", "pre_dec"):
+                raise ValueError(f"unsupported {'postfix' if node.name[1] == 'o' else 'prefix'} side effect for {target}")
     if mod.source_lang not in ("python", "cpp"):
         return
     owners = {d.name for d in (*mod.structs, *mod.enums)}
@@ -21,7 +21,7 @@ def validate_lowering(mod, target):
                 raise ValueError(f"unresolved C++ qualified call: {node.owner}::{node.method}")
             continue
         if isinstance(node, ir.TryCatch):
-            if node.catch_type and target not in ("python", "cpp"):
+            if node.catch_type and not node.kind_var and target not in ("python", "cpp"):
                 raise ValueError(f"unsupported typed exception handler for {target}")
             if node.finally_body and target == "cpp":
                 raise ValueError("C++ lowering cannot guarantee Python finally semantics")

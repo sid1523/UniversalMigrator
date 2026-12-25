@@ -23,22 +23,19 @@ SAME = {
     "c-continue-in-a-switch": ("c", '#include <stdio.h>\nint main(void) { for (int i = 0; i < 5; i++) { switch (i) { case 0: case 1: printf("a\\n"); break; case 2: printf("b\\n"); case 3: printf("c\\n"); continue; default: printf("d\\n"); } printf("-\\n"); } return 0; }\n'),
     "csharp-cases": ("csharp", csharp("F(1); F(-1); F(4);", 'static void F(int o) { switch (o) { case 1: case 2: Console.WriteLine("s"); break; case -1: Console.WriteLine("m"); return; default: Console.WriteLine("d"); break; } }')),
     "rust-match": ("rust", 'fn f(x: i64) { match x { 1 => println!("a"), 2 | 3 => { println!("b"); } -4 => println!("m"), _ => println!("c"), } }\nfn main() { for i in 0..5 { f(i); } f(-4); }\n'),
+    "rust-if-let-number": ("rust", 'fn f(x: i64) { if let 3 = x { println!("yes"); } }\nfn main() { f(4); }\n'),
+    "rust-guard": ("rust", 'fn f(x: i64, y: bool) { match x { 1 if y => println!("a"), _ => println!("c"), } }\nfn main() { f(1, false); }\n'),
+    "rust-range": ("rust", 'fn f(x: i64) { match x { 1..=5 => println!("a"), _ => println!("c"), } }\nfn main() { f(9); }\n'),
 }
 CATCHING = ("java", 'class Main { public static void main(String[] a) { try { int[] v = new int[1]; System.out.println(v[2]); } catch (Exception e) { System.out.println("caught"); } finally { System.out.println("end"); } } }\n')
 
 REFUSED = [
     ("rust", 'fn f(x: i64) -> i64 { let v = x else { println!("no"); return 0; }; v }\nfn main() { println!("{}", f(3)); }\n', "let with else"),
-    ("rust", 'fn f(x: i64) { if let 3 = x { println!("yes"); } }\nfn main() { f(4); }\n', "if let"),
-    ("rust", 'fn f(x: i64, y: bool) { match x { 1 if y => println!("a"), _ => println!("c"), } }\nfn main() { f(1, false); }\n', "match pattern or condition"),
-    ("rust", 'fn f(x: i64) { match x { 1..=5 => println!("a"), _ => println!("c"), } }\nfn main() { f(9); }\n', "match pattern"),
     ("rust", 'fn f(x: i64) -> i64 { let n = 2; match x { 1 => 10, n => n * 2 } }\nfn main() { println!("{}", f(3)); }\n', "match pattern"),
     ("csharp", csharp("F(3);", 'static void F(int o) { switch (o) { case > 5: Console.WriteLine("big"); break; default: Console.WriteLine("d"); break; } }'), "case pattern"),
     ("csharp", csharp("int x = 2147483647; checked { x = x * 2; } Console.WriteLine(x);"), "checked"),
     ("csharp", csharp('try { F(0); } catch (Exception e) when (1 > 2) { Console.WriteLine("no"); }', "static void F(int x) { Console.WriteLine(1 / x); }"), "catch with a condition"),
-    ("java", java('case 1: try { System.out.println(1 / (x - 1)); } finally { System.out.println("end"); }'), "finally"),
     ("java", java('case 1: try { System.out.println(1 / (x - 1)); return; } catch (Exception e) { System.out.println("c"); } finally { System.out.println("end"); }'), "finally"),
-    ("java", java('case 1: try { System.out.println(1 / (x - 1)); } catch (NumberFormatException e) { System.out.println("c"); }'), "catch of one kind"),
-    ("java", java('case 1: try { System.out.println(1 / (x - 1)); } catch (ArithmeticException e) { System.out.println("c"); } catch (Exception e) { System.out.println("d"); }'), "more than one catch"),
 ]
 
 

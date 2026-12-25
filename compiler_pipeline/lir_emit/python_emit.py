@@ -200,6 +200,8 @@ class PythonEmitter(BaseUIREmitter):
         if mod.constants:
             lines.append("")
 
+        if self.typed_errors(mod):
+            lines += ["class _UmError(Exception):", "    def __init__(self, kind, message):", "        super().__init__(message)", "        self.kind = kind", ""]
         for struct in mod.structs:
             lines.extend(self.emit_struct(struct))
             lines.append("")
@@ -475,14 +477,20 @@ class PythonEmitter(BaseUIREmitter):
             elif isinstance(st, TryCatch):
                 out.append(f"{pad}try:")
                 out.extend(self.stmts(st.try_body, indent + 1) or [f"{pad}    pass"])
-                bind = f" as {self.id(st.catch_var)}" if st.catch_var else ""
-                exc = st.catch_type if self.source_lang == "python" else "Exception"
+                bind = f" as {self.id(st.catch_var)}" if st.catch_var and not st.kind_var else " as _um_e" if st.kind_var else ""
+                exc = "Exception" if st.kind_var else st.catch_type if self.source_lang == "python" else "Exception"
                 clause = f" {exc}" if exc else ""
                 out.append(f"{pad}except{clause}{bind}:")
+                if st.kind_var:
+                    out.append(f"{pad}    {self.id(st.catch_var)}, {self.id(st.kind_var)} = str(_um_e), getattr(_um_e, 'kind', '')")
                 out.extend(self.stmts(st.catch_body, indent + 1) or [f"{pad}    pass"])
                 if st.finally_body:
                     out.append(f"{pad}finally:")
                     out.extend(self.stmts(st.finally_body, indent + 1) or [f"{pad}    pass"])
+            elif isinstance(st, Throw) and st.exc_type == "rethrow":
+                out.append(f"{pad}raise")
+            elif isinstance(st, Throw) and st.exc_type.startswith("um:"):
+                out.append(f'{pad}raise _UmError("{st.exc_type[3:]}", {self.expr(st.message)})')
             elif isinstance(st, Throw):
                 exc = st.exc_type if self.source_lang == "python" and st.exc_type in {
                     "ValueError", "TypeError", "RuntimeError", "IndexError", "KeyError", "AssertionError", "ZeroDivisionError"
@@ -708,7 +716,7 @@ class PythonEmitter(BaseUIREmitter):
         "list_zeros": "([0] * {0})", "list_fill": "([{1}] * {0})", "list_clear": "({0}).clear()", "list_extend": "({0}).extend({1})",
         "dict_len": "len({0})", "dict_get": "({0})[{1}]", "dict_get_or": "({0}).get({1}, {2})",
         "dict_set": "({0}).__setitem__({1}, {2})", "dict_has": "({1} in {0})",
-        "dict_del": "({0}).pop({1}, None)", "dict_keys": "list(({0}).keys())",
+        "dict_del": "({0}).pop({1}, None)", "dict_keys": "list(({0}).keys())", "dict_values": "list(({0}).values())",
         "assert": "_um_assert({0})", "cli_argc": "len(_um_sys.argv)", "cli_arg": "_um_sys.argv[{0}]",
         "cli_exit": "_um_sys.exit({0})", "file_read": "_um_file_read({0})", "file_write": "_um_file_write({0}, {1})",
         "file_exists": "_um_os.path.isfile({0})", "file_size": "_um_os.path.getsize({0})", "stdin_read": "_um_sys.stdin.read()",

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import itertools
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import shutil
 import subprocess
 from typing import Callable
 
+from universal_migrator.uir.classes import caught
 from universal_migrator.uir import nodes as ir
 from universal_migrator.uir.binding import recover_call
 from universal_migrator.uir.closure import local_names, walk_ir
@@ -39,7 +41,7 @@ _NODES = {cls.__name__: cls for cls in (
     ir.UIRFunc, ir.UIRParam, ir.UIRConst, ir.Decl, ir.ForEach, ir.ForRange, ir.Cast, ir.ListLit, ir.Lit,
     ir.Intrinsic, ir.Var, ir.Call, ir.Unary, ir.Binary, ir.Index, ir.Ternary, ir.Return, ir.If, ir.While,
     ir.Break, ir.Continue, ir.Print, ir.ExprStmt, ir.Assign, ir.AugAssign,
-    ir.MethodCall, ir.FieldAccess, ir.NewStruct,
+    ir.MethodCall, ir.FieldAccess, ir.NewStruct, ir.Throw,
 )}
 
 
@@ -47,6 +49,9 @@ def _type(name) -> ir.UIRType:
     if isinstance(name, list):
         return ir.t_list(_type(name[0])) if len(name) == 1 else ir.t_dict(*map(_type, name))
     return ir.t_struct(name[7:]) if name.startswith("struct:") else ir.UIRType(name)
+
+
+_tries = itertools.count(1)
 
 
 def _loop(start: list, cond, step: list, body: list):
@@ -73,9 +78,13 @@ def _decode(record: dict):
     if kind == "DictLit":
         return ir.DictLit(_type(args[0]), _type(args[1]), [])
     if kind == "Method":
-        return ir.UIRFunc(args[0], args[1], _type(args[2]), args[3], is_ctor=args[4])
+        return ir.UIRFunc(args[0], args[1], _type(args[2]), args[3], is_ctor=args[4] == "constructor",
+                          abstract=args[4] == "abstract", getter=args[4] == "getter", virtual=True)
     if kind == "Class":
-        return ir.UIRStruct(args[0], [ir.UIRField(name, _type(ty)) for name, ty in args[1]], args[2], is_public=args[3])
+        return ir.UIRStruct(args[0], [ir.UIRField(name, _type(ty), start) for name, ty, start in args[1]], args[2], is_public=args[3],
+                            bases=args[4], interface=args[5])
+    if kind == "Try":
+        return caught(args[0], [tuple(c) for c in args[1]], args[2], next(_tries))
     if kind in _TYPE_ARGS:
         i = _TYPE_ARGS[kind]
         args[i] = _type(args[i])
@@ -117,7 +126,12 @@ def _bind(data: dict, imports: dict[str, str], prefix: str, mod: ir.UIRModule, f
     classes = {s.name for s in data["structs"]}
     def bind_expr(expr, locals_):
         for item in walk_ir(expr):
+            if isinstance(item, ir.Call) and item.callee == "super":
+                continue
             if isinstance(item, ir.Call):
+                if item.callee in ("_um_js_number", "_um_js_trunc", "_um_js_floor") and not {"Number", "Math"} & (names.keys() | locals_.keys()):
+                    item.ty = ir.T_I64
+                    continue
                 if item.callee not in names and item.callee not in locals_:
                     item.callee = recover_call(item.callee, item.args, names, functions, locals_,
                                                mod.resolutions, location)
@@ -127,7 +141,7 @@ def _bind(data: dict, imports: dict[str, str], prefix: str, mod: ir.UIRModule, f
             elif isinstance(item, ir.NewStruct):
                 if item.struct_name in locals_:
                     raise ValueError(f"a local name hides the class {item.struct_name}")
-            elif isinstance(item, ir.Var) and item.name != "this":
+            elif isinstance(item, ir.Var) and item.name not in ("this", "super"):
                 resolved = locals_.get(item.name, names.get(item.name))
                 if resolved is None:
                     raise ValueError(f"unresolved JS/TS name: {item.name}")
@@ -178,6 +192,13 @@ def _bind(data: dict, imports: dict[str, str], prefix: str, mod: ir.UIRModule, f
                     block(stmt.else_body, scope)
                 else:
                     block(stmt.body, scope)
+            elif isinstance(stmt, ir.TryCatch):
+                block(stmt.try_body, scope)
+                kind = stmt.kind_var
+                handler = {**scope, stmt.catch_var: fresh(stmt.catch_var), kind: fresh(kind)}
+                stmt.catch_var, stmt.catch_type = handler[stmt.catch_var], f"um:{handler[kind]}"
+                block(stmt.catch_body, handler)
+                block(stmt.finally_body, scope)
             elif isinstance(stmt, (ir.ForEach, ir.ForRange)):
                 loop = {**scope, stmt.var: None}
                 if isinstance(stmt, ir.ForEach):
@@ -198,6 +219,8 @@ def _bind(data: dict, imports: dict[str, str], prefix: str, mod: ir.UIRModule, f
                 body[i:i + 1] = body[i].then_body
 
     bind_expr(data["constants"], {})
+    bind_expr([f.default for s in data["structs"] for f in s.fields if f.default is not None], {})
+    bind_expr([p.default for f in [*data["functions"], *(m for s in data["structs"] for m in s.methods)] for p in f.params if p.default is not None], {})
     for body, params in [(f.body, f.params) for f in [*data["functions"], *(m for s in data["structs"] for m in s.methods)]] + [(data["main"], [])]:
         used = set()
         block(body, {}, params)

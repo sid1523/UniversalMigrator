@@ -273,6 +273,10 @@ def lower_lir_for_target(
                         it['region'] = 'gc_heap'
                         it['ownership'] = 'gc_shared'
 
+                elif op == 'clone' and attrs.get('site') in aliased:   # like an allocation that has two names
+                    attrs['region'] = 'arena' if tc['aliasing_model'] == 'xor_mutability' else 'heap'
+                    attrs['ownership'] = 'shared'
+
                 inst['attrs'] = attrs
                 inst['type'] = it
                 new_insts.append(inst)

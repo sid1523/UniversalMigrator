@@ -1,16 +1,21 @@
 """Real-world Java 17 -> UIR frontend."""
 from __future__ import annotations
 
+import re
+
 from universal_migrator.uir.frontends.brace_base import BraceBaseParser
 from universal_migrator.uir.frontends.brace_tokens import tokenize
 from universal_migrator.uir.math_ops import SHARED_MATH
+from universal_migrator.uir.maps import key_order
+from universal_migrator.uir.sequences import DEQUE, STACK, ends
 from universal_migrator.uir.nodes import ( ExprStmt,
     Cast, Intrinsic, MethodCall, Print, T_ANY, T_BOOL, T_BYTES, T_F64,
     T_I32, T_I64, T_STR, T_U8, T_U32, T_U64, T_VOID, UIRConst,
     UIREnum, UIRExpr, UIRField, UIRFunc, UIRModule, UIRParam, UIRStmt,
-    UIRStruct, UIRType, Var, t_dict, t_list, t_struct,
+    UIRStruct, UIRType, Var, Binary, Lit, t_dict, t_list, t_struct,
 )
 
+_ENDS = {"Queue": DEQUE, "Deque": DEQUE, "ArrayDeque": DEQUE, "Stack": STACK}
 _JAVA_MODS = frozenset({"public", "private", "protected", "static", "final", "abstract", "synchronized", "native", "transient", "volatile", "strictfp", "default"})
 
 _JAVA_PRIM: dict[str, UIRType] = {
@@ -28,6 +33,7 @@ class JavaFrontend(BraceBaseParser):
         super().__init__(tokenize(text, lang="java"), "java")
         self.module_name = module_name
         self.local_math = sibling_math
+        self.struct_names |= self.declared_classes()
         for i, tok in enumerate(self.tokens[:-1]):
             if tok.text != "Math" or self.tokens[i + 1].text == ".":
                 continue
@@ -54,12 +60,12 @@ class JavaFrontend(BraceBaseParser):
         ty: UIRType | None = _JAVA_PRIM.get(tok)
         if ty is not None:
             self.pop()
-        elif tok in ("Set", "HashSet", "LinkedHashSet", "TreeSet", "Queue", "Deque", "ArrayDeque", "PriorityQueue", "Optional") and self.peek(1) != ".":
+        elif tok in ("Set", "HashSet", "LinkedHashSet", "TreeSet", "PriorityQueue", "Optional") and self.peek(1) != ".":
             self.pop()   # not a list: a set drops duplicates, a queue has two ends
             if self.peek() == "<":
                 self.skip_angles()
             ty = t_struct(tok)
-        elif tok in ("List", "ArrayList", "Collection", "Iterable") and self.peek(1) != ".":
+        elif tok in ("List", "ArrayList", "Collection", "Iterable", "LinkedList", *_ENDS) and self.peek(1) != ".":
             self.pop()
             et = T_ANY
             if self.peek() == "<":
@@ -76,7 +82,7 @@ class JavaFrontend(BraceBaseParser):
                 else:
                     self.i = saved_ang
                     self.skip_angles()
-            ty = t_list(et)
+            ty = ends(et, _ENDS[tok]) if tok in _ENDS else t_list(et)
         elif tok in ("Map", "HashMap", "LinkedHashMap", "TreeMap", "ConcurrentHashMap") and self.peek(1) != ".":
             self.pop()
             kt, vt = T_STR, T_ANY
@@ -126,7 +132,7 @@ class JavaFrontend(BraceBaseParser):
         return t_struct("byte") if ty == T_U8 else ty
 
     def parse(self) -> UIRModule:
-        mod = UIRModule(name=self.module_name, source_lang="java")
+        mod = UIRModule(name=self.module_name, source_lang="java", key_order=key_order("java", {t.text for t in self.tokens}))
         # Skip package and imports
         while self.peek_kind() != "EOF":
             self._skip_annotations()
@@ -187,8 +193,7 @@ class JavaFrontend(BraceBaseParser):
             self.skip_angles()
         if kind == "record" and self.peek() == "(":
             self.skip_balanced("(", ")")
-        while self.peek() not in ("{", ";") and self.peek_kind() != "EOF":
-            self.pop()
+        bases = self.parse_bases()
         if not self.take("{"):
             self.take(";"); return
 
@@ -240,7 +245,9 @@ class JavaFrontend(BraceBaseParser):
                 if self.take("throws"):
                     while self.peek() not in ("{", ";") and self.peek_kind() != "EOF":
                         self.pop()
-                if self.peek() == "{":
+                if self.peek() != "{" and self.take(";") and "native" not in mods:
+                    methods.append(UIRFunc(name=mname, params=params, return_ty=ty, body=[], abstract=True))
+                elif self.peek() == "{":
                     body = self.parse_block()
                     if mname == "main" and "static" in mods:
                         mod.main_body.extend(body)
@@ -249,7 +256,7 @@ class JavaFrontend(BraceBaseParser):
                         static_methods.append(fn)
                         mod.functions.append(fn)
                     else:
-                        methods.append(UIRFunc(name=mname, params=params, return_ty=ty, body=body))
+                        methods.append(UIRFunc(name=mname, params=params, return_ty=ty, body=body, virtual=True))
                 else:
                     self.take(";")
             else:
@@ -257,18 +264,24 @@ class JavaFrontend(BraceBaseParser):
                     self.pop(); self.pop()
                     ty = T_BYTES if ty == T_U8 else t_list(ty)
                 dv = self.parse_expr() if self.take("=") else None
+                while self.peek() == "," and self.peek_kind(1) == "IDENT" and self.peek(2) in (",", ";", "=") and "static" not in mods and kind != "interface":
+                    fields.append(UIRField(mname, ty, dv))
+                    self.pop()
+                    mname = self.pop().text
+                    dv = self.parse_expr() if self.take("=") else None
                 while self.peek() not in (";", "}") and self.peek_kind() != "EOF":
                     self.pop()
                 self.take(";")
-                if "static" in mods and dv is not None:
+                if ("static" in mods or kind == "interface") and dv is not None:
                     c = UIRConst(mname, ty, dv)
                     constants.append(c)
                     mod.constants.append(c)
                 else:
                     fields.append(UIRField(mname, ty, dv))
 
-        if fields or methods or (static_methods and not mod.main_body):
-            mod.structs.append(UIRStruct(name=name, fields=fields, methods=methods, static_methods=static_methods, constants=constants))
+        if fields or methods or bases or kind == "interface" or (static_methods and not mod.main_body):
+            mod.structs.append(UIRStruct(name=name, fields=fields, methods=methods, static_methods=static_methods, constants=constants,
+                                         bases=bases, interface=kind == "interface"))
 
     def _parse_params(self) -> list[UIRParam]:
         self.need("(")
@@ -304,7 +317,39 @@ class JavaFrontend(BraceBaseParser):
             args = self.parse_arg_list()
             self.take(";")
             return [Print(args=args, newline=nl, stderr=is_err)]
+        if [self.peek(k) for k in range(5)] in (["System", ".", w, ".", m] for w in ("out", "err") for m in ("printf", "format")):
+            is_err = self.peek(2) == "err"
+            for _ in range(5):
+                self.pop()
+            parts = self._formatted(self.parse_arg_list())
+            self.take(";")
+            return [Print(args=parts, newline=False, stderr=is_err, sep="")]
         return super().parse_stmt()
+
+    @staticmethod
+    def _formatted(args: list[UIRExpr]) -> list[UIRExpr]:
+        """The parts of ``String.format("%5d %s", n, name)``. Java rounds ``%.2f`` in a way of its own, so that is refused."""
+        if not args or not (isinstance(args[0], Lit) and isinstance(args[0].value, str)):
+            raise ValueError("unsupported Java format whose text is not written out")
+        parts: list[UIRExpr] = []
+        values, at, fmt = args[1:], 0, args[0].value
+        for m in re.finditer(r"%([-0]?)([1-9]\d?)?([a-zA-Z%])|%", fmt):
+            if m.start() > at:
+                parts.append(Lit(T_STR, fmt[at:m.start()]))
+            at, side, width, kind = m.end(), m[1], m[2], m[3]
+            if kind in ("n", "%") and not side and not width:
+                parts.append(Lit(T_STR, "\n" if kind == "n" else "%"))
+                continue
+            if kind not in ("d", "s") or side and not width or side == "0" and kind == "s" or not values:
+                raise ValueError(f"unsupported Java format {m[0]}")
+            value, values = values[0], values[1:]
+            spec = {"": ">", "-": "<", "0": "0"}[side] + width if width else ""
+            parts.append(MethodCall(value if kind == "d" else Cast(value, T_STR), "format to", [Lit(T_STR, spec), Lit(T_STR, "signed" if kind == "d" else "text")], T_STR if spec else T_ANY))
+        if at < len(fmt):
+            parts.append(Lit(T_STR, fmt[at:]))
+        if values:
+            raise ValueError("unsupported Java format with values that are not shown")
+        return parts
 
     _MATH_ARITY = {**SHARED_MATH, "round": 1, "min": 2, "max": 2, "abs": 1}
     _JAVA_STATIC_MAP = {
@@ -326,6 +371,11 @@ class JavaFrontend(BraceBaseParser):
     def map_member_call(self, recv: UIRExpr, method: str, args: list[UIRExpr]) -> UIRExpr:
         if isinstance(recv, Var):
             r = recv.name
+            if r == "String" and method == "format":
+                whole: UIRExpr = Lit(T_STR, "")
+                for part in self._formatted(args):
+                    whole = Binary("+", whole, part, T_STR)
+                return whole
             if r == "Math" and self.local_math:
                 return MethodCall(recv, method, args)
             if (spec := self._JAVA_STATIC_MAP.get((r, method))) is not None:

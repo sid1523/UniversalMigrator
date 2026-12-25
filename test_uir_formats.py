@@ -359,9 +359,9 @@ int main(void) { uint8_t b[3] = {1, 2, 3}; mark(b, 1); printf("%d\\n", b[1] + b[
 """),
 }
 # C output has no lists of lists; filling a number with zeros is refused in C++ and Rust
-NOT_YET = {("c_bytes_changed", "javascript"), ("c_bytes_changed", "typescript"), ("python_rows", "c"), ("python_nested_changes", "c"), ("python_nested_changes", "cpp"), ("python_nested_changes", "rust"),
-           ("python_row_given_away", "c"), ("python_row_given_away", "cpp"), ("python_row_given_away", "rust"),
-           ("python_nested_any", "c"), ("c_zeros", "cpp"), ("c_zeros", "rust")}
+NOT_YET = {("c_bytes_changed", "javascript"), ("c_bytes_changed", "typescript"), ("python_nested_changes", "c"), ("python_nested_changes", "cpp"), ("python_nested_changes", "rust"),
+           ("python_row_given_away", "cpp"), ("python_row_given_away", "rust"),
+           ("c_zeros", "cpp")}
 CASES = [(name, target) for name, (source, _) in PROGRAMS.items() for target in oracle.ALL_LANGS
          if target != source and (name, target) not in NOT_YET]
 

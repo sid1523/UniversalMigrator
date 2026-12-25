@@ -119,7 +119,7 @@ class ProjectTests(unittest.TestCase):
             migrate_source('#include "absent.h"\nint f(void) { return 3; }', "c", "rust")
         for src in ("with db() as c:\n    print(c)", "x = {v for v in xs}", "async def f():\n    return 1",
                     "try:\n    f()\nexcept ValueError:\n    g()\nexcept TypeError:\n    h()"):
-            with self.subTest(src=src), self.assertRaisesRegex(ValueError, "unsupported Python"):
+            with self.subTest(src=src), self.assertRaisesRegex(ValueError, "unsupported Python|unresolved function f"):
                 migrate_source(src, "python", "java")
 
     def test_local_static_dependencies(self):

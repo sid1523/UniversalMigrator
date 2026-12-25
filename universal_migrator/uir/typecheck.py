@@ -8,6 +8,7 @@ from universal_migrator.graph import cyclic_components
 from universal_migrator.uir.closure import local_names, rewrite_children, walk_ir
 from universal_migrator.uir.library import meaning
 from universal_migrator.uir.math_ops import SHARED_MATH
+from universal_migrator.uir.source_rules import is_count
 from universal_migrator.uir.nodes import (
     Assign, AugAssign, Binary, Call, Cast, Decl, DictLit,
     DoWhile, ExprStmt, FieldAccess, ForEach, ForRange, If, Index, Intrinsic,
@@ -71,6 +72,7 @@ INTRINSIC_RETURN_TYPES: dict[str, UIRType] = {
     "cli_argc": T_I64, "cli_arg": T_STR, "cli_exit": T_VOID,
     "file_read": T_STR, "file_write": T_VOID, "file_exists": T_BOOL,
     "file_size": T_I64, "stdin_read": T_STR,
+    "error_set": T_VOID, "error_is": T_BOOL, "error_kind": T_STR, "error_text": T_STR, "error_clear": T_VOID, "error_stop": T_VOID,
 }
 
 
@@ -115,6 +117,16 @@ def _iter_stmts(body: list[UIRStmt]):
             todo.extend(st.try_body)
             todo.extend(st.catch_body)
             todo.extend(st.finally_body)
+
+
+def _partial(ty: UIRType) -> bool:
+    return ty == T_ANY or any(map(_partial, ty.params))
+
+
+def _of_sequence(expr, lang: str):
+    from universal_migrator.uir.sequences import looked_up
+
+    return looked_up(expr, lang)
 
 
 class TypeInferencer:
@@ -193,9 +205,9 @@ class TypeInferencer:
         def settle(e, ty: UIRType) -> None:
             nonlocal learned
             at = slot(e)
-            if at is None or T_ANY in (ty, *ty.params):
+            if at is None or _partial(ty):
                 return
-            known = at.ty.kind == ty.kind and T_ANY in at.ty.params   # a list or map of things not known yet
+            known = at.ty.kind == ty.kind and _partial(at.ty)   # a list or map of things not known yet
             if at.ty == T_ANY or known:
                 at.ty = ty
                 learned = True
@@ -203,7 +215,7 @@ class TypeInferencer:
         for node in nodes:
             if isinstance(node, MethodCall) and (called := self.methods.get((node.receiver.ty.name, node.method))):
                 for param, arg in zip(called.params, node.args):
-                    if param.ty == T_ANY and T_ANY not in (arg.ty, *arg.ty.params):   # validate_closed compares the other calls
+                    if param.ty == T_ANY and not _partial(arg.ty):   # validate_closed compares the other calls
                         param.ty = arg.ty
                         learned = True
             elif isinstance(node, MethodCall):
@@ -373,11 +385,13 @@ class TypeInferencer:
                 fn, owner, static = jobs[i]
                 old = fn.return_ty
                 returns = self._infer_func(fn, owner, static)
+                if self.untyped and _partial(fn.return_ty):
+                    fn.return_ty = T_ANY   # what its list holds is not known yet
                 if self.untyped and self._learn(fn.body, fn.params):
                     pending.update(range(first, len(jobs)))
                 if i in groups and fn.return_ty == T_ANY:
                     # Use a concrete base case to break a recursive return cycle.
-                    known = set(returns) - {T_ANY, T_VOID}
+                    known = {t for t in returns if not (self.untyped and _partial(t))} - {T_ANY, T_VOID}
                     if len(known) == 1 and T_ANY in returns and T_VOID not in returns:
                         fn.return_ty = known.pop()
                         provisional.add(i)
@@ -390,7 +404,7 @@ class TypeInferencer:
                 param = jobs[j][0].params[k]
                 types = {arg.ty for caller, arg in inputs[j, k]
                          if arg.ty != T_ANY or caller not in groups.get(j, ())}
-                if T_ANY in types:
+                if T_ANY in types or self.untyped and any(map(_partial, types)):
                     continue
                 if not types:
                     continue
@@ -504,6 +518,8 @@ class TypeInferencer:
             e.receiver = self._normalize_expr(e.receiver)
             if self.mod.source_lang == "csharp" and e.field_name == "Length":
                 ty = e.receiver.ty
+                if ty.kind == "list" and self.mod.grids and ty.params and ty.params[0].kind == "list":
+                    raise ValueError("source uses constructs this engine does not model: an array with two dimensions used as one list")
                 if ty.kind == "list":
                     return Intrinsic("list_len", [e.receiver], T_I64)
                 if ty in (T_BYTES, T_STR):
@@ -537,6 +553,8 @@ class TypeInferencer:
             e.index = self._normalize_expr(e.index)
             if self.mod.source_lang in ("c", "cpp") and e.receiver.ty == T_STR:
                 return Intrinsic("c_str_byte", [e.receiver, e.index], T_I64)
+            if self.mod.source_lang == "csharp" and e.receiver.ty == T_STR:   # text[i] is a character, as charAt is in Java
+                return Intrinsic("ord", [Intrinsic("str_char_at", [e.receiver, e.index], T_STR)], T_I64)
         elif isinstance(e, Slice):
             e.receiver = self._normalize_expr(e.receiver)
             if e.start is not None: e.start = self._normalize_expr(e.start)
@@ -684,9 +702,9 @@ class TypeInferencer:
             else:
                 parent[key] = T_ANY
 
-    def _adopt(self, value: UIRExpr | None, ty: UIRType) -> None:
-        """An empty list or map holds what the place it goes to says. Python has its own rules for this."""
-        if self.mod.source_lang == "python":
+    def _adopt(self, value: UIRExpr | None, ty: UIRType, again: bool = False) -> None:
+        """An empty list or map holds what the place it goes to says. Python has its own rules for this, except where a known name gets a new one."""
+        if self.mod.source_lang == "python" and not (again and T_ANY not in ty.params):
             return
         if isinstance(value, ListLit) and not value.items and ty.kind == "list" and ty.params and value.elem_ty == T_ANY:
             value.elem_ty = ty.params[0]
@@ -701,6 +719,8 @@ class TypeInferencer:
                     st.init = DictLit(*st.ty.params, [tuple(x.items) for x in st.init.items])
                 self._adopt(st.init, st.ty)
                 init_ty = self._infer_expr(st.init, env) if st.init is not None else T_ANY
+                if st.ty == T_ANY and init_ty == T_I64 and self.mod.source_lang in ("java", "csharp") and is_count(st.init):
+                    st.init, init_ty = Cast(st.init, T_I32), T_I32   # var n = text.Length
                 if st.ty == T_ANY and init_ty != T_ANY:
                     st.ty = init_ty
                 if st.ty == T_ANY and not self.open:
@@ -710,7 +730,7 @@ class TypeInferencer:
                 if isinstance(st.value, (ListLit, DictLit)) and not isinstance(st.target, Var):
                     self._adopt(st.value, self._infer_expr(st.target, env))
                 elif isinstance(st.target, Var):
-                    self._adopt(st.value, env.get(st.target.name, T_ANY))
+                    self._adopt(st.value, env.get(st.target.name, T_ANY), again=True)
                 vt = self._infer_expr(st.value, env)
                 if isinstance(st.target, Var):
                     if st.target.name not in env:
@@ -796,6 +816,8 @@ class TypeInferencer:
                 cenv = dict(env)
                 if st.catch_var:
                     cenv[st.catch_var] = T_STR
+                if st.kind_var:
+                    cenv[st.kind_var] = T_STR
                 self._infer_stmts(st.catch_body, cenv, ret_types)
                 if self.mod.source_lang == "python":
                     self._merge_branch_env(env, t_env, cenv)
@@ -912,7 +934,9 @@ class TypeInferencer:
                 self._infer_expr(arg, env)
             if method:
                 expr.ty = method.return_ty
-            elif isinstance(expr, MethodCall) and (known := meaning(expr, self.mod.source_lang)) is not None:
+            elif isinstance(expr, MethodCall) and expr.method == "clone" and not expr.args and self.mod.source_lang == "rust" and expr.receiver.ty.kind in ("struct", "dict", "list"):
+                expr.ty = expr.receiver.ty
+            elif isinstance(expr, MethodCall) and (known := meaning(expr, self.mod.source_lang) or _of_sequence(expr, self.mod.source_lang)) is not None:
                 expr.ty = known.ty
             return expr.ty
         if isinstance(expr, FieldAccess):
@@ -930,7 +954,7 @@ class TypeInferencer:
             if rt.kind == "list" and rt.params:
                 expr.ty = rt.params[0]
             elif rt == T_STR:
-                expr.ty = T_STR
+                expr.ty = T_I64 if self.mod.source_lang in ("c", "cpp", "csharp") else T_STR
             elif rt == T_BYTES:
                 expr.ty = T_U8
             elif rt.kind == "dict" and len(rt.params) == 2:

@@ -198,6 +198,38 @@ def _um_math_{0}(x: float, y: float) -> float:
         raise ValueError("math domain error")
     return made
 '''
+# isdigit, isalpha and the like know all of Unicode; a target stops where the answer would need that table.
+_LETTERS = {
+    "digit": "code >= 48 and code <= 57",
+    "alpha": "(code >= 65 and code <= 90) or (code >= 97 and code <= 122)",
+    "alnum": "(code >= 48 and code <= 57) or (code >= 65 and code <= 90) or (code >= 97 and code <= 122)",
+    "space": "code == 32 or (code >= 9 and code <= 13) or (code >= 28 and code <= 31)",
+}
+_ALL_LETTERS = '''
+def _um_text_is_{0}(text: str) -> bool:
+    for letter in text:
+        code: int = ord(letter)
+        if code > 127:
+            raise ValueError("is{0} of a letter beyond ASCII")
+        if not ({1}):
+            return False
+    return len(text) > 0
+'''
+_CASES = '''
+def _um_text_is_{0}(text: str) -> bool:
+    found: bool = False
+    for letter in text:
+        code: int = ord(letter)
+        if code > 127:
+            raise ValueError("is{0} of a letter beyond ASCII")
+        if code >= {2} and code <= {2} + 25:
+            return False
+        if code >= {1} and code <= {1} + 25:
+            found = True
+    return found
+'''
+_IS = {**{f"str_is_{k}": _ALL_LETTERS.format(k, v) for k, v in _LETTERS.items()},
+       "str_is_upper": _CASES.format("upper", 65, 97), "str_is_lower": _CASES.format("lower", 97, 65)}
 _CHECKED = {**dict.fromkeys(("sqrt", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "sinh", "cosh"), _MATH_ONE),
             **dict.fromkeys(("pow", "fmod"), _MATH_TWO)}
 _PARTS = {"str_find": "_um_text_find", "str_rfind": "_um_text_rfind", "str_starts": "_um_text_starts", "str_ends": "_um_text_ends"}
@@ -268,6 +300,8 @@ def settle_python_rules(mod: N.UIRModule, target: str) -> None:
             if any(not a.ty.is_int for a in ends):
                 raise ValueError(f"{_FAIL}a position in text that is not a whole number")
             return call(_PARTS[n], [*args[:2], *ends], N.T_BOOL if n in ("str_starts", "str_ends") else N.T_I64)
+        if n in _IS and len(args) == 1:
+            return call(f"_um_text_is_{n[7:]}", args, N.T_BOOL, _IS[n])
         if n == "str_split" and len(args) == 3:
             return call("_um_text_split", args, N.t_list(N.T_STR))
         if n == "str_replace":
@@ -283,6 +317,15 @@ def settle_python_rules(mod: N.UIRModule, target: str) -> None:
         if isinstance(e, N.ListLit) and e.elem_ty == N.T_U8:
             e.items = [byte(x.expr) if isinstance(x, N.Cast) and x.expr.ty == N.T_I64 else byte(x) for x in e.items]
             return e
+        if target in ("c", "java", "csharp", "rust") and isinstance(e, N.Binary) and e.op in ("in", "not_in") and isinstance(e.right, N.TupleLit):
+            items = e.right.items
+            if e.left.ty != N.T_STR or not items or any(not isinstance(i, N.Lit) or i.ty != N.T_STR for i in items):
+                return e
+            name = f"_um_text_among_{len(items)}"
+            names = [f"item{i}" for i in range(len(items))]
+            found = call(name, [e.left, *items], N.T_BOOL, f"\ndef {name}(text: str, {', '.join(f'{x}: str' for x in names)}) -> bool:\n"
+                         f"    return {' or '.join(f'text == {x}' for x in names)}\n")
+            return found if e.op == "in" else N.Unary("!", found, N.T_BOOL)
         if isinstance(e, N.Cast):
             of = e.expr
             if e.ty == N.T_BOOL and (count := size(of)) is not None:

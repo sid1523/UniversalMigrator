@@ -139,6 +139,7 @@ def _reconstruct_function(
     *,
     is_main: bool = False,
     target: str = '',
+    changing: dict[str, set[int]] | None = None,
 ) -> tuple[ir.UIRFunc, set[str]]:
     """Reconstruct a structured UIRFunc from a single umig-lir-v1 function dict."""
     blocks = fn['blocks']
@@ -413,6 +414,10 @@ def _reconstruct_function(
             return ir.Intrinsic(iname, args, ty)
         return None
 
+    def _handed_on(iid: str, insts: list[dict[str, Any]]) -> bool:
+        """Whether a function gets this as a variable that it changes."""
+        return any(inst['op'] == 'call' and any(i < len(inst['args']) and inst['args'][i] == iid for i in (changing or {}).get(inst['attrs'].get('callee', ''), ())) for inst in insts)
+
     def _used_in_place(iid: str, expr: ir.UIRExpr, insts: list[dict[str, Any]], at: int) -> bool:
         """Whether a row or a field that holds other values can be named again where it is used.
 
@@ -437,10 +442,14 @@ def _reconstruct_function(
                 quiet = False
             elif inst['op'] in ('store', 'mutate_container') and not base(inst):
                 quiet = False
-            elif inst['op'] not in _NOOP_OPS and inst['op'] not in ('overflow_check', 'bounds_check', 'const', 'binop', 'cmp', 'unary', 'cast', 'load', 'copy', 'intrinsic', 'store', 'mutate_container', 'select'):
+            elif inst['op'] == 'call' and inst['attrs'].get('callee', '').startswith('_um_') and not (changing or {}).get(inst['attrs']['callee']):
+                pass   # a helper that changes nothing
+            elif inst['op'] not in _NOOP_OPS and inst['op'] not in ('overflow_check', 'bounds_check', 'const', 'binop', 'cmp', 'unary', 'cast', 'load', 'copy', 'intrinsic', 'store', 'mutate_container', 'select', 'alloc'):
                 quiet = False
         if not quiet and any(
-                inst['op'] in ('store', 'mutate_container') and inst['args'][0] == iid for b in blocks.values() for inst in b['instructions']):
+                inst['op'] in ('store', 'mutate_container') and inst['args'][0] == iid
+                or inst['op'] == 'call' and any(i < len(inst['args']) and inst['args'][i] == iid for i in (changing or {}).get(inst['attrs'].get('callee', ''), ()))
+                for b in blocks.values() for inst in b['instructions']):
             raise ValueError(f"source uses constructs this engine does not model: a value inside another one that is changed while something else runs, which {target} would copy")
         return quiet
 
@@ -527,7 +536,7 @@ def _reconstruct_function(
             )
             is_side_effect = op in ('call', 'mutate_container', 'load')
             is_inline_alloc = op in ('alloc', 'clone') and uses == 1 and iid not in used_outside_def_block and is_next_copy
-            is_inline_intrinsic = op == 'intrinsic' and uses == 1 and iid not in used_outside_def_block and not attrs.get('name', '').startswith(('file_', 'stdin_', 'cli_exit'))
+            is_inline_intrinsic = op == 'intrinsic' and uses == 1 and iid not in used_outside_def_block and not attrs.get('name', '').startswith(('file_', 'stdin_', 'cli_exit', 'error_'))
             is_inline_postfix_load = (
                 op == 'load' and uses == 1 and iid not in used_outside_def_block
                 and i + 1 < limit
@@ -535,7 +544,7 @@ def _reconstruct_function(
                 and insts[i + 1]['attrs'].get('name') in ('post_inc', 'post_dec', 'c_char_next', 'c_char_peek')
                 and iid in insts[i + 1]['args']
             )
-            if op == 'load' and uses and ty.kind in ('list', 'dict', 'struct', 'bytes') and _used_in_place(iid, expr, insts, i):
+            if op == 'load' and uses and (ty.kind in ('list', 'dict', 'struct', 'bytes') or _handed_on(iid, insts)) and _used_in_place(iid, expr, insts, i):
                 block_locals[iid] = expr
             elif is_inline_alloc or is_inline_intrinsic or is_inline_postfix_load or (uses == 1 and iid not in used_outside_def_block and not is_side_effect and op not in ('alloc', 'clone')):
                 block_locals[iid] = expr
@@ -845,6 +854,12 @@ def _reconstruct_function(
                 catch_var = attrs.get('catch_var')
                 try_body = _walk(try_b, join_b, loop_ctx, set(visited))
                 catch_body = _walk(catch_b, join_b, loop_ctx, set(visited))
+                marks = {catch_var, (catch_type or "")[3:]} if (catch_type or "").startswith("um:") else {catch_var}
+                while catch_body and (isinstance(first := catch_body[0], ir.Decl) and first.name in marks and isinstance(first.init, ir.Lit) and first.init.value == (catch_type or "Exception")
+                                      or isinstance(first, ir.Assign) and isinstance(first.target, ir.Var) and first.target.name in marks
+                                      and isinstance(first.value, ir.Lit) and first.value.value == (catch_type or "Exception")):
+                    marks.discard(first.name if isinstance(first, ir.Decl) else first.target.name)
+                    catch_body = catch_body[1:]   # it only stood for what the handler receives
                 out.append(ir.TryCatch(try_body, catch_var, catch_type, catch_body, []))
                 cur = join_b
                 continue
@@ -895,7 +910,8 @@ def _reconstruct_function(
     body = _walk(entry, None, None, set())
     # Drop trailing bare `return` from void functions (keeps emitted code idiomatic)
     ret_ty = _lir_type_to_uir(fn['return_type'])
-    if (is_main or ret_ty == ir.T_VOID) and body and isinstance(body[-1], ir.Return) and body[-1].value is None:
+    # and what follows a loop without an end, where there is nothing to return
+    if (is_main or ret_ty == ir.T_VOID or len(body) > 1 and isinstance(body[-2], ir.While) and isinstance(body[-2].cond, ir.Lit)) and body and isinstance(body[-1], ir.Return) and body[-1].value is None:
         body = body[:-1]
 
     ufn = ir.UIRFunc(
@@ -944,7 +960,7 @@ def scope_declarations(body: list[ir.UIRStmt], outside: set[str], target: str, c
                     stmts[i] = ir.Decl(name, types[name], st.value)
                     seen.add(name)
                 continue
-            own = seen | {n for f in ("var", "index_var", "catch_var") if (n := getattr(st, f, None))}
+            own = seen | {n for f in ("var", "index_var", "catch_var", "kind_var") if (n := getattr(st, f, None))}
             for f in fields(st):
                 part = getattr(st, f.name)
                 if f.name.endswith("body"):
@@ -1014,6 +1030,7 @@ def lir_to_structured(lir_mod: dict[str, Any]) -> ir.UIRModule:
         ))
 
     funcs = lir_mod['functions']
+    changing = {name: {i for i, p in enumerate(spec['parameters']) if p.get('is_ref')} for name, spec in funcs.items()}   # what a function writes for its caller
     struct_methods_owned: set[str] = set()
     for sname, sspec in lir_mod.get('structs', {}).items():
         fields = [
@@ -1038,7 +1055,7 @@ def lir_to_structured(lir_mod: dict[str, Any]) -> ir.UIRModule:
         for mname in sspec.get('static_method_names', ()):
             fkey = f'{sname}.{mname}'
             if fkey in funcs:
-                ufn, _ = _reconstruct_function(funcs[fkey], target=target)
+                ufn, _ = _reconstruct_function(funcs[fkey], target=target, changing=changing)
                 ufn.name = mname
                 ufn.is_static = True
                 static_methods.append(ufn)
@@ -1046,7 +1063,7 @@ def lir_to_structured(lir_mod: dict[str, Any]) -> ir.UIRModule:
         for mname in sspec.get('method_names', ()):
             fkey = f'{sname}.{mname}'
             if fkey in funcs:
-                ufn, _ = _reconstruct_function(funcs[fkey], target=target)
+                ufn, _ = _reconstruct_function(funcs[fkey], target=target, changing=changing)
                 ufn.name = mname
                 methods.append(ufn)
                 struct_methods_owned.add(fkey)
@@ -1065,10 +1082,10 @@ def lir_to_structured(lir_mod: dict[str, Any]) -> ir.UIRModule:
         if fname in struct_methods_owned:
             continue
         if fname == '__main__':
-            ufn, _ = _reconstruct_function(fspec, is_main=True, target=target)
+            ufn, _ = _reconstruct_function(fspec, is_main=True, target=target, changing=changing)
             mod.main_body = ufn.body
             continue
-        ufn, seeded = _reconstruct_function(fspec, target=target)
+        ufn, seeded = _reconstruct_function(fspec, target=target, changing=changing)
         seeded_const_names.update(seeded)
         mod.functions.append(ufn)
 

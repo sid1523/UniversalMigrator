@@ -5,7 +5,7 @@ import copy
 from dataclasses import fields, is_dataclass
 
 import universal_migrator.uir.nodes as N
-from universal_migrator.uir.closed import _rewrite, walk
+from universal_migrator.uir.closed import method_params, _rewrite, walk
 
 
 def sign_extend(value, bits: int):
@@ -169,11 +169,115 @@ def reject_identity(mod: N.UIRModule, target: str) -> None:
 
     for part in (mod.constants, mod.structs, mod.functions, mod.main_body):
         for n in walk(part):
-            if isinstance(n, N.Binary) and n.op in ("==", "!=") and (n.left.ty == N.T_STR == n.right.ty or boxed(n.left) and boxed(n.right)):
+            if isinstance(n, N.Binary) and n.op in ("==", "!=") and not (isinstance(n.left, N.Var) and "_um_kind_" in n.left.name) and (n.left.ty == N.T_STR == n.right.ty or boxed(n.left) and boxed(n.right)):
                 raise ValueError(f"source uses constructs this engine does not model: {n.op} between two objects, which asks whether they are the same one; use equals")
 
 
 # --- C's usual arithmetic conversions ------------------------------------------------------------
+
+_COUNTS = {"list_len", "str_len", "str_utf16_len", "bytes_len", "dict_len", "str_find", "str_rfind", "list_find", "ord"}
+_COUNTED = {"length", "size", "indexOf", "lastIndexOf", "compareTo", "Length", "Count", "IndexOf", "LastIndexOf", "CompareTo"}
+
+
+def _int_there(e) -> bool:
+    return is_count(e) or isinstance(e, N.MethodCall) and e.method == "charAt" and e.receiver.ty == N.T_STR
+
+
+def is_count(e) -> bool:
+    """A length or a place in Java or C#: an ``int`` there, held here in 64 bits."""
+    if isinstance(e, N.Intrinsic):
+        return e.name in _COUNTS
+    if isinstance(e, (N.MethodCall, N.FieldAccess)):
+        return (e.method if isinstance(e, N.MethodCall) else e.field_name) in _COUNTED and e.receiver.ty.kind in ("str", "list", "dict", "bytes")
+    if isinstance(e, N.Binary):
+        return e.op in ("+", "-", "*", "/", "%") and any(map(_int_there, (e.left, e.right))) and all(_int_there(x) or x.ty.kind in ("i32", "u8", "u16") for x in (e.left, e.right))
+    if isinstance(e, N.Ternary):
+        return any(map(is_count, (e.then_expr, e.else_expr))) and all(is_count(x) or x.ty.kind in ("i32", "u8", "u16") for x in (e.then_expr, e.else_expr))
+    return isinstance(e, N.Unary) and e.op == "-" and _int_there(e.operand)
+
+
+def settle_counts(mod: N.UIRModule) -> None:
+    """``a.length * 1000000000`` is cut to 32 bits, as it is in Java and C#. ``a.length - 1`` cannot leave them."""
+    if mod.source_lang not in ("java", "csharp"):
+        return
+
+    def small(e) -> bool:
+        """Between -2^31 and 2^31 for every length that there is."""
+        if isinstance(e, N.Binary):
+            return (e.op == "-" and small(e.left) and small(e.right) and not isinstance(e.right, N.Binary) and not isinstance(e.left, N.Binary)
+                    or e.op in ("+", "-", "/") and small(e.left) and isinstance(e.right, N.Lit) and 0 < e.right.value <= 4096)
+        return is_count(e) and not isinstance(e, (N.Ternary, N.Unary))
+
+    def cut(e):
+        if isinstance(e, N.Binary) and is_count(e) and not small(e):
+            def bare(x):   # one cut around a sum is enough
+                return x.expr if e.op in ("+", "-") and isinstance(x, N.Cast) and x.ty == N.T_I32 and isinstance(x.expr, N.Binary) and x.expr.op in ("+", "-") and is_count(x.expr) else x
+            e.left, e.right, e.ty = bare(e.left), bare(e.right), N.T_I64
+            return N.Cast(e, N.T_I32)
+        return e
+
+    def whole(e):
+        """Beside a value that was cut already."""
+        if isinstance(e, N.Binary) and e.ty == N.T_I64 and e.op in ("+", "-", "*", "/", "%", "&", "|", "^") and all(x.ty.kind in ("i32", "u8", "u16") for x in (e.left, e.right)):
+            e.ty = N.T_I32
+        return e
+
+    for part in (mod.constants, mod.structs, mod.functions, mod.main_body):
+        _rewrite(part, lambda e: whole(cut(e)))
+
+
+def settle_floats(mod: N.UIRModule) -> None:
+    """A whole number of Java or C# beside a decimal one, or stored as one, becomes one; and a sum of bytes is an ``int``."""
+    if mod.source_lang not in ("java", "csharp", "c", "cpp"):
+        return
+    small = ("u8", "u16") if mod.source_lang in ("java", "csharp") else ()   # ``usual_conversions`` has those of C
+
+    def to(e, ty):
+        if e is not None and isinstance(e, N.Lit) and type(e.value) is int and ty.kind in ("i64", "u64") and e.value >= 0 and e.ty.is_int:
+            return N.Lit(ty, e.value)
+        if e is None or ty != N.T_F64 or not e.ty.is_int:
+            return e
+        return N.Lit(ty, float(e.value)) if isinstance(e, N.Lit) and type(e.value) is int and abs(e.value) < 2**53 else N.Cast(e, ty)
+
+    def change(e):
+        if isinstance(e, N.Binary) and e.op not in ("&&", "||"):
+            if N.T_F64 in (e.left.ty, e.right.ty):
+                e.left, e.right = to(e.left, N.T_F64), to(e.right, N.T_F64)
+            elif e.left.ty.kind in small and e.op in ("<<", ">>") or e.left.ty.kind in small and e.right.ty.kind in small and e.op not in _COMPARE:
+                e.ty = N.T_I32
+        elif isinstance(e, N.Ternary) and N.T_F64 in (e.then_expr.ty, e.else_expr.ty):
+            e.then_expr, e.else_expr = to(e.then_expr, N.T_F64), to(e.else_expr, N.T_F64)
+        elif isinstance(e, N.Unary) and e.op in ("-", "~") and e.operand.ty.kind in small:
+            e.operand, e.ty = N.Cast(e.operand, N.T_I32), N.T_I32
+        elif isinstance(e, N.ListLit):
+            e.items = [to(x, e.elem_ty) for x in e.items]
+        elif isinstance(e, N.DictLit):
+            e.pairs = [(to(k, e.key_ty), to(v, e.val_ty)) for k, v in e.pairs]
+        return e
+
+    def items(e, ty):
+        """``double[] a = {1, 2}``"""
+        if isinstance(e, N.ListLit) and ty == N.t_list(N.T_F64) and all(x.ty.is_int or x.ty == N.T_F64 for x in e.items):
+            e.items, e.elem_ty, e.ty = [to(x, N.T_F64) for x in e.items], N.T_F64, ty
+        return to(e, ty)
+
+    takes = {f.name: [p.ty for p in f.params] for f in mod.functions}
+    of = method_params(mod)
+    for part in (mod.constants, mod.structs, mod.functions, mod.main_body):
+        _rewrite(part, change)
+    for func in [*mod.functions, *(m for s in mod.structs for m in (*s.methods, *s.static_methods)), None]:
+        for n in walk(func.body if func else mod.main_body):
+            if isinstance(n, N.Decl):
+                n.init = items(n.init, n.ty)
+            elif isinstance(n, (N.Assign, N.AugAssign)):
+                n.value = items(n.value, n.target.ty)
+            elif isinstance(n, N.Return) and func:
+                n.value = to(n.value, func.return_ty)
+            elif isinstance(n, N.Call) and n.callee in takes:
+                n.args = [to(a, t) for a, t in zip(n.args, takes[n.callee])] + n.args[len(takes[n.callee]):]
+            elif isinstance(n, (N.MethodCall, N.StaticCall, N.NewStruct)) and (wanted := of(n)):
+                n.args = [to(a, t) for a, t in zip(n.args, [p.ty for p in wanted])] + n.args[len(wanted):]
+
 
 def usual_conversions(mod: N.UIRModule, target: str) -> None:
     """C computes unsigned numbers modulo 2^32 or 2^64, and turns a signed operand beside one into it."""
@@ -185,6 +289,7 @@ def usual_conversions(mod: N.UIRModule, target: str) -> None:
         return
     takes = {f.name: [(p.ty, p.is_ref) for p in f.params] for f in mod.functions}
     returns = {f.name: f.return_ty.kind for f in mod.functions}
+    of = method_params(mod)
     counters: set[str] = set()
     wide = N.T_I64 if target in ("python", "javascript", "typescript") else N.T_U64   # those keep every digit, so the cast around it cuts
     holds = {"bool": (0, 1), "u8": (0, 8), "u16": (0, 16), "i32": (1, 31), "u32": (0, 32), "i64": (1, 63), "u64": (0, 64)}
@@ -258,6 +363,9 @@ def usual_conversions(mod: N.UIRModule, target: str) -> None:
             return e
         if isinstance(e, N.Call) and e.callee in takes and not e.callee.startswith("_um_"):
             e.args = [fit(a, ty) if not by_name else a for a, (ty, by_name) in zip(e.args, takes[e.callee])] + e.args[len(takes[e.callee]):]
+            return e
+        if isinstance(e, (N.MethodCall, N.StaticCall, N.NewStruct)) and (given := of(e)):
+            e.args = [a if p.is_ref else fit(a, p.ty) for a, p in zip(e.args, given)]
             return e
         if isinstance(e, N.Unary) and e.op in ("-", "~") and promoted(e.operand) in ("u32", "u64"):
             ty = N.T_U32 if promoted(e.operand) == "u32" else N.T_U64

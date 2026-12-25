@@ -132,6 +132,7 @@ public class Program {
     }
     static List<T> _um_list_concat<T>(List<T> a, List<T> b) { var r = new List<T>(a); r.AddRange(b); return r; }
     static List<K> _um_dict_keys<K, V>(Dictionary<K, V> d) { return new List<K>(d.Keys); }
+    static List<V> _um_dict_values<K, V>(Dictionary<K, V> d) { return new List<V>(d.Values); }
     static List<long> _um_list_zeros(long n) { var r = new List<long>((int)n); for (int i = 0; i < (int)n; i++) r.Add(0L); return r; }
     static List<T> _um_list_fill<T>(long n, T v) { var r = new List<T>((int)n); for (int i = 0; i < (int)n; i++) r.Add(v); return r; }
     /// <summary>Order by whole characters, not by the culture's rules or by halves of a character.</summary>
@@ -210,6 +211,8 @@ class CSharpEmitter(BaseUIREmitter):
         self.struct_names = {s.name for s in mod.structs}
         self.enum_names = {e.name for e in mod.enums}
         lines: list[str] = [CSHARP_RUNTIME, "    static void _um_assert(bool b) { if (!b) throw new Exception(\"assertion failed\"); }"]
+        if self.typed_errors(mod):
+            lines.append("    class _UmError : Exception { public readonly string Kind; public _UmError(string kind, string message) : base(message) { Kind = kind; } }")
         for enum in mod.enums:
             lines.append(f"    public static class {self.id(enum.name)} {{")
             for vname, val in enum.variants:
@@ -373,7 +376,12 @@ class CSharpEmitter(BaseUIREmitter):
             elif isinstance(st, Switch):
                 out.extend(self._emit_brace_switch(st, indent, "var"))
             elif isinstance(st, TryCatch):
-                out.extend(self._emit_brace_try_catch(st, indent, "string {var} = _um_e.Message;"))
+                out.extend(self._emit_brace_try_catch(st, indent, "string {var} = _um_e.Message;",
+                                                      'string {var} = {e} is _UmError ? ((_UmError){e}).Kind : "";'))
+            elif isinstance(st, Throw) and st.exc_type == "rethrow" and getattr(self, "_caught", None):
+                out.append(f"{pad}throw;")
+            elif isinstance(st, Throw) and st.exc_type.startswith("um:"):
+                out.append(f"{pad}throw new _UmError({escape_json_str(st.exc_type[3:])}, {self.expr(st.message)});")
             elif isinstance(st, Throw):
                 out.append(f"{pad}throw new Exception(_um_to_str({self.expr(st.message)}));")
             elif (simple := self._emit_brace_simple(st, pad)) is not None:
@@ -540,7 +548,7 @@ class CSharpEmitter(BaseUIREmitter):
         "list_concat": "_um_list_concat({0}, {1})", "list_sort": "({0}).Sort()", "list_reverse": "({0}).Reverse()",
         "list_contains": "({0}).Contains({1})", "list_find": "(long)({0}).IndexOf({1})",
         "list_fill": "_um_list_fill({0}, {1})", "list_clear": "({0}).Clear()", "list_extend": "({0}).AddRange({1})",
-        "dict_keys": "_um_dict_keys({0})", "dict_len": "(long)({0}).Count", "dict_get": "({0})[{1}]",
+        "dict_keys": "_um_dict_keys({0})", "dict_values": "_um_dict_values({0})", "dict_len": "(long)({0}).Count", "dict_get": "({0})[{1}]",
         "dict_get_or": "(({0}).ContainsKey({1}) ? ({0})[{1}] : ({2}))", "dict_set": "({0})[{1}] = ({2})",
         "dict_has": "({0}).ContainsKey({1})", "dict_del": "({0}).Remove({1})",
         "assert": "_um_assert({0})", "cli_argc": "((long)_um_args.Length + 1L)",

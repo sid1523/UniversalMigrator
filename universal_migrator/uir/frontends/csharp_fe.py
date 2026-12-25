@@ -1,11 +1,15 @@
 """Real-world C# 10+ -> UIR frontend."""
 from __future__ import annotations
 
+from copy import deepcopy
+
 
 from universal_migrator.uir.frontends.brace_base import BraceBaseParser
 from universal_migrator.uir.frontends.brace_tokens import _scan_cs_interp, tokenize
+from universal_migrator.uir.maps import key_order
+from universal_migrator.uir.sequences import QUEUE, STACK, ends
 from universal_migrator.uir.nodes import (
-    Assign, Binary, Cast, Decl, ExprStmt, ForEach, Index, Intrinsic, Lit, MethodCall, Print, Return, T_ANY, T_BOOL, T_BYTES,
+    Assign, Binary, Call, Cast, Decl, ExprStmt, ForEach, Index, Intrinsic, Lit, MethodCall, Print, Return, T_ANY, T_BOOL, T_BYTES,
     T_F64, T_I32, T_I64, T_STR, T_U8, T_U16, T_U32, T_U64, T_VOID,
     UIRConst, UIREnum, UIRExpr, UIRField, UIRFunc, UIRModule, UIRParam,
     UIRStmt, UIRStruct, UIRType, Var, t_dict, t_list, t_struct,
@@ -17,6 +21,7 @@ _CS_MODS = frozenset({
     "extern", "unsafe", "volatile", "ref", "file",
 })
 
+_ENDS = {"Queue": QUEUE, "Stack": STACK}
 _CSHARP_PRIM: dict[str, UIRType] = {
     "void": T_VOID, "bool": T_BOOL, "Boolean": T_BOOL,
     "byte": T_U8, "Byte": T_U8, "sbyte": t_struct("sbyte"),
@@ -34,6 +39,26 @@ class CSharpFrontend(BraceBaseParser):
     def __init__(self, text: str, module_name: str = "module") -> None:
         super().__init__(tokenize(text, lang="csharp"), "csharp")
         self.module_name = module_name
+        self.struct_names |= self.declared_classes()
+
+    def _accessors(self) -> tuple[bool, list[UIRStmt] | None]:
+        """What the braces of a property hold: whether it is more than a field, and the code that reads it."""
+        self.need("{")
+        body, own = None, False
+        while not self.take("}") and self.peek_kind() != "EOF":
+            self._skip_attributes()
+            what = self.pop().text
+            if what in _CS_MODS:
+                continue
+            if self.take(";"):
+                continue
+            own = True
+            read = self._parse_body(is_void=what != "get")
+            body = read if what == "get" else [ExprStmt(self.unparsed("a property that runs code when it is set"))]
+            if what != "get":
+                while self.peek() != "}" and self.peek_kind() != "EOF":
+                    self.pop()
+        return own, body
 
     def _skip_attributes(self) -> None:
         while self.peek() == "[":
@@ -66,7 +91,7 @@ class CSharpFrontend(BraceBaseParser):
             if tok == "Task" and self.peek() == "<":
                 self.skip_angles()
                 ty = T_ANY
-        elif tok in ("List", "IList", "IEnumerable", "IReadOnlyList", "IReadOnlyCollection", "ICollection", "ReadOnlySpan", "Span", "Memory", "ReadOnlyMemory", "ImmutableArray") and self.peek(1) != ".":
+        elif tok in (*_ENDS, "List", "IList", "IEnumerable", "IReadOnlyList", "IReadOnlyCollection", "ICollection", "ReadOnlySpan", "Span", "Memory", "ReadOnlyMemory", "ImmutableArray") and self.peek(1) != ".":
             self.pop()
             et = T_ANY
             if self.peek() in ("<", "<<"):
@@ -76,13 +101,13 @@ class CSharpFrontend(BraceBaseParser):
                 if not self.take(">"):
                     self.i = saved_a
                     self.skip_angles()
-            ty = T_BYTES if et == T_U8 else t_list(et)
-        elif tok in ("HashSet", "SortedSet", "ISet", "Queue", "Stack", "LinkedList", "ValueTask") and self.peek(1) != ".":
+            ty = ends(et, _ENDS[tok]) if tok in _ENDS else T_BYTES if et == T_U8 else t_list(et)
+        elif tok in ("HashSet", "SortedSet", "ISet", "LinkedList", "ValueTask") and self.peek(1) != ".":
             self.pop()   # not a list: a set drops duplicates, a stack is read from its end
             if self.peek() in ("<", "<<"):
                 self.skip_angles()
             ty = t_struct(tok)
-        elif tok in ("Dictionary", "IDictionary", "IReadOnlyDictionary", "ConcurrentDictionary") and self.peek(1) != ".":
+        elif tok in ("Dictionary", "SortedDictionary", "IDictionary", "IReadOnlyDictionary", "ConcurrentDictionary") and self.peek(1) != ".":
             self.pop()
             kt, vt = T_STR, T_ANY
             if self.peek() in ("<", "<<"):
@@ -117,15 +142,17 @@ class CSharpFrontend(BraceBaseParser):
         while self.peek() == "[" and self.peek(1) in ("]", ","):
             self.pop()
             while self.take(","):
-                pass
+                ty = t_list(ty)
+                self.grids = True
             self.take("]")
             ty = T_BYTES if ty == T_U8 else t_list(ty)
         self.take("?")
         return ty
 
     def parse(self) -> UIRModule:
-        mod = UIRModule(name=self.module_name, source_lang="csharp")
+        mod = UIRModule(name=self.module_name, source_lang="csharp", key_order=key_order("csharp", {t.text for t in self.tokens}))
         self._parse_top(mod)
+        mod.grids = self.grids
         return mod
 
     def _parse_top(self, mod: UIRModule, end_tok: str = "<eof>") -> None:
@@ -201,15 +228,15 @@ class CSharpFrontend(BraceBaseParser):
                 self.pop()
 
     def _parse_type_decl(self, mod: UIRModule) -> None:
-        is_value = self.pop().text == "struct"  # class/struct/record/interface
+        is_value = self.peek() == "struct"
+        interface = self.pop().text == "interface"
         if self.peek() in ("class", "struct"):
             is_value = self.pop().text == "struct"
         name = self.pop().text
         self.struct_names.add(name)
         if self.peek() == "<":
             self.skip_angles()
-        while self.peek() not in ("{", ";") and self.peek_kind() != "EOF":
-            self.pop()
+        bases = self.parse_bases()
         if not self.take("{"):
             self.take(";"); return
 
@@ -230,6 +257,8 @@ class CSharpFrontend(BraceBaseParser):
             if self.peek() == "enum":
                 self._parse_enum(mod); continue
             if self.peek() in ("operator", "implicit", "explicit"):
+                if self.peek() != "operator" or self.peek(1) in ("==", "!=", "true", "false"):   # the others fail where they are used
+                    mod.main_body.append(ExprStmt(self.unparsed("an operator of the program's own")))
                 self._skip_until_body()
                 self._parse_body(is_void=False)
                 continue
@@ -237,9 +266,17 @@ class CSharpFrontend(BraceBaseParser):
             if self.peek() == name and self.peek(1) == "(":
                 self.pop()
                 params = self._parse_params()
+                first = []
                 if self.take(":"):
-                    self._skip_until_body()
-                body = self._parse_body(is_void=True)
+                    if self.take("base"):
+                        first = [*self._drain_pending(), ExprStmt(Call("super", self.parse_arg_list()))]
+                    else:
+                        first = [ExprStmt(self.unparsed("a constructor that calls another"))]
+                        self._skip_until_body()
+                body = [*first, *self._parse_body(is_void=True)]
+                if "static" in mods:
+                    mod.main_body.append(ExprStmt(self.unparsed("static constructor")))
+                    continue
                 methods.append(UIRFunc(name=name, params=params, return_ty=T_VOID, body=body, is_ctor=True))
                 continue
             # Indexer / explicit operator / conversion operator
@@ -257,6 +294,8 @@ class CSharpFrontend(BraceBaseParser):
                 elif self.take("=>"): self.parse_expr(); self.take(";")
                 continue
             if self.peek() in ("operator", "implicit", "explicit"):
+                if self.peek() != "operator" or self.peek(1) in ("==", "!=", "true", "false"):   # the others fail where they are used
+                    mod.main_body.append(ExprStmt(self.unparsed("an operator of the program's own")))
                 self._skip_until_body()
                 self._parse_body(is_void=False)
                 continue
@@ -275,28 +314,44 @@ class CSharpFrontend(BraceBaseParser):
                 if self.peek() == "where":
                     self._skip_until_body()
                 body = self._parse_body(is_void=(ty == T_VOID))
-                if mname == "Main" and "static" in mods:
+                if not body and ("abstract" in mods or interface) and self.tokens[self.i - 1].text == ";":
+                    methods.append(UIRFunc(name=mname, params=params, return_ty=ty, body=[], abstract=True, override="override" in mods))
+                elif mname == "Main" and "static" in mods:
                     mod.main_body.extend(body)
                 elif "static" in mods:
                     fn = UIRFunc(name=mname, params=params, return_ty=ty, body=body, is_static=True)
                     static_methods.append(fn)
                     mod.functions.append(fn)
                 else:
-                    methods.append(UIRFunc(name=mname, params=params, return_ty=ty, body=body))
+                    methods.append(UIRFunc(name=mname, params=params, return_ty=ty, body=body, virtual="virtual" in mods, override="override" in mods))
             elif self.peek() == "{":
                 # Auto-property / getter-setter property
-                self.skip_balanced("{", "}")
+                own, body = self._accessors()
+                if own or interface or "abstract" in mods or "virtual" in mods or "override" in mods:
+                    if not own and not (interface or "abstract" in mods) or "static" in mods:
+                        body = [ExprStmt(self.unparsed(f"the property {mname}"))]
+                    methods.append(UIRFunc(name=mname, params=[], return_ty=ty, body=body or [], getter=True, abstract=not own,
+                                           virtual="virtual" in mods, override="override" in mods))
+                    continue
                 dv = self.parse_expr() if self.take("=") else None
                 self.take(";")
+                if "static" in mods:
+                    mod.main_body.append(ExprStmt(self.unparsed(f"the static property {mname}")))
                 fields[mname] = UIRField(mname, ty, dv)
             elif self.take("=>"):
                 # Expression-bodied property -> zero-arg method
                 val = self.parse_expr()
                 self.take(";")
-                fn = UIRFunc(name=mname, params=[], return_ty=ty, body=[Return(val)], is_static=("static" in mods))
+                fn = UIRFunc(name=mname, params=[], return_ty=ty, body=[Return(val)], is_static=("static" in mods), getter="static" not in mods,
+                             virtual="virtual" in mods, override="override" in mods)
                 (static_methods if "static" in mods else methods).append(fn)
             else:
                 dv = self.parse_expr() if self.take("=") else None
+                while self.peek() == "," and self.peek_kind(1) == "IDENT" and self.peek(2) in (",", ";", "=") and not mods & {"static", "const"}:
+                    fields[mname] = UIRField(mname, ty, dv)
+                    self.pop()
+                    mname = self.pop().text
+                    dv = self.parse_expr() if self.take("=") else None
                 self.take(";")
                 if ("const" in mods or ("static" in mods and "readonly" in mods)) and dv is not None:
                     c = UIRConst(mname, ty, dv)
@@ -305,8 +360,8 @@ class CSharpFrontend(BraceBaseParser):
                 else:
                     fields[mname] = UIRField(mname, ty, dv)
 
-        if fields or methods or (static_methods and not mod.main_body):
-            mod.structs.append(UIRStruct(name=name, fields=list(fields.values()), methods=methods, static_methods=static_methods, constants=list(constants.values()), is_value=is_value))
+        if fields or methods or bases or interface or (static_methods and not mod.main_body):
+            mod.structs.append(UIRStruct(name=name, fields=list(fields.values()), methods=methods, static_methods=static_methods, constants=list(constants.values()), is_value=is_value, bases=bases, interface=interface))
 
     def _parse_body(self, is_void: bool = False) -> list[UIRStmt]:
         if self.take("=>"):
@@ -620,6 +675,13 @@ class CSharpFrontend(BraceBaseParser):
     }
 
     def map_member_call(self, recv: UIRExpr, method: str, args: list[UIRExpr]) -> UIRExpr:
+        if method == "TryGetValue" and len(args) == 2 and (given := getattr(args[1], "out_as", None)) is not None:
+            from universal_migrator.uir.source_rules import _plain
+
+            if not (_plain(recv) and _plain(args[0])):
+                return self.unparsed("TryGetValue of something that is worked out")
+            self._pending_stmts.append(Decl(args[1].name, given, MethodCall(recv, "value_or_zero", [args[0]])))
+            return MethodCall(deepcopy(recv), "ContainsKey", [deepcopy(args[0])])
         if isinstance(recv, Var):
             r = recv.name
             if r == "Math":

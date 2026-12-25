@@ -66,7 +66,7 @@ class JavaScriptEmitter(BaseUIREmitter):
         for const in mod.constants:
             lines.append(f"const {self.id(const.name)}{self.annotation(const.ty)} = {self.expr(const.value)};")
         for fn in mod.functions:
-            if any(p.is_ref for p in fn.params):
+            if not self.shares(fn):
                 raise ValueError(f"JS/TS cannot pass by reference: {fn.name}")
             params = ", ".join(self.id(p.name) + self.annotation(p.ty) +
                                (" = " + self.expr(p.default) if p.default is not None else "") for p in fn.params)
@@ -87,6 +87,10 @@ class JavaScriptEmitter(BaseUIREmitter):
         if self.typed and "process" in self.helpers:
             preamble.append("declare const process: { argv: string[], stdout: { write(s: string): void }, "
                             "stderr: { write(s: string): void }, exit(code: number): never };")
+        if self.typed_errors(mod):
+            preamble += ["class _UmError extends Error {", *(["    kind: string;"] if self.typed else []),
+                         "    constructor(kind" + (": string" if self.typed else "") + ", message" + (": string" if self.typed else "") + ") {",
+                         "        super(message);", "        this.kind = kind;", "    }", "}"]
         if "argv" in self.helpers:
             preamble.extend([
                 "function _um_arg(i" + (": number" if self.typed else "") + ") {",
@@ -197,12 +201,21 @@ class JavaScriptEmitter(BaseUIREmitter):
             ty = self.annotation(ir.T_I64)
             preamble.extend([
                 f"function _um_fdiv(a{ty}, b{ty}){ty} {{",
-                "    const q = a / b, r = a % b;",
-                "    return r !== 0n && (r < 0n) !== (b < 0n) ? q - 1n : q;",
+                "    const q = a / b, r = a % b;" if self.big else "    const r = a % b, q = (a - r) / b + 0;",
+                f"    return r !== 0{self.suffix} && (r < 0{self.suffix}) !== (b < 0{self.suffix}) ? q - 1{self.suffix} : q;",
                 "}",
                 f"function _um_mod(a{ty}, b{ty}){ty} {{ return a - _um_fdiv(a, b) * b; }}",
             ])
         return "\n".join([*preamble, "", *lines, ""])
+
+    @staticmethod
+    def shares(fn: ir.UIRFunc) -> bool:
+        """Whether every parameter that the caller sees changed is an object that is changed in place."""
+        from universal_migrator.uir.closed import walk
+
+        by_reference = {p.name for p in fn.params if p.is_ref}
+        return all(p.ty.kind in ("struct", "list", "dict") for p in fn.params if p.is_ref) and not any(
+            isinstance(n, (ir.Assign, ir.AugAssign)) and isinstance(n.target, ir.Var) and n.target.name in by_reference for n in walk(fn.body))
 
     def zero(self, ty: ir.UIRType) -> str:
         if ty.is_int:
@@ -233,7 +246,7 @@ class JavaScriptEmitter(BaseUIREmitter):
             lines.extend(f"        this.{self.id(f.name)} = _{self.id(f.name)};" for f in st.fields)
             lines.append("    }")
         for method in [*st.methods, *st.static_methods]:
-            if any(p.is_ref for p in method.params):
+            if not self.shares(method):
                 raise ValueError(f"JS/TS cannot pass by reference: {method.name}")
             static = method in st.static_methods
             params = ", ".join(self.id(p.name) + self.annotation(p.ty) + (" = " + self.expr(p.default) if p.default is not None else "")
@@ -311,6 +324,24 @@ class JavaScriptEmitter(BaseUIREmitter):
                 else:
                     self.helpers.add("process")
                     lines.append(f"{pad}process.{'stderr' if st.stderr else 'stdout'}.write({text});")
+            elif isinstance(st, ir.TryCatch):
+                depth = self._depth = getattr(self, "_depth", 0) + 1
+                e = f"_um_e{depth}"
+                known = ": any" if self.typed else ""
+                lines += [f"{pad}try {{", *self.stmts(st.try_body, indent + 1), f"{pad}}} catch ({e}{known}) {{"]
+                if st.catch_var:
+                    lines.append(f"{pad}    let {self.id(st.catch_var)}{': string' if self.typed else ''} = String({e}.message);")
+                if st.kind_var:
+                    lines.append(f"{pad}    let {self.id(st.kind_var)}{': string' if self.typed else ''} = {e}.kind || \"\";")
+                lines += self.stmts(st.catch_body, indent + 1)
+                self._depth -= 1
+                if st.finally_body:
+                    lines += [f"{pad}}} finally {{", *self.stmts(st.finally_body, indent + 1)]
+                lines.append(pad + "}")
+            elif isinstance(st, ir.Throw) and st.exc_type == "rethrow":
+                lines.append(f"{pad}throw _um_e{getattr(self, '_depth', 0)};")
+            elif isinstance(st, ir.Throw) and st.exc_type.startswith("um:"):
+                lines.append(f"{pad}throw new _UmError({json.dumps(st.exc_type[3:])}, String({self.expr(st.message)}));")
             elif isinstance(st, ir.Throw):
                 lines.append(f"{pad}throw new Error(String({self.expr(st.message)}));")
             elif (simple := self._emit_brace_simple(st, pad)) is not None:
@@ -404,10 +435,15 @@ class JavaScriptEmitter(BaseUIREmitter):
                 arg = "xs: any, i: bigint" if self.typed else "xs, i"
                 result = f"(({arg}) => xs[_um_index(xs, i)])({recv}, {idx})"
                 return self.integer(result) if e.receiver.ty == ir.T_BYTES else result
-            if self.checked and isinstance(e.receiver, ir.Var):
+            if self.checked and e.receiver.ty.kind in ("str", "list", "bytes"):
                 self.helpers.add("index")
-                return f"({recv})[_um_at({recv}, {idx})]"
-            return f"({recv})[Number({idx})]"
+                if isinstance(e.receiver, ir.Var):
+                    result = f"({recv})[_um_at({recv}, {idx})]"
+                else:
+                    result = f"((xs{self.annotation(e.receiver.ty)}, i{self.annotation(e.index.ty)}) => xs[_um_at(xs, i)])({recv}, {idx})"
+            else:
+                result = f"({recv})[Number({idx})]"
+            return self.integer(result) if e.receiver.ty == ir.T_BYTES else result
         if isinstance(e, ir.Slice) and self.python and e.step is not None:
             if e.receiver.ty.kind not in ("str", "list", "bytes"):
                 raise ValueError("unsupported stepped slice receiver")
@@ -467,6 +503,22 @@ class JavaScriptEmitter(BaseUIREmitter):
             return f"_um_{'fdiv' if n == 'fdiv' else 'mod'}({', '.join(args)})"
         if not args:
             raise ValueError(f"unsupported JS/TS intrinsic: {n}")
+        if n == "str_to_bytes":
+            return f"new TextEncoder().encode({args[0]})"
+        if n == "c_str_byte":   # the zero that ends a C text can be read
+            of, at = self.annotation(e.args[0].ty), self.annotation(e.args[1].ty)
+            return self.integer(f"((s{of}, i{at}) => i >= 0 && i < s.length ? s.charCodeAt(Number(i)) : 0)({args[0]}, {args[1]})")
+        if n in ("char_to_lower", "char_to_upper"):
+            first, last, by = (65, 90, "+") if n == "char_to_lower" else (97, 122, "-")
+            s = "n" if e.args[0].ty.is_int and self.big else ""
+            return f"((c{': any' if self.typed else ''}) => c >= {first}{s} && c <= {last}{s} ? c {by} 32{s} : c)({self.expr(e.args[0])})"
+        if n in ("char_to_lower", "char_to_upper"):
+            first, last, by = (65, 90, "+") if n == "char_to_lower" else (97, 122, "-")
+            s = self.suffix
+            return f"((c{self.annotation(e.args[0].ty)}) => c >= {first}{s} && c <= {last}{s} ? c {by} 32{s} : c)({args[0]})"
+        if n in ("char_is_digit", "char_is_alpha", "char_is_alnum", "char_is_space"):
+            ranges = {"digit": ((48, 57),), "alpha": ((65, 90), (97, 122)), "alnum": ((48, 57), (65, 90), (97, 122)), "space": ((9, 13), (32, 32))}[n[8:]]
+            return f"((c{self.annotation(e.args[0].ty)}) => {' || '.join(f'c >= {a} && c <= {b}' for a, b in ranges)})({args[0]})"
         x = f"({args[0]})"
         if n in ("list_len", "bytes_len", "str_utf16_len"):
             return self.integer(f"{x}.length")
@@ -480,8 +532,8 @@ class JavaScriptEmitter(BaseUIREmitter):
             return f"({x} + {args[1]})"
         if n in ("str_from_int", "str_from_uint", "str_from_float", "str_from_bool"):
             return f"String({x})"
-        if n == "dict_keys":
-            return f"Array.from({x}.keys())"
+        if n in ("dict_keys", "dict_values"):
+            return f"Array.from({x}.{n[5:]}())"
         if n == "dict_get_or":
             return f"({x}.has({args[1]}) ? {x}.get({args[1]}){'!' if self.typed else ''} : {args[2]})"
         if n == "str_replace" and isinstance(e.args[1], ir.Lit) and e.args[1].value:   # Python puts text between all characters for ""
@@ -548,6 +600,8 @@ class JavaScriptEmitter(BaseUIREmitter):
             at = "_um_index" if self.python else "_um_at"
             ty = self.annotation(e.args[0].ty)
             return f"((xs{ty}) => xs.splice({at}(xs, {args[1]}), 1)[0]{'!' if self.typed else ''})({args[0]})"
+        if n == "chr" and self.python:   # which stops at the same numbers
+            return f"String.fromCodePoint(Number({args[0]}))"
         if n == "chr" and not self.python:
             return f"String.fromCodePoint(Number({x}))"
         if n == "str_char_at":

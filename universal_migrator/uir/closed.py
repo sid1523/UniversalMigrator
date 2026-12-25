@@ -7,6 +7,7 @@ used as another kind of thing (a pointer as a number, a function as a variable).
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import fields, is_dataclass
 import re
 from typing import Any, Iterator
@@ -63,6 +64,29 @@ def _bases(mod: N.UIRModule, struct: N.UIRStruct) -> list[N.UIRStruct]:
     return chain
 
 
+def method_params(mod: N.UIRModule):
+    """For a call of a method or constructor of the program: the parameters it fills, or None."""
+    structs = {s.name: s for s in mod.structs}
+
+    def of(node) -> list | None:
+        if isinstance(node, N.MethodCall) and node.receiver.ty.name in structs:
+            chain, wanted = _bases(mod, structs[node.receiver.ty.name]), node.method
+        elif isinstance(node, N.StaticCall) and node.owner in structs:
+            chain, wanted = [structs[node.owner]], node.method
+        elif isinstance(node, N.NewStruct) and node.struct_name in structs:
+            chain, wanted = [structs[node.struct_name]], None
+        else:
+            return None
+        for s in chain:
+            found = [m for m in (*s.methods, *s.static_methods) if (m.is_ctor if wanted is None else m.name == wanted)]
+            if found:
+                params = [p for p in found[0].params if p.name not in ("self", "this")]
+                return params if len(found) == 1 and len(params) == len(node.args) else None
+        return None
+
+    return of
+
+
 def _locals(func: N.UIRFunc | None, body: list) -> set[str]:
     names = {p.name for p in func.params} if func else set()
     for node in walk(body):
@@ -71,7 +95,7 @@ def _locals(func: N.UIRFunc | None, body: list) -> set[str]:
         elif isinstance(node, (N.ForRange, N.ForEach)):
             names |= {node.var, getattr(node, "index_var", None) or node.var}
         elif isinstance(node, N.TryCatch) and node.catch_var:
-            names.add(node.catch_var)
+            names |= {node.catch_var, node.kind_var or node.catch_var}
     return names
 
 
@@ -190,6 +214,9 @@ def spell_characters(mod: N.UIRModule) -> None:
     if not mod.char_names and mod.source_lang not in ("cpp", "java", "csharp", "rust"):
         return
 
+    def letter(ty) -> bool:
+        return ty.kind == "i64" and ty.bits == N.T_LETTER.bits
+
     def is_char(e) -> bool:
         if getattr(e, "is_char", False):
             return True
@@ -201,6 +228,8 @@ def spell_characters(mod: N.UIRModule) -> None:
                 return True
         if isinstance(e, N.Ternary):
             return is_char(e.then_expr) and is_char(e.else_expr)
+        if letter(e.ty) and not isinstance(e, (N.Binary, N.Unary, N.Cast)):
+            return True
         return isinstance(e, N.Intrinsic) and (
             e.name in ("char_to_lower", "char_to_upper", "c_str_byte") or e.name == "ord" and mod.source_lang != "python") and e.ty.kind in SCALARS
 
@@ -250,8 +279,9 @@ def settle_containers(mod: N.UIRModule, target: str) -> None:
     listed = [n for n in nodes if isinstance(n, N.ForEach) and n.iterable.ty.kind == "dict" or isinstance(n, N.Intrinsic) and n.name in ("dict_keys", "dict_values", "dict_items")]
     free = {id(part) for body in [mod.main_body, *(f.body for f in mod.functions), *(m.body for s in mod.structs for m in [*s.methods, *s.static_methods])]
             for loop in walk(body) if isinstance(loop, N.ForEach) and loop.index_var is None and _any_order(loop, loop.body, body) for part in (loop, loop.iterable)}
+    free |= {id(a) for n in nodes if isinstance(n, N.Call) and n.callee.startswith(("_um_sorted_", "_um_list_sum_")) for a in n.args}   # any order gives the same
     if any(id(node) not in free for node in listed):
-        order = _KEY_ORDER.get(mod.source_lang)
+        order = mod.key_order or _KEY_ORDER.get(mod.source_lang)
         removes = target == "csharp" and any(isinstance(n, N.Intrinsic) and n.name == "dict_del" or isinstance(n, N.MethodCall) and n.method in ("pop", "remove") and n.receiver.ty.kind == "dict" for n in nodes)
         if target != mod.source_lang and (order != _TARGET_KEY_ORDER.get(target) or removes):
             raise ValueError(f"source uses constructs this engine does not model: the order of a map's keys, which {target} does not keep as {mod.source_lang} does")
@@ -283,9 +313,38 @@ def settle_containers(mod: N.UIRModule, target: str) -> None:
                 node.ty = seen[0]
 
 
-def _only_reads(func: N.UIRFunc, name: str) -> bool:
+def reading_methods(mod: N.UIRModule) -> set[str]:
+    """The methods of the program that change nothing and give out nothing that could be changed."""
+    methods: dict[str, list] = {}
+    for s in mod.structs:
+        for m in s.methods:
+            methods.setdefault(m.name, []).append(m)
+
+    def quiet(m, calm: set[str]) -> bool:
+        if m.is_ctor or m.return_ty.kind in {*_SHARED, "bytes", "any", "tuple"}:
+            return False
+        for n in walk(m.body):
+            if isinstance(n, (N.Assign, N.AugAssign)) and not (isinstance(n.target, N.Var) and n.target.ty.kind not in _SHARED):
+                return False
+            if isinstance(n, N.Decl) and n.ty.kind in {*_SHARED, "bytes", "any"} or isinstance(n, N.ForEach) and n.var_ty.kind in _SHARED:
+                return False
+            if isinstance(n, N.Intrinsic) and (n.name.startswith(("list_", "dict_", "bytes_", "post_", "pre_")) and not n.name.endswith(("_len", "_has", "_get", "_contains", "_find"))):
+                return False
+            if isinstance(n, N.MethodCall) and (n.method not in calm or n.receiver.ty.kind != "struct"):
+                return False
+            if isinstance(n, (N.Call, N.StaticCall, N.NewStruct)) and any(a.ty.kind in {*_SHARED, "bytes", "any"} for a in n.args):
+                return False
+        return True
+
+    calm = set(methods)
+    while calm != (calm := {name for name in calm if all(quiet(m, calm) for m in methods[name])}):
+        pass
+    return calm
+
+
+def _only_reads(func: N.UIRFunc, name: str, calm: set[str] = frozenset()) -> bool:
     """Whether a function neither changes, keeps nor hands on what it got under this name."""
-    reads = set()
+    reads = {id(n.receiver) for n in walk(func.body) if isinstance(n, N.MethodCall) and n.receiver.ty.kind == "struct" and n.method in calm}
     written = {id(n.target) for n in walk(func.body) if isinstance(n, (N.Assign, N.AugAssign))}
     for node in walk(func.body):
         if isinstance(node, (N.Index, N.FieldAccess)) and id(node) not in written and node.ty.kind not in _SHARED:
@@ -305,12 +364,47 @@ def _only_reads(func: N.UIRFunc, name: str) -> bool:
 _SHARED = frozenset({"struct", "list", "dict"})
 
 
+def _copying(mod: N.UIRModule):
+    """For Rust: whether using a place copies it. It does for arrays and records that say so, and moves or borrows anything else."""
+    if mod.source_lang != "rust":
+        return None
+    written = {n.target.receiver.ty.name for n in walk([mod.structs, mod.functions, mod.main_body]) if isinstance(n, (N.Assign, N.AugAssign)) and isinstance(n.target, (N.FieldAccess))}
+    handed = {n.ty.name for n in walk([mod.structs, mod.functions, mod.main_body]) if getattr(n, "borrowed", "") == "mut"}
+    records = {s.name for s in mod.structs if getattr(s, "copies", False) and (s.name in written | handed or any(f.ty.kind in _SHARED for f in s.fields))}
+    bodies = [*((f, f.body) for f in mod.functions), *((m, m.body) for s in mod.structs for m in (*s.methods, *s.static_methods)), (None, mod.main_body)]
+    giving = {f.name for f, _ in bodies if f and f.return_ty.bits and f.return_ty.kind in ("list", "bytes")}
+    fields = {(s.name, f.name) for s in mod.structs for f in s.fields if f.ty.kind in ("list", "bytes") and f.ty.bits}
+    fixed: set[int] = set()   # the places, by identity, since two functions may use one name
+
+    def array(e, names) -> bool:
+        if isinstance(e, N.Var):
+            return e.name in names
+        if isinstance(e, N.FieldAccess):
+            return (e.receiver.ty.name, e.field_name) in fields
+        if isinstance(e, N.Index):
+            return e.ty.kind in ("list", "bytes") and (e.ty.bits > 0 or array(e.receiver, names))
+        return bool(getattr(e, "fixed", False)) or isinstance(e, N.Call) and e.callee in giving or isinstance(e, (N.MethodCall, N.StaticCall)) and e.method in giving
+
+    for func, body in bodies:
+        names = {p.name for p in func.params if p.ty.kind in ("list", "bytes") and p.ty.bits} if func else set()
+        for n in walk(body):
+            if isinstance(n, N.Decl) and n.init is not None and n.ty.kind in ("list", "bytes") and not getattr(n.init, "borrowed", "") and (n.ty.bits or getattr(n, "fixed", False) or array(n.init, names)):
+                names.add(n.name)
+        fixed |= {id(n) for n in walk(body) if isinstance(n, (N.Var, N.FieldAccess, N.Index)) and n.ty.kind in ("list", "bytes") and array(n, names)}
+    return lambda e: not getattr(e, "borrowed", "") and (e.ty.name in records if e.ty.kind == "struct" else id(e) in fixed)
+
+
 def reject_copies(mod: N.UIRModule, target: str) -> None:
     """C and C++ copy a struct or vector on assignment, and C# a struct; a target that would share it instead gets no such program."""
     values = {s.name for s in mod.structs if s.is_value}   # C# has both kinds
-    if mod.source_lang not in ("c", "cpp") and not values or target not in ("python", "java", "csharp", "javascript", "typescript"):
+    if mod.source_lang not in ("c", "cpp", "rust") and not values or target not in ("python", "java", "csharp", "javascript", "typescript", "c"):
         return
+    from universal_migrator.uir.copies import Copier
+
+    copier = Copier(mod, target)
+    shared, copy, copying = copier.shared, copier.of, _copying(mod)
     methods = [m for s in mod.structs for m in [*s.methods, *s.static_methods]]
+    calm = reading_methods(mod)
     called: dict[str, list[N.UIRFunc]] = {}
     for func in [*mod.functions, *methods]:
         called.setdefault(func.name, []).append(func)
@@ -318,25 +412,74 @@ def reject_copies(mod: N.UIRModule, target: str) -> None:
     def copied(e) -> bool:
         if isinstance(e, N.Ternary):
             return any(copied(part) for part in vars(e).values() if isinstance(part, N.UIRExpr))
-        return isinstance(e, (N.Var, N.FieldAccess, N.Index)) and e.ty.kind in _SHARED and (mod.source_lang != "csharp" or e.ty.name in values)
+        return isinstance(e, (N.Var, N.FieldAccess, N.Index)) and (shared(e.ty) and (mod.source_lang != "csharp" or e.ty.name in values) if mod.source_lang != "rust" else copying(e) and (shared(e.ty) or e.ty.kind == "bytes"))
 
     def passed(name: str, args: list) -> bool:
         for i, arg in enumerate(args):
-            if copied(arg) and any(i < len(f.params) and not f.params[i].is_ref and not _only_reads(f, f.params[i].name) for f in called.get(name, ())):
-                return True
+            if copied(arg) and any(i < len(f.params) and not f.params[i].is_ref and not _only_reads(f, f.params[i].name, calm) for f in called.get(name, ())):
+                if (made := copy(arg)) is None:
+                    return True
+                args[i] = made
         return False
+
+    def settled(holder, key) -> bool:
+        """Whether the copy that stands there could not be written out."""
+        value = holder[key] if isinstance(holder, list) else getattr(holder, key)
+        if not copied(value):
+            return False
+        if (made := copy(value) if not isinstance(value, N.Ternary) else None) is None:
+            return True
+        if isinstance(holder, list):
+            holder[key] = made
+        else:
+            setattr(holder, key, made)
+        return False
+
+    def all_settled(items: list, start: int = 0) -> bool:
+        return any([settled(items, i) for i in range(start, len(items))])
 
     for func in [*mod.functions, *methods, N.UIRFunc("", [], N.T_VOID, mod.main_body)]:
         own = {n.name for n in walk(func.body) if isinstance(n, N.Decl)} | {p.name for p in func.params if not p.is_ref}   # gone once it is returned
         for node in walk(func.body):
-            if (isinstance(node, N.Decl) and copied(node.init) or isinstance(node, N.Assign) and copied(node.value)
-                    or isinstance(node, N.Return) and not (isinstance(node.value, N.Var) and node.value.name in own) and copied(node.value)
+            if (isinstance(node, N.Decl) and not getattr(node, "points", False) and settled(node, "init") or isinstance(node, N.Assign) and not getattr(node.value, "address", False) and settled(node, "value")
+                    or isinstance(node, N.Return) and not (isinstance(node.value, N.Var) and node.value.name in own) and settled(node, "value")
                     or isinstance(node, N.Call) and passed(node.callee, node.args) or isinstance(node, (N.MethodCall, N.StaticCall)) and passed(node.method, node.args)
-                    or isinstance(node, N.Intrinsic) and node.name in ("list_push", "list_insert", "dict_set") and any(map(copied, node.args[1:]))
-                    or isinstance(node, (N.ListLit, N.TupleLit)) and any(map(copied, node.items)) or isinstance(node, N.NewStruct) and any(map(copied, node.args))):
+                    or isinstance(node, N.Intrinsic) and node.name in ("list_push", "list_insert", "dict_set") and all_settled(node.args, 1)
+                    or isinstance(node, (N.ListLit, N.TupleLit)) and all_settled(node.items) or isinstance(node, N.NewStruct) and all_settled(node.args)):
                 raise ValueError(f"source uses constructs this engine does not model: a copy of a struct or list, which {target} would share")
-            if isinstance(node, N.ForEach) and node.var_ty.kind in _SHARED and mod.source_lang != "csharp" and not _only_reads(N.UIRFunc("", [], N.T_VOID, node.body), node.var):
+            if isinstance(node, N.ForEach) and shared(node.var_ty) and mod.source_lang != "rust" and mod.source_lang != "csharp" and not _only_reads(N.UIRFunc("", [], N.T_VOID, node.body), node.var, calm):
                 raise ValueError(f"source uses constructs this engine does not model: a loop over structs that changes or keeps one, for {target}")
+
+
+def drop_read_references(mod: N.UIRModule) -> None:
+    """``const std::string& text`` is a value for a function that never writes it, as long as nothing else can write it meanwhile."""
+    if mod.source_lang != "cpp":
+        return
+    functions = [*mod.functions, *(m for s in mod.structs for m in (*s.methods, *s.static_methods))]
+    named: dict[str, list[N.UIRFunc]] = {}
+    for f in functions:
+        named.setdefault(f.name, []).append(f)
+    plain = SCALARS | {"str"}
+    outside = {d.name: d.ty for d in (*mod.constants, *(n for n in mod.main_body if isinstance(n, N.Decl)))}
+    written = {(id(f), n.target.name) for f in functions for n in walk(f.body) if isinstance(n, (N.Assign, N.AugAssign)) and isinstance(n.target, N.Var)}
+    written |= {(id(f), n.args[0].name) for f in functions for n in walk(f.body)
+                if isinstance(n, N.Intrinsic) and n.name.startswith(("pre_", "post_")) and n.args and isinstance(n.args[0], N.Var)}
+    elsewhere = {outside[name] for f in functions for i, name in written if i == id(f) and name in outside}
+    fields = {n.target.ty for f in functions for n in walk(f.body) if isinstance(n, (N.Assign, N.AugAssign)) and not isinstance(n.target, N.Var)}
+    more = True
+    while more:
+        more = False
+        for f in functions:
+            for p in f.params:
+                if not p.is_ref or p.ty.kind not in plain or (id(f), p.name) in written or p.ty in elsewhere or p.ty in fields:
+                    continue
+                if any(o is not p and o.is_ref and (o.ty == p.ty) and (id(f), o.name) in written for o in f.params):
+                    continue
+                handed = any(isinstance(a, N.Var) and a.name == p.name and i < len(g.params) and g.params[i].is_ref
+                             for n in walk(f.body) if isinstance(n, (N.Call, N.MethodCall, N.StaticCall))
+                             for g in named.get(n.callee if isinstance(n, N.Call) else n.method, ()) for i, a in enumerate(n.args))
+                if not handed:
+                    p.is_ref, more = False, True
 
 
 def drop_idle_references(mod: N.UIRModule, target: str) -> None:
@@ -431,8 +574,11 @@ def settle_widths(mod: N.UIRModule, target: str) -> None:
     params = {f.name: [p.ty for p in f.params] for f in mod.functions}
     params.update({s.name: [p.ty for p in m.params] for s in mod.structs for m in s.methods if m.is_ctor and sum(x.is_ctor for x in s.methods) == 1})
     params.update({s.name: [f.ty for f in s.fields] for s in mod.structs if mod.source_lang == "rust" and s.name not in params})
+    filled = method_params(mod)
     for node in [node for part in (mod.constants, mod.structs, mod.functions, mod.main_body) for node in walk(part)]:
-        if isinstance(node, (N.Call, N.NewStruct)):
+        if isinstance(node, (N.MethodCall, N.StaticCall)):
+            node.args = [fit(a, p.ty) for a, p in zip(node.args, given)] if (given := filled(node)) else node.args
+        elif isinstance(node, (N.Call, N.NewStruct)):
             wanted = params.get(node.callee if isinstance(node, N.Call) else node.struct_name, ())
             if len(node.args) == len(wanted):
                 node.args = [fit(a, ty) for a, ty in zip(node.args, wanted)]
@@ -531,6 +677,8 @@ def reject_references(mod: N.UIRModule, target: str) -> None:
     if mod.source_lang != "cpp":
         return
 
+    calm = reading_methods(mod)
+
     def root(e) -> str | None:
         while isinstance(e, (N.Index, N.FieldAccess)):
             e = e.receiver
@@ -544,7 +692,7 @@ def reject_references(mod: N.UIRModule, target: str) -> None:
         for n in walk(body):
             if isinstance(n, (N.Assign, N.AugAssign)):
                 changed.add(root(n.target))
-            elif isinstance(n, N.MethodCall):
+            elif isinstance(n, N.MethodCall) and not (n.receiver.ty.kind == "struct" and n.method in calm):
                 changed.add(root(n.receiver))
             elif isinstance(n, N.Intrinsic) and n.args and n.name in ("list_push", "list_pop", "list_clear", "list_sort", "list_reverse", "list_extend", "list_set", "dict_set", "dict_del", "post_inc", "post_dec", "pre_inc", "pre_dec"):
                 changed.add(root(n.args[0]))
@@ -555,16 +703,46 @@ def reject_references(mod: N.UIRModule, target: str) -> None:
                 raise ValueError(f"source uses constructs this engine does not model: {n.name if isinstance(n, N.Decl) else n.var} is another name for something that changes")
 
 
+def _fill_records(mod: N.UIRModule, struct: N.UIRStruct) -> None:
+    """A record that is made with all its values somewhere is made with all of them everywhere."""
+    bare = any(isinstance(n, N.NewStruct) and n.struct_name == struct.name and not n.args and not n.named_args for n in walk([mod.structs, mod.functions, mod.main_body, mod.constants]))
+    for f in struct.fields:
+        if bare and f.default is None:   # C and C++ leave a number that nothing has set to chance, so any will do
+            if not (f.ty.is_numeric or f.ty == N.T_BOOL):
+                raise ValueError(f"source uses constructs this engine does not model: {struct.name} has fields with and without first values")
+            f.default = N.Lit(f.ty, False if f.ty == N.T_BOOL else 0.0 if f.ty == N.T_F64 else 0)
+    for n in walk([mod.structs, mod.functions, mod.main_body, mod.constants]):
+        if isinstance(n, N.NewStruct) and n.struct_name == struct.name and not n.args and not n.named_args:
+            n.args = [deepcopy(f.default) for f in struct.fields]
+    for f in struct.fields:
+        f.default = None
+
+
 def settle_fields(mod: N.UIRModule, target: str) -> None:
     """A field's first value is set by the constructor for targets whose fields have none, and ``Box b;`` in C++ makes a Box."""
     for struct in mod.structs:
+        if mod.source_lang in ("java", "csharp"):   # a number starts at zero there, also when nothing says so
+            for f in struct.fields:
+                if f.default is None and (f.ty.is_numeric or f.ty == N.T_BOOL):
+                    f.default = N.Lit(f.ty, False if f.ty == N.T_BOOL else 0.0 if f.ty == N.T_F64 else 0)
+        if mod.source_lang == "cpp" and target != "cpp":   # these exist, and are empty, as soon as the object does
+            for f in struct.fields:
+                if f.default is None and f.ty.kind == "list" and f.ty.params:
+                    f.default = N.ListLit(f.ty.params[0], [])
+                elif f.default is None and f.ty.kind == "dict" and len(f.ty.params) == 2:
+                    f.default = N.DictLit(*f.ty.params, [])
+                elif f.default is None and f.ty == N.T_STR:
+                    f.default = N.Lit(N.T_STR, "")
         starts = [f for f in struct.fields if f.default is not None]
         made = next((m for m in struct.methods if m.is_ctor), None)
         if target not in ("c", "rust") and (target != "python" or made is None) or not starts:
             continue
         if made is None:
-            if any(isinstance(n, N.NewStruct) and n.struct_name == struct.name and n.args for n in walk([mod.structs, mod.functions, mod.main_body, mod.constants])):
+            if any(isinstance(n, N.NewStruct) and n.struct_name == struct.name and n.args and len(n.args) != len(struct.fields) for n in walk([mod.structs, mod.functions, mod.main_body, mod.constants])):
                 raise ValueError(f"source uses constructs this engine does not model: {struct.name} has fields with first values and is made from a list of values")
+            if any(isinstance(n, N.NewStruct) and n.struct_name == struct.name and n.args for n in walk([mod.structs, mod.functions, mod.main_body, mod.constants])):
+                _fill_records(mod, struct)
+                continue
             made = N.UIRFunc(struct.name, [], N.T_VOID, [], is_ctor=True)
             struct.methods.insert(0, made)
         this = N.Var("this", N.t_struct(struct.name))
@@ -634,6 +812,7 @@ _ECMA = ("javascript", "typescript")
 # What a position in a text counts: whole characters, UTF-16 units or bytes.
 _UNITS = {"python": "characters", "rust": "characters", "cpp": "characters", "java": "utf16", "csharp": "utf16", "javascript": "utf16", "typescript": "utf16", "c": "bytes"}
 _POSITIONS = frozenset({"str_char_at", "str_slice", "str_find", "str_rfind", "str_reverse", "str_to_chars", "ord"})
+_READS_BYTES = ("c", "cpp", "rust")   # these targets read the bytes of a text as C does
 
 
 def check_text(mod: N.UIRModule, target: str) -> None:
@@ -654,7 +833,7 @@ def check_text(mod: N.UIRModule, target: str) -> None:
     for node in walk(parts):
         if isinstance(node, N.ForEach) and mod.source_lang in _ECMA and counts == "characters":
             continue   # a loop over text goes by whole characters there
-        if (isinstance(node, N.Intrinsic) and node.name in _POSITIONS or isinstance(node, (N.Index, N.Slice)) and node.receiver.ty == N.T_STR
+        if (isinstance(node, N.Intrinsic) and (node.name in _POSITIONS or node.name == "c_str_byte" and target not in _READS_BYTES) or isinstance(node, (N.Index, N.Slice)) and node.receiver.ty == N.T_STR
                 or isinstance(node, N.ForEach) and node.iterable.ty == N.T_STR):
             raise ValueError("source uses constructs this engine does not model: a position in text with other than ASCII characters, "
                              f"which {mod.source_lang} counts in {source} and {target} in {counts}")
@@ -854,7 +1033,7 @@ def validate_closed(mod: N.UIRModule, target: str) -> None:
                     bad(f"type {ty.name} is not part of the program")
             if isinstance(node, N.Call) and node.callee in functions and len(node.args) < len(functions[node.callee].params):
                 bad(f"{node.callee} called without all its arguments")
-            if isinstance(node, N.TryCatch) and node.finally_body and not _plain_finally(node):
+            if isinstance(node, N.TryCatch) and node.finally_body and not node.kind_var and not _plain_finally(node):   # ``classes`` settled the others
                 bad("finally where an error or a jump could pass it by")
             if isinstance(node, N.Intrinsic) and node.name.startswith("unparsed:"):
                 bad(f"not translated: {node.name[9:]}")
@@ -864,6 +1043,9 @@ def validate_closed(mod: N.UIRModule, target: str) -> None:
                 bad(f"{node.name} of a {node.args[0].ty.name}")
             elif isinstance(node, N.Index) and node.receiver.ty.kind == "struct" and mod.source_lang != "python":
                 bad(f"an element of a {node.receiver.ty.name}")
+            elif isinstance(node, N.MethodCall) and node.receiver.ty.name in structs and any(isinstance(a, N.ListLit) and p.ty.kind == "struct" for m in structs[node.receiver.ty.name].methods if m.name == node.method for a, p in zip(
+                    node.args, [p for p in m.params if p.name not in ("self", "this")])):
+                bad(f"braces given to {node.method} for a record")
             elif isinstance(node, N.MethodCall) and target in ("rust", "c") and node.receiver.ty.name in structs and node.method not in {
                     m.name for m in [*structs[node.receiver.ty.name].methods, *structs[node.receiver.ty.name].static_methods]} and node.method in {
                     m.name for s in _bases(mod, structs[node.receiver.ty.name]) for m in s.methods}:
@@ -876,6 +1058,8 @@ def validate_closed(mod: N.UIRModule, target: str) -> None:
                 if node.callee in names and node.callee not in structs and node.callee not in functions:
                     bad(f"call through the variable {node.callee}")
                 elif node.callee in functions:
+                    if any(a.ty.kind == "list" and p.ty.kind == "struct" for a, p in zip(node.args, functions[node.callee].params)):
+                        bad(f"braces given to {node.callee} for a record")
                     for arg, param in zip(node.args, functions[node.callee].params):
                         if {arg.ty.kind in SCALARS, param.ty.kind in SCALARS} == {True, False} and (arg.ty.kind in CONTAINERS or param.ty.kind in CONTAINERS):
                             bad(f"{node.callee} takes the address of a variable")
@@ -892,11 +1076,17 @@ def validate_closed(mod: N.UIRModule, target: str) -> None:
                 bad(f"method {node.method} of something whose type is not known")
             elif isinstance(node, N.MethodCall) and node.receiver.ty.kind in SCALARS:
                 bad(f"method {node.method} of a {node.receiver.ty.kind}")
+            elif isinstance(node, N.FieldAccess) and node.receiver.ty.kind == "struct" and node.receiver.ty.name in structs and mod.source_lang != "python" and not any(
+                    node.field_name in [x.name for x in (*s.fields, *s.constants, *s.methods, *s.static_methods)] for s in _bases(mod, structs[node.receiver.ty.name])):
+                bad(f"type {node.receiver.ty.name} has no member {node.field_name}")
             elif isinstance(node, N.FieldAccess) and node.receiver.ty.kind in SCALARS | CONTAINERS | {"str", "bytes"}:
                 bad(f"member {node.field_name} of a {node.receiver.ty.kind}")
             elif isinstance(node, N.NewStruct) and node.args and node.struct_name in structs and not any(
                     m.is_ctor for s in _bases(mod, structs[node.struct_name]) for m in s.methods) and len(node.args) != len(structs[node.struct_name].fields):
                 bad(f"{node.struct_name} has no matching constructor")
+            elif isinstance(node, N.NewStruct) and mod.source_lang == "c" and node.struct_name in structs and any(
+                    f.ty == N.T_STR and a.ty != N.T_STR for f, a in zip(structs[node.struct_name].fields, node.args)):
+                bad(f"braces initialize a {node.struct_name} with something else where it has a text")
             elif isinstance(node, (N.Cast, N.Binary)) and node.ty.kind == "str" and any(
                     is_enum(getattr(node, f, None)) for f in ("expr", "value", "operand", "left", "right")):
                 bad("an enum constant turned into text")

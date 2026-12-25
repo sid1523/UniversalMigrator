@@ -234,6 +234,9 @@ def eval_lir_function(
                     elif bop == 'sub':
                         res = a - b
                     elif bop == 'mul':
+                        if (held := next((x for x in (a, b) if isinstance(x, (list, tuple, str, bytes, bytearray))), None)) is not None and any(
+                                isinstance(x, int) and x * max(1, len(held)) > 1_000_000 for x in (a, b)):
+                            raise _EvalTrap('step_limit', 'LONG_REPETITION')
                         res = a * b
                     elif bop == 'div':
                         if b == 0:
@@ -242,8 +245,12 @@ def eval_lir_function(
                     elif bop == 'pow':
                         res = a ** b
                     elif bop == 'in':
+                        if not isinstance(b, (str, bytes, list, tuple, dict, set)):
+                            return {'status': 'unsupported', 'error_kind': 'BINOP_in', 'value': None, 'steps': steps}
                         res = a in b
                     elif bop == 'not_in':
+                        if not isinstance(b, (str, bytes, list, tuple, dict, set)):
+                            return {'status': 'unsupported', 'error_kind': 'BINOP_not_in', 'value': None, 'steps': steps}
                         res = a not in b
                     else:
                         return {'status': 'unsupported', 'error_kind': f'BINOP_{bop}', 'value': None, 'steps': steps}
