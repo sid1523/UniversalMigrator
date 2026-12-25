@@ -1,5 +1,9 @@
 name: Compiler and migration tests
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]   # a branch with a pull request is checked once, not twice
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
