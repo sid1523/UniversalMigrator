@@ -221,7 +221,7 @@ def _compile_java(home, destination, sources, classpath, resources, timeout, *, 
     return path
 
 
-def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep=(), accept=(), resources=None, trace=False, timeout=300) -> Migration:
+def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep=(), accept=(), resources=None, trace=False, idiomatic=False, timeout=300) -> Migration:
     """Translate Java ``sources`` and their reachable runtime into C# under ``destination``.
 
     ``accept`` names runtime members (``pkg.Class#member(params)``) whose loss the
@@ -258,6 +258,10 @@ def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep
     if done.returncode or report["errors"]:
         raise JavaCSharpError("migration rejected", report["errors"])
     shutil.copyfile(HERE / "runtime" / "JRT.cs", destination / "JRT.cs")
+    if idiomatic:
+        from .idiomatic import rewrite_files
+        report["idiomatic_rewrites"] = rewrite_files(destination, report["files"])
+        report_path.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
     files = [destination / "JRT.cs"] + [destination / f for f in report["files"]]
     tables = {}
     table_root = None

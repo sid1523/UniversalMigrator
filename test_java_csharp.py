@@ -180,6 +180,65 @@ public class GreetingTest {
         self.assertEqual(program(7), program(7))
         self.assertNotEqual(program(7), program(8))
 
+    def test_idiomatic_rewrites_preserve_behavior(self):
+        from compiler_pipeline.java_csharp.idiomatic import apply_rewrites
+
+        sample = (
+            'int a = java.lang.Integer.valueOf(1).intValue();\n'
+            'string s = name == null ? "none" : name;\n'
+            'string t = "if (x is string) { string y = (string)x; }";\n'
+            'if (obj is string) { string v = (string)obj; return v.Length; }\n'
+            'if (flag) { return true; } else { return false; }\n'
+        )
+        rewritten, counts = apply_rewrites(sample)
+        self.assertEqual(counts['redundant_boxing_unboxing'], 1)
+        self.assertEqual(counts['null_coalescing_ternary'], 1)
+        self.assertEqual(counts['pattern_match_is_cast'], 1)
+        self.assertEqual(counts['redundant_boolean_return'], 1)
+        self.assertIn('string t = "if (x is string) { string y = (string)x; }";', rewritten)
+        self.assertIn('(name ?? ("none"))', rewritten)
+        self.assertIn('if (obj is string v) {', rewritten)
+        self.assertIn('return flag;', rewritten)
+
+        for unsafe in (
+            'return x == null ? d : x + y;',
+            'r = s + x == null ? d : x;',
+            'v = java.lang.Long.valueOf(i).longValue() * i;',
+            'v = java.lang.Integer.valueOf(s).intValue();',
+            'if (x is T) { T s = (T)x; f(s); } else { T s = null; }',
+        ):
+            self.assertEqual(apply_rewrites(unsafe)[0], unsafe)
+        self.assertEqual(apply_rewrites('return x != null ? x : d + y;')[0], 'return (x ?? (d + y));')
+
+        src = self.write('Idiom.java', (
+            'public class Idiom {\n'
+            '  static int check(Object o, String s, boolean b) {\n'
+            '    int n = Integer.valueOf(5).intValue();\n'
+            '    String v = s == null ? "d" : s;\n'
+            '    if (o instanceof String) { String t = (String) o; n += t.length(); }\n'
+            '    return (b ? 1 : 0) + n + v.length();\n'
+            '  }\n'
+            '  static boolean pos(int x) { if (x > 0) { return true; } else { return false; } }\n'
+            '  static String tail(String x, String y) { return x == null ? "none" : x + y; }\n'
+            '  static long square(int i) { return Long.valueOf(i).longValue() * i; }\n'
+            '  public static void main(String[] a) {\n'
+            '    System.out.println(tail(null, "z") + "," + tail("q", "z") + "," + square(100000));\n'
+            '    System.out.println(check("hi", null, true) + "," + check(3, "abc", false) + "," + pos(2) + "," + pos(-1));\n'
+            '  }\n'
+            '}\n'
+        ))
+        out = self.root / 'idiom-out'
+        migration = java_csharp.migrate([src], out, main='Idiom', idiomatic=True)
+        self.assertIn('idiomatic_rewrites', migration.report)
+        self.assertTrue(migration.report['idiomatic_rewrites']['enabled'])
+        exe = java_csharp.build(migration)
+        home, _, _ = java_csharp.toolchain()
+        cls_dir = java_csharp._compile_java(home, self.root, [src], (), None, 60, folder='idiom-java')
+        jvm = subprocess.run([str(home / 'bin' / 'java'), '-cp', str(cls_dir), 'Idiom'], capture_output=True, text=True, check=True, timeout=30)
+        cs = subprocess.run([str(exe)], capture_output=True, text=True, check=True, timeout=30)
+        self.assertEqual(cs.stdout, jvm.stdout)
+        self.assertEqual(cs.stderr, '')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -82,6 +82,7 @@ def main(argv=None) -> int:
     parser.add_argument("--keep", action="append", default=[], metavar="CLASS#MEMBER", help="Java runtime member to translate although only reflection reaches it, such as java.util.Date#<init>()")
     parser.add_argument("--encoding", default="UTF-8", help="text encoding of the Java files, as javac's -encoding (default UTF-8)")
     parser.add_argument("--no-build", action="store_true", help="write C# without compiling it")
+    parser.add_argument("--idiomatic", action="store_true", help="apply checked ABI-preserving proved idiomatic C# rewrites to user code")
     parser.add_argument("--compare", action="append", metavar="ARGS", help="run on the JVM and as C# with these space-separated arguments and compare every method call; repeatable")
     parser.add_argument("--stdin", type=Path, help="file given to every compared run as standard input")
     parser.add_argument("--resources", action="append", default=[], type=Path, metavar="DIR", help="directory whose non-Java files the program reads with getResource")
@@ -123,7 +124,7 @@ def main(argv=None) -> int:
             for name in result["culprits"]:
                 print("  first wrong in", name)
         else:
-            migration = migrate(sources, options.out, **shared)
+            migration = migrate(sources, options.out, idiomatic=options.idiomatic, **shared)
             report = migration.report
             if not options.no_build and csc():
                 print("built", build(migration, library=not options.main))
