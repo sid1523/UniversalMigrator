@@ -9,7 +9,9 @@ import pytest
 
 from compiler_pipeline.c_rust import CRustError, migrate
 from compiler_pipeline.c_rust.cli import batch
+from compiler_pipeline.native_tools import msvc_rust_env
 from migrator import main
+from universal_migrator.schemas import validate_against_schema
 
 pytest.importorskip("pycparser", minversion="3.0")
 ROOT = Path(__file__).resolve().parent
@@ -59,7 +61,12 @@ def test_trust_and_publication_gates(tmp_path):
 
 
 @pytest.mark.parametrize("code, reason", [
-    ("int f(int *p){return p[0];}", "byte pointers"),
+    ("int f(int **p){return p[0][0];}", "multi-level pointers"),
+    ("long f(long x){return x;}", "declarator or type"),
+    ("int f(char *p){int *q=(int *)p;return *q;}", "incompatible pointer cast"),
+    ("#include <stdlib.h>\nint f(void){char *p=malloc(8);free(p);free(p);return 0;}", "use after free"),
+    ("#include <stdlib.h>\nint f(char *q){char *p=malloc(8);p=q;return *p;}", "heap-allocated"),
+    ("int f(int i){return i++ + i++;}", "unsequenced"),
     ("int f(char *p,char *q){char *r=p;r=q;return *r;}", "unrelated buffers"),
     ("int f(const char *p){*p=1;return 0;}", "read-only"),
     ("int f(void){return external(42);}", "unsupported call"),
@@ -145,7 +152,7 @@ def test_original_test_driver_and_cargo(tmp_path):
     assert report["kind"] == "library" and report["status"] == "tested-only"
     assert (out / "tests/original.rs").is_file()
     if shutil.which("cargo"):
-        subprocess.run(["cargo", "test", "--offline", "--quiet"], cwd=out, check=True, timeout=90)
+        subprocess.run(["cargo", "test", "--offline", "--quiet"], cwd=out, env=msvc_rust_env(), check=True, timeout=90)
 
 
 @LIVE
@@ -165,3 +172,258 @@ def test_mismatch_and_equal_failures_cannot_pass(tmp_path):
 def test_seeded_differential_batch(tmp_path):
     assert batch(20, 26) == batch(20, 26) != batch(21, 27)
     assert main(["c-rust", "--random", "20:26", "--trusted", "--out", str(tmp_path / "crate")]) == 0
+
+
+def test_c_rust_report_schema_valid(tmp_path):
+    report = migrate(EXAMPLE, tmp_path / "out", build=False)
+    assert validate_against_schema(report, "c-rust-v1") == []
+    assert report["c_abi"] is False
+    assert all(f["verification"] == "unverified" for f in report["functions"].values())
+
+
+@LIVE
+def test_crc32_and_base64(tmp_path):
+    unit = source(tmp_path, r'''#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+static const uint8_t B64[64] = {
+    'A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P',
+    'Q','R','S','T','U','V','W','X','Y','Z','a','b','c','d','e','f',
+    'g','h','i','j','k','l','m','n','o','p','q','r','s','t','u','v',
+    'w','x','y','z','0','1','2','3','4','5','6','7','8','9','+','/'
+};
+
+static int b64_encode(const uint8_t *src, int len, char *dst, int cap) {
+    int out = 0;
+    for (int i = 0; i < len; i += 3) {
+        uint32_t v = ((uint32_t)src[i]) << 16;
+        if (i + 1 < len) v |= ((uint32_t)src[i + 1]) << 8;
+        if (i + 2 < len) v |= (uint32_t)src[i + 2];
+        if (out + 4 > cap) return -1;
+        dst[out++] = (char)B64[(v >> 18) & 63u];
+        dst[out++] = (char)B64[(v >> 12) & 63u];
+        dst[out++] = (i + 1 < len) ? (char)B64[(v >> 6) & 63u] : '=';
+        dst[out++] = (i + 2 < len) ? (char)B64[v & 63u] : '=';
+    }
+    return out;
+}
+
+static uint32_t crc32(const uint8_t *data, size_t n) {
+    uint32_t crc = 0xffffffffu;
+    for (size_t i = 0; i < n; i++) {
+        crc ^= (uint32_t)data[i];
+        for (int b = 0; b < 8; b++) {
+            uint32_t mask = (crc & 1u) ? 0xedb88320u : 0u;
+            crc = (crc >> 1) ^ mask;
+        }
+    }
+    return ~crc;
+}
+
+int main(void) {
+    const uint8_t msg[5] = {'h','e','l','l','o'};
+    char enc[16] = {0};
+    int n = b64_encode(msg, 5, enc, 16);
+    printf("%d %s %08x\n", n, enc, crc32(msg, 5));
+    return 0;
+}''')
+    report = migrate(unit, tmp_path / "out", compare=True, trusted=True)
+    assert report["status"] == "tested-only"
+    assert validate_against_schema(report, "c-rust-v1") == []
+
+
+@LIVE
+def test_structs_enums_ctype_and_string_scanner(tmp_path):
+    unit = source(tmp_path, r'''#include <ctype.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef enum { TOK_ERR = 0, TOK_KV = 1, TOK_SEC = 2, TOK_SKIP = 3 } TokKind;
+typedef struct { TokKind kind; char key[16]; char val[16]; } Entry;
+
+static TokKind scan_line(const char *line, Entry *out) {
+    memset(out, 0, sizeof(*out));
+    const char *p = line;
+    while (*p != 0 && isspace((unsigned char)*p)) p++;
+    switch (*p) {
+    case '\0':
+    case ';':
+    case '#':
+        out->kind = TOK_SKIP;
+        return TOK_SKIP;
+    case '[': {
+        int k = 0;
+        p++;
+        while (*p != 0 && *p != ']' && k < 15) out->key[k++] = *p++;
+        out->kind = TOK_SEC;
+        return TOK_SEC;
+    }
+    default: {
+        int k = 0;
+        while (*p != 0 && *p != '=' && k < 15) {
+            out->key[k++] = (char)tolower((unsigned char)*p);
+            p++;
+        }
+        if (*p != '=') return TOK_ERR;
+        p++;
+        int v = 0;
+        while (*p != 0 && v < 15) out->val[v++] = *p++;
+        out->kind = TOK_KV;
+        return TOK_KV;
+    }
+    }
+}
+
+int main(void) {
+    Entry e;
+    TokKind k1 = scan_line("  [sec]", &e);
+    printf("%d %s\n", (int)k1, e.key);
+    TokKind k2 = scan_line("Host=Local", &e);
+    printf("%d %s %s %d\n", (int)k2, e.key, e.val, strcmp(e.key, "host"));
+    TokKind k3 = scan_line("  # comment", &e);
+    printf("%d\n", (int)k3);
+    return 0;
+}''')
+    report = migrate(unit, tmp_path / "out", compare=True, trusted=True)
+    assert report["status"] == "tested-only"
+    assert report["structs"] == ["Entry"]
+    assert "TOK_KV" in report["enums"]
+
+
+@LIVE
+def test_floats_math_and_scoped_heap_vec(tmp_path):
+    unit = source(tmp_path, r'''#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+typedef struct { double mean; double stdev; } Stats;
+
+static Stats compute_stats(const double *xs, int n) {
+    double *tmp = (double *)calloc((size_t)n, sizeof(double));
+    double sum = 0.0;
+    for (int i = 0; i < n; i++) {
+        tmp[i] = xs[i];
+        sum += tmp[i];
+    }
+    double mean = sum / (double)n;
+    double var = 0.0;
+    for (int i = 0; i < n; i++) {
+        double d = tmp[i] - mean;
+        var += d * d;
+    }
+    free(tmp);
+    Stats s = { .mean = mean, .stdev = sqrt(var / (double)n) };
+    return s;
+}
+
+int main(void) {
+    double xs[4] = {2.0, 4.0, 4.0, 4.0};
+    Stats s = compute_stats(xs, 4);
+    printf("%.3f %.3f %.1f\n", s.mean, s.stdev, fabs(-3.5));
+    return 0;
+}''')
+    report = migrate(unit, tmp_path / "out", compare=True, trusted=True)
+    assert report["status"] == "tested-only"
+    assert "Vec<f64>" in (tmp_path / "out/src/lib.rs" if report["kind"] == "library" else tmp_path / "out/src/main.rs").read_text()
+
+
+@LIVE
+def test_recursive_quicksort_and_binary_search(tmp_path):
+    unit = source(tmp_path, r'''#include <stdio.h>
+
+static void qsort_int(int *a, int lo, int hi) {
+    if (lo >= hi) return;
+    int pivot = a[(lo + hi) / 2];
+    int i = lo, j = hi;
+    while (i <= j) {
+        while (a[i] < pivot) i++;
+        while (a[j] > pivot) j--;
+        if (i <= j) {
+            int t = a[i]; a[i] = a[j]; a[j] = t;
+            i++; j--;
+        }
+    }
+    if (lo < j) qsort_int(a, lo, j);
+    if (i < hi) qsort_int(a, i, hi);
+}
+
+static int bsearch_int(const int *a, int lo, int hi, int target) {
+    if (lo > hi) return -1;
+    int mid = lo + (hi - lo) / 2;
+    if (a[mid] == target) return mid;
+    if (target < a[mid]) return bsearch_int(a, lo, mid - 1, target);
+    return bsearch_int(a, mid + 1, hi, target);
+}
+
+int main(void) {
+    int a[8] = {42, -5, 17, 0, 99, 17, 3, -100};
+    qsort_int(a, 0, 7);
+    for (int i = 0; i < 8; i++) printf("%d ", a[i]);
+    printf("pos=%d miss=%d\n", bsearch_int(a, 0, 7, 42), bsearch_int(a, 0, 7, 8));
+    return 0;
+}''')
+    report = migrate(unit, tmp_path / "out", compare=True, trusted=True)
+    assert report["status"] == "tested-only"
+
+
+@LIVE
+def test_c_abi_strangler_bridge(tmp_path):
+    out = tmp_path / "crate"
+    report = migrate(EXAMPLE, out, c_abi=True, build=True)
+    assert report["status"] == "compiled"
+    assert report["c_abi"] is True
+    assert "#![forbid(unsafe_code)]" in (out / "src/lib.rs").read_text()
+    assert (out / "ffi/Cargo.toml").is_file()
+    assert (out / "ffi/src/lib.rs").is_file()
+    assert (out / "include/migrated.h").is_file()
+    # End-to-end link with an unmigrated C caller using MSVC cl.exe (on Windows) or gcc/clang (on POSIX).
+    caller = source(tmp_path, r'''#include "migrated.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+int main(void) {
+    unsigned char src[4] = {0, 15, 128, 255};
+    unsigned char dst[8] = {0};
+    assert(encode(src, 4, dst, 8) == 8);
+    assert(memcmp(dst, "000f80ff", 8) == 0);
+    printf("bridge %u\n", byte_sum(src, 4));
+    return 0;
+}''', "caller.c")
+    rustc = shutil.which("rustc")
+    env = msvc_rust_env()
+    subprocess.run([rustc, "--edition=2021", "--crate-type=rlib", "--crate-name=migrated",
+                    str(out / "src/lib.rs"), "-o", str(tmp_path / "libmigrated.rlib")],
+                   env=env, check=True, timeout=60)
+    lib_path = tmp_path / ("migrated_ffi.lib" if env else "libmigrated_ffi.a")
+    subprocess.run([rustc, "--edition=2021", "--crate-type=staticlib", "--crate-name=migrated_ffi",
+                    str(out / "ffi/src/lib.rs"), "--extern", f"migrated={tmp_path / 'libmigrated.rlib'}",
+                    "-o", str(lib_path)], env=env, check=True, timeout=60)
+    exe = tmp_path / ("caller.exe" if env else "caller")
+    if env:
+        cl = Path(env["PATH"].split(";")[0]) / "cl.exe"
+        if cl.is_file():
+            subprocess.run([str(cl), "/nologo", f"/I{out / 'include'}", str(caller), str(lib_path),
+                            f"/Fe:{exe}", "/link", "kernel32.lib", "ntdll.lib", "userenv.lib",
+                            "ws2_32.lib", "dbghelp.lib", "bcrypt.lib", "advapi32.lib"],
+                           env=env, cwd=tmp_path, check=True, timeout=60)
+            res = subprocess.run([str(exe)], capture_output=True, text=True, check=True, timeout=20)
+            assert res.stdout.strip() == "bridge 398"
+    else:
+        cc = shutil.which("gcc") or shutil.which("clang")
+        subprocess.run([cc, f"-I{out / 'include'}", str(caller), str(lib_path),
+                        "-lpthread", "-ldl", "-lm", "-o", str(exe)],
+                       check=True, timeout=60)
+        res = subprocess.run([str(exe)], capture_output=True, text=True, check=True, timeout=20)
+        assert res.stdout.strip() == "bridge 398"
+
+
+@LIVE
+@pytest.mark.skipif(not (ROOT / "benchmark-cache/smaz/smaz.c").is_file(), reason="pinned smaz not cached")
+def test_pinned_smaz_93_vectors(tmp_path):
+    from benchmarks.real_codebases.smaz_rust import replay
+    count, report = replay(ROOT / "benchmark-cache/smaz/smaz.c", tmp_path / "smaz-crate", trusted=True)
+    assert count == 93
+    assert report["status"] == "tested-only"
+    assert validate_against_schema(report, "c-rust-v1") == []
+    assert "#![forbid(unsafe_code)]" in (tmp_path / "smaz-crate/src/lib.rs").read_text()

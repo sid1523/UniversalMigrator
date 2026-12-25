@@ -34,9 +34,41 @@ def batch(first, last):
     printf("%d %u", {seed}, mix_{seed}(data, {rng.randrange(1, 65)}));
     for (int j = 0; j < 64; ++j) printf(" %u", (unsigned)data[j]);
     puts("");""")
-    return "\n".join(["#include <stdio.h>", *functions, "int main(void) {",
-                      "    unsigned char data[64];",
-                      *calls, "    return 0;", "}", ""])
+    return "\n".join([
+        "#include <ctype.h>",
+        "#include <math.h>",
+        "#include <stdio.h>",
+        "#include <string.h>",
+        "enum Mode { MODE_ADD = 1, MODE_XOR = 2, MODE_MUL = 3 };",
+        "struct Stats { int count; double sum; unsigned hash; };",
+        "static void update_stats(struct Stats *st, const int *vals, int n, enum Mode mode) {",
+        "    for (int i = 0; i < n; i++) {",
+        "        st->count++;",
+        "        st->sum += (double)vals[i];",
+        "        switch (mode) {",
+        "        case MODE_ADD: st->hash += (unsigned)vals[i]; break;",
+        "        case MODE_XOR: st->hash ^= (unsigned)vals[i]; break;",
+        "        case MODE_MUL:",
+        "        default: st->hash = st->hash * 31u + (unsigned)vals[i]; break;",
+        "        }",
+        "    }",
+        "}",
+        "static int rec_sum(const int *vals, int n) {",
+        "    if (n <= 0) return 0;",
+        "    return vals[0] + rec_sum(vals + 1, n - 1);",
+        "}",
+        *functions,
+        "int main(void) {",
+        "    unsigned char data[64];",
+        "    int nums[5] = {3, -1, 7, 12, 4};",
+        "    struct Stats st = {0};",
+        f"    update_stats(&st, nums, 5, (enum Mode){1 + (first % 3)});",
+        '    printf("stats %d %.2f %u %d %d\\n", st.count, st.sum, st.hash, rec_sum(nums, 5), isdigit(\'7\'));',
+        *calls,
+        "    return 0;",
+        "}",
+        "",
+    ])
 
 
 def main(argv=None):
@@ -47,6 +79,7 @@ def main(argv=None):
     parser.add_argument("--compare", action="store_true", help="compare original and translated program output and exit")
     parser.add_argument("--trusted", action="store_true", help="allow native execution of trusted C and Rust programs")
     parser.add_argument("--no-build", action="store_true", help="emit sources only, without compilation or execution")
+    parser.add_argument("--c-abi", action="store_true", help="also emit an opt-in C-ABI bridge crate (ffi/) and header (include/migrated.h)")
     parser.add_argument("--random", metavar="FIRST:LAST", help="compare a generated batch of seeded C byte kernels")
     args = parser.parse_args(argv)
     try:
@@ -63,7 +96,7 @@ def main(argv=None):
             if not args.sources:
                 parser.error("provide at least one C source file or directory")
             report = migrate(args.sources, args.out, tests=args.tests, compare=args.compare,
-                             trusted=args.trusted, build=not args.no_build)
+                             trusted=args.trusted, build=not args.no_build, c_abi=args.c_abi)
         print(f"{report['status']} - Cargo {report['kind']}, {len(report['functions'])} functions in {args.out}")
         return 0
     except (OSError, ValueError) as exc:

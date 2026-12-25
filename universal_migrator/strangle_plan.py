@@ -30,7 +30,7 @@ _ROUTES = {
     ("java", "java"): None,
     ("csharp", "java"): "umig managed (strict single-file frontend)",
     ("csharp", "python"): "umig managed (strict single-file frontend)",
-    ("c", "rust"): "umig strangle (C/C++ SCC incremental bridge)",
+    ("c", "rust"): "umig c-rust --c-abi (safe Rust crate + C-ABI bridge) / umig strangle",
     ("cpp", "rust"): "umig strangle (C/C++ SCC incremental bridge)",
     ("c", "cpp"): "umig strangle --to cpp",
     ("python", "rust"): "umig pyo3",

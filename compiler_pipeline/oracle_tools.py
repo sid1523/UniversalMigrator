@@ -96,6 +96,11 @@ def observe_program(code: str, lang: str, *, timeout: int = 15) -> tuple[int, st
         (root / src).write_text(code, encoding="utf-8-sig" if lang == "csharp" else "utf-8")
         env = {k: v for k, v in os.environ.items() if k.upper() not in
                {"NODE_OPTIONS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "JDK_JAVAC_OPTIONS"}}
+        if lang == "rust":
+            from compiler_pipeline.native_tools import msvc_rust_env
+            if rust_env := msvc_rust_env():
+                env = {k: v for k, v in rust_env.items() if k.upper() not in
+                       {"NODE_OPTIONS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "JDK_JAVAC_OPTIONS"}}
         if build:
             built = run(build, cwd=root, env=env, timeout=limit)
             if built.returncode:

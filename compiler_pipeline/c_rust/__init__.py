@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
+from compiler_pipeline.native_tools import msvc_rust_env
 from migration_io import json_bytes, write_new_directory
 from repository_engine.trusted_tools import run
 from universal_migrator.uir.artifacts import check_path
@@ -39,8 +40,8 @@ def _tool(*names):
     raise CRustError("missing tool: " + " or ".join(names))
 
 
-def _compile(command, root):
-    result = run(command, cwd=root, timeout=120)
+def _compile(command, root, *, env=None):
+    result = run(command, cwd=root, env=env, timeout=120)
     if result.returncode:
         message = (result.stderr or result.stdout).decode(errors="replace")
         raise CRustError(f"{Path(command[0]).stem} compilation failed:\n{message[:4000]}")
@@ -48,14 +49,20 @@ def _compile(command, root):
 
 def _rust(root, outputs):
     rustc = _tool("rustc")
+    env = msvc_rust_env()
     base = [rustc, "--edition=2021", "-C", "overflow-checks=yes", "-F", "unsafe-code"]
     binary = root / ("translated.exe" if os.name == "nt" else "translated")
     if "src/main.rs" in outputs:
-        _compile([*base, "src/main.rs", "-o", str(binary)], root)
+        _compile([*base, "src/main.rs", "-o", str(binary)], root, env=env)
     else:
-        _compile([*base, "--crate-type=rlib", "--crate-name=migrated", "src/lib.rs", "-o", "libmigrated.rlib"], root)
+        _compile([*base, "--crate-type=rlib", "--crate-name=migrated", "src/lib.rs", "-o", "libmigrated.rlib"], root, env=env)
         if "tests/original.rs" in outputs:
-            _compile([*base, "tests/original.rs", "--extern", "migrated=libmigrated.rlib", "-o", str(binary)], root)
+            _compile([*base, "tests/original.rs", "--extern", "migrated=libmigrated.rlib", "-o", str(binary)], root, env=env)
+        if "ffi/src/lib.rs" in outputs:
+            libname = "migrated_ffi.lib" if os.name == "nt" else "libmigrated_ffi.a"
+            _compile([rustc, "--edition=2021", "-C", "overflow-checks=yes", "--crate-type=staticlib",
+                      "--crate-name=migrated_ffi", "ffi/src/lib.rs",
+                      "--extern", "migrated=libmigrated.rlib", "-o", libname], root, env=env)
     return binary
 
 
@@ -86,7 +93,7 @@ def _compare(root, files, drivers, binary):
             "stdout_sha256": hashlib.sha256(stdout).hexdigest(), "stderr_sha256": hashlib.sha256(stderr).hexdigest()}
 
 
-def migrate(sources, destination, *, tests=(), compare=False, trusted=False, build=True):
+def migrate(sources, destination, *, tests=(), compare=False, trusted=False, build=True, c_abi=False):
     """Publish a fresh crate only after the requested compilation and comparison gates."""
     if isinstance(sources, (str, Path)):
         sources = [sources]
@@ -107,22 +114,26 @@ def migrate(sources, destination, *, tests=(), compare=False, trusted=False, bui
             raise CRustError("install the C parser with python -m pip install '.[c-rust]'") from error
         raise
     try:
-        outputs, report, files, drivers = translate(sources, tests)
+        outputs, report, files, drivers = translate(sources, tests, c_abi=c_abi)
         if compare and report["kind"] != "binary" and not drivers:
             raise CRustError("a library needs a C test driver with --tests")
         outputs["Cargo.toml"] = _MANIFEST + (_TEST if drivers else "")
         report["status"] = "generated"
+        for info in report["functions"].values():
+            info["verification"] = "unverified"
         if build:
             with TemporaryDirectory(prefix="umig-c-rust-") as directory:
                 root = Path(directory)
                 for name, text in outputs.items():
-                    (root / name).parent.mkdir(exist_ok=True)
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
                     (root / name).write_bytes(text.encode())
                 binary = _rust(root, outputs)
                 report["status"] = "compiled"
                 if execute:
                     report["comparison"] = _compare(root, files, drivers, binary)
                     report["status"] = "tested-only"
+                    for info in report["functions"].values():
+                        info["verification"] = "tested-only"
         artifacts = {name: text.encode() for name, text in outputs.items()}
         report["files"] = {name: hashlib.sha256(data).hexdigest() for name, data in artifacts.items()}
         artifacts["report.json"] = json_bytes(report)

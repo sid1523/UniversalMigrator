@@ -120,7 +120,7 @@ def generate(seed: int, lang: str, *, size: int = 5) -> DataProgram:
                 return ("var", ty, rng.choice(known))
             return ("lit", ty, {"int": rng.randrange(-9, 30), "str": rng.choice(WORDS), "bool": rng.random() < 0.5}[ty])
         choices = [n for n, op in ops.items() if op[0] == ty and usable(n, scope)]
-        calls = [f for f in funcs if f[2] == ty]
+        calls = [f for f in funcs if f[2] == ty and all(t not in ("ints", "strs", "map", "obj") or t in scope.values() for _, t in f[1])]
         if calls and rng.random() < 0.3:
             func = rng.choice(calls)
             return ("call", ty, func[0], tuple(expr(t, scope, depth - 1) for _, t in func[1]))
@@ -131,11 +131,18 @@ def generate(seed: int, lang: str, *, size: int = 5) -> DataProgram:
         value = expr(ty, scope, 2)
         return ("mod", "int", value) if ty == "int" else value
 
-    def statement(scope: dict, depth: int, loop: bool) -> tuple:
+    def statement(scope: dict, depth: int, loop: bool, readonly: frozenset = frozenset()) -> tuple:
         types = set(scope.values())
+        mut_ints = any(t == "ints" and n not in readonly for n, t in scope.items())
+        mut_strs = any(t == "strs" and n not in readonly for n, t in scope.items())
+        has_int_var = any(t == "int" and n[0] == "v" for n, t in scope.items())
         kinds = ["decl", "decl", "set", "print"] + ["if", "for", "while"] * (depth > 0)
-        kinds += ["push", "putat", "sort", "each"] * ("ints" in types) + ["spush", "seach"] * ("strs" in types) + ["put", "put"] * ("map" in types)
-        kinds += ["add", "add"] * ("obj" in types) + ["chars"] * (lang in ("python", "javascript", "typescript") and depth > 0)
+        kinds += ["push", "putat", "sort"] * mut_ints + ["each"] * ("ints" in types)
+        kinds += ["spush"] * mut_strs + ["seach"] * ("strs" in types)
+        kinds += ["put", "put"] * ("map" in types) + ["map_sum"] * ("map" in types and has_int_var)
+        kinds += ["add", "add"] * ("obj" in types)
+        kinds += ["alias_add"] * ("obj" in types and lang not in ("cpp", "rust"))
+        kinds += ["chars"] * (lang in ("python", "javascript", "typescript") and depth > 0)
         kind = rng.choice(kinds)
         if kind in ("each", "seach") and depth <= 0:
             kind = "print"
@@ -154,32 +161,44 @@ def generate(seed: int, lang: str, *, size: int = 5) -> DataProgram:
         if kind == "print":
             return ("print", tuple(expr(rng.choice(("int", "str", "bool")), scope, 2) for _ in range(rng.choice((1, 2)))))
         if kind == "if":
-            return ("if", expr("bool", scope, 2), block(dict(scope), depth - 1, loop), block(dict(scope), depth - 1, loop) if rng.random() < 0.6 else ())
+            return ("if", expr("bool", scope, 2), block(dict(scope), depth - 1, loop, readonly), block(dict(scope), depth - 1, loop, readonly) if rng.random() < 0.6 else ())
         if kind in ("for", "while"):
             name = "i" + next(names)
-            return (kind, name, rng.randrange(5), block({**scope, name: "int"}, depth - 1, True))
+            return (kind, name, rng.randrange(5), block({**scope, name: "int"}, depth - 1, True, readonly))
         if kind in ("each", "seach", "chars"):
             source = {"each": "ints", "seach": "strs", "chars": "str"}[kind]
             name = "e" + next(names)
             over = expr(source, scope, 1)
             inner = {n: t for n, t in scope.items() if t != source or kind == "chars"}   # the list must not change while it is read
-            return ("each", {"each": "int", "seach": "str", "chars": "str"}[kind], name, over, block({**inner, name: "int" if kind == "each" else "str"}, depth - 1, True))
-        holder = {"push": "ints", "putat": "ints", "sort": "ints", "spush": "strs", "put": "map", "add": "obj"}[kind]
-        name = rng.choice([n for n, t in scope.items() if t == holder])
+            return ("each", {"each": "int", "seach": "str", "chars": "str"}[kind], name, over, block({**inner, name: "int" if kind == "each" else "str"}, depth - 1, True, readonly))
+        if kind == "map_sum":
+            acc = rng.choice([n for n, t in scope.items() if t == "int" and n[0] == "v"])
+            mp = rng.choice([n for n, t in scope.items() if t == "map"])
+            return ("map_sum", acc, mp)
+        holder = {"push": "ints", "putat": "ints", "sort": "ints", "spush": "strs", "put": "map", "add": "obj", "alias_add": "obj"}[kind]
+        candidates = [n for n, t in scope.items() if t == holder and (kind in ("put", "add", "alias_add") or n not in readonly)]
+        name = rng.choice(candidates)
         if kind == "sort":
             return ("sort", name)
         if kind == "put":
             return ("put", name, expr("str", scope, 1), bounded("int", scope))
+        if kind == "alias_add":
+            return ("alias_add", name, next(names), bounded("int", scope))
         return (kind, name, bounded("str" if kind == "spush" else "int", scope))
 
-    def block(scope: dict, depth: int, loop: bool) -> tuple:
-        return tuple(statement(scope, depth, loop) for _ in range(rng.randrange(1, 4)))
+    def block(scope: dict, depth: int, loop: bool, readonly: frozenset = frozenset()) -> tuple:
+        return tuple(statement(scope, depth, loop, readonly) for _ in range(rng.randrange(1, 4)))
 
     for number in range(rng.choice((0, 1, 1, 2))):
-        params = tuple((f"p{number}{i}", rng.choice(("int", "str", "str", "bool"))) for i in range(rng.choice((1, 2))))
+        param_types = [rng.choice(("int", "str", "str", "bool")) for _ in range(rng.choice((1, 2)))]
+        list_fams = [f for f in families if f in ("ints", "strs")]
+        if list_fams and rng.random() < 0.45:
+            param_types.append(rng.choice(list_fams))
+        params = tuple((f"p{number}{i}", t) for i, t in enumerate(param_types))
+        ro = frozenset(n for n, t in params if t in ("ints", "strs"))
         result = rng.choice(("int", "str", "bool"))
         scope = dict(params)
-        body = tuple(s for s in block(scope, 1, False) if s[0] != "print")
+        body = tuple(s for s in block(scope, 1, False, ro) if s[0] != "print")
         scope = {**dict(params), **{s[2]: s[1] for s in body if s[0] == "decl"}}
         funcs.append((f"f{number}", params, result, body, bounded(result, scope)))
     scope: dict[str, str] = {}
@@ -205,7 +224,7 @@ def _quote(text: str) -> str:
 def _expr(e: tuple, lang: str) -> str:
     kind, ty = e[0], e[1]
     if kind == "var":
-        return f"{e[2]}.clone()" if lang == "rust" and ty == "str" else e[2]
+        return f"{e[2]}.clone()" if lang == "rust" and ty in ("str", "ints", "strs") else e[2]
     if kind == "lit":
         if ty == "str":
             return {"rust": f"String::from({_quote(e[2])})", "cpp": f"std::string({_quote(e[2])})"}.get(lang, _quote(e[2]))
@@ -302,6 +321,38 @@ def _statements(body: tuple, lang: str, depth: int) -> list[str]:
             out.append(pad + {"java": f"{s[1]}.put({key}, {value});", "rust": f"{s[1]}.insert({key}, {value});"}.get(lang, f"{s[1]}.set({key}, {value});" if ecma else f"{s[1]}[{key}] = {value}{end}"))
         elif kind == "add":
             out.append(f"{pad}{s[1]}.{'Add' if lang == 'csharp' else 'add'}({_expr(s[2], lang)}){end}")
+        elif kind == "alias_add":
+            obj_name, alias_name, val = s[1], s[2], _expr(s[3], lang)
+            if python:
+                out.append(f"{pad}{alias_name}: Box = {obj_name}")
+            elif lang == "rust":
+                out.append(f"{pad}let mut {alias_name}: Box_ = {obj_name};")
+            elif ecma:
+                out.append(f"{pad}let {alias_name}{': Box' if lang == 'typescript' else ''} = {obj_name};")
+            else:
+                out.append(f"{pad}Box {alias_name} = {obj_name};")
+            out.append(f"{pad}{alias_name}.{'Add' if lang == 'csharp' else 'add'}({val}){end}")
+        elif kind == "map_sum":
+            acc, mp = s[1], s[2]
+            if python:
+                out.append(f"{pad}for _mv in {mp}.values():")
+                out.append(f"{pad}    {acc} += _mv")
+                out.append(f"{pad}{acc} = {acc} % 1000")
+            elif lang == "java":
+                out.append(f"{pad}for (long _mv : {mp}.values()) {{ {acc} += _mv; }}")
+                out.append(f"{pad}{acc} = {acc} % 1000;")
+            elif lang == "csharp":
+                out.append(f"{pad}foreach (long _mv in {mp}.Values) {{ {acc} += _mv; }}")
+                out.append(f"{pad}{acc} = {acc} % 1000;")
+            elif lang == "cpp":
+                out.append(f"{pad}for (const auto& _kv : {mp}) {{ {acc} += _kv.second; }}")
+                out.append(f"{pad}{acc} = {acc} % 1000;")
+            elif lang == "rust":
+                out.append(f"{pad}for _mv in {mp}.values() {{ {acc} += *_mv; }}")
+                out.append(f"{pad}{acc} = {acc} % 1000;")
+            else:
+                out.append(f"{pad}for (const _mv of {mp}.values()) {{ {acc} += _mv; }}")
+                out.append(f"{pad}{acc} = {acc} % 1000;")
     return out
 
 
@@ -398,7 +449,7 @@ def _variants(node: Any, statements: bool = False) -> Iterator[Any]:
         yield ("lit", node[1], {"int": 1, "str": "a", "bool": True}[node[1]])
     for i, part in enumerate(node):
         if isinstance(part, tuple) and part:
-            block = isinstance(part[0], tuple) and part[0][0] in ("decl", "make", "set", "print", "if", "for", "while", "each", "push", "spush", "putat", "sort", "put", "add")
+            block = isinstance(part[0], tuple) and part[0][0] in ("decl", "make", "set", "print", "if", "for", "while", "each", "push", "spush", "putat", "sort", "put", "add", "alias_add", "map_sum")
             for smaller in _variants(part, block):
                 if smaller or block:
                     yield node[:i] + (smaller,) + node[i + 1:]

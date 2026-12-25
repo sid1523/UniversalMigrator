@@ -133,6 +133,32 @@ class OracleFuzzingTests(unittest.TestCase):
             self.assertEqual(report["generated"], 10)
             self.assertIn("reliability", report)
 
+    def test_oracle_data_generates_list_params_shared_objects_and_map_loops(self):
+        from compiler_pipeline import oracle_data
+
+        saw_list_param = False
+        saw_alias_add = False
+        saw_map_sum = False
+        for seed in range(120):
+            prog = oracle_data.generate(seed, "python", size=8)
+            if any(t in ("ints", "strs") for _, params, _, _, _ in prog.funcs for _, t in params):
+                saw_list_param = True
+            text = oracle_data.render(prog)
+            if "alias" in text or any(s[0] == "alias_add" for s in prog.body):
+                saw_alias_add = True
+            if ".values():" in text:
+                saw_map_sum = True
+            if saw_list_param and saw_alias_add and saw_map_sum:
+                break
+        self.assertTrue(saw_list_param, "expected at least one helper with a list parameter")
+        self.assertTrue(saw_alias_add, "expected at least one shared-object alias mutation")
+        self.assertTrue(saw_map_sum, "expected at least one order-independent map value sum loop")
+        # Smoke-check generated Python programs actually execute cleanly.
+        for seed in range(10):
+            prog = oracle_data.generate(seed, "python", size=6)
+            rc, _, err = oracle.observe_program(oracle_data.render(prog), "python", timeout=10)
+            self.assertEqual(rc, 0, f"seed {seed} failed: {err}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,7 +12,11 @@ The deepest route migrates whole Java programs and libraries, including the part
 umig java-csharp src/main/java --tests src/test/java --resources src/main/resources --out out
 ```
 
-Apache Commons Codec 1.17.1 migrates with its own test suite: 971 of 973 results are identical, and the other two pass with fewer charsets. Jackson core and ASM produce identical output on the drivers used. Code it cannot translate is an error with every reason listed. See the [guide, results and known differences](docs/JAVA_CSHARP.md).
+Apache Commons Codec 1.17.1 migrates with its own test suite: 971 of 973 results are identical, and the other two pass with fewer charsets. Jackson core and ASM produce identical output on the drivers used. Code it cannot translate is an error with every reason listed. Pass `--idiomatic` to apply four checked ABI-preserving `proved` rewrites to generated user C#. See the [guide, results and known differences](docs/JAVA_CSHARP.md).
+
+## C to Safe Rust
+
+`umig c-rust` translates supported C11 libraries and programs into standalone Cargo projects whose core crate enforces `#![forbid(unsafe_code)]` and `-C overflow-checks=yes`. It supports typed scalar and struct slices, `struct`/`enum`/`typedef`, scoped `malloc`/`calloc`/`free` (`Vec<T>`), recursion, safe `<string.h>`/`<ctype.h>`/`<math.h>`/`<stdlib.h>`/`<stdio.h>` helpers, and an opt-in `--c-abi` strangler bridge crate (`ffi/` + `include/migrated.h`). On the pinned `antirez/smaz` fixture, 93 of 93 vectors match in C and safe Rust (`tested-only`). See the [guide, subset and refusals](docs/C_RUST.md).
 
 ## v0.16 stability work
 
@@ -93,6 +97,7 @@ The [toolchain workflow](.github/workflows/ci.yml) checks Linux (`ci/Dockerfile`
 - [CHANGELOG.md](CHANGELOG.md) — release history and v0.16 changes
 - [docs/ROADMAP.md](docs/ROADMAP.md) — completed Phases A–F milestone ledger, P0 freeze, and P0–P5 roadmap
 - [docs/JAVA_CSHARP.md](docs/JAVA_CSHARP.md) — Java to C#: use, results, known differences
+- [docs/C_RUST.md](docs/C_RUST.md) — C to safe Rust: use, supported subset, `--c-abi` strangler bridge, refusals
 - [docs/IR.md](docs/IR.md) — `scalar-mir-v1` / `scalar-mir-v2` specifications
 - [ARCHITECTURE.md](ARCHITECTURE.md) · [COMPILER_PIPELINE.md](COMPILER_PIPELINE.md) · [REPOSITORY_ENGINE.md](REPOSITORY_ENGINE.md) · [CORPUS_PIPELINE.md](CORPUS_PIPELINE.md) · [FRAMEWORK_INTEGRATION.md](FRAMEWORK_INTEGRATION.md) · [AUDIT_REMEDIATION.md](AUDIT_REMEDIATION.md) · [docs/audit-2026-12-14/STATUS.md](docs/audit-2026-12-14/STATUS.md)
 - [validation/README.md](validation/README.md) · [benchmarks/real_codebases/README.md](benchmarks/real_codebases/README.md)
