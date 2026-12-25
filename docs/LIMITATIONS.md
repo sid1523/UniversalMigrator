@@ -7,7 +7,7 @@ All statements below are consolidated strictly from the existing repository docu
 - Each route supports a **subset** of its source language. A successful translation or compiler check does **not** establish equivalent behavior (`README.md`).
 - Active P0 freeze (`docs/ROADMAP.md`): eight frozen languages (`python`, `c`, `cpp`, `java`, `rust`, `csharp`, `javascript`, `typescript`); no new languages before P3 exits.
 - In the [64-repository Windows recheck](../validation/CORPUS_64.md) cited by `README.md`, the portable benchmark matched 15 of 320 whole-repository directions across three repositories.
-- In the check of 63 small idiomatic programs cited by `README.md`, `umig universal` rejected 117 of 140 translations, matched 21, had 2 that did not compile, and produced 0 wrong results. On 60 other, longer programs it matched 21 of 420, all from C, and rejected 399.
+- `umig universal`: On 26 small programs in eight languages (`benchmarks/unseen`) it matches 111 of 182 translations, refuses 60, 4 do not compile, 7 stop with an error and none prints something else. The engine was improved with these programs in view, so expect less on yours: when first tried, the two halves matched 7 and 21 of 91, and the second half had 3 wrong results, since fixed. Not supported yet: JavaScript numbers that are not whole, `foreach` over C# pairs with inferred types, LINQ, `int?`, C# and Java formats with decimals, Rust tuple patterns, and `%*s` in C.
 
 ## Strict Default Path (`README.md`)
 

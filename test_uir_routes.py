@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from compiler_pipeline import oracle_tools as oracle
+from compiler_pipeline import oracle
 from universal_migrator.uir.pipeline import migrate_source
 
 HERE = Path(__file__).parent

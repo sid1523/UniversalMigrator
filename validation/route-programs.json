@@ -217,5 +217,153 @@
    "\nfn main(){\nlet v: Vec<i64> = vec![97,98]; println!(\"{}\", v[0]); let c = 'a'; println!(\"{} {}\", c, c as u32);\n}\n"
   ]
  },
- "matches": {}
+ "matches": {
+  "crc.c": [
+   "python",
+   "cpp",
+   "java",
+   "rust",
+   "csharp",
+   "javascript",
+   "typescript"
+  ],
+  "Grid.java": [
+   "python",
+   "c",
+   "cpp",
+   "csharp",
+   "javascript",
+   "typescript"
+  ],
+  "grid.js": [
+   "python",
+   "c",
+   "cpp",
+   "java",
+   "rust",
+   "csharp",
+   "typescript"
+  ],
+  "inv.rs": [
+   "python",
+   "c",
+   "cpp",
+   "java",
+   "csharp",
+   "javascript",
+   "typescript"
+  ],
+  "ledger.py": [
+   "c",
+   "cpp",
+   "java",
+   "rust",
+   "csharp",
+   "javascript",
+   "typescript"
+  ],
+  "lru.py": [
+   "java",
+   "javascript"
+  ],
+  "matrix.rs": [
+   "python",
+   "c",
+   "cpp",
+   "java",
+   "csharp",
+   "javascript",
+   "typescript"
+  ],
+  "parse.rs": [
+   "python",
+   "c",
+   "cpp",
+   "java",
+   "csharp",
+   "javascript",
+   "typescript"
+  ],
+  "parts.c": [
+   "python",
+   "cpp",
+   "java",
+   "rust",
+   "csharp",
+   "javascript",
+   "typescript"
+  ],
+  "poly.cpp": [
+   "python",
+   "java",
+   "rust",
+   "csharp",
+   "javascript",
+   "typescript"
+  ],
+  "primes.py": [
+   "c",
+   "cpp",
+   "java",
+   "rust",
+   "csharp",
+   "javascript",
+   "typescript"
+  ],
+  "queue.cpp": [
+   "python",
+   "c",
+   "java",
+   "rust",
+   "csharp",
+   "javascript",
+   "typescript"
+  ],
+  "queue.rs": [
+   "python",
+   "c",
+   "javascript",
+   "typescript"
+  ],
+  "Shapes.cs": [
+   "python",
+   "c",
+   "cpp",
+   "java",
+   "rust",
+   "javascript",
+   "typescript"
+  ],
+  "sieve.cpp": [
+   "python",
+   "c",
+   "java",
+   "rust",
+   "csharp",
+   "javascript",
+   "typescript"
+  ],
+  "stats.py": [
+   "java",
+   "csharp"
+  ],
+  "text.c": [
+   "python",
+   "cpp",
+   "java",
+   "rust",
+   "csharp",
+   "javascript",
+   "typescript"
+  ],
+  "Tokens.java": [
+   "python",
+   "c",
+   "cpp",
+   "rust",
+   "csharp",
+   "javascript",
+   "typescript"
+  ]
+ }
 }
