@@ -14,6 +14,7 @@ from compiler_pipeline.flagship_cert import (
     main as cert_cli_main,
     manifest_from_c_rust_report,
     manifest_from_gate_report,
+    manifest_from_route_report,
     sign_manifest,
     verify_certificate,
 )
@@ -73,6 +74,21 @@ class FlagshipCertTests(unittest.TestCase):
                     artifact_names=["codec.py"],
                     toolchains={"python": "3.13"},
                 )
+
+            (root / "migrated.py").write_text("print(1)\n", encoding="utf-8")
+            (root / "report.json").write_text('{"schema":"java-python-v1"}', encoding="utf-8")
+            route_rep = {
+                "schema": "java-python-v1",
+                "status": "tested-only",
+                "source_language": "java",
+                "target_language": "python",
+                "frontend": "javac 17 attributed AST",
+                "files": ["migrated.py"],
+                "traps": {},
+            }
+            m3 = manifest_from_route_report("demo-jp", route_rep, root, toolchains={"javac": "17"})
+            self.assertEqual(m3["evidence"]["functions"]["demo-jp"]["status"], "tested-only")
+            self.assertEqual(m3["artifacts"], ["migrated.py", "report.json"])
 
     def test_sign_and_verify_envelope(self):
         with TemporaryDirectory(prefix="umig-fcert-") as td:

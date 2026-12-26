@@ -239,6 +239,15 @@ class TsPythonRouteTests(unittest.TestCase):
                 migrate([src], root / "out")
             self.assertIn("source_error", str(ctx.exception))
 
+    def test_validation_probe_cases_match_node(self):
+        from compiler_pipeline.routes.conformance import load_probe_cases
+
+        probes = {p.name: p for p in load_probe_cases("javascript")}
+        for name in ("javascript_list.mjs", "javascript_round.mjs"):
+            with self.subTest(probe=name):
+                self.assertIn(name, probes)
+                self._diff({name: probes[name].read_text(encoding="utf-8")}, entry=name)
+
 
 if __name__ == "__main__":
     unittest.main()

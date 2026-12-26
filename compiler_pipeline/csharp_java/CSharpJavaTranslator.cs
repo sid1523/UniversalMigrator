@@ -653,6 +653,13 @@ static class CSharpJavaTranslator
         if (e is ImplicitObjectCreationExpressionSyntax ioc) return EmitImplicitObjectCreation(ioc);
         if (e is ArrayCreationExpressionSyntax ac) return EmitArrayCreation(ac);
         if (e is ImplicitArrayCreationExpressionSyntax iac) return "new " + JavaType(_model.GetTypeInfo(iac).Type) + " { " + string.Join(", ", iac.Initializer.Expressions.Select(EmitExpr)) + " }";
+        if (e is InitializerExpressionSyntax init && init.IsKind(SyntaxKind.ArrayInitializerExpression))
+        {
+            var initTy = _model.GetTypeInfo(init).ConvertedType ?? _model.GetTypeInfo(init).Type;
+            if (initTy is IArrayTypeSymbol)
+                return "new " + JavaType(initTy) + " { " + string.Join(", ", init.Expressions.Select(EmitExpr)) + " }";
+            return "{ " + string.Join(", ", init.Expressions.Select(EmitExpr)) + " }";
+        }
         if (e is SimpleLambdaExpressionSyntax sl)
             return "(" + SafeId(sl.Parameter.Identifier.Text) + " -> " + EmitLambdaBody(sl.Body) + ")";
         if (e is ParenthesizedLambdaExpressionSyntax pl)

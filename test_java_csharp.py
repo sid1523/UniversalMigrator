@@ -185,29 +185,46 @@ public class GreetingTest {
 
         sample = (
             'int a = java.lang.Integer.valueOf(1).intValue();\n'
+            'double d = java.lang.Double.valueOf(2.5).doubleValue();\n'
+            'float f = java.lang.Float.valueOf(1.5f).floatValue();\n'
+            "char ch = java.lang.Character.valueOf('x').charValue();\n"
             'string s = name == null ? "none" : name;\n'
             'string t = "if (x is string) { string y = (string)x; }";\n'
             'if (obj is string) { string v = (string)obj; return v.Length; }\n'
             'if (flag) { return true; } else { return false; }\n'
+            'if (ok) { return false; } return true;\n'
+            'for (int i = 0; i < arr.Length; i++) { int item = arr[i]; sum += item; }\n'
+            'switch (code) { case 1: return "one"; case 2: return "two"; default: return "other"; }\n'
         )
         rewritten, counts = apply_rewrites(sample)
-        self.assertEqual(counts['redundant_boxing_unboxing'], 1)
+        self.assertEqual(counts['redundant_boxing_unboxing'], 4)
         self.assertEqual(counts['null_coalescing_ternary'], 1)
         self.assertEqual(counts['pattern_match_is_cast'], 1)
-        self.assertEqual(counts['redundant_boolean_return'], 1)
+        self.assertEqual(counts['redundant_boolean_return'], 2)
+        self.assertEqual(counts['indexed_array_foreach'], 1)
+        self.assertEqual(counts['constant_switch_expression'], 1)
         self.assertIn('string t = "if (x is string) { string y = (string)x; }";', rewritten)
         self.assertIn('(name ?? ("none"))', rewritten)
         self.assertIn('if (obj is string v) {', rewritten)
         self.assertIn('return flag;', rewritten)
+        self.assertIn('return !(ok);', rewritten)
+        self.assertIn('foreach (int item in arr) {', rewritten)
+        self.assertIn('return code switch { 1 => "one", 2 => "two", _ => "other" };', rewritten)
 
         for unsafe in (
             'return x == null ? d : x + y;',
             'r = s + x == null ? d : x;',
             'v = java.lang.Long.valueOf(i).longValue() * i;',
             'v = java.lang.Integer.valueOf(s).intValue();',
+            'v = java.lang.Double.valueOf(1).doubleValue();',
             'if (x is T) { T s = (T)x; f(s); } else { T s = null; }',
+            'for (int i = 0; i < arr.Length; i++) { int item = arr[i]; sum += i; }',
+            'for (int i = 0; i < arr.Length; i++) { int item = arr[i]; arr[i] = item + 1; }',
+            'for (int i = 0; i < arr.Length; i++) { int item = arr[i]; item = 2; }',
+            'switch (code) { case 1: return "one"; case 2: return "two"; }',
+            'switch (code) { case 1: case 2: return "small"; default: return "other"; }',
         ):
-            self.assertEqual(apply_rewrites(unsafe)[0], unsafe)
+            self.assertEqual(apply_rewrites(unsafe)[0], unsafe, f'must not rewrite: {unsafe}')
         self.assertEqual(apply_rewrites('return x != null ? x : d + y;')[0], 'return (x ?? (d + y));')
 
         src = self.write('Idiom.java', (
@@ -219,11 +236,21 @@ public class GreetingTest {
             '    return (b ? 1 : 0) + n + v.length();\n'
             '  }\n'
             '  static boolean pos(int x) { if (x > 0) { return true; } else { return false; } }\n'
+            '  static boolean neg(int x) { if (x < 0) { return true; } return false; }\n'
+            '  static int sumArr(int[] arr) {\n'
+            '    int s = 0;\n'
+            '    for (int i = 0; i < arr.length; i++) { int item = arr[i]; s += item; }\n'
+            '    return s;\n'
+            '  }\n'
+            '  static String label(int code) {\n'
+            '    switch (code) { case 1: return "one"; case 2: return "two"; default: return "other"; }\n'
+            '  }\n'
             '  static String tail(String x, String y) { return x == null ? "none" : x + y; }\n'
             '  static long square(int i) { return Long.valueOf(i).longValue() * i; }\n'
             '  public static void main(String[] a) {\n'
             '    System.out.println(tail(null, "z") + "," + tail("q", "z") + "," + square(100000));\n'
-            '    System.out.println(check("hi", null, true) + "," + check(3, "abc", false) + "," + pos(2) + "," + pos(-1));\n'
+            '    System.out.println(check("hi", null, true) + "," + check(3, "abc", false) + "," + pos(2) + "," + pos(-1) + "," + neg(-3));\n'
+            '    System.out.println(sumArr(new int[]{1, 2, 3, 4}) + "," + label(1) + "," + label(9));\n'
             '  }\n'
             '}\n'
         ))

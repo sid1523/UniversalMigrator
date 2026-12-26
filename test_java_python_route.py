@@ -339,6 +339,15 @@ class JavaPythonRouteTests(unittest.TestCase):
                 migrate([src], root / "out", main="Bad")
             self.assertIn("source_error", str(ctx.exception))
 
+    def test_validation_probe_cases_match_jvm(self):
+        from compiler_pipeline.routes.conformance import load_probe_cases
+
+        probes = {p.name: p for p in load_probe_cases("java")}
+        for name in ("java_float.java", "java_shift.java", "java_round.java"):
+            with self.subTest(probe=name):
+                self.assertIn(name, probes)
+                self._diff({"Main.java": probes[name].read_text(encoding="utf-8")}, main="Main")
+
 
 if __name__ == "__main__":
     unittest.main()

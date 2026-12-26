@@ -90,6 +90,54 @@ def manifest_from_c_rust_report(
     )
 
 
+def manifest_from_route_report(
+    name: str,
+    report: dict,
+    out_dir: Path,
+    *,
+    toolchains: dict[str, str] | None = None,
+) -> dict:
+    """Build a certificate manifest from any compiler-backed route ``report.json``."""
+    root = Path(out_dir)
+    schema = str(report.get("schema") or "route-v1")
+    if schema == "c-rust-v1":
+        return manifest_from_c_rust_report(report, root, toolchains=toolchains)
+    status = str(report.get("status") or "unverified")
+    fn_status = "tested-only" if status == "tested-only" else "unverified"
+    candidates = ["report.json"]
+    for rel in report.get("files") or ():
+        if isinstance(rel, str) and (root / rel).is_file():
+            candidates.append(rel)
+    if schema == "java-csharp-v1":
+        for extra in ("Migrated.csproj", "JRT.cs"):
+            if (root / extra).is_file():
+                candidates.append(extra)
+    default_tools = {
+        "java-python-v1": ("javac", "java"),
+        "ts-python-v1": ("node",),
+        "csharp-java-v1": ("csc", "javac", "java"),
+        "java-csharp-v1": ("javac", "java", "csc"),
+    }.get(schema, ())
+    tools = toolchains or _detect_toolchains(*default_tools)
+    traps = report.get("traps") or {}
+    evidence = (
+        f"Compiler-backed {report.get('source_language', '?')}->{report.get('target_language', '?')} "
+        f"status={status} traps={len(traps)}"
+    )
+    return build_flagship_manifest(
+        name,
+        functions={name: {"status": fn_status, "evidence": evidence}},
+        artifact_root=root,
+        artifact_names=candidates,
+        toolchains=tools,
+        provenance_inputs={
+            "schema": schema,
+            "frontend": report.get("frontend", ""),
+            "status": status,
+        },
+    )
+
+
 def manifest_from_gate_report(
     name: str,
     report: dict,

@@ -134,6 +134,38 @@ class StrangleExecTests(unittest.TestCase):
             self.assertEqual(st["verification"], "compiled")
             self.assertTrue(Path(st["certificate_manifest"]).is_file())
 
+    def test_maven_multimodule_java_to_python_strangle_live(self):
+        self.write({
+            "pom.xml": POM.format(
+                name="parent",
+                body="<packaging>pom</packaging><modules><module>core</module><module>app</module></modules>",
+            ),
+            "core/pom.xml": POM.format(name="core", body=""),
+            "app/pom.xml": POM.format(
+                name="app",
+                body="<dependencies><dependency><groupId>com.example</groupId><artifactId>core</artifactId><version>1.0</version></dependency></dependencies>",
+            ),
+            "core/src/main/java/ex/Core.java": "package ex; public class Core { public static int twice(int x) { return x * 2; } }\n",
+            "app/src/main/java/ex/App.java": "package ex; public class App { public static int run(int x) { return Core.twice(x) + 1; } }\n",
+        })
+        from compiler_pipeline.routes.javac_toolchain import find_jdk17
+        try:
+            find_jdk17()
+        except Exception:
+            self.skipTest("JDK 17+ unavailable")
+        live = execute_strangle_plan(self.root, self.out, target_language="python", dry_run=False)
+        self.assertEqual(validate_against_schema(live, "strangle-execution-v1"), [])
+        self.assertEqual(live["status"], "completed", live)
+        by_name = {st["targets"][0].rsplit("#", 1)[-1]: st for st in live["steps"]}
+        self.assertLess(by_name["core"]["step"], by_name["app"]["step"])
+        for st in live["steps"]:
+            self.assertEqual(st["status"], "migrated")
+            self.assertEqual(st["verification"], "compiled")
+            step_dir = Path(st["output_dir"])
+            self.assertTrue((step_dir / "migrated.py").is_file())
+            self.assertTrue((step_dir / "java_rt.py").is_file())
+            self.assertTrue((step_dir / "certificate-manifest.json").is_file())
+
     def test_dependency_failure_blocks_downstream_steps(self):
         self.write({
             "CMakeLists.txt": (
@@ -219,15 +251,13 @@ class StrangleExecTests(unittest.TestCase):
                 "}\n"
             ),
         })
-        untrusted = execute_strangle_plan(self.root, self.out / "u", target_language="python", trusted=False)
-        self.assertEqual(untrusted["steps"][0]["status"], "skipped")
-        self.assertIn("--trusted", untrusted["steps"][0]["reason"])
-
-        live = execute_strangle_plan(self.root, self.out / "t", target_language="python", trusted=True)
+        # Compiler-backed umig java-python runs without requiring --trusted.
+        live = execute_strangle_plan(self.root, self.out / "t", target_language="python", trusted=False)
         self.assertEqual(validate_against_schema(live, "strangle-execution-v1"), [])
         self.assertEqual(live["status"], "completed", live)
         step_dir = Path(live["steps"][0]["output_dir"])
         self.assertTrue((step_dir / "migrated.py").is_file())
+        self.assertTrue((step_dir / "java_rt.py").is_file())
         self.assertTrue((step_dir / "certificate-manifest.json").is_file())
 
 

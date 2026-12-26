@@ -245,6 +245,15 @@ class CSharpJavaRouteTests(unittest.TestCase):
                 migrate([src], root / "out")
             self.assertIn("source_error", str(ctx.exception))
 
+    def test_validation_probe_cases_match_clr(self):
+        from compiler_pipeline.routes.conformance import load_probe_cases
+
+        probes = {p.name: p for p in load_probe_cases("csharp")}
+        for name in ("csharp_float.cs", "csharp_round.cs", "csharp_array.cs"):
+            with self.subTest(probe=name):
+                self.assertIn(name, probes)
+                self._diff({"Program.cs": probes[name].read_text(encoding="utf-8")})
+
 
 if __name__ == "__main__":
     unittest.main()
