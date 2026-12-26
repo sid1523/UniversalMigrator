@@ -351,8 +351,56 @@ def _handle_csharp_python(ctx: dict) -> dict:
     }
 
 
+def _handle_rust_c(ctx: dict) -> dict:
+    from compiler_pipeline import rust_c
+
+    rs_sources = [p for p in ctx["main_srcs"] if p.suffix.lower() == ".rs"]
+    if not rs_sources:
+        raise ValueError(f"no Rust source files found for step {ctx['num']}")
+    step_dir = ctx["step_dir"]
+    rep = rust_c.migrate(rs_sources, step_dir, target="c", build=True)
+    manifest = manifest_from_route_report(
+        ctx["slug"],
+        rep,
+        step_dir,
+        toolchains={"python": sys.version.split()[0], **{t: p for t in ("rustc", "gcc", "clang") if (p := shutil.which(t))}},
+    )
+    manifest_path = _write_manifest(step_dir, manifest)
+    return {
+        "status": "migrated",
+        "verification": rep["status"],
+        "artifacts": manifest["artifacts"],
+        "certificate_manifest": str(manifest_path),
+    }
+
+
+def _handle_rust_cpp(ctx: dict) -> dict:
+    from compiler_pipeline import rust_c
+
+    rs_sources = [p for p in ctx["main_srcs"] if p.suffix.lower() == ".rs"]
+    if not rs_sources:
+        raise ValueError(f"no Rust source files found for step {ctx['num']}")
+    step_dir = ctx["step_dir"]
+    rep = rust_c.migrate(rs_sources, step_dir, target="cpp", build=True)
+    manifest = manifest_from_route_report(
+        ctx["slug"],
+        rep,
+        step_dir,
+        toolchains={"python": sys.version.split()[0], **{t: p for t in ("rustc", "g++", "clang++") if (p := shutil.which(t))}},
+    )
+    manifest_path = _write_manifest(step_dir, manifest)
+    return {
+        "status": "migrated",
+        "verification": rep["status"],
+        "artifacts": manifest["artifacts"],
+        "certificate_manifest": str(manifest_path),
+    }
+
+
 _ROUTE_HANDLERS = {
     ("c", "rust"): _handle_c_rust,
+    ("rust", "c"): _handle_rust_c,
+    ("rust", "cpp"): _handle_rust_cpp,
     ("java", "csharp"): _handle_java_csharp,
     ("java", "python"): _handle_java_python,
     ("python", "rust"): _handle_python_rust,

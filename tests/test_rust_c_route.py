@@ -1,0 +1,267 @@
+"""Live differential tests for compiler-backed Rust -> C11 (`umig rust-c`) and C++17 (`umig rust-cpp`)."""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from compiler_pipeline.routes.conformance import load_probe_cases
+from compiler_pipeline.rust_c import RouteError, migrate
+from compiler_pipeline.rust_c.cli import main as rust_c_main
+from compiler_pipeline.rust_c.cli_cpp import main as rust_cpp_main
+from universal_migrator.schemas import validate_against_schema
+from universal_migrator.strangle_exec import execute_strangle_plan
+from universal_migrator.strangle_plan import build_strangle_plan
+
+HAS_RUST_C = bool(shutil.which("rustc") and (shutil.which("gcc") or shutil.which("clang")))
+HAS_RUST_CPP = bool(shutil.which("rustc") and (shutil.which("g++") or shutil.which("clang++")))
+
+
+def _both_targets() -> list[str]:
+    targets = []
+    if HAS_RUST_C:
+        targets.append("c")
+    if HAS_RUST_CPP:
+        targets.append("cpp")
+    return targets
+
+
+@unittest.skipUnless(HAS_RUST_C or HAS_RUST_CPP, "requires rustc and gcc/g++")
+class RustCRouteTests(unittest.TestCase):
+    def _run_diff(self, source: str, target: str, extra_files: dict[str, str] | None = None) -> dict[str, object]:
+        with TemporaryDirectory(prefix=f"umig-rust-test-{target}-") as tmp:
+            root = Path(tmp)
+            src = root / "main.rs"
+            src.write_text(source, encoding="utf-8")
+            for rel, content in (extra_files or {}).items():
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+            out = root / "out"
+            rep = migrate([src], out, target=target, build=True, compare=True, trusted=True)
+            schema = "rust-c-v1" if target == "c" else "rust-cpp-v1"
+            self.assertEqual(validate_against_schema(rep, schema), [])
+            self.assertEqual(rep["status"], "tested-only")
+            self.assertFalse(rep["proof"])
+            self.assertTrue(rep["comparison"]["matched"])
+            self.assertTrue((out / "report.json").is_file())
+            self.assertTrue((out / "CMakeLists.txt").is_file())
+            return rep
+
+    def test_validation_probes_match_rustc_for_c_and_cpp(self):
+        probes = load_probe_cases("rust")
+        self.assertGreaterEqual(len(probes), 3)
+        for target in _both_targets():
+            for probe in probes:
+                with self.subTest(target=target, probe=probe.name):
+                    self._run_diff(probe.read_text(encoding="utf-8"), target)
+
+    def test_checked_wrapping_saturating_and_bitwise_intrinsics(self):
+        code = """
+fn main() {
+    let a: u8 = 250;
+    let b: u8 = 10;
+    println!("{} {} {} {}", a.wrapping_add(b), b.wrapping_sub(a), a.saturating_add(b), b.saturating_sub(a));
+    println!("{} {} {} {}", (1u8).leading_zeros(), (0u32).trailing_zeros(), (0xDEADBEEFu32).count_ones(), (0x12345678u32).swap_bytes());
+    println!("{} {}", (1u8).rotate_left(3), (0x80u8).rotate_right(2));
+    let f_nan: f64 = f64::NAN;
+    let f_big: f64 = 1e30;
+    let f_neg: f64 = -10.5;
+    println!("{} {} {}", f_nan as i32, f_big as u8, f_neg as u32);
+    println!("{}", (-7i32) / 3);
+    println!("{}", (-7i32) % 3);
+}
+"""
+        for target in _both_targets():
+            with self.subTest(target=target):
+                self._run_diff(code, target)
+
+    def test_structs_impl_traits_enums_and_match(self):
+        code = """
+struct Point {
+    x: i32,
+    y: i32,
+}
+trait Metric {
+    fn manhattan(&self) -> i32;
+}
+impl Point {
+    fn new(x: i32, y: i32) -> Point {
+        Point { x, y }
+    }
+    fn shift(&mut self, dx: i32, dy: i32) {
+        self.x += dx;
+        self.y += dy;
+    }
+}
+impl Metric for Point {
+    fn manhattan(&self) -> i32 {
+        self.x.abs() + self.y.abs()
+    }
+}
+enum Shape {
+    Unit,
+    Circle(i32),
+    Rect { w: i32, h: i32 },
+}
+fn area(s: Shape) -> i32 {
+    match s {
+        Shape::Unit => 0,
+        Shape::Circle(r) => r * r * 3,
+        Shape::Rect { w, h } => w * h,
+    }
+}
+fn classify(n: i32) -> i32 {
+    match n {
+        0 => 10,
+        1 | 2 => 20,
+        3..=5 => 30,
+        _ => 40,
+    }
+}
+fn main() {
+    let mut p = Point::new(3, -4);
+    println!("{}", p.manhattan());
+    p.shift(2, 10);
+    println!("{} {}", p.x, p.y);
+    let q = Point { x: 9, ..p };
+    println!("{} {}", q.x, q.y);
+    println!("{} {} {}", area(Shape::Unit), area(Shape::Circle(4)), area(Shape::Rect { w: 5, h: 6 }));
+    println!("{} {} {} {}", classify(0), classify(2), classify(4), classify(9));
+}
+"""
+        for target in _both_targets():
+            with self.subTest(target=target):
+                self._run_diff(code, target)
+
+    def test_collections_strings_option_result_and_loops(self):
+        code = """
+use std::collections::HashMap;
+
+fn parse_sum(a: &str, b: &str) -> Result<i64, std::num::ParseIntError> {
+    let x: i64 = a.parse::<i64>()?;
+    let y: i64 = b.parse::<i64>()?;
+    Ok(x + y)
+}
+
+fn main() {
+    let mut v = vec![5i64, 1, 4, 2, 3];
+    v.push(0);
+    v.sort();
+    v.reverse();
+    let mut total: i64 = 0;
+    for i in 0..v.len() {
+        total += v[i];
+    }
+    println!("{} {}", v.len(), total);
+
+    let s = String::from("  Hello, World!  ");
+    println!("{} {} {}", s.trim(), s.trim().to_uppercase(), s.trim().contains("World"));
+
+    let mut m: HashMap<String, i64> = HashMap::new();
+    m.insert(String::from("k"), 42);
+    println!("{} {}", m.get("k").copied().unwrap_or(-1), m.get("miss").copied().unwrap_or(-1));
+
+    let opt: Option<i32> = Some(7);
+    if let Some(val) = opt {
+        println!("{}", val * 2);
+    }
+
+    let r = parse_sum("19", "23").unwrap();
+    println!("{} {}", r, parse_sum("bad", "1").is_err());
+    println!("{:x} {:b}", 255u32, 13u32);
+}
+"""
+        for target in _both_targets():
+            with self.subTest(target=target):
+                self._run_diff(code, target)
+
+    def test_multifile_mod_and_library_mode(self):
+        main_src = """
+mod math;
+fn main() {
+    println!("{}", math::add_scaled(3, 4, 10));
+}
+"""
+        mod_src = """
+pub fn add_scaled(a: i32, b: i32, k: i32) -> i32 {
+    (a + b) * k
+}
+"""
+        for target in _both_targets():
+            with self.subTest(target=target):
+                self._run_diff(main_src, target, extra_files={"math.rs": mod_src})
+
+        # Library crate without main()
+        with TemporaryDirectory(prefix="umig-rust-lib-") as tmp:
+            lib = Path(tmp) / "lib.rs"
+            lib.write_text("pub fn triple(x: i32) -> i32 { x * 3 }\n", encoding="utf-8")
+            for target in _both_targets():
+                out = Path(tmp) / f"out_{target}"
+                rep = migrate([lib], out, target=target, build=True, compare=False)
+                self.assertEqual(rep["status"], "compiled")
+                self.assertFalse(rep["proof"])
+
+    def test_negative_and_trap_contracts(self):
+        with TemporaryDirectory(prefix="umig-rust-neg-") as tmp:
+            root = Path(tmp)
+            # 1. Source error rejected by rustc
+            bad = root / "bad.rs"
+            bad.write_text("fn main() { let x: i32 = \"oops\"; }\n", encoding="utf-8")
+            out_bad = root / "out_bad"
+            with self.assertRaises(RouteError):
+                migrate([bad], out_bad, target="c", build=True)
+            rep_bad = json.loads((out_bad / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(rep_bad["status"], "source_error")
+
+            # 2. Unsafe rejected with file:line
+            uns = root / "uns.rs"
+            uns.write_text("fn main() {\n    unsafe { }\n}\n", encoding="utf-8")
+            out_uns = root / "out_uns"
+            with self.assertRaises(RouteError) as ctx:
+                migrate([uns], out_uns, target="cpp", build=True)
+            self.assertIn(":2:", str(ctx.exception))
+            self.assertIn("unsafe", str(ctx.exception))
+
+            # 3. Unmapped stdlib emits explicit exit-70 trap
+            trp = root / "trp.rs"
+            trp.write_text('fn main() { let _ = std::env::var("HOME"); }\n', encoding="utf-8")
+            out_trp = root / "out_trp"
+            rep_trp = migrate([trp], out_trp, target="cpp", build=True, compare=False)
+            self.assertIn("std::env::var", rep_trp["traps"])
+            if HAS_RUST_CPP:
+                exe = root / "trap_bin.exe"
+                subprocess.run(
+                    ["g++", "-std=c++17", "-O1", f"-I{out_trp / 'include'}", str(out_trp / "src/migrated.cpp"), "-o", str(exe)],
+                    check=True, capture_output=True, timeout=60,
+                )
+                proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
+                self.assertEqual(proc.returncode, 70)
+
+    def test_cli_random_differential_c_and_cpp(self):
+        if HAS_RUST_C:
+            self.assertEqual(rust_c_main(["--target", "c", "--random", "0:5", "--trusted"]), 0)
+        if HAS_RUST_CPP:
+            self.assertEqual(rust_cpp_main(["--random", "0:5", "--trusted"]), 0)
+
+    def test_strangle_plan_and_exec_cargo_to_c_and_cpp(self):
+        with TemporaryDirectory(prefix="umig-rust-strangle-") as tmp:
+            repo = Path(tmp) / "crate"
+            (repo / "src").mkdir(parents=True)
+            (repo / "Cargo.toml").write_text('[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n', encoding="utf-8")
+            (repo / "src/lib.rs").write_text("pub fn inc(x: i32) -> i32 { x + 1 }\n", encoding="utf-8")
+            for target in _both_targets():
+                plan = build_strangle_plan(repo, target_language=target)
+                self.assertTrue(plan["steps"])
+                self.assertIn(f"umig rust-{target}", plan["steps"][0]["suggested_route"])
+                out = Path(tmp) / f"out_{target}"
+                rep = execute_strangle_plan(repo, out, target_language=target)
+                self.assertEqual(rep["status"], "completed", rep)
+                self.assertEqual(rep["steps"][0]["status"], "migrated")
+
+
+if __name__ == "__main__":
+    unittest.main()

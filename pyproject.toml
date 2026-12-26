@@ -44,6 +44,7 @@ packages = [
     "compiler_pipeline.lir_emit",
     "compiler_pipeline.native",
     "compiler_pipeline.routes",
+    "compiler_pipeline.rust_c",
     "compiler_pipeline.ts_python",
     "repository_engine",
     "universal_migrator",
@@ -66,6 +67,7 @@ compiler_pipeline = ["*.java", "*.cs"]
 "compiler_pipeline.java_python" = ["*.java", "runtime/*.py"]
 "compiler_pipeline.ts_python" = ["*.cjs", "runtime/*.py"]
 "compiler_pipeline.csharp_java" = ["*.cs", "runtime/*.java"]
+"compiler_pipeline.rust_c" = ["runtime/*"]
 repository_engine = ["*.java"]
 universal_migrator = ["data/*.json"]
 "universal_migrator.uir" = ["*.java"]

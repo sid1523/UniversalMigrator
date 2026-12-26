@@ -122,6 +122,8 @@ def manifest_from_route_report(
         "ts-python-v1": ("node",),
         "csharp-java-v1": ("csc", "javac", "java"),
         "java-csharp-v1": ("javac", "java", "csc"),
+        "rust-c-v1": ("rustc", "gcc", "clang"),
+        "rust-cpp-v1": ("rustc", "g++", "clang++"),
     }.get(schema, ())
     tools = toolchains or _detect_toolchains(*default_tools)
     traps = report.get("traps") or {}

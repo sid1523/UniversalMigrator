@@ -99,6 +99,28 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
         module="compiler_pipeline.csharp_java",
         description="C# to Java 17 using Roslyn semantic analysis (via Visual Studio csc.exe), LINQ/value-type runtime, and CLR differential gate.",
     ),
+    CompilerRoute(
+        name="rust-c",
+        source="rust",
+        target="c",
+        command="umig rust-c",
+        frontend="rustc --edition=2021 metadata + umig Rust 2021 AST",
+        status="compiler-backed",
+        schema="rust-c-v1",
+        module="compiler_pipeline.rust_c",
+        description="Safe Rust 2021 to standalone ISO C11 with checked/wrapping/exact-width runtime and rustc differential gate.",
+    ),
+    CompilerRoute(
+        name="rust-cpp",
+        source="rust",
+        target="cpp",
+        command="umig rust-cpp",
+        frontend="rustc --edition=2021 metadata + umig Rust 2021 AST",
+        status="compiler-backed",
+        schema="rust-cpp-v1",
+        module="compiler_pipeline.rust_c",
+        description="Safe Rust 2021 to standalone C++17 with checked/wrapping/exact-width runtime and rustc differential gate.",
+    ),
 )
 
 _BY_PAIR: dict[tuple[str, str], CompilerRoute] = {

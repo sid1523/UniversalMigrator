@@ -30,6 +30,8 @@ _COMMAND_MODULES = {
     'ts-python': 'compiler_pipeline.ts_python.cli',
     'csharp-java': 'compiler_pipeline.csharp_java.cli',
     'c-rust': 'compiler_pipeline.c_rust.cli',
+    'rust-c': 'compiler_pipeline.rust_c.cli',
+    'rust-cpp': 'compiler_pipeline.rust_c.cli_cpp',
     'analyze': 'compiler_pipeline.cli',
     'verify-ir': 'compiler_pipeline.lir_cli',
     'native': 'compiler_pipeline.native.native_cli',

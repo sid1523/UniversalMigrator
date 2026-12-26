@@ -314,6 +314,50 @@ SCHEMAS: dict[str, dict] = {
             "proof": {"type": "boolean"},
         },
     },
+    "rust-c-v1": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "rust-c-v1",
+        "type": "object",
+        "required": [
+            "schema", "status", "source_language", "target_language",
+            "frontend", "files", "traps", "errors", "proof",
+        ],
+        "properties": {
+            "schema": {"type": "string", "const": "rust-c-v1"},
+            "status": {"type": "string"},
+            "source_language": {"type": "string", "const": "rust"},
+            "target_language": {"type": "string", "const": "c"},
+            "frontend": {"type": "string"},
+            "files": {"type": "array"},
+            "traps": {"type": "object"},
+            "errors": {"type": "array"},
+            "counts": {"type": "object"},
+            "comparison": {"type": "object"},
+            "proof": {"type": "boolean"},
+        },
+    },
+    "rust-cpp-v1": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "rust-cpp-v1",
+        "type": "object",
+        "required": [
+            "schema", "status", "source_language", "target_language",
+            "frontend", "files", "traps", "errors", "proof",
+        ],
+        "properties": {
+            "schema": {"type": "string", "const": "rust-cpp-v1"},
+            "status": {"type": "string"},
+            "source_language": {"type": "string", "const": "rust"},
+            "target_language": {"type": "string", "const": "cpp"},
+            "frontend": {"type": "string"},
+            "files": {"type": "array"},
+            "traps": {"type": "object"},
+            "errors": {"type": "array"},
+            "counts": {"type": "object"},
+            "comparison": {"type": "object"},
+            "proof": {"type": "boolean"},
+        },
+    },
 }
 
 _PY_TYPES = {
