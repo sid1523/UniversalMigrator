@@ -64,7 +64,7 @@ class InclusionTests(unittest.TestCase):
 class EGraphTests(unittest.TestCase):
     def test_hashconsing_and_cascaded_congruence_repair(self):
         from compiler_pipeline.egraph import EGraph, Node
-        import semantic_core as core
+        import compiler_pipeline.native.semantic_core as core
 
         u = core.IntegerType(32, False)
         graph = EGraph(core.Expr('parameter', u, value='x'))
@@ -84,7 +84,7 @@ class EGraphTests(unittest.TestCase):
 
     @unittest.skipUnless(find_z3_library(),'Z3 unavailable')
     def test_congruence_and_solver_gate(self):
-        import semantic_core as core
+        import compiler_pipeline.native.semantic_core as core
         from compiler_pipeline.rewrite import optimize
         u=core.IntegerType(32,False)
         x=core.Expr('parameter',u,value='x'); zero=core.Expr('literal',u,value=0)

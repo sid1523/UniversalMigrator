@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-import semantic_core as core
+import compiler_pipeline.native.semantic_core as core
 
 from .lir import (
     SCALAR_KINDS, _CMP_ALIASES, _BINOP_ALIASES, is_signed_int, scalar_type, ptr_type, ref_type,

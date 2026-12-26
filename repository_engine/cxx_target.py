@@ -11,10 +11,10 @@ import re
 import shlex
 import sys
 
-from cxx_port import C_STANDARDS, UnitOptions, project_definitions, render_cxx_units
-from build_context import load as compile_context
-from frontend import Unsupported
-from migration_io import json_bytes, write_new_directory
+from compiler_pipeline.native.cxx_port import C_STANDARDS, UnitOptions, project_definitions, render_cxx_units
+from compiler_pipeline.native.build_context import load as compile_context
+from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.io import json_bytes, write_new_directory
 from .cmake_evidence import attach
 from .inventory import Limits, inventory, read_manifest
 from .model import Graph

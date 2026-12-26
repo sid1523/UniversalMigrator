@@ -1,6 +1,6 @@
 """Independent interpreter certificates: loops, recursion, cross-language and traps."""
 import copy,sys
-from verify_program import certify,verify,Unsupported,HI
+from compiler_pipeline.native.verify_program import certify,verify,Unsupported,HI
 P='''def sum_to(n: int) -> int:
     s = 0
     i = 0

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 import os, stat, hashlib
-from migration_io import is_linked, parse_manifest, read_regular as read_regular
+from universal_migrator.io import is_linked, parse_manifest, read_regular as read_regular
 
 LANG = {'.c':'c','.h':'c-header','.C':'cpp','.cc':'cpp','.cpp':'cpp','.cxx':'cpp',
         '.hpp':'cpp-header','.hh':'cpp-header','.hxx':'cpp-header','.rs':'rust',

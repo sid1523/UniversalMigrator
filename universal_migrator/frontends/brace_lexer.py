@@ -1,6 +1,6 @@
 """Tokens and source preprocessing for C, C++, Java and Rust."""
 import re
-from frontend import Token, Unsupported
+from universal_migrator.legacy.frontend import Token, Unsupported
 
 
 LEX=re.compile(r'''[ \t]+|[A-Za-z_][A-Za-z_0-9]*|(?:[0-9]+\.(?!\.)[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+|[0-9]+|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)'|==|!=|<=|>=|&&|\|\||->|::|[+*/%<>=!.,:;(){}\[\]&?@#^|~-]''')

@@ -3,7 +3,7 @@ import ast
 from copy import deepcopy
 import re
 
-from frontend import Unsupported
+from universal_migrator.legacy.frontend import Unsupported
 
 
 def _plain_function(node):

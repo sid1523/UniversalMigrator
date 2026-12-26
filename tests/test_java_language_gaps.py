@@ -2,7 +2,7 @@
 import contextlib
 import io
 
-from java_objects import JavaParser, translate_java_objects
+from compiler_pipeline.native.java_objects import JavaParser, translate_java_objects
 
 
 SOURCE = '''public class Main {

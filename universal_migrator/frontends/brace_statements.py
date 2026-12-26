@@ -1,5 +1,5 @@
 """Statements and loops in the portable brace-language grammar."""
-from frontend import Unsupported
+from universal_migrator.legacy.frontend import Unsupported
 from universal_migrator.frontends.python import (
     native_array_copy, native_array_fill, native_array_foreach, native_array_update, string, with_loop_update,
 )

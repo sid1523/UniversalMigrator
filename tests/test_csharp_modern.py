@@ -4,8 +4,8 @@ import contextlib
 import io
 import unittest
 
-from csharp import lex_csharp
-from frontend import Unsupported
+from universal_migrator.frontends.csharp import lex_csharp
+from universal_migrator.legacy.frontend import Unsupported
 from migrator import translate_legacy as translate
 
 

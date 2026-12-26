@@ -11,13 +11,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import flow_project
+from compiler_pipeline.native import flow_project
 from compiler_pipeline.managed_frontend import jdk_launcher
-from frontend import Unsupported
+from universal_migrator.legacy.frontend import Unsupported
 from migrator import translate
-import rust_frontend
+from compiler_pipeline.native import rust_frontend
 from test_migrator import NATIVE_ABI, csharp_sdk_available
-import semantic_core as s
+import compiler_pipeline.native.semantic_core as s
 
 
 JAVA = '''public class Main {
@@ -91,7 +91,7 @@ class Program {
         self.assertEqual(target.stdout.decode().splitlines(), ['2147483648', '3', '3', '44', '5', '7'])
 
     def test_compiled_source_matches_strict_python(self):
-        from dotnet import PROJECT_FILE, PROJECT_TEXT
+        from universal_migrator.bridges.dotnet import PROJECT_FILE, PROJECT_TEXT
 
         source = '''using System;
 class Program {
@@ -216,7 +216,7 @@ class StrictJavaTests(unittest.TestCase):
             }
         }'''
         output = io.StringIO()
-        with patch('java_scalar.Parser', side_effect=AssertionError('unexpected legacy parser')):
+        with patch('compiler_pipeline.native.java_scalar.Parser', side_effect=AssertionError('unexpected legacy parser')):
             generated = translate(source, 'java', 'python')
         with contextlib.redirect_stdout(output):
             exec(compile(generated, '<generated>', 'exec'), {})

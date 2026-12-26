@@ -8,7 +8,7 @@ import sys
 import uuid
 from pathlib import Path
 
-from migration_io import is_linked, json_bytes, write_new_file
+from universal_migrator.io import is_linked, json_bytes, write_new_file
 
 from .inventory import read_manifest
 from .trusted_tools import OutputLimitExceeded, stream

@@ -8,7 +8,7 @@ import ctypes.util
 from importlib.util import find_spec
 from pathlib import Path
 import sys
-import semantic_core as core
+import compiler_pipeline.native.semantic_core as core
 
 
 class UnsupportedModel(ValueError):

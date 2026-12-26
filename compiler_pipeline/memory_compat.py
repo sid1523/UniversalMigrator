@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 from compiler_pipeline.api_inventory import bounded_clang, inventory
 from compiler_pipeline.library import catalog_bindings
-from migration_io import write_new_directory, json_bytes
+from universal_migrator.io import write_new_directory, json_bytes
 
 
 def _system_headers(path, report):
@@ -37,7 +37,7 @@ def generate(path, *, trusted=False, categories=('c_memory',), target_language='
     if target_language not in supported or not categories or set(categories)-supported[target_language]:
         raise ValueError('unsupported catalog compatibility language or category')
     bindings = catalog_bindings('c',target_language,categories)
-    from migration_io import is_linked
+    from universal_migrator.io import is_linked
     path = Path(path)
     if is_linked(path.lstat()) or not path.is_file():
         raise ValueError('expected a regular unlinked input file')
@@ -129,7 +129,7 @@ def generate(path, *, trusted=False, categories=('c_memory',), target_language='
 
 def _rust_forwarders(path, original, changed, body_start, prefix, rows):
     from compiler_pipeline.libc_shims import SIGNATURES, render
-    from semantic_core import _tool
+    from compiler_pipeline.native.semantic_core import _tool
     symbols={row['source'] for row in rows}
     if not symbols <= SIGNATURES.keys():
         raise ValueError('missing Rust ABI contract: '+', '.join(sorted(symbols-SIGNATURES.keys())))

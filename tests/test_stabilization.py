@@ -5,13 +5,13 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from frontend import Unsupported
-from framework_catalog import inventory
-from framework_dynamic_web import lower_dynamic
-from framework_web import lower_web
-from migration_io import parse_manifest, json_bytes
-from portable_regex import compile_fullmatch
-from framework_migration import batch, recognize
+from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.frameworks.catalog import inventory
+from universal_migrator.frameworks.dynamic_web import lower_dynamic
+from universal_migrator.frameworks.web import lower_web
+from universal_migrator.io import parse_manifest, json_bytes
+from universal_migrator.legacy.portable_regex import compile_fullmatch
+from universal_migrator.frameworks.migration import batch, recognize
 
 
 class StabilizationTests(unittest.TestCase):

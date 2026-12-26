@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import sys
 
-from migration_io import json_bytes, write_new_file
+from universal_migrator.io import json_bytes, write_new_file
 from repository_engine.engine import analyze, report as build_repo_report
 from repository_engine.inventory import Limits
 from repository_engine.suite import discover_suite_commands

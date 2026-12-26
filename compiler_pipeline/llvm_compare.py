@@ -8,7 +8,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from migration_io import json_bytes, write_new_file
+from universal_migrator.io import json_bytes, write_new_file
 
 
 SCALAR = frozenset(('add','sub','mul','sdiv','udiv','srem','urem','shl','lshr','ashr','and','or','xor',

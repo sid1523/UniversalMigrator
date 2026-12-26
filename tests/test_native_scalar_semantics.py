@@ -1,9 +1,9 @@
 import itertools, pathlib, shutil, tempfile, unittest
 from dataclasses import replace
 from test_migrator import NATIVE_ABI
-import semantic_core as s
+import compiler_pipeline.native.semantic_core as s
 from compiler_pipeline.native_tools import sanitizer_libraries
-import rust_adapter as rust
+import adapter_catalogs.rust_adapter as rust
 C=s.SemanticProfile('c', abi=NATIVE_ABI); CPP=s.SemanticProfile('cpp', abi=NATIVE_ABI); R=s.SemanticProfile('rust',rust_overflow_checks=True,rust_panic='unwind')
 I=s.IntegerType(32,True)
 NATIVE=bool(shutil.which('clang') and shutil.which('clang++'))
@@ -97,7 +97,7 @@ class NativeScalarSemanticsTests(unittest.TestCase):
             f=rust.extract_scalar_functions(p,['calc'],profile=R,trusted=True)[0];self.assertEqual(f.source_validation,'rustc_type_checked')
     @unittest.skipUnless(NATIVE,'Clang required')
     def test_selected_project(self):
-        import project_migration as project
+        import compiler_pipeline.native.project_migration as project
         with tempfile.TemporaryDirectory() as d:
             root=pathlib.Path(d);(root/'one.c').write_text('unsigned int add(unsigned int x){return x+1;}');(root/'two.cpp').write_text('int choose(int x){return x<0?x+1:x-1;}')
             entries=[{'file':'one.c','functions':['add'],'source_profile':{'language':'c'}},{'file':'two.cpp','functions':['choose'],'source_profile':{'language':'cpp'}}]

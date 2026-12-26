@@ -9,8 +9,8 @@ import subprocess
 import tempfile
 import unittest
 
-import flow_engine
-import semantic_core as core
+from compiler_pipeline.native import flow_engine
+import compiler_pipeline.native.semantic_core as core
 from compiler_pipeline import csharp_scalar_frontend, java_scalar_frontend, lir, mir, pipeline
 
 

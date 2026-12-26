@@ -1,6 +1,6 @@
 """Consolidated framework extension operations and emitters (folded from legacy round modules)."""
-from framework_extended import EXTRA as _EXTRA5, Operation, cs, java, native, rust
-from frontend import Unsupported
+from universal_migrator.frameworks.extended import EXTRA as _EXTRA5, Operation, cs, java, native, rust
+from universal_migrator.legacy.frontend import Unsupported
 from universal_migrator.frameworks.versions import PYTHON_WEB_DEPS, VERSIONS
 
 # --- Round 6 operations ---

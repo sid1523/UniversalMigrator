@@ -5,7 +5,7 @@ import re
 
 from pycparser import c_ast as c, c_parser
 
-from migration_io import read_regular
+from universal_migrator.io import read_regular
 from universal_migrator.uir.artifacts import check_path
 from universal_migrator.uir.frontends.c_preproc import CPreprocessor
 

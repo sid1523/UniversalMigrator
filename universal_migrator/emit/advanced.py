@@ -1,5 +1,5 @@
 """Emit normalized portable object programs."""
-from backend import C_RUNTIME, CSHARP_RUNTIME, JAVA_RUNTIME, PY_RUNTIME, RUST_RUNTIME
+from universal_migrator.legacy.backend import C_RUNTIME, CSHARP_RUNTIME, JAVA_RUNTIME, PY_RUNTIME, RUST_RUNTIME
 from universal_migrator.emit.portable import RichEmit
 from universal_migrator.emit.runtime import C_TEXT_INT, CPP_EXTRA, PY_EXTRA, RUST_EXTRA
 from universal_migrator.ir.object_nodes import V, require

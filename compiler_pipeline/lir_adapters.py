@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-import semantic_core as core
+import compiler_pipeline.native.semantic_core as core
 
 from .lir import (
     LIR_VERSION, _CMP_ALIASES, _BINOP_ALIASES, is_signed_int, scalar_type, ptr_type,
@@ -366,7 +366,7 @@ def from_managed_scalar_ast(
             method, *arguments = children
             owner = next((name for name in ('Math', 'Integer', 'Long') if _is_java_static_member(method, name)), None)
             if owner is not None:
-                from java_integer_ops import BOX_ARITIES, MATH_ARITIES
+                from compiler_pipeline.native.java_integer_ops import BOX_ARITIES, MATH_ARITIES
                 arities = MATH_ARITIES if owner == 'Math' else BOX_ARITIES
                 mname = method.get('name', '')
                 sel = node.get('selected_type', '')

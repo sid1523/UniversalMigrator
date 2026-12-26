@@ -203,7 +203,7 @@ def scan_entries(entries, *, semantic=False, max_files=10000, max_bytes=512000):
                     raise ValueError('in-memory source requires a bounded non-semantic scan')
                 row = scan_bytes(path, language)
             else:
-                from migration_io import is_linked
+                from universal_migrator.io import is_linked
                 if is_linked(path.lstat()) or not path.is_file() or path.stat().st_size > max_bytes:
                     raise ValueError('symlink, missing file, or size limit')
                 row = scan_file(path,language,semantic=semantic)
@@ -245,7 +245,7 @@ def directory_entries(roots):
         root = root.resolve()
         if not root.is_dir(): raise ValueError('missing or invalid scan root: '+str(root))
         def onerror(error): raise error
-        from migration_io import is_linked
+        from universal_migrator.io import is_linked
         for base, dirs, files in os.walk(root,followlinks=False,onerror=onerror):
             dirs[:] = sorted(d for d in dirs if d not in {'.git','node_modules','target','build','__pycache__','.venv'} and not is_linked((Path(base)/d).lstat()))
             for name in sorted(files):

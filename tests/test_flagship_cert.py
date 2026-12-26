@@ -18,7 +18,7 @@ from compiler_pipeline.flagship_cert import (
     sign_manifest,
     verify_certificate,
 )
-from migration_io import json_bytes
+from universal_migrator.io import json_bytes
 from migrator import main as umig_main
 
 try:

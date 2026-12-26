@@ -18,9 +18,9 @@ from fetch import COMMIT, CORPUS, REPOSITORY, archive_path, sha256
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from dotnet import PROJECT_FILE, PROJECT_TEXT
-from project import EXT
-from workspace import SUFFIX
+from universal_migrator.bridges.dotnet import PROJECT_FILE, PROJECT_TEXT
+from universal_migrator.legacy.project import EXT
+from universal_migrator.legacy.workspace import SUFFIX
 
 
 CLI = ROOT / 'migrator.py'

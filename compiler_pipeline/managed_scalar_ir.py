@@ -2,8 +2,8 @@
 
 from subprocess import TimeoutExpired
 
-from frontend import Unsupported
-from java_scalar import ClosedProgram, Value
+from universal_migrator.legacy.frontend import Unsupported
+from compiler_pipeline.native.java_scalar import ClosedProgram, Value
 
 
 _WIDTH = {'boolean': 0, 'int': 32, 'long': 64}

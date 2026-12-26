@@ -10,9 +10,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from frontend import Unsupported
-import proof
-import verify_program
+from universal_migrator.legacy.frontend import Unsupported
+from compiler_pipeline.native import proof
+from compiler_pipeline.native import verify_program
 
 
 EXAMPLES = Path(__file__).resolve().parents[1] / 'examples'

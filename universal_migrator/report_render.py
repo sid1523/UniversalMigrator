@@ -6,7 +6,7 @@ import html
 from pathlib import Path
 import sys
 
-from migration_io import parse_manifest, read_bounded_bytes, write_new_file
+from universal_migrator.io import parse_manifest, read_bounded_bytes, write_new_file
 
 
 def _render_suite_md(data: dict) -> list[str]:

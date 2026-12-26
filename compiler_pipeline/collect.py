@@ -62,7 +62,7 @@ def main(argv=None):
     if a.resume:
         if not a.cache: p.error('--resume requires --cache')
         from compiler_pipeline.corpus_archives import identity
-        from migration_io import load_manifest
+        from universal_migrator.io import load_manifest
         result=load_manifest(a.resume); seen=set()
         for entry in result['entries']:
             name,rev=identity(entry); key=(name.lower(),rev)

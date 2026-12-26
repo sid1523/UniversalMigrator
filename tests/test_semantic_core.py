@@ -8,10 +8,10 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from test_migrator import NATIVE_ABI
-import semantic_core as s
-import c_adapter as c
-import cpp_adapter as cpp
-import rust_adapter as rust
+import compiler_pipeline.native.semantic_core as s
+import adapter_catalogs.c_adapter as c
+import adapter_catalogs.cpp_adapter as cpp
+import adapter_catalogs.rust_adapter as rust
 
 I=s.IntegerType(32,True); U=s.IntegerType(32,False)
 C=s.SemanticProfile('c', abi=NATIVE_ABI); CPP=s.SemanticProfile('cpp', abi=NATIVE_ABI); R=s.SemanticProfile('rust',rust_overflow_checks=True,rust_panic='unwind'); RW=replace(R,rust_overflow_checks=False)
@@ -21,7 +21,7 @@ def exprfn(op='add', typ=I, source=C, bounds=None, sem=None):
     return s.FunctionIR('calc',ps,typ,s.Expr(op,typ,tuple(s.Expr('parameter',typ,value=p.name) for p in ps),semantics=sem),source)
 class SemanticTests(unittest.TestCase):
     def test_catalogs(self):
-        from adapter_runtime import get_adapter
+        from adapter_catalogs.runtime import get_adapter
         for m in (c,cpp,rust):
             self.assertIs(get_adapter(m.LANGUAGE), m._adapter)
             m.validate_catalog(); self.assertEqual(m.capabilities()['semantic_ir_version'],'3.0')
@@ -81,8 +81,8 @@ class SemanticTests(unittest.TestCase):
                          c.migrate_operation('integer.add', rust, arguments, strict=False))
         catalog.assert_called_once_with()
     def test_rust_frontends_keep_cfg_timeout_policies(self):
-        import rust_flow
-        import rust_frontend
+        from compiler_pipeline.native import rust_flow
+        from compiler_pipeline.native import rust_frontend
 
         partial = {'returncode': None, 'stdout': b'target_pointer_width="64"\n', 'stderr': b'', 'timeout': True}
         completed = {'returncode': 0, 'stdout': b'', 'stderr': b'', 'timeout': False}

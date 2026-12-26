@@ -266,10 +266,10 @@ class IRTransformationVerificationTests(unittest.TestCase):
     def test_end_to_end_integrations_and_corrupted_uir_opt_caught(self):
         import compiler_pipeline as cp
         from compiler_pipeline import ownership_rust, pipeline as cpipe
-        from flow_engine import Function, Program, Statement, Value
+        from compiler_pipeline.native.flow_engine import Function, Program, Statement, Value
         import migrator
-        from ownership_flow import Block, Event, analyze as analyze_ownership
-        import semantic_core as core
+        from compiler_pipeline.native.ownership_flow import Block, Event, analyze as analyze_ownership
+        import compiler_pipeline.native.semantic_core as core
         from universal_migrator import doctor, explain, report_render
         from universal_migrator.uir.nodes import Lit, Return, T_I64
 

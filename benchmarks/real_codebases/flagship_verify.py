@@ -16,7 +16,7 @@ from compiler_pipeline.flagship_cert import (
     manifest_from_gate_report,
     sign_manifest,
 )
-from migration_io import json_bytes, write_new_file
+from universal_migrator.io import json_bytes, write_new_file
 
 
 def _load_private_key(path: Path):

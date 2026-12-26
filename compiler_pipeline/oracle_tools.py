@@ -71,7 +71,7 @@ def _commands(root, lang):
     if lang == "csharp":
         if csc := _framework_csc():
             return "prog.cs", [*csc, "-nologo", "-langversion:latest", f"-out:{exe}", "prog.cs"], 60, [binary]
-        from dotnet import PROJECT_FILE, PROJECT_TEXT
+        from universal_migrator.bridges.dotnet import PROJECT_FILE, PROJECT_TEXT
         (root / PROJECT_FILE).write_text(PROJECT_TEXT, encoding="utf-8")
         return ("Program.cs", ["dotnet", "build", PROJECT_FILE, "--nologo", "-o", "out", "-p:NuGetAudit=false"],
                 90, ["dotnet", "out/UniversalMigrator.dll"])

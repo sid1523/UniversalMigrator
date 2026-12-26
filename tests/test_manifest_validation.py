@@ -9,12 +9,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import discover
-from frontend import Unsupported
-from migration_io import parse_manifest, read_bounded_bytes, read_regular, write_new_file
-from project import migrate_project
-from proof import domains_checked
-from workspace import migrate_workspace, migrate_workspace_data
+from universal_migrator.legacy import discover
+from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.io import parse_manifest, read_bounded_bytes, read_regular, write_new_file
+from universal_migrator.legacy.project import migrate_project
+from compiler_pipeline.native.proof import domains_checked
+from universal_migrator.legacy.workspace import migrate_workspace, migrate_workspace_data
 
 
 class MappingValidationTests(unittest.TestCase):
@@ -45,7 +45,7 @@ class MappingValidationTests(unittest.TestCase):
             path.write_bytes(b'abc')
             old = path.lstat()
             self.assertEqual(read_bounded_bytes(path, 3), b'abc')
-            with patch('migration_io.os.open') as opened:
+            with patch('universal_migrator.io.os.open') as opened:
                 with self.assertRaisesRegex(Unsupported, 'size bound'):
                     read_bounded_bytes(path, 2)
                 opened.assert_not_called()
@@ -132,7 +132,7 @@ class ProjectOutputTests(unittest.TestCase):
                 raise OSError('simulated write failure')
             write_new_file(path, data)
 
-        with patch('migration_io.write_new_file', side_effect=write):
+        with patch('universal_migrator.io.write_new_file', side_effect=write):
             with self.assertRaisesRegex(OSError, 'simulated write failure'):
                 migrate_project(self.manifest, new_output, 'csharp')
         self.assertFalse(new_output.exists())

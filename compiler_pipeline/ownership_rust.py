@@ -3,7 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from semantic_core import _run, _tool
+from compiler_pipeline.native.semantic_core import _run, _tool
 
 
 def _classify_single_owner(events):

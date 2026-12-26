@@ -10,11 +10,11 @@ import unittest
 from pathlib import Path
 from migrator import LANGS, translate_legacy, Unsupported
 from test_migrator import available, execute, execute_many
-from portable_regex import compile_fullmatch
-from rich import translate_modules
-from discover import migrate_discovered
-from semantic_core import SemanticError
-from ownership_extract import extract
+from universal_migrator.legacy.portable_regex import compile_fullmatch
+from universal_migrator.portable import translate_modules
+from universal_migrator.legacy.discover import migrate_discovered
+from compiler_pipeline.native.semantic_core import SemanticError
+from compiler_pipeline.native.ownership_extract import extract
 
 JSON_SOURCE = '''from json import loads as parse, dumps
 s = " [1, -2, -9223372036854775808, 9223372036854775807, -0] "

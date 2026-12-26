@@ -6,7 +6,7 @@ SSA def-use worklist chaotic iteration with threshold widening.
 from bisect import bisect_left, bisect_right
 from collections import defaultdict, deque
 from compiler_pipeline.mir import validate
-import semantic_core as core
+import compiler_pipeline.native.semantic_core as core
 from universal_migrator.graph import reverse_postorder
 
 

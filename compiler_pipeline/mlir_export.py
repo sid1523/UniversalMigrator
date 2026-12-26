@@ -3,7 +3,7 @@ No proof of equivalence; requires mlir-opt for real verification/conversion.
 """
 import shutil
 import subprocess
-import semantic_core as core
+import compiler_pipeline.native.semantic_core as core
 from compiler_pipeline.mir import summarize
 from compiler_pipeline.intervals import analyze as analyze_intervals, type_bounds
 

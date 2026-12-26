@@ -9,8 +9,8 @@ import pathlib
 import sys
 from typing import Any
 
-from frontend import Unsupported
-from migration_io import is_linked, json_bytes, parse_manifest, read_bounded_bytes
+from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.io import is_linked, json_bytes, parse_manifest, read_bounded_bytes
 from universal_migrator.uir.artifacts import check_path, publish, reserve
 from universal_migrator.uir.check import check_target
 from universal_migrator.uir.discovery import jdk_key

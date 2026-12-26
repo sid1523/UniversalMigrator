@@ -8,7 +8,7 @@ import stat
 import sys
 import zipfile
 from compiler_pipeline.corpus_archives import identity, sha256
-from migration_io import write_new_directory, json_bytes, load_manifest
+from universal_migrator.io import write_new_directory, json_bytes, load_manifest
 from .engine import analyze, report
 
 

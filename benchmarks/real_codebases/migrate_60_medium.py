@@ -30,7 +30,7 @@ from universal_migrator.uir.pipeline import (
     _repo_include_dirs,
     migrate_file_to_uir_result,
 )
-from migration_io import is_linked, write_new_file
+from universal_migrator.io import is_linked, write_new_file
 
 MANIFESTS = (
     HERE / "c-medium.json",

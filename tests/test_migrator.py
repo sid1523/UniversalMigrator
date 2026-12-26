@@ -6,9 +6,9 @@ from functools import lru_cache
 from pathlib import Path
 from compiler_pipeline.managed_frontend import jdk_launcher
 from compiler_pipeline.native_tools import msvc_rust_env, rust_linker_available
-from dotnet import PROJECT_FILE, PROJECT_TEXT
+from universal_migrator.bridges.dotnet import PROJECT_FILE, PROJECT_TEXT
 from migrator import translate_legacy as translate, LANGS, Unsupported
-from migration_io import json_bytes, write_new_file
+from universal_migrator.io import json_bytes, write_new_file
 
 _EXEC_CACHE: dict[tuple[str, str], str] = {}
 _EXEC_CACHE_LOCK = threading.Lock()

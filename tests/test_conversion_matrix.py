@@ -8,7 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from frontend import Unsupported
+from universal_migrator.legacy.frontend import Unsupported
 from migrator import LANGS, translate_legacy as translate
 from test_migrator import available, execute
 

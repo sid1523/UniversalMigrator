@@ -5,7 +5,7 @@ Translation uses the shared typed IR and emitter.
 """
 import re
 
-from frontend import Unsupported
+from universal_migrator.legacy.frontend import Unsupported
 from universal_migrator.emit.portable import RichEmit
 from universal_migrator.frontends import csharp_expressions, csharp_statements
 from universal_migrator.frontends.csharp_grammar import _KEYWORDS, _LocalScope, _TYPES
@@ -296,7 +296,7 @@ def translate_csharp(source, target, *, optimize_ir=True):
     parsed = CSharpParser(source).program()
     ir = TypedIR({'entry': parsed}, 'entry')
     if optimize_ir:
-        from optimizer import optimize_typed
+        from universal_migrator.legacy.optimizer import optimize_typed
         optimize_typed(ir)
     if target not in ('python', 'c', 'cpp', 'java', 'rust', 'csharp'):
         raise Unsupported('unknown target language: ' + target)

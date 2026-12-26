@@ -14,7 +14,7 @@ import hashlib
 import json
 from typing import Any
 
-import semantic_core as core
+import compiler_pipeline.native.semantic_core as core
 from universal_migrator.graph import dominator_tree
 
 

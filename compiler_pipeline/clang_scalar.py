@@ -39,7 +39,7 @@ def clang_extract(path, profile: SemanticProfile, function_names, *, bounds=None
     ABI is checked against compiler predefined macros. No compile DB replay."""
     if not trusted: raise SemanticError('TRUST_REQUIRED','compiler execution requires trusted project input')
     if profile.language not in ('c','cpp'): raise SemanticError('FRONTEND_UNSUPPORTED',profile.language)
-    from migration_io import read_bounded_bytes
+    from universal_migrator.io import read_bounded_bytes
     raw_path=Path(path)
     data=read_bounded_bytes(raw_path, 4*1024*1024, reject_links=True, error_cls=lambda m: SemanticError('SOURCE_UNSUPPORTED', m))
     path=raw_path.resolve(); names=list(function_names); bounds=bounds or {}

@@ -1,6 +1,6 @@
 """Tuple IR constructors for portable object lowering."""
-from frontend import Unsupported
-from exception_contract import TAGS as EXCEPTION_TAGS
+from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.legacy.exception_contract import TAGS as EXCEPTION_TAGS
 
 
 EXCEPTION_NAMES = set(EXCEPTION_TAGS)

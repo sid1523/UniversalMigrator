@@ -155,7 +155,7 @@ def plan_target(graph, target, target_language=None):
 
 def iter_plans(graph, target_language=None, *, target=None, max_memberships=1000000, summary_only=False):
     """Stream plans, optionally omitting presentation data for schedule and impact."""
-    from framework_catalog import _match as framework_matches
+    from universal_migrator.frameworks.catalog import _match as framework_matches
 
     nodes = graph.nodes
     closures = target_closures(graph, target=target, max_memberships=max_memberships)

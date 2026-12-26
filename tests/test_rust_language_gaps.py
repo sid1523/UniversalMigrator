@@ -4,10 +4,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from brace import lex
+from universal_migrator.frontends.brace import lex
 from compiler_pipeline.native_tools import rust_linker_available
 from migrator import translate_legacy as translate
-from rich import string
+from universal_migrator.frontends.python import string
 
 
 class RustLanguageGapTests(unittest.TestCase):

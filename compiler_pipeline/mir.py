@@ -8,7 +8,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from graphlib import CycleError, TopologicalSorter
 from itertools import compress
-import semantic_core as core
+import compiler_pipeline.native.semantic_core as core
 from universal_migrator.graph import (
     cyclic_components,
     dominator_sets,

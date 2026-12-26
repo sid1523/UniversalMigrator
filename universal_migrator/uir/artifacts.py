@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unicodedata
 
-from migration_io import is_linked
+from universal_migrator.io import is_linked
 
 
 def _system_link(path: Path, info: os.stat_result) -> bool:

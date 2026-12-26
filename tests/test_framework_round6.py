@@ -10,9 +10,9 @@ import tempfile
 import unittest
 import zlib
 from pathlib import Path
-from frontend import Unsupported
+from universal_migrator.legacy.frontend import Unsupported
 from universal_migrator.frameworks.registry import EXTRA6, EMITTERS6
-from framework_migration import OPERATIONS, lower
+from universal_migrator.frameworks.migration import OPERATIONS, lower
 from test_framework_migration import available, pkg, pyfunction
 from test_framework_round5 import gen, native, sqlite_api
 
@@ -113,9 +113,9 @@ class FrameworkRound6Tests(unittest.TestCase):
             finally:self.assertEqual(api.sqlite3_close(db),0)
 
     def test_bounded_inputs(self):
-        from framework_migration import batch, main
-        from framework_catalog import inventory
-        from migration_io import read_bounded_text
+        from universal_migrator.frameworks.migration import batch, main
+        from universal_migrator.frameworks.catalog import inventory
+        from universal_migrator.io import read_bounded_text
         from contextlib import redirect_stderr
         from io import StringIO
         with tempfile.TemporaryDirectory() as td:

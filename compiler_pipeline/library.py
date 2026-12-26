@@ -5,7 +5,7 @@ from functools import lru_cache
 from copy import deepcopy
 from universal_migrator.stdlib_registry import render_template, template_fields
 from adapter_catalogs.preconditions import RULES
-import semantic_core as core
+import compiler_pipeline.native.semantic_core as core
 
 
 _CATALOG_CACHE: dict[str, dict[str, dict]] = {}

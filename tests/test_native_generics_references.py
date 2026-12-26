@@ -5,8 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 from migrator import translate_legacy as translate,LANGS,Unsupported
 from test_migrator import execute,available, report_path, save_test_report
 TEST_LANGS=LANGS
-from discover import discover,migrate_discovered
-from project import EXT
+from universal_migrator.legacy.discover import discover,migrate_discovered
+from universal_migrator.legacy.project import EXT
 HEAD='#include <stdint.h>\n#include <inttypes.h>\n#include <stdio.h>\n'
 CPP=HEAD+'''template<typename T> T choose(bool b,T x,T y) {if(b){return x;}else{return y;}}
 template<class T> T identity(T x) {return x;}

@@ -57,7 +57,7 @@ def bounded_clang(command, *, cwd, timeout):
 
 
 def _dep_paths(depfile, root):
-    from migration_io import read_bounded_bytes
+    from universal_migrator.io import read_bounded_bytes
     text = read_bounded_bytes(depfile, 1024 * 1024, error_cls=ValueError).decode('utf-8').replace('\r\n','\n').replace('\\\n',' ')
     prefix, sep, dependencies = text.partition(':')
     if prefix.strip() != 'inventory' or not sep:
@@ -70,7 +70,7 @@ def _dep_paths(depfile, root):
 def inventory(path, language, *, trusted=False, include_dirs=(), defines=(), timeout=30):
     if not trusted or language not in ('c', 'cpp'):
         raise ValueError('trusted C/C++ source required')
-    from migration_io import read_bounded_bytes
+    from universal_migrator.io import read_bounded_bytes
     raw_path = Path(path)
     data = read_bounded_bytes(raw_path, 4 * 1024 * 1024, reject_links=True, error_cls=ValueError)
     path = raw_path.resolve()

@@ -1,9 +1,9 @@
 """Regression tests for lexer and expression grammar boundaries."""
 import unittest
 
-from brace import BraceParser
-from frontend import Parser, Unsupported, lex as basic_lex
-from rich import RichParser, lex as rich_lex
+from universal_migrator.frontends.brace import BraceParser
+from universal_migrator.legacy.frontend import Parser, Unsupported, lex as basic_lex
+from universal_migrator.frontends.python import RichParser, lex as rich_lex
 
 
 class GrammarRegressionTests(unittest.TestCase):

@@ -20,7 +20,7 @@ from compiler_pipeline.lir import (
     render_lir_text,
     validate_lir_module,
 )
-from migration_io import json_bytes, parse_manifest, read_bounded_bytes, write_new_directory, write_new_file
+from universal_migrator.io import json_bytes, parse_manifest, read_bounded_bytes, write_new_directory, write_new_file
 
 _MAX_INPUT_BYTES = 16 * 1024 * 1024
 _LANGS = ('python', 'c', 'cpp', 'java', 'rust', 'csharp', 'javascript', 'typescript')

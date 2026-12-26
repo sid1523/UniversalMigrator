@@ -20,7 +20,7 @@ import time
 from xml.sax.saxutils import quoteattr
 import zipfile
 
-from migration_io import is_linked
+from universal_migrator.io import is_linked
 
 HERE = Path(__file__).resolve().parent
 _PACKAGES = ("api", "code", "comp", "file", "main", "parser", "tree", "util")

@@ -6,16 +6,16 @@ import sys
 import tempfile
 import unittest
 
-import build_context
+from compiler_pipeline.native import build_context
 from compiler_pipeline import mlir_export, mixed, smt
 from compiler_pipeline.points_to import solve
-from discover import discover, migrate_discovered
-import flow_engine as flow
-from framework_migration import OPERATIONS, recognize
-from java_scalar import translate
-from migration_io import write_new_directory
-import pyo3_backend
-import semantic_core as core
+from universal_migrator.legacy.discover import discover, migrate_discovered
+import compiler_pipeline.native.flow_engine as flow
+from universal_migrator.frameworks.migration import OPERATIONS, recognize
+from compiler_pipeline.native.java_scalar import translate
+from universal_migrator.io import write_new_directory
+from universal_migrator.bridges import pyo3_backend
+import compiler_pipeline.native.semantic_core as core
 
 
 class RoadmapRegressions(unittest.TestCase):

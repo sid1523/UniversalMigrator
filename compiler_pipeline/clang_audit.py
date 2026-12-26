@@ -6,7 +6,7 @@ from pathlib import Path
 import json
 import subprocess
 import shutil
-from ownership_flow import Block, Event, analyze
+from compiler_pipeline.native.ownership_flow import Block, Event, analyze
 
 
 def children(node):

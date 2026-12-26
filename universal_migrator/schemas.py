@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import sys
 
-from migration_io import parse_manifest, read_bounded_bytes
+from universal_migrator.io import parse_manifest, read_bounded_bytes
 
 SCHEMAS: dict[str, dict] = {
     "doctor-report-v1": {

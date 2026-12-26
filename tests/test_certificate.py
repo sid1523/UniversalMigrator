@@ -5,9 +5,9 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from compiler_pipeline.certificate import sign, verify
-from migration_io import json_bytes
+from universal_migrator.io import json_bytes
 from migrator import main
-from verify_program import main as proof_main
+from compiler_pipeline.native.verify_program import main as proof_main
 
 try:
     from cryptography.hazmat.primitives import serialization

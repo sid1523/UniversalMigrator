@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-from migration_io import json_bytes, write_new_directory
+from universal_migrator.io import json_bytes, write_new_directory
 
 
 def main(argv=None):
@@ -67,8 +67,8 @@ def main(argv=None):
                 from compiler_pipeline.clang_audit import audit
                 report = audit(args.source,args.language,args.functions,trusted=True)
             else:
-                import flow_engine
-                import semantic_core as core
+                from compiler_pipeline.native import flow_engine
+                import compiler_pipeline.native.semantic_core as core
                 profile=core.SemanticProfile(args.language,signed_wrap=args.signed_wrap)
                 program=flow_engine.Program(flow_engine.extract(args.source,profile,args.functions,trusted=True))
                 if args.mode == 'llvm-export':

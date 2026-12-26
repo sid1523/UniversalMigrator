@@ -1,6 +1,6 @@
 """Type and specialize portable objects and functions."""
 from collections import deque
-from frontend import Unsupported
+from universal_migrator.legacy.frontend import Unsupported
 from universal_migrator.frontends.python import TYPES, lowercase_boolean
 from universal_migrator.ir.portable import TypedIR
 from universal_migrator.ir.object_nodes import EXCEPTION_NAMES, L, V, require

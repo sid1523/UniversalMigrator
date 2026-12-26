@@ -172,8 +172,8 @@ all remaining expression operands and effects are skipped after a raise.
 from universal_migrator.emit.advanced import AdvancedEmit
 from universal_migrator.ir.object_nodes import L, V
 from universal_migrator.ir.object_normalization import Normalize
-from frontend import Unsupported
-from exception_contract import NAMES
+from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.legacy.exception_contract import NAMES
 
 PENDING=('exc_pending',)
 CLEAR=('unary','not','bool',PENDING)

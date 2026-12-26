@@ -88,7 +88,7 @@ class Pass3(unittest.TestCase):
     @unittest.skipUnless(shutil.which('clang') and shutil.which('clang++'),'Clang required')
     def test_auto_handoff_actual_multifile_migration(self):
         from compiler_pipeline.api_inventory import inventory
-        from flow_project import migrate
+        from compiler_pipeline.native.flow_project import migrate
         self.put('CMakeLists.txt','add_library(a STATIC a.c b.c)'); a=self.put('a.c','unsigned inc(unsigned x){return x+1;}'); b=self.put('b.c','unsigned inc(unsigned); unsigned calc(unsigned x){return inc(x);}')
         self.put('unrelated.c','this is invalid'); self.put('compile_commands.json',json.dumps([{'directory':str(self.root),'file':p.name,'arguments':['clang','-std=c17','-c',p.name]} for p in (a,b)]))
         g=analyze(self.root); attach(g,self.root,inventory(a,'c',trusted=True));

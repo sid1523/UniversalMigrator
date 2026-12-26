@@ -5,7 +5,7 @@ import hashlib
 from pathlib import Path
 from typing import Mapping
 
-from migration_io import json_bytes, write_new_directory
+from universal_migrator.io import json_bytes, write_new_directory
 from universal_migrator.uir.artifacts import check_path
 
 TRAP_EXIT_CODE = 70

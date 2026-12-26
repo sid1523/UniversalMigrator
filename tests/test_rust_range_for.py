@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from compiler_pipeline.managed_frontend import jdk_launcher
-from frontend import Unsupported
+from universal_migrator.legacy.frontend import Unsupported
 from migrator import translate_legacy as translate
 
 

@@ -2,7 +2,7 @@
 from compiler_pipeline.intervals import analyze as analyze_intervals, type_bounds
 from compiler_pipeline.mir import summarize
 from compiler_pipeline.mlir_export import _eval_bounds, _may_trap, _refine_bounds, check_operation
-import semantic_core as core
+import compiler_pipeline.native.semantic_core as core
 
 
 def export(program, *, use_intervals=True):

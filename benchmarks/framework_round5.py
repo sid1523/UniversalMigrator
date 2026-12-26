@@ -9,19 +9,19 @@ import sys
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tests'))
 sys.path.insert(0,str(ROOT))
-from framework_catalog import LIBRARIES
-from framework_migration import OPERATIONS,TYPES
-from framework_web import WEB,lower_web,_NATIVE_FILES
-from framework_dynamic_web import lower_dynamic
+from universal_migrator.frameworks.catalog import LIBRARIES
+from universal_migrator.frameworks.migration import OPERATIONS,TYPES
+from universal_migrator.frameworks.web import WEB,lower_web,_NATIVE_FILES
+from universal_migrator.frameworks.dynamic_web import lower_dynamic
 from test_framework_migration import SOURCE
 from test_framework_round5 import DYNAMIC
 
 RUN='''import json,sys,hashlib
-from frontend import Unsupported
-from framework_migration import lower
-from framework_web import lower_web
+from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.frameworks.migration import lower
+from universal_migrator.frameworks.web import lower_web
 try:
- from framework_dynamic_web import lower_dynamic
+ from universal_migrator.frameworks.dynamic_web import lower_dynamic
 except ImportError:
  lower_dynamic=None
 out=[]

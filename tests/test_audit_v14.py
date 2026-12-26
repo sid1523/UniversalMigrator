@@ -12,10 +12,10 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-import java_scalar
-from frontend import Unsupported
+from compiler_pipeline.native import java_scalar
+from universal_migrator.legacy.frontend import Unsupported
 from test_migrator import NATIVE_ABI
-import semantic_core as core
+import compiler_pipeline.native.semantic_core as core
 from compiler_pipeline import corpus, mir, mixed, collect
 from compiler_pipeline.api_inventory import inventory
 from compiler_pipeline.corpus_archives import archive_entries, sha256
@@ -36,7 +36,8 @@ class AuditPortable(unittest.TestCase):
 
     def test_a02_hash_seeds(self):
         script='''from itertools import permutations
-import json, ownership_flow as o
+import json
+import compiler_pipeline.native.ownership_flow as o
 reports = []
 for order in permutations(('read', 'free', 'keep')):
     blocks = [o.Block('entry', (o.Event('alloc', 'p', site='A', family='malloc'),), order),
@@ -247,7 +248,7 @@ class AuditCompiler(unittest.TestCase):
             _,r=mixed.automatic(p,trusted=True);self.assertEqual(set(r['selected']),{'z','a'})
 
     def test_mir_derivation(self):
-        import flow_engine
+        from compiler_pipeline.native import flow_engine
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'x.c';p.write_text('unsigned f(void){unsigned y=1;y=2;return y;}')
             fn=flow_engine.extract(p,core.SemanticProfile('c', abi=NATIVE_ABI),['f'],trusted=True)[0]

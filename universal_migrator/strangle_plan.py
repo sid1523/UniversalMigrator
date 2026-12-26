@@ -6,7 +6,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from migration_io import json_bytes, write_new_file
+from universal_migrator.io import json_bytes, write_new_file
 from repository_engine.engine import analyze
 from repository_engine.inventory import Limits
 from repository_engine.schedule import schedule

@@ -2,8 +2,8 @@
 import contextlib
 import io
 
-from csharp import translate_csharp
-from frontend import Unsupported
+from universal_migrator.frontends.csharp import translate_csharp
+from universal_migrator.legacy.frontend import Unsupported
 
 
 SOURCE = '''using System;

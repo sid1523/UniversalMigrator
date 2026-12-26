@@ -16,7 +16,7 @@ sys.path.insert(0,str(ROOT))
 from repository_engine.engine import analyze, report
 from repository_engine.cache import PersistentParseCache
 from repository_engine.impact import compare
-from migration_io import json_bytes, write_new_directory
+from universal_migrator.io import json_bytes, write_new_directory
 
 
 def performance(root,n):

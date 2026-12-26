@@ -36,7 +36,7 @@ jobs:
             work=$(mktemp -d)
             export HOME="$work"
             mkdir "$work/src" "$work/dist"
-            cp -R *.py pyproject.toml README.md LICENSE adapter_catalogs compiler_pipeline repository_engine universal_migrator "$work/src"
+            cp -R migrator.py pyproject.toml README.md LICENSE adapter_catalogs compiler_pipeline repository_engine universal_migrator "$work/src"
             cd "$work"
             python -m pip wheel --no-index --no-build-isolation --no-deps -w "$work/dist" ./src
             python -m venv "$work/venv"
@@ -149,7 +149,7 @@ jobs:
           python ci/uir_matrix.py --require-all -o ci-results/windows-uir-matrix.json
           $work = Join-Path $env:TEMP ("umig-wheel-" + [guid]::NewGuid().ToString("N"))
           New-Item -ItemType Directory -Force "$work\src", "$work\dist" | Out-Null
-          Copy-Item -Recurse *.py, pyproject.toml, README.md, LICENSE, adapter_catalogs, compiler_pipeline, repository_engine, universal_migrator "$work\src"
+          Copy-Item -Recurse migrator.py, pyproject.toml, README.md, LICENSE, adapter_catalogs, compiler_pipeline, repository_engine, universal_migrator "$work\src"
           Push-Location $work
           try {
             python -m pip wheel --no-index --no-build-isolation --no-deps -w "$work\dist" .\src
@@ -181,7 +181,7 @@ jobs:
           python ci/uir_matrix.py --require-all -o ci-results/macos-uir-matrix.json
           work=$(mktemp -d)
           mkdir -p "$work/src" "$work/dist"
-          cp -R *.py pyproject.toml README.md LICENSE adapter_catalogs compiler_pipeline repository_engine universal_migrator "$work/src"
+          cp -R migrator.py pyproject.toml README.md LICENSE adapter_catalogs compiler_pipeline repository_engine universal_migrator "$work/src"
           cd "$work"
           python -m pip wheel --no-index --no-build-isolation --no-deps -w "$work/dist" ./src
           python -m venv "$work/venv"

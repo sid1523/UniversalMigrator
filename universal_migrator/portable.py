@@ -1,7 +1,7 @@
 """Multi-module portable Python translation entrypoint."""
 import re
 
-from frontend import Unsupported
+from universal_migrator.legacy.frontend import Unsupported
 from universal_migrator.emit.portable import RichEmit
 from universal_migrator.frontends.python import RichParser
 from universal_migrator.ir.portable import TypedIR
@@ -46,6 +46,6 @@ def translate_modules(sources, entry, target, *, optimize_ir=True):
         raise Unsupported('unreachable module(s) in explicit project')
     ir = TypedIR(programs, entry)
     if optimize_ir:
-        from optimizer import optimize_typed
+        from universal_migrator.legacy.optimizer import optimize_typed
         optimize_typed(ir)
     return RichEmit(target).render(ir)

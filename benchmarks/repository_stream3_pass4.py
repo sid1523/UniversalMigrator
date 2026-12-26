@@ -14,7 +14,7 @@ from repository_engine.engine import analyze, report
 from repository_engine.java_evidence import collect as java_collect, attach as java_attach
 from repository_engine.ninja_evidence import collect as ninja_collect, attach as ninja_attach
 from repository_engine.jvm_meson import maven_tree, meson_targets
-from migration_io import write_new_directory, json_bytes
+from universal_migrator.io import write_new_directory, json_bytes
 
 
 def put(root,rel,text):

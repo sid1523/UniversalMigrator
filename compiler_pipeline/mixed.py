@@ -12,10 +12,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-import flow_engine as flow
-from migration_io import json_bytes, write_new_directory
+import compiler_pipeline.native.flow_engine as flow
+from universal_migrator.io import json_bytes, write_new_directory
 from compiler_pipeline.scalar_ir import host_abi
-import semantic_core as core
+import compiler_pipeline.native.semantic_core as core
 
 PRIMITIVES = frozenset(('signed char', 'unsigned char', 'short', 'short int',
     'unsigned short', 'unsigned short int', 'int', 'unsigned int', 'long',
@@ -73,7 +73,7 @@ def _generate(unit, names, *, target, allow_constant_macros, layout_cache=None):
         names = ', '.join(n for n,_ in params)
         abi_checks = []
         for spelling, record in interface['records']:
-            from record_layout import compare
+            from compiler_pipeline.native.record_layout import compare
             if not _scalar_spelling(spelling) and spelling != 'struct '+record.name:
                 raise ValueError('unsupported record parameter spelling: '+spelling)
             if record not in layouts:

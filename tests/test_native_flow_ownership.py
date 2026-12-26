@@ -2,7 +2,12 @@ import unittest, tempfile, pathlib, shutil, json
 from unittest.mock import patch
 from compiler_pipeline.native_tools import rust_linker_available
 from test_migrator import NATIVE_ABI
-import semantic_core as s, flow_engine as f, flow_project as p, build_context as b, ffi_bridge as ffi, ownership_flow as o
+import compiler_pipeline.native.semantic_core as s
+import compiler_pipeline.native.flow_engine as f
+import compiler_pipeline.native.flow_project as p
+import compiler_pipeline.native.build_context as b
+import universal_migrator.bridges.ffi_bridge as ffi
+import compiler_pipeline.native.ownership_flow as o
 C=s.SemanticProfile('c', abi=NATIVE_ABI); CPP=s.SemanticProfile('cpp', abi=NATIVE_ABI); R=s.SemanticProfile('rust',rust_overflow_checks=True,rust_panic='unwind')
 NATIVE=bool(shutil.which('clang') and shutil.which('clang++'))
 SRC='''unsigned int inc(unsigned int x){return x+1;}
@@ -110,7 +115,7 @@ class Ownership(unittest.TestCase):
             (root / 'sample.c').write_text('void sample(void) {}', encoding='utf-8')
             manifest, output = root / 'selection.json', root / 'output'
             manifest.write_text(json.dumps({'file': 'sample.c', 'function': 'sample'}), encoding='utf-8')
-            with patch('ownership_extract.extract', side_effect=extract):
+            with patch('compiler_pipeline.native.ownership_extract.extract', side_effect=extract):
                 self.assertEqual(main(['native', 'ownership-source', str(root), str(manifest), str(output),
                                        '--trusted', '--emit-rust']), 0)
             code = (output / 'ownership.rs').read_text(encoding='utf-8')
@@ -128,7 +133,7 @@ class Ownership(unittest.TestCase):
     @unittest.skipUnless(shutil.which('clang') and shutil.which('rustc'), 'Clang and rustc required')
     def test_ownership_source_extracts_and_emits_c_literal_write(self):
         from compiler_pipeline.ownership_rust import emit
-        from ownership_extract import extract
+        from compiler_pipeline.native.ownership_extract import extract
 
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / 'sample.c'
@@ -152,7 +157,7 @@ class Ownership(unittest.TestCase):
 
 class Extensions(unittest.TestCase):
     def test_rust_flow_preview(self):
-        import rust_flow
+        from compiler_pipeline.native import rust_flow
         src='fn inc(x:u32)->u32{x.wrapping_add(1u32)} pub fn calc(mut x:u32)->u32 {let mut n:u32=0u32;while x>0u32 {n=inc(n);x=x.wrapping_sub(1u32);} n}'
         with tempfile.TemporaryDirectory() as d:
             q=pathlib.Path(d)/'s.rs';q.write_text(src);prog=f.Program(rust_flow.extract(q,R,['inc','calc'],allow_uncompiled=True));r=f.lower(prog,C)
@@ -164,12 +169,12 @@ class Extensions(unittest.TestCase):
             self.assertRaises(s.SemanticError,rust_flow.extract,q,R,['calc'],allow_uncompiled=True)
     @unittest.skipUnless(NATIVE,'Clang required')
     def test_native_record_layout(self):
-        import record_layout as l
+        import compiler_pipeline.native.record_layout as l
         schema=l.Record('Packet',(l.Field('tag','u8'),l.Field('values','u32',3),l.Field('weight','f64')))
         r=l.compare(schema,C,CPP,trusted=True);self.assertEqual(r['status'],'LAYOUT_MATCH');self.assertEqual(r['source']['offsets']['values'],4);self.assertIn('#[repr(C)]',l.emit(schema,'rust'))
     @unittest.skipUnless(NATIVE,'Clang required')
     def test_native_atomic_and_float(self):
-        import numeric_atomic as n
+        import compiler_pipeline.native.numeric_atomic as n
         ac=n.AtomicContract(32,'fetch_add','acq_rel',True,True);fc=n.FloatContract(32,'add',finite_operands_and_result=True,gradual_underflow=True,no_observable_fp_environment=True,no_fast_math=True)
         c=n.lower_atomic('bump',ac,C)['code']+n.lower_float('sumf',fc,C)['code']+'\nint main(void){_Atomic(uint32_t) p=4294967295U;return !(bump(&p,2U)==4294967295U && p==1U && sumf(1.5f,2.25f)==3.75f);}'
         cpp=n.lower_atomic('bump',ac,CPP)['code']+n.lower_float('sumf',fc,CPP)['code']+'\nint main(void){std::atomic<std::uint32_t> p(4294967295U);return !(bump(p,2U)==4294967295U && p.load()==1U && sumf(1.5f,2.25f)==3.75f);}'

@@ -14,7 +14,7 @@ from compiler_pipeline.flagship_cert import (
     manifest_from_c_rust_report,
     manifest_from_route_report,
 )
-from migration_io import json_bytes, write_new_directory, write_new_file
+from universal_migrator.io import json_bytes, write_new_directory, write_new_file
 from repository_engine.engine import analyze
 from repository_engine.inventory import Limits
 from universal_migrator.strangle_plan import build_strangle_plan
@@ -199,7 +199,7 @@ def _handle_java_python(ctx: dict) -> dict:
 
 
 def _handle_python_rust(ctx: dict) -> dict:
-    import pyo3_backend
+    from universal_migrator.bridges import pyo3_backend
 
     py_files = [p for p in ctx["main_srcs"] if p.suffix.lower() == ".py"]
     ordered = sorted(py_files, key=lambda p: (p.name == "__init__.py", str(p)))
@@ -327,7 +327,7 @@ def _handle_csharp_python(ctx: dict) -> dict:
             "status": "skipped",
             "reason": "requires --trusted for compiler-backed managed route",
         }
-    import managed_bridge
+    from universal_migrator.bridges import managed_bridge
 
     candidates = [p for p in ctx["main_srcs"] if p.suffix.lower() == ".cs"]
     if len(candidates) != 1:

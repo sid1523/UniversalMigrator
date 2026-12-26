@@ -1,5 +1,5 @@
 """Normalize portable object IR and preserve evaluation order."""
-from frontend import Unsupported
+from universal_migrator.legacy.frontend import Unsupported
 from universal_migrator.ir.object_nodes import L, V
 
 

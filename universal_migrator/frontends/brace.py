@@ -2,7 +2,7 @@
 Int64 and binary64 only; avoids implicitly widening source types.
 """
 import re
-from frontend import Unsupported
+from universal_migrator.legacy.frontend import Unsupported
 from universal_migrator.emit.portable import RichEmit
 from universal_migrator.frontends import brace_expressions, brace_preamble, brace_statements
 from universal_migrator.frontends.brace_grammar import OPS as OPS, T
@@ -204,7 +204,7 @@ class BraceParser(RichParser):
 
 def translate_brace(source,lang,target,*,optimize_ir=True):
     if lang in ('c','cpp'):
-        from workspace import UnitParser
+        from universal_migrator.legacy.workspace import UnitParser
         parsed=UnitParser(source,lang).program()
         if not parsed.has_main:raise Unsupported('missing main')
         if parsed.protos:
@@ -213,6 +213,6 @@ def translate_brace(source,lang,target,*,optimize_ir=True):
         parsed=BraceParser(source,lang).program()
     ir=TypedIR({'entry':parsed},'entry')
     if optimize_ir:
-        from optimizer import optimize_typed
+        from universal_migrator.legacy.optimizer import optimize_typed
         optimize_typed(ir)
     return RichEmit(target).render(ir)

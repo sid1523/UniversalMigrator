@@ -22,16 +22,16 @@ SKIP_DIRS = frozenset({".git", ".venv", "build", "dist", "__pycache__", "benchma
 
 LEGACY_PORTABLE_MAX_LINES = 3535
 LEGACY_PORTABLE_FILES = (
-    "workspace.py",
-    "discover.py",
-    "project.py",
-    "portable_argparse.py",
-    "portable_cli_algorithms.py",
-    "portable_collections.py",
-    "portable_files.py",
-    "portable_inference.py",
-    "portable_library.py",
-    "portable_regex.py",
+    "universal_migrator/legacy/workspace.py",
+    "universal_migrator/legacy/discover.py",
+    "universal_migrator/legacy/project.py",
+    "universal_migrator/legacy/portable_argparse.py",
+    "universal_migrator/legacy/portable_cli_algorithms.py",
+    "universal_migrator/legacy/portable_collections.py",
+    "universal_migrator/legacy/portable_files.py",
+    "universal_migrator/legacy/portable_inference.py",
+    "universal_migrator/legacy/portable_library.py",
+    "universal_migrator/legacy/portable_regex.py",
     "universal_migrator/portable.py",
     "universal_migrator/emit/portable.py",
 )

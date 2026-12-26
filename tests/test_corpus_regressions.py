@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-import discover
+from universal_migrator.legacy import discover
 from test_uir import _run_c_or_cpp, _run_python_code
 from universal_migrator.uir.frontends import parse_to_uir
 from universal_migrator.uir.frontends.c_preproc import CPreprocessor

@@ -11,23 +11,23 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-import build_context
+from compiler_pipeline.native import build_context
 from compiler_pipeline import csharp_scalar_frontend, intervals, library, mir, ownership_rust, ruler
-from cxx_port import VOID_POINTER, project_definitions
-from flow_engine import Function, Statement, Value
-from framework_catalog import FrameworkBudgetError, declarations as fw_declarations, inventory as fw_inventory
-from frontend import Unsupported
-from migration_io import load_manifest
+from compiler_pipeline.native.cxx_port import VOID_POINTER, project_definitions
+from compiler_pipeline.native.flow_engine import Function, Statement, Value
+from universal_migrator.frameworks.catalog import FrameworkBudgetError, declarations as fw_declarations, inventory as fw_inventory
+from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.io import load_manifest
 import migrator
-from optimizer import optimize_typed
-import ownership_flow as oflow
-from pyo3_backend import generate as pyo3_generate
+from universal_migrator.legacy.optimizer import optimize_typed
+import compiler_pipeline.native.ownership_flow as oflow
+from universal_migrator.bridges.pyo3_backend import generate as pyo3_generate
 from repository_engine.engine import analyze as repo_analyze
 from repository_engine.generate import generate_console
 from repository_engine.inventory import role as inv_role
 from repository_engine import suite as repo_suite
-import rust_frontend
-import semantic_core as core
+from compiler_pipeline.native import rust_frontend
+import compiler_pipeline.native.semantic_core as core
 from universal_migrator.emit.portable import RichEmit
 from universal_migrator.frontends.csharp import CSharpParser, translate_csharp
 from universal_migrator.frontends.python import RichParser

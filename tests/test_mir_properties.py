@@ -5,8 +5,8 @@ import unittest
 from unittest.mock import patch
 
 from compiler_pipeline import mir, mixed
-from flow_engine import Function, Statement, Value
-import semantic_core as core
+from compiler_pipeline.native.flow_engine import Function, Statement, Value
+import compiler_pipeline.native.semantic_core as core
 
 
 def three_vertex_graphs():
@@ -33,7 +33,7 @@ def reachable(graph, start):
 
 class MIRProperties(unittest.TestCase):
     def test_lowering_uses_mir_reachability_for_loop_steps(self):
-        from flow_engine import Call, Program, lower
+        from compiler_pipeline.native.flow_engine import Call, Program, lower
 
         typ = core.IntegerType(32, False)
         span = core.Span('source.c', 0, 1)
@@ -51,7 +51,7 @@ class MIRProperties(unittest.TestCase):
         self.assertNotIn('absent', report['code'])
 
     def test_lowering_reuses_validated_cfg_for_loop_ranges(self):
-        from flow_engine import Program, lower
+        from compiler_pipeline.native.flow_engine import Program, lower
 
         typ = core.IntegerType(32, False)
         span = core.Span('source.c', 0, 1)
@@ -68,7 +68,7 @@ class MIRProperties(unittest.TestCase):
         self.assertEqual(report['analysis']['mir'], mir.summarize(program))
 
     def test_mir_version_and_legacy_derivation(self):
-        from flow_engine import Program
+        from compiler_pipeline.native.flow_engine import Program
 
         typ = core.IntegerType(32, False)
         span = core.Span('source.c', 0, 1)
@@ -95,7 +95,7 @@ class MIRProperties(unittest.TestCase):
     def test_a17_mixed_selection_is_closed_and_sccs_are_atomic(self):
         for graph in three_vertex_graphs():
             from pathlib import Path
-            from flow_engine import ClangUnit
+            from compiler_pipeline.native.flow_engine import ClangUnit
 
             path = Path('unused.c').resolve()
             unit = ClangUnit(path, b'', core.SemanticProfile('c'), {'inner': [
@@ -114,8 +114,7 @@ class MIRProperties(unittest.TestCase):
                         raise ValueError('unsupported or unclosed')
                     return {}, {}
 
-                with self.subTest(graph=graph, unsupported=unsupported), patch(
-                    'flow_engine.prepare_clang_unit', return_value=unit
+                with self.subTest(graph=graph, unsupported=unsupported), patch('compiler_pipeline.native.flow_engine.prepare_clang_unit', return_value=unit
                 ), patch.object(mixed, '_generate', side_effect=generate) as generate_candidate:
                     if not expected:
                         with self.assertRaisesRegex(ValueError, 'no eligible'):

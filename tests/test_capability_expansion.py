@@ -3,9 +3,9 @@ import random
 import unittest
 
 from concurrent.futures import ThreadPoolExecutor
-from frontend import Unsupported
+from universal_migrator.legacy.frontend import Unsupported
 from migrator import LANGS, translate, translate_legacy
-from rich import translate_modules
+from universal_migrator.portable import translate_modules
 from test_migrator import available, execute, execute_many
 
 
@@ -243,8 +243,8 @@ class RustIntegerMethodsExpansion(unittest.TestCase):
     def test_model_and_native_target_execution(self):
         import pathlib
         import tempfile
-        import semantic_core as s
-        import rust_frontend as rust
+        import compiler_pipeline.native.semantic_core as s
+        import compiler_pipeline.native.rust_frontend as rust
         profile=s.SemanticProfile('rust',rust_overflow_checks=True,rust_panic='abort')
         methods={
             'complement': ('!x', lambda x: ~x),
@@ -288,8 +288,8 @@ class RustIntegerMethodsExpansion(unittest.TestCase):
 
     def test_invalid_unsigned_method_rejected(self):
         import pathlib
-        import semantic_core as s
-        from rust_frontend import Parser
+        import compiler_pipeline.native.semantic_core as s
+        from compiler_pipeline.native.rust_frontend import Parser
         profile=s.SemanticProfile('rust',rust_overflow_checks=True,rust_panic='abort')
         for expression in ('x.saturating_neg()','x.wrapping_abs()','x.signum()','x.min(1i32)'):
             with self.subTest(expression=expression),self.assertRaises(s.SemanticError):

@@ -12,7 +12,7 @@ from universal_migrator.graph import cyclic_components
 from .engine import iter_plans
 from .impact import restore
 from .inventory import read_manifest
-from migration_io import json_bytes, write_new_file
+from universal_migrator.io import json_bytes, write_new_file
 
 
 def dependency_components(dependencies):

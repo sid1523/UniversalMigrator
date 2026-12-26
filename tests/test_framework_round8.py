@@ -8,10 +8,10 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from frontend import Unsupported
+from universal_migrator.legacy.frontend import Unsupported
 from universal_migrator.frameworks.registry import EXTRA8, EMITTERS8
-from framework_migration import lower, batch, main, OPERATIONS, TYPES
-from framework_functions import lower_function, PARAMETERS, FUNCTION_IMPORTS
+from universal_migrator.frameworks.migration import lower, batch, main, OPERATIONS, TYPES
+from universal_migrator.frameworks.functions import lower_function, PARAMETERS, FUNCTION_IMPORTS
 from test_framework_migration import available, pkg, pyfunction
 from test_framework_round5 import gen, native, sqlite_api
 

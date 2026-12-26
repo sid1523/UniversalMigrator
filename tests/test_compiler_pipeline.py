@@ -7,8 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import flow_engine as flow
-import semantic_core as s
+import compiler_pipeline.native.flow_engine as flow
+import compiler_pipeline.native.semantic_core as s
 from compiler_pipeline import mir, pipeline, smt, rewrite, mlir_export
 from compiler_pipeline.clang_audit import audit
 from compiler_pipeline.llvm_backend import inspect_native

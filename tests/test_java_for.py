@@ -7,8 +7,8 @@ import tempfile
 from pathlib import Path
 
 from compiler_pipeline.managed_frontend import jdk_launcher
-from frontend import Unsupported
-from java_objects import JavaParser, translate_java_objects
+from universal_migrator.legacy.frontend import Unsupported
+from compiler_pipeline.native.java_objects import JavaParser, translate_java_objects
 
 
 SOURCE = '''public class Main {

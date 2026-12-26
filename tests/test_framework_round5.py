@@ -11,13 +11,13 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from framework_catalog import inventory
-from framework_migration import lower, OPERATIONS, TYPES, capabilities, batch, operation_catalog
-from framework_dynamic_web import lower_dynamic, recognize_dynamic
-from framework_web import WEB, SOURCE_WEB, NATIVE_WEB, lower_web, recognize_web, _NATIVE_FILES
-from frontend import Unsupported
+from universal_migrator.frameworks.catalog import inventory
+from universal_migrator.frameworks.migration import lower, OPERATIONS, TYPES, capabilities, batch, operation_catalog
+from universal_migrator.frameworks.dynamic_web import lower_dynamic, recognize_dynamic
+from universal_migrator.frameworks.web import WEB, SOURCE_WEB, NATIVE_WEB, lower_web, recognize_web, _NATIVE_FILES
+from universal_migrator.legacy.frontend import Unsupported
 from test_framework_migration import available, pkg, pyfunction, SOURCE
-from migration_io import write_new_directory
+from universal_migrator.io import write_new_directory
 
 DYNAMIC='''from fastapi import FastAPI
 app = FastAPI()

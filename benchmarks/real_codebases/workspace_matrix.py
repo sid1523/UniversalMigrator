@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from stages import LANGUAGES, measure, run_original
-from migration_io import json_bytes, write_new_file
+from universal_migrator.io import json_bytes, write_new_file
 
 
 INPUTS = (-7, 0, 21, 4611686018427387903)

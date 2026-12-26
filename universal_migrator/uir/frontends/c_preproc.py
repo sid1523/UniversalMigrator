@@ -15,7 +15,7 @@ import re
 import stat
 from typing import Callable
 
-from migration_io import is_linked
+from universal_migrator.io import is_linked
 from universal_migrator.uir.artifacts import check_path
 
 MAX_INCLUDE_DEPTH = 32

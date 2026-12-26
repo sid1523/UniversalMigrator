@@ -1,6 +1,6 @@
 """Expressions in the portable C# grammar."""
 import math, re
-from frontend import Unsupported
+from universal_migrator.legacy.frontend import Unsupported
 from .csharp_grammar import _OPS, _KEYWORDS
 from .csharp_lexer import _DOUBLE, _INTEGER, _STRING_START, _decode_string_segment, _scan_string, lex_csharp
 

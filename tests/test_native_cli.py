@@ -10,8 +10,8 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from build_context import load as load_context
-from semantic_core import SemanticError
+from compiler_pipeline.native.build_context import load as load_context
+from compiler_pipeline.native.semantic_core import SemanticError
 from test_migrator import available, execute
 
 

@@ -13,7 +13,7 @@ import tomllib
 from benchmark import compile_generated, invoke, trial
 from compiler_pipeline.managed_frontend import jdk_launcher
 from fetch import sha256
-from project import EXT
+from universal_migrator.legacy.project import EXT
 from python_pilot import check_runtime, output
 
 

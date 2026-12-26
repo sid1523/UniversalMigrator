@@ -417,7 +417,7 @@ def eval_lir_function(
                             raise _EvalTrap('exception', 'DIV_BY_ZERO')
                         res = vals[0] // vals[1] if name == 'fdiv' else vals[0] % vals[1]
                     elif name == 'java_integer_api':
-                        from java_integer_ops import _java_integer_api
+                        from compiler_pipeline.native.java_integer_ops import _java_integer_api
                         try:
                             res = _java_integer_api(attrs['api'], int(attrs['width']), *vals)
                         except OverflowError:

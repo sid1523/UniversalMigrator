@@ -7,8 +7,8 @@ import shutil
 from tempfile import TemporaryDirectory
 import unittest
 
-import semantic_core as core
-from flow_engine import Function, Program, Statement, Value
+import compiler_pipeline.native.semantic_core as core
+from compiler_pipeline.native.flow_engine import Function, Program, Statement, Value
 from compiler_pipeline import (
     certificate,
     egraph,
@@ -19,9 +19,9 @@ from compiler_pipeline import (
     rewrite,
 )
 from compiler_pipeline.scalar_lowering import lower_function as lower_scalar
-from ownership_flow import Block, Event, analyze as analyze_ownership
-from proof import certify as certify_affine
-from references import RefIR, RefParser
+from compiler_pipeline.native.ownership_flow import Block, Event, analyze as analyze_ownership
+from compiler_pipeline.native.proof import certify as certify_affine
+from compiler_pipeline.native.references import RefIR, RefParser
 from universal_migrator.emit.runtime import C_EXTRA
 
 
@@ -476,8 +476,8 @@ class PhaseEExportReferencesAndRuntimeTests(unittest.TestCase):
         self.assertIn('static void mem_release(Mem *mark)', C_EXTRA)
 
     def test_flow_engine_and_cli_wire_ruler_rules_fail_closed(self):
-        import flow_engine
-        import flow_project
+        from compiler_pipeline.native import flow_engine
+        from compiler_pipeline.native import flow_project
 
         u32 = core.IntegerType(32, False)
         span = core.Span('r.c', 0, 1)

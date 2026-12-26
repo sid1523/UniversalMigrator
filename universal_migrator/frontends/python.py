@@ -6,11 +6,11 @@ import re
 import symtable
 import token as python_token
 
-from frontend import Parser, Unsupported, decode_python_string, is_plain_python_string, lex_python, python_integer
-from portable_argparse import bind as bind_argparse
-from portable_collections import METHOD_NAMES, STRING_TRIM
-from portable_inference import has_value_return
-from portable_library import MODULES as LIBRARY_MODULES, SIGNATURES
+from universal_migrator.legacy.frontend import Parser, Unsupported, decode_python_string, is_plain_python_string, lex_python, python_integer
+from universal_migrator.legacy.portable_argparse import bind as bind_argparse
+from universal_migrator.legacy.portable_collections import METHOD_NAMES, STRING_TRIM
+from universal_migrator.legacy.portable_inference import has_value_return
+from universal_migrator.legacy.portable_library import MODULES as LIBRARY_MODULES, SIGNATURES
 
 
 TYPES={'int','float','bool','str','list'}
@@ -411,7 +411,7 @@ class RichParser(Parser):
             if len(args) != 2 or args[0][:2] != ('literal', 'str'):
                 self.err('re.fullmatch requires a literal pattern and one text argument')
             self.need('is'); self.need('not'); self.need('None')
-            from portable_regex import compile_fullmatch
+            from universal_migrator.legacy.portable_regex import compile_fullmatch
             alphabet, classes, rows, accepting, width = compile_fullmatch(args[0][2])
             ints = lambda items: ('list', tuple(('literal', 'int', v) for v in items))
             left = ('regex_fullmatch', (args[1], ('literal','str',alphabet), ints(classes), ints(rows), ints(accepting), ('literal','int',width)))

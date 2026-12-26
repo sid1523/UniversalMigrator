@@ -5,10 +5,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from cython_backend import translate_script
-from frontend import Unsupported
+from universal_migrator.bridges.cython_backend import translate_script
+from universal_migrator.legacy.frontend import Unsupported
 from migrator import translate_legacy as translate
-from rich import RichParser, translate_modules
+from universal_migrator.frontends.python import RichParser
+from universal_migrator.portable import translate_modules
 from test_migrator import available, execute
 
 
@@ -18,7 +19,7 @@ class PythonRealFrontendTests(unittest.TestCase):
             entry = Path(directory) / '__main__.py'
             body = b'print("embedded entry")\n'
             entry.write_bytes(body)
-            with patch('cython_backend.check_mode'), patch('cython_backend.compile_source') as compile_source:
+            with patch('universal_migrator.bridges.cython_backend.check_mode'), patch('universal_migrator.bridges.cython_backend.compile_source') as compile_source:
                 translate_script(entry, 'c')
             compile_source.assert_called_once_with(body, 'c', 'um_embedded_main', script=True)
 
@@ -69,7 +70,7 @@ from ... import helper
                                          'helper': ('...', 'helper')})
 
     def test_unaliased_dotted_imports_follow_the_selected_package_members(self):
-        from discover import migrate_discovered
+        from universal_migrator.legacy.discover import migrate_discovered
         import subprocess
         import sys
 

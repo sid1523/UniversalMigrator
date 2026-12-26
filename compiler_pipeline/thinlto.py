@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import sys
-from migration_io import json_bytes, write_new_directory
+from universal_migrator.io import json_bytes, write_new_directory
 
 
 def build(sources, *, trusted=False, timeout=90):

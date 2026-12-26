@@ -9,12 +9,12 @@ import sys
 import tempfile
 import unittest
 
-from discover import migrate_discovered
-from frontend import Unsupported
+from universal_migrator.legacy.discover import migrate_discovered
+from universal_migrator.legacy.frontend import Unsupported
 from migrator import LANGS, main, translate_legacy
 from repository_engine.engine import analyze, plan
 from test_migrator import available, execute
-from workspace import migrate_workspace_data
+from universal_migrator.legacy.workspace import migrate_workspace_data
 
 
 class IntegratedProjectTests(unittest.TestCase):

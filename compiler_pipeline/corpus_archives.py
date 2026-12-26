@@ -57,7 +57,7 @@ def download(entry, cache, *, max_bytes=100*1024*1024, opener=urlopen):
 
 def archive_entries(manifest,cache, *, max_bytes=512000, max_entries=100000, in_memory=False):
     """Yield temporary regular source files from hash-verified archives, never extract arbitrary paths."""
-    from migration_io import is_linked, load_manifest
+    from universal_migrator.io import is_linked, load_manifest
     payload=load_manifest(manifest)
     identities=set()
     for entry in payload['entries']:

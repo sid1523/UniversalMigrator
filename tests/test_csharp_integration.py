@@ -8,10 +8,10 @@ import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from discover import migrate_discovered
+from universal_migrator.legacy.discover import migrate_discovered
 from migrator import translate_legacy as translate
-from project import migrate_project
-from workspace import migrate_workspace_data
+from universal_migrator.legacy.project import migrate_project
+from universal_migrator.legacy.workspace import migrate_workspace_data
 
 
 CS_SOURCE = '''using System;

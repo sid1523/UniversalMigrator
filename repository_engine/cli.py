@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import sys
 import sqlite3
-from migration_io import json_bytes, write_new_directory
+from universal_migrator.io import json_bytes, write_new_directory
 from .engine import analyze, report
 from .inventory import Limits, read_manifest
 
@@ -94,7 +94,7 @@ def main(argv=None):
 
 
 def handoff_main(argv):
-    from migration_io import write_new_file
+    from universal_migrator.io import write_new_file
     from .handoff import native_flow_manifest
     from .impact import restore
     p=argparse.ArgumentParser(prog='migrator.py repository handoff')
@@ -130,7 +130,7 @@ def auto_handoff_main(argv):
 
 def java_collect_main(argv):
     from .java_evidence import collect
-    from migration_io import write_new_file
+    from universal_migrator.io import write_new_file
     import subprocess
     p=argparse.ArgumentParser(prog='migrator.py repository java-collect')
     p.add_argument('root',type=Path); p.add_argument('output',type=Path); p.add_argument('files',nargs='+'); p.add_argument('--trusted',action='store_true'); p.add_argument('--timeout',type=int,default=30)
@@ -145,7 +145,7 @@ def java_collect_main(argv):
 
 def ninja_collect_main(argv):
     from .ninja_evidence import collect
-    from migration_io import write_new_file
+    from universal_migrator.io import write_new_file
     import subprocess
     p=argparse.ArgumentParser(prog='migrator.py repository ninja-collect')
     p.add_argument('root',type=Path); p.add_argument('build_dir',type=Path); p.add_argument('output',type=Path); p.add_argument('targets',nargs='+'); p.add_argument('--trusted',action='store_true'); p.add_argument('--timeout',type=int,default=15)

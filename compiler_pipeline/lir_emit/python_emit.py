@@ -219,7 +219,7 @@ class PythonEmitter(BaseUIREmitter):
             lines.append("")
 
         if self._uses_java_integer_api:
-            from java_integer_ops import runtime_source
+            from compiler_pipeline.native.java_integer_ops import runtime_source
             lines.insert(1, runtime_source())
 
         return "\n".join(lines)

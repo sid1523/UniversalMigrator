@@ -10,7 +10,7 @@ import hashlib
 import json
 import queue
 
-from dotnet import TARGET_FRAMEWORK
+from universal_migrator.bridges.dotnet import TARGET_FRAMEWORK
 
 _JAVA_CACHE = {}
 _JAVA_SERVERS = {}
@@ -150,7 +150,7 @@ def java_ast(path, *, trusted=False, timeout=30, source_text=False):
     tool = jdk_launcher()
     if not tool:
         return {'status': 'UNAVAILABLE', 'reason': 'JDK required'}
-    from migration_io import read_bounded_bytes
+    from universal_migrator.io import read_bounded_bytes
     raw_path = Path(path)
     data = read_bounded_bytes(raw_path, 4 * 1024 * 1024, reject_links=True, error_cls=ValueError)
     path = raw_path.resolve()
@@ -229,7 +229,7 @@ def csharp_ast(path, *, trusted=False, timeout=60, executable=False):
     if not reference_dirs:
         return {'status': 'UNAVAILABLE', 'reason': 'selected SDK has no .NET reference assemblies'}
     reference_dir = max(reference_dirs, key=lambda p: tuple(map(int, p.parent.parent.name.split('.'))))
-    from migration_io import read_bounded_bytes
+    from universal_migrator.io import read_bounded_bytes
     raw_path = Path(path)
     data = read_bounded_bytes(raw_path, 2 * 1024 * 1024, reject_links=True, error_cls=ValueError)
     path = raw_path.resolve()

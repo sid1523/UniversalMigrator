@@ -5,10 +5,10 @@ import re
 import subprocess
 import sys
 
-from migration_io import json_bytes, write_new_file
-from project_migration import profile
+from universal_migrator.io import json_bytes, write_new_file
+from compiler_pipeline.native.project_migration import profile
 from repository_engine.inventory import read_manifest, read_regular
-from semantic_core import differential_verify
+from compiler_pipeline.native.semantic_core import differential_verify
 
 
 def hypothesis_runner(bounds, max_examples=64):

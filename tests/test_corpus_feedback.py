@@ -156,7 +156,7 @@ path.write_text('changed at runtime', encoding='utf-8')
     @unittest.skipUnless(importlib.util.find_spec('Cython') and shutil.which('gcc') and shutil.which('g++'),
                          'Cython and C/C++ compilers are required')
     def test_embedded_script_executes_the_same_argparse_workload(self):
-        from cython_backend import translate_script
+        from universal_migrator.bridges.cython_backend import translate_script
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

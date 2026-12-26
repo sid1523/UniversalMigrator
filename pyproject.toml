@@ -12,7 +12,7 @@ requires-python = ">=3.12"
 dependencies = ["pygments>=2.17"]
 
 [project.scripts]
-umig = "migrator:main"
+umig = "universal_migrator.cli:main"
 
 [project.optional-dependencies]
 c-rust = ["pycparser>=3.0,<4"]
@@ -35,32 +35,29 @@ all = [
 
 [tool.setuptools]
 packages = [
-    "adapter_catalogs", "compiler_pipeline", "compiler_pipeline.c_rust", "compiler_pipeline.csharp_java",
-    "compiler_pipeline.java_csharp", "compiler_pipeline.java_python", "compiler_pipeline.lir_emit",
-    "compiler_pipeline.routes", "compiler_pipeline.ts_python", "repository_engine", "universal_migrator",
-    "universal_migrator.frontends", "universal_migrator.ir", "universal_migrator.emit",
-    "universal_migrator.frameworks", "universal_migrator.uir",
-    "universal_migrator.uir.frontends", "universal_migrator.uir.emitters",
+    "adapter_catalogs",
+    "compiler_pipeline",
+    "compiler_pipeline.c_rust",
+    "compiler_pipeline.csharp_java",
+    "compiler_pipeline.java_csharp",
+    "compiler_pipeline.java_python",
+    "compiler_pipeline.lir_emit",
+    "compiler_pipeline.native",
+    "compiler_pipeline.routes",
+    "compiler_pipeline.ts_python",
+    "repository_engine",
+    "universal_migrator",
+    "universal_migrator.bridges",
+    "universal_migrator.emit",
+    "universal_migrator.frameworks",
+    "universal_migrator.frontends",
+    "universal_migrator.ir",
+    "universal_migrator.legacy",
+    "universal_migrator.uir",
+    "universal_migrator.uir.emitters",
+    "universal_migrator.uir.frontends",
 ]
-py-modules = [
-    "adapter_runtime", "advanced", "backend", "brace",
-    "build_context", "c_adapter", "cpp_adapter", "csharp",
-    "csharp_task_runtime", "csharp_tasks", "cxx_port", "cython_backend",
-    "discover", "dotnet", "exception_contract",
-    "ffi_bridge", "flow_engine", "flow_project", "framework_catalog",
-    "framework_checksums", "framework_dynamic_web", "framework_extended", "framework_functions",
-    "framework_migration",
-    "framework_web", "frontend", "java_integer_ops",
-    "java_objects", "java_scalar", "managed_bridge", "migration_io",
-    "migrator", "native_cli", "native_generics", "numeric_atomic",
-    "optimizer", "ownership_extract", "ownership_flow", "portable_argparse",
-    "portable_cli_algorithms", "portable_collections", "portable_files", "portable_inference",
-    "portable_library", "portable_regex", "project", "project_migration",
-    "proof", "pyo3_backend", "pyo3_structured", "python_runtime",
-    "python_scalar_ast", "record_layout", "references",
-    "rust_adapter", "rust_flow", "rust_frontend", "semantic",
-    "semantic_core", "verify_program", "workspace",
-]
+py-modules = ["migrator"]
 
 [tool.setuptools.package-data]
 adapter_catalogs = ["*.json"]

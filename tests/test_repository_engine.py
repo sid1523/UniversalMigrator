@@ -132,7 +132,7 @@ class RepositoryTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('clang') and shutil.which('clang++'),'Clang required')
     def test_native_handoff_multifile_compile_link_and_differential_execution(self):
-        import flow_project
+        from compiler_pipeline.native import flow_project
         self.put('CMakeLists.txt','add_library(a STATIC a.c b.c)'); self.put('a.c','unsigned int inc(unsigned int x){return x+1;}'); self.put('b.c','unsigned int inc(unsigned int); unsigned int calc(unsigned int x){return inc(x);}')
         self.put('tests/broken.c',b'\xff'); self.put('compile_commands.json',json.dumps([{'directory':str(self.root),'file':x,'arguments':['clang','-std=c17','-c',x]} for x in ('a.c','b.c')]))
         config=native_flow_manifest(self.graph(),self.root,'target:CMakeLists.txt#a',[{'file':'a.c','functions':['inc']},{'file':'b.c','functions':['calc']}],{'language':'cpp'}); out=Path(self.temp.name)/'out'; r=flow_project.migrate(self.root,config,out,trusted=True,compile_target=True)

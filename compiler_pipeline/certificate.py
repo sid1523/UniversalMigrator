@@ -7,7 +7,7 @@ import re
 import stat
 import sys
 
-from migration_io import is_linked, json_bytes, write_new_file
+from universal_migrator.io import is_linked, json_bytes, write_new_file
 from repository_engine.inventory import read_manifest, read_regular
 
 
@@ -100,7 +100,7 @@ def _validate_evidence(evidence):
 
 
 def _deserialize_function_ir(payload):
-    import semantic_core as core
+    import compiler_pipeline.native.semantic_core as core
 
     int_types = {}
 
@@ -151,8 +151,8 @@ def _replay_finite_proofs(evidence, root, artifacts):
         return data.decode('utf-8')
 
     if 'semantic_artifact' in evidence:
-        from proof import read_proof_json
-        import semantic_core as core
+        from compiler_pipeline.native.proof import read_proof_json
+        import compiler_pipeline.native.semantic_core as core
 
         payload = read_proof_json(read_bound_artifact(evidence['semantic_artifact']))
         if not isinstance(payload, dict):
@@ -179,10 +179,10 @@ def _replay_finite_proofs(evidence, root, artifacts):
     if total > _MAX_FINITE_PROOFS:
         raise ValueError('too many replay proofs in one certificate')
 
-    from proof import read_proof_json
+    from compiler_pipeline.native.proof import read_proof_json
 
     if finite_claims:
-        from verify_program import verify as verify_finite
+        from compiler_pipeline.native.verify_program import verify as verify_finite
 
         for name, claim in finite_claims:
             reference = claim['finite_proof']
@@ -200,7 +200,7 @@ def _replay_finite_proofs(evidence, root, artifacts):
                 raise ValueError(f'finite proof replay failed for {name}')
 
     if affine_claims:
-        from proof import verify as verify_affine
+        from compiler_pipeline.native.proof import verify as verify_affine
 
         for name, claim in affine_claims:
             reference = claim['affine_proof']

@@ -9,8 +9,8 @@ from urllib.error import URLError
 import importlib.util
 
 from test_migrator import NATIVE_ABI, available
-import semantic_core as core
-import flow_engine as flow
+import compiler_pipeline.native.semantic_core as core
+import compiler_pipeline.native.flow_engine as flow
 from compiler_pipeline import mir, corpus, collect, mapping_tests, mixed
 from compiler_pipeline.api_inventory import inventory
 

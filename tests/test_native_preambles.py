@@ -1,7 +1,7 @@
 """Native syntax and preamble regressions motivated by upstream source."""
 import unittest
 
-from frontend import Unsupported
+from universal_migrator.legacy.frontend import Unsupported
 from migrator import translate_legacy as translate
 from test_native_frontend_enhancements import run_as_python
 

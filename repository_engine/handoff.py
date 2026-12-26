@@ -5,10 +5,10 @@ from pathlib import Path
 import hashlib
 from .inventory import read_regular
 from .engine import target_closures
-from build_context import load
+from compiler_pipeline.native.build_context import load
 from compiler_pipeline.scalar_ir import host_abi
-from project_migration import profile, selection_path
-from flow_engine import selection_name
+from compiler_pipeline.native.project_migration import profile, selection_path
+from compiler_pipeline.native.flow_engine import selection_name
 
 
 def native_flow_manifest(graph, root, target_id, selections, target_profile):

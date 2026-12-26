@@ -1,7 +1,7 @@
 """Parse the portable Python object, async and exception subset."""
-from frontend import python_integer
+from universal_migrator.legacy.frontend import python_integer
 from universal_migrator.frontends.python import RichParser, OPS, TYPES
-from exception_contract import TAGS as EXCEPTION_TAGS, CATCHES as EXCEPTION_CATCHES
+from universal_migrator.legacy.exception_contract import TAGS as EXCEPTION_TAGS, CATCHES as EXCEPTION_CATCHES
 from universal_migrator.ir.object_nodes import L, V, B, require
 
 

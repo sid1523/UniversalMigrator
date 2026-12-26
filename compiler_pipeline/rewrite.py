@@ -1,6 +1,6 @@
 """Bounded typed e-graph extraction, gated by the original expression SMT model."""
 from compiler_pipeline.smt import verify
-import semantic_core as core
+import compiler_pipeline.native.semantic_core as core
 
 
 def size(e):

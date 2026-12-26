@@ -8,7 +8,7 @@ extracted expressions against the original under the exact semantic profile.
 from collections import defaultdict
 from dataclasses import dataclass
 from heapq import heappop, heappush
-import semantic_core as core
+import compiler_pipeline.native.semantic_core as core
 
 IDENTITIES = {'add': (0, True), 'or': (0, True), 'xor': (0, True),
               'sub': (0, False), 'mul': (1, True)}

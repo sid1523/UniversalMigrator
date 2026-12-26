@@ -11,7 +11,7 @@ import os
 import stat
 import sys
 from .inventory import read_regular, read_manifest, Limits
-from migration_io import is_linked, json_bytes, write_new_file
+from universal_migrator.io import is_linked, json_bytes, write_new_file
 
 SCHEMA='repository-observation-v1'
 CATEGORIES=('pure-native','compatibility-runtime','ffi-assisted','partial')

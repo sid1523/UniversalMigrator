@@ -5,7 +5,7 @@ import itertools,operator,os,subprocess,sys,tempfile,hashlib
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import unittest
-from optimizer import fold,fold_typed
+from universal_migrator.legacy.optimizer import fold,fold_typed
 from migrator import LANGS
 from test_scalar import fixture
 TEST_LANGS=tuple(lang for lang in LANGS if lang!='csharp')

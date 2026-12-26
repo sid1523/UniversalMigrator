@@ -9,7 +9,7 @@ import shutil
 import sys
 
 from compiler_pipeline.certificate import _artifact_hashes, _validate_evidence, sign, verify
-from migration_io import json_bytes, write_new_file
+from universal_migrator.io import json_bytes, write_new_file
 from repository_engine.inventory import read_manifest
 
 

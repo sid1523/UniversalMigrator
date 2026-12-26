@@ -7,8 +7,8 @@ import sys
 import tempfile
 import unittest
 
-from cxx_port import _rewrite, migrate_cxx_workspace, translate_cxx
-from frontend import Unsupported
+from compiler_pipeline.native.cxx_port import _rewrite, migrate_cxx_workspace, translate_cxx
+from universal_migrator.legacy.frontend import Unsupported
 
 
 class KeywordFieldRenameTests(unittest.TestCase):

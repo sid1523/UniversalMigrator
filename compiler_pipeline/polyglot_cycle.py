@@ -8,8 +8,8 @@ import sys
 from tempfile import TemporaryDirectory
 
 from compiler_pipeline.managed_frontend import jdk_launcher
-from dotnet import PROJECT_FILE,PROJECT_TEXT,TARGET_FRAMEWORK
-from migration_io import json_bytes,write_new_file
+from universal_migrator.bridges.dotnet import PROJECT_FILE,PROJECT_TEXT,TARGET_FRAMEWORK
+from universal_migrator.io import json_bytes,write_new_file
 from repository_engine.inventory import read_regular
 
 

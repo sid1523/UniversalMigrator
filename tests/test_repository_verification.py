@@ -52,7 +52,7 @@ class ObservationTests(unittest.TestCase):
 
     def test_snapshot_rejects_junction_metadata_before_descending(self):
         from unittest.mock import patch
-        from migration_io import WINDOWS_MOUNT_POINT
+        from universal_migrator.io import WINDOWS_MOUNT_POINT
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             link = root / 'link'

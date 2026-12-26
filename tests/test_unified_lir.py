@@ -5,9 +5,9 @@ from copy import deepcopy
 import unittest
 
 from compiler_pipeline import lir, mir
-from flow_engine import Function, Program, Statement, Value
-from ownership_flow import Block, Event, analyze as analyze_ownership
-import semantic_core as core
+from compiler_pipeline.native.flow_engine import Function, Program, Statement, Value
+from compiler_pipeline.native.ownership_flow import Block, Event, analyze as analyze_ownership
+import compiler_pipeline.native.semantic_core as core
 from universal_migrator.schemas import validate_against_schema
 from universal_migrator.uir.frontends import parse_to_uir
 from universal_migrator.uir.typecheck import infer_types

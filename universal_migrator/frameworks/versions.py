@@ -1,5 +1,5 @@
 """Centralized dependency versions and shared manifest builders for framework emitters."""
-from dotnet import TARGET_FRAMEWORK
+from universal_migrator.bridges.dotnet import TARGET_FRAMEWORK
 
 VERSIONS = {
     # Python

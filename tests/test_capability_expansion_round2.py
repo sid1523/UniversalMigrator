@@ -8,8 +8,8 @@ import pytest
 from migrator import LANGS, translate, translate_legacy, Unsupported
 from test_migrator import execute, execute_many, available
 from test_capability_expansion import java_main
-from portable_regex import compile_fullmatch
-from rich import translate_modules
+from universal_migrator.legacy.portable_regex import compile_fullmatch
+from universal_migrator.portable import translate_modules
 
 LIBRARY = '''import math as m
 import calendar

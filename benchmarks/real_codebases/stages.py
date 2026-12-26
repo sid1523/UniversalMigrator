@@ -13,13 +13,13 @@ from xml.sax.saxutils import quoteattr
 
 from benchmark import EXT, LANGUAGES, compile_generated, invoke
 from compiler_pipeline.corpus_archives import sha256
-from cxx_port import migrate_cxx_workspace, project_definitions
-from cython_backend import translate_script
-from discover import _discover_units, _discovery_manifest, _source_files, guarded_python_entries
-from dotnet import PROJECT_FILE, PROJECT_TEXT
-from migration_io import source_path
+from compiler_pipeline.native.cxx_port import migrate_cxx_workspace, project_definitions
+from universal_migrator.bridges.cython_backend import translate_script
+from universal_migrator.legacy.discover import _discover_units, _discovery_manifest, _source_files, guarded_python_entries
+from universal_migrator.bridges.dotnet import PROJECT_FILE, PROJECT_TEXT
+from universal_migrator.io import source_path
 from repository_engine.verification import tree_snapshot
-from workspace import SUFFIX, _migrate_workspace, native_include_dirs
+from universal_migrator.legacy.workspace import SUFFIX, _migrate_workspace, native_include_dirs
 
 MINCTEST_DURATION = re.compile(rb'(?m)^([ \t][^\r\n]*\bpass: *[0-9]+ +fail: *[0-9]+) +[0-9]+ms(?=\r?$)')
 
@@ -515,7 +515,7 @@ def measure(source, language, work, workload=None, *, original=None, entry=None,
     elif workload and 'python_api_driver' in workload:
         # Bind the test client only after automatic discovery has selected a package.
         # No source, entry override or implementation comes from the workload.
-        from workspace import read_unit
+        from universal_migrator.legacy.workspace import read_unit
         package = units[manifest['entry']][1]
         path = python_api_driver(workload)
         _, client = read_unit(path, 'python')
