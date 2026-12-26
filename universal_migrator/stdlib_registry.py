@@ -1,17 +1,17 @@
-"""Unified 6-language standard library and function mapping registry.
+"""Unified 8-language standard library and function mapping registry.
 
-Single source of truth mapping standard library functions across all 6 target
-languages: python, c, cpp, java, rust, and csharp.
+Single source of truth mapping standard library functions across all 8 frozen
+languages: python, c, cpp, java, rust, csharp, javascript, and typescript.
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from functools import lru_cache
+import re
 from string import Formatter
 from typing import Mapping
 
-LANGUAGES: tuple[str, ...] = ('python', 'c', 'cpp', 'java', 'rust', 'csharp')
+LANGUAGES: tuple[str, ...] = ('python', 'c', 'cpp', 'java', 'rust', 'csharp', 'javascript', 'typescript')
 
 _CONTRACTS: dict[str, tuple[str, ...]] = {
     'F': ('operands_f64', 'floating_point_accuracy_and_special_values_contract_preserved', 'errno_and_floating_environment_not_observed'),
@@ -220,13 +220,227 @@ _OP_SPECS: tuple[tuple[object, ...], ...] = (
 )
 
 
+_EXTRA_OP_SPECS: tuple[tuple[object, ...], ...] = (
+    ('bitwise.clz32', ('x',), 'i64', 'B', (
+        ('(32 - (({x}) & 0xFFFFFFFF).bit_length())', 'clz32'),
+        ('((uint32_t)({x}) == 0 ? 32 : __builtin_clz((unsigned int)({x})))', '__builtin_clz'),
+        ('([](std::uint32_t v) {{ int r = 32; while (v) {{ --r; v >>= 1; }} return r; }}({x}))', 'std::countl_zero', 'cstdint'),
+        ('Integer.numberOfLeadingZeros((int)({x}))', 'Integer.numberOfLeadingZeros'),
+        ('(({x}) as u32).leading_zeros() as i64', 'u32::leading_zeros'),
+        ('BitOperations.LeadingZeroCount((uint)({x}))', 'BitOperations.LeadingZeroCount', 'System.Numerics'),
+    )),
+    ('bitwise.ctz32', ('x',), 'i64', 'B', (
+        ('(32 if (({x}) & 0xFFFFFFFF) == 0 else (((({x}) & 0xFFFFFFFF) & -(({x}) & 0xFFFFFFFF)).bit_length() - 1))', 'ctz32'),
+        ('((uint32_t)({x}) == 0 ? 32 : __builtin_ctz((unsigned int)({x})))', '__builtin_ctz'),
+        ('([](std::uint32_t v) {{ int r = 0; if (!v) return 32; while (!(v & 1)) {{ ++r; v >>= 1; }} return r; }}({x}))', 'std::countr_zero', 'cstdint'),
+        ('Integer.numberOfTrailingZeros((int)({x}))', 'Integer.numberOfTrailingZeros'),
+        ('(({x}) as u32).trailing_zeros() as i64', 'u32::trailing_zeros'),
+        ('BitOperations.TrailingZeroCount((uint)({x}))', 'BitOperations.TrailingZeroCount', 'System.Numerics'),
+    )),
+    ('bitwise.wrapping_add32', ('a', 'b'), 'u32', 'B', (
+        ('((({a}) + ({b})) & 0xFFFFFFFF)', 'wrapping_add32'),
+        ('((uint32_t)((uint32_t)({a}) + (uint32_t)({b})))', 'wrapping_add32', 'stdint.h'),
+        ('static_cast<uint32_t>(static_cast<uint32_t>({a}) + static_cast<uint32_t>({b}))', 'wrapping_add32', 'cstdint'),
+        ('((int)({a}) + (int)({b}))', 'wrapping_add32'),
+        ('(({a}) as u32).wrapping_add(({b}) as u32)', 'u32::wrapping_add'),
+        ('unchecked((uint)({a}) + (uint)({b}))', 'wrapping_add32'),
+    )),
+    ('bitwise.wrapping_sub32', ('a', 'b'), 'u32', 'B', (
+        ('((({a}) - ({b})) & 0xFFFFFFFF)', 'wrapping_sub32'),
+        ('((uint32_t)((uint32_t)({a}) - (uint32_t)({b})))', 'wrapping_sub32', 'stdint.h'),
+        ('static_cast<uint32_t>(static_cast<uint32_t>({a}) - static_cast<uint32_t>({b}))', 'wrapping_sub32', 'cstdint'),
+        ('((int)({a}) - (int)({b}))', 'wrapping_sub32'),
+        ('(({a}) as u32).wrapping_sub(({b}) as u32)', 'u32::wrapping_sub'),
+        ('unchecked((uint)({a}) - (uint)({b}))', 'wrapping_sub32'),
+    )),
+    ('bitwise.saturating_add32', ('a', 'b'), 'u32', 'B', (
+        ('min(0xFFFFFFFF, max(0, ({a}) + ({b})))', 'saturating_add32'),
+        ('((uint64_t)(uint32_t)({a}) + (uint64_t)(uint32_t)({b}) > UINT32_MAX ? UINT32_MAX : (uint32_t)({a}) + (uint32_t)({b}))', 'saturating_add32', 'stdint.h'),
+        ('static_cast<uint32_t>(std::min<uint64_t>(UINT32_MAX, static_cast<uint64_t>(static_cast<uint32_t>({a})) + static_cast<uint64_t>(static_cast<uint32_t>({b}))))', 'saturating_add32', ('cstdint', 'algorithm')),
+        ('(int)Math.min(0xFFFFFFFFL, Integer.toUnsignedLong((int)({a})) + Integer.toUnsignedLong((int)({b})))', 'saturating_add32'),
+        ('(({a}) as u32).saturating_add(({b}) as u32)', 'u32::saturating_add'),
+        ('(uint)Math.Min(uint.MaxValue, (ulong)(uint)({a}) + (ulong)(uint)({b}))', 'saturating_add32', 'System'),
+    )),
+)
+
+# Shared JS/TS specifications (same template/symbols/imports for javascript and typescript).
+_ECMA_SPECS: dict[str, tuple[object, ...]] = {
+    'bitwise.bit_length': ('(64 - _umClz64({x}))', 'bit_length'),
+    'bitwise.bswap16': ('_umBswap16({x})', 'bswap16'),
+    'bitwise.bswap32': ('_umBswap32({x})', 'bswap32'),
+    'bitwise.bswap64': ('_umBswap64({x})', 'bswap64'),
+    'bitwise.clz': ('_umClz64({x})', 'clz64'),
+    'bitwise.clz32': ('Math.clz32({x})', 'Math.clz32'),
+    'bitwise.ctz': ('_umCtz64({x})', 'ctz64'),
+    'bitwise.ctz32': ('_umCtz32({x})', 'ctz32'),
+    'bitwise.popcount': ('_umPopcount64({x})', 'popcount64'),
+    'bitwise.rotl32': ('(((({x}) << (({n}) & 31)) | (({x}) >>> ((32 - (({n}) & 31)) & 31))) >>> 0)', 'rotl32'),
+    'bitwise.rotl64': ('_umRotl64({x}, {n})', 'rotl64'),
+    'bitwise.rotr32': ('(((({x}) >>> (({n}) & 31)) | (({x}) << ((32 - (({n}) & 31)) & 31))) >>> 0)', 'rotr32'),
+    'bitwise.rotr64': ('_umRotr64({x}, {n})', 'rotr64'),
+    'bitwise.saturating_add': ('_umSatAddI64({a}, {b})', 'saturating_add'),
+    'bitwise.saturating_add32': ('Math.min(0xFFFFFFFF, Math.max(0, (({a}) >>> 0) + (({b}) >>> 0)))', 'saturating_add32'),
+    'bitwise.saturating_mul': ('_umSatMulI64({a}, {b})', 'saturating_mul'),
+    'bitwise.saturating_sub': ('_umSatSubI64({a}, {b})', 'saturating_sub'),
+    'bitwise.wrapping_add': ('BigInt.asIntN(64, BigInt({a}) + BigInt({b}))', 'BigInt.asIntN'),
+    'bitwise.wrapping_add32': ('((({a}) + ({b})) >>> 0)', 'wrapping_add32'),
+    'bitwise.wrapping_mul': ('BigInt.asIntN(64, BigInt({a}) * BigInt({b}))', 'BigInt.asIntN'),
+    'bitwise.wrapping_sub': ('BigInt.asIntN(64, BigInt({a}) - BigInt({b}))', 'BigInt.asIntN'),
+    'bitwise.wrapping_sub32': ('((({a}) - ({b})) >>> 0)', 'wrapping_sub32'),
+    'bytes.fill': ('({b}).fill(({val}) & 0xFF);', 'Uint8Array.fill'),
+    'bytes.from_utf8': ('new TextEncoder().encode({s})', 'TextEncoder.encode'),
+    'bytes.len': ('({b}).length', 'Uint8Array.length'),
+    'bytes.new': ('new Uint8Array({n})', 'Uint8Array'),
+    'bytes.to_hex': ('Buffer.from({b}).toString("hex")', 'Buffer.toString', 'node:buffer'),
+    'bytes.to_utf8': ('new TextDecoder("utf-8", {{ fatal: true }}).decode({b})', 'TextDecoder.decode'),
+    'char.chr': ('String.fromCodePoint({code})', 'String.fromCodePoint'),
+    'char.is_alnum': ('/^[\\p{{L}}\\p{{N}}]$/u.test({ch})', 'char_is_alnum'),
+    'char.is_alpha': ('/^\\p{{L}}$/u.test({ch})', 'char_is_alpha'),
+    'char.is_digit': ('/^\\p{{Nd}}$/u.test({ch})', 'char_is_digit'),
+    'char.is_space': ('/^\\s$/u.test({ch})', 'char_is_space'),
+    'char.ord': ('({ch}).codePointAt(0)', 'String.codePointAt'),
+    'char.to_lower': ('({ch}).toLowerCase()', 'String.toLowerCase'),
+    'char.to_upper': ('({ch}).toUpperCase()', 'String.toUpperCase'),
+    'dict.clear': ('({m}).clear();', 'Map.clear'),
+    'dict.contains': ('({m}).has({k})', 'Map.has'),
+    'dict.get_default': ('(({m}).has({k}) ? ({m}).get({k}) : ({default}))', 'Map.get'),
+    'dict.keys': ('Array.from(({m}).keys())', 'Map.keys'),
+    'dict.len': ('({m}).size', 'Map.size'),
+    'dict.remove': ('({m}).delete({k});', 'Map.delete'),
+    'dict.set': ('({m}).set({k}, {v});', 'Map.set'),
+    'encoding.base64_decode': ('new Uint8Array(Buffer.from({s}, "base64"))', 'Buffer.from', 'node:buffer'),
+    'encoding.base64_encode': ('Buffer.from({b}).toString("base64")', 'Buffer.toString', 'node:buffer'),
+    'encoding.json_parse': ('JSON.parse({s})', 'JSON.parse'),
+    'encoding.json_stringify': ('JSON.stringify({v})', 'JSON.stringify'),
+    'encoding.sha256_hex': ('crypto.createHash("sha256").update({b}).digest("hex")', 'crypto.createHash', 'node:crypto'),
+    'io.eprintln': ('console.error({x});', 'console.error'),
+    'io.file_exists': ('fs.existsSync({path})', 'fs.existsSync', 'node:fs'),
+    'io.file_read_text': ('fs.readFileSync({path}, "utf8")', 'fs.readFileSync', 'node:fs'),
+    'io.file_remove': ('fs.unlinkSync({path});', 'fs.unlinkSync', 'node:fs'),
+    'io.file_rename': ('fs.renameSync({src}, {dst});', 'fs.renameSync', 'node:fs'),
+    'io.file_write_text': ('fs.writeFileSync({path}, {content}, "utf8");', 'fs.writeFileSync', 'node:fs'),
+    'io.println': ('console.log({x});', 'console.log'),
+    'list.bisect_left': ('_umBisectLeft({xs}, {val})', '_umBisectLeft'),
+    'list.bisect_right': ('_umBisectRight({xs}, {val})', '_umBisectRight'),
+    'list.clear': ('({xs}).length = 0;', 'Array.clear'),
+    'list.contains': ('({xs}).includes({val})', 'Array.includes'),
+    'list.len': ('({xs}).length', 'Array.length'),
+    'list.pop': ('({xs}).pop()', 'Array.pop'),
+    'list.push': ('({xs}).push({val});', 'Array.push'),
+    'list.reverse': ('({xs}).reverse();', 'Array.reverse'),
+    'list.sort': ('({xs}).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));', 'Array.sort'),
+    'list.sum': ('({xs}).reduce((a, b) => a + b, 0)', 'Array.reduce'),
+    'math.f64.abs': ('Math.abs({x})', 'Math.abs'),
+    'math.f64.acos': ('Math.acos({x})', 'Math.acos'),
+    'math.f64.acosh': ('Math.acosh({x})', 'Math.acosh'),
+    'math.f64.asin': ('Math.asin({x})', 'Math.asin'),
+    'math.f64.asinh': ('Math.asinh({x})', 'Math.asinh'),
+    'math.f64.atan': ('Math.atan({x})', 'Math.atan'),
+    'math.f64.atan2': ('Math.atan2({a}, {b})', 'Math.atan2'),
+    'math.f64.atanh': ('Math.atanh({x})', 'Math.atanh'),
+    'math.f64.cbrt': ('Math.cbrt({x})', 'Math.cbrt'),
+    'math.f64.ceil': ('Math.ceil({x})', 'Math.ceil'),
+    'math.f64.clamp': ('Math.max({lo}, Math.min({hi}, {x}))', 'Math.clamp'),
+    'math.f64.copysign': ('(Object.is({b}, -0) || ({b}) < 0 ? -Math.abs({a}) : Math.abs({a}))', 'copysign'),
+    'math.f64.cos': ('Math.cos({x})', 'Math.cos'),
+    'math.f64.cosh': ('Math.cosh({x})', 'Math.cosh'),
+    'math.f64.degrees': ('(({x}) * (180 / Math.PI))', 'degrees'),
+    'math.f64.e': ('Math.E', 'Math.E'),
+    'math.f64.exp': ('Math.exp({x})', 'Math.exp'),
+    'math.f64.expm1': ('Math.expm1({x})', 'Math.expm1'),
+    'math.f64.floor': ('Math.floor({x})', 'Math.floor'),
+    'math.f64.fma': ('(({a}) * ({b}) + ({c}))', 'fma'),
+    'math.f64.fmod': ('(({a}) % ({b}))', 'fmod'),
+    'math.f64.hypot': ('Math.hypot({a}, {b})', 'Math.hypot'),
+    'math.f64.inf': ('Infinity', 'Infinity'),
+    'math.f64.is_finite': ('Number.isFinite({x})', 'Number.isFinite'),
+    'math.f64.is_infinite': ('(!Number.isFinite({x}) && !Number.isNaN({x}))', 'isInfinite'),
+    'math.f64.is_nan': ('Number.isNaN({x})', 'Number.isNaN'),
+    'math.f64.ln': ('Math.log({x})', 'Math.log'),
+    'math.f64.log10': ('Math.log10({x})', 'Math.log10'),
+    'math.f64.log1p': ('Math.log1p({x})', 'Math.log1p'),
+    'math.f64.log2': ('Math.log2({x})', 'Math.log2'),
+    'math.f64.max': ('Math.max({a}, {b})', 'Math.max'),
+    'math.f64.min': ('Math.min({a}, {b})', 'Math.min'),
+    'math.f64.nan': ('NaN', 'NaN'),
+    'math.f64.pi': ('Math.PI', 'Math.PI'),
+    'math.f64.pow': ('Math.pow({a}, {b})', 'Math.pow'),
+    'math.f64.radians': ('(({x}) * (Math.PI / 180))', 'radians'),
+    'math.f64.round': ('Math.round({x})', 'Math.round'),
+    'math.f64.sin': ('Math.sin({x})', 'Math.sin'),
+    'math.f64.sinh': ('Math.sinh({x})', 'Math.sinh'),
+    'math.f64.sqrt': ('Math.sqrt({x})', 'Math.sqrt'),
+    'math.f64.tan': ('Math.tan({x})', 'Math.tan'),
+    'math.f64.tanh': ('Math.tanh({x})', 'Math.tanh'),
+    'math.f64.tau': ('(2 * Math.PI)', 'TAU'),
+    'math.f64.trunc': ('Math.trunc({x})', 'Math.trunc'),
+    'math.int.abs': ('Math.abs({x})', 'Math.abs'),
+    'math.int.clamp': ('Math.max({lo}, Math.min({hi}, {x}))', 'Math.clamp'),
+    'math.int.divmod': ('[Math.floor(({a}) / ({b})), ((((({a}) % ({b})) + ({b})) % ({b})))]', 'divmod'),
+    'math.int.gcd': ('_umGcd({a}, {b})', '_umGcd'),
+    'math.int.isqrt': ('_umIsqrt({x})', '_umIsqrt'),
+    'math.int.lcm': ('_umLcm({a}, {b})', '_umLcm'),
+    'math.int.max': ('Math.max({a}, {b})', 'Math.max'),
+    'math.int.min': ('Math.min({a}, {b})', 'Math.min'),
+    'math.int.pow_mod': ('_umPowMod({base}, {exp}, {mod})', '_umPowMod'),
+    'math.int.sign': ('Math.sign({x})', 'Math.sign'),
+    'path.basename': ('path.basename({p})', 'path.basename', 'node:path'),
+    'path.dirname': ('path.dirname({p})', 'path.dirname', 'node:path'),
+    'path.ext': ('path.extname({p})', 'path.extname', 'node:path'),
+    'path.join': ('path.join({a}, {b})', 'path.join', 'node:path'),
+    'random.range_int': ('(({lo}) + Math.floor(Math.random() * (({hi}) - ({lo}))))', 'Math.random'),
+    'regex.replace': ('({text}).replace(new RegExp({pattern}, "g"), {repl})', 'String.replace'),
+    'regex.search': ('new RegExp({pattern}).test({text})', 'RegExp.test'),
+    'set.add': ('({s}).add({v});', 'Set.add'),
+    'set.contains': ('({s}).has({v})', 'Set.has'),
+    'set.remove': ('({s}).delete({v});', 'Set.delete'),
+    'string.char_at': ('({s}).charAt({i})', 'String.charAt'),
+    'string.concat': ('({a} + {b})', 'String.concat'),
+    'string.contains': ('({s}).includes({sub})', 'String.includes'),
+    'string.count': ('_umStrCount({s}, {sub})', '_umStrCount'),
+    'string.endswith': ('({s}).endsWith({suffix})', 'String.endsWith'),
+    'string.find': ('({s}).indexOf({sub})', 'String.indexOf'),
+    'string.format_hex': ('({x}).toString(16)', 'Number.toString'),
+    'string.from_float': ('String({x})', 'String'),
+    'string.from_int': ('String({x})', 'String'),
+    'string.is_alnum': ('/^[\\p{{L}}\\p{{N}}]+$/u.test({s})', 'str_is_alnum'),
+    'string.is_alpha': ('/^\\p{{L}}+$/u.test({s})', 'str_is_alpha'),
+    'string.is_digit': ('/^\\p{{Nd}}+$/u.test({s})', 'str_is_digit'),
+    'string.is_lower': ('({s}.toLowerCase() === {s} && {s}.toUpperCase() !== {s})', 'str_is_lower'),
+    'string.is_space': ('/^\\s+$/.test({s})', 'str_is_space'),
+    'string.is_upper': ('({s}.toUpperCase() === {s} && {s}.toLowerCase() !== {s})', 'str_is_upper'),
+    'string.join': ('({items}).join({sep})', 'Array.join'),
+    'string.len': ('({s}).length', 'String.length'),
+    'string.lower': ('({s}).toLowerCase()', 'String.toLowerCase'),
+    'string.lstrip': ('({s}).trimStart()', 'String.trimStart'),
+    'string.repeat': ('({s}).repeat({n})', 'String.repeat'),
+    'string.replace': ('({s}).replaceAll({old}, {new})', 'String.replaceAll'),
+    'string.reverse': ('Array.from({s}).reverse().join("")', 'str_reverse'),
+    'string.rfind': ('({s}).lastIndexOf({sub})', 'String.lastIndexOf'),
+    'string.rstrip': ('({s}).trimEnd()', 'String.trimEnd'),
+    'string.slice': ('({s}).slice({start}, {end})', 'String.slice'),
+    'string.split': ('({s}).split({sep})', 'String.split'),
+    'string.splitlines': ('({s}).split(/\\r?\\n/)', 'String.splitlines'),
+    'string.startswith': ('({s}).startsWith({prefix})', 'String.startsWith'),
+    'string.strip': ('({s}).trim()', 'String.trim'),
+    'string.to_float': ('Number.parseFloat({s})', 'Number.parseFloat'),
+    'string.to_int': ('Number.parseInt({s}, 10)', 'Number.parseInt'),
+    'string.upper': ('({s}).toUpperCase()', 'String.toUpperCase'),
+    'sys.cwd': ('process.cwd()', 'process.cwd'),
+    'sys.env_get': ('(process.env[{name}] ?? ({default}))', 'process.env'),
+    'sys.exit': ('process.exit({code});', 'process.exit'),
+    'time.epoch_secs': ('Math.floor(Date.now() / 1000)', 'Date.now'),
+    'time.monotonic_nanos': ('Number(process.hrtime.bigint())', 'process.hrtime.bigint'),
+}
+
+
 def _to_tuple(val: str | tuple[str, ...]) -> tuple[str, ...]:
     return (val,) if isinstance(val, str) else tuple(val)
 
 
 def _build_registry() -> dict[str, StdlibOp]:
     registry: dict[str, StdlibOp] = {}
-    for op_id, params, returns, meta, specs in _OP_SPECS:
+    for op_id, params, returns, meta, specs in (*_OP_SPECS, *_EXTRA_OP_SPECS):
         if op_id in registry:
             raise ValueError(f"duplicate standard operation: {op_id}")
         if isinstance(meta, str):
@@ -235,8 +449,17 @@ def _build_registry() -> dict[str, StdlibOp]:
             req, effect, form = _CONTRACTS[meta[0]], meta[1], 'expression'
         else:
             req, effect, form = _CONTRACTS[meta[0]], meta[1], meta[2]
+        if len(specs) == 6:
+            ecma = _ECMA_SPECS.get(op_id)
+            if ecma is None:
+                raise ValueError(f"missing javascript/typescript spec for {op_id}")
+            full_specs = (*specs, ecma, ecma)
+        elif len(specs) == 8:
+            full_specs = specs
+        else:
+            raise ValueError(f"{op_id}: expected 6 or 8 language specs, got {len(specs)}")
         langs = {}
-        for lang, raw in zip(LANGUAGES, specs, strict=True):
+        for lang, raw in zip(LANGUAGES, full_specs, strict=True):
             tmpl = raw[0]
             syms = _to_tuple(raw[1])
             imps = _to_tuple(raw[2]) if len(raw) > 2 else ()
@@ -368,6 +591,7 @@ def coverage_report() -> dict[str, object]:
         'total_operations': len(REGISTRY),
         'categories': dict(sorted(by_category.items())),
         'scope': 'template_presence_only',
-        'complete_6x6': not missing,
+        'complete_6x6': not any(lang in LANGUAGES[:6] for _, lang in missing),
+        'complete_8x8': not missing,
         'missing': missing,
     }

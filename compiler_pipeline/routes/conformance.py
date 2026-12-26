@@ -90,3 +90,28 @@ def compare_outputs(
 def summary_counts(results: list[Mapping[str, object]]) -> dict[str, int]:
     matched = sum(1 for r in results if r.get("matched"))
     return {"total": len(results), "matched": matched, "mismatched": len(results) - matched}
+
+
+def library_mapping_matrix_summary() -> dict[str, object]:
+    """Summarize coverage across all ordered pairs in ``validation/library_mappings/``."""
+    pairs = list_library_mapping_pairs()
+    total_rows = total_exact = total_differs = total_none = total_tested = 0
+    for src, dst in pairs:
+        doc = load_library_mappings(src, dst) or {}
+        summ = doc.get("summary") or {}
+        if isinstance(summ, Mapping):
+            total_rows += int(summ.get("total", 0))
+            total_exact += int(summ.get("exact", 0))
+            total_differs += int(summ.get("differs", 0))
+            total_none += int(summ.get("none", 0))
+            total_tested += int(summ.get("tested", 0))
+    return {
+        "pairs": len(pairs),
+        "expected_pairs": 56,
+        "complete": len(pairs) == 56,
+        "total_rows": total_rows,
+        "exact": total_exact,
+        "differs": total_differs,
+        "none": total_none,
+        "tested": total_tested,
+    }
