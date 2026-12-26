@@ -355,6 +355,58 @@ def execute_strangle_plan(
                 })
                 migrated_count += 1
                 step_status[num] = "migrated"
+            elif "csharp" in langs and target_language == "java":
+                from compiler_pipeline import csharp_java
+
+                cs_sources = [p for p in main_srcs if p.suffix.lower() == ".cs"]
+                if not cs_sources:
+                    raise ValueError(f"no C# source files found for step {num}")
+                rep = csharp_java.migrate(cs_sources, step_dir, build=True)
+                art_names = [a for a in ("report.json", *rep.get("files", [])) if (step_dir / a).is_file()]
+                manifest = build_flagship_manifest(
+                    slug,
+                    functions={slug: {"status": "unverified", "evidence": "Translated and compiled via umig csharp-java"}},
+                    artifact_root=step_dir,
+                    artifact_names=art_names,
+                    toolchains=_java_toolchains(),
+                    provenance_inputs={"route": "csharp-java"},
+                )
+                manifest_path = step_dir / "certificate-manifest.json"
+                write_new_file(manifest_path, json_bytes(manifest))
+                entry.update({
+                    "status": "migrated",
+                    "verification": rep["status"],
+                    "artifacts": manifest["artifacts"],
+                    "certificate_manifest": str(manifest_path),
+                })
+                migrated_count += 1
+                step_status[num] = "migrated"
+            elif target_language == "python" and any(lang in ("typescript", "javascript") for lang in langs):
+                from compiler_pipeline import ts_python
+
+                ts_sources = [p for p in main_srcs if p.suffix.lower() in (".ts", ".tsx", ".js", ".mjs", ".cjs")]
+                if not ts_sources:
+                    raise ValueError(f"no TypeScript/JavaScript source files found for step {num}")
+                rep = ts_python.migrate(ts_sources, step_dir, compare=False)
+                art_names = [a for a in ("report.json", *rep.get("files", [])) if (step_dir / a).is_file()]
+                manifest = build_flagship_manifest(
+                    slug,
+                    functions={slug: {"status": "unverified", "evidence": "Translated via umig ts-python"}},
+                    artifact_root=step_dir,
+                    artifact_names=art_names,
+                    toolchains={"python": sys.version.split()[0], **({"node": p} if (p := shutil.which("node")) else {})},
+                    provenance_inputs={"route": "ts-python"},
+                )
+                manifest_path = step_dir / "certificate-manifest.json"
+                write_new_file(manifest_path, json_bytes(manifest))
+                entry.update({
+                    "status": "migrated",
+                    "verification": rep["status"],
+                    "artifacts": manifest["artifacts"],
+                    "certificate_manifest": str(manifest_path),
+                })
+                migrated_count += 1
+                step_status[num] = "migrated"
             elif target_language == "python" and any(lang in ("java", "csharp") for lang in langs):
                 if not trusted:
                     entry["status"] = "skipped"

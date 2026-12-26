@@ -35,7 +35,9 @@ all = [
 
 [tool.setuptools]
 packages = [
-    "adapter_catalogs", "compiler_pipeline", "compiler_pipeline.c_rust", "compiler_pipeline.java_csharp", "compiler_pipeline.lir_emit", "repository_engine", "universal_migrator",
+    "adapter_catalogs", "compiler_pipeline", "compiler_pipeline.c_rust", "compiler_pipeline.csharp_java",
+    "compiler_pipeline.java_csharp", "compiler_pipeline.java_python", "compiler_pipeline.lir_emit",
+    "compiler_pipeline.routes", "compiler_pipeline.ts_python", "repository_engine", "universal_migrator",
     "universal_migrator.frontends", "universal_migrator.ir", "universal_migrator.emit",
     "universal_migrator.frameworks", "universal_migrator.uir",
     "universal_migrator.uir.frontends", "universal_migrator.uir.emitters",
@@ -64,6 +66,9 @@ py-modules = [
 adapter_catalogs = ["*.json"]
 compiler_pipeline = ["*.java", "*.cs"]
 "compiler_pipeline.java_csharp" = ["*.java", "runtime/*", "conformance/*.java", "junit/**/*.java"]
+"compiler_pipeline.java_python" = ["*.java", "runtime/*.py"]
+"compiler_pipeline.ts_python" = ["*.cjs", "runtime/*.py"]
+"compiler_pipeline.csharp_java" = ["*.cs", "runtime/*.java"]
 repository_engine = ["*.java"]
 universal_migrator = ["data/*.json"]
 "universal_migrator.uir" = ["*.java"]

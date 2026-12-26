@@ -109,16 +109,30 @@ def collect_report() -> dict[str, object]:
         compiler = None
     tools["typescript"] = {"available": compiler is not None, "path": compiler, "version": None}
     from compiler_pipeline.java_csharp import JavaCSharpError, _jdk, csc
+    from pathlib import Path
     try:
         jdk = bool(_jdk())
     except (JavaCSharpError, OSError, subprocess.SubprocessError):
         jdk = False
+    from compiler_pipeline.routes.javac_toolchain import find_jdk17
+    try:
+        jdk17_ok = bool(find_jdk17())
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        jdk17_ok = False
+    csc_cmd = csc()
+    roslyn_dlls_ok = bool(
+        csc_cmd and (Path(csc_cmd[0]).resolve().parent / "Microsoft.CodeAnalysis.CSharp.dll").is_file()
+    )
 
     capabilities = {
         "c_rust": {
             "ready": bool(packages["pycparser"]["available"] and rust_can_link),
             "requires": ["pycparser>=3", "rustc with linker"],
             "comparison_ready": bool(packages["pycparser"]["available"] and rust_can_link and has_c_compiler),
+        },
+        "c_rust_clang": {
+            "ready": bool(tools["clang"]["available"] and rust_can_link),
+            "requires": ["clang", "rustc with linker"],
         },
         "javascript_typescript_input": {
             "ready": bool(tools["node"]["available"] and compiler),
@@ -130,8 +144,20 @@ def collect_report() -> dict[str, object]:
             "requires": ["javac>=17"],
         },
         "java_csharp": {
-            "ready": jdk and csc() is not None,
+            "ready": jdk and csc_cmd is not None,
             "requires": ["JDK 17", "Roslyn csc (Visual Studio or UMIG_CSC)"],
+        },
+        "java_python": {
+            "ready": jdk17_ok,
+            "requires": ["JDK 17+"],
+        },
+        "ts_python": {
+            "ready": bool(tools["node"]["available"] and compiler),
+            "requires": ["node", "typescript"],
+        },
+        "csharp_java": {
+            "ready": bool(roslyn_dlls_ok and jdk17_ok),
+            "requires": ["Roslyn csc with Microsoft.CodeAnalysis.CSharp.dll", "JDK 17+"],
         },
         "strict_csharp_to_python": {
             "ready": bool(tools["dotnet"]["available"]),

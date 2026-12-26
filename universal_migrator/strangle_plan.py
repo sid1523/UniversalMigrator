@@ -26,10 +26,12 @@ _LANGUAGE_NAMES = {"c#": "csharp", "c++": "cpp", "cxx": "cpp", "cplusplus": "cpp
 # Every pair names a command that accepts it. A pair that is absent has no incremental route.
 _ROUTES = {
     ("java", "csharp"): "umig java-csharp",
-    ("java", "python"): "umig managed (strict single-file frontend)",
+    ("java", "python"): "umig java-python / umig managed",
     ("java", "java"): None,
-    ("csharp", "java"): "umig managed (strict single-file frontend)",
+    ("csharp", "java"): "umig csharp-java / umig managed",
     ("csharp", "python"): "umig managed (strict single-file frontend)",
+    ("typescript", "python"): "umig ts-python",
+    ("javascript", "python"): "umig ts-python",
     ("c", "rust"): "umig c-rust --c-abi (safe Rust crate + C-ABI bridge) / umig strangle",
     ("cpp", "rust"): "umig strangle (C/C++ SCC incremental bridge)",
     ("c", "cpp"): "umig strangle --to cpp",

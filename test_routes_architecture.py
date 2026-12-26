@@ -1,0 +1,100 @@
+"""Architecture tests for the compiler-backed routes framework."""
+from __future__ import annotations
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from compiler_pipeline.routes import (
+    TRAP_EXIT_CODE,
+    build_report,
+    get_route,
+    list_routes,
+    prefer_compiler_route,
+    publish_outputs,
+)
+from compiler_pipeline.routes.conformance import (
+    compare_outputs,
+    list_library_mapping_pairs,
+    load_library_mappings,
+    load_probe_cases,
+)
+from universal_migrator.doctor import collect_report
+from universal_migrator.schemas import SCHEMAS, validate_against_schema
+from universal_migrator.strangle_plan import build_strangle_plan
+
+
+class RoutesArchitectureTests(unittest.TestCase):
+    def test_registry_and_contract(self):
+        routes = list_routes()
+        self.assertGreaterEqual(len(routes), 5)
+        self.assertEqual(TRAP_EXIT_CODE, 70)
+        self.assertEqual(prefer_compiler_route("java", "csharp"), "umig java-csharp")
+        self.assertEqual(prefer_compiler_route("c", "rust"), "umig c-rust")
+        self.assertEqual(prefer_compiler_route("java", "python"), "umig java-python")
+        self.assertEqual(prefer_compiler_route("typescript", "python"), "umig ts-python")
+        self.assertEqual(prefer_compiler_route("javascript", "python"), "umig ts-python")
+        self.assertEqual(prefer_compiler_route("csharp", "java"), "umig csharp-java")
+        self.assertIsNotNone(get_route("java", "python"))
+
+        rep = build_report(
+            "java-python-v1",
+            status="tested-only",
+            source_language="java",
+            target_language="python",
+            frontend="javac 17 attributed AST",
+            files=["migrated.py", "java_rt.py"],
+        )
+        self.assertFalse(rep["proof"])
+        self.assertEqual(validate_against_schema(rep, "java-python-v1"), [])
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "pub"
+            publish_outputs(out, {"migrated.py": "print(1)\n"}, rep)
+            self.assertTrue((out / "migrated.py").is_file())
+            self.assertTrue((out / "report.json").is_file())
+
+    def test_conformance_loaders_reuse_existing_knowledge(self):
+        java_probes = load_probe_cases("java")
+        self.assertGreaterEqual(len(java_probes), 4)
+        pairs = list_library_mapping_pairs()
+        self.assertIn(("java", "python"), pairs)
+        self.assertIn(("csharp", "java"), pairs)
+        self.assertIn(("java", "csharp"), pairs)
+        j2p = load_library_mappings("java", "python")
+        self.assertIsNotNone(j2p)
+        self.assertGreater(len(j2p["rows"]), 20)
+        cmp_ok = compare_outputs((0, b"hi\r\n", b""), (0, b"hi\n", b""))
+        self.assertTrue(cmp_ok["matched"])
+        cmp_bad = compare_outputs((0, b"hi\n", b""), (1, b"bye\n", b""))
+        self.assertFalse(cmp_bad["matched"])
+        self.assertEqual(cmp_bad["differences"], ["exit", "stdout"])
+
+    def test_schemas_and_doctor_capabilities(self):
+        for schema in ("java-python-v1", "ts-python-v1", "csharp-java-v1"):
+            self.assertIn(schema, SCHEMAS)
+        doc = collect_report()
+        caps = doc["capabilities"]
+        for name in ("java_csharp", "java_python", "ts_python", "csharp_java", "c_rust", "c_rust_clang"):
+            self.assertIn(name, caps)
+
+    def test_strangle_plan_routes_new_compiler_backed_pairs(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Foo.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"></Project>\n', encoding="utf-8")
+            (root / "Program.cs").write_text("class Program { static void Main() {} }\n", encoding="utf-8")
+            plan = build_strangle_plan(root, target_language="java")
+            self.assertTrue(plan["steps"])
+            self.assertIn("umig csharp-java", plan["steps"][0]["suggested_route"])
+
+            jroot = Path(tmp) / "j"
+            jroot.mkdir()
+            (jroot / "pom.xml").write_text("<project><modelVersion>4.0.0</modelVersion></project>\n", encoding="utf-8")
+            (jroot / "Main.java").write_text("class Main { public static void main(String[] a) {} }\n", encoding="utf-8")
+            jplan = build_strangle_plan(jroot, target_language="python")
+            self.assertTrue(jplan["steps"])
+            self.assertIn("umig java-python", jplan["steps"][0]["suggested_route"])
+
+
+if __name__ == "__main__":
+    unittest.main()
