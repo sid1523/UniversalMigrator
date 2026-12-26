@@ -18,11 +18,14 @@ from compiler_pipeline.flagship_cert import (
     verify_certificate,
 )
 from migration_io import json_bytes
+from migrator import main as umig_main
 
 try:
+    from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 except ImportError:
     Ed25519PrivateKey = None
+    serialization = None
 
 
 class _FakePrivateKey:
@@ -118,6 +121,47 @@ class FlagshipCertTests(unittest.TestCase):
             self.assertEqual(cert_cli_main([str(crate), str(out_manifest)]), 0)
             saved = json.loads(out_manifest.read_text(encoding="utf-8"))
             self.assertEqual(saved["artifacts"], manifest["artifacts"])
+
+    @unittest.skipUnless(Ed25519PrivateKey and shutil.which("rustc"), "cryptography and rustc required")
+    def test_cli_sign_and_verify_ed25519_end_to_end(self):
+        with TemporaryDirectory(prefix="umig-fcert-") as td:
+            root = Path(td)
+            src = root / "math.c"
+            src.write_text("int add(int a, int b) { return a + b; }\n", encoding="utf-8")
+            crate = root / "crate"
+            c_rust.migrate([src], crate, build=True, c_abi=True)
+
+            key = Ed25519PrivateKey.generate()
+            wrong_key = Ed25519PrivateKey.generate()
+            priv_pem = root / "private.pem"
+            pub_pem = root / "public.pem"
+            wrong_pem = root / "wrong.pem"
+            priv_pem.write_bytes(key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            ))
+            pub_pem.write_bytes(key.public_key().public_bytes(
+                serialization.Encoding.PEM,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            ))
+            wrong_pem.write_bytes(wrong_key.public_key().public_bytes(
+                serialization.Encoding.PEM,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            ))
+
+            manifest_path = root / "manifest.json"
+            cert_path = root / "certificate.json"
+            self.assertEqual(cert_cli_main([
+                str(crate), str(manifest_path),
+                "--sign-key", str(priv_pem), "--out-cert", str(cert_path),
+            ]), 0)
+            self.assertEqual(umig_main(["verify-cert", str(cert_path), str(crate), "--key", str(pub_pem)]), 0)
+            self.assertEqual(umig_main(["verify-cert", str(cert_path), str(crate), "--key", str(wrong_pem)]), 2)
+
+            lib_rs = crate / "src" / "lib.rs"
+            lib_rs.write_text(lib_rs.read_text(encoding="utf-8") + "\n// tampered\n", encoding="utf-8")
+            self.assertEqual(umig_main(["verify-cert", str(cert_path), str(crate), "--key", str(pub_pem)]), 2)
 
 
 if __name__ == "__main__":
