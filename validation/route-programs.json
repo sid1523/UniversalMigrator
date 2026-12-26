@@ -264,7 +264,8 @@
   ],
   "lru.py": [
    "java",
-   "javascript"
+   "javascript",
+   "typescript"
   ],
   "matrix.rs": [
    "python",
@@ -322,6 +323,9 @@
   "queue.rs": [
    "python",
    "c",
+   "cpp",
+   "java",
+   "csharp",
    "javascript",
    "typescript"
   ],

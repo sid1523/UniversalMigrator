@@ -509,9 +509,24 @@ def _fit(e, ty: N.UIRType):
 
 def _fit_list(e, ty: N.UIRType) -> None:
     """A list that is written out has the type of the place it goes to, also when it is empty or holds lists."""
-    if not isinstance(e, N.ListLit) or ty.kind != "list" or not ty.params:
+    if ty.kind != "list" or not ty.params:
         return
     inner = ty.params[0]
+    if isinstance(e, N.Intrinsic) and e.name == "list_fill" and len(e.args) == 2:
+        if inner.kind == "list":
+            if e.args[1].ty.kind != "list":
+                return
+            _fit_list(e.args[1], inner)
+        elif inner.is_int:
+            if not e.args[1].ty.is_int:
+                return
+            e.args[1] = _fit(e.args[1], inner)
+        else:
+            return
+        e.ty = ty
+        return
+    if not isinstance(e, N.ListLit):
+        return
     if inner.kind == "list":
         if any(i.ty.kind != "list" for i in e.items):
             return
@@ -529,9 +544,12 @@ def _fit_list(e, ty: N.UIRType) -> None:
 def settle_lists(mod: N.UIRModule) -> None:
     params = {f.name: [p.ty for p in f.params] for f in mod.functions}
     methods: dict[str, list] = {}
+    struct_fields = {s.name: {f.name: f.ty for f in s.fields} for s in mod.structs}
     for s in mod.structs:
         for m in [*s.methods, *s.static_methods]:
             methods.setdefault(s.name if m.is_ctor else m.name, []).append([p.ty for p in m.params if p.name not in ("self", "this")])
+        if s.fields and s.name not in methods:
+            methods[s.name] = [[f.ty for f in s.fields]]
     for part in (mod.constants, mod.structs, mod.functions, mod.main_body):
         for node in walk(part):
             if isinstance(node, N.UIRFunc):
@@ -551,6 +569,11 @@ def settle_lists(mod: N.UIRModule) -> None:
                 if known and all(k == known[0] for k in known):
                     for value, ty in zip(node.args, known[0]):
                         _fit_list(value, ty)
+                if isinstance(node, N.NewStruct) and node.named_args and node.struct_name in struct_fields:
+                    fmap = struct_fields[node.struct_name]
+                    for fname, value in node.named_args.items():
+                        if fname in fmap:
+                            _fit_list(value, fmap[fname])
 
 
 def settle_widths(mod: N.UIRModule, target: str) -> None:

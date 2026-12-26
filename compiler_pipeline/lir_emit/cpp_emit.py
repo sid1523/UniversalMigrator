@@ -1140,6 +1140,9 @@ class CppEmitter(BaseUIREmitter):
             a = [f"_um_as<std::string>({self.expr(x)})" if x.ty == T_ANY else self.expr(x) for x in e.args]
         else:
             a = [self.expr(x) for x in e.args]
+        if n == "list_fill" and len(e.args) == 2 and e.ty.kind == "list" and e.ty.params:
+            et = self.cpp_type(e.ty.params[0], allow_void=False)
+            return f"std::vector<{et}>((size_t)({self._coerce_to_type(e.args[0], T_I64)}), {self._coerce_to_type(e.args[1], e.ty.params[0])})"
         res = self._dispatch_intrinsic(n, a)
         if res is not None:
             return res
