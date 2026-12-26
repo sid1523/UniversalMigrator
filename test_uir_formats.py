@@ -357,6 +357,19 @@ main()
 static void mark(uint8_t *b, int at) { b[at] = 200; }
 int main(void) { uint8_t b[3] = {1, 2, 3}; mark(b, 1); printf("%d\\n", b[1] + b[2]); return 0; }
 """),
+    "c_dyn_width": ("c", """
+#include <stdio.h>
+typedef struct { int left, right; } Node;
+static Node pool[4];
+static int used = 0;
+static void init_next(void) { pool[used].left = pool[used].right = -1; used++; }
+int main(void) {
+    init_next();
+    printf("%d %d %d\\n", pool[0].left, pool[0].right, used);
+    printf("%*s|%*s|%-*s|%*s\\n", 4, "", 5, "ab", 5, "ab", -5, "ab");
+    return 0;
+}
+"""),
 }
 # C output has no lists of lists or addressable map-element mutations
 NOT_YET = {("c_bytes_changed", "javascript"), ("c_bytes_changed", "typescript"), ("python_nested_changes", "c"), ("python_nested_changes", "rust"),

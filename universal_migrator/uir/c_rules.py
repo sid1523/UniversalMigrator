@@ -314,7 +314,7 @@ def settle_c_text(mod: N.UIRModule) -> None:
             return N.Call("_um_c_copy", [e.args[0], start, text(e.args[1])], N.T_VOID)
         elif isinstance(e, N.Intrinsic) and e.name == "str_len" and buffer(e.args[0]):
             e.args = [text(e.args[0])]
-        elif isinstance(e, N.MethodCall) and e.method == "format to" and len(e.args) == 2 and isinstance(e.args[1], N.Lit) and str(e.args[1].value).startswith("text") and buffer(e.receiver):
+        elif isinstance(e, N.MethodCall) and e.method == "format to" and len(e.args) in (2, 3) and isinstance(e.args[1], N.Lit) and str(e.args[1].value).startswith("text") and buffer(e.receiver):
             return text(e.receiver) if not e.args[0].value else N.MethodCall(text(e.receiver), e.method, e.args, e.ty)
         return e
 

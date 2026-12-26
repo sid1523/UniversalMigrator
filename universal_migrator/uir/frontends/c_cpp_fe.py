@@ -21,7 +21,7 @@ from universal_migrator.uir.nodes import (
     AugAssign, Decl, Index, Unary,
 )
 
-_PRINTF_SPEC_RE = re.compile(r"%%|%[-+0 #]*\d*(?:\.\d+)?(?:ll|hh|[hljzt])?[diuoxXfFeEgGaAcs]")
+_PRINTF_SPEC_RE = re.compile(r"%%|%[-+0 #]*(?:\*|\d*)(?:\.\d+)?(?:ll|hh|[hljzt])?[diuoxXfFeEgGaAcs]")
 
 _C_INT_WORDS = frozenset({"signed", "unsigned", "short", "long", "int", "char", "const", "volatile", "inline", "static", "extern", "constexpr", "register", "struct", "enum", "class"})
 
@@ -1110,6 +1110,15 @@ class CCppFrontend(BraceBaseParser):
                             ok = False
                             break
                         value = val_args[arg_idx]
+                        if tok in ("%*s", "%-*s"):
+                            if arg_idx + 1 >= len(val_args):
+                                ok = False
+                                break
+                            width_expr, str_expr = val_args[arg_idx], val_args[arg_idx + 1]
+                            parts.append(MethodCall(str_expr, "format to", [Lit(T_STR, "*<" if tok == "%-*s" else "*>"), Lit(T_STR, "text"), width_expr], T_STR))
+                            arg_idx += 2
+                            pos = m.end()
+                            continue
                         if padded := re.fullmatch(r"%([-0]?)([1-9]\d*)?(ll|hh|[hljzt])?([dius])", tok):
                             side, width, size, kind = padded.groups()
                             if side and not width or side == "0" and kind != "d" and kind != "i":

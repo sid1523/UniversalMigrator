@@ -246,6 +246,24 @@ def _um_int_fill(value: int, width: int) -> str:
         out = "0" + out
     return sign + out
 ''',
+    "_um_c_pad_str": '''
+def _um_c_pad_str(text: str, width: int, left: bool) -> str:
+    w: int = width
+    l: bool = left
+    if w < 0:
+        w = -w
+        l = True
+    missing: int = w - len(text)
+    out: str = text
+    i: int = 0
+    while i < missing:
+        if l:
+            out = out + " "
+        else:
+            out = " " + out
+        i += 1
+    return out
+''',
 }
 _SPEC = re.compile(r"(?:(?P<fill>.)?(?P<side>[<>^]))?(?P<zero>0)?(?P<width>\d+)?(?P<kind>[ds])?\Z")
 FIXED = re.compile(r"(?:(?P<fill>.)?(?P<side>[<>^]))?(?P<width>[1-9]\d*)?\.(?P<digits>\d{1,2})f\Z")

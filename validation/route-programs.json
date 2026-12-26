@@ -368,6 +368,22 @@
    "csharp",
    "javascript",
    "typescript"
+  ],
+  "sort.c": [
+   "python",
+   "java",
+   "csharp",
+   "javascript",
+   "typescript"
+  ],
+  "stack.ts": [
+   "python",
+   "c",
+   "cpp",
+   "java",
+   "rust",
+   "csharp",
+   "javascript"
   ]
  }
 }

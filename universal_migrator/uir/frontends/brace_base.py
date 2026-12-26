@@ -294,11 +294,11 @@ class BraceBaseParser:
                 self.pop()
                 rhs = self.parse_expr(2)
                 if op == "=":
-                    self._pending_stmts.append(Assign(left, rhs))
+                    self._pending_stmts.append(Assign(deepcopy(left), rhs))
                 elif op == "??=":
-                    self._pending_stmts.append(If(Binary("==", left, Lit(T_ANY, None), T_BOOL), [Assign(left, rhs)]))
+                    self._pending_stmts.append(If(Binary("==", deepcopy(left), Lit(T_ANY, None), T_BOOL), [Assign(deepcopy(left), rhs)]))
                 else:
-                    self._pending_stmts.append(AugAssign(left, op[:-1], rhs))
+                    self._pending_stmts.append(AugAssign(deepcopy(left), op[:-1], rhs))
                 continue
             if kind != "OP":
                 break
@@ -1958,17 +1958,17 @@ class BraceBaseParser:
             val = self.parse_expr()
             last_t = targets[-1]
             if isinstance(last_t, Ternary):
-                out_stmts: list[UIRStmt] = [If(last_t.cond, [Assign(last_t.then_expr, val)], [Assign(last_t.else_expr, val)])]
+                out_stmts: list[UIRStmt] = [If(last_t.cond, [Assign(last_t.then_expr, val)], [Assign(last_t.else_expr, deepcopy(val))])]
             else:
                 out_stmts = [Assign(last_t, val)]
             for idx in range(len(targets) - 2, -1, -1):
-                out_stmts.append(Assign(targets[idx], targets[idx + 1]))
+                out_stmts.append(Assign(targets[idx], deepcopy(targets[idx + 1])))
             return [*pre_stmts, *out_stmts, *post_inc]
         if self.peek() in AUG_OPS:
             op = self.pop().text[:-1]
             val = self.parse_expr()
             if op == "??":
-                return [*pre_stmts, If(Binary("==", lhs, Lit(T_ANY, None), T_BOOL), [Assign(lhs, val)]), *post_inc]
+                return [*pre_stmts, If(Binary("==", deepcopy(lhs), Lit(T_ANY, None), T_BOOL), [Assign(lhs, val)]), *post_inc]
             return [*pre_stmts, AugAssign(lhs, op, val), *post_inc]
         self.i = saved
         return [ExprStmt(self.parse_expr())]

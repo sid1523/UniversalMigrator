@@ -882,6 +882,14 @@ def _fill(mod: N.UIRModule, parts, rewrite, walk) -> None:
             node.method, node.ty = "um_debug", T_STR
         if not isinstance(node, MethodCall) or node.method != "format to":
             return node
+        if len(node.args) == 3 and isinstance(node.args[0], Lit) and node.args[0].value in ("*>", "*<"):
+            value = node.receiver
+            width_arg = node.args[2]
+            if value.ty != T_STR or not width_arg.ty.is_int:
+                raise ValueError(f"unsupported dynamic format {node.args[0].value} for {value.ty} and {width_arg.ty}")
+            used.add("_um_c_pad_str")
+            w_expr = width_arg if width_arg.ty == T_I64 else N.Cast(width_arg, T_I64)
+            return N.Call("_um_c_pad_str", [value, w_expr, Lit(N.T_BOOL, node.args[0].value == "*<")], T_STR)
         value, spec = node.receiver, _SPEC.match(node.args[0].value)
         if value.ty.kind == "i64" and value.ty.bits == N.T_LETTER.bits:   # {:>3} of a character
             value = Intrinsic("chr", [value], T_STR)

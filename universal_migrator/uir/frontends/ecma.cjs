@@ -139,7 +139,7 @@ function expr(n) {
         const e = n.expression;
         if (ts.isCallExpression(e) && property(e.expression) && e.expression.name.text === "get" && e.arguments.length === 1 && !members.has("get"))
             return tag("MethodCall", expr(e.expression.expression), "get_there", [expr(e.arguments[0])]);
-        if (ts.isCallExpression(e) && property(e.expression) && e.expression.name.text === "pop" && !e.arguments.length && !members.has("pop"))
+        if (ts.isCallExpression(e) && property(e.expression) && e.expression.name.text === "pop" && !e.arguments.length)
             return tag("MethodCall", expr(e.expression.expression), "pop there", []);
         return expr(e);
     }

@@ -52,3 +52,23 @@ class EcmaScopeTests(unittest.TestCase):
         ):
             with self.subTest(source=source), self.assertRaisesRegex(ValueError, "unresolved|duplicate"):
                 parse_ecma(source, "javascript", "scope")
+
+    def test_array_pop_non_null_inside_class_defining_pop(self):
+        source = """
+        class Stack {
+            private items: number[] = [];
+            push(n: number): void { this.items.push(n); }
+            pop(): number {
+                if (this.items.length === 0) throw new Error("empty");
+                return this.items.pop()!;
+            }
+        }
+        const s = new Stack();
+        s.push(7);
+        s.push(9);
+        console.log(s.pop() + s.pop());
+        """
+        code = translate_universal(source, "typescript", "python")
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                                text=True, check=True, timeout=10)
+        self.assertEqual(result.stdout.splitlines(), ["16"])
