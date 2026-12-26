@@ -65,6 +65,14 @@ class ClosedProgramTests(unittest.TestCase):
                 with self.subTest(name=name, target=target):
                     self.assertEqual(_observed(migrate_source(src, "c", target, use_cache=False), target), want)
 
+    def test_zero_declaration_shells_are_rejected(self):
+        for lang, src in (
+            ("rust", "mod imp;\npub use imp::*;\n"),
+            ("cpp", "#pragma once\n#define FOO 1\n"),
+        ):
+            with self.subTest(lang=lang), self.assertRaisesRegex(ValueError, "zero lowered declarations"):
+                migrate_source(src, lang, "python", use_cache=False)
+
     def test_unmodelled_source_is_rejected_with_a_reason(self):
         for name, (language, src) in REJECTED.items():
             with self.subTest(name), self.assertRaisesRegex(ValueError, "does not model|unresolved|unsupported"):

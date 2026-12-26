@@ -222,6 +222,18 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
     return code
 
 
+def _has_non_comment_code(source: str, source_lang: str) -> bool:
+    import re
+
+    text = source
+    if source_lang == "python":
+        lines = [line.split("#", 1)[0].strip() for line in text.splitlines()]
+        return any(lines)
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    text = re.sub(r"//.*", "", text)
+    return bool(text.strip())
+
+
 def migrate_source(
     source: str,
     source_lang: str,
@@ -250,6 +262,12 @@ def migrate_source(
             defines=defines,
             current_file=current_file,
         )
+        if (not (mod.constants or mod.enums or mod.structs or mod.functions or mod.main_body)
+                and _has_non_comment_code(source, source_lang)):
+            raise ValueError(
+                "source produced zero lowered declarations or statements; "
+                "use project/entry mode or select an implementation file"
+            )
         return _finish(mod, target_lang, include_main, optimize, allow_corrections=allow_corrections,
                        contracts=contracts, verify_lir=verify_lir)
 
