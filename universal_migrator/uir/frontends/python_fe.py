@@ -1120,7 +1120,7 @@ class PythonFrontend:
                     inner = self._expr(v.value)
                     if spec is not None:
                         text = "".join(str(p.value) for p in spec.values)
-                        if not FIXED.match(text) and text.endswith(("f", "e", "g", "%", "x", "X", "b", "o", ",")):
+                        if not FIXED.match(text) and text.endswith(("f", "e", "g", "%", ",")):
                             self._reject(v, "formatted value conversion or format specifier")
                         parts.append(MethodCall(inner, "format to", [Lit(T_STR, text)], T_STR))
                         continue

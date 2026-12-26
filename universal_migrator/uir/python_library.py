@@ -152,6 +152,24 @@ def _um_map_take_or_{0}_{2}(items: dict[{1}, {3}], key: {1}, other: {3}) -> {3}:
     del items[key]
     return value
 ''',
+    "setdefault": '''
+def _um_map_setdefault_{0}_{2}(items: dict[{1}, {3}], key: {1}, other: {3}) -> {3}:
+    if key not in items:
+        items[key] = other
+    return items[key]
+''',
+    "update": '''
+def _um_map_update_{0}_{2}(items: dict[{1}, {3}], other: dict[{1}, {3}]) -> None:
+    for key in other:
+        items[key] = other[key]
+''',
+    "copy": '''
+def _um_map_copy_{0}_{2}(items: dict[{1}, {3}]) -> dict[{1}, {3}]:
+    made: dict[{1}, {3}] = {{}}
+    for key in items:
+        made[key] = items[key]
+    return made
+''',
 }
 _TEXT = {
     "_um_text_index": '''
@@ -246,6 +264,27 @@ def _um_int_fill(value: int, width: int) -> str:
         out = "0" + out
     return sign + out
 ''',
+    "_um_int_base": '''
+def _um_int_base(value: int, base: int, upper: bool, width: int, zero: bool) -> str:
+    digits: str = "0123456789ABCDEF" if upper else "0123456789abcdef"
+    sign: str = ""
+    n: int = value
+    if n < 0:
+        sign = "-"
+        n = -n
+    if n == 0:
+        out: str = "0"
+    else:
+        out = ""
+        while n > 0:
+            d: int = n % base
+            out = digits[d:d + 1] + out
+            n = n // base
+    if zero:
+        while len(sign) + len(out) < width:
+            out = "0" + out
+    return sign + out
+''',
     "_um_c_pad_str": '''
 def _um_c_pad_str(text: str, width: int, left: bool) -> str:
     w: int = width
@@ -265,7 +304,7 @@ def _um_c_pad_str(text: str, width: int, left: bool) -> str:
     return out
 ''',
 }
-_SPEC = re.compile(r"(?:(?P<fill>.)?(?P<side>[<>^]))?(?P<zero>0)?(?P<width>\d+)?(?P<kind>[ds])?\Z")
+_SPEC = re.compile(r"(?:(?P<fill>.)?(?P<side>[<>^]))?(?P<zero>0)?(?P<width>\d+)?(?P<kind>[dxXbos])?\Z")
 FIXED = re.compile(r"(?:(?P<fill>.)?(?P<side>[<>^]))?(?P<width>[1-9]\d*)?\.(?P<digits>\d{1,2})f\Z")
 
 
@@ -357,10 +396,18 @@ class _Python:
             return self._text("_um_text_fill", [text, N.Lit(N.T_I64, int(found["width"])), N.Lit(N.T_STR, found["fill"] or " "), N.Lit(N.T_I64, before)],
                               N.T_STR) if found["width"] else text
         found = _SPEC.match(spec)
-        if found is None or value.ty not in (N.T_I64, N.T_STR) or (value.ty == N.T_STR and (found["zero"] or found["kind"] == "d")) or (value.ty == N.T_I64 and found["kind"] == "s") or (found["zero"] and found["side"]):
+        if found is None or value.ty not in (N.T_I64, N.T_STR) or (value.ty == N.T_STR and (found["zero"] or found["kind"] in ("d", "x", "X", "b", "o"))) or (value.ty == N.T_I64 and found["kind"] == "s") or (found["zero"] and found["side"]):
             raise ValueError(f"unsupported Python format specifier {spec!r} of a {value.ty}")
         width = N.Lit(N.T_I64, int(found["width"] or 0))
         self.changed = True
+        if value.ty == N.T_I64 and found["kind"] in ("x", "X", "b", "o"):
+            base = {"x": 16, "X": 16, "o": 8, "b": 2}[found["kind"]]
+            upper = found["kind"] == "X"
+            text = self._text("_um_int_base", [value, N.Lit(N.T_I64, base), N.Lit(N.T_BOOL, upper), width, N.Lit(N.T_BOOL, bool(found["zero"]))], N.T_STR)
+            if not found["width"] or found["zero"]:
+                return text
+            before = {"<": 0, ">": 2, "^": 1}[found["side"] or ">"]
+            return self._text("_um_text_fill", [text, width, N.Lit(N.T_STR, found["fill"] or " "), N.Lit(N.T_I64, before)], N.T_STR)
         if found["zero"]:
             return self._text("_um_int_fill", [value, width], N.T_STR)
         text = value if value.ty == N.T_STR else N.Cast(value, N.T_STR)
@@ -431,6 +478,12 @@ class _Python:
                 return N.Intrinsic("dict_get" if len(args) == 1 else "dict_get_or", [e.receiver, *args], e.receiver.ty.params[1] if len(e.receiver.ty.params) == 2 else N.T_ANY)
             if e.method == "pop" and len(args) in (1, 2):
                 return self._map("take" if len(args) == 1 else "take_or", e.receiver, args)
+            if e.method == "setdefault" and len(args) == 2:
+                return self._map("setdefault", e.receiver, args)
+            if e.method == "update" and len(args) == 1 and args[0].ty.kind == "dict":
+                return self._map("update", e.receiver, args, N.T_VOID)
+            if e.method == "copy" and not args:
+                return self._map("copy", e.receiver, [], e.receiver.ty)
         if kind == "str" and e.method == "index" and len(args) == 1:
             return self._text("_um_text_index", [e.receiver, *args], N.T_I64)
         if kind == "str" and e.method == "count" and len(args) == 1:

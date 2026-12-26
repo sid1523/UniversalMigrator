@@ -504,6 +504,28 @@ class JavaScriptEmitter(BaseUIREmitter):
             raise ValueError(f"unsupported JS/TS intrinsic: {n}")
         if n == "str_to_bytes":
             return f"new TextEncoder().encode({args[0]})"
+        if n == "bytes_new":
+            return f"new Uint8Array(Number({args[0]}))"
+        if n == "bytes_copy":
+            return f"Uint8Array.from({args[0]}, (b) => Number(b))"
+        if n == "bytes_from_list":
+            return f"Uint8Array.from({args[0]}, (b) => Number(b))"
+        if n == "bytes_to_str":
+            return f'new TextDecoder("utf-8", {{ fatal: true }}).decode({args[0]})'
+        if n == "bytes_hex":
+            return f'Array.from({args[0]}, (b) => b.toString(16).padStart(2, "0")).join("")'
+        if n == "gcd" and len(args) == 2:
+            if self.big:
+                return f"((a{self.annotation(ir.T_I64)}, b{self.annotation(ir.T_I64)}) => {{ a = a < 0n ? -a : a; b = b < 0n ? -b : b; while (b !== 0n) {{ const t = a % b; a = b; b = t; }} return a; }})({self.integer(args[0])}, {self.integer(args[1])})"
+            return f"((a{self.annotation(ir.T_I64)}, b{self.annotation(ir.T_I64)}) => {{ a = Math.abs(a); b = Math.abs(b); while (b !== 0) {{ const t = a % b; a = b; b = t; }} return a; }})({args[0]}, {args[1]})"
+        if n == "lcm" and len(args) == 2:
+            if self.big:
+                return f"((a{self.annotation(ir.T_I64)}, b{self.annotation(ir.T_I64)}) => {{ a = a < 0n ? -a : a; b = b < 0n ? -b : b; if (a === 0n || b === 0n) return 0n; let x = a, y = b; while (y !== 0n) {{ const t = x % y; x = y; y = t; }} return (a / x) * b; }})({self.integer(args[0])}, {self.integer(args[1])})"
+            return f"((a{self.annotation(ir.T_I64)}, b{self.annotation(ir.T_I64)}) => {{ a = Math.abs(a); b = Math.abs(b); if (a === 0 || b === 0) return 0; let x = a, y = b; while (y !== 0) {{ const t = x % y; x = y; y = t; }} return (a / x) * b; }})({args[0]}, {args[1]})"
+        if n == "isqrt" and len(args) == 1:
+            if self.big:
+                return f"((n{self.annotation(ir.T_I64)}) => {{ if (n < 0n) throw new RangeError('isqrt() argument must be nonnegative'); if (n < 2n) return n; let x = n, y = (x + 1n) >> 1n; while (y < x) {{ x = y; y = (x + n / x) >> 1n; }} return x; }})({self.integer(args[0])})"
+            return f"((n{self.annotation(ir.T_I64)}) => {{ if (n < 0) throw new RangeError('isqrt() argument must be nonnegative'); return Math.floor(Math.sqrt(n)); }})({args[0]})"
         if n == "c_str_byte":   # the zero that ends a C text can be read
             of, at = self.annotation(e.args[0].ty), self.annotation(e.args[1].ty)
             return self.integer(f"((s{of}, i{at}) => i >= 0 && i < s.length ? s.charCodeAt(Number(i)) : 0)({args[0]}, {args[1]})")
@@ -558,6 +580,10 @@ class JavaScriptEmitter(BaseUIREmitter):
                    "dict_has": "has", "dict_set": "set", "dict_del": "delete"}
         if n == "str_split" and len(args) == 1:
             return f"({x}.trim().split(/\\s+/).filter(Boolean))"
+        if n in ("list_push", "bytes_push") and len(args) == 2 and e.args[0].ty == ir.T_BYTES:
+            if isinstance(e.args[0], ir.Var):
+                return f"({args[0]} = ((_b{': Uint8Array' if self.typed else ''}, _v{': any' if self.typed else ''}) => {{ const _n = new Uint8Array(_b.length + 1); _n.set(_b); _n[_b.length] = Number(_v); return _n; }})({args[0]}, {args[1]}))"
+            raise ValueError("JS/TS cannot grow non-variable Uint8Array")
         if n in methods:
             value = f"{x}.{methods[n]}({', '.join(args[1:])})"
             if n == "str_find":

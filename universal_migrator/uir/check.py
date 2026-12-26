@@ -27,13 +27,27 @@ def check_target(code: str, target: str, *, library: bool = False) -> dict[str, 
         work = Path(tmp)
         try:
             if target == "csharp":
-                from compiler_pipeline.managed_frontend import csharp_ast
                 src = work / "Program.cs"
                 src.write_bytes(code.encode())
-                result = csharp_ast(src, trusted=True, timeout=45, executable=not library)
-                if result["status"] != "CSHARP_TYPED_AST":
-                    raise ValueError("C# check failed: " + str(result.get("reason") or result.get("diagnostics")))
-                return {"status": "passed", "tool": "Roslyn", "scope": "type check"}
+                if shutil.which("dotnet"):
+                    from compiler_pipeline.managed_frontend import csharp_ast
+                    result = csharp_ast(src, trusted=True, timeout=45, executable=not library)
+                    if result["status"] != "CSHARP_TYPED_AST":
+                        raise ValueError("C# check failed: " + str(result.get("reason") or result.get("diagnostics")))
+                    return {"status": "passed", "tool": "Roslyn", "scope": "type check"}
+                from compiler_pipeline.routes.roslyn_toolchain import find_csc
+                csc_cmd = find_csc()
+                if not csc_cmd:
+                    raise ValueError("C# check requires dotnet (.NET 10 SDK) or Roslyn csc.exe (UMIG_CSC)")
+                out_bin = work / ("Program.dll" if library else "Program.exe")
+                proc = run_bounded(
+                    [*csc_cmd, "-nologo", "-langversion:latest", "-target:library" if library else "-target:exe", f"-out:{out_bin}", str(src)],
+                    cwd=work, timeout=45, max_output=4 * 1024 * 1024,
+                )
+                if proc.returncode:
+                    diagnostics = (proc.stderr + proc.stdout)[:4096].decode("utf-8", "replace").strip()
+                    raise ValueError(f"csharp compiler check failed: {diagnostics}")
+                return {"status": "passed", "tool": "Roslyn csc", "scope": "compiler front end"}
             if target == "c":
                 cmd = [_tool("gcc", "clang"), "-std=c11", "-fsyntax-only", "-Werror=implicit-function-declaration", "app.c"]
             elif target == "cpp":
