@@ -5,24 +5,22 @@ Compiles and executes the Roslyn translator directly via Visual Studio's
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from compiler_pipeline.java_csharp import csc
 from compiler_pipeline.routes.conformance import compare_outputs
 from compiler_pipeline.routes.contract import RouteError, build_report, publish_outputs
 from compiler_pipeline.routes.javac_toolchain import (
     find_jdk17,
     javac_binary,
-    publish_cache,
     route_cache_root,
     run_java,
 )
+from compiler_pipeline.routes.roslyn_toolchain import compile_roslyn_exe
 from universal_migrator.uir.artifacts import check_path
 
 HERE = Path(__file__).resolve().parent
@@ -30,17 +28,6 @@ TRANSLATOR_CS = HERE / "CSharpJavaTranslator.cs"
 RUNTIME_JAVA = HERE / "runtime" / "CsRuntime.java"
 SCHEMA = "csharp-java-v1"
 FRONTEND = "Roslyn CSharpCompilation + SemanticModel"
-
-_ROSLYN_REFS = (
-    "Microsoft.CodeAnalysis.dll",
-    "Microsoft.CodeAnalysis.CSharp.dll",
-    "System.Collections.Immutable.dll",
-    "System.Reflection.Metadata.dll",
-    "System.Memory.dll",
-    "System.Buffers.dll",
-    "System.Runtime.CompilerServices.Unsafe.dll",
-    "System.Threading.Tasks.Extensions.dll",
-)
 
 
 def _cs_files(paths) -> list[Path]:
@@ -55,47 +42,12 @@ def _cs_files(paths) -> list[Path]:
 
 def _roslyn_toolchain() -> tuple[str, Path, Path]:
     """Return ``(csc_exe, roslyn_dir, cached_translator_exe)``."""
-    csc_cmd = csc()
-    if not csc_cmd:
-        raise RouteError("Roslyn csc.exe is required (install Visual Studio Build Tools or set UMIG_CSC)")
-    csc_exe = csc_cmd[0]
-    roslyn_dir = Path(csc_exe).resolve().parent
-    missing = [name for name in ("Microsoft.CodeAnalysis.dll", "Microsoft.CodeAnalysis.CSharp.dll") if not (roslyn_dir / name).is_file()]
-    if missing:
-        raise RouteError(f"Roslyn assemblies missing in {roslyn_dir}: {', '.join(missing)}")
-
-    digest = hashlib.sha256(b"umig-csj-v1 " + str(roslyn_dir).encode("utf-8") + TRANSLATOR_CS.read_bytes()).hexdigest()[:16]
-    target_dir = route_cache_root("csharp-java") / f"tool-{digest}"
-
-    def _build(work: Path) -> None:
-        exe = work / "CSharpJavaTranslator.exe"
-        refs = [f"/r:{roslyn_dir / name}" for name in _ROSLYN_REFS if (roslyn_dir / name).is_file()]
-        fx_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Microsoft.NET" / "Framework64" / "v4.0.30319"
-        for fx_ref in ("netstandard.dll", "System.Runtime.dll"):
-            candidate = fx_dir / fx_ref
-            if candidate.is_file():
-                refs.append(f"/r:{candidate}")
-        cmd = [
-            csc_exe,
-            "-nologo",
-            "-langversion:latest",
-            "-optimize+",
-            *refs,
-            f"-out:{exe}",
-            str(TRANSLATOR_CS),
-        ]
-        done = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
-        if done.returncode:
-            raise RouteError("CSharpJavaTranslator.cs failed to compile", [(done.stderr or done.stdout)[-4000:]])
-        # Copy Roslyn DLLs next to exe so .NET Framework resolves them cleanly without GAC.
-        for dll in roslyn_dir.glob("*.dll"):
-            shutil.copyfile(dll, work / dll.name)
-        cfg_file = roslyn_dir / "csc.exe.config"
-        if cfg_file.is_file():
-            shutil.copyfile(cfg_file, work / "CSharpJavaTranslator.exe.config")
-
-    built = publish_cache(_build, target_dir)
-    return csc_exe, roslyn_dir, built / "CSharpJavaTranslator.exe"
+    return compile_roslyn_exe(
+        TRANSLATOR_CS,
+        route_cache_root("csharp-java"),
+        exe_name="CSharpJavaTranslator.exe",
+        cache_tag="umig-csj-v1",
+    )
 
 
 def _compile_java_outputs(jdk_home: Path, java_dir: Path, java_files: list[str], timeout: int) -> Path:

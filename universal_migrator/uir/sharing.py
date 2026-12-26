@@ -78,7 +78,7 @@ class _Sharing:
     # -- types ---------------------------------------------------------------------------------------------------------------
 
     def shared(self, ty: N.UIRType) -> bool:
-        return ty.kind in SHARED and ty.name not in self.values or ty.kind == "tuple" and any(self.shared(p) for p in ty.params)
+        return (ty.kind in SHARED and ty.name not in self.values) or (ty.kind == "tuple" and any(self.shared(p) for p in ty.params))
 
     def _family(self, name: str) -> str:
         while (s := self.structs.get(name)) is not None and s.base in self.structs and s.base is not None:
@@ -110,7 +110,7 @@ class _Sharing:
 
     @staticmethod
     def _meet(some, others) -> bool:
-        return any(a == b or a.split("[")[0] == b.split("[")[0] and ("any" in a or "any" in b) for a in some for b in others)
+        return any(a == b or (a.split("[")[0] == b.split("[")[0] and ("any" in a or "any" in b)) for a in some for b in others)
 
     def frozen(self, ty: N.UIRType) -> bool:
         return not self._meet(self.reach(ty), {t for f in self.all for t in f.types})
@@ -191,7 +191,7 @@ class _Sharing:
         """The parts of an expression whose value has an owner already. None are left of a new value."""
         if e is None or not self.shared(e.ty):
             return []
-        if isinstance(e, (N.Var, N.FieldAccess, N.Index)) or isinstance(e, N.Intrinsic) and e.name in _PARTS:
+        if isinstance(e, (N.Var, N.FieldAccess, N.Index)) or (isinstance(e, N.Intrinsic) and e.name in _PARTS):
             return [e]
         if isinstance(e, N.Ternary):
             return [*self.held(e.then_expr), *self.held(e.else_expr)]
@@ -224,7 +224,7 @@ class _Sharing:
         if not isinstance(e, N.Var):
             return False
         name = _me(e.name)
-        if name == "this" or name in fn.names and fn is not self.main or fn is self.main and any(name in f.names for f in self.all if f is not fn):
+        if name == "this" or (name in fn.names and fn is not self.main) or (fn is self.main and any(name in f.names for f in self.all if f is not fn)):
             return False
         here = fn.uses.get(id(e))
         if here is None or not self.owned(fn, name, seen):
@@ -279,7 +279,7 @@ class _Sharing:
                 found += [h for pair in node.pairs for a in pair for h in self.held(a)]
             elif isinstance(node, (N.Call, N.NewStruct, N.MethodCall, N.StaticCall)):
                 known = self.called(node)
-                if isinstance(node, N.NewStruct) and not known or isinstance(node, N.Call) and node.callee in self.structs and not known:
+                if (isinstance(node, N.NewStruct) and not known) or (isinstance(node, N.Call) and node.callee in self.structs and not known):
                     found += [h for a in [*node.args, *getattr(node, "named_args", {}).values()] for h in self.held(a)]
                 for f in known:
                     found += [h for arg, p in zip(node.args, f.params) if p.name in f.kept for h in self.held(arg)]
@@ -290,9 +290,9 @@ class _Sharing:
         if isinstance(value, N.Index) and isinstance(value.receiver, N.Var):   # a row of what new int[2][3] made
             name = value.receiver.name
             made = fn.set_by.get(name, ())
-            kept = any(isinstance(n, N.Assign) and isinstance(n.target, N.Index) and isinstance(n.target.receiver, N.Var) and n.target.receiver.name == name
-                       or isinstance(n, N.MethodCall) and isinstance(n.receiver, N.Var) and n.receiver.name == name
-                       or isinstance(n, N.Intrinsic) and n.name.startswith("list_") and n.name not in ("list_len", "list_get") and any(isinstance(a, N.Var) and a.name == name for a in n.args)
+            kept = any((isinstance(n, N.Assign) and isinstance(n.target, N.Index) and isinstance(n.target.receiver, N.Var) and n.target.receiver.name == name)
+                       or (isinstance(n, N.MethodCall) and isinstance(n.receiver, N.Var) and n.receiver.name == name)
+                       or (isinstance(n, N.Intrinsic) and n.name.startswith("list_") and n.name not in ("list_len", "list_get") and any(isinstance(a, N.Var) and a.name == name for a in n.args))
                        for n in walk(fn.func.body))
             return bool(made) and fn is not self.main and not kept and all(isinstance(v, N.Call) and v.callee.startswith("_um_grid_") for v, _ in made)
         if not isinstance(value, N.Var) or _me(value.name) in mine or _me(value.name) in fn.names or fn is self.main:
@@ -312,7 +312,7 @@ class _Sharing:
                     if root is not None and _me(root.name) in mine:
                         fn.changed.add(_me(root.name))
                     making = (fn.func.is_ctor or fn.func.making) and root is not None and _me(root.name) == "this" and value is root and isinstance(node, N.Assign)
-                    making = making or isinstance(node, N.MethodCall) and value is node.receiver and value is root and bool(known := self.called(node)) and all(f.func.making for f in known)
+                    making = making or (isinstance(node, N.MethodCall) and value is node.receiver and value is root and bool(known := self.called(node)) and all(f.func.making for f in known))
                     if not making:
                         fn.types |= {self.key(t) for t in types if t.kind in SHARED}
                         if not self._made_here(fn, value, mine):
@@ -357,7 +357,7 @@ class _Sharing:
                             self.refuse(fn, f"{name} is another name for {self.spell(e)}")
             for value, node in self.changes(fn):
                 root, _, element = self.path(value)
-                if root is None and self.held(value) or isinstance(value, (N.MethodCall, N.Call)) and self.held(value):
+                if (root is None and self.held(value)) or (isinstance(value, (N.MethodCall, N.Call)) and self.held(value)):
                     self.refuse(fn, "the result of a call is changed")
                 direct = isinstance(node, (N.Assign, N.AugAssign)) and not any(isinstance(n, N.Intrinsic) and n.name in _PARTS for n in walk(value))
                 if self.target == "rust" and element and not direct:
@@ -370,7 +370,7 @@ class _Sharing:
         """Whether nothing like it is changed as long as a name for an element is in use, so that a copy is as good."""
         stmts, at = use.rest
         st = stmts[at]
-        if len(fn.set_by[name]) != 1 or name in fn.names or fn is self.main and any(name in f.names for f in self.all if f is not fn):
+        if len(fn.set_by[name]) != 1 or name in fn.names or (fn is self.main and any(name in f.names for f in self.all if f is not fn)):
             return False
         if isinstance(st, N.ForEach) and st.var == name:
             region = list(walk(st.body))
@@ -404,7 +404,7 @@ class _Sharing:
                     self.refuse(fn, f"{root.name} is given to {f.func.name}, which also uses it by name")
 
     def _check_copy(self, fn: _Function, node: Any) -> None:
-        whole = node if isinstance(node, N.Slice) or isinstance(node, N.Binary) and node.op in ("+", "*") or isinstance(node, N.Intrinsic) and node.name in _COPIES else None
+        whole = node if isinstance(node, N.Slice) or (isinstance(node, N.Binary) and node.op in ("+", "*")) or (isinstance(node, N.Intrinsic) and node.name in _COPIES) else None
         if whole is None or whole.ty.kind not in ("list", "dict"):
             return
         for inner in whole.ty.params:
@@ -418,8 +418,8 @@ def _by_place(sharing: _Sharing, fn: _Function, body: list, count: list[int]) ->
         if isinstance(st, N.ForEach) and not st.index_var and st.iterable.ty.kind == "list" and sharing.shared(st.var_ty):
             of, name, region = st.iterable, st.var, list(walk(st.body))
         elif (isinstance(st, N.Decl) and isinstance(st.init, N.Index) and st.init.receiver.ty.kind == "list" and sharing.shared(st.ty)
-              and (isinstance(st.init.index, N.Lit) or isinstance(st.init.index, N.Var) and not any(
-                  isinstance(n, (N.Assign, N.AugAssign)) and isinstance(n.target, N.Var) and n.target.name == st.init.index.name for n in walk(body[at + 1:])))):
+              and (isinstance(st.init.index, N.Lit) or (isinstance(st.init.index, N.Var) and not any(
+                  isinstance(n, (N.Assign, N.AugAssign)) and isinstance(n.target, N.Var) and n.target.name == st.init.index.name for n in walk(body[at + 1:]))))):
             of, name, region = st.init.receiver, st.name, list(walk(body[at + 1:]))
         else:
             continue
@@ -428,7 +428,7 @@ def _by_place(sharing: _Sharing, fn: _Function, body: list, count: list[int]) ->
         while isinstance(path, N.FieldAccess):
             path = path.receiver
         if (not isinstance(path, N.Var) or path.ty.kind == "any" or name in fn.names or len(fn.set_by.get(name, ())) != 1 or any(id(n) not in inside for n in fn.seen.get(name, ()))
-                or fn is sharing.main and any(name in f.names for f in sharing.all if f is not fn)):
+                or (fn is sharing.main and any(name in f.names for f in sharing.all if f is not fn))):
             continue
         # neither the list nor anything on the way to it may become another one
         way, step = {sharing.key(of.ty)}, of

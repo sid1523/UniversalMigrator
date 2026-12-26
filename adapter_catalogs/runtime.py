@@ -5,6 +5,7 @@ This compatibility layer is distinct from the strict semantic IR and must not
 be confused with a source-language equivalence proof.
 """
 from __future__ import annotations
+
 import copy
 import re
 from importlib import import_module

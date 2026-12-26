@@ -113,7 +113,7 @@ def _message_only(lang: str, body: list, name: str) -> bool:
 def _leaves(body: list, loops: bool = False) -> bool:
     """Whether a statement goes out of ``body`` other than by an error."""
     for st in body:
-        if isinstance(st, N.Return) or not loops and isinstance(st, (N.Break, N.Continue)):
+        if isinstance(st, N.Return) or (not loops and isinstance(st, (N.Break, N.Continue))):
             return True
         inner = loops or isinstance(st, (N.While, N.ForRange, N.ForEach, N.Switch))
         for f in fields(st):
@@ -158,7 +158,7 @@ def _own_errors(mod: N.UIRModule) -> dict[str, str]:
         if lang in ("javascript", "typescript"):   # this.name = "X" shows only when nothing catches it
             for m in s.methods:
                 m.body = [b for b in m.body if not (isinstance(b, N.Assign) and isinstance(b.target, N.FieldAccess) and b.target.field_name == "name" and isinstance(b.value, N.Lit))]
-            s.fields = [f for f in s.fields if f.name != "name" or f.default is not None and not isinstance(f.default, N.Lit)]
+            s.fields = [f for f in s.fields if f.name != "name" or (f.default is not None and not isinstance(f.default, N.Lit))]
         if s.fields or s.static_methods or len(s.bases) > 1 or any(not m.is_ctor for m in s.methods) or len(s.methods) > 1:
             raise ValueError(f"{_FAIL}{name}: an error with more than a message")
         for m in s.methods:
@@ -194,7 +194,7 @@ def settle_errors(mod: N.UIRModule, target: str) -> None:
     nodes = [n for body in _bodies(mod) for n in _walk(body)]
     tries = [n for n in nodes if isinstance(n, N.TryCatch)]
     new = [t for t in tries if (t.catch_type or "").startswith("um:")]
-    if lang == "python" and target not in ("python", "cpp") or new:   # one way for the whole program
+    if (lang == "python" and target not in ("python", "cpp")) or new:   # one way for the whole program
         for i, t in enumerate(tries):
             if t not in new and (t.catch_type or t.catch_var):
                 made = caught(t.try_body, [([t.catch_type or "Exception"], t.catch_var, t.catch_body)], t.finally_body, 1000 + i)
@@ -210,7 +210,7 @@ def settle_errors(mod: N.UIRModule, target: str) -> None:
         raise ValueError(f"{_FAIL}an error of the program's own next to a handler that may or may not take it")
     for t in throws:
         name = t.exc_type
-        if name == "rethrow" or lang == "cpp" and name == "Exception":
+        if name == "rethrow" or (lang == "cpp" and name == "Exception"):
             continue
         if name in mod_struct_names(mod) or not known(name):
             raise ValueError(f"{_FAIL}an error of the type {name}")
@@ -428,7 +428,7 @@ def _merge(mod: N.UIRModule, family: list[N.UIRStruct], lang: str) -> None:
     if lang == "cpp":
         values = {s.name for s in family if any(s.name in above(o.name)[1:] for o in family) and not any(m.abstract for m in s.methods)}
         for item in _walk([mod.structs, mod.functions, mod.main_body]):
-            ty = item.return_ty if isinstance(item, N.UIRFunc) else getattr(item, "ty", None) if isinstance(item, (N.Decl, N.UIRField)) or isinstance(item, N.UIRParam) and not item.is_ref else None
+            ty = item.return_ty if isinstance(item, N.UIRFunc) else getattr(item, "ty", None) if isinstance(item, (N.Decl, N.UIRField)) or (isinstance(item, N.UIRParam) and not item.is_ref) else None
             while ty is not None and ty.params:
                 ty = ty.params[-1]
             begun = getattr(item, "init", None)
@@ -529,8 +529,8 @@ def _merge(mod: N.UIRModule, family: list[N.UIRStruct], lang: str) -> None:
             for k in kinds:
                 one = N.Binary("==", N.FieldAccess(N.Var(me, this.ty), "class_number", N.T_I64), N.Lit(N.T_I64, k), N.T_BOOL)
                 test = one if test is None else N.Binary("||", test, one, N.T_BOOL)
-            nothing = shape.return_ty == N.T_VOID or lang == "javascript" and shape.return_ty == N.T_ANY and not gives[at, name]
-            ends = shape.return_ty == N.T_VOID or nothing and not any(gives[c, name] for c in ways)
+            nothing = shape.return_ty == N.T_VOID or (lang == "javascript" and shape.return_ty == N.T_ANY and not gives[at, name])
+            ends = shape.return_ty == N.T_VOID or (nothing and not any(gives[c, name] for c in ways))
             body.append(N.If(test, [N.ExprStmt(call), *([N.Return(None)] if ends else [])] if nothing else [N.Return(call)], []))
         body.append(N.Throw("RuntimeError", N.Lit(N.T_STR, f"no code for {name}")))
         methods.append(N.UIRFunc(name, [N.UIRParam(p.name, p.ty, p.default, p.is_ref) for p in shape.params], shape.return_ty, body))

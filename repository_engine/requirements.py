@@ -1,8 +1,9 @@
 """Expand local requirements includes from the already hashed inventory."""
-from pathlib import PurePosixPath as P
-from collections import deque
 import hashlib
 import re
+from collections import deque
+from pathlib import PurePosixPath as P
+
 from .builds import rel
 from .inventory import read_regular
 

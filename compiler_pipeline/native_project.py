@@ -1,9 +1,11 @@
 """Read native project evidence and emit standalone Cargo libraries."""
 from __future__ import annotations
-from pathlib import Path
+
 import hashlib
 import json
 import re
+from pathlib import Path
+
 from .scalar_ir import LANGUAGES, SemanticError, SemanticProfile
 from .scalar_lowering import lower_function
 

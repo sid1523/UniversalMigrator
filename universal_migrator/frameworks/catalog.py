@@ -1,12 +1,14 @@
 """Selected mainstream libraries. Inventory is evidence, never migration authorization."""
-from dataclasses import dataclass
 import os
-from pathlib import Path
 import re
 import stat
 import tomllib
+from dataclasses import dataclass
+from pathlib import Path
 from xml.etree.ElementTree import ParseError
-from universal_migrator.io import read_bounded_text, parse_manifest
+
+from universal_migrator.io import parse_manifest, read_bounded_text
+
 
 @dataclass(frozen=True)
 class Library:

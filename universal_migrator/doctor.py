@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
 import platform
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 from compiler_pipeline.native_tools import rust_linker_available
 
@@ -51,8 +51,8 @@ _PYTHON_PACKAGES: tuple[tuple[str, str], ...] = (
 def _probe_tool(name: str, version_args: tuple[str, ...]) -> dict[str, object]:
     path = shutil.which(name)
     if not path and name == "csc":   # Visual Studio does not put its compiler on PATH
-        from compiler_pipeline.java_csharp import csc
-        path = next(iter(csc() or ()), None)
+        from compiler_pipeline.routes.roslyn_toolchain import find_csc
+        path = next(iter(find_csc() or ()), None)
     if not path:
         return {"available": False, "path": None, "version": None}
     version = None
@@ -102,14 +102,16 @@ def collect_report() -> dict[str, object]:
 
     has_c_compiler = bool(tools["clang"]["available"] or tools["gcc"]["available"])
     has_cpp_compiler = bool(tools["clang++"]["available"] or tools["g++"]["available"])
-    from universal_migrator.uir.frontends.ecma import typescript_path
+    from compiler_pipeline.routes.node_toolchain import find_typescript
     try:
-        compiler = str(typescript_path())
+        compiler = str(find_typescript())
     except ValueError:
         compiler = None
     tools["typescript"] = {"available": compiler is not None, "path": compiler, "version": None}
-    from compiler_pipeline.java_csharp import JavaCSharpError, _jdk, csc
     from pathlib import Path
+
+    from compiler_pipeline.java_csharp import JavaCSharpError, _jdk
+    from compiler_pipeline.routes.roslyn_toolchain import find_csc
     try:
         jdk = bool(_jdk())
     except (JavaCSharpError, OSError, subprocess.SubprocessError):
@@ -119,7 +121,7 @@ def collect_report() -> dict[str, object]:
         jdk17_ok = bool(find_jdk17())
     except (RuntimeError, OSError, subprocess.SubprocessError):
         jdk17_ok = False
-    csc_cmd = csc()
+    csc_cmd = find_csc()
     roslyn_dlls_ok = bool(
         csc_cmd and (Path(csc_cmd[0]).resolve().parent / "Microsoft.CodeAnalysis.CSharp.dll").is_file()
     )

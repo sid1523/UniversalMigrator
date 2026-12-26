@@ -4,11 +4,12 @@ This is analysis, not a translation or an ownership proof. The selected
 function is never executed. Unknown statements are rejected rather than
 omitted from the pointer-event graph.
 """
+import hashlib
 import json
 from pathlib import Path
+
 from compiler_pipeline.native.ownership_flow import Block, Event, analyze
 from compiler_pipeline.native.semantic_core import SemanticError, _run, _tool, ident
-import hashlib
 
 
 def extract(path, function, *, trusted=False, state_limit=10000, literal_stores=None):

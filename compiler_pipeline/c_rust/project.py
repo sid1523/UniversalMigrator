@@ -1,9 +1,10 @@
 """Collect bounded C translation units, resolve calls and emit one safe Rust crate."""
 import hashlib
-from pathlib import Path
 import re
+from pathlib import Path
 
-from pycparser import c_ast as c, c_parser
+from pycparser import c_ast as c
+from pycparser import c_parser
 
 from universal_migrator.io import read_regular
 from universal_migrator.uir.artifacts import check_path
@@ -23,9 +24,9 @@ from .types import (
     is_struct,
     kind,
     literal,
+    reject,
     rust_ident,
     rust_type,
-    reject,
     struct_name,
 )
 

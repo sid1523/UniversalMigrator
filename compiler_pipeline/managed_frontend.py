@@ -1,14 +1,14 @@
 """Compiler tree extraction using javac and Roslyn."""
 import atexit
-from pathlib import Path
 import base64
+import hashlib
+import json
+import queue
 import shutil
 import subprocess
 import tempfile
 import threading
-import hashlib
-import json
-import queue
+from pathlib import Path
 
 from universal_migrator.bridges.dotnet import TARGET_FRAMEWORK
 

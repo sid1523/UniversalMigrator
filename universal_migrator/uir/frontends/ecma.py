@@ -1,38 +1,29 @@
 """TypeScript compiler AST adapter for the integer-oriented JS/TS subset."""
 from __future__ import annotations
 
-from copy import deepcopy
 import itertools
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
+from copy import deepcopy
+from pathlib import Path
 from typing import Callable
 
-from universal_migrator.uir.classes import caught
 from universal_migrator.uir import nodes as ir
 from universal_migrator.uir.binding import recover_call
+from universal_migrator.uir.classes import caught
 from universal_migrator.uir.closure import local_names, walk_ir
-from universal_migrator.uir.frontends.brace_base import _bounds_are_fixed, _step_before_continue
+from universal_migrator.uir.frontends.brace_base import (
+    _bounds_are_fixed,
+    _step_before_continue,
+)
 
 
 def typescript_path() -> Path:
     """Only trust an explicit compiler or the installation providing tsc on PATH."""
-    configured = os.environ.get("UMIG_TYPESCRIPT")
-    if configured:
-        path = Path(configured)
-        if path.is_absolute() and path.is_file():
-            return path
-        raise ValueError("UMIG_TYPESCRIPT must be an absolute path to typescript.js")
-    tsc = shutil.which("tsc")
-    if tsc:
-        bindir = Path(tsc).resolve().parent
-        for path in (bindir.parent / "lib/typescript.js", bindir / "node_modules/typescript/lib/typescript.js",
-                     bindir.parent / "typescript/lib/typescript.js"):
-            if path.is_file():
-                return path
-    raise ValueError("JS/TS input requires TypeScript on PATH or UMIG_TYPESCRIPT pointing to typescript.js")
+    from compiler_pipeline.routes.node_toolchain import find_typescript
+    return find_typescript()
 
 
 _TYPE_ARGS = {"UIRFunc": 2, "UIRParam": 1, "UIRConst": 1, "Decl": 1,

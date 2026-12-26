@@ -25,7 +25,7 @@ def _code(ty: N.UIRType) -> str:
 
 
 def _plain(e: Any) -> bool:
-    return isinstance(e, (N.Var, N.Lit)) or isinstance(e, N.FieldAccess) and _plain(e.receiver) or isinstance(e, N.Index) and _plain(e.receiver) and _plain(e.index)
+    return isinstance(e, (N.Var, N.Lit)) or (isinstance(e, N.FieldAccess) and _plain(e.receiver)) or (isinstance(e, N.Index) and _plain(e.receiver) and _plain(e.index))
 
 
 class Options:
@@ -157,7 +157,7 @@ def settle_options(mod: N.UIRModule, options: dict[str, N.UIRType], lookups: Opt
                 if len(kinds) == 1 and len(kinds[0]) == len(n.args):
                     n.args = [fill(a, ty) for a, ty in zip(n.args, kinds[0])]
     for n in walk([mod.structs, mod.functions, mod.main_body, mod.constants]):
-        if isinstance(n, N.Call) and n.callee == "Some" or isinstance(n, N.Var) and n.name == "None":
+        if (isinstance(n, N.Call) and n.callee == "Some") or (isinstance(n, N.Var) and n.name == "None"):
             raise ValueError(f"{_FAIL}Some or None whose type is not written down")
 
     no = N.T_BOOL
@@ -183,7 +183,7 @@ def settle_options(mod: N.UIRModule, options: dict[str, N.UIRType], lookups: Opt
                 method("expect", [N.UIRParam("why", N.T_STR)], inner, [stop(N.Var("why", N.T_STR)), N.Return(value())]),
                 method("unwrap_or", [N.UIRParam("other", inner)], inner, [N.If(has(), [N.Return(value())], []), N.Return(N.Var("other", inner))])]
         record.methods = [m for m in made if m.name in used]
-        if "in debug" in used and (inner.is_int and inner.bits != N.T_LETTER.bits or inner == no):
+        if "in debug" in used and ((inner.is_int and inner.bits != N.T_LETTER.bits) or inner == no):
             shown = N.Binary("+", N.Binary("+", N.Lit(N.T_STR, "Some("), N.Cast(value(), N.T_STR), N.T_STR), N.Lit(N.T_STR, ")"), N.T_STR)
             record.methods.append(method("um_debug", [], N.T_STR, [N.If(has(), [N.Return(shown)], []), N.Return(N.Lit(N.T_STR, "None"))]))
         record.copies = inner.kind in SCALARS

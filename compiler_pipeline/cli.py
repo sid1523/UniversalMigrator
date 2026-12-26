@@ -1,9 +1,10 @@
 """Analysis commands for trusted sources; no automatic fallback or overwrite."""
 import argparse
 import json
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
+
 from universal_migrator.io import json_bytes, write_new_directory
 
 
@@ -29,10 +30,11 @@ def main(argv=None):
             for key in ('original_ir','optimized_ir'):
                 if key in report: artifacts[key+'.ll'] = report.pop(key).encode()
         elif args.mode == 'llvm-analyses':
-            from compiler_pipeline.llvm_backend import inspect_native
-            from compiler_pipeline.llvm_analyses import inspect
-            from compiler_pipeline.points_to import inspect_ir
             import tempfile
+
+            from compiler_pipeline.llvm_analyses import inspect
+            from compiler_pipeline.llvm_backend import inspect_native
+            from compiler_pipeline.points_to import inspect_ir
             native = inspect_native(args.source,args.language,trusted=True)
             if native['status'] != 'LLVM_VERIFIED_IR':
                 report = native
@@ -67,8 +69,8 @@ def main(argv=None):
                 from compiler_pipeline.clang_audit import audit
                 report = audit(args.source,args.language,args.functions,trusted=True)
             else:
-                from compiler_pipeline.native import flow_engine
                 import compiler_pipeline.native.semantic_core as core
+                from compiler_pipeline.native import flow_engine
                 profile=core.SemanticProfile(args.language,signed_wrap=args.signed_wrap)
                 program=flow_engine.Program(flow_engine.extract(args.source,profile,args.functions,trusted=True))
                 if args.mode == 'llvm-export':
@@ -92,7 +94,10 @@ def main(argv=None):
                         'memory': mem,
                     }
                 else:
-                    from compiler_pipeline.mlir_export import export, validate_and_convert
+                    from compiler_pipeline.mlir_export import (
+                        export,
+                        validate_and_convert,
+                    )
                     text=export(program)
                     artifacts['preview.mlir']=text.encode()
                     report=validate_and_convert(text)

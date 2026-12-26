@@ -19,7 +19,7 @@ def _is_place(e: Any) -> bool:
 def _is_number(e: Any) -> bool:
     if isinstance(e, N.Binary):
         return _is_number(e.left) and _is_number(e.right)
-    return isinstance(e, N.Lit) or _is_place(e) or isinstance(e, N.Cast) and _is_number(e.expr)
+    return isinstance(e, N.Lit) or _is_place(e) or (isinstance(e, N.Cast) and _is_number(e.expr))
 
 
 def _changes(part: Any, names: set[str]) -> bool:
@@ -30,7 +30,7 @@ def _changes(part: Any, names: set[str]) -> bool:
         target = node.target if isinstance(node, (N.Assign, N.AugAssign)) else None
         if isinstance(node, N.Intrinsic) and node.name.startswith(("post_", "pre_", "c_char_next")) and node.args:
             target = node.args[0]
-        if isinstance(target, N.Var) and target.name in names or isinstance(node, N.Decl) and node.name in names:
+        if (isinstance(target, N.Var) and target.name in names) or (isinstance(node, N.Decl) and node.name in names):
             return True
         if isinstance(node, (N.ForRange, N.ForEach)) and (node.var in names or getattr(node, "index_var", None) in names):
             return True

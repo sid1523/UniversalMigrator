@@ -10,7 +10,19 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from universal_migrator.uir import nodes as N
-from universal_migrator.uir.nodes import T_ANY, T_BOOL, T_I64, T_STR, T_VOID, Binary, Intrinsic, Lit, MethodCall, UIRExpr, Var
+from universal_migrator.uir.nodes import (
+    T_ANY,
+    T_BOOL,
+    T_I64,
+    T_STR,
+    T_VOID,
+    Binary,
+    Intrinsic,
+    Lit,
+    MethodCall,
+    UIRExpr,
+    Var,
+)
 
 ECMA = ("javascript", "typescript")
 LANGUAGES = frozenset({"java", "csharp", "cpp", "rust", *ECMA})
@@ -390,9 +402,9 @@ def _check_grids(mod: N.UIRModule, walk) -> None:
         return e.ty.kind == "list" and item_type(e.ty).kind == "list"
 
     for node in walk([mod.constants, mod.structs, mod.functions, mod.main_body]):
-        if (isinstance(node, N.ForEach) and rows(node.iterable) or isinstance(node, N.FieldAccess) and rows(node.receiver)
-                or isinstance(node, MethodCall) and rows(node.receiver) and node.method != "GetLength"
-                or isinstance(node, (MethodCall, N.StaticCall)) and any(rows(a) for a in node.args) and not _own(mod, node)):
+        if ((isinstance(node, N.ForEach) and rows(node.iterable)) or (isinstance(node, N.FieldAccess) and rows(node.receiver))
+                or (isinstance(node, MethodCall) and rows(node.receiver) and node.method != "GetLength")
+                or (isinstance(node, (MethodCall, N.StaticCall)) and any(rows(a) for a in node.args) and not _own(mod, node))):
             raise ValueError("source uses constructs this engine does not model: an array with two dimensions used as one list")
 
 
@@ -428,7 +440,7 @@ def _add_list_helpers(mod: N.UIRModule) -> None:
                     ty = getattr(n, at, None)
                     if isinstance(ty, N.UIRType) and ty.kind == "list":
                         setattr(n, at, of(ty))
-                    elif isinstance(ty, N.UIRType) and (at == "elem_ty" or isinstance(n, (Var, N.Decl, N.UIRParam)) and n.name in ("item", "value")):
+                    elif isinstance(ty, N.UIRType) and (at == "elem_ty" or (isinstance(n, (Var, N.Decl, N.UIRParam)) and n.name in ("item", "value"))):
                         setattr(n, at, kind)
             mod.functions.insert(0, f)
 
@@ -448,7 +460,7 @@ def settle_shown(mod: N.UIRModule, target: str) -> None:
 
     def text(e):
         kind = item_type(e.ty) if e.ty.kind == "list" else None
-        if kind is None or not (kind.is_int or kind == T_STR and lang == "java") or getattr(e, "is_bytes", False):
+        if kind is None or not (kind.is_int or (kind == T_STR and lang == "java")) or getattr(e, "is_bytes", False):
             return None
         if lang in ECMA:
             return joined(e, Lit(T_STR, ","))
@@ -476,7 +488,7 @@ def settle_shown(mod: N.UIRModule, target: str) -> None:
             if lang != "java" or not arrays:
                 _rewrite(part, change)
             for n in walk(part):
-                if isinstance(n, N.Print) and (lang in ("python", "java") and not arrays or displayed):
+                if isinstance(n, N.Print) and ((lang in ("python", "java") and not arrays) or displayed):
                     n.args = [text(a) or display(a) or a for a in n.args]
     _add_list_helpers(mod)
 
@@ -503,7 +515,7 @@ def _add_checks(mod: N.UIRModule, parts, rewrite, walk) -> None:
 
 def _same_kind(name: str, ty: N.UIRType) -> Builder:
     """A search for a value of another type finds nothing in Java, and is no program elsewhere."""
-    return lambda recv, args: Intrinsic(name, [recv, *args], ty) if item_type(recv.ty) == args[0].ty or isinstance(args[0], Lit) and args[0].ty.is_int and item_type(recv.ty).is_int and args[0].ty != N.T_I32 else None
+    return lambda recv, args: Intrinsic(name, [recv, *args], ty) if item_type(recv.ty) == args[0].ty or (isinstance(args[0], Lit) and args[0].ty.is_int and item_type(recv.ty).is_int and args[0].ty != N.T_I32) else None
 
 
 def _join(recv, args):
@@ -529,7 +541,7 @@ def _get_or(recv, args):
 def _at_or(length: str, ty: N.UIRType | None) -> Builder:
     """The item at a position, or another value past the end."""
     def fixed(e) -> bool:
-        return isinstance(e, (Var, Lit)) or isinstance(e, N.FieldAccess) and fixed(e.receiver)
+        return isinstance(e, (Var, Lit)) or (isinstance(e, N.FieldAccess) and fixed(e.receiver))
 
     def build(recv, args):
         if not fixed(recv) or not fixed(args[0]) or not isinstance(args[1], Lit):
@@ -763,7 +775,7 @@ def _fixed_lists(parts, walk) -> None:
             elif isinstance(n, N.Assign) and isinstance(n.target, N.Index):
                 read.discard(id(n.target.receiver))
                 fixed.add(id(n.target.receiver)) if getattr(n.target.receiver, "name", "") in names else None
-    if any((id(n) in fixed or isinstance(n, Var) and n.name in names) and id(n) not in read for part in parts for n in walk(part)):
+    if any((id(n) in fixed or (isinstance(n, Var) and n.name in names)) and id(n) not in read for part in parts for n in walk(part)):
         raise ValueError("source uses constructs this engine does not model: a list of List.of or Arrays.asList that may be changed")
 
 
@@ -822,15 +834,15 @@ def _over_letters(mod: N.UIRModule, walk) -> None:
                 if text.ty != T_STR:
                     continue
                 if getattr(loop, "is_reference", False) and any(
-                        isinstance(n, (N.Assign, N.AugAssign)) and isinstance(n.target, Var) and n.target.name == loop.var or
-                        isinstance(n, Intrinsic) and n.name.startswith(("pre_", "post_")) and any(isinstance(a, Var) and a.name == loop.var for a in n.args) or
-                        isinstance(n, N.Call) and any(f.name == n.callee and i < len(f.params) and f.params[i].is_ref for f in mod.functions
-                                                      for i, a in enumerate(n.args) if isinstance(a, Var) and a.name == loop.var) for n in walk(loop.body)):
+                        (isinstance(n, (N.Assign, N.AugAssign)) and isinstance(n.target, Var) and n.target.name == loop.var) or
+                        (isinstance(n, Intrinsic) and n.name.startswith(("pre_", "post_")) and any(isinstance(a, Var) and a.name == loop.var for a in n.args)) or
+                        (isinstance(n, N.Call) and any(f.name == n.callee and i < len(f.params) and f.params[i].is_ref for f in mod.functions
+                                                      for i, a in enumerate(n.args) if isinstance(a, Var) and a.name == loop.var)) for n in walk(loop.body)):
                     raise ValueError("source uses constructs this engine does not model: a loop that changes the letters of a text")
                 count += 1
                 inside = {id(n) for n in walk(loop.body)}
                 if not any(isinstance(n, N.Decl) and n.name == loop.var for n in walk(loop.body)) and any(
-                        isinstance(n, N.Decl) and n.name == loop.var or isinstance(n, N.ForRange) and n.var == loop.var for p in (mod.structs, mod.functions, mod.main_body) for n in walk(p) if id(n) not in inside):
+                        (isinstance(n, N.Decl) and n.name == loop.var) or (isinstance(n, N.ForRange) and n.var == loop.var) for p in (mod.structs, mod.functions, mod.main_body) for n in walk(p) if id(n) not in inside):
                     old, loop.var = loop.var, f"um_letter{count}_{loop.var}"   # the name means a number somewhere else
                     for n in walk(loop.body):
                         if isinstance(n, Var) and n.name == old:
@@ -850,7 +862,7 @@ def _over_letters(mod: N.UIRModule, walk) -> None:
         more = False
         for d in copies:
             if isinstance(d.init, Var) and mod.char_names.get(d.init.name) and d.ty.is_int and d.name not in mod.char_names:
-                mod.char_names[d.name] = all(o is d or isinstance(o.init, Var) and bool(mod.char_names.get(o.init.name)) for o in copies if o.name == d.name)
+                mod.char_names[d.name] = all(o is d or (isinstance(o.init, Var) and bool(mod.char_names.get(o.init.name))) for o in copies if o.name == d.name)
                 more = True
 
 
@@ -869,7 +881,7 @@ def _fill(mod: N.UIRModule, parts, rewrite, walk) -> None:
 
     def as_told(value, kind, bits):
         """``%u`` reads a signed number as an unsigned one and ``%d`` the other way round."""
-        if isinstance(value, Lit) and isinstance(value.value, int) and 0 <= value.value < 1 << 31 or isinstance(value, Intrinsic) and value.ty == T_I64:
+        if (isinstance(value, Lit) and isinstance(value.value, int) and 0 <= value.value < 1 << 31) or (isinstance(value, Intrinsic) and value.ty == T_I64):
             return value   # what counts something is never negative
         if kind == "unsigned" and value.ty.kind in _SIGNED:
             return N.Cast(value, N.T_U32 if bits or value.ty.kind == "i32" else N.T_U64)
@@ -1054,7 +1066,7 @@ def settle_library(mod: N.UIRModule) -> None:
 
 def _default_items(mod, parts, looked_up, rewrite, walk) -> None:
     """In C++ reading ``m[k]`` adds a missing key with a zero. That can be told apart only by asking which keys there are."""
-    asks = any(isinstance(n, Intrinsic) and n.name in ("dict_len", "dict_has", "dict_keys", "dict_get") or isinstance(n, N.ForEach) and n.iterable.ty.kind == "dict" for part in parts for n in walk(part))
+    asks = any((isinstance(n, Intrinsic) and n.name in ("dict_len", "dict_has", "dict_keys", "dict_get")) or (isinstance(n, N.ForEach) and n.iterable.ty.kind == "dict") for part in parts for n in walk(part))
     ids = {id(n) for n in looked_up}
 
     def value(node):

@@ -3,12 +3,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from compiler_pipeline.managed_frontend import java_ast
-from universal_migrator.legacy.frontend import Unsupported
-from compiler_pipeline.native.java_integer_ops import BOX_ARITIES, MATH_ARITIES, _java_integer_api
 from compiler_pipeline.managed_scalar_ir import _WIDTH, ScalarLowering
+from compiler_pipeline.native.java_integer_ops import (
+    BOX_ARITIES,
+    MATH_ARITIES,
+    _java_integer_api,
+)
 from compiler_pipeline.native.java_scalar import Value
 from compiler_pipeline.native.semantic_core import IntegerType
-
+from universal_migrator.legacy.frontend import Unsupported
 
 _CONSTANTS = {'MIN_VALUE', 'MAX_VALUE', 'SIZE', 'BYTES'}
 

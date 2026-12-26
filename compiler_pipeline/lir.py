@@ -8,15 +8,14 @@ carried explicitly — never inferred implicitly from target syntax.
 """
 from __future__ import annotations
 
-from copy import deepcopy
-from dataclasses import dataclass
 import hashlib
 import json
+from copy import deepcopy
+from dataclasses import dataclass
 from typing import Any
 
 import compiler_pipeline.native.semantic_core as core
 from universal_migrator.graph import dominator_tree
-
 
 LIR_SCHEMA = 'umig-lir-v1'
 LIR_VERSION = 1

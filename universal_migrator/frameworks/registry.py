@@ -1,9 +1,15 @@
 """Single registration and lookup point for typed framework fragments."""
 from collections import defaultdict
 
-from universal_migrator.frameworks.extended import EXTRA as EXTRA5, EMITTERS as EMITTERS5
+from universal_migrator.frameworks.extended import EMITTERS as EMITTERS5
+from universal_migrator.frameworks.extended import EXTRA as EXTRA5
 from universal_migrator.frameworks.extensions import (
-    EXTRA6, EMITTERS6, EXTRA7, EMITTERS7, EXTRA8, EMITTERS8,
+    EMITTERS6,
+    EMITTERS7,
+    EMITTERS8,
+    EXTRA6,
+    EXTRA7,
+    EXTRA8,
 )
 
 

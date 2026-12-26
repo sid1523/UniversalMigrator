@@ -1,22 +1,27 @@
 """Emit normalized portable object programs."""
-from universal_migrator.legacy.backend import C_RUNTIME, CSHARP_RUNTIME, JAVA_RUNTIME, PY_RUNTIME, RUST_RUNTIME
-from universal_migrator.emit.portable import RichEmit
-from universal_migrator.emit.runtime import C_TEXT_INT, CPP_EXTRA, PY_EXTRA, RUST_EXTRA
-from universal_migrator.ir.object_nodes import V, require
-from universal_migrator.ir.object_normalization import Normalize
-from universal_migrator.ir.object_typing import AdvancedIR, pure_functions
-from universal_migrator.frontends.advanced_python import AdvancedParser
 from universal_migrator.emit.managed_runtime import (
+    C_MANAGED_COLLECT,
     C_MANAGED_HEAD,
     C_MANAGED_RELEASE,
     C_MANAGED_SWEEP,
-    C_MANAGED_COLLECT,
     C_MANAGED_TAIL,
-    JAVA_MANAGED,
     CSHARP_MANAGED,
+    JAVA_MANAGED,
     PARALLEL,
 )
-
+from universal_migrator.emit.portable import RichEmit
+from universal_migrator.emit.runtime import C_TEXT_INT, CPP_EXTRA, PY_EXTRA, RUST_EXTRA
+from universal_migrator.frontends.advanced_python import AdvancedParser
+from universal_migrator.ir.object_nodes import V, require
+from universal_migrator.ir.object_normalization import Normalize
+from universal_migrator.ir.object_typing import AdvancedIR, pure_functions
+from universal_migrator.legacy.backend import (
+    C_RUNTIME,
+    CSHARP_RUNTIME,
+    JAVA_RUNTIME,
+    PY_RUNTIME,
+    RUST_RUNTIME,
+)
 
 _INITIAL_BY_TARGET = {
     'class': {'int': '0', 'float': '0.0', 'bool': 'false', 'str': 'null', 'list': 'null'},
@@ -108,7 +113,10 @@ class AdvancedEmit(RichEmit):
 def translate_advanced(source, target):
     ir = AdvancedIR(AdvancedParser(source).program())
     if ir.exception_mode:
-        from universal_migrator.emit.object_extensions import ExceptionEmit, ExceptionNormalize
+        from universal_migrator.emit.object_extensions import (
+            ExceptionEmit,
+            ExceptionNormalize,
+        )
         ExceptionNormalize(ir).run()
         emitter = ExceptionEmit
         pure = set()

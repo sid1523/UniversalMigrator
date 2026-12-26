@@ -26,7 +26,7 @@ class Copier:
         """Whether two names for one value see the same thing. A record of C is copied, but what a list of it points to is not."""
         if self.target != "c" or ty.kind not in KINDS:
             return ty.kind in KINDS
-        return ty.kind != "struct" or ty.name not in within and ty.name in self.records and any(self.shared(f.ty, (*within, ty.name)) for f in self.records[ty.name].fields)
+        return ty.kind != "struct" or (ty.name not in within and ty.name in self.records and any(self.shared(f.ty, (*within, ty.name)) for f in self.records[ty.name].fields))
 
     def of(self, e: Any, ty: N.UIRType | None = None) -> Any:
         """A copy of ``e`` down to the last list, or None if it cannot be written."""

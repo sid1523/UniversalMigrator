@@ -1,8 +1,8 @@
 """Compiler and runtime probes for trusted differential test programs."""
 import os
-from pathlib import Path
 import shutil
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from repository_engine.trusted_tools import run

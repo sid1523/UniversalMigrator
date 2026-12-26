@@ -4,26 +4,75 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
+from universal_migrator.uir.closed import walk
 from universal_migrator.uir.frontends.brace_base import BraceBaseParser
 from universal_migrator.uir.frontends.brace_tokens import tokenize
-from universal_migrator.uir.rust_rules import settle_borrows
-from universal_migrator.uir.source_rules import block
-from universal_migrator.uir.frontends.rust_chains import Chains, add_constructors, parse_trait
-from universal_migrator.uir.frontends.rust_options import Options, settle_options
-from universal_migrator.uir.frontends.rust_enums import Enums, implied, settle_results
-from universal_migrator.uir.closed import walk
-from universal_migrator.uir.maps import key_order
-from universal_migrator.uir.sequences import DEQUE, ends
-from universal_migrator.uir.nodes import (
-    FieldAccess, StaticCall, Unary, DictLit, ListLit,
-    Assign, AugAssign, Binary, Cast, Decl, ExprStmt,
-    ForEach, If, ForRange, Intrinsic, Lit,
-    MethodCall, Print, Return, Switch, SwitchCase, Ternary,
-    T_ANY, T_BOOL, T_BYTES, T_F64, T_I32, T_I64, T_LETTER, T_STR, T_U8, T_U16,
-    T_U32, T_U64, T_VOID, Throw, Index, TupleLit, UIRConst, UIREnum, UIRExpr,
-    UIRField, UIRFunc, UIRModule, UIRParam, UIRStmt, UIRStruct, UIRType,
-    Var, While, t_dict, t_list, t_struct,
+from universal_migrator.uir.frontends.rust_chains import (
+    Chains,
+    add_constructors,
+    parse_trait,
 )
+from universal_migrator.uir.frontends.rust_enums import Enums, implied, settle_results
+from universal_migrator.uir.frontends.rust_options import Options, settle_options
+from universal_migrator.uir.maps import key_order
+from universal_migrator.uir.nodes import (
+    T_ANY,
+    T_BOOL,
+    T_BYTES,
+    T_F64,
+    T_I32,
+    T_I64,
+    T_LETTER,
+    T_STR,
+    T_U8,
+    T_U16,
+    T_U32,
+    T_U64,
+    T_VOID,
+    Assign,
+    AugAssign,
+    Binary,
+    Cast,
+    Decl,
+    DictLit,
+    ExprStmt,
+    FieldAccess,
+    ForEach,
+    ForRange,
+    If,
+    Index,
+    Intrinsic,
+    ListLit,
+    Lit,
+    MethodCall,
+    Print,
+    Return,
+    StaticCall,
+    Switch,
+    SwitchCase,
+    Ternary,
+    Throw,
+    TupleLit,
+    UIRConst,
+    UIREnum,
+    UIRExpr,
+    UIRField,
+    UIRFunc,
+    UIRModule,
+    UIRParam,
+    UIRStmt,
+    UIRStruct,
+    UIRType,
+    Unary,
+    Var,
+    While,
+    t_dict,
+    t_list,
+    t_struct,
+)
+from universal_migrator.uir.rust_rules import settle_borrows
+from universal_migrator.uir.sequences import DEQUE, ends
+from universal_migrator.uir.source_rules import block
 
 
 def _format_parts(args):
@@ -920,7 +969,7 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
                         todo[:0] = [v.left, v.right]
                     else:
                         vals.append(v)
-                if not all(isinstance(v, (Lit, FieldAccess, StaticCall)) or isinstance(v, Unary) and isinstance(v.operand, Lit) or isinstance(v, Var) and v.name.isupper() for v in vals):
+                if not all(isinstance(v, (Lit, FieldAccess, StaticCall)) or (isinstance(v, Unary) and isinstance(v.operand, Lit)) or (isinstance(v, Var) and v.name.isupper()) for v in vals):
                     vals = [self.unparsed("match pattern")]
             if self.peek() != "=>":
                 is_def, vals = False, [self.unparsed("match pattern or condition")]

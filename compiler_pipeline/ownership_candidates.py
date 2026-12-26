@@ -2,9 +2,8 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from universal_migrator.io import source_path
 from compiler_pipeline.native.semantic_core import _run, _tool
-
+from universal_migrator.io import source_path
 
 KINDS = ('shared_borrow','mutable_borrow','box','vector','raw_pointer')
 

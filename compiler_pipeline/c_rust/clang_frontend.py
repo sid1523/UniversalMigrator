@@ -8,11 +8,11 @@ macros, system headers, and real build-database flags.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import re
 import shlex
 import shutil
 import subprocess
+from pathlib import Path
 
 from pycparser import c_ast as c
 from pycparser.c_parser import Coord

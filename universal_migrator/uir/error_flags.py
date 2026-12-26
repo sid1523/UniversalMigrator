@@ -41,8 +41,8 @@ class _Flags:
                     more = True
 
     def fails(self, e: Any) -> bool:
-        return (isinstance(e, N.Call) and e.callee in self.failing or isinstance(e, (N.MethodCall, N.StaticCall)) and e.method in self.failing
-                or isinstance(e, N.NewStruct) and f"new {e.struct_name}" in self.failing)
+        return ((isinstance(e, N.Call) and e.callee in self.failing) or (isinstance(e, (N.MethodCall, N.StaticCall)) and e.method in self.failing)
+                or (isinstance(e, N.NewStruct) and f"new {e.struct_name}" in self.failing))
 
     def any(self, part: Any) -> bool:
         return any(self.fails(n) for n in walk(part))
@@ -80,7 +80,7 @@ class _Flags:
         """``e`` without calls that may fail, which are made before, each with its check, in the order the source makes them."""
         if not self.any(e):
             return e
-        if isinstance(e, N.Ternary) or isinstance(e, N.Binary) and e.op in ("&&", "||") and self.any(e.right):   # an ``if`` that sets the result
+        if isinstance(e, N.Ternary) or (isinstance(e, N.Binary) and e.op in ("&&", "||") and self.any(e.right)):   # an ``if`` that sets the result
             sure = isinstance(e, N.Ternary)
             test = self.flat(e.cond if sure else e.left, out, mode)
             result = self.held(N.Intrinsic("zero_value", [], e.ty) if sure else test, out)
@@ -208,7 +208,7 @@ class _Flags:
         for body in inner:
             body[:] = self.block(body, within, caught)
         out.append(st)
-        if mode == "wrap" or mode == "break" and (loop or isinstance(st, N.Switch)):
+        if mode == "wrap" or (mode == "break" and (loop or isinstance(st, N.Switch))):
             if any(self.any(b) or any(isinstance(n, N.Intrinsic) and n.name == "error_set" for n in walk(b)) for b in inner):
                 self.check(out, mode)
         return out

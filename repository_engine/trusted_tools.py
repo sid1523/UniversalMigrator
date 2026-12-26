@@ -4,13 +4,13 @@ This is not a security sandbox. No untrusted build commands are accepted here.
 On POSIX the child starts a process group so timeout/overflow kills descendants
 that have not escaped the group; Windows only guarantees direct child cleanup.
 """
-from io import BytesIO
 import math
 import os
 import signal
 import subprocess
 import threading
 import time
+from io import BytesIO
 
 
 def run(argv, *, cwd, env=None, timeout=30, max_output=16*1024*1024):

@@ -6,9 +6,21 @@ imports, implicit coercions, middleware, or arbitrary expressions.
 import ast
 import json
 import re
-from universal_migrator.legacy.frontend import Unsupported
-from universal_migrator.frameworks.web import WEB, SOURCE_WEB, NATIVE_WEB, _PYTHON_WEB_SETUP, _NATIVE_FILES, _JSON_STRING, _canonical_python_web_body, _stmt, _expr, emit_web
+
+from universal_migrator.frameworks.web import (
+    _JSON_STRING,
+    _NATIVE_FILES,
+    _PYTHON_WEB_SETUP,
+    NATIVE_WEB,
+    SOURCE_WEB,
+    WEB,
+    _canonical_python_web_body,
+    _expr,
+    _stmt,
+    emit_web,
+)
 from universal_migrator.io import json_bytes
+from universal_migrator.legacy.frontend import Unsupported
 
 _DYN_KEY_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}')
 _DYN_ROUTE_RES = {

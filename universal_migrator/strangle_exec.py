@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import argparse
 import ast
-from pathlib import Path
 import re
 import shutil
 import sys
+from pathlib import Path
 
 from compiler_pipeline import c_rust
 from compiler_pipeline.flagship_cert import (
@@ -14,9 +14,9 @@ from compiler_pipeline.flagship_cert import (
     manifest_from_c_rust_report,
     manifest_from_route_report,
 )
-from universal_migrator.io import json_bytes, write_new_directory, write_new_file
 from repository_engine.engine import analyze
 from repository_engine.inventory import Limits
+from universal_migrator.io import json_bytes, write_new_directory, write_new_file
 from universal_migrator.strangle_plan import build_strangle_plan
 
 

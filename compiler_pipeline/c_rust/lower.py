@@ -332,7 +332,7 @@ class Function(Expressions):
         else:
             dest = self.place(left, write=True)
             if op != "=":
-                if any(isinstance(n, c.FuncCall) or isinstance(n, c.UnaryOp) and n.op.endswith(("++", "--"))
+                if any(isinstance(n, c.FuncCall) or (isinstance(n, c.UnaryOp) and n.op.endswith(("++", "--")))
                        for n in walk(left)):
                     reject(node, "compound assignment with effectful index")
                 value = self.binary(node, op[:-1], self.read(left), value)

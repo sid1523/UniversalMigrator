@@ -84,7 +84,7 @@ class _Steps:
             uses = [n for n, other, _ in seen if other == name]
             op, late = _STEPS[node.name]
             last = max(i for i, n in enumerate(uses) if isinstance(n, N.Intrinsic))
-            if any(isinstance(n, N.Var) for n in uses[:last]) or self.lang in ("c", "cpp") and len(uses) > 1:
+            if any(isinstance(n, N.Var) for n in uses[:last]) or (self.lang in ("c", "cpp") and len(uses) > 1):
                 return None   # the variable is read before it changes
             step = N.AugAssign(N.Var(name), op, N.Lit(N.T_I64, 1))
             if len(uses) == 1 and tidy:
@@ -119,19 +119,19 @@ class _Steps:
                 kept = [N.Decl(f"um_was{self.count}", N.T_ANY, N.Var(moved)), N.AugAssign(N.Var(moved), op, N.Lit(N.T_I64, 1))]
                 first, at.index = kept if late else kept[::-1], N.Var(f"um_was{self.count}")
                 nodes = [n for v in exprs.values() for n in walk(v)]
-        if len(steps) != 1 or not isinstance(st, (N.Return, N.Decl, N.Assign, N.AugAssign, N.ExprStmt, N.Print, N.If)) or isinstance(st, N.AugAssign) and not isinstance(st.target, N.Var):
+        if len(steps) != 1 or not isinstance(st, (N.Return, N.Decl, N.Assign, N.AugAssign, N.ExprStmt, N.Print, N.If)) or (isinstance(st, N.AugAssign) and not isinstance(st.target, N.Var)):
             return None
         step = steps[0]
         place = step.args[0]
-        if not (isinstance(place, N.Var) or isinstance(place, N.FieldAccess) and isinstance(place.receiver, N.Var) or isinstance(place, N.Index) and isinstance(place.receiver, N.Var) and isinstance(place.index, (N.Var, N.Lit))):
+        if not (isinstance(place, N.Var) or (isinstance(place, N.FieldAccess) and isinstance(place.receiver, N.Var)) or (isinstance(place, N.Index) and isinstance(place.receiver, N.Var) and isinstance(place.index, (N.Var, N.Lit)))):
             return None
         inside = {id(n) for n in walk(step)}
         seen: list = []
         self.order(list(exprs.values()), seen)
         name = place.name if isinstance(place, N.Var) else place.receiver.name if isinstance(place, N.Index) else place.field_name
         still = {id(n) for n in nodes if isinstance(n, N.MethodCall) and n.method in self.reads}   # text.charAt(at++)
-        if (any(id(n) not in still and isinstance(n, (N.Call, N.MethodCall, N.StaticCall, N.NewStruct, N.Ternary)) or isinstance(n, N.Binary) and n.op in ("&&", "||") for n in nodes)
-                or any(id(n) not in inside and (isinstance(n, N.FieldAccess) and n.field_name == name or isinstance(n, N.Var) and n.name == name) for n in nodes)):
+        if (any((id(n) not in still and isinstance(n, (N.Call, N.MethodCall, N.StaticCall, N.NewStruct, N.Ternary))) or (isinstance(n, N.Binary) and n.op in ("&&", "||")) for n in nodes)
+                or any(id(n) not in inside and ((isinstance(n, N.FieldAccess) and n.field_name == name) or (isinstance(n, N.Var) and n.name == name)) for n in nodes)):
             return None
         self.count += 1
         was, (op, late) = f"um_was{self.count}", _STEPS[step.name]
@@ -186,7 +186,7 @@ def settle_chosen(mod: N.UIRModule, target: str) -> None:
                 if isinstance(st, N.Assign) and isinstance(st.target, N.Index) and not isinstance(st.target.receiver, N.Var) and isinstance(st.value, N.Ternary):
                     parts = [n for n in walk([st.value, st.target]) if isinstance(n, N.UIRExpr)]
                     reads = ("char_at", "charAt", "length", "len", "size")
-                    if all(isinstance(n, quiet) or isinstance(n, N.MethodCall) and n.method in reads or isinstance(n, N.Intrinsic) and n.name in ("str_char_at", "str_len", "list_len") for n in parts) and st.value.ty != N.T_ANY:
+                    if all(isinstance(n, quiet) or (isinstance(n, N.MethodCall) and n.method in reads) or (isinstance(n, N.Intrinsic) and n.name in ("str_char_at", "str_len", "list_len")) for n in parts) and st.value.ty != N.T_ANY:
                         count += 1
                         name = f"um_chosen{count}"
                         body[i:i + 1] = [N.Decl(name, st.value.ty, st.value), N.Assign(st.target, N.Var(name, st.value.ty))]

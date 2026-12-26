@@ -2,16 +2,31 @@
 Int64 and binary64 only; avoids implicitly widening source types.
 """
 import re
-from universal_migrator.legacy.frontend import Unsupported
-from universal_migrator.emit.portable import RichEmit
-from universal_migrator.frontends import brace_expressions, brace_preamble, brace_statements
-from universal_migrator.frontends.brace_grammar import OPS as OPS, T
-from universal_migrator.frontends.brace_lexer import (
-    c_include_guard as c_include_guard, java_text as java_text, lex,
-)
-from universal_migrator.frontends.python import RichParser, always_returns, has_declaration
-from universal_migrator.ir.portable import TypedIR
 
+from universal_migrator.emit.portable import RichEmit
+from universal_migrator.frontends import (
+    brace_expressions,
+    brace_preamble,
+    brace_statements,
+)
+from universal_migrator.frontends.brace_grammar import OPS as OPS
+from universal_migrator.frontends.brace_grammar import T
+from universal_migrator.frontends.brace_lexer import (
+    c_include_guard as c_include_guard,
+)
+from universal_migrator.frontends.brace_lexer import (
+    java_text as java_text,
+)
+from universal_migrator.frontends.brace_lexer import (
+    lex,
+)
+from universal_migrator.frontends.python import (
+    RichParser,
+    always_returns,
+    has_declaration,
+)
+from universal_migrator.ir.portable import TypedIR
+from universal_migrator.legacy.frontend import Unsupported
 
 _IDENT_FULL_RE = re.compile(r'[A-Za-z_][A-Za-z_0-9]*')
 _BASE_RESERVED = frozenset({

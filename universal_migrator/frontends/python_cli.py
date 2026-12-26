@@ -1,7 +1,7 @@
 """Normalize guarded Python CLIs with a declarative argparse factory."""
 import ast
-from copy import deepcopy
 import re
+from copy import deepcopy
 
 from universal_migrator.legacy.frontend import Unsupported
 

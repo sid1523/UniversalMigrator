@@ -6,19 +6,66 @@ import builtins
 import math
 from dataclasses import dataclass
 
+from universal_migrator.uir.binding import compatible, recover
 from universal_migrator.uir.classes import caught, is_error
 from universal_migrator.uir.frontends.comprehensions import expand
-from universal_migrator.uir.binding import compatible, recover
 from universal_migrator.uir.math_ops import PYTHON_MATH
-from universal_migrator.uir.python_library import FIXED
 from universal_migrator.uir.nodes import (
-    Assign, AugAssign, Binary, Break, Call, Cast, Continue, Decl, DictLit,
-    ExprStmt, FieldAccess, ForEach, ForRange, If, Index, Intrinsic, ListLit,
-    Lit, MethodCall, NewStruct, Print, Return, Slice, StaticCall, T_ANY,
-    T_BOOL, T_BYTES, T_F64, T_I64, T_STR, T_U8, T_VOID, Ternary, Throw, TryCatch, TupleLit, UIRConst, UIRExpr, UIRField,
-    UIRFunc, UIRModule, UIRParam, UIRStmt, UIRStruct, UIRType, Unary, Var,
-    While, t_dict, t_list, t_opt, t_struct, t_tuple,
+    T_ANY,
+    T_BOOL,
+    T_BYTES,
+    T_F64,
+    T_I64,
+    T_STR,
+    T_U8,
+    T_VOID,
+    Assign,
+    AugAssign,
+    Binary,
+    Break,
+    Call,
+    Cast,
+    Continue,
+    Decl,
+    DictLit,
+    ExprStmt,
+    FieldAccess,
+    ForEach,
+    ForRange,
+    If,
+    Index,
+    Intrinsic,
+    ListLit,
+    Lit,
+    MethodCall,
+    NewStruct,
+    Print,
+    Return,
+    Slice,
+    StaticCall,
+    Ternary,
+    Throw,
+    TryCatch,
+    TupleLit,
+    UIRConst,
+    UIRExpr,
+    UIRField,
+    UIRFunc,
+    UIRModule,
+    UIRParam,
+    UIRStmt,
+    UIRStruct,
+    UIRType,
+    Unary,
+    Var,
+    While,
+    t_dict,
+    t_list,
+    t_opt,
+    t_struct,
+    t_tuple,
 )
+from universal_migrator.uir.python_library import FIXED
 
 _BINOP_MAP: dict[type[ast.operator], str] = {
     ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/",
@@ -621,8 +668,8 @@ class PythonFrontend:
     def _func(self, node: ast.FunctionDef | ast.AsyncFunctionDef, is_method: bool = False, is_ctor: bool = False) -> UIRFunc:
         if isinstance(node, ast.AsyncFunctionDef) or self._has_yield_in_scope(node.body):
             self._reject(node, "async or generator function")
-        if any(not isinstance(d, ast.Name) or d.id not in ("staticmethod", "classmethod") and not (
-                d.id == "property" and is_method and node.name in self.properties) for d in node.decorator_list):
+        if any(not isinstance(d, ast.Name) or (d.id not in ("staticmethod", "classmethod") and not (
+                d.id == "property" and is_method and node.name in self.properties)) for d in node.decorator_list):
             self._reject(node, "decorators")
         sig = _Signature.collect(node.args, is_method)
         params = []
@@ -761,13 +808,13 @@ class PythonFrontend:
             clauses, plain = [], len(node.handlers) == 1
             for handler in node.handlers:
                 kinds = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
-                plain = plain and not handler.name and (kinds == [None] or isinstance(kinds[0], ast.Name) and len(kinds) == 1
-                                                        and kinds[0].id in ("IndexError", "ValueError", "ZeroDivisionError"))
+                plain = plain and not handler.name and (kinds == [None] or (isinstance(kinds[0], ast.Name) and len(kinds) == 1
+                                                        and kinds[0].id in ("IndexError", "ValueError", "ZeroDivisionError")))
                 clauses.append((["Exception" if k is None else k.id if isinstance(k, ast.Name) else "?" for k in kinds], handler.name, handler))
             if not node.handlers:
                 self._reject(node, "try without except")
             if not plain and not self.linked and all(
-                    k in known or is_error("python", k) and k not in self._user_bindings and not self._is_declared(k) for c in clauses for k in c[0]):
+                    k in known or (is_error("python", k) and k not in self._user_bindings and not self._is_declared(k)) for c in clauses for k in c[0]):
                 body, made = self._stmts(node.body), []
                 for kinds, name, handler in clauses:
                     made.append((kinds, name, self._stmts(handler.body)))
@@ -1068,7 +1115,7 @@ class PythonFrontend:
                     parts.append(Lit(T_STR, v.value))
                 elif isinstance(v, ast.FormattedValue):
                     spec = v.format_spec
-                    if v.conversion not in (-1, ord("s")) or spec is not None and not all(isinstance(p, ast.Constant) for p in spec.values):
+                    if v.conversion not in (-1, ord("s")) or (spec is not None and not all(isinstance(p, ast.Constant) for p in spec.values)):
                         self._reject(v, "formatted value conversion or format specifier")
                     inner = self._expr(v.value)
                     if spec is not None:
@@ -1161,7 +1208,7 @@ class PythonFrontend:
         named_values = {k.arg: k.value for k in named}
         for name, value in [*zip(("encoding", "errors"), given), *named_values.items()]:
             word = value.value if isinstance(value, ast.Constant) else None
-            if not (name == "encoding" and str(word).lower().replace("_", "-") in ("utf-8", "utf8") or name == "errors" and word == "strict"):
+            if not ((name == "encoding" and str(word).lower().replace("_", "-") in ("utf-8", "utf8")) or (name == "errors" and word == "strict")):
                 self._reject(node, f"{name} other than UTF-8 and strict")
 
     def _call(self, node: ast.Call) -> UIRExpr:
@@ -1232,7 +1279,7 @@ class PythonFrontend:
                 if args[0].ty == T_STR: return Intrinsic("str_to_float", args, T_F64)
                 return Cast(args[0], T_F64)
             if name == "str" and len(args) == 1: return Cast(args[0], T_STR)
-            if name == "bytes" and args or name == "bytearray" and args:
+            if (name == "bytes" and args) or (name == "bytearray" and args):
                 self._utf8(node, node.args[1:], node.keywords)
             if name == "bool" and len(args) == 1: return Cast(args[0], T_BOOL)
             if name == "round" and len(args) in (1, 2):

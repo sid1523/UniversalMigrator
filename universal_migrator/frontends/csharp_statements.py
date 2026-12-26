@@ -1,8 +1,13 @@
 """Statements and loop updates in the portable C# grammar."""
 from universal_migrator.frontends.python import (
-    native_array_copy, native_array_fill, native_array_foreach, native_array_update, with_loop_update,
+    native_array_copy,
+    native_array_fill,
+    native_array_foreach,
+    native_array_update,
+    with_loop_update,
 )
-from .csharp_grammar import _LocalScope, _TYPES
+
+from .csharp_grammar import _TYPES, _LocalScope
 
 
 def block(self):

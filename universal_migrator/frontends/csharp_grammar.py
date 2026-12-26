@@ -1,7 +1,6 @@
 """Primitive types, precedence and local scopes for the C# parser."""
 from dataclasses import dataclass, field
 
-
 _TYPES = {'int': 'int32', 'long': 'int', 'double': 'float', 'bool': 'bool', 'string': 'str'}
 
 

@@ -1,18 +1,24 @@
 """Static manifest orchestration and atomic graph updates."""
+import configparser
+import hashlib
+import json
 from bisect import bisect_left
 from collections import ChainMap
 from copy import copy, deepcopy
 from pathlib import PurePosixPath as P
-import configparser
-import hashlib
-import json
 from xml.etree.ElementTree import ParseError
 
-from . import jvm_manifests, msbuild_manifests, native_manifests, package_locks, python_manifests
-from .build_paths import rel as rel, xml as xml
+from . import (
+    jvm_manifests,
+    msbuild_manifests,
+    native_manifests,
+    package_locks,
+    python_manifests,
+)
+from .build_paths import rel as rel
+from .build_paths import xml as xml
 from .cargo_manifest import cargo
 from .model import Graph
-
 
 READERS = {
     'cargo': cargo,

@@ -5,8 +5,36 @@ from copy import deepcopy
 
 from universal_migrator.uir.closed import walk
 from universal_migrator.uir.nodes import (
-    Assign, AugAssign, Binary, Break, Call, Cast, Decl, ExprStmt, FieldAccess, ForEach, ForRange, If, Index, Intrinsic, Lit, ListLit, MethodCall, StaticCall, T_ANY, T_BOOL,
-    T_I64, T_STR, T_U32, UIRExpr, UIRFunc, UIRParam, UIRStmt, Unary, Var, T_VOID,
+    T_ANY,
+    T_BOOL,
+    T_I64,
+    T_STR,
+    T_U32,
+    T_VOID,
+    Assign,
+    AugAssign,
+    Binary,
+    Break,
+    Call,
+    Cast,
+    Decl,
+    ExprStmt,
+    FieldAccess,
+    ForEach,
+    ForRange,
+    If,
+    Index,
+    Intrinsic,
+    ListLit,
+    Lit,
+    MethodCall,
+    StaticCall,
+    UIRExpr,
+    UIRFunc,
+    UIRParam,
+    UIRStmt,
+    Unary,
+    Var,
 )
 
 
@@ -113,7 +141,7 @@ class Chains:
         if method in ("unwrap", "unwrap_or") and hasattr(recv, "best") and len(args) == (method == "unwrap_or"):
             return self._best(*recv.best, args)
         if method == "trim_matches" and len(args) == 1:
-            if isinstance(args[0], Lit) and (getattr(args[0], "is_char", False) or isinstance(args[0].value, str) and len(args[0].value) == 1):
+            if isinstance(args[0], Lit) and (getattr(args[0], "is_char", False) or (isinstance(args[0].value, str) and len(args[0].value) == 1)):
                 return Call("_um_trim_letters", [recv, Lit(T_STR, args[0].value if isinstance(args[0].value, str) else chr(args[0].value))], T_STR)
             return self._trimmed(recv, *closure) if closure and len(closure[0]) == 1 else None
         if method == "is_alphabetic" and not args:
@@ -195,7 +223,7 @@ class Chains:
             whole = getattr(st, "expr", None) or getattr(st, "value", None) or getattr(st, "init", None)
             for n in walk(st):
                 name = n.callee if isinstance(n, Call) else n.method if isinstance(n, (MethodCall, StaticCall)) else ""
-                if name in own and n is not whole or isinstance(n, Binary) and n.op in ("&&", "||"):
+                if (name in own and n is not whole) or (isinstance(n, Binary) and n.op in ("&&", "||")):
                     stmts.append(ExprStmt(self.unparsed("a chain of iterators beside other calls")))
                     return
 

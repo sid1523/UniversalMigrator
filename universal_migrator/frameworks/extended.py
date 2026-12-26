@@ -4,19 +4,29 @@ These are boundary adapters, not source-language type inference. Each fragment
 requires the canonical bindings and success-domain stated in its operation.
 """
 from dataclasses import dataclass
-from universal_migrator.legacy.frontend import Unsupported
+
 from universal_migrator.frameworks.versions import (
     PYTHON_WEB_DEPS,
     VERSIONS,
-    cargo as cargo,
-    cmake as cmake,
     cs,
-    csproj as csproj,
     java,
-    maven as maven,
     native,
     rust,
 )
+from universal_migrator.frameworks.versions import (
+    cargo as cargo,
+)
+from universal_migrator.frameworks.versions import (
+    cmake as cmake,
+)
+from universal_migrator.frameworks.versions import (
+    csproj as csproj,
+)
+from universal_migrator.frameworks.versions import (
+    maven as maven,
+)
+from universal_migrator.legacy.frontend import Unsupported
+
 
 @dataclass(frozen=True)
 class Operation:

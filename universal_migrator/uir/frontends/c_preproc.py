@@ -8,11 +8,11 @@ Security guarantees:
 """
 from __future__ import annotations
 
-from functools import lru_cache
 import os
 import pathlib
 import re
 import stat
+from functools import lru_cache
 from typing import Callable
 
 from universal_migrator.io import is_linked

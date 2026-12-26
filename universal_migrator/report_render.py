@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import argparse
 import html
-from pathlib import Path
 import sys
+from pathlib import Path
 
 from universal_migrator.io import parse_manifest, read_bounded_bytes, write_new_file
 

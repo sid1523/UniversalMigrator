@@ -3,17 +3,51 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-
 from universal_migrator.uir.frontends.brace_base import BraceBaseParser
 from universal_migrator.uir.frontends.brace_tokens import _scan_cs_interp, tokenize
 from universal_migrator.uir.maps import key_order
-from universal_migrator.uir.sequences import QUEUE, STACK, ends
 from universal_migrator.uir.nodes import (
-    Assign, Binary, Call, Cast, Decl, ExprStmt, ForEach, Index, Intrinsic, Lit, MethodCall, Print, Return, T_ANY, T_BOOL, T_BYTES,
-    T_F64, T_I32, T_I64, T_STR, T_U8, T_U16, T_U32, T_U64, T_VOID,
-    UIRConst, UIREnum, UIRExpr, UIRField, UIRFunc, UIRModule, UIRParam,
-    UIRStmt, UIRStruct, UIRType, Var, t_dict, t_list, t_struct,
+    T_ANY,
+    T_BOOL,
+    T_BYTES,
+    T_F64,
+    T_I32,
+    T_I64,
+    T_STR,
+    T_U8,
+    T_U16,
+    T_U32,
+    T_U64,
+    T_VOID,
+    Assign,
+    Binary,
+    Call,
+    Cast,
+    Decl,
+    ExprStmt,
+    ForEach,
+    Index,
+    Intrinsic,
+    Lit,
+    MethodCall,
+    Print,
+    Return,
+    UIRConst,
+    UIREnum,
+    UIRExpr,
+    UIRField,
+    UIRFunc,
+    UIRModule,
+    UIRParam,
+    UIRStmt,
+    UIRStruct,
+    UIRType,
+    Var,
+    t_dict,
+    t_list,
+    t_struct,
 )
+from universal_migrator.uir.sequences import QUEUE, STACK, ends
 
 _CS_MODS = frozenset({
     "public", "private", "protected", "internal", "static", "readonly", "const",
@@ -328,7 +362,7 @@ class CSharpFrontend(BraceBaseParser):
                 # Auto-property / getter-setter property
                 own, body = self._accessors()
                 if own or interface or "abstract" in mods or "virtual" in mods or "override" in mods:
-                    if not own and not (interface or "abstract" in mods) or "static" in mods:
+                    if (not own and not (interface or "abstract" in mods)) or "static" in mods:
                         body = [ExprStmt(self.unparsed(f"the property {mname}"))]
                     methods.append(UIRFunc(name=mname, params=[], return_ty=ty, body=body or [], getter=True, abstract=not own,
                                            virtual="virtual" in mods, override="override" in mods))

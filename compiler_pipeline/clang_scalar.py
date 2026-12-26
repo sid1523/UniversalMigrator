@@ -1,23 +1,25 @@
 """Extract the supported scalar subset from Clang AST evidence."""
 from __future__ import annotations
-from pathlib import Path
+
 import hashlib
 import json
 import re
+from pathlib import Path
+
 from .native_tools import _run, _tool
 from .scalar_ir import (
-    SemanticError,
-    IntegerType,
-    SemanticProfile,
-    Span,
-    Expr,
-    Parameter,
-    FunctionIR,
-    OPS,
-    SHIFTS,
-    CMP,
     BIT,
     BOOL,
+    CMP,
+    OPS,
+    SHIFTS,
+    Expr,
+    FunctionIR,
+    IntegerType,
+    Parameter,
+    SemanticError,
+    SemanticProfile,
+    Span,
     ident,
     validate_ir,
 )

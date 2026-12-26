@@ -86,7 +86,7 @@ def _bin(op: str, a: Any, b: Any, ty: N.UIRType = _I64) -> N.Binary:
 
 
 def _fixed(e: Any) -> bool:
-    return isinstance(e, (N.Var, N.Lit)) or isinstance(e, N.FieldAccess) and _fixed(e.receiver) or isinstance(e, N.Index) and _fixed(e.receiver) and _fixed(e.index)
+    return isinstance(e, (N.Var, N.Lit)) or (isinstance(e, N.FieldAccess) and _fixed(e.receiver)) or (isinstance(e, N.Index) and _fixed(e.receiver) and _fixed(e.index))
 
 
 class _Sequences:
@@ -281,7 +281,7 @@ class _Sequences:
         simple = item_type(of.ty).kind in _ORDERED - {"f64"}
         if method in ("fill", "Fill") and len(rest) == 1 and alone:
             return self.fill(of, rest[0])
-        if method in ("sort", "Sort") and not rest and alone and (simple or owner in ("Arrays", "Collections") and item_type(of.ty) == N.T_STR):
+        if method in ("sort", "Sort") and not rest and alone and (simple or (owner in ("Arrays", "Collections") and item_type(of.ty) == N.T_STR)):
             return N.Intrinsic("list_sort", [of], _VOID)
         if method == "Reverse" and not rest and alone:
             return N.Intrinsic("list_reverse", [of], _VOID)

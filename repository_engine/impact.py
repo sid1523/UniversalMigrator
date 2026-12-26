@@ -1,12 +1,14 @@
 """Compare two repository snapshots without executing code or trusting plans."""
 import argparse
+import sys
 from collections import defaultdict
 from pathlib import Path
-import sys
-from .model import Graph, SCHEMA
-from .engine import iter_plans, TARGET_SCOPED_DIAGNOSTICS
-from .inventory import read_manifest
+
 from universal_migrator.io import json_bytes, write_new_file
+
+from .engine import TARGET_SCOPED_DIAGNOSTICS, iter_plans
+from .inventory import read_manifest
+from .model import SCHEMA, Graph
 
 
 def restore(r):

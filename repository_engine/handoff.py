@@ -1,14 +1,16 @@
 """Explicit, fail-closed handoff to the existing strict native pipeline.
 A handoff is a selected-function export request, never a full repository claim.
 """
-from pathlib import Path
 import hashlib
-from .inventory import read_regular
-from .engine import target_closures
+from pathlib import Path
+
 from compiler_pipeline.native.build_context import load
-from compiler_pipeline.scalar_ir import host_abi
-from compiler_pipeline.native.project_migration import profile, selection_path
 from compiler_pipeline.native.flow_engine import selection_name
+from compiler_pipeline.native.project_migration import profile, selection_path
+from compiler_pipeline.scalar_ir import host_abi
+
+from .engine import target_closures
+from .inventory import read_regular
 
 
 def native_flow_manifest(graph, root, target_id, selections, target_profile):

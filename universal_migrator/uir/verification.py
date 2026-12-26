@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import ast
-from collections import Counter
-from dataclasses import dataclass
 import operator
 import time
+from collections import Counter
+from dataclasses import dataclass
 
 import z3
 

@@ -2,8 +2,11 @@
 These are typed extension APIs, not arbitrary-source extraction or proof systems.
 """
 from __future__ import annotations
+
 from dataclasses import dataclass
+
 import compiler_pipeline.native.semantic_core as s
+
 
 @dataclass(frozen=True)
 class FloatContract:

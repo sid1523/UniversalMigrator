@@ -1,7 +1,10 @@
 """Classify allocation and ownership evidence."""
 from __future__ import annotations
+
 from dataclasses import dataclass
+
 from universal_migrator.graph import cyclic_components
+
 from .scalar_ir import SemanticError
 
 

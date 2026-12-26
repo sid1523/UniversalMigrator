@@ -1,12 +1,12 @@
 """Declarative registry. Only compiler intrinsics have executable rules.
 Ordinary libc names are review candidates, never silently treated as builtins.
 """
-from functools import lru_cache
 from copy import deepcopy
-from universal_migrator.stdlib_registry import render_template, template_fields
-from adapter_catalogs.preconditions import RULES
-import compiler_pipeline.native.semantic_core as core
+from functools import lru_cache
 
+import compiler_pipeline.native.semantic_core as core
+from adapter_catalogs.preconditions import RULES
+from universal_migrator.stdlib_registry import render_template, template_fields
 
 _CATALOG_CACHE: dict[str, dict[str, dict]] = {}
 

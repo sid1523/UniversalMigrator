@@ -1,13 +1,14 @@
 """Generate and compiler-check a C++ candidate for a declared Python console script."""
 import argparse
+import sys
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
-import sys
 
-from universal_migrator.legacy.discover import _source_root
 from universal_migrator.io import json_bytes, write_new_directory
+from universal_migrator.legacy.discover import _source_root
 from universal_migrator.uir.check import check_target
 from universal_migrator.uir.pipeline import migrate_project
+
 from .engine import analyze, plan_target
 from .inventory import read_regular
 

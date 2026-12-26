@@ -1,24 +1,26 @@
 """Interval checks and target emission for fixed-width scalar IR."""
 from __future__ import annotations
+
 import hashlib
+
 from .scalar_ir import (
+    BIT,
+    CMP,
     IR_VERSION,
-    SemanticError,
-    OverflowMode,
-    IntegerType,
-    SemanticProfile,
-    FunctionIR,
     OPS,
     SHIFTS,
-    CMP,
-    BIT,
-    semantic_digest,
-    provenance_digest,
-    artifact_digest,
+    FunctionIR,
+    IntegerType,
+    OverflowMode,
+    SemanticError,
+    SemanticProfile,
+    _compare,
     _interval,
     _sem,
+    artifact_digest,
+    provenance_digest,
+    semantic_digest,
     validate_ir,
-    _compare,
 )
 
 

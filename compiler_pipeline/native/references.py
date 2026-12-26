@@ -2,15 +2,17 @@
 Rust direct mutable borrows. All non-escaping scalar cells lower to shared
 managed storage. No pointer arithmetic, casts, address comparison, null, or FFI.
 """
-import math,re
-from universal_migrator.frontends.brace import BraceParser,OPS,T
-from universal_migrator.legacy.frontend import Unsupported
-from universal_migrator.frontends.python import falls_through, lowercase_boolean
-from universal_migrator.ir.portable import TypedIR
-from universal_migrator.ir.object_nodes import L, V, B, require
-from universal_migrator.ir.object_normalization import Normalize
+import math
+import re
+
 from universal_migrator.emit.advanced import AdvancedEmit
+from universal_migrator.frontends.brace import OPS, BraceParser, T
+from universal_migrator.frontends.python import falls_through, lowercase_boolean
+from universal_migrator.ir.object_nodes import B, L, V, require
+from universal_migrator.ir.object_normalization import Normalize
 from universal_migrator.ir.object_typing import pure_functions
+from universal_migrator.ir.portable import TypedIR
+from universal_migrator.legacy.frontend import Unsupported
 
 _FLOAT_LIT_RE = re.compile(r'(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
 
@@ -126,7 +128,7 @@ class RefParser(BraceParser):
             if self.take('else'):
                 no=[self.stmt()] if self.peek()=='if' else self.block()
             return ('if',condition,yes,no)
-        if x in ('if','while','return','printf','puts','println','std') or x=='print' and self.tokens[self.i+1].text=='!':return super().stmt()
+        if x in ('if','while','return','printf','puts','println','std') or (x=='print' and self.tokens[self.i+1].text=='!'):return super().stmt()
         if x in ('break','continue'):self.pop();self.end();return (x,)
         if self.take('*'):
             n=self.name();self.need('=');v=self.expr();self.end();return ('derefset',n,v)

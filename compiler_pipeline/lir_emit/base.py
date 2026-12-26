@@ -145,7 +145,7 @@ class BaseUIREmitter:
         """Whether errors carry the name of their class, see ``universal_migrator.uir.classes``."""
         from universal_migrator.uir.closed import walk
         from universal_migrator.uir.nodes import Throw, TryCatch
-        return any(isinstance(n, Throw) and n.exc_type.startswith("um:") or isinstance(n, TryCatch) and n.kind_var
+        return any((isinstance(n, Throw) and n.exc_type.startswith("um:")) or (isinstance(n, TryCatch) and n.kind_var)
                    for n in walk([mod.structs, mod.functions, mod.main_body]))
 
     def id(self, name: str) -> str:

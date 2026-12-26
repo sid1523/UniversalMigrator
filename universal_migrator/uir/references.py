@@ -30,7 +30,7 @@ def settle_number_pointers(mod: N.UIRModule) -> None:
     if mod.source_lang != "c":
         return
     functions = {f.name: f for f in mod.functions}
-    chosen = {(f.name, i) for f in mod.functions for i, p in enumerate(f.params) if p.ty.kind == "list" and p.ty.params and p.ty.params[0].kind in SCALARS or p.ty.kind == "bytes"}
+    chosen = {(f.name, i) for f in mod.functions for i, p in enumerate(f.params) if (p.ty.kind == "list" and p.ty.params and p.ty.params[0].kind in SCALARS) or p.ty.kind == "bytes"}
 
     def handed(node: Any):
         if isinstance(node, N.Call) and node.callee in functions:
@@ -44,12 +44,12 @@ def settle_number_pointers(mod: N.UIRModule) -> None:
             onward = {id(a): to for n in walk(body) for a, to in handed(n)}
             single = {id(n.receiver) for n in walk(body) if isinstance(n, N.Index) and isinstance(n.receiver, N.Var) and isinstance(n.index, N.Lit) and n.index.value == 0 and getattr(n, "deref", False)}
             for n in walk(body):
-                if isinstance(n, N.Var) and mine.get(n.name) in chosen and not (getattr(n, "deref", False) or id(n) in single or onward.get(id(n)) in chosen and not getattr(n, "address", False)):
+                if isinstance(n, N.Var) and mine.get(n.name) in chosen and not (getattr(n, "deref", False) or id(n) in single or (onward.get(id(n)) in chosen and not getattr(n, "address", False))):
                     chosen.discard(mine[n.name])
                     more = True
             for n in walk(body):
                 for a, to in handed(n):
-                    if to in chosen and not (getattr(a, "address", False) and isinstance(a, (N.Var, N.FieldAccess, N.Index)) or isinstance(a, N.Var) and mine.get(a.name) in chosen and not getattr(a, "deref", False)):
+                    if to in chosen and not ((getattr(a, "address", False) and isinstance(a, (N.Var, N.FieldAccess, N.Index))) or (isinstance(a, N.Var) and mine.get(a.name) in chosen and not getattr(a, "deref", False))):
                         chosen.discard(to)
                         more = True
     for f in mod.functions:
@@ -130,7 +130,7 @@ def settle_boxes(mod: N.UIRModule, target: str) -> None:
             if f is None or f.name in writing:
                 continue
             refs = {p.name for p in f.params if id(p) in taken}
-            if refs and any(isinstance(n, (N.Assign, N.AugAssign)) and isinstance(n.target, N.Var) and n.target.name in refs for n in walk(body)) or any(
+            if (refs and any(isinstance(n, (N.Assign, N.AugAssign)) and isinstance(n.target, N.Var) and n.target.name in refs for n in walk(body))) or any(
                     _called(n) in writing and any(isinstance(a, N.Var) and a.name in refs for _, a in given(n)) for n in walk(body) if _called(n) in named):
                 writing.add(f.name)
                 more = True
@@ -155,7 +155,7 @@ def settle_boxes(mod: N.UIRModule, target: str) -> None:
         for n in walk(body):
             for _, a in given(n) if not by_name else ():
                 if isinstance(a, N.Var) and a.name not in boxed:
-                    if a.name in outside or a.name not in declared and a.name not in values or a.ty.kind not in _KEEP:
+                    if a.name in outside or (a.name not in declared and a.name not in values) or a.ty.kind not in _KEEP:
                         raise ValueError(f"{_FAIL}{a.name}, which a function changes for its caller")
                     boxed[a.name] = a.ty
         # ``swap(v[i], v[j])``: into boxes before the statement, and back after it
@@ -168,7 +168,7 @@ def settle_boxes(mod: N.UIRModule, target: str) -> None:
                     places(part)
                 direct = st.expr if isinstance(st, N.ExprStmt) else st.init if isinstance(st, N.Decl) else st.value if isinstance(st, (N.Assign, N.Return)) else None
                 before, after = [], []
-                for n in walk([v for v in vars(st).values() if isinstance(v, N.UIRExpr) or isinstance(v, list) and v and isinstance(v[0], N.UIRExpr)]):
+                for n in walk([v for v in vars(st).values() if isinstance(v, N.UIRExpr) or (isinstance(v, list) and v and isinstance(v[0], N.UIRExpr))]):
                     todo = [(i, a) for i, a in given(n) if not isinstance(a, N.Var)]
                     for i, a in list(todo) if mod.source_lang == "cpp" else ():
                         if isinstance(a, (N.FieldAccess, N.Index)) or a.ty.kind not in _KEEP:
@@ -181,7 +181,7 @@ def settle_boxes(mod: N.UIRModule, target: str) -> None:
                             before.append(N.Decl(f"um_box{count}", a.ty, a))
                             n.args[i] = N.Var(f"um_box{count}", a.ty)
                             todo.remove((i, a))
-                    if not todo or target == "c" or target == "rust" and (len(todo) < 2 or len({_way(a).partition("[")[0].partition(".")[0] for _, a in todo}) == len(todo)):
+                    if not todo or target == "c" or (target == "rust" and (len(todo) < 2 or len({_way(a).partition("[")[0].partition(".")[0] for _, a in todo}) == len(todo))):
                         continue   # Rust lends out one place, but not two of one variable
                     callee = next(g for g in named[_called(n)] if len(_params(g)) == len(n.args))
                     if n is not direct or isinstance(st, N.Return) or not all(isinstance(a, (N.FieldAccess, N.Index)) and _still(a) for _, a in todo) or id(callee) not in plain or isinstance(n, N.MethodCall) or (
@@ -236,7 +236,7 @@ def _still(e: Any) -> bool:
     """A place that is the same when it is read again."""
     if isinstance(e, N.Index):
         return _still(e.receiver) and _still(e.index)
-    return isinstance(e, (N.Var, N.Lit)) or isinstance(e, N.FieldAccess) and _still(e.receiver) or isinstance(e, N.Binary) and _still(e.left) and _still(e.right)
+    return isinstance(e, (N.Var, N.Lit)) or (isinstance(e, N.FieldAccess) and _still(e.receiver)) or (isinstance(e, N.Binary) and _still(e.left) and _still(e.right))
 
 
 def _way(e: Any) -> str:
@@ -247,7 +247,7 @@ def _way(e: Any) -> str:
 
 
 def _meet(a: str, b: str) -> bool:
-    return a == b or "[]" in a + b and re.sub(r"\[\d+\]", "[]", a) == re.sub(r"\[\d+\]", "[]", b)
+    return a == b or ("[]" in a + b and re.sub(r"\[\d+\]", "[]", a) == re.sub(r"\[\d+\]", "[]", b))
 
 
 def _swaps(f: N.UIRFunc) -> bool:

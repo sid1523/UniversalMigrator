@@ -3,15 +3,17 @@
 This does not execute any program or approve semantic lowering. The existing
 native flow command must independently re-extract and verify every function.
 """
-from collections import defaultdict
-from pathlib import Path
 import hashlib
 import re
+from collections import defaultdict
+from pathlib import Path
+
+from compiler_pipeline.native.flow_engine import selection_name
+from compiler_pipeline.native.semantic_core import ident
+
 from .engine import plan_target
 from .handoff import native_flow_manifest
 from .inventory import read_regular
-from compiler_pipeline.native.semantic_core import ident
-from compiler_pipeline.native.flow_engine import selection_name
 
 _OPERATOR_SYM_RE = re.compile(r'(?:^|::)operator(?:[^A-Za-z0-9_]|$)')
 

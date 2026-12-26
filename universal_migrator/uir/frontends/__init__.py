@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import pathlib
 
+from universal_migrator.uir.disposition import record_module_dispositions
 from universal_migrator.uir.frontends.c_cpp_fe import CCppFrontend
 from universal_migrator.uir.frontends.csharp_fe import parse_csharp_to_uir
 from universal_migrator.uir.frontends.java_fe import JavaFrontend, parse_java_to_uir
 from universal_migrator.uir.frontends.python_fe import parse_python_to_uir
 from universal_migrator.uir.frontends.rust_fe import parse_rust_to_uir
-from universal_migrator.uir.disposition import record_module_dispositions
 from universal_migrator.uir.nodes import UIRModule
 
 

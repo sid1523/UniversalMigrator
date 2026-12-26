@@ -7,29 +7,36 @@ runtime code. Nothing is guessed.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import gzip
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import time
-from xml.sax.saxutils import quoteattr
 import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from xml.sax.saxutils import quoteattr
 
+from compiler_pipeline.routes.javac_toolchain import (
+    DEFAULT_JVM_FLAGS,
+    JAVAC_EXPORTS,
+)
+from compiler_pipeline.routes.javac_toolchain import (
+    publish_cache as _publish,
+)
+from compiler_pipeline.routes.roslyn_toolchain import find_csc
 from universal_migrator.io import is_linked
 
 HERE = Path(__file__).resolve().parent
-_PACKAGES = ("api", "code", "comp", "file", "main", "parser", "tree", "util")
-_EXPORTS = [flag for name in _PACKAGES for flag in ("--add-exports", f"jdk.compiler/com.sun.tools.javac.{name}=ALL-UNNAMED")]
+_EXPORTS = list(JAVAC_EXPORTS)
 _MODULES = ("java.base", "java.desktop", "java.logging", "java.management", "java.naming", "java.scripting", "java.sql", "java.xml")
 _TABLES = ("dates", "more-dates", "locales")   # what TimeData.java writes
 _LOCALE_EXPORTS = ["--add-exports", "java.base/sun.util.locale.provider=ALL-UNNAMED"]
 _AGENT_EXPORTS = ["--add-exports", "java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED"]
-_JVM = ["-Xss16m", "-Xshare:auto", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1"]
+_JVM = list(DEFAULT_JVM_FLAGS)
 _CSC_FLAGS = ["-nologo", "-langversion:latest", "-platform:x64", "-optimize+", "-debug-", "-warn:0", "-nullable:disable"]
 
 
@@ -81,24 +88,6 @@ def _jdk() -> tuple[Path, str]:
     if not (home / "lib" / "src.zip").is_file():
         raise JavaCSharpError(f"{home} has no lib/src.zip; install the JDK sources")
     return home, version
-
-
-def _publish(build, target: Path) -> Path:
-    """Build a cache directory once, tolerating concurrent builders."""
-    if target.is_dir():
-        return target
-    target.parent.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix=target.name + "-", dir=target.parent))
-    try:
-        build(work)
-        try:
-            work.rename(target)
-        except OSError:
-            if not target.is_dir():
-                raise
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-    return target
 
 
 def _date_tables(version: str) -> Path:
@@ -158,14 +147,7 @@ def toolchain() -> tuple[Path, Path, Path]:
 
 def csc() -> list[str] | None:
     """Locate a Roslyn compiler that targets the installed .NET Framework."""
-    configured = os.environ.get("UMIG_CSC")
-    if configured:
-        return [configured]
-    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
-        if base:
-            for found in sorted(Path(base).glob("Microsoft Visual Studio/*/*/MSBuild/Current/Bin/Roslyn/csc.exe"), reverse=True):
-                return [str(found)]
-    return None
+    return find_csc()
 
 
 _reserved = getattr(os.path, "isreserved", lambda part: Path(part).is_reserved())

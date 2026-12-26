@@ -7,15 +7,15 @@ import argparse
 import hashlib
 import os
 import re
-import sys
-from pathlib import Path
 import subprocess
+import sys
 import tempfile
+from pathlib import Path
 
 import compiler_pipeline.native.flow_engine as flow
-from universal_migrator.io import json_bytes, write_new_directory
-from compiler_pipeline.scalar_ir import host_abi
 import compiler_pipeline.native.semantic_core as core
+from compiler_pipeline.scalar_ir import host_abi
+from universal_migrator.io import json_bytes, write_new_directory
 
 PRIMITIVES = frozenset(('signed char', 'unsigned char', 'short', 'short int',
     'unsigned short', 'unsigned short int', 'int', 'unsigned int', 'long',

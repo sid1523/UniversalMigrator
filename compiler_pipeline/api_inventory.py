@@ -1,14 +1,14 @@
 """Compiler-backed API inventory; never authorizes emission from a name match."""
-from collections import Counter
-from pathlib import Path
 import hashlib
 import json
+import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import os
-import re
+from collections import Counter
+from pathlib import Path
 
 from compiler_pipeline.clang_audit import children, unwrap
 

@@ -9,14 +9,22 @@ import pathlib
 import sys
 from typing import Any
 
+from universal_migrator.cache import TRANSLATION_CACHE, content_digest
+from universal_migrator.io import (
+    is_linked,
+    json_bytes,
+    parse_manifest,
+    read_bounded_bytes,
+)
 from universal_migrator.legacy.frontend import Unsupported
-from universal_migrator.io import is_linked, json_bytes, parse_manifest, read_bounded_bytes
 from universal_migrator.uir.artifacts import check_path, publish, reserve
 from universal_migrator.uir.check import check_target
-from universal_migrator.uir.discovery import jdk_key
-from universal_migrator.cache import TRANSLATION_CACHE, content_digest
 from universal_migrator.uir.closure import prune_to_exports, validate_project_calls
-from universal_migrator.uir.disposition import enforce_dispositions, summarize_dispositions
+from universal_migrator.uir.discovery import jdk_key
+from universal_migrator.uir.disposition import (
+    enforce_dispositions,
+    summarize_dispositions,
+)
 from universal_migrator.uir.emitters import EMITTERS
 from universal_migrator.uir.frontends import parse_to_uir
 from universal_migrator.uir.nodes import UIRModule, UIRStmt
@@ -104,27 +112,64 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
             if record["method"] == "identifier_correction":
                 raise ValueError(f"{record['location']} unresolved {record['kind']} {record['source']!r}, "
                                  f"did you mean {record['target']!r}? Use --allow-corrections to opt in")
-    from universal_migrator.uir.closed import (
-        bind_implicit_this, check_text, drop_idle_references, drop_read_references, inherited_method_types, map_puts, narrow_wrapping, reject_copies, reject_references, settle_containers, settle_fields, settle_indexes, settle_lists, settle_operators, settle_widths, signed_bytes, spell_characters, spell_values, validate_closed,
+    from universal_migrator.uir.c_rules import (
+        settle_braces,
+        settle_c,
+        settle_c_text,
+        settle_char_buffers,
     )
-
-    from universal_migrator.uir.c_rules import settle_braces, settle_c, settle_c_text, settle_char_buffers
     from universal_migrator.uir.classes import settle_classes, settle_errors
+    from universal_migrator.uir.closed import (
+        bind_implicit_this,
+        check_text,
+        drop_idle_references,
+        drop_read_references,
+        inherited_method_types,
+        map_puts,
+        narrow_wrapping,
+        reject_copies,
+        reject_references,
+        settle_containers,
+        settle_fields,
+        settle_indexes,
+        settle_lists,
+        settle_operators,
+        settle_widths,
+        signed_bytes,
+        spell_characters,
+        spell_values,
+        validate_closed,
+    )
     from universal_migrator.uir.copies import settle_clones
     from universal_migrator.uir.error_flags import lower_errors
-    from universal_migrator.uir.library import settle_library, settle_shown
-    from universal_migrator.uir.maps import check_map_loops, in_key_order, lower_map_loops
-    from universal_migrator.uir.python_rules import settle_python_rules
     from universal_migrator.uir.globals import settle_globals
+    from universal_migrator.uir.library import settle_library, settle_shown
+    from universal_migrator.uir.maps import (
+        check_map_loops,
+        in_key_order,
+        lower_map_loops,
+    )
+    from universal_migrator.uir.python_rules import settle_python_rules
     from universal_migrator.uir.references import settle_boxes, settle_number_pointers
     from universal_migrator.uir.rust_rules import settle_containers_of_rust
     from universal_migrator.uir.sequences import mark_ends, settle_sequences
     from universal_migrator.uir.sharing import settle_sharing
     from universal_migrator.uir.source_checks import settle_source_checks
-    from universal_migrator.uir.steps import settle_chosen, settle_steps, settle_text_pointers
+    from universal_migrator.uir.source_rules import (
+        reject_changed_globals,
+        reject_identity,
+        reject_null_text,
+        settle_counts,
+        settle_floats,
+        usual_conversions,
+    )
+    from universal_migrator.uir.steps import (
+        settle_chosen,
+        settle_steps,
+        settle_text_pointers,
+    )
     from universal_migrator.uir.type_names import rename_types
     from universal_migrator.uir.whole_numbers import check_whole_numbers, loose_numbers
-    from universal_migrator.uir.source_rules import reject_changed_globals, reject_identity, settle_counts, settle_floats, reject_null_text, usual_conversions
 
     mark_ends(mod)
     settle_errors(mod, target)
@@ -182,8 +227,16 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
     settle_lists(mod)
     settle_widths(mod, target)
     drop_idle_references(mod, target)
-    from compiler_pipeline.ir_verify import verify_lir_transformation, verify_uir_pipeline
-    from compiler_pipeline.lir import contract_for_language, from_uir, lower_lir_for_target, optimize_lir
+    from compiler_pipeline.ir_verify import (
+        verify_lir_transformation,
+        verify_uir_pipeline,
+    )
+    from compiler_pipeline.lir import (
+        contract_for_language,
+        from_uir,
+        lower_lir_for_target,
+        optimize_lir,
+    )
     from compiler_pipeline.lir_emit import _check_target_constraints, emit_lir
     from compiler_pipeline.memory_model import verify_memory_equivalence
 
@@ -349,7 +402,13 @@ def migrate_project(
         from universal_migrator.uir.python_project import link_python
         mod = link_python(root, path, read, exports, console=console_function is not None)
         if console_function is not None:
-            from universal_migrator.uir.nodes import Call, ExprStmt, Return, T_I64, T_VOID
+            from universal_migrator.uir.nodes import (
+                T_I64,
+                T_VOID,
+                Call,
+                ExprStmt,
+                Return,
+            )
             candidates = [f for f in mod.functions if f.is_public and f.name == console_function]
             if len(candidates) != 1 or candidates[0].params:
                 raise ValueError("console entry must be a declared zero-argument function")

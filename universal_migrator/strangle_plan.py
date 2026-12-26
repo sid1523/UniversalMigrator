@@ -6,11 +6,11 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from universal_migrator.io import json_bytes, write_new_file
 from repository_engine.engine import analyze
 from repository_engine.inventory import Limits
 from repository_engine.schedule import schedule
 from repository_engine.suite import discover_suite_commands
+from universal_migrator.io import json_bytes, write_new_file
 
 _MANIFEST_LANGUAGES = (
     ((".csproj", ".sln", ".slnx"), "csharp"),

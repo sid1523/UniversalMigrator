@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import re
 
-from universal_migrator.graph import reverse_postorder
-from universal_migrator.uir.closure import symbol_refs, walk_ir
 from compiler_pipeline.lir_emit.base import BaseUIREmitter, emit_c_style_char_intrinsic
 from compiler_pipeline.lir_emit.common import (
     C_SCALAR_TYPE_MAP,
@@ -12,14 +10,57 @@ from compiler_pipeline.lir_emit.common import (
     C_WRAP_USHR_TEMPLATES,
     escape_c_str,
 )
+from universal_migrator.graph import reverse_postorder
+from universal_migrator.uir.closure import symbol_refs, walk_ir
 from universal_migrator.uir.nodes import (
-    Assign, AugAssign, Binary, Call, Cast, Decl, DictLit,
-    DoWhile, FieldAccess, ForEach, ForRange, If, Index, Intrinsic,
-    ListLit, Lit, MethodCall, NewStruct, Print, Return, Slice, StaticCall,
-    Switch, T_ANY, T_BOOL, T_BYTES, T_CHAR, T_F64, T_I32, T_I64, T_STR,
-    T_U8, T_U32, T_U64, T_VOID, Ternary, Throw, TryCatch, TupleLit,
-    UIRExpr, UIRFunc, UIRModule, UIRStmt, UIRStruct,
-    UIRType, Unary, Var, While,
+    T_ANY,
+    T_BOOL,
+    T_BYTES,
+    T_CHAR,
+    T_F64,
+    T_I32,
+    T_I64,
+    T_STR,
+    T_U8,
+    T_U32,
+    T_U64,
+    T_VOID,
+    Assign,
+    AugAssign,
+    Binary,
+    Call,
+    Cast,
+    Decl,
+    DictLit,
+    DoWhile,
+    FieldAccess,
+    ForEach,
+    ForRange,
+    If,
+    Index,
+    Intrinsic,
+    ListLit,
+    Lit,
+    MethodCall,
+    NewStruct,
+    Print,
+    Return,
+    Slice,
+    StaticCall,
+    Switch,
+    Ternary,
+    Throw,
+    TryCatch,
+    TupleLit,
+    UIRExpr,
+    UIRFunc,
+    UIRModule,
+    UIRStmt,
+    UIRStruct,
+    UIRType,
+    Unary,
+    Var,
+    While,
 )
 
 from .cpp_runtime import CPP_RUNTIME
@@ -193,7 +234,7 @@ class CppEmitter(BaseUIREmitter):
                 return self.default_val(target_ty)
             if isinstance(expr_node, TupleLit) and not expr_node.items:
                 return self.default_val(target_ty)
-            if isinstance(expr_node, ListLit) and not expr_node.items and target_ty.kind in ("list", "tuple") or (isinstance(expr_node, ListLit) and not expr_node.items and target_ty == T_BYTES):
+            if (isinstance(expr_node, ListLit) and not expr_node.items and target_ty.kind in ("list", "tuple")) or (isinstance(expr_node, ListLit) and not expr_node.items and target_ty == T_BYTES):
                 return self.default_val(target_ty)
             if isinstance(expr_node, DictLit) and not expr_node.pairs and target_ty.kind == "dict":
                 return self.default_val(target_ty)

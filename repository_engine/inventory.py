@@ -1,9 +1,13 @@
 """Bounded read-only file inventory; never follows symlinks or executes code."""
+import hashlib
+import os
+import stat
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
-import os, stat, hashlib
-from universal_migrator.io import is_linked, parse_manifest, read_regular as read_regular
+
+from universal_migrator.io import is_linked, parse_manifest
+from universal_migrator.io import read_regular as read_regular
 
 LANG = {'.c':'c','.h':'c-header','.C':'cpp','.cc':'cpp','.cpp':'cpp','.cxx':'cpp',
         '.hpp':'cpp-header','.hh':'cpp-header','.hxx':'cpp-header','.rs':'rust',

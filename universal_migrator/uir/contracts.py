@@ -1,8 +1,8 @@
 """Shared target constraints that cannot be recovered by syntax checks."""
 from collections import defaultdict
 
-from .closure import walk_ir
 from . import nodes as ir
+from .closure import walk_ir
 
 
 def validate_lowering(mod, target):

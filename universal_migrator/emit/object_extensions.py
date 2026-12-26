@@ -153,7 +153,11 @@ class GraphMixin:
                     out.append(p+f'rec_frame.set({self.graph_roots[s[1]]},v_{s[1]});');out.append(p+'rec_gc_tick();')
         return out or ([p+'pass'] if self.py else [])
     def c_managed_runtime(self):
-        from universal_migrator.emit.managed_runtime import C_MANAGED_HEAD, C_MANAGED_SWEEP, C_MANAGED_TAIL
+        from universal_migrator.emit.managed_runtime import (
+            C_MANAGED_HEAD,
+            C_MANAGED_SWEEP,
+            C_MANAGED_TAIL,
+        )
         return C_REC+C_MANAGED_HEAD+C_RELEASE+C_MANAGED_SWEEP+C_GC+C_MANAGED_TAIL+C_FUN
 
     def runtime_helpers(self):
@@ -172,8 +176,8 @@ all remaining expression operands and effects are skipped after a raise.
 from universal_migrator.emit.advanced import AdvancedEmit
 from universal_migrator.ir.object_nodes import L, V
 from universal_migrator.ir.object_normalization import Normalize
-from universal_migrator.legacy.frontend import Unsupported
 from universal_migrator.legacy.exception_contract import NAMES
+from universal_migrator.legacy.frontend import Unsupported
 
 PENDING=('exc_pending',)
 CLEAR=('unary','not','bool',PENDING)

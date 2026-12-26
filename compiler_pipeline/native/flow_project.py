@@ -1,10 +1,8 @@
 """Export a closed scalar call graph as a C, C++, or Rust library."""
-from compiler_pipeline.native import build_context
-from compiler_pipeline.scalar_ir import host_abi
-from compiler_pipeline.native import flow_engine
 import compiler_pipeline.native.project_migration as project
-from compiler_pipeline.native import rust_flow
 import compiler_pipeline.native.semantic_core as semantic
+from compiler_pipeline.native import build_context, flow_engine, rust_flow
+from compiler_pipeline.scalar_ir import host_abi
 
 
 def migrate(root, config, destination, *, trusted=False, compile_target=False, allow_uncompiled_rust=False, smt_optimize=False, ruler_rules=None):
@@ -14,6 +12,7 @@ def migrate(root, config, destination, *, trusted=False, compile_target=False, a
         if not smt_optimize:
             raise semantic.SemanticError('SMT_OPTIMIZE_REQUIRED', '--ruler-rules requires --smt-optimize')
         from pathlib import Path
+
         from compiler_pipeline.egraph import load_ruler_rules
         from repository_engine.inventory import read_manifest
         extra_rules = load_ruler_rules(read_manifest(Path(ruler_rules), 4 * 1024 * 1024))
@@ -82,6 +81,7 @@ def migrate(root, config, destination, *, trusted=False, compile_target=False, a
 def main(argv=None):
     """Compatibility entry point for the standalone project script."""
     import sys
+
     from compiler_pipeline.native.native_cli import main as native_main
 
     return native_main(['flow', *(sys.argv[1:] if argv is None else argv)])

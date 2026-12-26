@@ -2,12 +2,12 @@
 
 import argparse
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 
-from universal_migrator.io import json_bytes, load_manifest, write_new_directory
 import compiler_pipeline.native.project_migration as project
 from compiler_pipeline.native.semantic_core import SemanticError
+from universal_migrator.io import json_bytes, load_manifest, write_new_directory
 
 
 def fields(value, required, optional=()):
@@ -65,7 +65,12 @@ def layout(config, args):
 
 
 def numeric(config, _args):
-    from compiler_pipeline.native.numeric_atomic import AtomicContract, FloatContract, lower_atomic, lower_float
+    from compiler_pipeline.native.numeric_atomic import (
+        AtomicContract,
+        FloatContract,
+        lower_atomic,
+        lower_float,
+    )
 
     fields(config, ('name', 'kind', 'contract', 'target_profile'))
     target = project.profile(config['target_profile'])

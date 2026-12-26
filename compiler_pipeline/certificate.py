@@ -1,15 +1,14 @@
 """Sign and independently verify migration evidence and its artifact hashes."""
 import argparse
-from base64 import b64decode, b64encode
 import hashlib
-from pathlib import Path, PurePosixPath
 import re
 import stat
 import sys
+from base64 import b64decode, b64encode
+from pathlib import Path, PurePosixPath
 
-from universal_migrator.io import is_linked, json_bytes, write_new_file
 from repository_engine.inventory import read_manifest, read_regular
-
+from universal_migrator.io import is_linked, json_bytes, write_new_file
 
 SCHEMA = 'umig-equivalence-certificate-v1'
 _MAX_DOCUMENT = 4 * 1024 * 1024
@@ -151,8 +150,8 @@ def _replay_finite_proofs(evidence, root, artifacts):
         return data.decode('utf-8')
 
     if 'semantic_artifact' in evidence:
-        from compiler_pipeline.native.proof import read_proof_json
         import compiler_pipeline.native.semantic_core as core
+        from compiler_pipeline.native.proof import read_proof_json
 
         payload = read_proof_json(read_bound_artifact(evidence['semantic_artifact']))
         if not isinstance(payload, dict):
@@ -321,7 +320,10 @@ def main(argv=None, *, verify_only=False):
     options = parser.parse_args(argv)
     try:
         from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+            Ed25519PublicKey,
+        )
 
         data = read_manifest(options.input, _MAX_DOCUMENT)
         key_bytes = read_regular(options.key, 16384)

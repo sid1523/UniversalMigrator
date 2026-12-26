@@ -1,17 +1,20 @@
 """Run and report a six-hop portable translation cycle on trusted programs."""
 import argparse
 import hashlib
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from compiler_pipeline.managed_frontend import jdk_launcher
-from universal_migrator.bridges.dotnet import PROJECT_FILE,PROJECT_TEXT,TARGET_FRAMEWORK
-from universal_migrator.io import json_bytes,write_new_file
 from repository_engine.inventory import read_regular
-
+from universal_migrator.bridges.dotnet import (
+    PROJECT_FILE,
+    PROJECT_TEXT,
+    TARGET_FRAMEWORK,
+)
+from universal_migrator.io import json_bytes, write_new_file
 
 CYCLE=('python','rust','cpp','java','csharp','c','python')
 FILENAME={'python':'main.py','rust':'main.rs','cpp':'main.cpp','java':'Main.java','csharp':'Program.cs','c':'main.c'}

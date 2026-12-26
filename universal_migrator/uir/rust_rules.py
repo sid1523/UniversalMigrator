@@ -16,7 +16,7 @@ def _loose(e) -> bool:
 
 def _open(init) -> bool:
     if isinstance(init, N.ListLit):
-        return not init.items and init.elem_ty == N.T_ANY or bool(init.items) and all(map(_loose, init.items))
+        return (not init.items and init.elem_ty == N.T_ANY) or (bool(init.items) and all(map(_loose, init.items)))
     if isinstance(init, N.DictLit):
         return not init.pairs and N.T_ANY in (init.key_ty, init.val_ty)
     return isinstance(init, N.Intrinsic) and init.name in ("list_fill", "grid_fill") and _loose(init.args[-1])
@@ -77,7 +77,7 @@ def settle_containers_of_rust(mod: N.UIRModule) -> None:
             for n in nodes:
                 if isinstance(n, N.Return) and func and it(n.value):
                     told.append(func.return_ty)
-                elif isinstance(n, N.Decl) and it(n.init) and n.name not in same or isinstance(n, N.Assign) and it(n.value):
+                elif (isinstance(n, N.Decl) and it(n.init) and n.name not in same) or (isinstance(n, N.Assign) and it(n.value)):
                     told.append(n.ty if isinstance(n, N.Decl) else n.target.ty)
                 elif isinstance(n, N.Call) and n.callee in funcs:
                     told += [p.ty for p, a in zip(funcs[n.callee].params, n.args) if it(a)]

@@ -3,11 +3,12 @@ No program execution or semantic equivalence claim. Sources are explicit files.
 """
 import argparse
 import hashlib
-from pathlib import Path
 import shutil
 import subprocess
-import tempfile
 import sys
+import tempfile
+from pathlib import Path
+
 from universal_migrator.io import json_bytes, write_new_directory
 
 

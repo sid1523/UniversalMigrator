@@ -2,15 +2,16 @@
 Only explicitly supported flags are replayed; unknown semantic/build flags reject.
 """
 from __future__ import annotations
-from pathlib import Path
-from dataclasses import dataclass
+
 import hashlib
 import os
 import re
 import shlex
+from dataclasses import dataclass
+from pathlib import Path
 
-from universal_migrator.io import parse_manifest
 import compiler_pipeline.native.semantic_core as s
+from universal_migrator.io import parse_manifest
 
 STANDARDS = {
     'c': frozenset(f'{family}{version}' for family in ('c', 'gnu') for version in ('89', '90', '99', '11', '17', '18')),

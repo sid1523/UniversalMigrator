@@ -4,10 +4,13 @@ Matching offsets/size/alignment are evidence of layout only, not calling ABI,
 object lifetime, pointer validity, union active member or padding equivalence.
 """
 from __future__ import annotations
+
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-import tempfile
+
 import compiler_pipeline.native.semantic_core as s
+
 
 @dataclass(frozen=True)
 class Field:

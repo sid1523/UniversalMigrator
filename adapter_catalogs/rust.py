@@ -1,7 +1,6 @@
 """RUST type, ABI and module inventory."""
-from .rust_operations import OPERATIONS as OPERATIONS
 from .records import module, type_entry
-
+from .rust_operations import OPERATIONS as OPERATIONS
 
 LANGUAGE = 'rust'
 STANDARD = 'Rust 2021 (stable std)'

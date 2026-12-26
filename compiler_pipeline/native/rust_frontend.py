@@ -3,9 +3,13 @@ Only explicitly enumerated grammar is accepted, and rustc syntax/type validation
 is required by default. No macros, traits, casts to bool, or dependency loading.
 """
 from __future__ import annotations
-import re, hashlib, tempfile
+
+import hashlib
+import re
+import tempfile
 from dataclasses import replace
 from pathlib import Path
+
 try:
     from . import semantic_core as s
 except ImportError:

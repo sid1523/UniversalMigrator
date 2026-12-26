@@ -5,9 +5,10 @@ returned for undefined, trapping, implementation-defined or unsupported nodes.
 """
 import ctypes as C
 import ctypes.util
+import sys
 from importlib.util import find_spec
 from pathlib import Path
-import sys
+
 import compiler_pipeline.native.semantic_core as core
 
 

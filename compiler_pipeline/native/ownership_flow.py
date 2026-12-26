@@ -4,9 +4,12 @@ use-after-free. A diagnostic-free result is NOT a Rust ownership proof. The inpu
 must faithfully encode all pointer events; arbitrary C/C++ extraction is pending.
 """
 from __future__ import annotations
-from dataclasses import dataclass
+
 from collections import deque
+from dataclasses import dataclass
+
 import compiler_pipeline.native.semantic_core as s
+
 
 @dataclass(frozen=True)
 class Event:

@@ -1,8 +1,8 @@
 """Translate C sources into a dependency-free Cargo library or executable."""
 import argparse
-from pathlib import Path
 import random
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import migrate

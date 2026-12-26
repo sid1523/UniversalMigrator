@@ -1,7 +1,6 @@
 """Checked Rust lowering for Python integer and immutable byte-string kernels."""
 import ast
 
-
 SCALARS={'int':'i64','bool':'bool','bytes':'Vec<u8>','float':'f64','str':'String'}
 ARITHMETIC={ast.Add:'checked_add',ast.Sub:'checked_sub',ast.Mult:'checked_mul'}
 COMPARISONS={ast.Eq:'==',ast.NotEq:'!=',ast.Lt:'<',ast.LtE:'<=',ast.Gt:'>',ast.GtE:'>='}

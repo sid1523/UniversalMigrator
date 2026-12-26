@@ -1,9 +1,9 @@
 """Read compiler MIR and optional concrete syntax for a trusted Rust crate root."""
+import shutil
+import subprocess
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import shutil
-import subprocess
 
 
 def inspect(path, *, trusted=False, timeout=30, edition='2021'):
@@ -34,8 +34,8 @@ def inspect(path, *, trusted=False, timeout=30, edition='2021'):
 
 def _syntax(data):
     try:
-        from tree_sitter import Language, Parser
         import tree_sitter_rust
+        from tree_sitter import Language, Parser
     except ImportError:
         return None
     root = Parser(Language(tree_sitter_rust.language())).parse(data).root_node

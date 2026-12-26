@@ -1,13 +1,22 @@
 """Typed representation and semantic checks for portable programs."""
 from functools import lru_cache
 
+from universal_migrator.frontends.python import RichParser, lowercase_boolean
 from universal_migrator.legacy.frontend import Unsupported
 from universal_migrator.legacy.portable_argparse import INTEGER_LIMIT_TEXT
-from universal_migrator.legacy.portable_cli_algorithms import SOURCE as CLI_LIBRARY_SOURCE
-from universal_migrator.legacy.portable_collections import ARRAY_MUTATIONS, ARRAY_VALUES, STRING_TRIM, resolve_method
+from universal_migrator.legacy.portable_cli_algorithms import (
+    SOURCE as CLI_LIBRARY_SOURCE,
+)
+from universal_migrator.legacy.portable_collections import (
+    ARRAY_MUTATIONS,
+    ARRAY_VALUES,
+    STRING_TRIM,
+    resolve_method,
+)
 from universal_migrator.legacy.portable_inference import resolve_signatures
-from universal_migrator.legacy.portable_library import MODULE as LIBRARY_MODULE, SOURCE as LIBRARY_SOURCE, resolve as resolve_library
-from universal_migrator.frontends.python import RichParser, lowercase_boolean
+from universal_migrator.legacy.portable_library import MODULE as LIBRARY_MODULE
+from universal_migrator.legacy.portable_library import SOURCE as LIBRARY_SOURCE
+from universal_migrator.legacy.portable_library import resolve as resolve_library
 
 
 @lru_cache(maxsize=1)

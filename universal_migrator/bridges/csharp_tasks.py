@@ -1,10 +1,16 @@
 """Lower sequential C# console Task programs to Python with a small BCL mapping."""
 
-from dataclasses import dataclass
 import re
+from dataclasses import dataclass
 
-from universal_migrator.frontends.csharp import CSharpParser, _CLASS_MODIFIERS, _INTEGER, _STRING_START, _decode_string_segment, _scan_string
-
+from universal_migrator.frontends.csharp import (
+    _CLASS_MODIFIERS,
+    _INTEGER,
+    _STRING_START,
+    CSharpParser,
+    _decode_string_segment,
+    _scan_string,
+)
 
 _NUMERIC = {'int', 'long'}
 _TYPES = _NUMERIC | {'bool', 'string', 'byte', 'char'}
@@ -82,7 +88,7 @@ def _indent(lines):
 
 
 def _compatible(expected, actual):
-    return actual == expected or expected == 'long' and actual == 'int'
+    return actual == expected or (expected == 'long' and actual == 'int')
 
 
 class _TaskParser(CSharpParser):
@@ -383,7 +389,7 @@ class _TaskParser(CSharpParser):
         if op == '|' and left.kind == right.kind == 'file-share':
             return _Value(f'({left.code} | {right.code})', 'file-share')
         both_numeric = left.kind in _NUMERIC and right.kind in _NUMERIC
-        if op in ('==', '!=') and (both_numeric or left.kind == right.kind and left.kind in ('string', 'bool')):
+        if op in ('==', '!=') and (both_numeric or (left.kind == right.kind and left.kind in ('string', 'bool'))):
             return _Value(f'({left.code} {op} {right.code})', 'bool', when_true=both, when_false=both)
         if op in ('<', '>', '<=', '>=') and both_numeric:
             return _Value(f'({left.code} {op} {right.code})', 'bool', when_true=both, when_false=both)

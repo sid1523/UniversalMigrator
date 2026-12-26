@@ -4,9 +4,8 @@ from __future__ import annotations
 import json
 import math
 
-from universal_migrator.uir import nodes as ir
 from compiler_pipeline.lir_emit.base import BaseUIREmitter
-
+from universal_migrator.uir import nodes as ir
 
 _BROWSER_NAMES = frozenset("alert blur close closed confirm event find focus history length location name open origin parent print prompt screen scroll self status stop top".split())
 
@@ -410,7 +409,7 @@ class JavaScriptEmitter(BaseUIREmitter):
                     if self.big:
                         return f"BigInt.as{'I' if e.ty.kind == 'i32' else 'Ui'}ntN({bits}, {self.integer(value)})"
                     return f"(Number({value}) {op} {mask})"
-                if self.big and (e.ty.kind == "u64" and e.expr.ty.kind in ("i32", "i64") or e.ty.kind == "i64" and e.expr.ty.kind == "u64"):
+                if self.big and ((e.ty.kind == "u64" and e.expr.ty.kind in ("i32", "i64")) or (e.ty.kind == "i64" and e.expr.ty.kind == "u64")):
                     return f"BigInt.as{'I' if e.ty.kind == 'i64' else 'Ui'}ntN(64, {self.integer(value)})"
                 return self.integer(value) if self.big else f"Number({value})"
             if e.ty in (ir.T_BOOL, ir.T_STR, ir.T_F64):

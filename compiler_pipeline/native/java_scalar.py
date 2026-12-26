@@ -3,14 +3,20 @@
 The default dispatcher feeds the evaluator from javac's attributed tree. The
 original parser remains available to direct callers during the frontend rollout.
 """
-from dataclasses import dataclass
-from contextlib import contextmanager
 import re
+from contextlib import contextmanager
+from dataclasses import dataclass
 
-from universal_migrator.legacy.frontend import Unsupported
 import compiler_pipeline.native.semantic_core as core
-from compiler_pipeline.native.java_integer_ops import (_java_bits, _java_integer_api, runtime_source,
-                              MATH_ARITIES, BOX_ARITIES, BOX_INT_RESULTS)
+from compiler_pipeline.native.java_integer_ops import (
+    BOX_ARITIES,
+    BOX_INT_RESULTS,
+    MATH_ARITIES,
+    _java_bits,
+    _java_integer_api,
+    runtime_source,
+)
+from universal_migrator.legacy.frontend import Unsupported
 
 _TOKEN = re.compile(r'[ \t\f\r\n]+|//[^\r\n]*|/\*[\s\S]*?\*/|'
                     r'[0-9][A-Za-z_0-9]*|[A-Za-z_][A-Za-z_0-9]*|'

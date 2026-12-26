@@ -4,8 +4,11 @@ bindings. Rust to C/C++: user builds original Rust library with explicit C ABI.
 Does not translate internals, exceptions, allocation or pointer lifetimes.
 """
 from __future__ import annotations
+
+import hashlib
+import re
 from dataclasses import dataclass
-import re, hashlib
+
 import compiler_pipeline.native.semantic_core as s
 
 _FFI_LIB_RE = re.compile(r'[A-Za-z][A-Za-z0-9_]*')

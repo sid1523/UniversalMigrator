@@ -4,15 +4,17 @@ A schedule is a work queue, not permission to build or migrate. Mutually
 recursive targets remain atomic; unresolved evidence remains attached.
 """
 import argparse
-from collections import defaultdict
 import heapq
-from pathlib import Path
 import sys
+from collections import defaultdict
+from pathlib import Path
+
 from universal_migrator.graph import cyclic_components
+from universal_migrator.io import json_bytes, write_new_file
+
 from .engine import iter_plans
 from .impact import restore
 from .inventory import read_manifest
-from universal_migrator.io import json_bytes, write_new_file
 
 
 def dependency_components(dependencies):

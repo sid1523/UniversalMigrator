@@ -1,7 +1,8 @@
 """Deterministic pass dependencies and run-scoped analysis caching."""
 from dataclasses import dataclass
+
 import compiler_pipeline.native.semantic_core as core
-from compiler_pipeline import mir, intervals
+from compiler_pipeline import intervals, mir
 
 
 @dataclass(frozen=True)

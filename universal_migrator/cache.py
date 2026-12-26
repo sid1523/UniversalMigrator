@@ -6,9 +6,9 @@ emissions while remaining strictly in-process, thread-safe, collision-resistant
 """
 from __future__ import annotations
 
-from collections import OrderedDict
 import hashlib
 import threading
+from collections import OrderedDict
 from typing import Any, Callable, TypeVar
 
 T = TypeVar("T")

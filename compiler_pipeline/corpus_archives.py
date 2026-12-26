@@ -1,11 +1,12 @@
 """Download and inspect pinned source archives without running their contents."""
-from pathlib import Path, PurePosixPath
-from contextlib import nullcontext
 import hashlib
 import re
 import tempfile
 import zipfile
+from contextlib import nullcontext
+from pathlib import Path, PurePosixPath
 from urllib.request import Request, urlopen
+
 from compiler_pipeline.corpus import EXTENSIONS
 
 

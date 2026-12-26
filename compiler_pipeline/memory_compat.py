@@ -5,13 +5,14 @@ import argparse
 import hashlib
 import json
 import re
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
+
 from compiler_pipeline.api_inventory import bounded_clang, inventory
 from compiler_pipeline.library import catalog_bindings
-from universal_migrator.io import write_new_directory, json_bytes
+from universal_migrator.io import json_bytes, write_new_directory
 
 
 def _system_headers(path, report):

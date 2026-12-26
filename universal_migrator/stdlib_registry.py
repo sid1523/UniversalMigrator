@@ -5,9 +5,9 @@ languages: python, c, cpp, java, rust, and csharp.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from functools import lru_cache
-import re
 from string import Formatter
 from typing import Mapping
 

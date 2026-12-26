@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import os
-from pathlib import Path
 import shutil
 import subprocess
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from compiler_pipeline.native_tools import msvc_rust_env
-from universal_migrator.io import json_bytes, write_new_directory
 from repository_engine.trusted_tools import run
+from universal_migrator.io import json_bytes, write_new_directory
 from universal_migrator.uir.artifacts import check_path
 
 _MANIFEST = """[package]

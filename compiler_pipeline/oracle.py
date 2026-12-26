@@ -1,16 +1,17 @@
 """YARPGen/Csmith-style random program generator, AST shrinker, and differential oracle."""
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
 import hashlib
 import json
-from pathlib import Path
 import random
 import subprocess
 import time
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Callable
 
-from .oracle_tools import available_toolchains as available_toolchains, observe_program
+from .oracle_tools import available_toolchains as available_toolchains
+from .oracle_tools import observe_program
 
 ALL_LANGS = ("python", "c", "cpp", "java", "rust", "csharp", "javascript", "typescript")
 _CMP_OPS = ("==", "!=", "<", "<=", ">", ">=")
@@ -825,7 +826,12 @@ def _stability_entry(src: str, dst: str, source: str, expected: list[Any], seed:
 def _check_lir_once(source: str, src: str, dst: str) -> dict[str, Any]:
     """Run LIR lowering + memory verification + dual-optimizer eval_lir_function."""
     from compiler_pipeline.ir_verify import eval_lir_function
-    from compiler_pipeline.lir import contract_for_language, from_uir, lower_lir_for_target, optimize_lir
+    from compiler_pipeline.lir import (
+        contract_for_language,
+        from_uir,
+        lower_lir_for_target,
+        optimize_lir,
+    )
     from compiler_pipeline.memory_model import verify_memory_equivalence
     from universal_migrator.uir.disposition import enforce_dispositions
     from universal_migrator.uir.frontends import parse_to_uir

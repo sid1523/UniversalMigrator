@@ -49,7 +49,7 @@ def _own(func: N.UIRFunc, body: list, names: set[str]) -> set[str]:
     declared = {n.name for n in walk(body) if isinstance(n, N.Decl)} | {n.var for n in walk(body) if isinstance(n, (N.ForRange, N.ForEach))} | {
         n.val_var for n in walk(body) if getattr(n, "val_var", None)}
     for name in declared & names - own:
-        first = next(n for n in walk(body) if isinstance(n, (N.Decl, N.Var)) and n.name == name or isinstance(n, (N.ForRange, N.ForEach)) and n.var == name)
+        first = next(n for n in walk(body) if (isinstance(n, (N.Decl, N.Var)) and n.name == name) or (isinstance(n, (N.ForRange, N.ForEach)) and n.var == name))
         if name not in top or not isinstance(first, N.Decl):
             raise ValueError(f"{_FAIL}{func.name}: {name} is a global variable and also one inside")
         own.add(name)
@@ -61,7 +61,7 @@ def settle_globals(mod: N.UIRModule, target: str) -> None:
         return
     changed = _changed(mod)
     lifted = {c.name for c in mod.constants if c.value is None or c.ty.kind not in SCALARS | {"str", "any"} or c.name in changed
-              or target == "rust" != mod.source_lang and c.name != c.name.upper()}   # a small name would hide the variables of every helper
+              or (target == "rust" != mod.source_lang and c.name != c.name.upper())}   # a small name would hide the variables of every helper
     more = True
     while more:   # what is worked out from one of these comes after it
         late = {c.name for c in mod.constants if c.name not in lifted and any(isinstance(n, N.Var) and n.name in lifted for n in walk(c.value))}

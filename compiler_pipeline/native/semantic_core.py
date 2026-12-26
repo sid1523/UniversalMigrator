@@ -1,71 +1,163 @@
 """Compatibility API and native differential verification for fixed-width semantics."""
 from __future__ import annotations
-from pathlib import Path
+
 import hashlib
 import os
 import re
 import shutil
 import tempfile
-from compiler_pipeline.clang_scalar import _clang_type as _clang_type, clang_extract as clang_extract
+from pathlib import Path
+
+from compiler_pipeline.clang_scalar import _clang_type as _clang_type
+from compiler_pipeline.clang_scalar import clang_extract as clang_extract
 from compiler_pipeline.native_project import (
     discover_project as discover_project,
+)
+from compiler_pipeline.native_project import (
     profile_from_flags as profile_from_flags,
+)
+from compiler_pipeline.native_project import (
     write_cargo_project as write_cargo_project,
 )
-from compiler_pipeline.native_tools import _run, _tool as _tool, sanitizer_libraries
+from compiler_pipeline.native_tools import _run, sanitizer_libraries
+from compiler_pipeline.native_tools import _tool as _tool
 from compiler_pipeline.ownership_evidence import (
     AllocationFacts as AllocationFacts,
+)
+from compiler_pipeline.ownership_evidence import (
     analyze_ownership as analyze_ownership,
 )
 from compiler_pipeline.scalar_ir import (
-    IR_VERSION as IR_VERSION,
-    LANGUAGES as LANGUAGES,
-    SemanticError,
-    OverflowMode as OverflowMode,
-    DivisionMode as DivisionMode,
-    IntegerType as IntegerType,
-    SemanticProfile as SemanticProfile,
-    IntegerSemantics as IntegerSemantics,
-    Span as Span,
-    Expr as Expr,
-    Extension as Extension,
-    Parameter as Parameter,
-    FunctionIR as FunctionIR,
-    OPS as OPS,
-    SHIFTS as SHIFTS,
-    CMP as CMP,
-    BIT as BIT,
-    BOOL as BOOL,
     _RESERVED as _RESERVED,
-    ident as ident,
+)
+from compiler_pipeline.scalar_ir import (
+    BIT as BIT,
+)
+from compiler_pipeline.scalar_ir import (
+    BOOL as BOOL,
+)
+from compiler_pipeline.scalar_ir import (
+    CMP as CMP,
+)
+from compiler_pipeline.scalar_ir import (
+    IR_VERSION as IR_VERSION,
+)
+from compiler_pipeline.scalar_ir import (
+    LANGUAGES as LANGUAGES,
+)
+from compiler_pipeline.scalar_ir import (
+    OPS as OPS,
+)
+from compiler_pipeline.scalar_ir import (
+    SHIFTS as SHIFTS,
+)
+from compiler_pipeline.scalar_ir import (
+    DivisionMode as DivisionMode,
+)
+from compiler_pipeline.scalar_ir import (
+    Expr as Expr,
+)
+from compiler_pipeline.scalar_ir import (
+    Extension as Extension,
+)
+from compiler_pipeline.scalar_ir import (
+    FunctionIR as FunctionIR,
+)
+from compiler_pipeline.scalar_ir import (
+    IntegerSemantics as IntegerSemantics,
+)
+from compiler_pipeline.scalar_ir import (
+    IntegerType as IntegerType,
+)
+from compiler_pipeline.scalar_ir import (
+    OverflowMode as OverflowMode,
+)
+from compiler_pipeline.scalar_ir import (
+    Parameter as Parameter,
+)
+from compiler_pipeline.scalar_ir import (
+    SemanticError,
     digest,
-    semantic_digest as semantic_digest,
-    provenance_digest as provenance_digest,
-    artifact_digest as artifact_digest,
-    _interval as _interval,
-    _trunc as _trunc,
-    _raw as _raw,
-    _fit as _fit,
-    _ir_to_dict as _ir_to_dict,
-    _wrap as _wrap,
-    _sem as _sem,
-    _validate_expr as _validate_expr,
-    validate_ir as validate_ir,
-    expression_refs as expression_refs,
-    evaluate as evaluate,
-    integer_result as integer_result,
-    java_integer_semantics as java_integer_semantics,
+)
+from compiler_pipeline.scalar_ir import (
+    SemanticProfile as SemanticProfile,
+)
+from compiler_pipeline.scalar_ir import (
+    Span as Span,
+)
+from compiler_pipeline.scalar_ir import (
     _compare as _compare,
+)
+from compiler_pipeline.scalar_ir import (
+    _fit as _fit,
+)
+from compiler_pipeline.scalar_ir import (
+    _interval as _interval,
+)
+from compiler_pipeline.scalar_ir import (
+    _ir_to_dict as _ir_to_dict,
+)
+from compiler_pipeline.scalar_ir import (
+    _raw as _raw,
+)
+from compiler_pipeline.scalar_ir import (
+    _sem as _sem,
+)
+from compiler_pipeline.scalar_ir import (
+    _trunc as _trunc,
+)
+from compiler_pipeline.scalar_ir import (
+    _validate_expr as _validate_expr,
+)
+from compiler_pipeline.scalar_ir import (
+    _wrap as _wrap,
+)
+from compiler_pipeline.scalar_ir import (
+    artifact_digest as artifact_digest,
+)
+from compiler_pipeline.scalar_ir import (
+    evaluate as evaluate,
+)
+from compiler_pipeline.scalar_ir import (
+    expression_refs as expression_refs,
+)
+from compiler_pipeline.scalar_ir import (
+    ident as ident,
+)
+from compiler_pipeline.scalar_ir import (
+    integer_result as integer_result,
+)
+from compiler_pipeline.scalar_ir import (
+    java_integer_semantics as java_integer_semantics,
+)
+from compiler_pipeline.scalar_ir import (
+    provenance_digest as provenance_digest,
+)
+from compiler_pipeline.scalar_ir import (
+    semantic_digest as semantic_digest,
+)
+from compiler_pipeline.scalar_ir import (
+    validate_ir as validate_ir,
+)
+from compiler_pipeline.scalar_lowering import (
+    _literal as _literal,
+)
+from compiler_pipeline.scalar_lowering import (
+    _native_type as _native_type,
+)
+from compiler_pipeline.scalar_lowering import (
+    _range as _range,
 )
 from compiler_pipeline.scalar_lowering import (
     _refine as _refine,
-    _range as _range,
-    _native_type as _native_type,
-    _literal as _literal,
+)
+from compiler_pipeline.scalar_lowering import (
     lower_function as lower_function,
 )
 from compiler_pipeline.scalar_model_checks import (
     generate_cases as generate_cases,
+)
+from compiler_pipeline.scalar_model_checks import (
     verify_models as verify_models,
 )
 

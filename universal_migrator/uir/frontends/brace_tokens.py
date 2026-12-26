@@ -5,9 +5,9 @@ first in the compiled regex and scanned via `re.finditer` with zero per-token he
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from functools import lru_cache
-import re
 
 
 @dataclass(frozen=True, slots=True)

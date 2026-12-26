@@ -2,12 +2,15 @@
 Compiler validation required unless explicitly requesting an uncompiled preview.
 """
 from __future__ import annotations
-from pathlib import Path
-from dataclasses import replace
+
 import hashlib
-import compiler_pipeline.native.semantic_core as s
+from dataclasses import replace
+from pathlib import Path
+
 import compiler_pipeline.native.flow_engine as f
+import compiler_pipeline.native.semantic_core as s
 from compiler_pipeline.native.rust_frontend import Parser, _validate_source
+
 
 class FlowParser(Parser):
     def __init__(self,path,text,profile):

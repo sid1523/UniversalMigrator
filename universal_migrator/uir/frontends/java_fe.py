@@ -5,15 +5,43 @@ import re
 
 from universal_migrator.uir.frontends.brace_base import BraceBaseParser
 from universal_migrator.uir.frontends.brace_tokens import tokenize
-from universal_migrator.uir.math_ops import SHARED_MATH
 from universal_migrator.uir.maps import key_order
-from universal_migrator.uir.sequences import DEQUE, STACK, ends
-from universal_migrator.uir.nodes import ( ExprStmt,
-    Cast, Intrinsic, MethodCall, Print, T_ANY, T_BOOL, T_BYTES, T_F64,
-    T_I32, T_I64, T_STR, T_U8, T_U32, T_U64, T_VOID, UIRConst,
-    UIREnum, UIRExpr, UIRField, UIRFunc, UIRModule, UIRParam, UIRStmt,
-    UIRStruct, UIRType, Var, Binary, Lit, t_dict, t_list, t_struct,
+from universal_migrator.uir.math_ops import SHARED_MATH
+from universal_migrator.uir.nodes import (
+    T_ANY,
+    T_BOOL,
+    T_BYTES,
+    T_F64,
+    T_I32,
+    T_I64,
+    T_STR,
+    T_U8,
+    T_U32,
+    T_U64,
+    T_VOID,
+    Binary,
+    Cast,
+    ExprStmt,
+    Intrinsic,
+    Lit,
+    MethodCall,
+    Print,
+    UIRConst,
+    UIREnum,
+    UIRExpr,
+    UIRField,
+    UIRFunc,
+    UIRModule,
+    UIRParam,
+    UIRStmt,
+    UIRStruct,
+    UIRType,
+    Var,
+    t_dict,
+    t_list,
+    t_struct,
 )
+from universal_migrator.uir.sequences import DEQUE, STACK, ends
 
 _ENDS = {"Queue": DEQUE, "Deque": DEQUE, "ArrayDeque": DEQUE, "Stack": STACK}
 _JAVA_MODS = frozenset({"public", "private", "protected", "static", "final", "abstract", "synchronized", "native", "transient", "volatile", "strictfp", "default"})
@@ -340,7 +368,7 @@ class JavaFrontend(BraceBaseParser):
             if kind in ("n", "%") and not side and not width:
                 parts.append(Lit(T_STR, "\n" if kind == "n" else "%"))
                 continue
-            if kind not in ("d", "s") or side and not width or side == "0" and kind == "s" or not values:
+            if kind not in ("d", "s") or (side and not width) or (side == "0" and kind == "s") or not values:
                 raise ValueError(f"unsupported Java format {m[0]}")
             value, values = values[0], values[1:]
             spec = {"": ">", "-": "<", "0": "0"}[side] + width if width else ""

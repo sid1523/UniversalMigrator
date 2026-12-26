@@ -1,8 +1,9 @@
 """Closed Python framework function recognition; never imports or executes source."""
 import ast
 import json
-from universal_migrator.legacy.frontend import Unsupported
+
 from universal_migrator.io import json_bytes
+from universal_migrator.legacy.frontend import Unsupported
 
 # Source arity and ordering must be explicit. No generic free-name heuristics.
 PARAMETERS = {
@@ -24,7 +25,7 @@ FUNCTION_IMPORTS = {
 }
 
 def lower_function(source_framework,target_framework,source,value_type):
-    from universal_migrator.frameworks.migration import OPERATIONS,TYPES,lower
+    from universal_migrator.frameworks.migration import OPERATIONS, TYPES, lower
     if source_framework not in FUNCTION_IMPORTS or len(source)>250000:
         raise Unsupported('function source supports only bounded Python framework modules')
     try:

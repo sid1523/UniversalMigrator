@@ -196,7 +196,7 @@ def settle_c(mod: N.UIRModule) -> None:
                 call = call.expr
             if not (isinstance(call, N.Call) and call.callee in ("malloc", "calloc")):
                 continue
-            item = d.ty.params[0] if d.ty.kind == "list" and d.ty.params else N.T_U8 if d.ty == N.T_BYTES else d.ty if d.ty == N.T_BOOL or d.ty.kind == "struct" and d.name in indexed else None
+            item = d.ty.params[0] if d.ty.kind == "list" and d.ty.params else N.T_U8 if d.ty == N.T_BYTES else d.ty if d.ty == N.T_BOOL or (d.ty.kind == "struct" and d.name in indexed) else None
             count = _count(call, d.name, item) if item is not None else None
             if count is None:
                 raise ValueError(f"{_FAIL}{call.callee} for {d.name}, whose number of elements is not plain")
@@ -237,9 +237,9 @@ def settle_char_buffers(mod: N.UIRModule) -> None:
             local[id(func)].setdefault(p.name, set()).add(p.ty)
 
     def written(func, name: str) -> bool:
-        return any(isinstance(n, (N.Assign, N.AugAssign)) and isinstance(n.target, N.Index) and isinstance(n.target.receiver, N.Var) and n.target.receiver.name == name
-                   or isinstance(n, N.Call) and (n.callee in ("strcpy", "strcat") and n.args and isinstance(n.args[0], N.Var) and n.args[0].name == name
-                                                 or n.callee in functions and any(isinstance(a, N.Var) and a.name == name and p.ty == buffer and p.is_ref for a, p in zip(n.args, functions[n.callee].params)))
+        return any((isinstance(n, (N.Assign, N.AugAssign)) and isinstance(n.target, N.Index) and isinstance(n.target.receiver, N.Var) and n.target.receiver.name == name)
+                   or (isinstance(n, N.Call) and ((n.callee in ("strcpy", "strcat") and n.args and isinstance(n.args[0], N.Var) and n.args[0].name == name)
+                                                 or (n.callee in functions and any(isinstance(a, N.Var) and a.name == name and p.ty == buffer and p.is_ref for a, p in zip(n.args, functions[n.callee].params)))))
                    for n in walk(func.body))
 
     changed = True
@@ -303,7 +303,7 @@ def settle_c_text(mod: N.UIRModule) -> None:
         elif isinstance(e, N.Call) and e.callee in functions:
             if any(p.is_ref and isinstance(a, N.Intrinsic) and a.name == "str_to_bytes" for a, p in zip(e.args, functions[e.callee].params)):
                 raise ValueError(f"{_FAIL}{e.callee} gets the bytes of a text to change")
-            if any(p.ty == N.T_BYTES and buffer(a) or p.ty == N.t_list(N.T_I32) and a.ty in (N.T_STR, N.T_BYTES) for a, p in zip(e.args, functions[e.callee].params)):
+            if any((p.ty == N.T_BYTES and buffer(a)) or (p.ty == N.t_list(N.T_I32) and a.ty in (N.T_STR, N.T_BYTES)) for a, p in zip(e.args, functions[e.callee].params)):
                 raise ValueError(f"{_FAIL}{e.callee} writes into the letters that it is given")
             e.args = [text(a) if p.ty == N.T_STR else a for a, p in zip(e.args, functions[e.callee].params)] + e.args[len(functions[e.callee].params):]
         elif isinstance(e, N.Call) and e.callee in ("strcmp", "strncmp") and e.args:

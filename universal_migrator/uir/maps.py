@@ -4,7 +4,13 @@ from __future__ import annotations
 from dataclasses import fields
 
 from universal_migrator.uir import nodes as N
-from universal_migrator.uir.closed import _KEY_ORDER, _TARGET_KEY_ORDER, _any_order, _rewrite, walk
+from universal_migrator.uir.closed import (
+    _KEY_ORDER,
+    _TARGET_KEY_ORDER,
+    _any_order,
+    _rewrite,
+    walk,
+)
 
 _ENTRIES = {"entrySet", "iter", "into_iter", "entries"}
 _KEYS = {"keySet", "keys", "Keys", "into_keys"}
@@ -27,7 +33,7 @@ def key_order(lang: str, words: set[str]) -> str:
 
 
 def _place(e) -> bool:
-    return isinstance(e, N.Var) or isinstance(e, N.FieldAccess) and _place(e.receiver)
+    return isinstance(e, N.Var) or (isinstance(e, N.FieldAccess) and _place(e.receiver))
 
 
 def _refuse(what: str):
@@ -109,8 +115,8 @@ _WRITES = {"put", "putIfAbsent", "putAll", "remove", "clear", "merge", "compute"
 
 
 def _written(node) -> bool:
-    return (isinstance(node, N.MethodCall) and node.method in _WRITES or isinstance(node, (N.Assign, N.AugAssign)) and isinstance(node.target, N.Index)
-            or isinstance(node, N.Intrinsic) and node.name in ("dict_set", "dict_del"))
+    return ((isinstance(node, N.MethodCall) and node.method in _WRITES) or (isinstance(node, (N.Assign, N.AugAssign)) and isinstance(node.target, N.Index))
+            or (isinstance(node, N.Intrinsic) and node.name in ("dict_set", "dict_del")))
 
 
 def _changing(mod: N.UIRModule) -> set[str]:

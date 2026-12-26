@@ -4,22 +4,67 @@ from __future__ import annotations
 import pathlib
 import re
 
+from universal_migrator.uir.classes import POINTER
 from universal_migrator.uir.frontends.brace_base import BraceBaseParser
 from universal_migrator.uir.frontends.brace_tokens import tokenize
 from universal_migrator.uir.frontends.c_preproc import CPreprocessor
-from universal_migrator.uir.classes import POINTER
-from universal_migrator.uir.pointers import settle_pointers
 from universal_migrator.uir.maps import key_order
-from universal_migrator.uir.sequences import QUEUE, STACK, ends
 from universal_migrator.uir.nodes import (
-    Assign, Binary, Call, Cast, DoWhile, ExprStmt, FieldAccess, ForEach, ForRange,
-    If, Intrinsic, ListLit, Lit, MethodCall, NewStruct, Print, Return, StaticCall,
-    Switch, T_ANY, T_BOOL, T_BYTES, T_CHAR, T_F64, T_I32, T_I64, T_STR,
-    T_U8, T_U16, T_U32, T_U64, T_VOID, TryCatch, UIRConst, UIREnum, UIRExpr,
-    UIRField, UIRFunc, UIRModule, UIRParam, UIRStmt, UIRStruct, UIRType, Var,
-    While, t_dict, t_list, t_struct,
-    AugAssign, Decl, Index, Unary,
+    T_ANY,
+    T_BOOL,
+    T_BYTES,
+    T_CHAR,
+    T_F64,
+    T_I32,
+    T_I64,
+    T_STR,
+    T_U8,
+    T_U16,
+    T_U32,
+    T_U64,
+    T_VOID,
+    Assign,
+    AugAssign,
+    Binary,
+    Call,
+    Cast,
+    Decl,
+    DoWhile,
+    ExprStmt,
+    FieldAccess,
+    ForEach,
+    ForRange,
+    If,
+    Index,
+    Intrinsic,
+    ListLit,
+    Lit,
+    MethodCall,
+    NewStruct,
+    Print,
+    Return,
+    StaticCall,
+    Switch,
+    TryCatch,
+    UIRConst,
+    UIREnum,
+    UIRExpr,
+    UIRField,
+    UIRFunc,
+    UIRModule,
+    UIRParam,
+    UIRStmt,
+    UIRStruct,
+    UIRType,
+    Unary,
+    Var,
+    While,
+    t_dict,
+    t_list,
+    t_struct,
 )
+from universal_migrator.uir.pointers import settle_pointers
+from universal_migrator.uir.sequences import QUEUE, STACK, ends
 
 _PRINTF_SPEC_RE = re.compile(r"%%|%[-+0 #]*(?:\*|\d*)(?:\.\d+)?(?:ll|hh|[hljzt])?[diuoxXfFeEgGaAcs]")
 
@@ -247,6 +292,7 @@ class CCppFrontend(BraceBaseParser):
             self._bind_enumerators(mod)
         if self._namespace_members:
             from collections import Counter
+
             from universal_migrator.uir.closure import rewrite_children
 
             counts = Counter(fn.name for fn in mod.functions)
@@ -854,7 +900,7 @@ class CCppFrontend(BraceBaseParser):
             ty = self.try_parse_type()
             if ty is not None and ty.kind == "list" and ty.params and self.peek() == "(" and ty.params[0].kind in ("i32", "i64", "u32", "u64", "f64", "bool", "str"):
                 given = self.parse_arg_list()
-                if len(given) > 2 or given and given[0].ty.kind in ("list", "str"):
+                if len(given) > 2 or (given and given[0].ty.kind in ("list", "str")):
                     return self.unparsed("construction of a std::vector from other values")
                 return self._filled(given, ty) if given else ListLit(ty.params[0], [])
             self.i = saved
@@ -1064,8 +1110,8 @@ class CCppFrontend(BraceBaseParser):
         from universal_migrator.uir.closed import walk
 
         def acts(e: UIRExpr) -> bool:
-            return any(isinstance(n, Call) and n.callee not in self._STD_READS or isinstance(n, MethodCall) and n.method not in self._STD_READS
-                       or isinstance(n, Intrinsic) and n.name.startswith(("post_", "pre_")) for n in walk(e))
+            return any((isinstance(n, Call) and n.callee not in self._STD_READS) or (isinstance(n, MethodCall) and n.method not in self._STD_READS)
+                       or (isinstance(n, Intrinsic) and n.name.startswith(("post_", "pre_"))) for n in walk(e))
 
         groups: list[list[UIRExpr]] = [[]]
         for item in made.args:
@@ -1121,7 +1167,7 @@ class CCppFrontend(BraceBaseParser):
                             continue
                         if padded := re.fullmatch(r"%([-0]?)([1-9]\d*)?(ll|hh|[hljzt])?([dius])", tok):
                             side, width, size, kind = padded.groups()
-                            if side and not width or side == "0" and kind != "d" and kind != "i":
+                            if (side and not width) or (side == "0" and kind != "d" and kind != "i"):
                                 raise ValueError(f"unsupported printf conversion {tok}: format would be lost")
                             kind = {"s": "text", "u": "unsigned"}.get(kind, "signed") + (" 32" if size is None else "")
                             spec = {"": ">", "-": "<", "0": "0"}[side] + width if width else ""

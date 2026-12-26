@@ -3,9 +3,9 @@
 A lock match is not a package installation, semantic mapping, or proof of an
 active configuration. No resolver executes project code or accesses a registry.
 """
+import re
 from collections import defaultdict
 from pathlib import PurePosixPath as P
-import re
 
 LOCK_SYSTEMS={'cargo-lock':'cargo','uv-lock':'pypi','poetry-lock':'pypi','nuget-lock':'nuget'}
 _PYPI_NORM_RE = re.compile(r'[-_.]+')

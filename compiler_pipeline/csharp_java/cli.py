@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 import sys
+from pathlib import Path
 
 from compiler_pipeline.routes.contract import RouteError
+
 from . import migrate
 
 

@@ -1,11 +1,12 @@
 """Original, dependency-free lexer/parser for a documented integer-only language subset."""
 import ast
-from io import StringIO
 import keyword
 import re
 import token as python_token
 import tokenize
 from dataclasses import dataclass
+from io import StringIO
+
 
 class Unsupported(ValueError): pass
 @dataclass(frozen=True, slots=True)

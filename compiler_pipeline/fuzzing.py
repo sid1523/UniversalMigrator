@@ -1,14 +1,14 @@
 """Differential numeric workloads and a native libFuzzer entry point generator."""
 import argparse
-from pathlib import Path
 import re
 import subprocess
 import sys
+from pathlib import Path
 
-from universal_migrator.io import json_bytes, write_new_file
 from compiler_pipeline.native.project_migration import profile
-from repository_engine.inventory import read_manifest, read_regular
 from compiler_pipeline.native.semantic_core import differential_verify
+from repository_engine.inventory import read_manifest, read_regular
+from universal_migrator.io import json_bytes, write_new_file
 
 
 def hypothesis_runner(bounds, max_examples=64):
@@ -97,7 +97,10 @@ def main(argv=None):
     options=parser.parse_args(argv)
     try:
         if options.mode=='oracle':
-            from compiler_pipeline.oracle import append_stability_cases, run_direction_oracle
+            from compiler_pipeline.oracle import (
+                append_stability_cases,
+                run_direction_oracle,
+            )
             report=run_direction_oracle(
                 options.src,options.dst,count=options.count,exec_count=options.exec_count,
                 mode=options.oracle_mode,

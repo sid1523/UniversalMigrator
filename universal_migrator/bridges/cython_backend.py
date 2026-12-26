@@ -2,17 +2,16 @@
 
 import importlib.util
 import os
-from pathlib import Path
 import re
 import stat
 import subprocess
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from universal_migrator.legacy.frontend import Unsupported
 from universal_migrator.io import json_bytes, write_new_directory
+from universal_migrator.legacy.frontend import Unsupported
 from universal_migrator.legacy.project import sha
-
 
 MODULE = re.compile(r'[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*')
 

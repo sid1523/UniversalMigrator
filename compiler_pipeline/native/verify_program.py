@@ -13,9 +13,15 @@ import math
 import operator
 from pathlib import Path
 
+from compiler_pipeline.native.proof import (
+    certificates_match,
+    domains_checked,
+    read_proof_json,
+    require,
+    write_certificate,
+)
 from universal_migrator.legacy.frontend import Parser, Unsupported
 from universal_migrator.legacy.optimizer import HI, LO, optimize
-from compiler_pipeline.native.proof import certificates_match, domains_checked, read_proof_json, require, write_certificate
 from universal_migrator.legacy.semantic import IR
 
 LANGS = ('python', 'c', 'cpp', 'java', 'rust')

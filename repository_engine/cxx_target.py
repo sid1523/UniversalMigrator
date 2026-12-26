@@ -1,24 +1,29 @@
 """Reconstruct a CMake executable and its selected local C archives as C++."""
 
 import argparse
-from collections import defaultdict
-from dataclasses import asdict
 import hashlib
 import os
 import platform
-from pathlib import Path, PurePosixPath
 import re
 import shlex
 import sys
+from collections import defaultdict
+from dataclasses import asdict
+from pathlib import Path, PurePosixPath
 
-from compiler_pipeline.native.cxx_port import C_STANDARDS, UnitOptions, project_definitions, render_cxx_units
 from compiler_pipeline.native.build_context import load as compile_context
-from universal_migrator.legacy.frontend import Unsupported
+from compiler_pipeline.native.cxx_port import (
+    C_STANDARDS,
+    UnitOptions,
+    project_definitions,
+    render_cxx_units,
+)
 from universal_migrator.io import json_bytes, write_new_directory
+from universal_migrator.legacy.frontend import Unsupported
+
 from .cmake_evidence import attach
 from .inventory import Limits, inventory, read_manifest
 from .model import Graph
-
 
 _COMPILE_GROUP = re.compile(r'File API compile group (\d+)')
 _CMAKE_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_.+-]*')
@@ -42,8 +47,8 @@ def _without_host_defaults(tokens):
         if sys.platform == 'darwin' and tokens[position:position + 2] == ['-arch', platform.machine()]:
             position += 2
             continue
-        if not (sys.platform == 'darwin' and tokens[position] in _MAC_DEFAULT_LINK_FLAGS
-                or os.name == 'nt' and tokens[position] in _WINDOWS_DEFAULT_LIBRARIES):
+        if not ((sys.platform == 'darwin' and tokens[position] in _MAC_DEFAULT_LINK_FLAGS)
+                or (os.name == 'nt' and tokens[position] in _WINDOWS_DEFAULT_LIBRARIES)):
             result.append(tokens[position])
         position += 1
     return result

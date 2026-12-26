@@ -2,15 +2,16 @@
 import argparse
 import ast
 import builtins
-from collections import Counter, defaultdict
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import zipfile
+from collections import Counter, defaultdict
+from pathlib import Path
+
 from adapter_catalogs import c, cpp, rust
 
 EXTENSIONS = {'.c':'c','.h':'c','.cc':'cpp','.cpp':'cpp','.cxx':'cpp','.hpp':'cpp','.hh':'cpp','.hxx':'cpp','.rs':'rust','.java':'java','.cs':'csharp','.py':'python'}
@@ -98,7 +99,7 @@ def _feature_matchers():
 
 def lexical_scan(language, text):
     from pygments import lex
-    from pygments.token import Comment, String, Error
+    from pygments.token import Comment, Error, String
     parts, features = [], Counter()
     for token, value in lex(text, _get_lexer(language)):
         if token in String: features['string_token'] += 1
@@ -150,7 +151,8 @@ def scan_file(path, language, *, semantic=False):
 
 def scan_bytes(data, language, *, semantic_path=None):
     if language=='python':
-        import io, tokenize
+        import io
+        import tokenize
         encoding,_=tokenize.detect_encoding(io.BytesIO(data).readline)
         text=data.decode(encoding,errors='strict')
     else:
@@ -278,6 +280,7 @@ def main(argv=None):
     if a.manifest and a.semantic: p.error('archive scanning is lexical/AST-only; unpack trusted build context for semantic scans')
     if a.max_files < 1: p.error('--max-files must be positive')
     from itertools import chain
+
     from compiler_pipeline.corpus_archives import archive_entries
     entries=chain(directory_entries(a.roots),installed_entries() if a.installed else (),archive_entries(a.manifest,a.cache) if a.manifest else ())
     try:

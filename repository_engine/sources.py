@@ -1,16 +1,15 @@
 """Source evidence extraction. Python uses CPython's AST; other evidence is lexical
 and deliberately never promoted to compiler-resolved symbols."""
 import ast
-from bisect import bisect_right
-from collections import OrderedDict, defaultdict
 import hashlib
-from pathlib import PurePosixPath as P
 import posixpath
 import re
 import sys
 import tokenize
+from bisect import bisect_right
+from collections import OrderedDict, defaultdict
 from io import BytesIO
-
+from pathlib import PurePosixPath as P
 
 _DYNAMIC_CALL_NAMES = frozenset((
     '__import__', 'import_module', 'exec', 'eval', 'getattr', 'setattr', 'CDLL', 'PyDLL', 'dlopen'
@@ -480,7 +479,7 @@ def module_names(path):
 
 def resolve(graph, facts):
     nodes=graph.nodes; files={v['path']:k for k,v in nodes.items() if v['kind']=='file'}
-    from .python_bindings import project_names, imported_modules, attach
+    from .python_bindings import attach, imported_modules, project_names
     identities,py=project_names(graph,facts); managed=defaultdict(set)
     # Cargo targets declare crate roots even when they are not named lib.rs or
     # main.rs. A crate root resolves `mod x;` relative to its own directory.

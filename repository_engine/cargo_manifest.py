@@ -1,9 +1,9 @@
 """Static Cargo manifest evidence."""
-from fnmatch import fnmatchcase
-from pathlib import PurePosixPath as P
 import posixpath
 import re
 import tomllib
+from fnmatch import fnmatchcase
+from pathlib import PurePosixPath as P
 
 from .build_paths import rel
 

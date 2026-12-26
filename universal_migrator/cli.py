@@ -1,8 +1,8 @@
 """CLI dispatcher and translation API for Universal Migrator (`umig`)."""
 import argparse
+import sys
 from importlib import import_module as _import_module
 from pathlib import Path
-import sys
 
 from universal_migrator.io import read_bounded_bytes, write_new_file
 from universal_migrator.legacy.frontend import Unsupported
@@ -85,7 +85,10 @@ def _translate_typed(source, source_lang, target, optimize_ir):
 
 
 def _translate_advanced(source, source_lang, target):
-    from compiler_pipeline.native.native_generics import contains_generics, translate_native_generics
+    from compiler_pipeline.native.native_generics import (
+        contains_generics,
+        translate_native_generics,
+    )
     if contains_generics(source, source_lang):
         return translate_native_generics(source, source_lang, target)
     if source_lang in ('c', 'cpp', 'rust'):
@@ -191,10 +194,14 @@ def translate(source, source_lang, target, *, optimize_ir=True, rich=False,
         return translate_legacy(source, source_lang, target, optimize_ir=optimize_ir,
                                 rich=rich, advanced=advanced, scalar=scalar, tasks=tasks)
     if (source_lang, target) == ('java', 'python') and not any((rich, advanced, scalar, tasks)):
-        from compiler_pipeline.java_scalar_frontend import translate as translate_java_scalar
+        from compiler_pipeline.java_scalar_frontend import (
+            translate as translate_java_scalar,
+        )
         return translate_java_scalar(source)
     if (source_lang, target) == ('csharp', 'python') and not any((rich, advanced, scalar, tasks)):
-        from compiler_pipeline.csharp_scalar_frontend import translate as translate_csharp_scalar
+        from compiler_pipeline.csharp_scalar_frontend import (
+            translate as translate_csharp_scalar,
+        )
         return translate_csharp_scalar(source)
     raise Unsupported('SEMANTIC_PATH_UNAVAILABLE: no strict lowering for this mode; '
                       'use native scalar/flow for supported systems functions or explicitly '
@@ -291,7 +298,10 @@ def main(argv=None):
                 migrate_package(a.source, a.output, a.target, module_name=a.module_name,
                                 console_entry=a.console_entry)
             else:
-                from universal_migrator.bridges.cython_backend import translate_extension, translate_script
+                from universal_migrator.bridges.cython_backend import (
+                    translate_extension,
+                    translate_script,
+                )
                 compile_file = translate_script if a.cython_script else translate_extension
                 code = compile_file(a.source, a.target, module_name=a.module_name)
                 write_new_file(a.output, code)
@@ -310,7 +320,10 @@ def main(argv=None):
         elif a.cxx_port:
             if (a.source_lang, a.target) != ('c', 'cpp') or a.no_opt:
                 raise Unsupported('--cxx-port requires --from c --to cpp and uses Clang validation')
-            from compiler_pipeline.native.cxx_port import migrate_cxx_workspace, translate_cxx
+            from compiler_pipeline.native.cxx_port import (
+                migrate_cxx_workspace,
+                translate_cxx,
+            )
             if a.unit:
                 migrate_cxx_workspace(a.source, a.output, a.unit, include_dirs=a.include_dir,
                                       defines=a.define, cxx_standard=a.cxx_standard or 17)

@@ -3,7 +3,6 @@ from .cpp_operations import OPERATIONS as OPERATIONS
 from .records import module, type_entry
 from .shared import c_abi_aliases, c_compatible_types
 
-
 LANGUAGE = 'cpp'
 STANDARD = 'C++20'
 

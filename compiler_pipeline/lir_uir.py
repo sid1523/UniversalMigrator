@@ -7,11 +7,22 @@ from typing import Any
 import compiler_pipeline.native.semantic_core as core
 
 from .lir import (
-    SCALAR_KINDS, _CMP_ALIASES, _BINOP_ALIASES, is_signed_int, scalar_type, ptr_type, ref_type,
-    container_type, is_handle_type, is_reference_like_type, validate_contract,
-    contract_for_language, make_inst, make_lir_module,
+    _BINOP_ALIASES,
+    _CMP_ALIASES,
+    SCALAR_KINDS,
+    container_type,
+    contract_for_language,
+    is_handle_type,
+    is_reference_like_type,
+    is_signed_int,
+    make_inst,
+    make_lir_module,
+    ptr_type,
+    ref_type,
+    scalar_type,
+    validate_contract,
 )
-from .lir_ssa import _RawBlock, _finalize_cfg_to_ssa
+from .lir_ssa import _finalize_cfg_to_ssa, _RawBlock
 
 
 def _uir_type_to_lir(ty, contract: dict[str, str]) -> dict[str, Any]:

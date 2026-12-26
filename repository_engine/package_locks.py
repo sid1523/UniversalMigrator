@@ -2,6 +2,7 @@
 import tomllib
 
 from universal_migrator.io import parse_manifest
+
 from .resolution import compatible, normalize
 
 

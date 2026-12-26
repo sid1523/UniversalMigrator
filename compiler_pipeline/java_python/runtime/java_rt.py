@@ -413,7 +413,7 @@ class JEnum(JObject):
     def toString(self) -> str:
         return self._name
 
-    def compareTo(self, other: "JEnum") -> int:
+    def compareTo(self, other: JEnum) -> int:
         return _i32(self._ordinal - other._ordinal)
 
     def equals(self, other: Any) -> bool:
@@ -451,7 +451,7 @@ class JArray(list):
             return
         super().__setitem__(self._idx(i), v)
 
-    def clone(self) -> "JArray":
+    def clone(self) -> JArray:
         return JArray(list(self), self.elem_kind)
 
 
@@ -727,7 +727,7 @@ class JStringBuilder(JObject):
         self._parts = [s]
         return s
 
-    def append(self, x: Any, start: int | None = None, end: int | None = None) -> "JStringBuilder":
+    def append(self, x: Any, start: int | None = None, end: int | None = None) -> JStringBuilder:
         if isinstance(x, JArray):
             chars = [_chr(c) for c in x]
             if start is not None and end is not None:
@@ -740,33 +740,33 @@ class JStringBuilder(JObject):
             self._parts.append(_jstr(x))
         return self
 
-    def appendCodePoint(self, cp: int) -> "JStringBuilder":
+    def appendCodePoint(self, cp: int) -> JStringBuilder:
         self._parts.append(chr(_i32(cp)))
         return self
 
-    def insert(self, offset: int, x: Any) -> "JStringBuilder":
+    def insert(self, offset: int, x: Any) -> JStringBuilder:
         s = self._flat()
         i = _i32(offset)
         self._parts = [s[:i] + _jstr(x) + s[i:]]
         return self
 
-    def deleteCharAt(self, index: int) -> "JStringBuilder":
+    def deleteCharAt(self, index: int) -> JStringBuilder:
         s = self._flat()
         i = _i32(index)
         self._parts = [s[:i] + s[i + 1:]]
         return self
 
-    def delete(self, start: int, end: int) -> "JStringBuilder":
+    def delete(self, start: int, end: int) -> JStringBuilder:
         s = self._flat()
         self._parts = [s[:_i32(start)] + s[_i32(end):]]
         return self
 
-    def replace(self, start: int, end: int, repl: str) -> "JStringBuilder":
+    def replace(self, start: int, end: int, repl: str) -> JStringBuilder:
         s = self._flat()
         self._parts = [s[:_i32(start)] + str(repl) + s[_i32(end):]]
         return self
 
-    def reverse(self) -> "JStringBuilder":
+    def reverse(self) -> JStringBuilder:
         self._parts = [self._flat()[::-1]]
         return self
 
@@ -885,7 +885,7 @@ class JList(JObject, list):
         else:
             list.sort(self, key=functools.cmp_to_key(cmp))
 
-    def subList(self, lo: int, hi: int) -> "JList":
+    def subList(self, lo: int, hi: int) -> JList:
         return JList(list.__getitem__(self, slice(_i32(lo), _i32(hi))))
 
     def toString(self) -> str:
@@ -938,7 +938,7 @@ class JList(JObject, list):
     def peekLast(self) -> Any:
         return list.__getitem__(self, -1) if self else None
 
-    def stream(self) -> "JStream":
+    def stream(self) -> JStream:
         return JStream(list(self))
 
 
@@ -1004,7 +1004,7 @@ class JMap(JObject):
             return old
         return self._data[k]
 
-    def putAll(self, other: "JMap") -> None:
+    def putAll(self, other: JMap) -> None:
         self._data.update(other._data)
 
     def get(self, k: Any) -> Any:
@@ -1031,13 +1031,13 @@ class JMap(JObject):
     def isEmpty(self) -> bool:
         return len(self._data) == 0
 
-    def keySet(self) -> "JSet":
+    def keySet(self) -> JSet:
         return JSet(self._keys(), sorted_items=self._sorted)
 
     def values(self) -> JList:
         return JList([self._data[k] for k in self._keys()])
 
-    def entrySet(self) -> "JSet":
+    def entrySet(self) -> JSet:
         return JSet([JMapEntry(k, self._data[k]) for k in self._keys()])
 
     def computeIfAbsent(self, k: Any, fn: Callable[[Any], Any]) -> Any:
@@ -1126,7 +1126,7 @@ class JSet(JObject):
     def toString(self) -> str:
         return "[" + ", ".join(_jstr(x) for x in self._ordered()) + "]"
 
-    def stream(self) -> "JStream":
+    def stream(self) -> JStream:
         return JStream(self._ordered())
 
 
@@ -1135,17 +1135,17 @@ class JOptional(JObject):
         self._value = value
 
     @staticmethod
-    def of(value: Any) -> "JOptional":
+    def of(value: Any) -> JOptional:
         if value is None:
             raise JNullPointerException()
         return JOptional(value)
 
     @staticmethod
-    def ofNullable(value: Any) -> "JOptional":
+    def ofNullable(value: Any) -> JOptional:
         return JOptional(value)
 
     @staticmethod
-    def empty() -> "JOptional":
+    def empty() -> JOptional:
         return JOptional(None)
 
     def isPresent(self) -> bool:
@@ -1165,7 +1165,7 @@ class JOptional(JObject):
     def orElseGet(self, supplier: Callable[[], Any]) -> Any:
         return self._value if self._value is not None else supplier()
 
-    def map(self, fn: Callable[[Any], Any]) -> "JOptional":
+    def map(self, fn: Callable[[Any], Any]) -> JOptional:
         return JOptional.ofNullable(None if self._value is None else fn(self._value))
 
 
@@ -1670,10 +1670,10 @@ class JPattern(JObject):
         self._pat = re.compile(regex, flags)
 
     @staticmethod
-    def compile(regex: str, flags: int = 0) -> "JPattern":
+    def compile(regex: str, flags: int = 0) -> JPattern:
         return JPattern(regex, flags)
 
-    def matcher(self, text: str) -> "JMatcher":
+    def matcher(self, text: str) -> JMatcher:
         return JMatcher(self._pat, str(text))
 
     def split(self, text: str, limit: int = 0) -> JArray:
@@ -1766,9 +1766,9 @@ class JByteArrayInputStream(JObject):
 
 
 class JBigInteger(JObject):
-    ZERO: "JBigInteger"
-    ONE: "JBigInteger"
-    TEN: "JBigInteger"
+    ZERO: JBigInteger
+    ONE: JBigInteger
+    TEN: JBigInteger
 
     def __init__(self, val: int | str, radix: int = 10):
         if isinstance(val, str):
@@ -1777,42 +1777,42 @@ class JBigInteger(JObject):
             self._v = int(val)
 
     @staticmethod
-    def valueOf(val: int) -> "JBigInteger":
+    def valueOf(val: int) -> JBigInteger:
         return JBigInteger(int(val))
 
-    def add(self, o: "JBigInteger") -> "JBigInteger":
+    def add(self, o: JBigInteger) -> JBigInteger:
         return JBigInteger(self._v + o._v)
 
-    def subtract(self, o: "JBigInteger") -> "JBigInteger":
+    def subtract(self, o: JBigInteger) -> JBigInteger:
         return JBigInteger(self._v - o._v)
 
-    def multiply(self, o: "JBigInteger") -> "JBigInteger":
+    def multiply(self, o: JBigInteger) -> JBigInteger:
         return JBigInteger(self._v * o._v)
 
-    def divide(self, o: "JBigInteger") -> "JBigInteger":
+    def divide(self, o: JBigInteger) -> JBigInteger:
         if o._v == 0:
             raise JArithmeticException("BigInteger divide by zero")
         q = abs(self._v) // abs(o._v)
         return JBigInteger(-q if (self._v < 0) ^ (o._v < 0) else q)
 
-    def remainder(self, o: "JBigInteger") -> "JBigInteger":
+    def remainder(self, o: JBigInteger) -> JBigInteger:
         if o._v == 0:
             raise JArithmeticException("BigInteger divide by zero")
         r = abs(self._v) % abs(o._v)
         return JBigInteger(-r if self._v < 0 else r)
 
-    def mod(self, o: "JBigInteger") -> "JBigInteger":
+    def mod(self, o: JBigInteger) -> JBigInteger:
         if o._v <= 0:
             raise JArithmeticException("BigInteger: modulus not positive")
         return JBigInteger(self._v % o._v)
 
-    def pow(self, exp: int) -> "JBigInteger":
+    def pow(self, exp: int) -> JBigInteger:
         return JBigInteger(pow(self._v, _i32(exp)))
 
-    def negate(self) -> "JBigInteger":
+    def negate(self) -> JBigInteger:
         return JBigInteger(-self._v)
 
-    def abs(self) -> "JBigInteger":
+    def abs(self) -> JBigInteger:
         return JBigInteger(abs(self._v))
 
     def intValue(self) -> int:
@@ -1821,7 +1821,7 @@ class JBigInteger(JObject):
     def longValue(self) -> int:
         return _i64(self._v)
 
-    def compareTo(self, o: "JBigInteger") -> int:
+    def compareTo(self, o: JBigInteger) -> int:
         return -1 if self._v < o._v else (1 if self._v > o._v else 0)
 
     def equals(self, o: Any) -> bool:
@@ -1850,7 +1850,7 @@ class _PrintStream:
         self._stream.write(_jstr(x))
         self._stream.flush()
 
-    def printf(self, fmt: str, *args: Any) -> "_PrintStream":
+    def printf(self, fmt: str, *args: Any) -> _PrintStream:
         self._stream.write(_jstr_format(fmt, *args))
         self._stream.flush()
         return self
@@ -1888,28 +1888,28 @@ class JStream(JObject):
         self._items = list(items)
 
     @staticmethod
-    def of(*items: Any) -> "JStream":
+    def of(*items: Any) -> JStream:
         if len(items) == 1 and isinstance(items[0], JArray):
             return JStream(list(items[0]))
         return JStream(list(items))
 
-    def filter(self, pred: Callable[[Any], bool]) -> "JStream":
+    def filter(self, pred: Callable[[Any], bool]) -> JStream:
         return JStream([x for x in self._items if pred(x)])
 
-    def map(self, fn: Callable[[Any], Any]) -> "JStream":
+    def map(self, fn: Callable[[Any], Any]) -> JStream:
         return JStream([fn(x) for x in self._items])
 
-    def mapToInt(self, fn: Callable[[Any], int]) -> "JIntStream":
+    def mapToInt(self, fn: Callable[[Any], int]) -> JIntStream:
         return JIntStream([_i32(fn(x)) for x in self._items])
 
-    def flatMap(self, fn: Callable[[Any], Any]) -> "JStream":
+    def flatMap(self, fn: Callable[[Any], Any]) -> JStream:
         out = []
         for x in self._items:
             sub = fn(x)
             out.extend(sub._items if isinstance(sub, JStream) else list(sub))
         return JStream(out)
 
-    def distinct(self) -> "JStream":
+    def distinct(self) -> JStream:
         out = []
         seen = []
         for x in self._items:
@@ -1918,15 +1918,15 @@ class JStream(JObject):
                 out.append(x)
         return JStream(out)
 
-    def sorted(self, cmp: Callable | None = None) -> "JStream":
+    def sorted(self, cmp: Callable | None = None) -> JStream:
         if cmp is None:
             return JStream(sorted(self._items, key=functools.cmp_to_key(_jcmp)))
         return JStream(sorted(self._items, key=functools.cmp_to_key(cmp)))
 
-    def limit(self, n: int) -> "JStream":
+    def limit(self, n: int) -> JStream:
         return JStream(self._items[:max(0, _i64(n))])
 
-    def skip(self, n: int) -> "JStream":
+    def skip(self, n: int) -> JStream:
         return JStream(self._items[max(0, _i64(n)):])
 
     def forEach(self, fn: Callable[[Any], None]) -> None:
@@ -1971,11 +1971,11 @@ class JStream(JObject):
 
 class JIntStream(JStream):
     @staticmethod
-    def range(start: int, end: int) -> "JIntStream":
+    def range(start: int, end: int) -> JIntStream:
         return JIntStream(range(_i32(start), _i32(end)))
 
     @staticmethod
-    def rangeClosed(start: int, end: int) -> "JIntStream":
+    def rangeClosed(start: int, end: int) -> JIntStream:
         return JIntStream(range(_i32(start), _i32(end) + 1))
 
     def sum(self) -> int:
@@ -2041,11 +2041,11 @@ class JByteBuffer(JObject):
         self._endian = ">"
 
     @staticmethod
-    def allocate(capacity: int) -> "JByteBuffer":
+    def allocate(capacity: int) -> JByteBuffer:
         return JByteBuffer(bytearray(max(0, _i32(capacity))))
 
     @staticmethod
-    def wrap(arr: JArray, offset: int = 0, length: int | None = None) -> "JByteBuffer":
+    def wrap(arr: JArray, offset: int = 0, length: int | None = None) -> JByteBuffer:
         raw = bytearray((int(b) & 0xFF) for b in arr)
         return JByteBuffer(raw, _i32(offset), None if length is None else _i32(length))
 
@@ -2073,16 +2073,16 @@ class JByteBuffer(JObject):
     def hasRemaining(self) -> bool:
         return self._pos < self._lim
 
-    def flip(self) -> "JByteBuffer":
+    def flip(self) -> JByteBuffer:
         self._lim = self._pos
         self._pos = 0
         return self
 
-    def rewind(self) -> "JByteBuffer":
+    def rewind(self) -> JByteBuffer:
         self._pos = 0
         return self
 
-    def clear(self) -> "JByteBuffer":
+    def clear(self) -> JByteBuffer:
         self._pos = 0
         self._lim = len(self._buf)
         return self
@@ -2090,7 +2090,7 @@ class JByteBuffer(JObject):
     def array(self) -> JArray:
         return JArray([_i8(b) for b in self._buf], "byte")
 
-    def _put_raw(self, data: bytes) -> "JByteBuffer":
+    def _put_raw(self, data: bytes) -> JByteBuffer:
         end = self._pos + len(data)
         self._buf[self._pos:end] = data
         self._pos = end
@@ -2101,10 +2101,10 @@ class JByteBuffer(JObject):
         self._pos += n
         return data
 
-    def put_byte(self, b: int) -> "JByteBuffer":
+    def put_byte(self, b: int) -> JByteBuffer:
         return self._put_raw(bytes([int(b) & 0xFF]))
 
-    def put_bytes(self, arr: JArray, off: int = 0, length: int | None = None) -> "JByteBuffer":
+    def put_bytes(self, arr: JArray, off: int = 0, length: int | None = None) -> JByteBuffer:
         raw = bytes((int(b) & 0xFF) for b in arr)
         if length is not None:
             raw = raw[_i32(off):_i32(off) + _i32(length)]
@@ -2115,31 +2115,31 @@ class JByteBuffer(JObject):
             return _i8(self._buf[_i32(index)])
         return _i8(self._get_raw(1)[0])
 
-    def putShort(self, v: int) -> "JByteBuffer":
+    def putShort(self, v: int) -> JByteBuffer:
         return self._put_raw(struct.pack(self._endian + "h", _i16(v)))
 
     def getShort(self) -> int:
         return struct.unpack(self._endian + "h", self._get_raw(2))[0]
 
-    def putInt(self, v: int) -> "JByteBuffer":
+    def putInt(self, v: int) -> JByteBuffer:
         return self._put_raw(struct.pack(self._endian + "i", _i32(v)))
 
     def getInt(self) -> int:
         return struct.unpack(self._endian + "i", self._get_raw(4))[0]
 
-    def putLong(self, v: int) -> "JByteBuffer":
+    def putLong(self, v: int) -> JByteBuffer:
         return self._put_raw(struct.pack(self._endian + "q", _i64(v)))
 
     def getLong(self) -> int:
         return struct.unpack(self._endian + "q", self._get_raw(8))[0]
 
-    def putFloat(self, v: float) -> "JByteBuffer":
+    def putFloat(self, v: float) -> JByteBuffer:
         return self._put_raw(struct.pack(self._endian + "f", float(v)))
 
     def getFloat(self) -> float:
         return struct.unpack(self._endian + "f", self._get_raw(4))[0]
 
-    def putDouble(self, v: float) -> "JByteBuffer":
+    def putDouble(self, v: float) -> JByteBuffer:
         return self._put_raw(struct.pack(self._endian + "d", float(v)))
 
     def getDouble(self) -> float:
@@ -2159,7 +2159,7 @@ class JMessageDigest(JObject):
         self._h = hashlib.new(alg)
 
     @staticmethod
-    def getInstance(name: str) -> "JMessageDigest":
+    def getInstance(name: str) -> JMessageDigest:
         return JMessageDigest(name)
 
     def update(self, data: Any, off: int = 0, length: int | None = None) -> None:
@@ -2187,7 +2187,7 @@ class _JBase64Encoder(JObject):
         self._url = url
         self._pad = pad
 
-    def withoutPadding(self) -> "_JBase64Encoder":
+    def withoutPadding(self) -> _JBase64Encoder:
         return _JBase64Encoder(self._url, False)
 
     def encode(self, arr: JArray) -> JArray:
@@ -2278,17 +2278,17 @@ class JLocalDate(JObject):
         self._d = d
 
     @staticmethod
-    def of(year: int, month: int, day: int) -> "JLocalDate":
+    def of(year: int, month: int, day: int) -> JLocalDate:
         return JLocalDate(datetime.date(_i32(year), _i32(month), _i32(day)))
 
     @staticmethod
-    def parse(text: str) -> "JLocalDate":
+    def parse(text: str) -> JLocalDate:
         return JLocalDate(datetime.date.fromisoformat(text))
 
-    def plusDays(self, days: int) -> "JLocalDate":
+    def plusDays(self, days: int) -> JLocalDate:
         return JLocalDate(self._d + datetime.timedelta(days=_i64(days)))
 
-    def minusDays(self, days: int) -> "JLocalDate":
+    def minusDays(self, days: int) -> JLocalDate:
         return JLocalDate(self._d - datetime.timedelta(days=_i64(days)))
 
     def getYear(self) -> int:
@@ -2300,10 +2300,10 @@ class JLocalDate(JObject):
     def getDayOfMonth(self) -> int:
         return self._d.day
 
-    def isBefore(self, other: "JLocalDate") -> bool:
+    def isBefore(self, other: JLocalDate) -> bool:
         return self._d < other._d
 
-    def isAfter(self, other: "JLocalDate") -> bool:
+    def isAfter(self, other: JLocalDate) -> bool:
         return self._d > other._d
 
     def toString(self) -> str:
@@ -2315,23 +2315,23 @@ class JDuration(JObject):
         self._ms = int(millis)
 
     @staticmethod
-    def ofSeconds(s: int) -> "JDuration":
+    def ofSeconds(s: int) -> JDuration:
         return JDuration(_i64(s) * 1000)
 
     @staticmethod
-    def ofMillis(ms: int) -> "JDuration":
+    def ofMillis(ms: int) -> JDuration:
         return JDuration(_i64(ms))
 
     @staticmethod
-    def ofMinutes(m: int) -> "JDuration":
+    def ofMinutes(m: int) -> JDuration:
         return JDuration(_i64(m) * 60000)
 
     @staticmethod
-    def ofHours(h: int) -> "JDuration":
+    def ofHours(h: int) -> JDuration:
         return JDuration(_i64(h) * 3600000)
 
     @staticmethod
-    def between(a: "JInstant", b: "JInstant") -> "JDuration":
+    def between(a: JInstant, b: JInstant) -> JDuration:
         return JDuration(b._ms - a._ms)
 
     def toMillis(self) -> int:
@@ -2340,10 +2340,10 @@ class JDuration(JObject):
     def getSeconds(self) -> int:
         return _i64(self._ms // 1000)
 
-    def plus(self, other: "JDuration") -> "JDuration":
+    def plus(self, other: JDuration) -> JDuration:
         return JDuration(self._ms + other._ms)
 
-    def minus(self, other: "JDuration") -> "JDuration":
+    def minus(self, other: JDuration) -> JDuration:
         return JDuration(self._ms - other._ms)
 
 
@@ -2352,11 +2352,11 @@ class JInstant(JObject):
         self._ms = int(millis)
 
     @staticmethod
-    def ofEpochMilli(ms: int) -> "JInstant":
+    def ofEpochMilli(ms: int) -> JInstant:
         return JInstant(_i64(ms))
 
     @staticmethod
-    def ofEpochSecond(sec: int) -> "JInstant":
+    def ofEpochSecond(sec: int) -> JInstant:
         return JInstant(_i64(sec) * 1000)
 
     def toEpochMilli(self) -> int:
@@ -2365,10 +2365,10 @@ class JInstant(JObject):
     def getEpochSecond(self) -> int:
         return _i64(self._ms // 1000)
 
-    def plusSeconds(self, sec: int) -> "JInstant":
+    def plusSeconds(self, sec: int) -> JInstant:
         return JInstant(self._ms + _i64(sec) * 1000)
 
-    def plusMillis(self, ms: int) -> "JInstant":
+    def plusMillis(self, ms: int) -> JInstant:
         return JInstant(self._ms + _i64(ms))
 
     def toString(self) -> str:
@@ -2402,27 +2402,27 @@ class JBigDecimal(JObject):
             self._d = decimal.Decimal(str(val))
 
     @staticmethod
-    def valueOf(val: Any) -> "JBigDecimal":
+    def valueOf(val: Any) -> JBigDecimal:
         return JBigDecimal(val)
 
-    def add(self, o: "JBigDecimal") -> "JBigDecimal":
+    def add(self, o: JBigDecimal) -> JBigDecimal:
         return JBigDecimal(self._d + o._d)
 
-    def subtract(self, o: "JBigDecimal") -> "JBigDecimal":
+    def subtract(self, o: JBigDecimal) -> JBigDecimal:
         return JBigDecimal(self._d - o._d)
 
-    def multiply(self, o: "JBigDecimal") -> "JBigDecimal":
+    def multiply(self, o: JBigDecimal) -> JBigDecimal:
         return JBigDecimal(self._d * o._d)
 
-    def divide(self, o: "JBigDecimal", scale: int | None = None, mode: str | None = None) -> "JBigDecimal":
+    def divide(self, o: JBigDecimal, scale: int | None = None, mode: str | None = None) -> JBigDecimal:
         if scale is not None and mode is not None:
             return JBigDecimal((self._d / o._d).quantize(decimal.Decimal(1).scaleb(-_i32(scale)), rounding=mode))
         return JBigDecimal(self._d / o._d)
 
-    def setScale(self, scale: int, mode: str = decimal.ROUND_HALF_EVEN) -> "JBigDecimal":
+    def setScale(self, scale: int, mode: str = decimal.ROUND_HALF_EVEN) -> JBigDecimal:
         return JBigDecimal(self._d.quantize(decimal.Decimal(1).scaleb(-_i32(scale)), rounding=mode))
 
-    def compareTo(self, o: "JBigDecimal") -> int:
+    def compareTo(self, o: JBigDecimal) -> int:
         return -1 if self._d < o._d else (1 if self._d > o._d else 0)
 
     def toPlainString(self) -> str:

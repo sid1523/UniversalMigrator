@@ -4,12 +4,13 @@ must only return a T parameter or choose between parameters on bool inputs.
 This avoids pretending to implement template overloads, Java erasure identity,
 Rust trait bounds or arbitrary generic move semantics.
 """
-from universal_migrator.frontends.brace import BraceParser,lex
-from universal_migrator.ir.object_typing import AdvancedIR, pure_functions
-from universal_migrator.ir.object_normalization import Normalize
 from universal_migrator.emit.advanced import AdvancedEmit
+from universal_migrator.frontends.brace import BraceParser, lex
 from universal_migrator.ir.object_nodes import require
+from universal_migrator.ir.object_normalization import Normalize
+from universal_migrator.ir.object_typing import AdvancedIR, pure_functions
 from universal_migrator.legacy.frontend import Unsupported
+
 
 def contains_generics(source,lang):
     if lang not in ('cpp','java','rust'):return False

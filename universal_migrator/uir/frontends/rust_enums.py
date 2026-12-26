@@ -159,7 +159,7 @@ class Enums:
             tag, parts = self.data_enums[name][variant]
             test = N.Binary("==", N.FieldAccess(deepcopy(subject), TAG), N.Lit(N.T_I64, tag), N.T_BOOL)
             return self._parts(test, {p: N.FieldAccess(deepcopy(subject), f"{variant}_{p}") for p, _ in parts})
-        if self.peek() == "Some" and self.peek(1) == "(" or self.peek() == "None":
+        if (self.peek() == "Some" and self.peek(1) == "(") or self.peek() == "None":
             return self.option_pattern(subject)
         if self.peek() in ("Ok", "Err") and self.peek(1) == "(":
             good = self.pop().text == "Ok"
@@ -171,7 +171,7 @@ class Enums:
             return None, []
         if self.peek_kind() in ("INT", "NUM", "STR", "CHAR") or self.peek() in ("-", "true", "false"):
             value = self.parse_unary()
-            if isinstance(value, N.Lit) or isinstance(value, N.Unary) and isinstance(value.operand, N.Lit):
+            if isinstance(value, N.Lit) or (isinstance(value, N.Unary) and isinstance(value.operand, N.Lit)):
                 if self.take("..="):
                     return N.Binary("&&", N.Binary(">=", deepcopy(subject), value, N.T_BOOL), N.Binary("<=", deepcopy(subject), self.parse_unary(), N.T_BOOL), N.T_BOOL), []
                 return N.Binary("==", deepcopy(subject), value, N.T_BOOL), []
@@ -230,7 +230,7 @@ class Enums:
                 at, self.i = self.i, k
                 while self.take("|") or self.take("&"):
                     pass
-                found = self._enum_at() is not None or self.peek() in ("Ok", "Err", "Some") and self.peek(1) == "(" or self.peek() == "None"
+                found = self._enum_at() is not None or (self.peek() in ("Ok", "Err", "Some") and self.peek(1) == "(") or self.peek() == "None"
                 self.i = at
                 if found:
                     return True
@@ -243,7 +243,7 @@ class Enums:
                 return False
             if depth == 1 and text == "..=":
                 return True
-            begin = text in ("|", ",") or text == "{" and was == 0 or text == "}" and depth == 1
+            begin = text in ("|", ",") or (text == "{" and was == 0) or (text == "}" and depth == 1)
             k += 1
         return False
 
@@ -411,7 +411,7 @@ class Enums:
         else:
             _rewrite(fn.body, lambda e: e.args[0] if isinstance(e, N.Intrinsic) and e.name == "rust_try" and isinstance(e.args[0], N.Intrinsic) and e.args[0].name == "rust_write" else e)
             fn.body = [N.Decl("um_out", N.T_STR, N.Lit(N.T_STR, "")), *self._gathered(fn.body)]
-        if any(isinstance(n, N.Var) and n.name == writer or isinstance(n, N.Intrinsic) and n.name == "rust_write" for n in walk(fn.body)):
+        if any((isinstance(n, N.Var) and n.name == writer) or (isinstance(n, N.Intrinsic) and n.name == "rust_write") for n in walk(fn.body)):
             raise ValueError(f"{_FAIL}what fmt does with its Formatter")
 
     def _gathered(self, body: list) -> list:
@@ -470,8 +470,8 @@ class Results(_Flags):
         return self.known.get(e.name) if isinstance(e, N.Var) else None
 
     def fails(self, e: Any) -> bool:
-        return (isinstance(e, N.Intrinsic) and e.name == "rust_try"
-                or isinstance(e, N.MethodCall) and (e.method == "unwrap" and not e.args or e.method == "expect" and len(e.args) == 1) and self.of(e.receiver) is not None)
+        return ((isinstance(e, N.Intrinsic) and e.name == "rust_try")
+                or (isinstance(e, N.MethodCall) and ((e.method == "unwrap" and not e.args) or (e.method == "expect" and len(e.args) == 1)) and self.of(e.receiver) is not None))
 
     def taken(self, e: Any, out: list, mode: str) -> Any:
         value = e.args[0] if isinstance(e, N.Intrinsic) else e.receiver
@@ -494,7 +494,7 @@ class Results(_Flags):
     def earlier(self, e: Any, key: str, at: int | None, made: Any, out: list) -> Any:
         if isinstance(made, (N.FieldAccess, N.Index)):   # a place, which a method or a function may change
             called = e.callee if isinstance(e, N.Call) else e.method if isinstance(e, (N.MethodCall, N.StaticCall)) else ""
-            if key == "receiver" or at is not None and any(p.is_ref for f in self.by_name.get(called, ()) for p in [p for p in f.params if p.name != "self"][at:at + 1]):
+            if key == "receiver" or (at is not None and any(p.is_ref for f in self.by_name.get(called, ()) for p in [p for p in f.params if p.name != "self"][at:at + 1])):
                 return made
         return self.held(made, out)
 

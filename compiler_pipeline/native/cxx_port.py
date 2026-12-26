@@ -1,20 +1,19 @@
 """Clang-checked compatibility lowering from a C translation unit to C++17."""
 
 import json
-from dataclasses import dataclass
-from pathlib import Path
 import re
 import shutil
 import subprocess
+from dataclasses import dataclass
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from adapter_catalogs.cpp import KEYWORDS
 from universal_migrator.frontends.brace import c_include_guard
-from universal_migrator.legacy.frontend import Unsupported
 from universal_migrator.io import json_bytes, source_path, write_new_directory
+from universal_migrator.legacy.frontend import Unsupported
 from universal_migrator.legacy.project import sha
 from universal_migrator.legacy.workspace import native_include_dirs
-
 
 QUOTED_INCLUDE = re.compile(rb'[ \t]*#[ \t]*include[ \t]*"([^"\r\n]+)"[ \t\r\n]*')
 ANGLE_INCLUDE = re.compile(rb'[ \t]*#[ \t]*include[ \t]*<([^>\r\n]+)>[ \t\r\n]*')

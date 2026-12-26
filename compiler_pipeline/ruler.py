@@ -1,18 +1,18 @@
 """Enumerate small rewrite candidates and publish only solver-proven identities."""
 import argparse
+import re
 from collections import deque
 from dataclasses import replace
 from itertools import product
 from pathlib import Path
 from random import Random
-import re
 
+import compiler_pipeline.native.semantic_core as core
 from compiler_pipeline.egraph import EGraph
 from compiler_pipeline.rewrite import size
 from compiler_pipeline.scalar_ir import _evaluate_validated, _ir_to_dict
 from compiler_pipeline.smt import verify
 from universal_migrator.io import json_bytes, write_new_file
-import compiler_pipeline.native.semantic_core as core
 
 
 def refine(before, after, parameters, profile, *, budget=12):

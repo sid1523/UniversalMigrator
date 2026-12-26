@@ -1,9 +1,9 @@
 """Compiler-gated Java and C# migration for the supported portable program subset."""
 import argparse
 import hashlib
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from compiler_pipeline.managed_frontend import csharp_ast, java_ast
@@ -43,9 +43,9 @@ def migrate(source, destination, source_language, target_language, *, trusted=Fa
         write_new_directory(Path(destination), {'migrated.py': code, 'migration.json': json_bytes(report)})
         return report
     if source_language=='java':
-        from universal_migrator.legacy.optimizer import optimize_typed
         from universal_migrator.emit.portable import RichEmit
         from universal_migrator.ir.portable import TypedIR
+        from universal_migrator.legacy.optimizer import optimize_typed
         from universal_migrator.legacy.workspace import UnitParser
         unit = UnitParser(text,'java').program()
         if not unit.has_main:

@@ -5,15 +5,15 @@ or code from the input program are ever passed to a provider for execution.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from functools import lru_cache
 import inspect
 import math
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
 
@@ -124,7 +124,11 @@ def match(source: Candidate, candidates: tuple[Candidate, ...]) -> Candidate:
 
 def _contract(source_lang: str, src: Candidate, target: str, args: list[str]) -> tuple[str, str]:
     """Use a typed contract only for targets without an observation provider."""
-    from universal_migrator.stdlib_registry import REGISTRY, render_template, resolve_symbol
+    from universal_migrator.stdlib_registry import (
+        REGISTRY,
+        render_template,
+        resolve_symbol,
+    )
 
     eligible = []
     for key in resolve_symbol(source_lang, src.symbol):

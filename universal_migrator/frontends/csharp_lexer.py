@@ -1,7 +1,7 @@
 """C# tokenization and UTF-16 string literal decoding."""
 import re
-from universal_migrator.legacy.frontend import Token, Unsupported
 
+from universal_migrator.legacy.frontend import Token, Unsupported
 
 _DIGITS = r'[0-9](?:_*[0-9])*'
 _EXPONENT = rf'[eE][+-]?{_DIGITS}'

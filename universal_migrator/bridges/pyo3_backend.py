@@ -1,16 +1,16 @@
 """Generate a PyO3 extension and a Python fallback for selected scalar functions."""
 import argparse
 import ast
-from collections import Counter
 import hashlib
-from pathlib import Path
 import runpy
 import symtable
 import sys
 import tokenize
+from collections import Counter
+from pathlib import Path
 
-from universal_migrator.io import json_bytes, write_new_directory, write_new_file
 from universal_migrator.bridges.pyo3_structured import Kernel
+from universal_migrator.io import json_bytes, write_new_directory, write_new_file
 
 
 def _type_guard(statement, parameters):

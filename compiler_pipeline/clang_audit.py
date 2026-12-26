@@ -2,10 +2,11 @@
 The latter accepts only straight-line local malloc/copy/free/null operations.
 Unknown constructs reject the ownership model rather than disappearing from it.
 """
-from pathlib import Path
 import json
-import subprocess
 import shutil
+import subprocess
+from pathlib import Path
+
 from compiler_pipeline.native.ownership_flow import Block, Event, analyze
 
 

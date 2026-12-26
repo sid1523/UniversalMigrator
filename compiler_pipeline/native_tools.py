@@ -1,11 +1,13 @@
 """Native tool lookup and bounded subprocess capture."""
 from __future__ import annotations
-from functools import lru_cache
+
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from functools import lru_cache
+from pathlib import Path
+
 from .scalar_ir import SemanticError
 
 

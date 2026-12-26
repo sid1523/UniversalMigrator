@@ -7,11 +7,19 @@ from typing import Any
 import compiler_pipeline.native.semantic_core as core
 
 from .lir import (
-    LIR_VERSION, _CMP_ALIASES, _BINOP_ALIASES, is_signed_int, scalar_type, ptr_type,
-    validate_contract, contract_for_language, contract_from_scalar_profile, make_inst,
+    _BINOP_ALIASES,
+    _CMP_ALIASES,
+    LIR_VERSION,
+    contract_for_language,
+    contract_from_scalar_profile,
+    is_signed_int,
+    make_inst,
     make_lir_module,
+    ptr_type,
+    scalar_type,
+    validate_contract,
 )
-from .lir_ssa import _RawBlock, _finalize_cfg_to_ssa
+from .lir_ssa import _finalize_cfg_to_ssa, _RawBlock
 
 
 def from_scalar_mir(mir_summary: dict[str, Any], *, source_contract: dict[str, str] | None = None, name: str = 'mir_module') -> dict[str, Any]:
@@ -366,7 +374,10 @@ def from_managed_scalar_ast(
             method, *arguments = children
             owner = next((name for name in ('Math', 'Integer', 'Long') if _is_java_static_member(method, name)), None)
             if owner is not None:
-                from compiler_pipeline.native.java_integer_ops import BOX_ARITIES, MATH_ARITIES
+                from compiler_pipeline.native.java_integer_ops import (
+                    BOX_ARITIES,
+                    MATH_ARITIES,
+                )
                 arities = MATH_ARITIES if owner == 'Math' else BOX_ARITIES
                 mname = method.get('name', '')
                 sel = node.get('selected_type', '')

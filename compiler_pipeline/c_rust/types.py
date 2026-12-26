@@ -1,6 +1,6 @@
 """C scalar, struct, enum and pointer types for the safe Rust emitter."""
-from dataclasses import dataclass
 import re
+from dataclasses import dataclass
 
 from pycparser import c_ast as c
 

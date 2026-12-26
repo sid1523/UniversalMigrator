@@ -425,7 +425,7 @@ class JSArray(list):
         self[0:0] = list(items)
         return len(self)
 
-    def slice(self, start: Any = 0, end: Any = UNDEFINED) -> "JSArray":
+    def slice(self, start: Any = 0, end: Any = UNDEFINED) -> JSArray:
         n = len(self)
         s = 0 if (start is UNDEFINED or start is None) else int(start)
         e = n if (end is UNDEFINED or end is None) else int(end)
@@ -435,7 +435,7 @@ class JSArray(list):
             e = max(0, n + e)
         return JSArray(list.__getitem__(self, slice(s, e)))
 
-    def splice(self, start: int, delete_count: Any = UNDEFINED, *items: Any) -> "JSArray":
+    def splice(self, start: int, delete_count: Any = UNDEFINED, *items: Any) -> JSArray:
         n = len(self)
         s = int(start)
         if s < 0:
@@ -447,7 +447,7 @@ class JSArray(list):
         self[s:s + dc] = list(items)
         return removed
 
-    def concat(self, *others: Any) -> "JSArray":
+    def concat(self, *others: Any) -> JSArray:
         out = JSArray(self)
         for o in others:
             if isinstance(o, list):
@@ -475,11 +475,11 @@ class JSArray(list):
                 return i
         return -1
 
-    def reverse(self) -> "JSArray":
+    def reverse(self) -> JSArray:
         list.reverse(self)
         return self
 
-    def sort(self, cmp: Callable | None = None) -> "JSArray":
+    def sort(self, cmp: Callable | None = None) -> JSArray:
         if cmp is None:
             list.sort(self, key=lambda x: js_str(x))
         else:
@@ -489,10 +489,10 @@ class JSArray(list):
             list.sort(self, key=functools.cmp_to_key(_cmp))
         return self
 
-    def map(self, fn: Callable) -> "JSArray":
+    def map(self, fn: Callable) -> JSArray:
         return JSArray([_call_cb(fn, el, i, self) for i, el in enumerate(self)])
 
-    def filter(self, fn: Callable) -> "JSArray":
+    def filter(self, fn: Callable) -> JSArray:
         return JSArray([el for i, el in enumerate(self) if js_truthy(_call_cb(fn, el, i, self))])
 
     def forEach(self, fn: Callable) -> None:
@@ -530,7 +530,7 @@ class JSArray(list):
     def every(self, fn: Callable) -> bool:
         return all(js_truthy(_call_cb(fn, el, i, self)) for i, el in enumerate(self))
 
-    def flat(self, depth: int = 1) -> "JSArray":
+    def flat(self, depth: int = 1) -> JSArray:
         out = JSArray()
         for el in self:
             if isinstance(el, list) and depth > 0:
@@ -539,10 +539,10 @@ class JSArray(list):
                 out.append(el)
         return out
 
-    def flatMap(self, fn: Callable) -> "JSArray":
+    def flatMap(self, fn: Callable) -> JSArray:
         return self.map(fn).flat(1)
 
-    def fill(self, val: Any, start: int = 0, end: Any = UNDEFINED) -> "JSArray":
+    def fill(self, val: Any, start: int = 0, end: Any = UNDEFINED) -> JSArray:
         n = len(self)
         s = max(0, int(start))
         e = n if end is UNDEFINED else min(n, int(end))
@@ -585,10 +585,10 @@ class JSArray(list):
                 return i
         return -1
 
-    def toSorted(self, cmp: Callable | None = None) -> "JSArray":
+    def toSorted(self, cmp: Callable | None = None) -> JSArray:
         return JSArray(self).sort(cmp)
 
-    def toReversed(self) -> "JSArray":
+    def toReversed(self) -> JSArray:
         return JSArray(reversed(self))
 
     def reduceRight(self, fn: Callable, init: Any = UNDEFINED) -> Any:
@@ -618,7 +618,7 @@ class JSMap:
     def get(self, k: Any) -> Any:
         return self._data.get(k, UNDEFINED)
 
-    def set(self, k: Any, v: Any) -> "JSMap":
+    def set(self, k: Any, v: Any) -> JSMap:
         self._data[k] = v
         return self
 
@@ -661,7 +661,7 @@ class JSSet:
     def size(self) -> int:
         return len(self._data)
 
-    def add(self, x: Any) -> "JSSet":
+    def add(self, x: Any) -> JSSet:
         self._data[x] = None
         return self
 
@@ -1220,7 +1220,7 @@ class JSBuffer(bytearray):
         return len(self)
 
     @staticmethod
-    def from_(data: Any, encoding: Any = "utf8") -> "JSBuffer":
+    def from_(data: Any, encoding: Any = "utf8") -> JSBuffer:
         if isinstance(data, str):
             enc = "utf8" if encoding is UNDEFINED else js_str(encoding)
             low = enc.lower().replace("-", "")
@@ -1237,13 +1237,13 @@ class JSBuffer(bytearray):
         raise JSTypeError(f"Unsupported Buffer.from input: {type(data)}")
 
     @staticmethod
-    def alloc(size: int, fill: Any = 0) -> "JSBuffer":
+    def alloc(size: int, fill: Any = 0) -> JSBuffer:
         n = max(0, int(size))
         f = 0 if fill is UNDEFINED else (int(fill) & 0xFF)
         return JSBuffer(bytes([f]) * n)
 
     @staticmethod
-    def concat(items: Any) -> "JSBuffer":
+    def concat(items: Any) -> JSBuffer:
         out = bytearray()
         for item in items:
             out.extend(item)
@@ -1267,11 +1267,11 @@ class JSBuffer(bytearray):
             return base64.urlsafe_b64encode(chunk).decode("ascii").rstrip("=")
         return chunk.decode(_buf_enc(enc), errors="replace")
 
-    def slice(self, start: int = 0, end: Any = UNDEFINED) -> "JSBuffer":
+    def slice(self, start: int = 0, end: Any = UNDEFINED) -> JSBuffer:
         e = len(self) if end is UNDEFINED else int(end)
         return JSBuffer(bytes(self[int(start):e]))
 
-    def subarray(self, start: int = 0, end: Any = UNDEFINED) -> "JSBuffer":
+    def subarray(self, start: int = 0, end: Any = UNDEFINED) -> JSBuffer:
         return self.slice(start, end)
 
     def readUInt32BE(self, offset: int = 0) -> int:
@@ -1317,7 +1317,7 @@ class _JSHash:
         self._hmac = hmac.new(key, digestmod=low) if key is not None else None
         self._h = None if self._hmac is not None else hashlib.new(low)
 
-    def update(self, data: Any, encoding: Any = "utf8") -> "_JSHash":
+    def update(self, data: Any, encoding: Any = "utf8") -> _JSHash:
         raw = JSBuffer.from_(data, encoding) if isinstance(data, str) else bytes(data)
         if self._hmac is not None:
             self._hmac.update(raw)

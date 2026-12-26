@@ -2,14 +2,20 @@
 No implicit build-script execution, dependency fetching, or full-project claim.
 """
 from __future__ import annotations
-import hashlib, re, sys, tempfile
+
+import hashlib
+import re
+import sys
+import tempfile
 from pathlib import Path
-from compiler_pipeline.scalar_ir import host_abi
-import compiler_pipeline.native.semantic_core as s
+
 import adapter_catalogs.c_adapter as c
 import adapter_catalogs.cpp_adapter as cpp
 import adapter_catalogs.rust_adapter as rust
+import compiler_pipeline.native.semantic_core as s
+from compiler_pipeline.scalar_ir import host_abi
 from universal_migrator.io import json_bytes, write_new_directory
+
 ADAPTERS={'c':c,'cpp':cpp,'rust':rust}
 
 

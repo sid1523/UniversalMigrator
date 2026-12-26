@@ -1,6 +1,7 @@
 """Type, scope and definite-assignment validation for the shared semantic IR."""
 from universal_migrator.legacy.frontend import Unsupported
 
+
 class IR:
     def __init__(self,parser):
         self.lang=parser.lang;self.sigs={};self.funcs=[];self.loop_depth=0

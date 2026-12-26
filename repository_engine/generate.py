@@ -2,13 +2,19 @@
 
 import argparse
 import hashlib
-from pathlib import Path, PurePosixPath
 import sys
+from pathlib import Path, PurePosixPath
 
-from universal_migrator.legacy.discover import _discovery_manifest, _module_name, _python_dependencies, _source_root
+from universal_migrator.legacy.discover import (
+    _discovery_manifest,
+    _module_name,
+    _python_dependencies,
+    _source_root,
+)
 from universal_migrator.legacy.frontend import Unsupported
 from universal_migrator.legacy.project import EXT, MODULE_NAME
 from universal_migrator.legacy.workspace import _migrate_workspace
+
 from .engine import analyze
 from .inventory import read_regular
 

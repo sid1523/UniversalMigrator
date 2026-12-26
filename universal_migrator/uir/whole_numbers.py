@@ -163,7 +163,7 @@ def loose_numbers(mod: N.UIRModule) -> dict[int, object]:
     if mod.source_lang != "rust":
         return {}
     return {id(n): n for part in (mod.functions, mod.structs, mod.main_body) for n in walk(part)
-            if isinstance(n, N.Cast) or isinstance(n, N.Decl) and any(ty == N.T_ANY or ty == N.T_I64 and not ty.bits for ty in (n.ty, *n.ty.params))}
+            if isinstance(n, N.Cast) or (isinstance(n, N.Decl) and any(ty == N.T_ANY or (ty == N.T_I64 and not ty.bits) for ty in (n.ty, *n.ty.params)))}
 
 
 class _Kinds:
@@ -299,7 +299,7 @@ def check_whole_numbers(mod: N.UIRModule, target: str, loose: dict[int, object])
         for part in (mod.constants, mod.structs, mod.functions, mod.main_body):
             _rewrite(part, saturate)
 
-    if source == "rust" or source == "python" and target in ("c", "cpp", "java", "csharp", "rust"):
+    if source == "rust" or (source == "python" and target in ("c", "cpp", "java", "csharp", "rust")):
         own = {"cpp": ("+", "*", "-"), "rust": ("+", "*", "-")}.get(target, ()) if source == "python" else ()   # what the emitter checks itself
         for func in [*mod.functions, *(m for s in mod.structs for m in (*s.methods, *s.static_methods)), None]:
             body = func.body if func else mod.main_body

@@ -7,9 +7,20 @@ from typing import Any
 from universal_migrator.graph import dominator_tree
 
 from .lir import (
-    INT_KINDS, _INT_BOUNDS, is_signed_int, is_int_kind, scalar_type, is_handle_type,
-    is_reference_like_type, validate_contract, make_inst, _finalize_lir_module,
-    validate_lir_module, fits_int, apply_int_arith, apply_int_div,
+    _INT_BOUNDS,
+    INT_KINDS,
+    _finalize_lir_module,
+    apply_int_arith,
+    apply_int_div,
+    fits_int,
+    is_handle_type,
+    is_int_kind,
+    is_reference_like_type,
+    is_signed_int,
+    make_inst,
+    scalar_type,
+    validate_contract,
+    validate_lir_module,
 )
 
 

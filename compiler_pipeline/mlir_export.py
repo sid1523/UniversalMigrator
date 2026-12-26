@@ -3,9 +3,11 @@ No proof of equivalence; requires mlir-opt for real verification/conversion.
 """
 import shutil
 import subprocess
+
 import compiler_pipeline.native.semantic_core as core
+from compiler_pipeline.intervals import analyze as analyze_intervals
+from compiler_pipeline.intervals import type_bounds
 from compiler_pipeline.mir import summarize
-from compiler_pipeline.intervals import analyze as analyze_intervals, type_bounds
 
 
 def _eval_bounds(node, var_bounds):

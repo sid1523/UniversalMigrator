@@ -3,18 +3,29 @@ No source execution, imports, implicit dependency resolution or equivalence clai
 outside the documented API contract. Source symbols must be canonically bound.
 """
 from __future__ import annotations
-import argparse, ast, json, re
+
+import argparse
+import ast
+import json
+import re
 from pathlib import Path
-from universal_migrator.legacy.frontend import Unsupported
-from universal_migrator.io import write_new_directory, json_bytes, parse_manifest, source_path, read_bounded_text
+
 from universal_migrator.frameworks.catalog import LIBRARIES, inventory
-from universal_migrator.frameworks.web import WEB, ALL_WEB_SOURCE, lower_web
 from universal_migrator.frameworks.checksums import CRC_APIS, emit_crc
-from universal_migrator.frameworks.extended import native, java, cs, rust
-from universal_migrator.frameworks.versions import PYTHON_WEB_DEPS, VERSIONS
-from universal_migrator.frameworks.registry import EXTRA, EMITTERS, operation_index
 from universal_migrator.frameworks.dynamic_web import lower_dynamic
+from universal_migrator.frameworks.extended import cs, java, native, rust
 from universal_migrator.frameworks.functions import lower_function
+from universal_migrator.frameworks.registry import EMITTERS, EXTRA, operation_index
+from universal_migrator.frameworks.versions import PYTHON_WEB_DEPS, VERSIONS
+from universal_migrator.frameworks.web import ALL_WEB_SOURCE, WEB, lower_web
+from universal_migrator.io import (
+    json_bytes,
+    parse_manifest,
+    read_bounded_text,
+    source_path,
+    write_new_directory,
+)
+from universal_migrator.legacy.frontend import Unsupported
 
 # A fragment is an expression with a single pre-bound `value` (or `values`).
 JSON_APIS = {

@@ -23,7 +23,8 @@ from compiler_pipeline.lir import (
     validate_lir_function,
     validate_lir_module,
 )
-from compiler_pipeline.points_to import UNKNOWN, solve as solve_points_to
+from compiler_pipeline.points_to import UNKNOWN
+from compiler_pipeline.points_to import solve as solve_points_to
 
 MEMORY_EQUIV_SCHEMA = 'umig-memory-equivalence-v1'
 MEMORY_EQUIV_VERSION = 1
@@ -929,7 +930,7 @@ def _verify_function_memory(
         if not s_trace:
             continue
         tsite = smap.get(ssite)
-        if tsite is None or tsite not in tgt_mem['regions'] and not tsite.startswith('call_ret:'):
+        if tsite is None or (tsite not in tgt_mem['regions'] and not tsite.startswith('call_ret:')):
             flag('object_mutation', 'DROPPED_MUTATION_SITE',
                  f'observable mutation trace {s_trace} on {ssite!r} missing in target')
             continue
@@ -1049,7 +1050,7 @@ def verify_memory_equivalence(
                     re.search(r':(list|dict|list_copy|slice|struct_\w+)_\d+$', v['detail']) for d in _DIMENSIONS for v in res['dimensions'][d]['violations'] if v['code'] == 'LIVE_ALLOCATION_AT_EXIT'):
                 # A list, map or record is a value in what is written: C++ and Rust destroy it, and what the C runtime makes for it lives until the program ends.
                 found = set()
-            if res['status'] == 'MISMATCH' and (not found or fname in once and found == {'LIVE_ALLOCATION_AT_EXIT'}):
+            if res['status'] == 'MISMATCH' and (not found or (fname in once and found == {'LIVE_ALLOCATION_AT_EXIT'})):
                 # Otherwise the process ends here, which gives the memory back.
                 statuses.discard('MISMATCH')
                 statuses.add('EQUIVALENT')

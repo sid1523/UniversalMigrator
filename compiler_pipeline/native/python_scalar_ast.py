@@ -5,7 +5,6 @@ import symtable
 
 from universal_migrator.legacy.frontend import Unsupported
 
-
 OPERATORS = {ast.Add:'add',ast.Sub:'sub',ast.Mult:'mul',ast.FloorDiv:'div',ast.Mod:'mod'}
 COMPARISONS = {ast.Eq:'==',ast.NotEq:'!=',ast.Lt:'<',ast.LtE:'<=',ast.Gt:'>',ast.GtE:'>='}
 RESERVED = set('print int long i64 int64_t fn static true false mut let public void System printf println std __name__'.split())

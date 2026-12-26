@@ -1,11 +1,13 @@
 """Read-only inventory, build graph and migration plan CLI."""
 import argparse
-from importlib import import_module
 import json
-from pathlib import Path
-import sys
 import sqlite3
+import sys
+from importlib import import_module
+from pathlib import Path
+
 from universal_migrator.io import json_bytes, write_new_directory
+
 from .engine import analyze, report
 from .inventory import Limits, read_manifest
 
@@ -57,7 +59,7 @@ def main(argv=None):
                 from .cmake_evidence import attach as attach_cmake
                 for index in a.cmake_reply: attach_cmake(graph,a.root,index)
             if a.cargo_metadata or a.nuget_assets or a.msbuild_items:
-                from .evaluated import cargo, nuget, msbuild, connect_msbuild, load
+                from .evaluated import cargo, connect_msbuild, load, msbuild, nuget
                 for path in a.cargo_metadata: cargo(graph,a.root,load(path))
                 for path in a.nuget_assets: nuget(graph,a.root,load(path))
                 for path in a.msbuild_items: msbuild(graph,a.root,load(path))
@@ -95,6 +97,7 @@ def main(argv=None):
 
 def handoff_main(argv):
     from universal_migrator.io import write_new_file
+
     from .handoff import native_flow_manifest
     from .impact import restore
     p=argparse.ArgumentParser(prog='migrator.py repository handoff')
@@ -129,9 +132,11 @@ def auto_handoff_main(argv):
 
 
 def java_collect_main(argv):
-    from .java_evidence import collect
-    from universal_migrator.io import write_new_file
     import subprocess
+
+    from universal_migrator.io import write_new_file
+
+    from .java_evidence import collect
     p=argparse.ArgumentParser(prog='migrator.py repository java-collect')
     p.add_argument('root',type=Path); p.add_argument('output',type=Path); p.add_argument('files',nargs='+'); p.add_argument('--trusted',action='store_true'); p.add_argument('--timeout',type=int,default=30)
     a=p.parse_args(argv)
@@ -144,9 +149,11 @@ def java_collect_main(argv):
 
 
 def ninja_collect_main(argv):
-    from .ninja_evidence import collect
-    from universal_migrator.io import write_new_file
     import subprocess
+
+    from universal_migrator.io import write_new_file
+
+    from .ninja_evidence import collect
     p=argparse.ArgumentParser(prog='migrator.py repository ninja-collect')
     p.add_argument('root',type=Path); p.add_argument('build_dir',type=Path); p.add_argument('output',type=Path); p.add_argument('targets',nargs='+'); p.add_argument('--trusted',action='store_true'); p.add_argument('--timeout',type=int,default=15)
     a=p.parse_args(argv)

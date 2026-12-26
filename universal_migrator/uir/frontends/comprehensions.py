@@ -20,7 +20,7 @@ def _quiet(node: ast.AST, inside: ast.AST) -> bool:
         return False
     if isinstance(node, ast.Call):
         name = node.func.id in _PURE if isinstance(node.func, ast.Name) else isinstance(node.func, ast.Attribute) and (
-            node.func.attr in _PURE_METHODS or isinstance(node.func.value, ast.Name) and node.func.value.id.startswith("_um_made"))   # a list made here
+            node.func.attr in _PURE_METHODS or (isinstance(node.func.value, ast.Name) and node.func.value.id.startswith("_um_made")))   # a list made here
         if not name:
             return False
     return all(_quiet(child, inside) for child in ast.iter_child_nodes(node))
@@ -42,7 +42,7 @@ def _by_key(node: ast.AST) -> tuple[str, ast.expr, bool] | None:
     given = {k.arg: k.value for k in node.keywords}
     back = given.pop("reverse", None)
     key = given.pop("key", None)
-    if given or back is not None and not (node.func.id == "sorted" and isinstance(back, ast.Constant) and isinstance(back.value, bool)):
+    if given or (back is not None and not (node.func.id == "sorted" and isinstance(back, ast.Constant) and isinstance(back.value, bool))):
         return None
     if key is None:
         return "_um_x", ast.Name("_um_x", ast.Load()), bool(back and back.value)
@@ -66,7 +66,7 @@ class _Loops:
             return node.func.id if node.func.id in _TAKES_ALL | {"any", "all"} else None
         if isinstance(node.func, ast.Attribute) and node.func.attr == "join":
             first = node.args[0].generators[0]
-            plain = isinstance(first.iter, ast.Call) and isinstance(first.iter.func, ast.Name) and first.iter.func.id == "groupby" or (
+            plain = (isinstance(first.iter, ast.Call) and isinstance(first.iter.func, ast.Name) and first.iter.func.id == "groupby") or (
                 len(first.ifs) == 1 and isinstance(first.ifs[0], ast.Compare) and isinstance(first.ifs[0].ops[0], ast.NotIn))   # the reader knows these two
             return None if plain else "join"
         return None

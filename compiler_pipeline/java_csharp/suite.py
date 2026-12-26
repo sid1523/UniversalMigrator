@@ -1,13 +1,13 @@
 """Find JUnit 5 tests in Java sources and write a plain runner that works on the JVM and as C#."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from collections import Counter
-from pathlib import Path
 import re
 import subprocess
 import threading
 import time
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
 
 JUNIT = Path(__file__).resolve().parent / "junit"
 _NOISE = re.compile(r'"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])+\'|/\*.*?\*/|//[^\n]*', re.S)
@@ -18,7 +18,7 @@ _MARKS = {"Test": "test", "ParameterizedTest": "test", "BeforeEach": "before", "
 
 @dataclass
 class _Method:
-    owner: "_Class"
+    owner: _Class
     name: str
     kind: str
     parameters: list[str]
@@ -37,7 +37,7 @@ class _Class:
     disabled: bool
     imports: list[str]
     generic: str = ""
-    outer: "_Class | None" = None
+    outer: _Class | None = None
     runs: bool = True
     defaults: dict[str, str] = field(default_factory=dict)
     methods: list[_Method] = field(default_factory=list)
@@ -96,7 +96,7 @@ def _classes(path: Path, constants=None) -> list[_Class]:
         start = max(plain.rfind(x, 0, match.start()) for x in ";{}") + 1
         head, notes = plain[start:match.start()], text[start:match.start()]
         item = _Class(package.group(1) if package else "", match.group(2), match.group(4), "abstract" in match.group(1), "@Disabled" in head, imports, match.group(3) or "",
-                      around[-1][0] if around else None, not around or "@Nested" in head and around[-1][0].runs, _defaults(notes) if "@Default" in head else {})
+                      around[-1][0] if around else None, not around or ("@Nested" in head and around[-1][0].runs), _defaults(notes) if "@Default" in head else {})
         spans.append((item, end))
         for m in _METHOD.finditer(plain, match.end(), end):
             if plain.count("{", match.end(), m.start()) != plain.count("}", match.end(), m.start()):
@@ -318,6 +318,7 @@ def _watched(command, directory, stall) -> tuple[int | None, str, str, float]:
     The last value is the longest time it printed nothing.
     """
     from repository_engine.trusted_tools import OutputLimitExceeded, stream
+
     from . import JavaCSharpError
 
     buffers = [bytearray(), bytearray()]

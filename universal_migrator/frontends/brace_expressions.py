@@ -1,5 +1,7 @@
 """Expressions in the portable brace-language grammar."""
-import math, re
+import math
+import re
+
 from .brace_grammar import OPS
 from .brace_lexer import java_text
 
@@ -8,7 +10,7 @@ _EXACT_BINARY_OPS = {'addExact': '+', 'subtractExact': '-', 'multiplyExact': '*'
 
 
 def native_integer(self, token):
-    if len(token)>19 or int(token)>=(1<<63) or len(token)>1 and token.startswith('0'):
+    if len(token)>19 or int(token)>=(1<<63) or (len(token)>1 and token.startswith('0')):
         self.err('integer outside syntax/domain')
     if self.lang=='java':
         if self.take('L'):

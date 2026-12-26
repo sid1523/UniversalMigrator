@@ -1,13 +1,14 @@
 """Fixed-width scalar IR, validation and reference evaluation."""
 from __future__ import annotations
-from ctypes import c_long, c_void_p, sizeof
-from dataclasses import dataclass, fields as dc_fields
-from enum import Enum
-from functools import lru_cache
+
 import hashlib
 import json
 import re
-
+from ctypes import c_long, c_void_p, sizeof
+from dataclasses import dataclass
+from dataclasses import fields as dc_fields
+from enum import Enum
+from functools import lru_cache
 
 IR_VERSION = '3.0'
 

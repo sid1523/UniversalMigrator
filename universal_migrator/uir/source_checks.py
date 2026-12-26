@@ -107,7 +107,7 @@ def settle_source_checks(mod: N.UIRModule, target: str) -> None:
             if len(e.args) != 1:
                 raise ValueError(f"{_FAIL}rounding to a number of digits")
             how = "up" if e.name == "round_up" or source in _ECMA else "even" if source == "csharp" else "away"
-            if how == "away" and target in ("c", "cpp", "rust") or how == "up" and source in _ECMA and target in _ECMA:
+            if (how == "away" and target in ("c", "cpp", "rust")) or (how == "up" and source in _ECMA and target in _ECMA):
                 return e
             return call(f"_um_round_{how}", [wide(of, N.T_F64)], N.T_F64)
         if source in ("java", "csharp") and e.name.startswith("char_") and of.ty.is_int and span(of, {})[1] > 127:

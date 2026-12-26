@@ -282,7 +282,7 @@ def settle_python_rules(mod: N.UIRModule, target: str) -> None:
 
     def byte(e):
         least, most = span(e, {})
-        if 0 <= least and most <= 255 or not e.ty.is_int:
+        if (0 <= least and most <= 255) or not e.ty.is_int:
             return e
         if (known := _whole(e)) is not None:
             raise ValueError(f"{_FAIL}the byte {known}, which Python refuses")
@@ -348,7 +348,7 @@ def settle_python_rules(mod: N.UIRModule, target: str) -> None:
             return e if least <= (ends := span(args[0], {}))[0] and ends[1] <= most else call("_um_chr", [args[0], number(least), number(most)], N.T_STR)
         if n == "ord" and args[0].ty == N.T_STR and target in ("c", "java", "csharp", "rust"):
             of = args[0]
-            one = isinstance(of, N.Lit) and len(of.value) == 1 or isinstance(of, N.Index) or isinstance(of, N.Intrinsic) and of.name == "str_char_at"
+            one = (isinstance(of, N.Lit) and len(of.value) == 1) or isinstance(of, N.Index) or (isinstance(of, N.Intrinsic) and of.name == "str_char_at")
             return e if one else N.Intrinsic("ord", [call("_um_one", [of], N.T_STR)], N.T_I64)
         if n == "bytes_to_str" and args[0].ty == N.T_BYTES:
             return N.Intrinsic(n, [call("_um_utf8", [args[0], number(1 if target == "c" else 0)], N.T_BYTES)], N.T_STR)
@@ -396,7 +396,7 @@ def settle_python_rules(mod: N.UIRModule, target: str) -> None:
             if isinstance(st, N.ExprStmt) and isinstance(st.expr, N.Intrinsic) and st.expr.name == "py_unpack":
                 of, wanted, more = st.expr.args
                 if same or of.ty.kind in ("any", "tuple"):
-                    if of.ty.kind == "tuple" and of.ty.params and (len(of.ty.params) < wanted.value or len(of.ty.params) > wanted.value and not more.value):
+                    if of.ty.kind == "tuple" and of.ty.params and (len(of.ty.params) < wanted.value or (len(of.ty.params) > wanted.value and not more.value)):
                         raise ValueError(f"{_FAIL}{len(of.ty.params)} values unpacked into {wanted.value} names")
                     continue
                 if (count := size(of)) is None:

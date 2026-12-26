@@ -6,8 +6,18 @@ from dataclasses import fields, replace
 from typing import Any
 
 from universal_migrator.uir.nodes import (
-    Call, Decl, ForEach, ForRange, MethodCall, NewStruct, StaticCall, TryCatch,
-    UIRModule, UIRStruct, UIRType, Var,
+    Call,
+    Decl,
+    ForEach,
+    ForRange,
+    MethodCall,
+    NewStruct,
+    StaticCall,
+    TryCatch,
+    UIRModule,
+    UIRStruct,
+    UIRType,
+    Var,
 )
 
 _DC_FIELDS: dict[type, tuple[str, ...]] = {}

@@ -7,16 +7,16 @@ classes, enums, generics, and async/await before emitting Python 3.12+.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from compiler_pipeline.routes.conformance import compare_outputs
 from compiler_pipeline.routes.contract import RouteError, build_report, publish_outputs
+from compiler_pipeline.routes.node_toolchain import find_node_and_typescript
 from universal_migrator.uir.artifacts import check_path
-from universal_migrator.uir.frontends.ecma import typescript_path
 
 HERE = Path(__file__).resolve().parent
 COMPILER_CJS = HERE / "ts_compiler.cjs"
@@ -42,14 +42,7 @@ def _ts_files(paths) -> list[Path]:
 
 
 def _resolve_node_and_ts() -> tuple[str, str]:
-    node = shutil.which("node")
-    if not node:
-        raise RouteError("Node.js is required for ts-python (node is not on PATH)")
-    try:
-        ts_js = str(typescript_path())
-    except ValueError as exc:
-        raise RouteError(f"TypeScript compiler API not found: {exc}") from exc
-    return node, ts_js
+    return find_node_and_typescript()
 
 
 def _run_node_baseline(node: str, ts_js: str, entry: Path, work: Path, timeout: int) -> subprocess.CompletedProcess[bytes]:

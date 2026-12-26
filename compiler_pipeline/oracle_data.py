@@ -6,8 +6,8 @@ expected output always comes from running the source program itself.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
 import random
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Iterator
 
 SOURCES = ("python", "cpp", "java", "rust", "csharp", "javascript", "typescript")

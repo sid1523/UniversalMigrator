@@ -8,16 +8,63 @@ from universal_migrator.graph import cyclic_components
 from universal_migrator.uir.closure import local_names, rewrite_children, walk_ir
 from universal_migrator.uir.library import meaning
 from universal_migrator.uir.math_ops import SHARED_MATH
-from universal_migrator.uir.source_rules import is_count
 from universal_migrator.uir.nodes import (
-    Assign, AugAssign, Binary, Call, Cast, Decl, DictLit,
-    DoWhile, ExprStmt, FieldAccess, ForEach, ForRange, If, Index, Intrinsic,
-    ListLit, Lit, MethodCall, NewStruct, Print, Return, Slice, StaticCall,
-    Switch, T_ANY, T_BOOL, T_BYTES, T_F64, T_I32, T_I64, T_STR,
-    T_U8, T_U16, T_U32, T_U64, T_VOID, Ternary, Throw, TryCatch, TupleLit,
-    UIRExpr, UIRFunc, UIRModule, UIRParam, UIRStmt, UIRStruct, UIRType,
-    Unary, Var, While, t_dict, t_list, t_struct, t_tuple,
+    T_ANY,
+    T_BOOL,
+    T_BYTES,
+    T_F64,
+    T_I32,
+    T_I64,
+    T_STR,
+    T_U8,
+    T_U16,
+    T_U32,
+    T_U64,
+    T_VOID,
+    Assign,
+    AugAssign,
+    Binary,
+    Call,
+    Cast,
+    Decl,
+    DictLit,
+    DoWhile,
+    ExprStmt,
+    FieldAccess,
+    ForEach,
+    ForRange,
+    If,
+    Index,
+    Intrinsic,
+    ListLit,
+    Lit,
+    MethodCall,
+    NewStruct,
+    Print,
+    Return,
+    Slice,
+    StaticCall,
+    Switch,
+    Ternary,
+    Throw,
+    TryCatch,
+    TupleLit,
+    UIRExpr,
+    UIRFunc,
+    UIRModule,
+    UIRParam,
+    UIRStmt,
+    UIRStruct,
+    UIRType,
+    Unary,
+    Var,
+    While,
+    t_dict,
+    t_list,
+    t_struct,
+    t_tuple,
 )
+from universal_migrator.uir.source_rules import is_count
 
 INTRINSIC_RETURN_TYPES: dict[str, UIRType] = {
     # Bitwise / wrapping
@@ -404,7 +451,7 @@ class TypeInferencer:
                 param = jobs[j][0].params[k]
                 types = {arg.ty for caller, arg in inputs[j, k]
                          if arg.ty != T_ANY or caller not in groups.get(j, ())}
-                if T_ANY in types or self.untyped and any(map(_partial, types)):
+                if T_ANY in types or (self.untyped and any(map(_partial, types))):
                     continue
                 if not types:
                     continue

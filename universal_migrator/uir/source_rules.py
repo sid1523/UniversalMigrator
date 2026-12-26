@@ -5,7 +5,7 @@ import copy
 from dataclasses import fields, is_dataclass
 
 import universal_migrator.uir.nodes as N
-from universal_migrator.uir.closed import method_params, _rewrite, walk
+from universal_migrator.uir.closed import _rewrite, method_params, walk
 
 
 def sign_extend(value, bits: int):
@@ -65,7 +65,7 @@ def settle_scopes(mod: N.UIRModule) -> dict[str, str]:
 
             def declare(name: str, ty: N.UIRType, init=None) -> str:
                 ty = init.ty if ty == N.T_ANY and init is not None else ty
-                clash = name in seen and (rust or name not in own) or name in typed and (typed[name] != ty or ty == N.T_ANY)
+                clash = (name in seen and (rust or name not in own)) or (name in typed and (typed[name] != ty or ty == N.T_ANY))
                 typed.setdefault(name, ty)
                 seen.add(name)
                 own.add(name)
@@ -169,7 +169,7 @@ def reject_identity(mod: N.UIRModule, target: str) -> None:
 
     for part in (mod.constants, mod.structs, mod.functions, mod.main_body):
         for n in walk(part):
-            if isinstance(n, N.Binary) and n.op in ("==", "!=") and not (isinstance(n.left, N.Var) and "_um_kind_" in n.left.name) and (n.left.ty == N.T_STR == n.right.ty or boxed(n.left) and boxed(n.right)):
+            if isinstance(n, N.Binary) and n.op in ("==", "!=") and not (isinstance(n.left, N.Var) and "_um_kind_" in n.left.name) and (n.left.ty == N.T_STR == n.right.ty or (boxed(n.left) and boxed(n.right))):
                 raise ValueError(f"source uses constructs this engine does not model: {n.op} between two objects, which asks whether they are the same one; use equals")
 
 
@@ -180,7 +180,7 @@ _COUNTED = {"length", "size", "indexOf", "lastIndexOf", "compareTo", "Length", "
 
 
 def _int_there(e) -> bool:
-    return is_count(e) or isinstance(e, N.MethodCall) and e.method == "charAt" and e.receiver.ty == N.T_STR
+    return is_count(e) or (isinstance(e, N.MethodCall) and e.method == "charAt" and e.receiver.ty == N.T_STR)
 
 
 def is_count(e) -> bool:
@@ -204,8 +204,8 @@ def settle_counts(mod: N.UIRModule) -> None:
     def small(e) -> bool:
         """Between -2^31 and 2^31 for every length that there is."""
         if isinstance(e, N.Binary):
-            return (e.op == "-" and small(e.left) and small(e.right) and not isinstance(e.right, N.Binary) and not isinstance(e.left, N.Binary)
-                    or e.op in ("+", "-", "/") and small(e.left) and isinstance(e.right, N.Lit) and 0 < e.right.value <= 4096)
+            return ((e.op == "-" and small(e.left) and small(e.right) and not isinstance(e.right, N.Binary) and not isinstance(e.left, N.Binary))
+                    or (e.op in ("+", "-", "/") and small(e.left) and isinstance(e.right, N.Lit) and 0 < e.right.value <= 4096))
         return is_count(e) and not isinstance(e, (N.Ternary, N.Unary))
 
     def cut(e):
@@ -243,7 +243,7 @@ def settle_floats(mod: N.UIRModule) -> None:
         if isinstance(e, N.Binary) and e.op not in ("&&", "||"):
             if N.T_F64 in (e.left.ty, e.right.ty):
                 e.left, e.right = to(e.left, N.T_F64), to(e.right, N.T_F64)
-            elif e.left.ty.kind in small and e.op in ("<<", ">>") or e.left.ty.kind in small and e.right.ty.kind in small and e.op not in _COMPARE:
+            elif (e.left.ty.kind in small and e.op in ("<<", ">>")) or (e.left.ty.kind in small and e.right.ty.kind in small and e.op not in _COMPARE):
                 e.ty = N.T_I32
         elif isinstance(e, N.Ternary) and N.T_F64 in (e.then_expr.ty, e.else_expr.ty):
             e.then_expr, e.else_expr = to(e.then_expr, N.T_F64), to(e.else_expr, N.T_F64)
@@ -281,7 +281,7 @@ def settle_floats(mod: N.UIRModule) -> None:
 
 def usual_conversions(mod: N.UIRModule, target: str) -> None:
     """C computes unsigned numbers modulo 2^32 or 2^64, and turns a signed operand beside one into it."""
-    if target in ("c", "cpp", "javascript", "typescript") or target == "java" and mod.source_lang == "csharp":
+    if target in ("c", "cpp", "javascript", "typescript") or (target == "java" and mod.source_lang == "csharp"):
         _shift_counts(mod)
     if mod.source_lang == "csharp":
         _csharp_conversions(mod)
@@ -296,10 +296,10 @@ def usual_conversions(mod: N.UIRModule, target: str) -> None:
 
     def known(e) -> bool:
         """Certainly not below zero."""
-        return isinstance(e, N.Lit) and isinstance(e.value, (int, bool)) and e.value >= 0 or e.ty.kind in ("u8", "u16", "u32", "u64", "bool") or length(e) or isinstance(e, N.Var) and e.name in counters
+        return (isinstance(e, N.Lit) and isinstance(e.value, (int, bool)) and e.value >= 0) or e.ty.kind in ("u8", "u16", "u32", "u64", "bool") or length(e) or (isinstance(e, N.Var) and e.name in counters)
 
     def length(e) -> bool:
-        return isinstance(e, N.Intrinsic) and e.name in _LENGTHS or isinstance(e, N.Call) and e.callee in ("strlen", "std::size") or isinstance(e, N.MethodCall) and e.method in ("size", "length") and not e.args
+        return (isinstance(e, N.Intrinsic) and e.name in _LENGTHS) or (isinstance(e, N.Call) and e.callee in ("strlen", "std::size")) or (isinstance(e, N.MethodCall) and e.method in ("size", "length") and not e.args)
 
     def kind(e) -> str:
         """The type C gives an expression."""
@@ -334,7 +334,7 @@ def usual_conversions(mod: N.UIRModule, target: str) -> None:
     def to(e, ty: N.UIRType):
         if isinstance(e, N.Lit) and type(e.value) is int:
             return N.Lit(ty, e.value % (2**32 if ty == N.T_U32 else 2**64))
-        return e if e.ty == ty or known(e) and kind(e) in ("i32", "u8", "u16", "u32", ty.kind) else N.Cast(e, ty)
+        return e if e.ty == ty or (known(e) and kind(e) in ("i32", "u8", "u16", "u32", ty.kind)) else N.Cast(e, ty)
 
     def fit(e, ty: N.UIRType):
         """An initial value, argument or result becomes the type it is given to."""
@@ -346,13 +346,13 @@ def usual_conversions(mod: N.UIRModule, target: str) -> None:
             value = e.value if isinstance(e, N.Lit) and type(e.value) is int else None
             if value is not None:
                 return N.Lit(ty, (value + 2**(ty.bits - 1)) % 2**ty.bits - 2**(ty.bits - 1))
-            fits = 0 < e.ty.bits <= ty.bits and not isinstance(e, N.Cast) or e.ty.kind == "u8" and ty.bits == 16 or isinstance(e, N.Intrinsic) and e.name.startswith("c_str") or isinstance(e, N.Binary) and e.op in _COMPARE
+            fits = (0 < e.ty.bits <= ty.bits and not isinstance(e, N.Cast)) or (e.ty.kind == "u8" and ty.bits == 16) or (isinstance(e, N.Intrinsic) and e.name.startswith("c_str")) or (isinstance(e, N.Binary) and e.op in _COMPARE)
             return e if fits or e.ty == N.T_CHAR else sign_extend(N.Cast(e, N.T_I32) if e.ty.kind in ("u32", "u64", "i64") else e, ty.bits)
         (signed, bits), (s, b) = holds[ty.kind], holds[kind(e)]
         if isinstance(e, N.Lit) and type(e.value) is int and ty.kind != "bool":
             value = e.value % 2**(bits + signed)
             return e if value == e.value else N.Lit(ty, value - 2**(bits + 1) if signed and value >= 2**bits else value)
-        if isinstance(e, N.Lit) or b <= bits and (s <= signed or known(e)) and (s == signed or b < bits or known(e)) or length(e) and bits > 30 or ty.kind == "bool":
+        if isinstance(e, N.Lit) or (b <= bits and (s <= signed or known(e)) and (s == signed or b < bits or known(e))) or (length(e) and bits > 30) or ty.kind == "bool":
             return e
         return N.Cast(e, ty)
 
@@ -373,7 +373,7 @@ def usual_conversions(mod: N.UIRModule, target: str) -> None:
             if ty == N.T_U64 and e.op == "-":
                 e.operand = N.Cast(e.operand, N.T_I64)
             return N.Cast(e, ty)
-        if not isinstance(e, N.Binary) or not e.left.ty.is_int and e.left.ty != N.T_BOOL or not e.right.ty.is_int and e.right.ty != N.T_BOOL:
+        if not isinstance(e, N.Binary) or (not e.left.ty.is_int and e.left.ty != N.T_BOOL) or (not e.right.ty.is_int and e.right.ty != N.T_BOOL):
             return e
         width = promoted(e.left) if e.op in ("<<", ">>") else common(promoted(e.left), promoted(e.right))
         if width not in ("u32", "u64"):
@@ -466,7 +466,7 @@ def reject_null_text(mod: N.UIRModule, target: str) -> None:
         return
 
     def empty(e) -> bool:
-        return isinstance(e, N.Lit) and e.value is None or isinstance(e, N.Ternary) and (empty(e.then_expr) or empty(e.else_expr))
+        return (isinstance(e, N.Lit) and e.value is None) or (isinstance(e, N.Ternary) and (empty(e.then_expr) or empty(e.else_expr)))
 
     names, calls = set(), {f.name for f in mod.functions if any(isinstance(n, N.Return) and n.value is not None and empty(n.value) for n in walk(f.body))}
     parts = [n for part in (mod.structs, mod.functions, mod.main_body) for n in walk(part)]
@@ -477,7 +477,7 @@ def reject_null_text(mod: N.UIRModule, target: str) -> None:
             names.add(n.target.name if isinstance(n.target, N.Var) else getattr(n.target, "field_name", ""))
 
     def may_be(e) -> bool:
-        return isinstance(e, N.Var) and e.name in names or isinstance(e, N.FieldAccess) and e.field_name in names or isinstance(e, N.Call) and e.callee in calls
+        return (isinstance(e, N.Var) and e.name in names) or (isinstance(e, N.FieldAccess) and e.field_name in names) or (isinstance(e, N.Call) and e.callee in calls)
 
     for n in parts:
         if isinstance(n, N.Binary) and n.op == "+" and n.ty == N.T_STR and (may_be(n.left) or may_be(n.right)):
@@ -513,7 +513,7 @@ def _plain(e) -> bool:
         return _plain(e.receiver)
     if isinstance(e, N.Index):
         return _plain(e.receiver) and _plain(e.index)
-    return isinstance(e, (N.Var, N.Lit)) or isinstance(e, N.Binary) and _plain(e.left) and _plain(e.right)
+    return isinstance(e, (N.Var, N.Lit)) or (isinstance(e, N.Binary) and _plain(e.left) and _plain(e.right))
 
 
 def _each_statement(body: list, change) -> list:
@@ -533,7 +533,7 @@ def _counters(func, body: list, takes: dict[str, list]) -> set[str]:
     good: dict[str, bool] = {}
 
     def rises(name: str, v) -> bool:
-        return isinstance(v, N.Lit) and type(v.value) is int and v.value >= 0 or isinstance(v, N.Binary) and v.op == "+" and isinstance(v.left, N.Var) and v.left.name == name and isinstance(v.right, N.Lit) and type(v.right.value) is int and v.right.value >= 0
+        return (isinstance(v, N.Lit) and type(v.value) is int and v.value >= 0) or (isinstance(v, N.Binary) and v.op == "+" and isinstance(v.left, N.Var) and v.left.name == name and isinstance(v.right, N.Lit) and type(v.right.value) is int and v.right.value >= 0)
 
     for p in func.params if func else ():
         good[p.name] = False
@@ -548,7 +548,7 @@ def _counters(func, body: list, takes: dict[str, list]) -> set[str]:
             good[n.target.name] = good.get(n.target.name, True) and rises(n.target.name, n.value)
         elif isinstance(n, N.AugAssign) and isinstance(n.target, N.Var):
             good[n.target.name] = good.get(n.target.name, True) and n.op.rstrip("=") == "+" and rises("", n.value)
-        elif isinstance(n, N.Intrinsic) and n.name in ("post_dec", "pre_dec", "address_of", "addr_of", "ref") or isinstance(n, N.Unary) and n.op == "&":
+        elif (isinstance(n, N.Intrinsic) and n.name in ("post_dec", "pre_dec", "address_of", "addr_of", "ref")) or (isinstance(n, N.Unary) and n.op == "&"):
             for v in walk(n):
                 if isinstance(v, N.Var):
                     good[v.name] = False

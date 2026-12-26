@@ -1,8 +1,8 @@
 """Reconstruct structured module/statement/expression trees purely from umig-lir-v1 JSON dicts."""
 from __future__ import annotations
 
-from copy import deepcopy
 import re
+from copy import deepcopy
 from dataclasses import fields
 from itertools import count
 from typing import Any
@@ -447,8 +447,8 @@ def _reconstruct_function(
             elif inst['op'] not in _NOOP_OPS and inst['op'] not in ('overflow_check', 'bounds_check', 'const', 'binop', 'cmp', 'unary', 'cast', 'load', 'copy', 'intrinsic', 'store', 'mutate_container', 'select', 'alloc'):
                 quiet = False
         if not quiet and any(
-                inst['op'] in ('store', 'mutate_container') and inst['args'][0] == iid
-                or inst['op'] == 'call' and any(i < len(inst['args']) and inst['args'][i] == iid for i in (changing or {}).get(inst['attrs'].get('callee', ''), ()))
+                (inst['op'] in ('store', 'mutate_container') and inst['args'][0] == iid)
+                or (inst['op'] == 'call' and any(i < len(inst['args']) and inst['args'][i] == iid for i in (changing or {}).get(inst['attrs'].get('callee', ''), ())))
                 for b in blocks.values() for inst in b['instructions']):
             raise ValueError(f"source uses constructs this engine does not model: a value inside another one that is changed while something else runs, which {target} would copy")
         return quiet
@@ -855,9 +855,9 @@ def _reconstruct_function(
                 try_body = _walk(try_b, join_b, loop_ctx, set(visited))
                 catch_body = _walk(catch_b, join_b, loop_ctx, set(visited))
                 marks = {catch_var, (catch_type or "")[3:]} if (catch_type or "").startswith("um:") else {catch_var}
-                while catch_body and (isinstance(first := catch_body[0], ir.Decl) and first.name in marks and isinstance(first.init, ir.Lit) and first.init.value == (catch_type or "Exception")
-                                      or isinstance(first, ir.Assign) and isinstance(first.target, ir.Var) and first.target.name in marks
-                                      and isinstance(first.value, ir.Lit) and first.value.value == (catch_type or "Exception")):
+                while catch_body and ((isinstance(first := catch_body[0], ir.Decl) and first.name in marks and isinstance(first.init, ir.Lit) and first.init.value == (catch_type or "Exception"))
+                                      or (isinstance(first, ir.Assign) and isinstance(first.target, ir.Var) and first.target.name in marks
+                                      and isinstance(first.value, ir.Lit) and first.value.value == (catch_type or "Exception"))):
                     marks.discard(first.name if isinstance(first, ir.Decl) else first.target.name)
                     catch_body = catch_body[1:]   # it only stood for what the handler receives
                 out.append(ir.TryCatch(try_body, catch_var, catch_type, catch_body, []))
@@ -911,7 +911,7 @@ def _reconstruct_function(
     # Drop trailing bare `return` from void functions (keeps emitted code idiomatic)
     ret_ty = _lir_type_to_uir(fn['return_type'])
     # and what follows a loop without an end, where there is nothing to return
-    if (is_main or ret_ty == ir.T_VOID or len(body) > 1 and isinstance(body[-2], ir.While) and isinstance(body[-2].cond, ir.Lit)) and body and isinstance(body[-1], ir.Return) and body[-1].value is None:
+    if (is_main or ret_ty == ir.T_VOID or (len(body) > 1 and isinstance(body[-2], ir.While) and isinstance(body[-2].cond, ir.Lit))) and body and isinstance(body[-1], ir.Return) and body[-1].value is None:
         body = body[:-1]
 
     ufn = ir.UIRFunc(

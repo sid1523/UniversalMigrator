@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import argparse
 import codecs
-from collections import Counter
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+from collections import Counter
+from pathlib import Path
 
 from . import JavaCSharpError, _compile_java, build, compare, csc, migrate, toolchain
 from .generate import batch

@@ -1,9 +1,8 @@
 """Typed compiler prerequisites for native library rule selection."""
-from dataclasses import dataclass
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
-
 
 _VALID_OPERATIONS = frozenset((
     'review', 'identity_hint', 'constant_abs', 'constant_popcount',

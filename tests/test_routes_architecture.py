@@ -99,6 +99,22 @@ class RoutesArchitectureTests(unittest.TestCase):
             self.assertTrue(jplan["steps"])
             self.assertIn("umig java-python", jplan["steps"][0]["suggested_route"])
 
+    def test_shared_toolchains_stay_consistent(self):
+        from compiler_pipeline import java_csharp
+        from compiler_pipeline.routes import node_toolchain, roslyn_toolchain
+        from universal_migrator.uir.frontends import ecma
+
+        self.assertEqual(java_csharp.csc(), roslyn_toolchain.find_csc())
+        self.assertTrue(callable(roslyn_toolchain.find_roslyn_dir))
+        self.assertTrue(callable(roslyn_toolchain.compile_roslyn_exe))
+        self.assertTrue(callable(node_toolchain.find_node_and_typescript))
+        try:
+            ts_a = node_toolchain.find_typescript()
+            ts_b = ecma.typescript_path()
+            self.assertEqual(ts_a, ts_b)
+        except ValueError:
+            pass
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -303,7 +303,7 @@ class _Python:
 
     def _map(self, what: str, of: Any, args: list, ty: N.UIRType | None = None):
         kinds = [p.kind for p in of.ty.params]
-        if len(kinds) != 2 or not all(k in _NAMES for k in kinds) or args[0].ty != of.ty.params[0] or len(args) > 1 and args[1].ty != of.ty.params[1]:
+        if len(kinds) != 2 or not all(k in _NAMES for k in kinds) or args[0].ty != of.ty.params[0] or (len(args) > 1 and args[1].ty != of.ty.params[1]):
             return None
         return self._call(f"_um_map_{what}_{kinds[0]}_{kinds[1]}", _MAP[what].format(kinds[0], _NAMES[kinds[0]], kinds[1], _NAMES[kinds[1]]), [of, *args], ty or of.ty.params[1])
 
@@ -357,7 +357,7 @@ class _Python:
             return self._text("_um_text_fill", [text, N.Lit(N.T_I64, int(found["width"])), N.Lit(N.T_STR, found["fill"] or " "), N.Lit(N.T_I64, before)],
                               N.T_STR) if found["width"] else text
         found = _SPEC.match(spec)
-        if found is None or value.ty not in (N.T_I64, N.T_STR) or value.ty == N.T_STR and (found["zero"] or found["kind"] == "d") or value.ty == N.T_I64 and found["kind"] == "s" or found["zero"] and found["side"]:
+        if found is None or value.ty not in (N.T_I64, N.T_STR) or (value.ty == N.T_STR and (found["zero"] or found["kind"] == "d")) or (value.ty == N.T_I64 and found["kind"] == "s") or (found["zero"] and found["side"]):
             raise ValueError(f"unsupported Python format specifier {spec!r} of a {value.ty}")
         width = N.Lit(N.T_I64, int(found["width"] or 0))
         self.changed = True
@@ -536,7 +536,7 @@ def _declare_where_made(mod: N.UIRModule, body: list) -> None:
     from universal_migrator.uir.closed import walk
 
     def names(part) -> bool:
-        return any(isinstance(n, N.Var) and n.name == name or isinstance(n, (N.ForRange, N.ForEach)) and name in (n.var, getattr(n, "index_var", None)) for n in walk(part))
+        return any((isinstance(n, N.Var) and n.name == name) or (isinstance(n, (N.ForRange, N.ForEach)) and name in (n.var, getattr(n, "index_var", None))) for n in walk(part))
 
     def place(stmts: list, found: list) -> bool:
         """Whether every use in here comes after an assignment in the same block, or in a block inside it."""
@@ -610,7 +610,7 @@ def settle_python(mod: N.UIRModule) -> None:
             return
         for part in parts:   # what was read before the type was known is read again
             for node in walk(part):
-                if isinstance(node, (N.Var, N.Index)) and _vague(node.ty) or isinstance(node, N.Decl) and node.init is not None and _vague(node.ty):
+                if (isinstance(node, (N.Var, N.Index)) and _vague(node.ty)) or (isinstance(node, N.Decl) and node.init is not None and _vague(node.ty)):
                     node.ty = N.T_ANY
         infer_types(mod)
 

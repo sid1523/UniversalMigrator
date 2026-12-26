@@ -4,13 +4,18 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-from pathlib import Path
 import shutil
 import sys
+from pathlib import Path
 
-from compiler_pipeline.certificate import _artifact_hashes, _validate_evidence, sign, verify
-from universal_migrator.io import json_bytes, write_new_file
+from compiler_pipeline.certificate import (
+    _artifact_hashes,
+    _validate_evidence,
+    sign,
+    verify,
+)
 from repository_engine.inventory import read_manifest
+from universal_migrator.io import json_bytes, write_new_file
 
 
 def _digest_obj(payload: object) -> str:
@@ -203,7 +208,9 @@ def main(argv: list[str] | None = None) -> int:
         write_new_file(args.out_manifest, json_bytes(manifest))
         if args.sign_key and args.out_cert:
             from cryptography.hazmat.primitives import serialization
-            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+                Ed25519PrivateKey,
+            )
 
             key = serialization.load_pem_private_key(args.sign_key.read_bytes(), password=None)
             if not isinstance(key, Ed25519PrivateKey):

@@ -13,8 +13,8 @@ Every rewrite skips string literals, character literals, and comments.
 """
 from __future__ import annotations
 
-from pathlib import Path
 import re
+from pathlib import Path
 
 _BOX_PAIRS = {
     "Integer": "int",

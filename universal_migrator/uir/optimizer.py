@@ -9,6 +9,10 @@ import math
 import operator
 
 from universal_migrator.uir.nodes import (
+    T_BOOL,
+    T_F64,
+    T_I64,
+    T_STR,
     Assign,
     AugAssign,
     Binary,
@@ -35,10 +39,6 @@ from universal_migrator.uir.nodes import (
     Slice,
     StaticCall,
     Switch,
-    T_BOOL,
-    T_F64,
-    T_I64,
-    T_STR,
     Ternary,
     Throw,
     TryCatch,

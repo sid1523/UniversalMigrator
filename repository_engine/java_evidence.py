@@ -5,9 +5,11 @@ collector is not a sandbox; untrusted repositories must use external isolation.
 """
 import base64
 import hashlib
-from pathlib import Path
-from compiler_pipeline.managed_frontend import jdk_launcher
 import tempfile
+from pathlib import Path
+
+from compiler_pipeline.managed_frontend import jdk_launcher
+
 from .evaluated import begin, commit, ensure_capacity, seq, string
 from .inventory import read_regular
 from .trusted_tools import run as run_tool

@@ -3,10 +3,15 @@ Conservative C/C++ extraction and C/C++/Rust lowering. Trusted local sources onl
 Not a general C++ object model, termination proof, or native-code equivalence proof.
 """
 from __future__ import annotations
+
+import hashlib
+import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
-import hashlib, json, re
+
 import compiler_pipeline.native.semantic_core as s
+
 
 @dataclass(frozen=True)
 class Call:
@@ -385,10 +390,10 @@ def lower(program, target, *, smt_optimize=False, extra_rules=()):
     funcs={f.name:f for f in program.functions}
     if not funcs or len(funcs)!=len(program.functions): fail('DUPLICATE_OR_EMPTY_PROGRAM','functions')
     from compiler_pipeline import mir
-    from compiler_pipeline.pipeline import analyze
     from compiler_pipeline.ir_verify import verify_lir_transformation
     from compiler_pipeline.lir import contract_for_language, lower_lir_for_target
     from compiler_pipeline.memory_model import verify_memory_equivalence
+    from compiler_pipeline.pipeline import analyze
     loop_blocks={}
     analysis=analyze(program,loop_blocks=loop_blocks)
     if len({f.source for f in program.functions})!=1: fail('MIXED_SOURCE_PROFILE_UNSUPPORTED','closed call graph requires one profile')
@@ -435,8 +440,9 @@ def lower(program, target, *, smt_optimize=False, extra_rules=()):
             ir=s.FunctionIR(name,tuple(ps),v.core.type,v.core,f.source,source_validation=f.source_validation)
             r=s.lower_function(ir,target,private=True)
             if smt_optimize and not v.calls:
-                from compiler_pipeline.rewrite import optimize
                 from dataclasses import replace
+
+                from compiler_pipeline.rewrite import optimize
                 candidate,evidence=optimize(v.core,tuple(ps),f.source,extra_rules=extra_rules)
                 if evidence is not None:
                     evidence['function']=f.name

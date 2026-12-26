@@ -1,6 +1,6 @@
 """Static MSBuild, solution and NuGet evidence."""
-from pathlib import PurePosixPath as P
 import re
+from pathlib import PurePosixPath as P
 
 from .build_paths import xml
 

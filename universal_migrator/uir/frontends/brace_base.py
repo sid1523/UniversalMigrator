@@ -4,17 +4,65 @@ from __future__ import annotations
 from copy import deepcopy
 
 from universal_migrator.uir.classes import caught
-from universal_migrator.uir.frontends.brace_tokens import Tok, parse_float_literal, parse_int_literal
-from universal_migrator.uir.library import grid
-from universal_migrator.uir.source_rules import block
-from universal_migrator.uir.nodes import (
-    Assign, AugAssign, Binary, Break, Call, Cast, Continue, Decl, DictLit, DoWhile,
-    ExprStmt, FieldAccess, ForEach, ForRange, If, Index, Intrinsic, ListLit,
-    Lit, MethodCall, NewStruct, Return, Slice, StaticCall, Switch, SwitchCase,
-    T_ANY, T_BOOL, T_BYTES, T_F64, T_I32, T_I64, T_LETTER, T_STR, T_U8, T_U16,
-    T_U32, T_U64, Ternary, Throw, TryCatch, TupleLit, UIRExpr, UIRStmt, UIRType,
-    Unary, Var, While, t_list, t_struct,
+from universal_migrator.uir.frontends.brace_tokens import (
+    Tok,
+    parse_float_literal,
+    parse_int_literal,
 )
+from universal_migrator.uir.library import grid
+from universal_migrator.uir.nodes import (
+    T_ANY,
+    T_BOOL,
+    T_BYTES,
+    T_F64,
+    T_I32,
+    T_I64,
+    T_LETTER,
+    T_STR,
+    T_U8,
+    T_U16,
+    T_U32,
+    T_U64,
+    Assign,
+    AugAssign,
+    Binary,
+    Break,
+    Call,
+    Cast,
+    Continue,
+    Decl,
+    DictLit,
+    DoWhile,
+    ExprStmt,
+    FieldAccess,
+    ForEach,
+    ForRange,
+    If,
+    Index,
+    Intrinsic,
+    ListLit,
+    Lit,
+    MethodCall,
+    NewStruct,
+    Return,
+    Slice,
+    StaticCall,
+    Switch,
+    SwitchCase,
+    Ternary,
+    Throw,
+    TryCatch,
+    TupleLit,
+    UIRExpr,
+    UIRStmt,
+    UIRType,
+    Unary,
+    Var,
+    While,
+    t_list,
+    t_struct,
+)
+from universal_migrator.uir.source_rules import block
 
 _RUST_PREC = {"|": 62, "^": 64, "&": 66, "<": 50, "<=": 50, ">": 50, ">=": 50}   # these bind tighter than a comparison
 BIN_PREC: dict[str, int] = {
@@ -65,7 +113,7 @@ def _leaves(body: list[UIRStmt]) -> bool:
         if getattr(last, "is_block", False):
             return _leaves(last.then_body)
         return _leaves(last.then_body) and _leaves(last.else_body)
-    return isinstance(last, (Return, Throw, Break, Continue)) or isinstance(last, While) and isinstance(last.cond, Lit) and last.cond.value is True and not any(isinstance(s, Break) for s in last.body)
+    return isinstance(last, (Return, Throw, Break, Continue)) or (isinstance(last, While) and isinstance(last.cond, Lit) and last.cond.value is True and not any(isinstance(s, Break) for s in last.body))
 
 
 def _root(e) -> str | None:
@@ -88,12 +136,12 @@ def _bounds_are_fixed(name: str, stop: UIRExpr, step: UIRExpr, body: list[UIRStm
             return False
         if not simple and isinstance(node, (Call, MethodCall, StaticCall, Intrinsic)):
             touched = [*node.args, *([node.receiver] if isinstance(node, MethodCall) else [])]
-            changes = not isinstance(node, Intrinsic) or node.name.startswith(("list_", "dict_", "str_push")) and not node.name.endswith(("_len", "_get"))
+            changes = not isinstance(node, Intrinsic) or (node.name.startswith(("list_", "dict_", "str_push")) and not node.name.endswith(("_len", "_get")))
             if changes and any(_root(a) in names for a in touched):
                 return False
     return not any(
-        isinstance(n, (Call, StaticCall)) or isinstance(n, FieldAccess) and n.field_name not in ("length", "Length", "Count")
-        or isinstance(n, MethodCall) and (n.args or n.method not in ("size", "length", "len")) for n in bounds)
+        isinstance(n, (Call, StaticCall)) or (isinstance(n, FieldAccess) and n.field_name not in ("length", "Length", "Count"))
+        or (isinstance(n, MethodCall) and (n.args or n.method not in ("size", "length", "len"))) for n in bounds)
 
 
 # ``long`` and pointers are left out: their size depends on the platform
@@ -400,7 +448,7 @@ class BraceBaseParser:
         for item, field in zip(items, fields):
             if isinstance(item, Lit) and item.ty.is_int and field.ty == T_F64:
                 item = Lit(T_F64, float(item.value))
-            elif field.ty == T_STR and not (item.ty == T_STR or isinstance(item, (Var, Index, FieldAccess)) and item.ty.kind == "any"):   # validate_closed looks at its type
+            elif field.ty == T_STR and not (item.ty == T_STR or (isinstance(item, (Var, Index, FieldAccess)) and item.ty.kind == "any")):   # validate_closed looks at its type
                 return self.unparsed(f"braces initialize a {ty.name} with a text that is not a literal")
             elif isinstance(item, Lit) and item.ty.is_int and field.ty.is_int:
                 item = Lit(field.ty, item.value)
@@ -424,7 +472,7 @@ class BraceBaseParser:
         if size is not None:
             zero = Lit(inner, 0.0 if inner == T_F64 else 0) if len(sizes) == 1 and inner.is_numeric else None
             missing = size.value - len(init.items) if isinstance(size, Lit) and isinstance(size.value, int) else None
-            if missing is None or missing < 0 or missing and (zero is None or missing > 4096):
+            if missing is None or missing < 0 or (missing and (zero is None or missing > 4096)):
                 return self.unparsed("an array with fewer values than its size")
             init.items += [Lit(inner, zero.value) for _ in range(missing)]
         init.items = [self._whole_array(item, sizes[1:], inner) for item in init.items]
@@ -1264,7 +1312,7 @@ class BraceBaseParser:
             init = self.parse_brace_init()
             if isinstance(init, ListLit) and ty is not None and ty.kind == "list" and not args:
                 self._typed_rows(init, ty)
-            if args or ty is not None and ty.kind == "struct":
+            if args or (ty is not None and ty.kind == "struct"):
                 return self.unparsed("an object initializer")
             if isinstance(init, ListLit) and ty is not None and ty.kind == "dict":
                 if not all(isinstance(x, ListLit) and len(x.items) == 2 for x in init.items):
@@ -1276,7 +1324,7 @@ class BraceBaseParser:
         if ty is not None and ty.kind == "struct":
             return NewStruct(ty.name, args)
         if ty == T_STR and self.lang in ("java", "csharp") and len(args) <= 1:
-            made = Lit(T_STR, "") if not args or isinstance(args[0], Lit) and args[0].ty.is_int else args[0]   # StringBuilder, or its size to start with
+            made = Lit(T_STR, "") if not args or (isinstance(args[0], Lit) and args[0].ty.is_int) else args[0]   # StringBuilder, or its size to start with
             return Cast(made, T_STR)
         if ty is not None and ty.kind == "list":
             empty = ListLit(ty.params[0] if ty.params else T_ANY, [])
@@ -1523,7 +1571,7 @@ class BraceBaseParser:
         """A loop that takes each entry of a map apart; maps.py settles it."""
         from universal_migrator.uir.closed import walk
 
-        if len(names) != 2 or by_reference and any(isinstance(n, (Assign, AugAssign)) and getattr(n.target, "name", None) in names for n in walk(body)):
+        if len(names) != 2 or (by_reference and any(isinstance(n, (Assign, AugAssign)) and getattr(n.target, "name", None) in names for n in walk(body))):
             over = self.unparsed("a loop over pairs")
         whole = f"_um_pair_{self.i}"
         parts = [Decl(name, T_ANY, MethodCall(Var(whole), part, [])) for name, part in zip(names, ("getKey", "getValue")) if name != "_"]
@@ -1692,7 +1740,7 @@ class BraceBaseParser:
     def _new_error(self) -> Throw | None:
         """``new X("text")``, or ``X("text")`` in C++, right after ``throw``."""
         start = self.i
-        if self.lang in ("java", "csharp") and not self.take("new") or self.lang not in ("java", "csharp", "cpp"):
+        if (self.lang in ("java", "csharp") and not self.take("new")) or self.lang not in ("java", "csharp", "cpp"):
             return None
         name = ""
         while self.peek_kind() == "IDENT":

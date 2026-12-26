@@ -1,9 +1,9 @@
 """Import the existing compiler_pipeline API report, without executing a compiler.
 Reports are externally supplied observations, not authenticated proof artifacts.
 """
-from pathlib import Path
 import hashlib
 import json
+from pathlib import Path
 
 
 def _id(prefix, record):
@@ -65,6 +65,7 @@ def link_candidates(graph):
     cross-TU candidates never authorize emission or change the native compiler.
     """
     from collections import defaultdict
+
     from .engine import target_closures
     from .model import Graph
     defs, calls = defaultdict(list), defaultdict(list)

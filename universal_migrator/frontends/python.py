@@ -6,12 +6,19 @@ import re
 import symtable
 import token as python_token
 
-from universal_migrator.legacy.frontend import Parser, Unsupported, decode_python_string, is_plain_python_string, lex_python, python_integer
+from universal_migrator.legacy.frontend import (
+    Parser,
+    Unsupported,
+    decode_python_string,
+    is_plain_python_string,
+    lex_python,
+    python_integer,
+)
 from universal_migrator.legacy.portable_argparse import bind as bind_argparse
 from universal_migrator.legacy.portable_collections import METHOD_NAMES, STRING_TRIM
 from universal_migrator.legacy.portable_inference import has_value_return
-from universal_migrator.legacy.portable_library import MODULES as LIBRARY_MODULES, SIGNATURES
-
+from universal_migrator.legacy.portable_library import MODULES as LIBRARY_MODULES
+from universal_migrator.legacy.portable_library import SIGNATURES
 
 TYPES={'int','float','bool','str','list'}
 OPS={'or':(10,'or'),'and':(20,'and'),'==':(40,'=='),'!=':(40,'!='),'<':(40,'<'),'>':(40,'>'),'<=':(40,'<='),'>=':(40,'>='),'+':(60,'+'),'-':(60,'-'),'*':(70,'*'),'/':(70,'/'),'//':(70,'//'),'%':(70,'%'),'**':(85,'**')}
@@ -366,7 +373,7 @@ class RichParser(Parser):
                 compared = True
                 continue
             if minimum <= 40 and (self.peek() == 'in' or
-                                  self.peek() == 'not' and self.tokens[self.i + 1].text == 'in'):
+                                  (self.peek() == 'not' and self.tokens[self.i + 1].text == 'in')):
                 if compared:
                     self.err('chained comparison unsupported')
                 negate = self.take('not')

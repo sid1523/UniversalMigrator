@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 import argparse
+import json
+import sys
 from collections import Counter
 from importlib import resources
-import json
 from pathlib import Path
-import sys
 
-from universal_migrator.io import json_bytes, write_new_file
-from repository_engine.engine import analyze, report as build_repo_report
+from repository_engine.engine import analyze
+from repository_engine.engine import report as build_repo_report
 from repository_engine.inventory import Limits
 from repository_engine.suite import discover_suite_commands
+from universal_migrator.io import json_bytes, write_new_file
 
 _DIAGNOSTIC_TO_GAP: dict[str, tuple[str, str]] = {
     "LOCK_EDGE_UNRESOLVED": (
