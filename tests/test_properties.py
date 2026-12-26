@@ -9,7 +9,7 @@ from optimizer import fold,fold_typed
 from migrator import LANGS
 from test_scalar import fixture
 TEST_LANGS=tuple(lang for lang in LANGS if lang!='csharp')
-BASE=Path(__file__).parent
+BASE=Path(__file__).resolve().parents[1]
 LO,HI=-(1<<63),(1<<63)-1
 DOMAIN=tuple(range(-8,9))+(LO,LO+1,HI-1,HI,-(1<<32),1<<32)
 OPS=('add','sub','mul','div','mod','tdiv','tmod')

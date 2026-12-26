@@ -43,7 +43,7 @@ class OptInTests(unittest.TestCase):
 @unittest.skipUnless(HAS_Z3, "install .[smt]")
 class VerificationTests(unittest.TestCase):
     def test_cli_invoice(self):
-        root = Path(__file__).parent / "examples" / "uir_project"
+        root = Path(__file__).resolve().parents[1] / "examples" / "uir_project"
         spec = root / "pricing.contracts.json"
         with TemporaryDirectory() as tmp:
             out, report = Path(tmp) / "pricing.py", Path(tmp) / "report.json"

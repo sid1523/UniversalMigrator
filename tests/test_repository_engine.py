@@ -168,6 +168,6 @@ class RepositoryTests(unittest.TestCase):
         self.assertFalse((self.root.parent/'escape').exists())
 
     def test_cli_no_overwrite_and_no_repository_mutation(self):
-        self.put('main.py','if __name__=="__main__": print(1)'); before={p.name:p.read_bytes() for p in self.root.iterdir()}; output=Path(self.temp.name)/'output'; cmd=[sys.executable,str(Path(__file__).with_name('migrator.py')),'repository',str(self.root),str(output),'--to','cpp']; first=subprocess.run(cmd,capture_output=True,timeout=15); self.assertEqual(first.returncode,0,first.stderr); self.assertEqual(subprocess.run(cmd,capture_output=True,timeout=15).returncode,2); self.assertEqual(before,{p.name:p.read_bytes() for p in self.root.iterdir()}); self.assertEqual(json.loads((output/'repository-report.json').read_text())['summary']['verified_migrations'],0)
+        self.put('main.py','if __name__=="__main__": print(1)'); before={p.name:p.read_bytes() for p in self.root.iterdir()}; output=Path(self.temp.name)/'output'; cmd=[sys.executable,str(Path(__file__).resolve().parents[1] / 'migrator.py'),'repository',str(self.root),str(output),'--to','cpp']; first=subprocess.run(cmd,capture_output=True,timeout=15); self.assertEqual(first.returncode,0,first.stderr); self.assertEqual(subprocess.run(cmd,capture_output=True,timeout=15).returncode,2); self.assertEqual(before,{p.name:p.read_bytes() for p in self.root.iterdir()}); self.assertEqual(json.loads((output/'repository-report.json').read_text())['summary']['verified_migrations'],0)
 
 if __name__=='__main__': unittest.main()

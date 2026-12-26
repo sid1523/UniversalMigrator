@@ -9,7 +9,7 @@ import pytest
 from compiler_pipeline import oracle
 from universal_migrator.uir.pipeline import migrate_source
 
-CASES = sorted((Path(__file__).parent / "validation" / "probes" / "cases").iterdir())
+CASES = sorted((Path(__file__).resolve().parents[1] / "validation" / "probes" / "cases").iterdir())
 LANGUAGES = {".c": "c", ".py": "python", ".java": "java", ".cs": "csharp", ".rs": "rust", ".mjs": "javascript"}
 # The programs where some targets stop, though the source goes on: whole numbers of more than 64 bits, and letters or blanks other than ASCII.
 STOPS = {"python_abs", "python_alpha", "python_digit", "python_floatint", "python_int", "python_split", "python_upper", "python_whitespace", "csharp_char"}

@@ -62,7 +62,7 @@ jobs:
       - name: Exercise separate offline suite containers
         env:
           UM_SUITE_DOCKER_IMAGE: umig-ci
-        run: python -m unittest test_repository_suite
+        run: python -m pytest tests/test_repository_suite.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

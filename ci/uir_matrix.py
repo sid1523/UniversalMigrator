@@ -11,7 +11,9 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_ROOT / "tests"))
+sys.path.insert(0, str(_ROOT))
 
 from dotnet import PROJECT_FILE, PROJECT_TEXT
 from test_uir import _SOURCES

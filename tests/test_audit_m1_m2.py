@@ -244,7 +244,7 @@ class AuditMilestone1And2Tests(unittest.TestCase):
     def test_p0_freeze_check_and_tool_skip_report(self):
         from ci import freeze_check, test_report
 
-        repo_root = Path(__file__).resolve().parent
+        repo_root = Path(__file__).resolve().parents[1]
         self.assertEqual(freeze_check.check_freeze(repo_root), [])
 
         with TemporaryDirectory() as tmp:

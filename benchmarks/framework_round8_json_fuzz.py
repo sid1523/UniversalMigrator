@@ -6,6 +6,7 @@ from pathlib import Path
 import random
 import sys
 import tempfile
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tests'))
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from test_framework_round5 import gen,native
 

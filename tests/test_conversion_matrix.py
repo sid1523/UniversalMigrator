@@ -86,7 +86,7 @@ class ConversionMatrixTests(unittest.TestCase):
     def test_advanced_csharp_output_preserves_graphs_and_exceptions(self):
         if not available('csharp'):
             self.skipTest('C# compiler unavailable')
-        path = Path(__file__).with_name('examples') / 'graph_and_exceptions.py'
+        path = Path(__file__).resolve().parents[1] / 'examples' / 'graph_and_exceptions.py'
         source = path.read_text(encoding='utf-8')
         self.assertEqual(execute('csharp', translate(source, 'python', 'csharp', advanced=True)),
                          execute('python', source))
@@ -204,7 +204,7 @@ int64_t floor_value(void) { return INT64_MIN; }
             source = directory / 'Program.cs'
             output = directory / 'result.py'
             source.write_bytes(b'using System;\r\nConsole.Write(@"first\r\nsecond");\r\n')
-            cli = Path(__file__).with_name('migrator.py')
+            cli = Path(__file__).resolve().parents[1] / 'migrator.py'
             subprocess.run([sys.executable, str(cli), str(source), str(output), '--legacy-portable', '--from', 'csharp', '--to', 'python'],
                            check=True, capture_output=True, timeout=30)
             self.assertIn(r"'first\r\nsecond'", output.read_text(encoding='utf-8'))

@@ -12,7 +12,7 @@ import pytest
 from compiler_pipeline import oracle
 from universal_migrator.uir.pipeline import migrate_source
 
-HERE = Path(__file__).parent
+HERE = Path(__file__).resolve().parents[1]
 DATA = HERE / "validation" / "route-programs.json"
 LANGS = {"c": "c", "cpp": "cpp", "cs": "csharp", "java": "java", "js": "javascript", "py": "python", "rs": "rust", "ts": "typescript"}
 PROGRAMS = {p.name: (LANGS[p.suffix[1:]], p.read_text(encoding="utf-8")) for p in sorted((HERE / "benchmarks" / "unseen").iterdir()) if p.suffix[1:] in LANGS}

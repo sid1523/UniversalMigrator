@@ -15,7 +15,7 @@ import proof
 import verify_program
 
 
-EXAMPLES = Path(__file__).parent / 'examples'
+EXAMPLES = Path(__file__).resolve().parents[1] / 'examples'
 PYTHON = 'def f(x: int) -> int:\n    return x\n'
 
 

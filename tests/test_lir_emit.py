@@ -26,7 +26,7 @@ SAMPLE_PY = (
 
 class DirectLIREmitTests(unittest.TestCase):
     def test_emitters_moved_out_of_uir(self):
-        old_dir = pathlib.Path(__file__).resolve().parent / "universal_migrator" / "uir" / "emitters"
+        old_dir = pathlib.Path(__file__).resolve().parents[1] / "universal_migrator" / "uir" / "emitters"
         files = sorted(p.name for p in old_dir.iterdir() if p.is_file() and p.suffix == ".py")
         self.assertEqual(files, ["__init__.py"])
         self.assertEqual(set(EMITTERS.keys()), set(ALL_TARGETS))

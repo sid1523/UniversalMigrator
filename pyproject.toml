@@ -75,7 +75,8 @@ universal_migrator = ["data/*.json"]
 "universal_migrator.uir.frontends" = ["*.cjs"]
 
 [tool.pytest.ini_options]
-testpaths = ["."]
+testpaths = ["tests"]
+pythonpath = [".", "tests"]
 python_files = ["test_*.py"]
 markers = [
     "network: requires local socket access",

@@ -15,7 +15,7 @@ from semantic_core import SemanticError
 from test_migrator import available, execute
 
 
-CLI = Path(__file__).with_name('migrator.py')
+CLI = Path(__file__).resolve().parents[1] / 'migrator.py'
 RUST_PROFILE = {'language': 'rust', 'rust_overflow_checks': True, 'rust_panic': 'unwind'}
 RUST_SOURCE = '''pub fn increment(value: u32) -> u32 { value.wrapping_add(1u32) }
 pub fn twice(value: u32) -> u32 { increment(increment(value)) }

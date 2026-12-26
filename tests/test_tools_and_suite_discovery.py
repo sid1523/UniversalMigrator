@@ -194,7 +194,7 @@ class CoverageGateTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from unittest import mock
 
-        spec = importlib.util.spec_from_file_location('changed_coverage', Path(__file__).parent / 'ci' / 'changed_coverage.py')
+        spec = importlib.util.spec_from_file_location('changed_coverage', Path(__file__).resolve().parents[1] / 'ci' / 'changed_coverage.py')
         gate = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(gate)
         with TemporaryDirectory() as folder:

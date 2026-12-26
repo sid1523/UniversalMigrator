@@ -41,7 +41,7 @@ class CSharpIntegrationTests(unittest.TestCase):
         self.assertIn('private static long fldiv(long a, long b)', generated)
 
     def test_cli_writes_csharp_from_python(self):
-        root = Path(__file__).parent
+        root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as td:
             output = Path(td) / 'Program.cs'
             result = subprocess.run(
@@ -66,7 +66,7 @@ class CSharpIntegrationTests(unittest.TestCase):
     def test_project_mode_writes_dotnet_project(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            manifest = Path(__file__).parent / 'examples' / 'csharp_project' / 'project.json'
+            manifest = Path(__file__).resolve().parents[1] / 'examples' / 'csharp_project' / 'project.json'
             out = root / 'generated'
             report = migrate_project(manifest, out, 'csharp')
             self.assertEqual(report['output'], 'Program.cs')

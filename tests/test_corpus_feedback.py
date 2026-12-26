@@ -13,7 +13,7 @@ import zipfile
 from compiler_pipeline.managed_frontend import jdk_launcher
 from migrator import translate
 
-BENCH = Path(__file__).resolve().parent / 'benchmarks' / 'real_codebases'
+BENCH = Path(__file__).resolve().parents[1] / 'benchmarks' / 'real_codebases'
 sys.path.insert(0, str(BENCH))
 try:
     from feedback import run, load_records, DEFAULTS

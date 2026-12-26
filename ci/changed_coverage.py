@@ -14,7 +14,7 @@ def changed_lines(base):
     paths = git('diff', '--name-only', '-z', '--diff-filter=AM', '--no-renames', f'{base}...HEAD').split('\0')
     for path in paths:
         if (not path.endswith('.py') or Path(path).name.startswith('test_')
-                or path.startswith(('ci/', 'benchmarks/', 'examples/', 'validation/'))):
+                or path.startswith(('tests/', 'ci/', 'benchmarks/', 'examples/', 'validation/'))):
             continue
         patch = git('diff', '--no-color', '--no-ext-diff', '--no-renames', '--unified=0', f'{base}...HEAD', '--', path)
         lines = set()

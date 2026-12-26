@@ -25,7 +25,7 @@ _ADD_SOURCES = {**_SOURCES, "javascript": JS, "typescript": TS}
 
 class P1LIRFoundationTests(unittest.TestCase):
     def test_stability_cases_lower_and_verify_through_lir(self):
-        cases_path = Path(__file__).with_name("validation") / "uir-stability.json"
+        cases_path = Path(__file__).resolve().parents[1] / "validation" / "uir-stability.json"
         cases = json.loads(cases_path.read_text(encoding="utf-8"))
         accepted = [c for c in cases if not c["reject"]]
         self.assertGreaterEqual(len(accepted), 38)
@@ -93,7 +93,7 @@ class P1LIRFoundationTests(unittest.TestCase):
         self.assertTrue(any(issubclass(w.category, DeprecationWarning) for w in caught2))
 
     def test_folded_round_and_v06_modules(self):
-        root = Path(__file__).resolve().parent
+        root = Path(__file__).resolve().parents[1]
         for deleted in (
             "framework_round6.py",
             "framework_round7.py",

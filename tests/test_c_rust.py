@@ -14,7 +14,7 @@ from migrator import main
 from universal_migrator.schemas import validate_against_schema
 
 pytest.importorskip("pycparser", minversion="3.0")
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples/c_rust"
 LIVE = pytest.mark.skipif(not (shutil.which("rustc") and (shutil.which("gcc") or shutil.which("clang"))),
                           reason="requires rustc and gcc or clang")

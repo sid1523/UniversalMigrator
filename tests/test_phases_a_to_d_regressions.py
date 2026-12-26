@@ -252,7 +252,7 @@ class PhaseARepoAndPortableTests(unittest.TestCase):
         self.assertEqual(inv_role(Path('script/gen.py'), None), 'build-utility')
         self.assertEqual(inv_role(Path('build.py'), None), 'build-utility')
         self.assertEqual(inv_role(Path('fuzz/f.c'), None), 'build-utility')
-        bench_dir = str(Path(__file__).resolve().parent / 'benchmarks' / 'real_codebases')
+        bench_dir = str(Path(__file__).resolve().parents[1] / 'benchmarks' / 'real_codebases')
         sys.path.insert(0, bench_dir)
         try:
             import benchmark as bench_mod
@@ -303,7 +303,7 @@ class PhaseARepoAndPortableTests(unittest.TestCase):
 
 class PhaseBToDTests(unittest.TestCase):
     def test_cli_help_version_and_packaging_no_rich_collision(self):
-        pyproject = tomllib.loads((Path(__file__).resolve().parent / 'pyproject.toml').read_text(encoding='utf-8'))
+        pyproject = tomllib.loads((Path(__file__).resolve().parents[1] / 'pyproject.toml').read_text(encoding='utf-8'))
         self.assertNotIn('rich', pyproject['tool']['setuptools']['py-modules'])
         self.assertIn('universal_migrator.frameworks', pyproject['tool']['setuptools']['packages'])
         self.assertIn('pygments>=2.17', pyproject['project']['dependencies'])

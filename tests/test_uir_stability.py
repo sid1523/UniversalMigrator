@@ -97,7 +97,7 @@ class StabilityTests(unittest.TestCase):
             check_target(code, "java")
 
     def test_observed_programs(self):
-        cases = json.loads(Path(__file__).with_name("validation").joinpath("uir-stability.json").read_text(encoding="utf8"))
+        cases = json.loads((Path(__file__).resolve().parents[1] / "validation" / "uir-stability.json").read_text(encoding="utf8"))
         ids = [case["id"] for case in cases]
         self.assertEqual(len(ids), len(set(ids)), "duplicate stability case id")
         self.assertGreaterEqual(len(ids), 46)

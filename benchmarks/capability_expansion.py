@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT))
 from migrator import LANGS
 from test_capability_expansion import ARRAY_SOURCES, COLLECTION_SOURCE, java_main

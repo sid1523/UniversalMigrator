@@ -28,7 +28,7 @@ jobs:
           python-version: '3.13'
       - run: python -m pip install -e . pytest
       - name: Conformance programs, call by call
-        run: python -m pytest -ra test_java_csharp.py
+        run: python -m pytest -ra tests/test_java_csharp.py
       - name: Random programs on the JVM and as C#
         env:
           SEEDS: ${{ inputs.seeds || '0:1000' }}

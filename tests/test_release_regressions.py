@@ -45,7 +45,7 @@ EXPECTED = '-2147483648\n-9223372036854775808\n-2147483648\n0\n-3\n-2\n-21474836
 RUST = s.SemanticProfile('rust', rust_overflow_checks=True, rust_panic='unwind')
 C = s.SemanticProfile('c', abi=NATIVE_ABI)
 CPP = s.SemanticProfile('cpp', abi=NATIVE_ABI)
-CLI = Path(__file__).with_name('migrator.py')
+CLI = Path(__file__).resolve().parents[1] / 'migrator.py'
 
 
 @unittest.skipUnless(csharp_sdk_available(), '.NET 10 SDK unavailable')
