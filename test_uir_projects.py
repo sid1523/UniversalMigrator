@@ -46,7 +46,11 @@ def run(code, target, root):
                 "--module", "commonjs", str(source)] if target == "typescript" else None)
         program = [NODE, str(source.with_suffix(".js") if cmd else source)]
     if cmd:
-        built = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+        if target == "rust":
+            from compiler_pipeline.native_tools import msvc_rust_env
+            built = subprocess.run(cmd, env=msvc_rust_env(), capture_output=True, text=True, timeout=45)
+        else:
+            built = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
         if built.returncode:
             raise AssertionError(built.stdout + built.stderr)
     return subprocess.run(program, capture_output=True, text=True, timeout=10)

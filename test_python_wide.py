@@ -35,7 +35,14 @@ def run_target(target, code):
                 'cpp': ['g++', '-std=c++17', '-O2'],
                 'rust': ['rustc', '-C', 'overflow-checks=yes'],
             }[target]
-            build = run(flags + [name, '-o', 'program'])
+            if target == 'rust':
+                from compiler_pipeline.native_tools import msvc_rust_env
+                build = subprocess.run(
+                    flags + [name, '-o', 'program'],
+                    cwd=directory, env=msvc_rust_env(), capture_output=True, text=True, timeout=60,
+                )
+            else:
+                build = run(flags + [name, '-o', 'program'])
             if build.returncode:
                 raise RuntimeError('compile: ' + build.stderr)
             command = [str(directory / 'program')]

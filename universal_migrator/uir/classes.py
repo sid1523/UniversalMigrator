@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections import Counter
 from copy import deepcopy
-from dataclasses import fields, is_dataclass
+from dataclasses import fields
 from typing import Any
 
 from universal_migrator.uir import nodes as N

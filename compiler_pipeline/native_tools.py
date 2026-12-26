@@ -9,9 +9,11 @@ import tempfile
 from .scalar_ir import SemanticError
 
 
-def _run(argv, *, cwd=None, timeout=20, input_bytes=None):
+def _run(argv, *, cwd=None, timeout=20, input_bytes=None, env=None):
     try:
-        p=subprocess.run(argv,cwd=cwd,input=input_bytes,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout,check=False)
+        if env is None and argv and Path(str(argv[0])).stem.lower() in ('rustc', 'cargo'):
+            env = msvc_rust_env()
+        p=subprocess.run(argv,cwd=cwd,input=input_bytes,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout,check=False,env=env)
         return {'returncode':p.returncode,'stdout':p.stdout,'stderr':p.stderr,'timeout':False}
     except subprocess.TimeoutExpired as exc:
         return {'returncode':None,'stdout':exc.stdout or b'','stderr':exc.stderr or b'','timeout':True}

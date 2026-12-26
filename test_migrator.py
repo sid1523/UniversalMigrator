@@ -5,7 +5,7 @@ from ctypes import c_long, c_void_p, sizeof
 from functools import lru_cache
 from pathlib import Path
 from compiler_pipeline.managed_frontend import jdk_launcher
-from compiler_pipeline.native_tools import rust_linker_available
+from compiler_pipeline.native_tools import msvc_rust_env, rust_linker_available
 from dotnet import PROJECT_FILE, PROJECT_TEXT
 from migrator import translate_legacy as translate, LANGS, Unsupported
 from migration_io import json_bytes, write_new_file
@@ -116,8 +116,9 @@ def execute(lang, text):
         (directory / name).write_text(text, encoding='utf-8')
 
         def run(command):
+            base_env = (msvc_rust_env() if lang == 'rust' else None) or os.environ
             return subprocess.run(command, cwd=directory, capture_output=True, encoding='utf-8', timeout=60,
-                                  env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
+                                  env={**base_env, 'PYTHONIOENCODING': 'utf-8'})
 
         def build(command):
             result = run(command)

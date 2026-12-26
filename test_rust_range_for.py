@@ -97,7 +97,11 @@ def run_target(target, source):
                 raise AssertionError('Java compile failed:\n' + built.stderr)
             command = [jdk_launcher() or 'java', '-cp', str(root), 'Main']
         elif target == 'rust':
-            built = run(['rustc', '--edition=2021', name, '-o', 'program'])
+            from compiler_pipeline.native_tools import msvc_rust_env
+            built = subprocess.run(
+                ['rustc', '--edition=2021', name, '-o', 'program'],
+                cwd=root, env=msvc_rust_env(), capture_output=True, text=True, timeout=60,
+            )
             if built.returncode:
                 raise AssertionError('Rust compile failed:\n' + built.stderr)
             command = [str(root / 'program')]

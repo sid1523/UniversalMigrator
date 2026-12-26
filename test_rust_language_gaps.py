@@ -36,8 +36,10 @@ class RustLanguageGapTests(unittest.TestCase):
             src = root / 'generated.rs'
             binary = root / 'generated.exe'
             src.write_text(generated, encoding='utf-8')
+            from compiler_pipeline.native_tools import msvc_rust_env
             compiled = subprocess.run(
                 ['rustc', '--edition=2021', str(src), '-o', str(binary)],
+                env=msvc_rust_env(),
                 capture_output=True, text=True, timeout=60,
             )
             self.assertEqual(compiled.returncode, 0, compiled.stderr)
