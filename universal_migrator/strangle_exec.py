@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 from pathlib import Path
 import re
 import shutil
@@ -9,7 +10,7 @@ import sys
 
 from compiler_pipeline import c_rust
 from compiler_pipeline.flagship_cert import build_flagship_manifest, manifest_from_c_rust_report
-from migration_io import json_bytes, write_new_file
+from migration_io import json_bytes, write_new_directory, write_new_file
 from repository_engine.engine import analyze
 from repository_engine.inventory import Limits
 from universal_migrator.strangle_plan import build_strangle_plan
@@ -39,13 +40,41 @@ def _collect_component_files(root: Path, graph, target_ids: list[str]) -> tuple[
                     test_files.add(p)
                 else:
                     main_files.add(p)
-    # For Maven/Gradle Java modules where the graph only recorded the manifest, fall back to src/main/java.
+    # Fall back to standard source layouts when the build graph only recorded the manifest.
     if not main_files:
         for proot in sorted(proj_roots):
             java_dir = proot / "src" / "main" / "java"
             if java_dir.is_dir():
                 main_files.update(sorted(java_dir.rglob("*.java")))
+    if not main_files:
+        for proot in sorted(proj_roots):
+            for py_path in sorted(proot.rglob("*.py")):
+                rel_parts = py_path.relative_to(proot).parts
+                if any(part in ("tests", "test", "__pycache__", ".venv", "venv") for part in rel_parts):
+                    continue
+                if py_path.name.startswith("test_"):
+                    continue
+                if py_path.is_file():
+                    main_files.add(py_path.resolve())
     return sorted(main_files), sorted(test_files), sorted(proj_roots)
+
+
+def _discover_python_scalar_functions(py_file: Path) -> list[str]:
+    """Return top-level undecorated positional Python function names."""
+    tree = ast.parse(py_file.read_text(encoding="utf-8-sig"), filename=str(py_file))
+    all_names: list[str] = []
+    public_names: list[str] = []
+    for node in tree.body:
+        if (isinstance(node, ast.FunctionDef)
+                and not node.decorator_list
+                and not node.args.vararg
+                and not node.args.kwarg
+                and not node.args.kwonlyargs
+                and node.args.args):
+            all_names.append(node.name)
+            if not node.name.startswith("_"):
+                public_names.append(node.name)
+    return public_names or all_names
 
 
 def _collect_java_resources(proj_roots: list[Path]) -> dict[str, Path]:
@@ -244,6 +273,120 @@ def execute_strangle_plan(
                 })
                 migrated_count += 1
                 step_status[num] = "migrated"
+            elif "python" in langs and target_language == "rust":
+                import pyo3_backend
+
+                py_files = [p for p in main_srcs if p.suffix.lower() == ".py"]
+                ordered = sorted(py_files, key=lambda p: (p.name == "__init__.py", str(p)))
+                chosen_file, chosen_fns = None, []
+                for candidate in ordered:
+                    fns = _discover_python_scalar_functions(candidate)
+                    if fns:
+                        chosen_file, chosen_fns = candidate, fns
+                        break
+                if chosen_file is None:
+                    raise ValueError(f"no eligible top-level scalar Python functions found for step {num}")
+                artifacts = pyo3_backend.generate(chosen_file, chosen_fns)
+                write_new_directory(step_dir, artifacts)
+                art_names = [a for a in ("Cargo.toml", "pyproject.toml", "src/lib.rs", "migration.json") if (step_dir / a).is_file()]
+                manifest = build_flagship_manifest(
+                    slug,
+                    functions={fn: {"status": "unverified", "evidence": "Generated PyO3 extension crate (uncompiled)"} for fn in chosen_fns},
+                    artifact_root=step_dir,
+                    artifact_names=art_names,
+                    toolchains={"python": sys.version.split()[0], **({"rustc": p} if (p := shutil.which("rustc")) else {})},
+                    provenance_inputs={"route": "pyo3", "source_file": chosen_file.name},
+                )
+                manifest_path = step_dir / "certificate-manifest.json"
+                write_new_file(manifest_path, json_bytes(manifest))
+                entry.update({
+                    "status": "migrated",
+                    "verification": "generated",
+                    "functions": chosen_fns,
+                    "artifacts": manifest["artifacts"],
+                    "certificate_manifest": str(manifest_path),
+                })
+                migrated_count += 1
+                step_status[num] = "migrated"
+            elif "c" in langs and target_language == "cpp":
+                from universal_migrator.uir.check import check_target
+                from universal_migrator.uir.frontends import parse_to_uir
+                from universal_migrator.uir.pipeline import _finish, merge_modules, migrate_source
+
+                c_sources = [p for p in main_srcs if p.suffix.lower() == ".c"]
+                if not c_sources:
+                    raise ValueError(f"no C source files found for step {num}")
+                if len(c_sources) == 1:
+                    src = c_sources[0]
+                    cpp_code = migrate_source(
+                        src.read_text(encoding="utf-8-sig"),
+                        "c",
+                        "cpp",
+                        module_name=src.stem,
+                        current_file=src,
+                        include_main=False,
+                        use_cache=False,
+                    )
+                else:
+                    mods = [
+                        parse_to_uir(s.read_text(encoding="utf-8-sig"), "c", module_name=s.stem, current_file=s)
+                        for s in c_sources
+                    ]
+                    merged = merge_modules(mods, slug, "c")
+                    cpp_code = _finish(merged, "cpp", include_main=False, optimize=True)
+                check_target(cpp_code, "cpp", library=True)
+                step_dir.mkdir(parents=True, exist_ok=True)
+                write_new_file(step_dir / "migrated.cpp", cpp_code.encode("utf-8"))
+                manifest = build_flagship_manifest(
+                    slug,
+                    functions={slug: {"status": "unverified", "evidence": "UIR C-to-C++17 translation passed compiler syntax check"}},
+                    artifact_root=step_dir,
+                    artifact_names=["migrated.cpp"],
+                    toolchains={"python": sys.version.split()[0], **({"g++": p} if (p := shutil.which("g++")) else {})},
+                    provenance_inputs={"route": "uir-c-cpp"},
+                )
+                manifest_path = step_dir / "certificate-manifest.json"
+                write_new_file(manifest_path, json_bytes(manifest))
+                entry.update({
+                    "status": "migrated",
+                    "verification": "compiled",
+                    "artifacts": manifest["artifacts"],
+                    "certificate_manifest": str(manifest_path),
+                })
+                migrated_count += 1
+                step_status[num] = "migrated"
+            elif target_language == "python" and any(lang in ("java", "csharp") for lang in langs):
+                if not trusted:
+                    entry["status"] = "skipped"
+                    entry["reason"] = "requires --trusted for compiler-backed managed route"
+                    step_status[num] = "skipped"
+                else:
+                    import managed_bridge
+
+                    src_lang = "java" if "java" in langs else "csharp"
+                    ext = ".java" if src_lang == "java" else ".cs"
+                    candidates = [p for p in main_srcs if p.suffix.lower() == ext]
+                    if len(candidates) != 1:
+                        raise ValueError(f"managed {src_lang}->python expects 1 source file, found {len(candidates)}")
+                    managed_bridge.migrate(candidates[0], step_dir, src_lang, "python", trusted=True)
+                    manifest = build_flagship_manifest(
+                        slug,
+                        functions={slug: {"status": "unverified", "evidence": f"Compiler-backed {src_lang}-to-python managed migration"}},
+                        artifact_root=step_dir,
+                        artifact_names=["migrated.py", "migration.json"],
+                        toolchains=_java_toolchains(),
+                        provenance_inputs={"route": f"managed-{src_lang}-python"},
+                    )
+                    manifest_path = step_dir / "certificate-manifest.json"
+                    write_new_file(manifest_path, json_bytes(manifest))
+                    entry.update({
+                        "status": "migrated",
+                        "verification": "compiled",
+                        "artifacts": manifest["artifacts"],
+                        "certificate_manifest": str(manifest_path),
+                    })
+                    migrated_count += 1
+                    step_status[num] = "migrated"
             else:
                 entry["status"] = "skipped"
                 entry["reason"] = f"automated execution not wired for {langs} -> {target_language}"

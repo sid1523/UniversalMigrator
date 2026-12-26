@@ -170,6 +170,66 @@ class StrangleExecTests(unittest.TestCase):
         self.assertEqual(validate_against_schema(parsed, "strangle-execution-v1"), [])
         self.assertEqual(parsed["status"], "planned")
 
+    def test_python_to_rust_pyo3_strangle(self):
+        self.write({
+            "pyproject.toml": (
+                '[project]\nname = "mathpkg"\nversion = "1.0"\n'
+                '[project.scripts]\nmathcli = "mathpkg.ops:add_scaled"\n'
+            ),
+            "mathpkg/__init__.py": "",
+            "mathpkg/ops.py": "def add_scaled(a: int, b: int) -> int:\n    return a * 2 + b\n",
+        })
+        report = execute_strangle_plan(self.root, self.out, target_language="rust")
+        self.assertEqual(validate_against_schema(report, "strangle-execution-v1"), [])
+        self.assertEqual(report["status"], "completed", report)
+        step = report["steps"][0]
+        self.assertEqual(step["status"], "migrated")
+        self.assertEqual(step["verification"], "generated")
+        self.assertIn("add_scaled", step["functions"])
+        step_dir = Path(step["output_dir"])
+        self.assertTrue((step_dir / "Cargo.toml").is_file())
+        self.assertTrue((step_dir / "src/lib.rs").is_file())
+        self.assertTrue((step_dir / "certificate-manifest.json").is_file())
+
+    @unittest.skipUnless(shutil.which("g++"), "g++ required")
+    def test_c_to_cpp_strangle(self):
+        self.write({
+            "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(d C)\nadd_library(mathlib STATIC mathlib.c)\n",
+            "mathlib.c": "int add_pair(int a, int b) { return a + b; }\n",
+        })
+        report = execute_strangle_plan(self.root, self.out, target_language="cpp")
+        self.assertEqual(validate_against_schema(report, "strangle-execution-v1"), [])
+        self.assertEqual(report["status"], "completed", report)
+        step = report["steps"][0]
+        self.assertEqual(step["verification"], "compiled")
+        step_dir = Path(step["output_dir"])
+        self.assertTrue((step_dir / "migrated.cpp").is_file())
+        self.assertTrue((step_dir / "certificate-manifest.json").is_file())
+
+    @unittest.skipUnless(shutil.which("javac"), "javac required")
+    def test_java_to_python_managed_strangle(self):
+        self.write({
+            "pom.xml": POM.format(name="app", body=""),
+            "src/main/java/Main.java": (
+                "public class Main {\n"
+                "    public static void main(String[] args) {\n"
+                "        int x = 21;\n"
+                "        System.out.println(x * 2);\n"
+                "    }\n"
+                "}\n"
+            ),
+        })
+        untrusted = execute_strangle_plan(self.root, self.out / "u", target_language="python", trusted=False)
+        self.assertEqual(untrusted["steps"][0]["status"], "skipped")
+        self.assertIn("--trusted", untrusted["steps"][0]["reason"])
+
+        live = execute_strangle_plan(self.root, self.out / "t", target_language="python", trusted=True)
+        self.assertEqual(validate_against_schema(live, "strangle-execution-v1"), [])
+        self.assertEqual(live["status"], "completed", live)
+        step_dir = Path(live["steps"][0]["output_dir"])
+        self.assertTrue((step_dir / "migrated.py").is_file())
+        self.assertTrue((step_dir / "certificate-manifest.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
