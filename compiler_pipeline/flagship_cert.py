@@ -1,0 +1,173 @@
+"""Build, sign, and verify evidence manifests for flagship migration runs."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import sys
+
+from compiler_pipeline.certificate import _artifact_hashes, _validate_evidence, sign, verify
+from migration_io import json_bytes, write_new_file
+from repository_engine.inventory import read_manifest
+
+
+def _digest_obj(payload: object) -> str:
+    return hashlib.sha256(json_bytes(payload)).hexdigest()
+
+
+def _detect_toolchains(*names: str) -> dict[str, str]:
+    found: dict[str, str] = {"python": sys.version.split()[0]}
+    for name in names:
+        if path := shutil.which(name):
+            found[name] = path
+    return found
+
+
+def build_flagship_manifest(
+    name: str,
+    *,
+    functions: dict[str, dict],
+    artifact_root: Path,
+    artifact_names: list[str],
+    toolchains: dict[str, str],
+    provenance_inputs: dict | None = None,
+) -> dict:
+    """Build a canonical evidence manifest suitable for ``umig sign-cert``."""
+    root = Path(artifact_root)
+    names = sorted(set(artifact_names))
+    artifact_hashes = _artifact_hashes(root, names)
+    evidence = {
+        "semantic_digest": _digest_obj({"flagship": name, "functions": functions}),
+        "provenance_digest": _digest_obj({
+            "flagship": name,
+            "artifacts": artifact_hashes,
+            "inputs": provenance_inputs or {},
+        }),
+        "functions": dict(functions),
+        "toolchains": dict(toolchains),
+    }
+    _validate_evidence(evidence)
+    return {"evidence": evidence, "artifacts": names}
+
+
+def manifest_from_c_rust_report(
+    report: dict,
+    crate_dir: Path,
+    *,
+    toolchains: dict[str, str] | None = None,
+) -> dict:
+    """Build a certificate manifest from a ``umig c-rust`` crate and ``report.json``."""
+    root = Path(crate_dir)
+    candidates = ["Cargo.toml", "report.json"]
+    for rel in ("src/lib.rs", "src/main.rs", "ffi/src/lib.rs", "ffi/Cargo.toml", "include/migrated.h"):
+        if (root / rel).is_file():
+            candidates.append(rel)
+    status = report.get("status", "unverified")
+    default_fn_status = "tested-only" if status == "tested-only" else "unverified"
+    functions: dict[str, dict] = {}
+    for fname, info in sorted((report.get("functions") or {}).items()):
+        fn_status = info.get("verification") if isinstance(info, dict) else None
+        if fn_status not in ("tested-only", "unverified"):
+            fn_status = default_fn_status
+        desc = (
+            f"C-to-safe-Rust differential check ({report.get('comparison', {}).get('compiler', 'c')})"
+            if fn_status == "tested-only"
+            else f"C-to-safe-Rust crate status={status}"
+        )
+        functions[fname] = {"status": fn_status, "evidence": desc}
+    if not functions:
+        functions["crate"] = {"status": default_fn_status, "evidence": f"C-to-safe-Rust crate status={status}"}
+    tools = toolchains or _detect_toolchains("rustc", "gcc", "clang")
+    return build_flagship_manifest(
+        str(report.get("name") or root.name),
+        functions=functions,
+        artifact_root=root,
+        artifact_names=candidates,
+        toolchains=tools,
+        provenance_inputs={"schema": report.get("schema", "c-rust-v1"), "status": status},
+    )
+
+
+def manifest_from_gate_report(
+    name: str,
+    report: dict,
+    artifact_root: Path,
+    artifact_names: list[str],
+    *,
+    toolchains: dict[str, str],
+) -> dict:
+    """Build a certificate manifest from a flagship differential gate report."""
+    total = int(report.get("cases", 0))
+    functions: dict[str, dict] = {}
+    if "python_target" in report:
+        pt = report["python_target"]
+        matched = int(pt.get("matched", 0))
+        all_ok = pt.get("status") == "tested-only" and matched == total and total > 0
+        functions[name] = {
+            "status": "tested-only" if all_ok else "unverified",
+            "evidence": f"Differential gate {matched}/{total} cases matched ({pt.get('status', 'unknown')})",
+        }
+    elif "targets" in report and isinstance(report["targets"], dict):
+        for target, info in sorted(report["targets"].items()):
+            matched = int(info.get("matched", 0))
+            all_ok = info.get("status") == "tested-only" and matched == total and total > 0
+            functions[f"{name}:{target}"] = {
+                "status": "tested-only" if all_ok else "unverified",
+                "evidence": f"Differential gate {target}: {matched}/{total} cases matched ({info.get('status', 'unknown')})",
+            }
+    if not functions:
+        raise ValueError(f"gate report for {name!r} has no target results")
+    return build_flagship_manifest(
+        name,
+        functions=functions,
+        artifact_root=artifact_root,
+        artifact_names=artifact_names,
+        toolchains=toolchains,
+        provenance_inputs={"cases": total},
+    )
+
+
+def sign_manifest(manifest: dict, artifact_root: Path, private_key) -> dict:
+    """Sign a manifest produced by this module using an Ed25519 private key."""
+    return sign(manifest["evidence"], Path(artifact_root), manifest["artifacts"], private_key)
+
+
+def verify_certificate(certificate: dict, artifact_root: Path, public_key) -> dict:
+    """Verify a signed flagship certificate and all bound artifact digests."""
+    return verify(certificate, Path(artifact_root), public_key)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m compiler_pipeline.flagship_cert", description=__doc__)
+    parser.add_argument("crate_dir", type=Path, help="Migrated c-rust crate directory containing report.json")
+    parser.add_argument("out_manifest", type=Path, help="Path to write evidence manifest JSON")
+    parser.add_argument("--sign-key", type=Path, help="Optional Ed25519 private PEM key")
+    parser.add_argument("--out-cert", type=Path, help="Output path for signed certificate (required with --sign-key)")
+    args = parser.parse_args(argv)
+    try:
+        if bool(args.sign_key) != bool(args.out_cert):
+            raise ValueError("provide both --sign-key and --out-cert together")
+        report_path = args.crate_dir / "report.json"
+        report = read_manifest(report_path, 4 * 1024 * 1024)
+        manifest = manifest_from_c_rust_report(report, args.crate_dir)
+        write_new_file(args.out_manifest, json_bytes(manifest))
+        if args.sign_key and args.out_cert:
+            from cryptography.hazmat.primitives import serialization
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+            key = serialization.load_pem_private_key(args.sign_key.read_bytes(), password=None)
+            if not isinstance(key, Ed25519PrivateKey):
+                raise ValueError("an Ed25519 private key is required")
+            cert = sign_manifest(manifest, args.crate_dir, key)
+            write_new_file(args.out_cert, json_bytes(cert))
+        print(json.dumps({"manifest": str(args.out_manifest), "artifacts": len(manifest["artifacts"])}))
+        return 0
+    except (OSError, ValueError, ImportError) as exc:
+        print(f"flagship-cert rejected: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
