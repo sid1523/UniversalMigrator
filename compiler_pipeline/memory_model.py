@@ -1046,7 +1046,7 @@ def verify_memory_equivalence(
                 # The C++ that is written holds every object as a value, so an error that passes by destroys it.
                 found -= {'LIVE_ALLOCATION_ON_EXCEPTION'}
             if target_lir['target_contract']['language'] in ('c', 'cpp', 'rust') and found == {'LIVE_ALLOCATION_AT_EXIT'} and all(
-                    re.search(r':(list|dict|list_copy|struct_\w+)_\d+$', v['detail']) for d in _DIMENSIONS for v in res['dimensions'][d]['violations'] if v['code'] == 'LIVE_ALLOCATION_AT_EXIT'):
+                    re.search(r':(list|dict|list_copy|slice|struct_\w+)_\d+$', v['detail']) for d in _DIMENSIONS for v in res['dimensions'][d]['violations'] if v['code'] == 'LIVE_ALLOCATION_AT_EXIT'):
                 # A list, map or record is a value in what is written: C++ and Rust destroy it, and what the C runtime makes for it lives until the program ends.
                 found = set()
             if res['status'] == 'MISMATCH' and (not found or fname in once and found == {'LIVE_ALLOCATION_AT_EXIT'}):

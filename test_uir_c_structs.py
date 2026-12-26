@@ -28,7 +28,7 @@ int main(void) {
     return 0;
 }
 """),
-    "pointer_beside_a_copy": (("python", "java", "csharp", "javascript", "typescript"), """
+    "pointer_beside_a_copy": ((), """
 #include <stdio.h>
 typedef struct { int qty; int cost; } Item;
 int main(void) {

@@ -1922,20 +1922,21 @@ class BraceBaseParser:
                     self.i = saved_cast
                     break
         lhs = self.parse_postfix(allow_inc=False)
+        inc_tgt = Var(lhs.name, lhs.ty) if (self.lang == "c" and has_deref and isinstance(lhs, Var)) else lhs
         if self.lang == "c" and has_deref and isinstance(lhs, Var):
             lhs.deref = True
         pre_stmts: list[UIRStmt] = []
         if pre_inc_lhs is not None:
-            pre_stmts.append(AugAssign(lhs, pre_inc_lhs, Lit(T_I64, 1)))
+            pre_stmts.append(AugAssign(inc_tgt, pre_inc_lhs, Lit(T_I64, 1)))
         post_inc: list[UIRStmt] = []
         if self.peek_kind() == "OP" and self.peek() in ("++", "--"):
             if self.peek(1) == "=" or self.peek(1) in AUG_OPS:
                 op_inc = "+" if self.pop().text == "++" else "-"
-                post_inc.append(AugAssign(lhs, op_inc, Lit(T_I64, 1)))
+                post_inc.append(AugAssign(inc_tgt, op_inc, Lit(T_I64, 1)))
             else:
                 if self.peek(1) != "=":
                     op = "+" if self.pop().text == "++" else "-"
-                    return [*pre_stmts, AugAssign(lhs, op, Lit(T_I64, 1))]
+                    return [*pre_stmts, AugAssign(inc_tgt, op, Lit(T_I64, 1))]
                 self.pop()
         if self.take("="):
             # Support chained assignments: a = b = expr
