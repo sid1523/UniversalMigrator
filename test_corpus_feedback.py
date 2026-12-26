@@ -192,7 +192,7 @@ class PortablePythonIntTests(unittest.TestCase):
                   '1__2', '_1', '1_', '+_1', '1 2', '', '  ', '+', '9223372036854775808', '-9223372036854775809']
         commands = {'python': (None, 'main.py'), 'c': ('gcc', 'main.c'), 'cpp': ('g++', 'main.cpp'),
                     'java': ('javac', 'Main.java'), 'rust': ('rustc', 'main.rs')}
-        from compiler_pipeline.native_tools import rust_linker_available
+        from compiler_pipeline.native_tools import msvc_rust_env, rust_linker_available
         for target, (tool, filename) in commands.items():
             if target == 'rust' and not rust_linker_available():
                 continue
@@ -207,7 +207,8 @@ class PortablePythonIntTests(unittest.TestCase):
                     subprocess.run([tool, filename], cwd=root, check=True, capture_output=True, timeout=30)
                     command = [jdk_launcher() or 'java', '-cp', str(root), 'Main']
                 else:
-                    subprocess.run([tool, filename, '-o', 'app'], cwd=root, check=True, capture_output=True, timeout=30)
+                    subprocess.run([tool, filename, '-o', 'app'], cwd=root, check=True, capture_output=True, timeout=30,
+                                   env=msvc_rust_env() if target == 'rust' else None)
                     command = [str(root / 'app')]
                 for value in values:
                     with self.subTest(value=value):

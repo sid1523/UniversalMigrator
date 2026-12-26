@@ -143,4 +143,6 @@ class IntegratedProjectTests(unittest.TestCase):
                         subprocess.run(['cmake', '--build', 'build'], cwd=out, check=True,
                                        capture_output=True, timeout=60)
                         cmd = [str(out / 'build' / ('program.exe' if os.name == 'nt' else 'program'))]
-                    self.assertEqual(subprocess.check_output(cmd, cwd=out, text=True, timeout=60), '42\n')
+                    from compiler_pipeline.native_tools import msvc_rust_env
+                    self.assertEqual(subprocess.check_output(cmd, cwd=out, text=True, timeout=60,
+                                                             env=msvc_rust_env() if target == 'rust' else None), '42\n')

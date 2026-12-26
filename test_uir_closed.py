@@ -34,7 +34,6 @@ REJECTED = {
     "lambda": ("java", "public class Main{public static void main(String[] a){Runnable r = () -> System.out.println(1); r.run();}}"),
     "goto": ("c", "int main(void){int i=0;again: i++; if(i<3) goto again; return i;}"),
     "function pointer": ("c", "int d(int x){return x;}\nint ap(int(*f)(int),int x){return f(x);}\nint main(void){return ap(d,1);}"),
-    "out parameter": ("rust", "fn inc(x:&mut i32){*x+=1;}\nfn main(){let mut a=1;inc(&mut a);println!(\"{}\",a);}"),
     "enum as text": ("java", "enum C { R, G }\npublic class Main{public static void main(String[] a){C c = C.G; System.out.println(c);}}"),
     "byte variable": ("java", "public class Main{public static void main(String[] a){byte b = 1; b += 127; System.out.println(b);}}"),
     "unknown function": ("c", "int main(void){return mystery(1);}"),

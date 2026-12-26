@@ -28,6 +28,7 @@ for p, q in zip(a, b):
     "text": """print(s.count(","), s.index("b"), s.strip("ac"), s.lstrip("a"), s.rstrip("c,"))
 print(f"{i:>5}|{i:<4}|{i:^5}|{-i:05d}|{b[0]:4}|{b[1]:>3}|")
 print(int(" 42 ") + int("-7"))""",
+    "float_sum": "print(sum([0.1, 0.2]))",
     "comprehensions": """print([v * 2 for v in a if v > 3][1], [v * w for v in a for w in a if v != w][3])
 c = [x for x in b if x != "y"]
 print(len(c), c[1], sum(v * v for v in a), "+".join(str(v) for v in a))
@@ -41,7 +42,7 @@ d["q"] = 4
 del d["j"]
 print(len(d), d.get("zz", 4), "q" in d)"""
 STOPS = ["a.pop()\n    a.pop()\n    a.pop()\n    a.pop()\n    a.pop()", "a.remove(77)", "print(a.index(77))", 'print(s.index("q"))', "a[i + 5] = 1", 'print(int("4x"))', 'print(int(""))', 'print(float("4x"))', "print(max(a[9:]))"]
-REFUSED = ["print(len(set(a)))", "print(sum([0.1, 0.2]))", "print(len([1 for v in a]) if i > 1 else 0)", "a.sort(key=str)", 'print(f"{i / 2:.3e}")', "print(dict(x=1))"]
+REFUSED = ["print(len(set(a)))", "print(len([1 for v in a]) if i > 1 else 0)", "a.sort(key=str)", 'print(f"{i / 2:.3e}")', "print(dict(x=1))"]
 
 
 def program(body: str, start: str = START) -> str:

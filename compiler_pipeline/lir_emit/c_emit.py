@@ -839,7 +839,7 @@ class CEmitter(BaseUIREmitter):
         taken, given = self.takes.get(key, []), []
         for i, arg in enumerate(args):
             ref = i < len(taken) and taken[i]
-            if ref and not isinstance(arg, (Var, FieldAccess, Index)):
+            if ref and not self._is_lvalue(arg):
                 raise ValueError(f"unsupported C call: {name} is given a value where it takes a variable")
             given.append(f"&({self.expr(arg)})" if ref else self.expr(arg))
         return given
@@ -857,6 +857,12 @@ class CEmitter(BaseUIREmitter):
     def _static_method_sig(self, s: UIRStruct, m: UIRFunc) -> str:
         params = [f"{self.c_type(p.ty)}{'*' if p.is_ref else ''} {self.id(p.name)}" for p in m.params]
         return f"static {self.c_type(m.return_ty)} {self.id(s.name)}_{self.id(m.name)}({', '.join(params) or 'void'})"
+
+    def _is_lvalue(self, e: UIRExpr) -> bool:
+        base = e
+        while isinstance(base, FieldAccess) or isinstance(base, Index) and base.receiver.ty.kind == "list" and isinstance(base.index, (Var, Lit)):
+            base = base.receiver
+        return isinstance(base, Var)
 
     def _item(self, of: UIRExpr, at: UIRExpr) -> str:
         """An element of a list, which must be there. Only a list that is a name or field may be written twice."""
@@ -895,10 +901,16 @@ class CEmitter(BaseUIREmitter):
                     out.append(f"{pad}{self.c_type(st.ty)} {self.id(st.name)} = {val};")
             elif isinstance(st, Assign):
                 if isinstance(st.target, Index) and st.target.receiver.ty.kind == "dict":
+                    if not self._is_lvalue(st.target.receiver):
+                        raise ValueError("unsupported C assignment: map target is not addressable")
                     out.append(f"{pad}{self._map(st.target.receiver.ty)}_set(&({self.expr(st.target.receiver)}), {self.expr(st.target.index)}, {self._held(st.target.receiver.ty, self.expr(st.value))});")
                 else:
+                    if not self._is_lvalue(st.target):
+                        raise ValueError("unsupported C assignment: target is not addressable")
                     out.append(f"{pad}{self.expr(st.target)} = {self.expr(st.value)};")
             elif isinstance(st, AugAssign):
+                if not self._is_lvalue(st.target):
+                    raise ValueError("unsupported C assignment: target is not addressable")
                 lhs = self.expr(st.target)
                 rhs = self.expr(st.value)
                 if st.op == "+" and st.target.ty == T_STR:
@@ -1150,6 +1162,9 @@ class CEmitter(BaseUIREmitter):
 
     def emit_intrinsic(self, e: Intrinsic) -> str:
         n = e.name
+        if n in ("list_push", "list_pop", "list_clear", "list_extend", "list_sort", "list_reverse", "list_set",
+                 "bytes_push", "bytes_append", "bytes_set", "dict_set", "dict_del") and e.args and not self._is_lvalue(e.args[0]):
+            raise ValueError(f"unsupported C mutation: {n} requires an addressable container")
         if n == "list_get":
             return self._item(e.args[0], e.args[1])
         a = [self.expr(x) for x in e.args]

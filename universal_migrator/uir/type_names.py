@@ -45,7 +45,12 @@ def rename_types(mod: N.UIRModule, target: str) -> None:
             if getattr(node, key, None) in new:
                 setattr(node, key, new[getattr(node, key)])
         if isinstance(node, N.UIRStruct):
-            node.name = new.get(node.name, node.name)
+            old = node.name
+            node.name = new.get(old, old)
+            if node.name != old:
+                for m in node.methods:
+                    if m.is_ctor and m.name == old:
+                        m.name = node.name
             if getattr(node, "bases", None):
                 node.bases = type(node.bases)(new.get(b, b) for b in node.bases)
         elif isinstance(node, N.Var) and node.name in new:
