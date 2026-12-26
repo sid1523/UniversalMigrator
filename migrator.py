@@ -36,6 +36,7 @@ _COMMAND_MODULES = {
     'assess': 'universal_migrator.assess',
     'schema': 'universal_migrator.schemas',
     'strangle-plan': 'universal_migrator.strangle_plan',
+    'strangle-run': 'universal_migrator.strangle_exec',
 }
 _SUBCOMMANDS = sorted({*_COMMAND_MODULES, 'sign-cert', 'verify-cert', 'strangle', 'prove', 'verify-proof'})
 _COMPAT_EXPORTS = {

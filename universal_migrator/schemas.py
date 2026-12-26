@@ -228,6 +228,26 @@ SCHEMAS: dict[str, dict] = {
             "files": {"type": "array"},
         },
     },
+    "strangle-execution-v1": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "strangle-execution-v1",
+        "type": "object",
+        "required": [
+            "schema", "root", "output", "target_language",
+            "dry_run", "status", "step_count", "steps", "proof",
+        ],
+        "properties": {
+            "schema": {"type": "string", "const": "strangle-execution-v1"},
+            "root": {"type": "string"},
+            "output": {"type": "string"},
+            "target_language": {"type": "string"},
+            "dry_run": {"type": "boolean"},
+            "status": {"type": "string"},
+            "step_count": {"type": "integer"},
+            "steps": {"type": "array"},
+            "proof": {"type": "boolean"},
+        },
+    },
 }
 
 _PY_TYPES = {
