@@ -112,6 +112,6 @@ Warnings:
 - [COMMANDS.md](COMMANDS.md) — verified command examples and outputs
 - [REFUSALS.md](REFUSALS.md) — what "refused" / "rejected" means, with real examples
 - [LIMITATIONS.md](LIMITATIONS.md) — documented scope and known limits
-- [JAVA_PYTHON.md](JAVA_PYTHON.md), [TS_PYTHON.md](TS_PYTHON.md), [CSHARP_JAVA.md](CSHARP_JAVA.md), [C_RUST.md](C_RUST.md), [JAVA_CSHARP.md](JAVA_CSHARP.md) — compiler-backed route guides
+- [JAVA_PYTHON.md](JAVA_PYTHON.md), [TS_PYTHON.md](TS_PYTHON.md), [CSHARP_JAVA.md](CSHARP_JAVA.md), [C_RUST.md](C_RUST.md), [RUST_C.md](RUST_C.md), [JAVA_CSHARP.md](JAVA_CSHARP.md) — compiler-backed route guides
 
-> **Layout note (26 Dec 2026):** All source modules now live in packages (`universal_migrator/`, `compiler_pipeline/`, `adapter_catalogs/`, `repository_engine/`) with only `migrator.py` at the repository root, and all 112 test modules live in `tests/`. Run tests with `python -m pytest` or `python -m unittest discover -s tests`.
+> **Layout note (26 Dec 2026):** All source modules now live in packages (`universal_migrator/`, `compiler_pipeline/`, `adapter_catalogs/`, `repository_engine/`) with only `migrator.py` at the repository root, and all test modules live in `tests/`. Run tests with `python -m pytest` or `python -m unittest discover -s tests`.

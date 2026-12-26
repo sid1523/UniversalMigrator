@@ -23,6 +23,8 @@ The target remains lossless source -> HIR -> MIR -> LIR -> target lowering -> ve
 - `compiler_pipeline/ts_python/` — TypeScript `ts.createProgram` + `TypeChecker` → Python 3.12+ (`js_rt.py`, schema `ts-python-v1`). See [docs/TS_PYTHON.md](docs/TS_PYTHON.md).
 - `compiler_pipeline/csharp_java/` — Roslyn `CSharpCompilation` + `SemanticModel` (via Visual Studio `csc.exe`) → Java 17 (`CsRuntime.java`, schema `csharp-java-v1`). See [docs/CSHARP_JAVA.md](docs/CSHARP_JAVA.md).
 - `compiler_pipeline/c_rust/clang_frontend.py` — optional Clang JSON AST → `pycparser.c_ast` frontend with `compile_commands.json` support (`--frontend auto|clang|pycparser`). See [docs/C_RUST.md](docs/C_RUST.md).
+- `compiler_pipeline/rust_c/` — `rustc --edition=2021 --emit=metadata` source gate + Rust 2021 AST parser/type resolver → standalone ISO C11 (`umig_rust_rt.h`, schema `rust-c-v1`) and C++17 (`umig_rust_rt.hpp`, schema `rust-cpp-v1`), with exit-70 traps for unmapped `std::*` and live `rustc` differential checks. See [docs/RUST_C.md](docs/RUST_C.md).
+- Complete 8×8 mappings layer: `universal_migrator/stdlib_registry.py` (166 ops across all 8 frozen languages) and `validation/library_mappings/` (56/56 directed pairs, 2,016 rows, 1,977 live-tested via `ci/generate_library_mappings.py`).
 
 `universal_migrator/uir/` remains frozen as the experimental small-snippet tier.
 
