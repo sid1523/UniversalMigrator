@@ -33,6 +33,7 @@ files with relative, slash-separated names.
 | `--accept CLASS#MEMBER` | a Java runtime member you agree to lose; reaching it stops the program |
 | `--keep CLASS#MEMBER` | a Java runtime member to translate although only reflection reaches it, such as `java.util.Date#<init>()` |
 | `--encoding NAME` | encoding of the Java files, as for `javac` |
+| `--idiomatic` | apply 6 checked ABI-preserving `proved` rewrites (`#6`, `#8`, `#10`, `#11`, `#13`, `#15`) to generated user C# |
 | `--compare ARGS` | writes `evidence.json` with a level for every method |
 | `--tests DIR` | writes `tests.json` with both results for every test |
 | `--java-option OPTION` | an option for the JVM that runs the tests, such as the `--add-opens` of the library's own build |

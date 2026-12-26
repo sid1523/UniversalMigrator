@@ -17,7 +17,7 @@ The target remains lossless source -> HIR -> MIR -> LIR -> target lowering -> ve
 
 ## Compiler-backed route framework
 
-`compiler_pipeline/routes/` formalizes the `java-csharp` contract for all real-compiler routes (`CompilerRoute` registry, `RouteError`, exit-70 traps, honest `proof: false` reports, atomic `publish_outputs`, shared JDK 17 discovery/helper caching that always uses `<jdk_home>/bin/java`, and zero-waste loaders for `validation/probes/cases/` and `validation/library_mappings/`):
+`compiler_pipeline/routes/` formalizes the `java-csharp` contract for all real-compiler routes (`CompilerRoute` registry, `RouteError`, exit-70 traps, honest `proof: false` reports, atomic `publish_outputs`, shared toolchain discovery in `javac_toolchain.py` / `roslyn_toolchain.py` / `node_toolchain.py`, and zero-waste loaders for `validation/probes/cases/` and `validation/library_mappings/`):
 
 - `compiler_pipeline/java_python/` — `javac 17` attributed AST → Python 3.12+ (`java_rt.py`, schema `java-python-v1`). See [docs/JAVA_PYTHON.md](docs/JAVA_PYTHON.md).
 - `compiler_pipeline/ts_python/` — TypeScript `ts.createProgram` + `TypeChecker` → Python 3.12+ (`js_rt.py`, schema `ts-python-v1`). See [docs/TS_PYTHON.md](docs/TS_PYTHON.md).
@@ -32,7 +32,8 @@ The target remains lossless source -> HIR -> MIR -> LIR -> target lowering -> ve
 
 ## Known Gaps
 
-- The portable Python frontend, typed program and emitter live in `universal_migrator/` with `rich.py` as an in-repo compatibility shim (excluded from built wheels). Native and portable lowering still use separate IR models.
+- The portable Python frontend, typed program, emitter, CLI, I/O, frameworks, bridges, and legacy engine are organized under `universal_migrator/` (`cli.py`, `io.py`, `frameworks/`, `bridges/`, `legacy/`, `frontends/`, `ir/`, `emit/`, `uir/`). Root `migrator.py` is a thin compatibility facade (`umig = "universal_migrator.cli:main"`).
+- Native C/C++/Rust flow, ownership, and proof modules live in `compiler_pipeline/native/`. Adapter runtime and language adapters live in `adapter_catalogs/`. All 112 test modules live in `tests/`. Native and portable lowering still use separate IR models.
 - `scalar-mir-v2` validates external effect contracts, exceptional edges, and ownership annotations, but end-to-end interprocedural heap/exception lowering across all frontends remains future work.
 - Certificate verification checks the supplied Ed25519 key, referenced artifact bytes, optional signed `semantic_artifact` digest, and replayed `finite_proof`/`affine_proof`/`native_finite_proof`/`smt_proof` claims; claims without attached proof artifacts remain signer attestations.
 
@@ -63,7 +64,7 @@ The target remains lossless source -> HIR -> MIR -> LIR -> target lowering -> ve
 | Ten real repositories | Not achieved. Two small installed selected-function probes matched; one is a four-line CMake toolchain control. |
 | >10,000-line migration | Not achieved. |
 | Runtime, memory, safe Rust and manual-intervention benchmarks | Not established at repository scope. |
-| Complete hygiene/refactor | Partial. Existing legacy large modules remain. |
+| Complete hygiene/refactor | Consolidated: only `migrator.py` remains in root; all source modules live in packages and all 112 tests live in `tests/`. |
 
 Compiler and test availability: Clang/LLD, GCC, JDK, LLVM shared library, llvmlite and Z3 were available in the release environment. Rust, .NET, MLIR, Alive2, TableGen, FileCheck and lit executables were not. The pinned upstream corpus remains absent. See validation for exact observed results, not historical claims.
 
@@ -92,12 +93,12 @@ entry point uses explicit operation-specific bindings and type contracts. See
 
 ## Shared implementation
 
-- `migrator.py` imports each command's implementation when it dispatches that command.
-- The typed Java and C# frontends share array and loop lowering in `rich.py`.
+- `migrator.py` delegates to `universal_migrator/cli.py`, which imports each command's implementation on demand.
+- The typed Java and C# frontends share array and loop lowering in `universal_migrator/frontends/python.py`.
   The lowering evaluates the array, fill value, and copy arguments in source
   order. An iterator runs before a `continue` in its own loop and after normal
   body completion. Nested loops own their iterator and jumps.
-- `adapter_runtime.py` binds the existing C, C++, and Rust module APIs to their
+- `adapter_catalogs/runtime.py` binds the existing C, C++, and Rust module APIs to their
   language-specific instances and serves their catalog CLIs. Built-in operation
   migration reads a single rule. External adapters continue to supply rules
   through the catalog contract.

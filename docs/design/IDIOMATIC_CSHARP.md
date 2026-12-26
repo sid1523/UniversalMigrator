@@ -16,6 +16,8 @@ Design note for post-translation rewrites on `umig java-csharp` output. Grounded
 
 ## Summary Matrix
 
+> **Implementation status (`compiler_pipeline/java_csharp/idiomatic.py`, `--idiomatic`):** 6 ABI-preserving `proved` rewrites are implemented and live-verified against JDK 17 and Roslyn `csc`: **#6** (`indexed_array_foreach`), **#8** (`pattern_match_is_cast`), **#10** (`constant_switch_expression`), **#11** (`redundant_boxing_unboxing`, exact literals for `Integer`/`Long`/`Double`/`Float`/`Character`/`Short`/`Byte`/`Boolean`), **#13** (`null_coalescing_ternary`), and **#15** (`redundant_boolean_return`, incl. brace-less & fall-through). The remaining 18 entries remain design specifications.
+
 | # | Rewrite | ABI change? | Max earnable level |
 | --- | --- | --- | --- |
 | 1 | `getX()` / `isX()` → read-only property | Yes (unless internal/non-reflected) | `bounded` (or `unverified` if ABI changes) |

@@ -67,9 +67,15 @@ Status on 25 December 2026. "Done" means implemented and checked on the developm
 
 - Interprocedural heap/ownership proofs, concurrency/atomics memory ordering, Alive2/TableGen/lit integration, and multi-repository (>10 kLOC) end-to-end migration benchmarks.
 
-## Compiler-Backed Route Expansion (`refactor/compiler-backed-routes`, 26 Dec 2026)
+## Compiler-Backed Route Expansion & Repository Overhaul (`refactor/compiler-backed-routes`, 26 Dec 2026)
 
-- Added shared route framework `compiler_pipeline/routes/` (`registry`, `contract`, `javac_toolchain`, `conformance` reusing `validation/probes/cases` and `validation/library_mappings`).
-- Implemented and live-verified `umig java-python` (`6/6` JVM vs Python), `umig ts-python` (`6/6` Node vs Python including IEEE-754 floats & `async`/`await`), and `umig csharp-java` (`5/5` CLR vs JVM via Visual Studio Roslyn `csc.exe` including structs, LINQ, ties-to-even `Math.Round`, and `Math.Abs(int.MinValue)` overflow).
+- Added shared route framework `compiler_pipeline/routes/` (`registry`, `contract`, `javac_toolchain`, `roslyn_toolchain`, `node_toolchain`, `conformance` reusing `validation/probes/cases` and `validation/library_mappings`).
+- Implemented and live-verified `umig java-python` (`10/10` tests incl. probe cases), `umig ts-python` (`10/10` tests incl. probe cases), and `umig csharp-java` (`8/8` tests incl. bare array initializers & probe cases).
 - Added `compiler_pipeline/c_rust/clang_frontend.py` (`compile_commands.json` + Clang JSON AST → `pycparser.c_ast`, `--frontend auto|clang|pycparser`).
+- Refactored `universal_migrator/strangle_exec.py` to a `_ROUTE_HANDLERS` lookup table and wired compiler-backed `java -> python` directly to `compiler_pipeline.java_python.migrate(...)` without requiring `--trusted`.
+- Expanded `compiler_pipeline/java_csharp/idiomatic.py` to **6** checked ABI-preserving `proved` rewrites (`#6`, `#8`, `#10`, `#11`, `#13`, `#15`), verified live JVM vs C#.
+- Verified all 3 remaining pending Java→C# conformance programs (`LocaleFormats.java`, `GenericsReflect.java`, `Proxies.java`) live and documented their exact trap/refusal boundaries in `validation/java_csharp_pending/README.md`.
+- Added `manifest_from_route_report()` in `compiler_pipeline/flagship_cert.py` and unified flagship verification harness `benchmarks/real_codebases/flagship_verify.py`.
+- Overhauled repository layout: moved all 112 root `test_*.py` files into `tests/` (with `tests/conftest.py`), consolidated 61 loose root `.py` modules into structured packages (`universal_migrator/{cli,io,frameworks,bridges,legacy}`, `compiler_pipeline/native/`, `adapter_catalogs/`), removed 4 obsolete shims (`brace.py`, `csharp.py`, `advanced.py`, `rich.py`), leaving only `migrator.py` in root (`296/296` package modules import cleanly).
+- Cleaned 648 Ruff `I001`/`UP037`/`RUF021` diagnostics across packages while keeping `LEGACY_PORTABLE_FILES` strictly within the 3,535-line P0 freeze cap.
 - Froze `universal_migrator/uir/` as the experimental small-snippet tier and wired all compiler-backed routes into `migrator.py`, `umig doctor`, `umig schema`, `umig strangle-plan`, `umig strangle-run`, and `pyproject.toml`.

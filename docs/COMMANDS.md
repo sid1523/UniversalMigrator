@@ -148,5 +148,22 @@ Exit code: `0`.
 <home>\AppData\Local\Programs\Python\Python313\python.exe migrator.py java-csharp --help
 ```
 
-Exit code `0`. Documents `--out`, `--main`, `--library`, `--classpath`, `--accept CLASS#MEMBER`, `--keep CLASS#MEMBER`, `--encoding`, `--no-build`, `--compare ARGS`, `--stdin`, `--resources DIR`, `--tests DIR`, `--java-option OPTION`, and `--random FIRST:LAST`.
-*(Note: `java-csharp` itself was not executed during this handoff session.)*
+Exit code `0`. Documents `--out`, `--main`, `--library`, `--classpath`, `--accept CLASS#MEMBER`, `--keep CLASS#MEMBER`, `--encoding`, `--no-build`, `--idiomatic`, `--compare ARGS`, `--stdin`, `--resources DIR`, `--tests DIR`, `--java-option OPTION`, and `--random FIRST:LAST`.
+
+## Compiler-Backed Routes & Flagship Gates
+
+```sh
+umig java-python src/ --main com.example.App --out out --compare "" --trusted
+umig ts-python src/ --entry src/app.ts --out out --compare --trusted
+umig csharp-java Program.cs --out out --compare "" --trusted
+python benchmarks/real_codebases/flagship_verify.py --out flagship-out
+```
+
+## Run the Test Suite
+
+```sh
+python -m pytest -ra
+python -m unittest discover -s tests
+python ci/freeze_check.py --root .
+python -m ruff check --select E9,F .
+```

@@ -12,7 +12,7 @@ The deepest route migrates whole Java programs and libraries, including the part
 umig java-csharp src/main/java --tests src/test/java --resources src/main/resources --out out
 ```
 
-Apache Commons Codec 1.17.1 migrates with its own test suite: 971 of 973 results are identical, and the other two pass with fewer charsets. Jackson core and ASM produce identical output on the drivers used. Code it cannot translate is an error with every reason listed. Pass `--idiomatic` to apply four checked ABI-preserving `proved` rewrites to generated user C#. See the [guide, results and known differences](docs/JAVA_CSHARP.md).
+Apache Commons Codec 1.17.1 migrates with its own test suite: 971 of 973 results are identical, and the other two pass with fewer charsets. Jackson core and ASM produce identical output on the drivers used. Code it cannot translate is an error with every reason listed. Pass `--idiomatic` to apply six checked ABI-preserving `proved` rewrites (`#6`, `#8`, `#10`, `#11`, `#13`, `#15`) to generated user C#. See the [guide, results and known differences](docs/JAVA_CSHARP.md).
 
 ## C to Safe Rust
 
@@ -22,11 +22,21 @@ Apache Commons Codec 1.17.1 migrates with its own test suite: 971 of 973 results
 
 Alongside `umig java-csharp` and `umig c-rust`, real compiler-backed direct-emitting routes follow the same fail-closed contract (real compiler AST/symbols, exit-70 runtime traps, honest `tested-only` differential reports, `proof: false`):
 
-- **`umig java-python`** — Java 17 (`javac` attributed AST) → Python 3.12+ with OOP/overloads/enums/records, Streams/Collectors, ByteBuffer/DataStreams, MessageDigest/Base64/CRC32/Adler32, `java.time`, `BigDecimal`, and JVM differential gate (`9/9` live tests passing). See [docs/JAVA_PYTHON.md](docs/JAVA_PYTHON.md).
-- **`umig ts-python`** — TypeScript/JS ES modules (`ts.createProgram` + `TypeChecker`) → Python 3.12+ with IEEE-754 floats, classes/enums/generics, `async`/`await` + `Promise.all`, `Date`/`URL`/`Buffer`/`TextEncoder`/`node:crypto`/`node:path`, ES2022 helpers, and Node differential gate (`9/9` live tests passing). See [docs/TS_PYTHON.md](docs/TS_PYTHON.md).
-- **`umig csharp-java`** — C# (Roslyn `CSharpCompilation` + `SemanticModel` via Visual Studio `csc.exe`, no `dotnet` CLI required) → Java 17 with value-copy structs, extended LINQ, `Regex`, `Convert`/Base64/`Encoding`/`BitConverter`, `DateTime`/`TimeSpan`/`Guid`/`Path`, `SortedDictionary`/`BigInteger`, ties-to-even `Math.Round`, and CLR differential gate (`7/7` live tests passing). See [docs/CSHARP_JAVA.md](docs/CSHARP_JAVA.md).
+- **`umig java-python`** — Java 17 (`javac` attributed AST) → Python 3.12+ with OOP/overloads/enums/records, Streams/Collectors, ByteBuffer/DataStreams, MessageDigest/Base64/CRC32/Adler32, `java.time`, `BigDecimal`, probe-backed tests, and JVM differential gate (`10/10` live tests passing). See [docs/JAVA_PYTHON.md](docs/JAVA_PYTHON.md).
+- **`umig ts-python`** — TypeScript/JS ES modules (`ts.createProgram` + `TypeChecker`) → Python 3.12+ with IEEE-754 floats, classes/enums/generics, `async`/`await` + `Promise.all`, `Date`/`URL`/`Buffer`/`TextEncoder`/`node:crypto`/`node:path`, ES2022 helpers, probe-backed tests, and Node differential gate (`10/10` live tests passing). See [docs/TS_PYTHON.md](docs/TS_PYTHON.md).
+- **`umig csharp-java`** — C# (Roslyn `CSharpCompilation` + `SemanticModel` via Visual Studio `csc.exe`, no `dotnet` CLI required) → Java 17 with value-copy structs, bare array initializers, extended LINQ, `Regex`, `Convert`/Base64/`Encoding`/`BitConverter`, `DateTime`/`TimeSpan`/`Guid`/`Path`, `SortedDictionary`/`BigInteger`, ties-to-even `Math.Round`, probe-backed tests, and CLR differential gate (`8/8` live tests passing). See [docs/CSHARP_JAVA.md](docs/CSHARP_JAVA.md).
 
-`umig universal` (UIR) remains frozen as the experimental small-snippet tier.
+All compiler-backed routes share `compiler_pipeline/routes/` (`javac_toolchain.py`, `roslyn_toolchain.py`, `node_toolchain.py`, `contract.py`, `conformance.py`). `umig universal` (UIR) remains frozen as the experimental small-snippet tier.
+
+## Repository Layout
+
+The root directory keeps only `migrator.py` as a thin CLI entry and compatibility facade (`umig = "universal_migrator.cli:main"`):
+
+- `universal_migrator/` — `cli.py`, `io.py`, `doctor.py`, `assess.py`, `explain.py`, `schemas.py`, `strangle_plan.py`, `strangle_exec.py`, `frameworks/`, `bridges/`, `legacy/`, `frontends/`, `ir/`, `emit/`, and `uir/`.
+- `compiler_pipeline/` — `routes/`, `java_csharp/`, `java_python/`, `ts_python/`, `csharp_java/`, `c_rust/`, `lir_emit/`, `native/`, MIR/LIR verification, and certificate tooling (`flagship_cert.py`).
+- `adapter_catalogs/` — language catalogs, `runtime.py`, `c_adapter.py`, `cpp_adapter.py`, `rust_adapter.py`, and `library_rules.json`.
+- `repository_engine/` — static repository inventory, build-graph planning, and offline verification suites.
+- `tests/` — all 112 test modules (`tests/conftest.py` keeps repo root and `tests/` importable).
 
 ## v0.16 stability work
 
@@ -85,8 +95,9 @@ umig repository generate ./checkout 'target:pyproject.toml#demo' ./generated --t
 
 ```sh
 python -m pytest -ra
-python -m unittest discover
+python -m unittest discover -s tests
 ruff check --select E9,F .
+python ci/freeze_check.py --root .
 python ci/uir_matrix.py -o matrix.json
 python ci/uir_bounds.py
 ```
