@@ -1,0 +1,254 @@
+"""Live differential tests for compiler-backed `umig java-python` (JVM vs Python 3)."""
+from __future__ import annotations
+
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from compiler_pipeline.java_python import migrate
+from compiler_pipeline.routes.contract import TRAP_EXIT_CODE, RouteError
+from compiler_pipeline.routes.javac_toolchain import find_jdk17
+from universal_migrator.schemas import validate_against_schema
+
+
+def _has_jdk17() -> bool:
+    try:
+        find_jdk17()
+        return True
+    except RouteError:
+        return False
+
+
+@unittest.skipUnless(_has_jdk17(), "JDK 17+ required")
+class JavaPythonRouteTests(unittest.TestCase):
+    def _diff(self, files: dict[str, str], main: str, args=()):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src_dir = root / "src"
+            src_dir.mkdir()
+            paths = []
+            for rel, code in files.items():
+                p = src_dir / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(code, encoding="utf-8")
+                paths.append(p)
+            out = root / "out"
+            rep = migrate(
+                paths,
+                out,
+                main=main,
+                compare_runs=[{"args": list(args)}],
+                trusted=True,
+            )
+            self.assertEqual(validate_against_schema(rep, "java-python-v1"), [])
+            self.assertEqual(rep["status"], "tested-only")
+            self.assertFalse(rep["proof"])
+            return rep
+
+    def test_oop_overloads_inheritance_enums_records(self):
+        self._diff(
+            {
+                "App.java": """
+                enum Color {
+                    RED(1), GREEN(2), BLUE(3);
+                    final int code;
+                    Color(int code) { this.code = code; }
+                    int doubled() { return code * 2; }
+                }
+                record Point(int x, int y) {
+                    int manhattan() { return Math.abs(x) + Math.abs(y); }
+                }
+                class Animal {
+                    String name;
+                    Animal(String name) { this.name = name; }
+                    String speak() { return name + ":..."; }
+                }
+                class Dog extends Animal {
+                    Dog(String name) { super(name); }
+                    @Override String speak() { return name + ":woof"; }
+                    String speak(int n) { return name + ":" + n; }
+                }
+                public class App {
+                    static int add(int a, int b) { return a + b; }
+                    static String add(String a, String b) { return a + "+" + b; }
+                    public static void main(String[] args) {
+                        Animal a = new Dog("Rex");
+                        Dog d = new Dog("Max");
+                        System.out.println(a.speak());
+                        System.out.println(d.speak(3));
+                        System.out.println(add(10, 32));
+                        System.out.println(add("hi", "there"));
+                        for (Color c : Color.values()) {
+                            System.out.println(c.name() + "=" + c.ordinal() + ":" + c.doubled());
+                        }
+                        Point p = new Point(-3, 4);
+                        System.out.println(p.x() + "," + p.y() + ":" + p.manhattan());
+                        System.out.println(p.equals(new Point(-3, 4)));
+                    }
+                }
+                """,
+            },
+            main="App",
+        )
+
+    def test_semantic_edge_cases_and_probes(self):
+        self._diff(
+            {
+                "Edges.java": """
+                public class Edges {
+                    public static void main(String[] args) {
+                        // Float-to-int saturation (java_float.java)
+                        double big = 1e20;
+                        System.out.println((int) big);
+                        System.out.println((int) -big);
+                        // Shift masking (java_shift.java)
+                        int one = 1;
+                        int s = 32;
+                        System.out.println(one << s);
+                        System.out.println(-1 >>> 28);
+                        // Math.round half toward +infinity (java_round.java)
+                        System.out.println(Math.round(-1.5));
+                        System.out.println(Math.round(2.5));
+                        System.out.println(Math.round(-2.5));
+                        // Integer division truncation & modulo
+                        System.out.println(-7 / 3);
+                        System.out.println(-7 % 3);
+                        // Arithmetic exception
+                        try {
+                            int z = 0;
+                            System.out.println(1 / z);
+                        } catch (ArithmeticException e) {
+                            System.out.println("div0");
+                        }
+                        // Switch fall-through
+                        int v = 2;
+                        int acc = 0;
+                        switch (v) {
+                            case 1: acc += 1;
+                            case 2: acc += 10;
+                            case 3: acc += 100; break;
+                            default: acc += 1000;
+                        }
+                        System.out.println(acc);
+                        // Switch expression
+                        String label = switch (v) {
+                            case 1 -> "one";
+                            case 2, 3 -> "two-or-three";
+                            default -> "other";
+                        };
+                        System.out.println(label);
+                    }
+                }
+                """,
+            },
+            main="Edges",
+        )
+
+    def test_collections_strings_regex_biginteger(self):
+        self._diff(
+            {
+                "Libs.java": """
+                import java.util.*;
+                import java.util.regex.*;
+                import java.math.BigInteger;
+                public class Libs {
+                    public static void main(String[] args) {
+                        ArrayList<String> list = new ArrayList<>();
+                        list.add("c");
+                        list.add("a");
+                        list.add("b");
+                        Collections.sort(list);
+                        System.out.println(list.toString());
+                        System.out.println(String.join("-", list));
+                        Map<String, Integer> map = new TreeMap<>();
+                        map.put("z", 9);
+                        map.put("a", 1);
+                        map.put("m", 5);
+                        System.out.println(map.toString());
+                        StringBuilder sb = new StringBuilder();
+                        sb.append("hello").append(' ').append("world");
+                        System.out.println(sb.reverse().toString());
+                        System.out.println(String.format("%05d %.2f %s", 42, 3.145, "ok"));
+                        Matcher m = Pattern.compile("[0-9]+").matcher("a12b345c");
+                        while (m.find()) {
+                            System.out.println(m.group());
+                        }
+                        BigInteger bi = BigInteger.valueOf(2).pow(80);
+                        System.out.println(bi.toString());
+                        int[] arr = {5, 1, 4, 2, 3};
+                        Arrays.sort(arr);
+                        System.out.println(Arrays.toString(arr));
+                    }
+                }
+                """,
+            },
+            main="Libs",
+        )
+
+    def test_multi_file_package_and_exceptions(self):
+        self._diff(
+            {
+                "demo/MathUtil.java": """
+                package demo;
+                public class MathUtil {
+                    public static int fib(int n) {
+                        if (n < 0) throw new IllegalArgumentException("neg");
+                        if (n <= 1) return n;
+                        return fib(n - 1) + fib(n - 2);
+                    }
+                }
+                """,
+                "demo/Main.java": """
+                package demo;
+                public class Main {
+                    public static void main(String[] args) {
+                        System.out.println(MathUtil.fib(10));
+                        try {
+                            System.out.println(MathUtil.fib(-1));
+                        } catch (IllegalArgumentException e) {
+                            System.out.println("caught:" + e.getMessage());
+                        } finally {
+                            System.out.println("done");
+                        }
+                    }
+                }
+                """,
+            },
+            main="demo.Main",
+        )
+
+    def test_unmapped_jdk_call_traps_with_exit_70(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "TrapApp.java"
+            src.write_text(
+                """
+                public class TrapApp {
+                    public static void main(String[] args) {
+                        System.out.println(Runtime.getRuntime().availableProcessors());
+                    }
+                }
+                """,
+                encoding="utf-8",
+            )
+            out = root / "out"
+            rep = migrate([src], out, main="TrapApp")
+            self.assertTrue(rep["traps"])
+            proc = subprocess.run([sys.executable, str(out / "migrated.py")], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, TRAP_EXIT_CODE)
+            self.assertIn("TRAP:", proc.stderr)
+
+    def test_source_error_refused(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "Bad.java"
+            src.write_text("public class Bad { public static void main(String[] a) { int x = ; } }\n", encoding="utf-8")
+            with self.assertRaises(RouteError) as ctx:
+                migrate([src], root / "out", main="Bad")
+            self.assertIn("source_error", str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

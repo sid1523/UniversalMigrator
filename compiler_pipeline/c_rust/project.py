@@ -463,12 +463,23 @@ def _root_id(expr):
     return None
 
 
-def translate(paths, tests=(), *, c_abi=False):
+def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands=None):
     files = sources(paths)
     drivers = sources(tests) if tests else []
     if set(drivers).intersection(files):
         raise ValueError("test sources must be separate from library sources")
     roots = sorted({path.parent for path in files})
+    import shutil as _shutil
+    if frontend == "auto":
+        active_frontend = "clang" if _shutil.which("clang") else "pycparser"
+    elif frontend in ("clang", "pycparser"):
+        active_frontend = frontend
+    else:
+        raise ValueError(f"unsupported frontend {frontend!r}; expected auto, clang, or pycparser")
+    cc_flags = {}
+    if compile_commands is not None:
+        from .clang_frontend import load_compile_commands
+        cc_flags = load_compile_commands(Path(compile_commands))
     hashes = {}
     remaining = 16 * 1024 * 1024
 
@@ -489,14 +500,19 @@ def translate(paths, tests=(), *, c_abi=False):
     owners = {}
     expanded = 0
     for path in files + drivers:
-        source = Preprocessor(include_dirs=roots, read_include=read).process(read(path), path)
-        expanded += len(source.encode())
-        if expanded > 16 * 1024 * 1024:
-            raise ValueError("expanded project exceeds 16 MiB")
-        try:
-            unit = c_parser.CParser().parse(_PRELUDE + source, filename=path.name)
-        except c_parser.ParseError as exc:
-            raise ValueError(str(exc)) from exc
+        if active_frontend == "clang":
+            from .clang_frontend import parse_c_with_clang
+            read(path)
+            unit = parse_c_with_clang(path, include_dirs=roots, extra_flags=cc_flags.get(path.resolve(), ()))
+        else:
+            source = Preprocessor(include_dirs=roots, read_include=read).process(read(path), path)
+            expanded += len(source.encode())
+            if expanded > 16 * 1024 * 1024:
+                raise ValueError("expanded project exceeds 16 MiB")
+            try:
+                unit = c_parser.CParser().parse(_PRELUDE + source, filename=path.name)
+            except c_parser.ParseError as exc:
+                raise ValueError(str(exc)) from exc
         target_parts = test_parts if path in drivers else parts
         for entry in unit.ext:
             if isinstance(entry, c.Typedef) and entry.coord.line == 1:
@@ -595,6 +611,7 @@ def translate(paths, tests=(), *, c_abi=False):
         "structs": sorted(structs),
         "enums": sorted(enums),
         "c_abi": bool(c_abi),
+        "frontend": active_frontend,
         "proof": False,
     }
     result = {"src/main.rs" if binary else "src/lib.rs": "\n\n".join(parts) + "\n"}

@@ -1,0 +1,1030 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+/// <summary>
+/// Compiler-backed C# -> Java 17 translator using Roslyn CSharpCompilation + SemanticModel.
+/// Runs on .NET Framework 4.8 alongside Visual Studio's Roslyn assemblies (no dotnet CLI needed).
+/// </summary>
+static class CSharpJavaTranslator
+{
+    static readonly HashSet<string> JavaKeywords = new HashSet<string>(new[]
+    {
+        "abstract", "assert", "boolean", "break", "byte", "case", "catch", "char", "class", "const",
+        "continue", "default", "do", "double", "else", "enum", "extends", "final", "finally", "float",
+        "for", "goto", "if", "implements", "import", "instanceof", "int", "interface", "long", "native",
+        "new", "package", "private", "protected", "public", "return", "short", "static", "strictfp",
+        "super", "switch", "synchronized", "this", "throw", "throws", "transient", "try", "void",
+        "volatile", "while", "var", "record", "sealed", "permits"
+    });
+
+    static string _roslynDir;
+    static SemanticModel _model;
+    static Compilation _comp;
+    static readonly SortedDictionary<string, string> _traps = new SortedDictionary<string, string>();
+    static readonly List<string> _errors = new List<string>();
+    static readonly HashSet<INamedTypeSymbol> _userTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+    static readonly HashSet<INamedTypeSymbol> _structs = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+    static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
+    static int _tmp;
+
+    static int Main(string[] args)
+    {
+        _roslynDir = Environment.GetEnvironmentVariable("UMIG_ROSLYN_DIR") ?? AppDomain.CurrentDomain.BaseDirectory;
+        AppDomain.CurrentDomain.AssemblyResolve += (sender, e) =>
+        {
+            var shortName = new AssemblyName(e.Name).Name + ".dll";
+            var p = Path.Combine(_roslynDir, shortName);
+            if (File.Exists(p)) return Assembly.LoadFrom(p);
+            var local = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, shortName);
+            return File.Exists(local) ? Assembly.LoadFrom(local) : null;
+        };
+        return Run(File.ReadAllLines(args[0], Encoding.UTF8));
+    }
+
+    static string Json(string s)
+    {
+        var sb = new StringBuilder("\"");
+        foreach (var c in s)
+        {
+            if (c == '"' || c == '\\') sb.Append('\\').Append(c);
+            else if (c == '\n') sb.Append("\\n");
+            else if (c == '\r') sb.Append("\\r");
+            else if (c == '\t') sb.Append("\\t");
+            else if (c < 32) sb.AppendFormat("\\u{0:x4}", (int)c);
+            else sb.Append(c);
+        }
+        return sb.Append('"').ToString();
+    }
+
+    static string JsonList(IEnumerable<string> items) => "[" + string.Join(", ", items.Select(Json)) + "]";
+
+    static void WriteReport(string outDir, string status, string entryClass, List<string> files, int types, int methods)
+    {
+        var sb = new StringBuilder("{\n");
+        sb.Append("  \"status\": ").Append(Json(status)).Append(",\n");
+        sb.Append("  \"entry_class\": ").Append(entryClass == null ? "null" : Json(entryClass)).Append(",\n");
+        sb.Append("  \"errors\": ").Append(JsonList(_errors)).Append(",\n");
+        sb.Append("  \"traps\": {");
+        var first = true;
+        foreach (var kv in _traps)
+        {
+            sb.Append(first ? "\n" : ",\n").Append("    ").Append(Json(kv.Key)).Append(": ").Append(Json(kv.Value));
+            first = false;
+        }
+        sb.Append(first ? "},\n" : "\n  },\n");
+        sb.Append("  \"files\": ").Append(JsonList(files)).Append(",\n");
+        sb.Append("  \"counts\": {\"types\": ").Append(types).Append(", \"methods\": ").Append(methods).Append("}\n");
+        sb.Append("}\n");
+        File.WriteAllText(Path.Combine(outDir, "report.json"), sb.ToString(), Utf8NoBom);
+    }
+
+    static int Run(string[] lines)
+    {
+        string outDir = null, mainArg = null;
+        var sources = new List<string>();
+        foreach (var line in lines)
+        {
+            var sp = line.IndexOf(' ');
+            if (sp < 0) continue;
+            var k = line.Substring(0, sp);
+            var v = line.Substring(sp + 1);
+            if (k == "out") outDir = v;
+            else if (k == "main") mainArg = v;
+            else if (k == "source") sources.Add(v);
+        }
+        Directory.CreateDirectory(outDir);
+
+        var parseOpts = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest);
+        var trees = sources.Select(s => CSharpSyntaxTree.ParseText(File.ReadAllText(s, Encoding.UTF8), parseOpts, s)).ToArray();
+
+        var fxDir = Path.GetDirectoryName(typeof(object).Assembly.Location);
+        var refs = new List<MetadataReference>
+        {
+            MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+            MetadataReference.CreateFromFile(typeof(System.Linq.Enumerable).Assembly.Location),
+            MetadataReference.CreateFromFile(typeof(Uri).Assembly.Location),
+        };
+        foreach (var extra in new[] { "System.Numerics.dll", "Microsoft.CSharp.dll", "netstandard.dll" })
+        {
+            var p = Path.Combine(fxDir, extra);
+            if (File.Exists(p)) refs.Add(MetadataReference.CreateFromFile(p));
+        }
+
+        var hasMain = mainArg != null || trees.Any(t =>
+            t.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().Any(m => m.Identifier.Text == "Main"));
+        var compOpts = new CSharpCompilationOptions(
+            hasMain ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary,
+            checkOverflow: false);
+        var comp = CSharpCompilation.Create("migrated", trees, refs, compOpts);
+        _comp = comp;
+
+        var diags = comp.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+        if (diags.Count > 0)
+        {
+            foreach (var d in diags.Take(40)) _errors.Add(d.ToString());
+            WriteReport(outDir, "source_error", null, new List<string>(), 0, 0);
+            return 2;
+        }
+
+        // Collect all user types.
+        foreach (var tree in trees)
+        {
+            var m = comp.GetSemanticModel(tree);
+            foreach (var td in tree.GetRoot().DescendantNodes().OfType<BaseTypeDeclarationSyntax>())
+            {
+                var sym = m.GetDeclaredSymbol(td) as INamedTypeSymbol;
+                if (sym != null)
+                {
+                    _userTypes.Add(sym);
+                    if (sym.TypeKind == TypeKind.Struct) _structs.Add(sym);
+                }
+            }
+        }
+
+        var entry = comp.GetEntryPoint(default);
+        string entryClass = entry != null ? entry.ContainingType.Name : mainArg;
+
+        var files = new List<string>();
+        var methodCount = 0;
+        foreach (var tree in trees)
+        {
+            _model = comp.GetSemanticModel(tree);
+            var root = tree.GetCompilationUnitRoot();
+            var nsList = root.Members.OfType<BaseNamespaceDeclarationSyntax>().ToList();
+            var topTypes = root.Members.OfType<BaseTypeDeclarationSyntax>().ToList();
+
+            foreach (var td in topTypes)
+            {
+                var fname = SafeId(td.Identifier.Text) + ".java";
+                var code = EmitFileHeader(null, entry != null && entry.ContainingType.Name == td.Identifier.Text)
+                         + EmitType(td, "", ref methodCount, entry);
+                File.WriteAllText(Path.Combine(outDir, fname), code, Utf8NoBom);
+                files.Add(fname);
+            }
+            foreach (var ns in nsList)
+            {
+                var pkg = ns.Name.ToString().ToLowerInvariant();
+                var pkgDir = Path.Combine(outDir, pkg.Replace('.', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(pkgDir);
+                foreach (var td in ns.Members.OfType<BaseTypeDeclarationSyntax>())
+                {
+                    var rel = pkg.Replace('.', '/') + "/" + SafeId(td.Identifier.Text) + ".java";
+                    var isEntry = entry != null && entry.ContainingType.Name == td.Identifier.Text &&
+                                  entry.ContainingType.ContainingNamespace.ToDisplayString() == ns.Name.ToString();
+                    if (isEntry) entryClass = pkg + "." + SafeId(td.Identifier.Text);
+                    var code = EmitFileHeader(pkg, isEntry) + EmitType(td, "", ref methodCount, entry);
+                    File.WriteAllText(Path.Combine(outDir, rel.Replace('/', Path.DirectorySeparatorChar)), code, Utf8NoBom);
+                    files.Add(rel);
+                }
+            }
+        }
+
+        if (_errors.Count > 0)
+        {
+            WriteReport(outDir, "rejected", null, new List<string>(), _userTypes.Count, methodCount);
+            return 1;
+        }
+        WriteReport(outDir, "translated", entryClass, files, _userTypes.Count, methodCount);
+        return 0;
+    }
+
+    static string EmitFileHeader(string pkg, bool isEntry)
+    {
+        var sb = new StringBuilder();
+        if (!string.IsNullOrEmpty(pkg)) sb.Append("package ").Append(pkg).Append(";\n");
+        sb.Append("import java.util.*;\n");
+        sb.Append("import java.util.function.*;\n");
+        sb.Append("import static java.lang.Math.*;\n");
+        // Note: CsRuntime lives in default package; reference via helper? Java forbids importing default package from named package!
+        // For named packages, we keep everything in default package when single-file or emit top-level without package.
+        return sb.ToString() + "\n";
+    }
+
+    static string SafeId(string name)
+    {
+        if (name.StartsWith("@")) name = name.Substring(1);
+        return JavaKeywords.Contains(name) ? name + "_" : name;
+    }
+
+    static string JavaType(ITypeSymbol t, bool boxed = false)
+    {
+        if (t == null) return "Object";
+        if (t is IArrayTypeSymbol arr)
+        {
+            return JavaType(arr.ElementType) + "[]";
+        }
+        if (t is INamedTypeSymbol nt)
+        {
+            if (nt.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
+            {
+                return JavaType(nt.TypeArguments[0], boxed: true);
+            }
+            var full = nt.ConstructedFrom.ToDisplayString();
+            switch (nt.SpecialType)
+            {
+                case SpecialType.System_Void: return "void";
+                case SpecialType.System_Boolean: return boxed ? "Boolean" : "boolean";
+                case SpecialType.System_Byte: return boxed ? "Integer" : "int";
+                case SpecialType.System_SByte: return boxed ? "Byte" : "byte";
+                case SpecialType.System_Int16: return boxed ? "Short" : "short";
+                case SpecialType.System_UInt16:
+                case SpecialType.System_Char: return boxed ? "Character" : "char";
+                case SpecialType.System_Int32: return boxed ? "Integer" : "int";
+                case SpecialType.System_UInt32: return boxed ? "Long" : "long";
+                case SpecialType.System_Int64: return boxed ? "Long" : "long";
+                case SpecialType.System_UInt64: return boxed ? "Long" : "long";
+                case SpecialType.System_Single: return boxed ? "Float" : "float";
+                case SpecialType.System_Double: return boxed ? "Double" : "double";
+                case SpecialType.System_String: return "String";
+                case SpecialType.System_Object: return "Object";
+            }
+            if (full == "System.Collections.Generic.List<T>" || full == "System.Collections.Generic.IList<T>" ||
+                full == "System.Collections.Generic.IEnumerable<T>" || full == "System.Collections.Generic.ICollection<T>")
+                return "List<" + JavaType(nt.TypeArguments[0], boxed: true) + ">";
+            if (full == "System.Collections.Generic.Dictionary<TKey, TValue>" || full == "System.Collections.Generic.IDictionary<TKey, TValue>")
+                return "Map<" + JavaType(nt.TypeArguments[0], boxed: true) + ", " + JavaType(nt.TypeArguments[1], boxed: true) + ">";
+            if (full == "System.Collections.Generic.HashSet<T>")
+                return "Set<" + JavaType(nt.TypeArguments[0], boxed: true) + ">";
+            if (full == "System.Collections.Generic.Queue<T>")
+                return "Deque<" + JavaType(nt.TypeArguments[0], boxed: true) + ">";
+            if (full == "System.Collections.Generic.Stack<T>")
+                return "Deque<" + JavaType(nt.TypeArguments[0], boxed: true) + ">";
+            if (full == "System.Collections.Generic.KeyValuePair<TKey, TValue>")
+                return "Map.Entry<" + JavaType(nt.TypeArguments[0], boxed: true) + ", " + JavaType(nt.TypeArguments[1], boxed: true) + ">";
+            if (full == "System.Text.StringBuilder") return "StringBuilder";
+            if (full == "System.Exception") return "Exception";
+            if (full == "System.InvalidOperationException") return "CsRuntime.CsInvalidOperationException";
+            if (full == "System.ArgumentException") return "CsRuntime.CsArgumentException";
+            if (full == "System.ArgumentNullException") return "CsRuntime.CsArgumentNullException";
+            if (full == "System.ArgumentOutOfRangeException") return "CsRuntime.CsArgumentOutOfRangeException";
+            if (full == "System.Collections.Generic.KeyNotFoundException") return "CsRuntime.CsKeyNotFoundException";
+            if (full == "System.OverflowException") return "CsRuntime.CsOverflowException";
+            if (full == "System.DivideByZeroException") return "CsRuntime.CsDivideByZeroException";
+            if (full == "System.FormatException") return "CsRuntime.CsFormatException";
+            if (full == "System.NotSupportedException") return "CsRuntime.CsNotSupportedException";
+            if (full.StartsWith("System.Func<"))
+            {
+                var n = nt.TypeArguments.Length;
+                if (n == 1) return "Supplier<" + JavaType(nt.TypeArguments[0], true) + ">";
+                if (n == 2) return "Function<" + JavaType(nt.TypeArguments[0], true) + ", " + JavaType(nt.TypeArguments[1], true) + ">";
+                if (n == 3) return "BiFunction<" + JavaType(nt.TypeArguments[0], true) + ", " + JavaType(nt.TypeArguments[1], true) + ", " + JavaType(nt.TypeArguments[2], true) + ">";
+            }
+            if (full.StartsWith("System.Action<"))
+            {
+                var n = nt.TypeArguments.Length;
+                if (n == 1) return "Consumer<" + JavaType(nt.TypeArguments[0], true) + ">";
+                if (n == 2) return "BiConsumer<" + JavaType(nt.TypeArguments[0], true) + ", " + JavaType(nt.TypeArguments[1], true) + ">";
+            }
+            if (full == "System.Action") return "Runnable";
+            if (full.StartsWith("System.Predicate<")) return "Predicate<" + JavaType(nt.TypeArguments[0], true) + ">";
+            if (nt.TypeArguments.Length > 0)
+            {
+                return SafeId(nt.Name) + "<" + string.Join(", ", nt.TypeArguments.Select(a => JavaType(a, true))) + ">";
+            }
+            return SafeId(nt.Name);
+        }
+        return SafeId(t.Name);
+    }
+
+    static string DefaultVal(ITypeSymbol t)
+    {
+        if (t == null) return "null";
+        switch (t.SpecialType)
+        {
+            case SpecialType.System_Boolean: return "false";
+            case SpecialType.System_Byte:
+            case SpecialType.System_SByte:
+            case SpecialType.System_Int16:
+            case SpecialType.System_UInt16:
+            case SpecialType.System_Int32:
+            case SpecialType.System_UInt32:
+            case SpecialType.System_Char: return "0";
+            case SpecialType.System_Int64:
+            case SpecialType.System_UInt64: return "0L";
+            case SpecialType.System_Single: return "0.0f";
+            case SpecialType.System_Double: return "0.0";
+            default:
+                if (t.TypeKind == TypeKind.Struct && t is INamedTypeSymbol ns && _structs.Contains(ns))
+                    return "new " + SafeId(ns.Name) + "()";
+                return "null";
+        }
+    }
+
+    static string EmitType(BaseTypeDeclarationSyntax td, string ind, ref int methodCount, IMethodSymbol entry)
+    {
+        var sb = new StringBuilder();
+        var sym = _model.GetDeclaredSymbol(td) as INamedTypeSymbol;
+        var name = SafeId(td.Identifier.Text);
+
+        if (td is EnumDeclarationSyntax ed)
+        {
+            sb.Append(ind).Append("public enum ").Append(name).Append(" {\n");
+            var members = ed.Members.Select(m => SafeId(m.Identifier.Text)).ToList();
+            sb.Append(ind).Append("    ").Append(string.Join(", ", members)).Append(";\n");
+            sb.Append(ind).Append("}\n");
+            return sb.ToString();
+        }
+
+        var isStruct = td is StructDeclarationSyntax;
+        var isInterface = td is InterfaceDeclarationSyntax;
+        var tdSyntax = (TypeDeclarationSyntax)td;
+        var kw = isInterface ? "interface" : "class";
+        var mods = ind + "public " + (ind.Length > 0 ? "static " : "") + kw + " " + name;
+
+        if (tdSyntax.TypeParameterList != null)
+        {
+            mods += "<" + string.Join(", ", tdSyntax.TypeParameterList.Parameters.Select(p => SafeId(p.Identifier.Text))) + ">";
+        }
+        var ext = sym?.BaseType;
+        if (!isInterface && !isStruct && ext != null && ext.SpecialType != SpecialType.System_Object && ext.SpecialType != SpecialType.System_ValueType)
+        {
+            mods += " extends " + JavaType(ext);
+        }
+        if (sym != null && sym.Interfaces.Length > 0)
+        {
+            var itfs = sym.Interfaces.Where(i => _userTypes.Contains(i.OriginalDefinition)).Select(i => JavaType(i)).ToList();
+            if (itfs.Count > 0) mods += (isInterface ? " extends " : " implements ") + string.Join(", ", itfs);
+        }
+        sb.Append(mods).Append(" {\n");
+
+        // Struct default constructor and .copy() helper for value semantics.
+        var structFields = new List<Tuple<string, ITypeSymbol>>();
+
+        foreach (var mem in tdSyntax.Members)
+        {
+            if (mem is FieldDeclarationSyntax fd)
+            {
+                var isStatic = fd.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword) || m.IsKind(SyntaxKind.ConstKeyword));
+                foreach (var v in fd.Declaration.Variables)
+                {
+                    var vs = _model.GetDeclaredSymbol(v) as IFieldSymbol;
+                    var fty = JavaType(vs?.Type);
+                    var fn = SafeId(v.Identifier.Text);
+                    if (!isStatic && isStruct && vs != null) structFields.Add(Tuple.Create(fn, vs.Type));
+                    var init = v.Initializer != null ? " = " + EmitExpr(v.Initializer.Value) : " = " + DefaultVal(vs?.Type);
+                    sb.Append(ind).Append("    public ").Append(isStatic ? "static " : "").Append(fty).Append(" ").Append(fn).Append(init).Append(";\n");
+                }
+            }
+            else if (mem is PropertyDeclarationSyntax pd)
+            {
+                var ps = _model.GetDeclaredSymbol(pd) as IPropertySymbol;
+                var pty = JavaType(ps?.Type);
+                var pn = SafeId(pd.Identifier.Text);
+                var isStatic = pd.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword));
+                var sfx = isStatic ? "static " : "";
+                if (pd.ExpressionBody != null)
+                {
+                    sb.Append(ind).Append("    public ").Append(sfx).Append(pty).Append(" get_").Append(pn).Append("() { return ").Append(EmitExpr(pd.ExpressionBody.Expression)).Append("; }\n");
+                }
+                else if (pd.AccessorList != null)
+                {
+                    var getA = pd.AccessorList.Accessors.FirstOrDefault(a => a.IsKind(SyntaxKind.GetAccessorDeclaration));
+                    var setA = pd.AccessorList.Accessors.FirstOrDefault(a => a.IsKind(SyntaxKind.SetAccessorDeclaration));
+                    var auto = getA != null && getA.Body == null && getA.ExpressionBody == null;
+                    if (auto)
+                    {
+                        var init = pd.Initializer != null ? " = " + EmitExpr(pd.Initializer.Value) : " = " + DefaultVal(ps?.Type);
+                        sb.Append(ind).Append("    private ").Append(sfx).Append(pty).Append(" _prop_").Append(pn).Append(init).Append(";\n");
+                        if (!isStatic && isStruct && ps != null) structFields.Add(Tuple.Create("_prop_" + pn, ps.Type));
+                        sb.Append(ind).Append("    public ").Append(sfx).Append(pty).Append(" get_").Append(pn).Append("() { return ").Append(isStatic ? name + "." : "this.").Append("_prop_").Append(pn).Append("; }\n");
+                        if (setA != null)
+                            sb.Append(ind).Append("    public ").Append(sfx).Append("void set_").Append(pn).Append("(").Append(pty).Append(" value) { ").Append(isStatic ? name + "." : "this.").Append("_prop_").Append(pn).Append(" = value; }\n");
+                    }
+                    else
+                    {
+                        if (getA != null)
+                        {
+                            sb.Append(ind).Append("    public ").Append(sfx).Append(pty).Append(" get_").Append(pn).Append("()");
+                            sb.Append(getA.Body != null ? " {\n" + EmitBlockBody(getA.Body.Statements, ind + "        ") + ind + "    }\n" : " { return " + EmitExpr(getA.ExpressionBody.Expression) + "; }\n");
+                        }
+                        if (setA != null)
+                        {
+                            sb.Append(ind).Append("    public ").Append(sfx).Append("void set_").Append(pn).Append("(").Append(pty).Append(" value)");
+                            sb.Append(setA.Body != null ? " {\n" + EmitBlockBody(setA.Body.Statements, ind + "        ") + ind + "    }\n" : " { " + EmitExpr(setA.ExpressionBody.Expression) + "; }\n");
+                        }
+                    }
+                }
+            }
+            else if (mem is ConstructorDeclarationSyntax cd)
+            {
+                methodCount++;
+                var parms = EmitParams(cd.ParameterList.Parameters);
+                sb.Append(ind).Append("    public ").Append(name).Append("(").Append(string.Join(", ", parms)).Append(") {\n");
+                if (cd.Initializer != null)
+                {
+                    var call = cd.Initializer.IsKind(SyntaxKind.BaseConstructorInitializer) ? "super" : "this";
+                    sb.Append(ind).Append("        ").Append(call).Append("(").Append(string.Join(", ", cd.Initializer.ArgumentList.Arguments.Select(a => EmitExpr(a.Expression)))).Append(");\n");
+                }
+                if (cd.Body != null) sb.Append(EmitBlockBody(cd.Body.Statements, ind + "        "));
+                sb.Append(ind).Append("    }\n");
+            }
+            else if (mem is MethodDeclarationSyntax md)
+            {
+                methodCount++;
+                var ms = _model.GetDeclaredSymbol(md);
+                var isEntryMethod = entry != null && SymbolEqualityComparer.Default.Equals(entry, ms);
+                var isStatic = md.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword));
+                var isAbstract = md.Modifiers.Any(m => m.IsKind(SyntaxKind.AbstractKeyword));
+                var ret = isEntryMethod ? "void" : JavaType(ms?.ReturnType);
+                var mname = isEntryMethod ? "main" : SafeId(md.Identifier.Text);
+                var tps = md.TypeParameterList != null ? "<" + string.Join(", ", md.TypeParameterList.Parameters.Select(p => SafeId(p.Identifier.Text))) + "> " : "";
+                var parms = isEntryMethod ? new List<string> { "String[] args" } : EmitParams(md.ParameterList.Parameters);
+                var hdr = ind + "    public " + (isStatic ? "static " : "") + (isAbstract ? "abstract " : "") + tps + ret + " " + mname + "(" + string.Join(", ", parms) + ")";
+                if (isInterface && md.Body == null && md.ExpressionBody == null)
+                {
+                    sb.Append(hdr).Append(";\n");
+                }
+                else if (isAbstract)
+                {
+                    sb.Append(hdr).Append(";\n");
+                }
+                else if (md.ExpressionBody != null)
+                {
+                    sb.Append(hdr).Append(" { ");
+                    if (ms != null && ms.ReturnsVoid) sb.Append(EmitExpr(md.ExpressionBody.Expression)).Append("; }\n");
+                    else sb.Append("return ").Append(EmitExpr(md.ExpressionBody.Expression)).Append("; }\n");
+                }
+                else
+                {
+                    sb.Append(hdr).Append(" {\n");
+                    if (md.Body != null) sb.Append(EmitBlockBody(md.Body.Statements, ind + "        "));
+                    sb.Append(ind).Append("    }\n");
+                }
+            }
+            else if (mem is BaseTypeDeclarationSyntax nested)
+            {
+                sb.Append(EmitType(nested, ind + "    ", ref methodCount, entry));
+            }
+        }
+
+        if (isStruct)
+        {
+            var hasDefaultCtor = tdSyntax.Members.OfType<ConstructorDeclarationSyntax>().Any(c => c.ParameterList.Parameters.Count == 0);
+            if (!hasDefaultCtor) sb.Append(ind).Append("    public ").Append(name).Append("() {}\n");
+            sb.Append(ind).Append("    public ").Append(name).Append(" copy() {\n");
+            sb.Append(ind).Append("        ").Append(name).Append(" _c = new ").Append(name).Append("();\n");
+            foreach (var sf in structFields)
+            {
+                var expr = _structs.Contains(sf.Item2) ? "this." + sf.Item1 + ".copy()" : "this." + sf.Item1;
+                sb.Append(ind).Append("        _c.").Append(sf.Item1).Append(" = ").Append(expr).Append(";\n");
+            }
+            sb.Append(ind).Append("        return _c;\n");
+            sb.Append(ind).Append("    }\n");
+        }
+
+        sb.Append(ind).Append("}\n");
+        return sb.ToString();
+    }
+
+    static List<string> EmitParams(SeparatedSyntaxList<ParameterSyntax> parms)
+    {
+        var outList = new List<string>();
+        foreach (var p in parms)
+        {
+            var ps = _model.GetDeclaredSymbol(p);
+            var isRefOut = p.Modifiers.Any(m => m.IsKind(SyntaxKind.RefKeyword) || m.IsKind(SyntaxKind.OutKeyword));
+            var isParams = p.Modifiers.Any(m => m.IsKind(SyntaxKind.ParamsKeyword));
+            var ty = isRefOut ? "CsRuntime.CsRef<" + JavaType(ps?.Type, true) + ">"
+                   : isParams && ps?.Type is IArrayTypeSymbol pa ? JavaType(pa.ElementType) + "..."
+                   : JavaType(ps?.Type);
+            outList.Add(ty + " " + SafeId(p.Identifier.Text));
+        }
+        return outList;
+    }
+
+    static string EmitBlockBody(SyntaxList<StatementSyntax> stmts, string ind)
+    {
+        var sb = new StringBuilder();
+        foreach (var s in stmts) sb.Append(EmitStmt(s, ind));
+        return sb.ToString();
+    }
+
+    static string EmitStmt(StatementSyntax st, string ind)
+    {
+        if (st is EmptyStatementSyntax) return ind + ";\n";
+        if (st is BlockSyntax b) return ind + "{\n" + EmitBlockBody(b.Statements, ind + "    ") + ind + "}\n";
+        if (st is LocalDeclarationStatementSyntax ld)
+        {
+            var sb = new StringBuilder();
+            var tInfo = _model.GetTypeInfo(ld.Declaration.Type);
+            var isStructLocal = tInfo.Type != null && _structs.Contains(tInfo.Type);
+            var ty = JavaType(tInfo.Type);
+            foreach (var v in ld.Declaration.Variables)
+            {
+                var nm = SafeId(v.Identifier.Text);
+                var init = v.Initializer != null ? EmitExpr(v.Initializer.Value) : DefaultVal(tInfo.Type);
+                if (isStructLocal && v.Initializer != null && !(v.Initializer.Value is ObjectCreationExpressionSyntax) && !(v.Initializer.Value is DefaultExpressionSyntax))
+                    init = init + ".copy()";
+                sb.Append(ind).Append(ty).Append(" ").Append(nm).Append(" = ").Append(init).Append(";\n");
+            }
+            return sb.ToString();
+        }
+        if (st is ExpressionStatementSyntax es) return ind + EmitExpr(es.Expression) + ";\n";
+        if (st is ReturnStatementSyntax rs) return rs.Expression == null ? ind + "return;\n" : ind + "return " + EmitExpr(rs.Expression) + ";\n";
+        if (st is IfStatementSyntax ifs)
+        {
+            var sb = new StringBuilder();
+            sb.Append(ind).Append("if (").Append(EmitExpr(ifs.Condition)).Append(") ");
+            sb.Append(ifs.Statement is BlockSyntax ib ? "{\n" + EmitBlockBody(ib.Statements, ind + "    ") + ind + "}\n" : "\n" + EmitStmt(ifs.Statement, ind + "    "));
+            if (ifs.Else != null)
+            {
+                if (ifs.Else.Statement is IfStatementSyntax) sb.Append(ind).Append("else ").Append(EmitStmt(ifs.Else.Statement, ind).TrimStart());
+                else sb.Append(ind).Append("else {\n").Append(ifs.Else.Statement is BlockSyntax eb ? EmitBlockBody(eb.Statements, ind + "    ") : EmitStmt(ifs.Else.Statement, ind + "    ")).Append(ind).Append("}\n");
+            }
+            return sb.ToString();
+        }
+        if (st is WhileStatementSyntax ws)
+            return ind + "while (" + EmitExpr(ws.Condition) + ") {\n" + EmitStmtBody(ws.Statement, ind + "    ") + ind + "}\n";
+        if (st is DoStatementSyntax ds)
+            return ind + "do {\n" + EmitStmtBody(ds.Statement, ind + "    ") + ind + "} while (" + EmitExpr(ds.Condition) + ");\n";
+        if (st is ForStatementSyntax fs)
+        {
+            var init = fs.Declaration != null
+                ? EmitForDecl(fs.Declaration)
+                : string.Join(", ", fs.Initializers.Select(EmitExpr));
+            var cond = fs.Condition != null ? EmitExpr(fs.Condition) : "";
+            var inc = string.Join(", ", fs.Incrementors.Select(EmitExpr));
+            return ind + "for (" + init + "; " + cond + "; " + inc + ") {\n" + EmitStmtBody(fs.Statement, ind + "    ") + ind + "}\n";
+        }
+        if (st is ForEachStatementSyntax fe)
+        {
+            var sym = _model.GetDeclaredSymbol(fe);
+            var exprType = _model.GetTypeInfo(fe.Expression).Type;
+            var iter = EmitExpr(fe.Expression);
+            if (exprType != null && exprType.ToDisplayString().StartsWith("System.Collections.Generic.Dictionary<"))
+                iter = iter + ".entrySet()";
+            if (exprType != null && exprType.SpecialType == SpecialType.System_String)
+                iter = iter + ".toCharArray()";
+            return ind + "for (" + JavaType(sym?.Type) + " " + SafeId(fe.Identifier.Text) + " : " + iter + ") {\n" + EmitStmtBody(fe.Statement, ind + "    ") + ind + "}\n";
+        }
+        if (st is SwitchStatementSyntax sw)
+        {
+            var sb = new StringBuilder();
+            sb.Append(ind).Append("switch (").Append(EmitExpr(sw.Expression)).Append(") {\n");
+            foreach (var sec in sw.Sections)
+            {
+                foreach (var lbl in sec.Labels)
+                {
+                    if (lbl is CaseSwitchLabelSyntax cl) sb.Append(ind).Append("    case ").Append(EmitExpr(cl.Value)).Append(":\n");
+                    else if (lbl is DefaultSwitchLabelSyntax) sb.Append(ind).Append("    default:\n");
+                }
+                sb.Append(EmitBlockBody(sec.Statements, ind + "        "));
+            }
+            sb.Append(ind).Append("}\n");
+            return sb.ToString();
+        }
+        if (st is BreakStatementSyntax) return ind + "break;\n";
+        if (st is ContinueStatementSyntax) return ind + "continue;\n";
+        if (st is ThrowStatementSyntax ts) return ind + "throw " + EmitExpr(ts.Expression) + ";\n";
+        if (st is TryStatementSyntax tr)
+        {
+            var sb = new StringBuilder();
+            sb.Append(ind).Append("try {\n").Append(EmitBlockBody(tr.Block.Statements, ind + "    ")).Append(ind).Append("}\n");
+            foreach (var c in tr.Catches)
+            {
+                var cty = c.Declaration != null ? JavaType(_model.GetTypeInfo(c.Declaration.Type).Type) : "Exception";
+                var cname = c.Declaration != null && c.Declaration.Identifier.Text != "" ? SafeId(c.Declaration.Identifier.Text) : "_e" + (++_tmp);
+                sb.Append(ind).Append("catch (").Append(cty).Append(" ").Append(cname).Append(") {\n").Append(EmitBlockBody(c.Block.Statements, ind + "    ")).Append(ind).Append("}\n");
+            }
+            if (tr.Finally != null) sb.Append(ind).Append("finally {\n").Append(EmitBlockBody(tr.Finally.Block.Statements, ind + "    ")).Append(ind).Append("}\n");
+            return sb.ToString();
+        }
+        _errors.Add(st.GetLocation().ToString() + ": unsupported statement " + st.Kind());
+        return ind + "\n";
+    }
+
+    static string EmitForDecl(VariableDeclarationSyntax decl)
+    {
+        var ty = JavaType(_model.GetTypeInfo(decl.Type).Type);
+        return ty + " " + string.Join(", ", decl.Variables.Select(v =>
+            SafeId(v.Identifier.Text) + (v.Initializer != null ? " = " + EmitExpr(v.Initializer.Value) : "")));
+    }
+
+    static string EmitStmtBody(StatementSyntax st, string ind)
+        => st is BlockSyntax b ? EmitBlockBody(b.Statements, ind) : EmitStmt(st, ind);
+
+    static string EmitExpr(ExpressionSyntax e)
+    {
+        if (e == null) return "null";
+        if (e is ParenthesizedExpressionSyntax p) return "(" + EmitExpr(p.Expression) + ")";
+        if (e is LiteralExpressionSyntax lit) return EmitLiteral(lit);
+        if (e is InterpolatedStringExpressionSyntax interp) return EmitInterpolated(interp);
+        if (e is IdentifierNameSyntax id) return EmitIdentifier(id);
+        if (e is ThisExpressionSyntax) return "this";
+        if (e is BaseExpressionSyntax) return "super";
+        if (e is PredefinedTypeSyntax pt) return pt.Keyword.Text;
+        if (e is CastExpressionSyntax cast) return "(" + JavaType(_model.GetTypeInfo(cast.Type).Type) + ")(" + EmitExpr(cast.Expression) + ")";
+        if (e is DefaultExpressionSyntax def) return DefaultVal(_model.GetTypeInfo(def.Type).Type);
+        if (e is TypeOfExpressionSyntax tof) return JavaType(_model.GetTypeInfo(tof.Type).Type) + ".class";
+        if (e is PrefixUnaryExpressionSyntax pre) return pre.OperatorToken.Text + EmitExpr(pre.Operand);
+        if (e is PostfixUnaryExpressionSyntax post)
+        {
+            if (post.OperatorToken.IsKind(SyntaxKind.ExclamationToken)) return EmitExpr(post.Operand);
+            return EmitExpr(post.Operand) + post.OperatorToken.Text;
+        }
+        if (e is ConditionalExpressionSyntax cond)
+            return "(" + EmitExpr(cond.Condition) + " ? " + EmitExpr(cond.WhenTrue) + " : " + EmitExpr(cond.WhenFalse) + ")";
+        if (e is BinaryExpressionSyntax bin) return EmitBinary(bin);
+        if (e is AssignmentExpressionSyntax asg) return EmitAssign(asg);
+        if (e is MemberAccessExpressionSyntax ma) return EmitMemberAccess(ma);
+        if (e is ElementAccessExpressionSyntax ea) return EmitElementAccess(ea);
+        if (e is InvocationExpressionSyntax inv) return EmitInvocation(inv);
+        if (e is ObjectCreationExpressionSyntax oc) return EmitObjectCreation(oc);
+        if (e is ImplicitObjectCreationExpressionSyntax ioc) return EmitImplicitObjectCreation(ioc);
+        if (e is ArrayCreationExpressionSyntax ac) return EmitArrayCreation(ac);
+        if (e is ImplicitArrayCreationExpressionSyntax iac) return "new " + JavaType(_model.GetTypeInfo(iac).Type) + " { " + string.Join(", ", iac.Initializer.Expressions.Select(EmitExpr)) + " }";
+        if (e is SimpleLambdaExpressionSyntax sl)
+            return "(" + SafeId(sl.Parameter.Identifier.Text) + " -> " + EmitLambdaBody(sl.Body) + ")";
+        if (e is ParenthesizedLambdaExpressionSyntax pl)
+            return "((" + string.Join(", ", pl.ParameterList.Parameters.Select(p => SafeId(p.Identifier.Text))) + ") -> " + EmitLambdaBody(pl.Body) + ")";
+        if (e is SwitchExpressionSyntax sx) return EmitSwitchExpr(sx);
+        if (e is ConditionalAccessExpressionSyntax ca)
+        {
+            var tv = "_ca" + (++_tmp);
+            return "((" + EmitExpr(ca.Expression) + ") == null ? null : " + EmitExpr(ca.WhenNotNull).Replace("__CA__", EmitExpr(ca.Expression)) + ")";
+        }
+        if (e is MemberBindingExpressionSyntax mb) return EmitExpr(mb);
+        if (e is IsPatternExpressionSyntax ip && ip.Pattern is DeclarationPatternSyntax dp)
+            return EmitExpr(ip.Expression) + " instanceof " + JavaType(_model.GetTypeInfo(dp.Type).Type) + " " + SafeId(dp.Designation.ToString());
+        if (e is IsPatternExpressionSyntax ip2 && ip2.Pattern is ConstantPatternSyntax cp)
+            return "Objects.equals(" + EmitExpr(ip2.Expression) + ", " + EmitExpr(cp.Expression) + ")";
+        if (e is DeclarationExpressionSyntax de) return SafeId(de.Designation.ToString());
+        _errors.Add(e.GetLocation().ToString() + ": unsupported expression " + e.Kind());
+        return "null";
+    }
+
+    static string EmitLambdaBody(CSharpSyntaxNode body)
+        => body is BlockSyntax b ? "{\n" + EmitBlockBody(b.Statements, "            ") + "        }" : EmitExpr((ExpressionSyntax)body);
+
+    static string EmitLiteral(LiteralExpressionSyntax lit)
+    {
+        if (lit.IsKind(SyntaxKind.NullLiteralExpression)) return "null";
+        if (lit.IsKind(SyntaxKind.TrueLiteralExpression)) return "true";
+        if (lit.IsKind(SyntaxKind.FalseLiteralExpression)) return "false";
+        if (lit.IsKind(SyntaxKind.StringLiteralExpression)) return Json((string)lit.Token.Value);
+        if (lit.IsKind(SyntaxKind.CharacterLiteralExpression)) return lit.Token.Text;
+        if (lit.IsKind(SyntaxKind.DefaultLiteralExpression)) return DefaultVal(_model.GetTypeInfo(lit).ConvertedType);
+        return lit.Token.Text.Replace("_", "");
+    }
+
+    static string EmitInterpolated(InterpolatedStringExpressionSyntax interp)
+    {
+        var fmt = new StringBuilder();
+        var args = new List<string>();
+        var idx = 0;
+        foreach (var part in interp.Contents)
+        {
+            if (part is InterpolatedStringTextSyntax txt) fmt.Append(txt.TextToken.ValueText.Replace("{", "{{").Replace("}", "}}"));
+            else if (part is InterpolationSyntax i)
+            {
+                fmt.Append("{").Append(idx++);
+                if (i.FormatClause != null) fmt.Append(":").Append(i.FormatClause.FormatStringToken.ValueText);
+                fmt.Append("}");
+                args.Add(EmitExpr(i.Expression));
+            }
+        }
+        return "CsRuntime.format(" + Json(fmt.ToString()) + (args.Count > 0 ? ", " + string.Join(", ", args) : "") + ")";
+    }
+
+    static string EmitIdentifier(IdentifierNameSyntax id)
+    {
+        var sym = _model.GetSymbolInfo(id).Symbol;
+        if (sym is IPropertySymbol prop && prop.ContainingType != null && _userTypes.Contains(prop.ContainingType))
+        {
+            return (prop.IsStatic ? SafeId(prop.ContainingType.Name) + "." : "this.") + "get_" + SafeId(prop.Name) + "()";
+        }
+        if (sym is IParameterSymbol ps && (ps.RefKind == RefKind.Ref || ps.RefKind == RefKind.Out))
+        {
+            return SafeId(id.Identifier.Text) + ".value";
+        }
+        return SafeId(id.Identifier.Text);
+    }
+
+    static string EmitBinary(BinaryExpressionSyntax bin)
+    {
+        var op = bin.OperatorToken.Text;
+        var lt = _model.GetTypeInfo(bin.Left).Type;
+        var rt = _model.GetTypeInfo(bin.Right).Type;
+        if (bin.IsKind(SyntaxKind.CoalesceExpression))
+        {
+            var l = EmitExpr(bin.Left);
+            return "(" + l + " != null ? " + l + " : " + EmitExpr(bin.Right) + ")";
+        }
+        if (bin.IsKind(SyntaxKind.AsExpression))
+            return "((" + EmitExpr(bin.Left) + " instanceof " + JavaType(_model.GetTypeInfo(bin.Right).Type) + ") ? (" + JavaType(_model.GetTypeInfo(bin.Right).Type) + ") " + EmitExpr(bin.Left) + " : null)";
+        if (bin.IsKind(SyntaxKind.IsExpression))
+            return "(" + EmitExpr(bin.Left) + " instanceof " + JavaType(_model.GetTypeInfo(bin.Right).Type) + ")";
+        if (bin.IsKind(SyntaxKind.AddExpression) && (lt?.SpecialType == SpecialType.System_String || rt?.SpecialType == SpecialType.System_String))
+        {
+            return "(CsRuntime.str(" + EmitExpr(bin.Left) + ") + CsRuntime.str(" + EmitExpr(bin.Right) + "))";
+        }
+        if ((bin.IsKind(SyntaxKind.EqualsExpression) || bin.IsKind(SyntaxKind.NotEqualsExpression)) &&
+            lt?.SpecialType == SpecialType.System_String && rt?.SpecialType == SpecialType.System_String)
+        {
+            var eq = "Objects.equals(" + EmitExpr(bin.Left) + ", " + EmitExpr(bin.Right) + ")";
+            return bin.IsKind(SyntaxKind.EqualsExpression) ? eq : "!" + eq;
+        }
+        if (bin.IsKind(SyntaxKind.DivideExpression) && lt != null &&
+            (lt.SpecialType == SpecialType.System_Int32 || lt.SpecialType == SpecialType.System_Int64))
+        {
+            return "CsRuntime.idiv(" + EmitExpr(bin.Left) + ", " + EmitExpr(bin.Right) + ")";
+        }
+        return "(" + EmitExpr(bin.Left) + " " + op + " " + EmitExpr(bin.Right) + ")";
+    }
+
+    static string EmitAssign(AssignmentExpressionSyntax asg)
+    {
+        var lSym = _model.GetSymbolInfo(asg.Left).Symbol;
+        var rhs = EmitExpr(asg.Right);
+        if (asg.Left is IdentifierNameSyntax id && lSym is IPropertySymbol iprop && _userTypes.Contains(iprop.ContainingType))
+        {
+            var target = iprop.IsStatic ? SafeId(iprop.ContainingType.Name) : "this";
+            return target + ".set_" + SafeId(iprop.Name) + "(" + rhs + ")";
+        }
+        if (asg.Left is MemberAccessExpressionSyntax ma && lSym is IPropertySymbol prop && _userTypes.Contains(prop.ContainingType))
+        {
+            var target = prop.IsStatic ? SafeId(prop.ContainingType.Name) : EmitExpr(ma.Expression);
+            return target + ".set_" + SafeId(prop.Name) + "(" + rhs + ")";
+        }
+        if (asg.Left is ElementAccessExpressionSyntax ea)
+        {
+            var ty = _model.GetTypeInfo(ea.Expression).Type;
+            if (ty != null && ty.ToDisplayString().StartsWith("System.Collections.Generic.Dictionary<"))
+                return EmitExpr(ea.Expression) + ".put(" + EmitExpr(ea.ArgumentList.Arguments[0].Expression) + ", " + rhs + ")";
+            if (ty != null && ty.ToDisplayString().StartsWith("System.Collections.Generic.List<"))
+                return EmitExpr(ea.Expression) + ".set(" + EmitExpr(ea.ArgumentList.Arguments[0].Expression) + ", " + rhs + ")";
+        }
+        return EmitExpr(asg.Left) + " " + asg.OperatorToken.Text + " " + rhs;
+    }
+
+    static string EmitMemberAccess(MemberAccessExpressionSyntax ma)
+    {
+        var sym = _model.GetSymbolInfo(ma).Symbol;
+        var obj = EmitExpr(ma.Expression);
+        var nm = ma.Name.Identifier.Text;
+        var owner = sym?.ContainingType;
+        var ownerName = owner?.ToDisplayString() ?? "";
+
+        if (sym is IFieldSymbol fs && fs.ContainingType.TypeKind == TypeKind.Enum)
+            return SafeId(fs.ContainingType.Name) + "." + SafeId(nm);
+        if (ownerName == "System.Math" && nm == "PI") return "CsRuntime.CsMath.PI";
+        if (ownerName == "System.Math" && nm == "E") return "CsRuntime.CsMath.E";
+        if (ownerName == "int" && nm == "MaxValue") return "Integer.MAX_VALUE";
+        if (ownerName == "int" && nm == "MinValue") return "Integer.MIN_VALUE";
+        if (ownerName == "long" && nm == "MaxValue") return "Long.MAX_VALUE";
+        if (ownerName == "long" && nm == "MinValue") return "Long.MIN_VALUE";
+        if (ownerName == "string" && nm == "Length") return obj + ".length()";
+        if (ownerName == "string" && nm == "Empty") return "\"\"";
+        if (sym is IPropertySymbol p && p.ContainingType != null && p.ContainingType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
+        {
+            if (nm == "HasValue") return "(" + obj + " != null)";
+            if (nm == "Value") return obj;
+        }
+        if (nm == "Length" && _model.GetTypeInfo(ma.Expression).Type is IArrayTypeSymbol) return obj + ".length";
+        if (nm == "Count" && (ownerName.StartsWith("System.Collections.Generic."))) return obj + ".size()";
+        if (nm == "Key" && ownerName.StartsWith("System.Collections.Generic.KeyValuePair<")) return obj + ".getKey()";
+        if (nm == "Value" && ownerName.StartsWith("System.Collections.Generic.KeyValuePair<")) return obj + ".getValue()";
+        if (nm == "Keys" && ownerName.StartsWith("System.Collections.Generic.Dictionary<")) return obj + ".keySet()";
+        if (nm == "Values" && ownerName.StartsWith("System.Collections.Generic.Dictionary<")) return obj + ".values()";
+        if (sym is IPropertySymbol up && up.ContainingType != null && _userTypes.Contains(up.ContainingType))
+            return (up.IsStatic ? SafeId(up.ContainingType.Name) : obj) + ".get_" + SafeId(nm) + "()";
+        if (ownerName == "System.Text.StringBuilder" && nm == "Length") return obj + ".length()";
+        if (ownerName == "System.Exception" && nm == "Message") return obj + ".getMessage()";
+        if (owner != null && !_userTypes.Contains(owner) && (sym is IPropertySymbol || sym is IFieldSymbol))
+        {
+            var trapKey = ownerName + "#" + nm;
+            _traps[trapKey] = "unmapped .NET BCL member";
+            return "CsRuntime.trap(" + Json(trapKey) + ")";
+        }
+        return obj + "." + SafeId(nm);
+    }
+
+    static string EmitElementAccess(ElementAccessExpressionSyntax ea)
+    {
+        var ty = _model.GetTypeInfo(ea.Expression).Type;
+        var obj = EmitExpr(ea.Expression);
+        var idx = EmitExpr(ea.ArgumentList.Arguments[0].Expression);
+        if (ty?.SpecialType == SpecialType.System_String) return obj + ".charAt(" + idx + ")";
+        if (ty != null && ty.ToDisplayString().StartsWith("System.Collections.Generic.List<")) return obj + ".get(" + idx + ")";
+        if (ty != null && ty.ToDisplayString().StartsWith("System.Collections.Generic.Dictionary<")) return "CsRuntime.dictGet(" + obj + ", " + idx + ")";
+        return obj + "[" + idx + "]";
+    }
+
+    static string EmitInvocation(InvocationExpressionSyntax inv)
+    {
+        var sym = _model.GetSymbolInfo(inv).Symbol as IMethodSymbol;
+        var args = inv.ArgumentList.Arguments.Select(a =>
+            a.RefKindKeyword.IsKind(SyntaxKind.RefKeyword) || a.RefKindKeyword.IsKind(SyntaxKind.OutKeyword)
+                ? EmitExpr(a.Expression) : EmitExpr(a.Expression)).ToList();
+
+        if (sym == null)
+        {
+            _errors.Add(inv.GetLocation().ToString() + ": unresolved invocation " + inv);
+            return "null";
+        }
+
+        // Extension method resolved via Roslyn ReducedFrom!
+        if (sym.IsExtensionMethod && sym.ReducedFrom != null && inv.Expression is MemberAccessExpressionSyntax ema)
+        {
+            var extOwner = sym.ContainingType.ToDisplayString();
+            var recv = EmitExpr(ema.Expression);
+            if (extOwner == "System.Linq.Enumerable")
+            {
+                var linqName = char.ToLowerInvariant(sym.Name[0]) + sym.Name.Substring(1);
+                var allArgs = new List<string> { recv };
+                allArgs.AddRange(args);
+                if (new[] { "where", "select", "orderBy", "orderByDescending", "distinct", "take", "skip",
+                    "toList", "count", "any", "all", "first", "firstOrDefault", "last", "aggregate",
+                    "sum", "min", "max", "reverse" }.Contains(linqName))
+                {
+                    return "CsRuntime.CsLinq." + linqName + "(" + string.Join(", ", allArgs) + ")";
+                }
+            }
+            if (_userTypes.Contains(sym.ContainingType))
+            {
+                var allArgs = new List<string> { recv };
+                allArgs.AddRange(args);
+                return SafeId(sym.ContainingType.Name) + "." + SafeId(sym.Name) + "(" + string.Join(", ", allArgs) + ")";
+            }
+        }
+
+        var owner = sym.ContainingType?.ToDisplayString() ?? "";
+        var mn = sym.Name;
+
+        // User method call
+        if (sym.ContainingType != null && _userTypes.Contains(sym.ContainingType))
+        {
+            if (inv.Expression is MemberAccessExpressionSyntax uma)
+                return (sym.IsStatic ? SafeId(sym.ContainingType.Name) : EmitExpr(uma.Expression)) + "." + SafeId(mn) + "(" + string.Join(", ", args) + ")";
+            return SafeId(mn) + "(" + string.Join(", ", args) + ")";
+        }
+
+        string recvExpr = inv.Expression is MemberAccessExpressionSyntax rma && !(rma.Expression is PredefinedTypeSyntax) ? EmitExpr(rma.Expression) : null;
+
+        if (owner == "System.Console")
+        {
+            if (mn == "WriteLine") return "CsRuntime.CsConsole.writeLine(" + string.Join(", ", args) + ")";
+            if (mn == "Write") return "CsRuntime.CsConsole.write(" + string.Join(", ", args) + ")";
+        }
+        if (owner == "System.Math")
+        {
+            var lower = char.ToLowerInvariant(mn[0]) + mn.Substring(1);
+            if (new[] { "abs", "round", "floor", "ceiling", "truncate", "sqrt", "pow", "min", "max", "clamp", "sign" }.Contains(lower))
+                return "CsRuntime.CsMath." + lower + "(" + string.Join(", ", args) + ")";
+        }
+        if (owner == "string")
+        {
+            switch (mn)
+            {
+                case "Substring": return args.Count == 1 ? recvExpr + ".substring(" + args[0] + ")" : "CsRuntime.strSubstring(" + recvExpr + ", " + args[0] + ", " + args[1] + ")";
+                case "ToUpper": case "ToUpperInvariant": return recvExpr + ".toUpperCase()";
+                case "ToLower": case "ToLowerInvariant": return recvExpr + ".toLowerCase()";
+                case "Trim": return recvExpr + ".trim()";
+                case "TrimStart": return recvExpr + ".stripLeading()";
+                case "TrimEnd": return recvExpr + ".stripTrailing()";
+                case "Contains": return recvExpr + ".contains(" + args[0] + ")";
+                case "StartsWith": return recvExpr + ".startsWith(" + args[0] + ")";
+                case "EndsWith": return recvExpr + ".endsWith(" + args[0] + ")";
+                case "IndexOf": return recvExpr + ".indexOf(" + string.Join(", ", args) + ")";
+                case "LastIndexOf": return recvExpr + ".lastIndexOf(" + string.Join(", ", args) + ")";
+                case "Replace": return recvExpr + ".replace(" + args[0] + ", " + args[1] + ")";
+                case "Split": return "CsRuntime.strSplit(" + recvExpr + (args.Count > 0 ? ", " + string.Join(", ", args) : "") + ")";
+                case "Join": return "CsRuntime.strJoin(" + string.Join(", ", args) + ")";
+                case "Format": return "CsRuntime.format(" + string.Join(", ", args) + ")";
+                case "IsNullOrEmpty": return "CsRuntime.strIsNullOrEmpty(" + args[0] + ")";
+                case "IsNullOrWhiteSpace": return "CsRuntime.strIsNullOrWhiteSpace(" + args[0] + ")";
+                case "ToCharArray": return recvExpr + ".toCharArray()";
+                case "Equals": return recvExpr == null ? "Objects.equals(" + string.Join(", ", args) + ")" : "Objects.equals(" + recvExpr + ", " + args[0] + ")";
+            }
+        }
+        if (owner == "System.Text.StringBuilder")
+        {
+            if (mn == "Append") return recvExpr + ".append(" + string.Join(", ", args) + ")";
+            if (mn == "AppendLine") return recvExpr + ".append(" + (args.Count > 0 ? args[0] + " + " : "") + "\"\\n\")";
+            if (mn == "ToString") return recvExpr + ".toString()";
+        }
+        if (owner == "char")
+        {
+            switch (mn)
+            {
+                case "IsDigit": return "Character.isDigit(" + args[0] + ")";
+                case "IsLetter": return "Character.isLetter(" + args[0] + ")";
+                case "IsLetterOrDigit": return "Character.isLetterOrDigit(" + args[0] + ")";
+                case "IsWhiteSpace": return "Character.isWhitespace(" + args[0] + ")";
+                case "IsUpper": return "Character.isUpperCase(" + args[0] + ")";
+                case "IsLower": return "Character.isLowerCase(" + args[0] + ")";
+                case "ToUpper": return "Character.toUpperCase(" + args[0] + ")";
+                case "ToLower": return "Character.toLowerCase(" + args[0] + ")";
+            }
+        }
+        if (owner == "int" && mn == "Parse") return "CsRuntime.parseInt(" + args[0] + ")";
+        if (owner == "long" && mn == "Parse") return "CsRuntime.parseLong(" + args[0] + ")";
+        if (owner == "double" && mn == "Parse") return "CsRuntime.parseDouble(" + args[0] + ")";
+        if (mn == "ToString" && args.Count == 0 && recvExpr != null) return "CsRuntime.str(" + recvExpr + ")";
+        if (mn == "Equals" && args.Count == 1 && recvExpr != null) return "Objects.equals(" + recvExpr + ", " + args[0] + ")";
+        if (owner == "System.Linq.Enumerable" && mn == "Range") return "CsRuntime.CsLinq.range(" + string.Join(", ", args) + ")";
+        if (owner.StartsWith("System.Collections.Generic.List<"))
+        {
+            if (mn == "Add") return recvExpr + ".add(" + args[0] + ")";
+            if (mn == "Remove") return recvExpr + ".remove(" + args[0] + ")";
+            if (mn == "RemoveAt") return "CsRuntime.listRemoveAt(" + recvExpr + ", " + args[0] + ")";
+            if (mn == "Contains") return recvExpr + ".contains(" + args[0] + ")";
+            if (mn == "Clear") return recvExpr + ".clear()";
+            if (mn == "Sort") return "Collections.sort(" + recvExpr + ")";
+            if (mn == "Reverse") return "Collections.reverse(" + recvExpr + ")";
+        }
+        if (owner.StartsWith("System.Collections.Generic.Dictionary<"))
+        {
+            if (mn == "Add") return "CsRuntime.dictAdd(" + recvExpr + ", " + args[0] + ", " + args[1] + ")";
+            if (mn == "ContainsKey") return recvExpr + ".containsKey(" + args[0] + ")";
+            if (mn == "Remove") return recvExpr + ".remove(" + args[0] + ")";
+            if (mn == "Clear") return recvExpr + ".clear()";
+        }
+        if (owner.StartsWith("System.Collections.Generic.HashSet<"))
+        {
+            if (mn == "Add") return recvExpr + ".add(" + args[0] + ")";
+            if (mn == "Contains") return recvExpr + ".contains(" + args[0] + ")";
+            if (mn == "Remove") return recvExpr + ".remove(" + args[0] + ")";
+        }
+        if (owner.StartsWith("System.Collections.Generic.Queue<"))
+        {
+            if (mn == "Enqueue") return recvExpr + ".addLast(" + args[0] + ")";
+            if (mn == "Dequeue") return recvExpr + ".removeFirst()";
+            if (mn == "Peek") return recvExpr + ".peekFirst()";
+        }
+        if (owner.StartsWith("System.Collections.Generic.Stack<"))
+        {
+            if (mn == "Push") return recvExpr + ".push(" + args[0] + ")";
+            if (mn == "Pop") return recvExpr + ".pop()";
+            if (mn == "Peek") return recvExpr + ".peek()";
+        }
+        if (owner == "System.Array")
+        {
+            if (mn == "Sort") return "Arrays.sort(" + args[0] + ")";
+            if (mn == "IndexOf") return "Arrays.asList(" + args[0] + ").indexOf(" + args[1] + ")";
+        }
+
+        var trapKey = owner + "#" + mn + "(" + args.Count + ")";
+        _traps[trapKey] = "unmapped .NET BCL method";
+        return "CsRuntime.trap(" + Json(trapKey) + ")";
+    }
+
+    static string EmitObjectCreation(ObjectCreationExpressionSyntax oc)
+    {
+        var ty = (_model.GetTypeInfo(oc).Type ?? _model.GetSymbolInfo(oc.Type).Symbol as ITypeSymbol) as INamedTypeSymbol;
+        var args = oc.ArgumentList != null ? string.Join(", ", oc.ArgumentList.Arguments.Select(a => EmitExpr(a.Expression))) : "";
+        var full = ty?.ConstructedFrom.ToDisplayString() ?? "";
+        string ctor;
+        if (full == "System.Collections.Generic.List<T>") ctor = "new ArrayList<>(" + args + ")";
+        else if (full == "System.Collections.Generic.Dictionary<TKey, TValue>") ctor = "new LinkedHashMap<>(" + args + ")";
+        else if (full == "System.Collections.Generic.HashSet<T>") ctor = "new LinkedHashSet<>(" + args + ")";
+        else if (full == "System.Collections.Generic.Queue<T>") ctor = "new ArrayDeque<>(" + args + ")";
+        else if (full == "System.Collections.Generic.Stack<T>") ctor = "new ArrayDeque<>(" + args + ")";
+        else ctor = "new " + JavaType(ty) + "(" + args + ")";
+
+        if (oc.Initializer != null && oc.Initializer.Expressions.Count > 0)
+        {
+            if (full == "System.Collections.Generic.List<T>")
+                return "new ArrayList<>(Arrays.asList(" + string.Join(", ", oc.Initializer.Expressions.Select(EmitExpr)) + "))";
+            if (full == "System.Collections.Generic.HashSet<T>")
+                return "new LinkedHashSet<>(Arrays.asList(" + string.Join(", ", oc.Initializer.Expressions.Select(EmitExpr)) + "))";
+        }
+        return ctor;
+    }
+
+    static string EmitImplicitObjectCreation(ImplicitObjectCreationExpressionSyntax ioc)
+    {
+        var ty = _model.GetTypeInfo(ioc).Type as INamedTypeSymbol;
+        var args = ioc.ArgumentList != null ? string.Join(", ", ioc.ArgumentList.Arguments.Select(a => EmitExpr(a.Expression))) : "";
+        return "new " + JavaType(ty) + "(" + args + ")";
+    }
+
+    static string EmitArrayCreation(ArrayCreationExpressionSyntax ac)
+    {
+        var ty = JavaType(_model.GetTypeInfo(ac.Type).Type);
+        if (ac.Initializer != null)
+            return "new " + ty + " { " + string.Join(", ", ac.Initializer.Expressions.Select(EmitExpr)) + " }";
+        var elem = JavaType(((IArrayTypeSymbol)_model.GetTypeInfo(ac.Type).Type).ElementType);
+        var ranks = ac.Type.RankSpecifiers[0].Sizes.Select(EmitExpr);
+        return "new " + elem + "[" + string.Join("][", ranks) + "]";
+    }
+
+    static string EmitSwitchExpr(SwitchExpressionSyntax sx)
+    {
+        var sel = EmitExpr(sx.GoverningExpression);
+        var sb = new StringBuilder("(switch (" + sel + ") { ");
+        foreach (var arm in sx.Arms)
+        {
+            if (arm.Pattern is DiscardPatternSyntax) sb.Append("default -> ").Append(EmitExpr(arm.Expression)).Append("; ");
+            else if (arm.Pattern is ConstantPatternSyntax cp) sb.Append("case ").Append(EmitExpr(cp.Expression)).Append(" -> ").Append(EmitExpr(arm.Expression)).Append("; ");
+        }
+        return sb.Append("})").ToString();
+    }
+}

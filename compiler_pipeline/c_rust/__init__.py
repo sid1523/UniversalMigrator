@@ -93,7 +93,7 @@ def _compare(root, files, drivers, binary):
             "stdout_sha256": hashlib.sha256(stdout).hexdigest(), "stderr_sha256": hashlib.sha256(stderr).hexdigest()}
 
 
-def migrate(sources, destination, *, tests=(), compare=False, trusted=False, build=True, c_abi=False):
+def migrate(sources, destination, *, tests=(), compare=False, trusted=False, build=True, c_abi=False, frontend="auto", compile_commands=None):
     """Publish a fresh crate only after the requested compilation and comparison gates."""
     if isinstance(sources, (str, Path)):
         sources = [sources]
@@ -114,7 +114,7 @@ def migrate(sources, destination, *, tests=(), compare=False, trusted=False, bui
             raise CRustError("install the C parser with python -m pip install '.[c-rust]'") from error
         raise
     try:
-        outputs, report, files, drivers = translate(sources, tests, c_abi=c_abi)
+        outputs, report, files, drivers = translate(sources, tests, c_abi=c_abi, frontend=frontend, compile_commands=compile_commands)
         if compare and report["kind"] != "binary" and not drivers:
             raise CRustError("a library needs a C test driver with --tests")
         outputs["Cargo.toml"] = _MANIFEST + (_TEST if drivers else "")

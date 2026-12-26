@@ -1,0 +1,1871 @@
+"""Zero-dependency Python 3.12+ runtime for compiler-backed Java -> Python translations."""
+from __future__ import annotations
+
+import bisect
+import decimal
+import functools
+import io
+import math
+import re
+import struct
+import sys
+import time
+from typing import Any, Callable
+
+TRAP_EXIT_CODE = 70
+_INT_MIN = -2147483648
+_INT_MAX = 2147483647
+_LONG_MIN = -9223372036854775808
+_LONG_MAX = 9223372036854775807
+
+
+def _trap(member: str) -> Any:
+    sys.stderr.write(f"TRAP: unmapped Java runtime member: {member}\n")
+    sys.stderr.flush()
+    raise SystemExit(TRAP_EXIT_CODE)
+
+
+# ---- control-flow sentinels ---------------------------------------------------------------
+
+class _Break(BaseException):
+    def __init__(self, label: str = ""):
+        self.label = label
+
+
+class _Continue(BaseException):
+    def __init__(self, label: str = ""):
+        self.label = label
+
+
+# ---- Java exception hierarchy -------------------------------------------------------------
+
+class JThrowable(Exception):
+    def __init__(self, message: Any = None, cause: Any = None):
+        if isinstance(message, JThrowable) and cause is None:
+            cause = message
+            message = str(cause)
+        self._message = None if message is None else str(message)
+        self._cause = cause
+        super().__init__("" if self._message is None else self._message)
+
+    def getMessage(self) -> str | None:
+        return self._message
+
+    def getLocalizedMessage(self) -> str | None:
+        return self._message
+
+    def getCause(self) -> Any:
+        return self._cause
+
+    def toString(self) -> str:
+        cls = type(self).__name__
+        return cls if self._message is None else f"{cls}: {self._message}"
+
+    def printStackTrace(self, stream: Any = None) -> None:
+        out = stream if stream is not None else sys.stderr
+        out.write(self.toString() + "\n")
+
+
+class JException(JThrowable):
+    pass
+
+
+class JRuntimeException(JException):
+    pass
+
+
+class JIllegalArgumentException(JRuntimeException):
+    pass
+
+
+class JIllegalStateException(JRuntimeException):
+    pass
+
+
+class JNumberFormatException(JIllegalArgumentException):
+    pass
+
+
+class JNullPointerException(JRuntimeException):
+    pass
+
+
+class JArithmeticException(JRuntimeException):
+    pass
+
+
+class JIndexOutOfBoundsException(JRuntimeException):
+    pass
+
+
+class JArrayIndexOutOfBoundsException(JIndexOutOfBoundsException):
+    pass
+
+
+class JStringIndexOutOfBoundsException(JIndexOutOfBoundsException):
+    pass
+
+
+class JUnsupportedOperationException(JRuntimeException):
+    pass
+
+
+class JNoSuchElementException(JRuntimeException):
+    pass
+
+
+class JClassCastException(JRuntimeException):
+    pass
+
+
+class JAssertionError(JThrowable):
+    pass
+
+
+class JIOException(JException):
+    pass
+
+
+# ---- fixed-width primitives & operators ---------------------------------------------------
+
+def _i8(x: int | float) -> int:
+    v = int(x) & 0xFF
+    return v - 0x100 if v >= 0x80 else v
+
+
+def _i16(x: int | float) -> int:
+    v = int(x) & 0xFFFF
+    return v - 0x10000 if v >= 0x8000 else v
+
+
+def _i32(x: int | float) -> int:
+    v = int(x) & 0xFFFFFFFF
+    return v - 0x100000000 if v >= 0x80000000 else v
+
+
+def _i64(x: int | float) -> int:
+    v = int(x) & 0xFFFFFFFFFFFFFFFF
+    return v - 0x10000000000000000 if v >= 0x8000000000000000 else v
+
+
+def _u16(x: int | str) -> int:
+    if isinstance(x, str):
+        return ord(x[0]) & 0xFFFF if x else 0
+    return int(x) & 0xFFFF
+
+
+def _f32(x: int | float) -> float:
+    return struct.unpack("f", struct.pack("f", float(x)))[0]
+
+
+def _f2i(x: float) -> int:
+    xf = float(x)
+    if math.isnan(xf):
+        return 0
+    if xf >= _INT_MAX:
+        return _INT_MAX
+    if xf <= _INT_MIN:
+        return _INT_MIN
+    return int(math.trunc(xf))
+
+
+def _f2l(x: float) -> int:
+    xf = float(x)
+    if math.isnan(xf):
+        return 0
+    if xf >= 9223372036854775808.0:
+        return _LONG_MAX
+    if xf <= -9223372036854775808.0:
+        return _LONG_MIN
+    return _i64(int(math.trunc(xf)))
+
+
+def _idiv(a: int, b: int) -> int:
+    a, b = _i32(a), _i32(b)
+    if b == 0:
+        raise JArithmeticException("/ by zero")
+    if a == _INT_MIN and b == -1:
+        return _INT_MIN
+    q = abs(a) // abs(b)
+    return -q if (a < 0) ^ (b < 0) else q
+
+
+def _irem(a: int, b: int) -> int:
+    a, b = _i32(a), _i32(b)
+    if b == 0:
+        raise JArithmeticException("/ by zero")
+    r = abs(a) % abs(b)
+    return -r if a < 0 else r
+
+
+def _ldiv(a: int, b: int) -> int:
+    a, b = _i64(a), _i64(b)
+    if b == 0:
+        raise JArithmeticException("/ by zero")
+    if a == _LONG_MIN and b == -1:
+        return _LONG_MIN
+    q = abs(a) // abs(b)
+    return -q if (a < 0) ^ (b < 0) else q
+
+
+def _lrem(a: int, b: int) -> int:
+    a, b = _i64(a), _i64(b)
+    if b == 0:
+        raise JArithmeticException("/ by zero")
+    r = abs(a) % abs(b)
+    return -r if a < 0 else r
+
+
+def _ishl(a: int, b: int) -> int:
+    return _i32(_i32(a) << (int(b) & 31))
+
+
+def _ishr(a: int, b: int) -> int:
+    return _i32(_i32(a) >> (int(b) & 31))
+
+
+def _iushr(a: int, b: int) -> int:
+    return _i32((_i32(a) & 0xFFFFFFFF) >> (int(b) & 31))
+
+
+def _lshl(a: int, b: int) -> int:
+    return _i64(_i64(a) << (int(b) & 63))
+
+
+def _lshr(a: int, b: int) -> int:
+    return _i64(_i64(a) >> (int(b) & 63))
+
+
+def _lushr(a: int, b: int) -> int:
+    return _i64((_i64(a) & 0xFFFFFFFFFFFFFFFF) >> (int(b) & 63))
+
+
+def _jdiv_f(a: float, b: float) -> float:
+    af, bf = float(a), float(b)
+    if bf == 0.0:
+        if af == 0.0 or math.isnan(af):
+            return math.nan
+        sign = -1.0 if (math.copysign(1.0, af) * math.copysign(1.0, bf)) < 0 else 1.0
+        return math.copysign(math.inf, sign)
+    return af / bf
+
+
+def _jrem_f(a: float, b: float) -> float:
+    af, bf = float(a), float(b)
+    if bf == 0.0 or math.isnan(af) or math.isnan(bf) or math.isinf(af):
+        return math.nan
+    if math.isinf(bf):
+        return af
+    return math.fmod(af, bf)
+
+
+def _chr(c: Any) -> str:
+    if isinstance(c, str):
+        return c[0] if c else "\0"
+    return chr(int(c) & 0xFFFF)
+
+
+def _jfloat_str(x: float) -> str:
+    if math.isnan(x):
+        return "NaN"
+    if math.isinf(x):
+        return "-Infinity" if x < 0 else "Infinity"
+    if x == 0.0:
+        return "-0.0" if math.copysign(1.0, x) < 0 else "0.0"
+    s = repr(float(x))
+    if "e" in s:
+        mant, exp = s.split("e", 1)
+        if "." not in mant:
+            mant += ".0"
+        exp_i = int(exp)
+        if -3 <= exp_i < 7:
+            return format(decimal.Decimal(s), "f")
+        return f"{mant}E{exp_i}"
+    return s
+
+
+def _jstr(x: Any) -> str:
+    if x is None:
+        return "null"
+    if isinstance(x, bool):
+        return "true" if x else "false"
+    if isinstance(x, float):
+        return _jfloat_str(x)
+    if isinstance(x, JChar):
+        return x.ch
+    if isinstance(x, JObject):
+        return x.toString()
+    if isinstance(x, JEnum):
+        return x.toString()
+    if isinstance(x, JThrowable):
+        return x.toString()
+    if isinstance(x, JList):
+        return x.toString()
+    if isinstance(x, JMap):
+        return x.toString()
+    if isinstance(x, JSet):
+        return x.toString()
+    return str(x)
+
+
+def _nvl_check(x: Any) -> Any:
+    if x is None:
+        raise JNullPointerException()
+    return x
+
+
+def _jeq(a: Any, b: Any) -> bool:
+    if a is b:
+        return True
+    if a is None or b is None:
+        return False
+    if hasattr(a, "equals"):
+        return bool(a.equals(b))
+    return a == b
+
+
+def _jhash(x: Any) -> int:
+    if x is None:
+        return 0
+    if isinstance(x, bool):
+        return 1231 if x else 1237
+    if isinstance(x, int):
+        v = _i64(x)
+        return _i32(v ^ ((v & 0xFFFFFFFFFFFFFFFF) >> 32))
+    if isinstance(x, str):
+        h = 0
+        for ch in x:
+            h = _i32(31 * h + ord(ch))
+        return h
+    if hasattr(x, "hashCode"):
+        return _i32(x.hashCode())
+    return _i32(hash(x))
+
+
+def _jcmp(a: Any, b: Any) -> int:
+    if a is None or b is None:
+        raise JNullPointerException()
+    if hasattr(a, "compareTo"):
+        return _i32(a.compareTo(b))
+    if a < b:
+        return -1
+    if a > b:
+        return 1
+    return 0
+
+
+class JChar:
+    __slots__ = ("val",)
+
+    def __init__(self, c: int | str):
+        self.val = _u16(c)
+
+    @property
+    def ch(self) -> str:
+        return chr(self.val)
+
+    def __str__(self) -> str:
+        return self.ch
+
+
+class JObject:
+    def equals(self, other: Any) -> bool:
+        return self is other
+
+    def hashCode(self) -> int:
+        return _i32(id(self))
+
+    def toString(self) -> str:
+        return f"{type(self).__name__}@{id(self) & 0xFFFFFFFF:x}"
+
+    def getClass(self) -> Any:
+        return _JClass(type(self))
+
+
+class _JClass:
+    def __init__(self, cls: type):
+        self._cls = cls
+
+    def getName(self) -> str:
+        return self._cls.__name__
+
+    def getSimpleName(self) -> str:
+        return self._cls.__name__.split("_")[-1]
+
+    def toString(self) -> str:
+        return f"class {self.getName()}"
+
+
+class JEnum(JObject):
+    _name: str
+    _ordinal: int
+
+    def name(self) -> str:
+        return self._name
+
+    def ordinal(self) -> int:
+        return self._ordinal
+
+    def toString(self) -> str:
+        return self._name
+
+    def compareTo(self, other: "JEnum") -> int:
+        return _i32(self._ordinal - other._ordinal)
+
+    def equals(self, other: Any) -> bool:
+        return self is other
+
+    def hashCode(self) -> int:
+        return _i32(id(self))
+
+
+class JArray(list):
+    """Java array wrapper exposing ``.length`` and bounds checking."""
+
+    def __init__(self, items=(), elem_kind: str = "ref"):
+        super().__init__(items)
+        self.elem_kind = elem_kind
+
+    @property
+    def length(self) -> int:
+        return len(self)
+
+    def _idx(self, i: int) -> int:
+        idx = _i32(i)
+        if idx < 0 or idx >= len(self):
+            raise JArrayIndexOutOfBoundsException(f"Index {idx} out of bounds for length {len(self)}")
+        return idx
+
+    def __getitem__(self, i: Any) -> Any:
+        if isinstance(i, slice):
+            return super().__getitem__(i)
+        return super().__getitem__(self._idx(i))
+
+    def __setitem__(self, i: Any, v: Any) -> None:
+        if isinstance(i, slice):
+            super().__setitem__(i, v)
+            return
+        super().__setitem__(self._idx(i), v)
+
+    def clone(self) -> "JArray":
+        return JArray(list(self), self.elem_kind)
+
+
+def _new_array(dims: list[int], default: Any = None, elem_kind: str = "ref") -> JArray:
+    n = _i32(dims[0])
+    if n < 0:
+        raise JRuntimeException(f"NegativeArraySizeException: {n}")
+    if len(dims) == 1:
+        return JArray([default] * n, elem_kind)
+    return JArray([_new_array(dims[1:], default, elem_kind) for _ in range(n)], "ref")
+
+
+def _arraycopy(src: JArray, src_pos: int, dst: JArray, dst_pos: int, length: int) -> None:
+    sp, dp, ln = _i32(src_pos), _i32(dst_pos), _i32(length)
+    if src is None or dst is None:
+        raise JNullPointerException()
+    if sp < 0 or dp < 0 or ln < 0 or sp + ln > len(src) or dp + ln > len(dst):
+        raise JArrayIndexOutOfBoundsException("arraycopy bounds")
+    chunk = list(src[sp:sp + ln])
+    for i, val in enumerate(chunk):
+        dst[dp + i] = val
+
+
+# ---- String helpers (UTF-16 aware) --------------------------------------------------------
+
+def _u16_units(s: str) -> bytes:
+    return s.encode("utf-16-le", errors="surrogatepass")
+
+
+def _jstr_len(s: str) -> int:
+    if s is None:
+        raise JNullPointerException()
+    return len(_u16_units(s)) // 2
+
+
+def _jstr_char_at(s: str, idx: int) -> int:
+    if s is None:
+        raise JNullPointerException()
+    i = _i32(idx)
+    raw = _u16_units(s)
+    n = len(raw) // 2
+    if i < 0 or i >= n:
+        raise JStringIndexOutOfBoundsException(f"String index out of range: {i}")
+    return int.from_bytes(raw[i * 2:i * 2 + 2], "little")
+
+
+def _jstr_substring(s: str, start: int, end: int | None = None) -> str:
+    if s is None:
+        raise JNullPointerException()
+    raw = _u16_units(s)
+    n = len(raw) // 2
+    a = _i32(start)
+    b = n if end is None else _i32(end)
+    if a < 0 or b > n or a > b:
+        raise JStringIndexOutOfBoundsException(f"begin {a}, end {b}, length {n}")
+    return raw[a * 2:b * 2].decode("utf-16-le", errors="surrogatepass")
+
+
+def _jstr_index_of(s: str, needle: Any, start: int = 0) -> int:
+    if s is None:
+        raise JNullPointerException()
+    if isinstance(needle, int):
+        needle = chr(needle & 0xFFFF)
+    st = max(0, _i32(start))
+    if st > len(s):
+        return -1
+    return s.find(needle, st)
+
+
+def _jstr_last_index_of(s: str, needle: Any, start: int | None = None) -> int:
+    if s is None:
+        raise JNullPointerException()
+    if isinstance(needle, int):
+        needle = chr(needle & 0xFFFF)
+    if start is None:
+        return s.rfind(needle)
+    st = _i32(start)
+    if st < 0:
+        return -1
+    return s.rfind(needle, 0, min(len(s), st + len(needle)))
+
+
+def _jstr_trim(s: str) -> str:
+    if s is None:
+        raise JNullPointerException()
+    lo, hi = 0, len(s)
+    while lo < hi and ord(s[lo]) <= 0x20:
+        lo += 1
+    while hi > lo and ord(s[hi - 1]) <= 0x20:
+        hi -= 1
+    return s[lo:hi]
+
+
+def _jstr_replace(s: str, old: Any, new: Any) -> str:
+    if s is None:
+        raise JNullPointerException()
+    if isinstance(old, int):
+        old = chr(old & 0xFFFF)
+    if isinstance(new, int):
+        new = chr(new & 0xFFFF)
+    return s.replace(str(old), str(new))
+
+
+def _jstr_split(s: str, regex: str, limit: int = 0) -> JArray:
+    if s is None:
+        raise JNullPointerException()
+    lim = _i32(limit)
+    if lim == 0:
+        parts = re.split(regex, s)
+        while parts and parts[-1] == "":
+            parts.pop()
+        return JArray(parts, "str")
+    if lim > 0:
+        return JArray(re.split(regex, s, maxsplit=lim - 1), "str")
+    return JArray(re.split(regex, s), "str")
+
+
+def _jstr_cmp(a: str, b: str) -> int:
+    if a is None or b is None:
+        raise JNullPointerException()
+    return 0 if a == b else (-1 if a < b else 1)
+
+
+def _jstr_cmp_ic(a: str, b: str) -> int:
+    return _jstr_cmp(a.lower(), b.lower())
+
+
+def _jstr_format(fmt: str, *args: Any) -> str:
+    out: list[str] = []
+    i = 0
+    ai = 0
+    n = len(fmt)
+    while i < n:
+        ch = fmt[i]
+        if ch != "%":
+            out.append(ch)
+            i += 1
+            continue
+        i += 1
+        if i >= n:
+            break
+        if fmt[i] == "%":
+            out.append("%")
+            i += 1
+            continue
+        if fmt[i] == "n":
+            out.append("\n")
+            i += 1
+            continue
+        m = re.match(r"(?:(\d+)\$)?([-+# 0,(]*)(\d*)(?:\.(\d+))?([a-zA-Z])", fmt[i:])
+        if not m:
+            out.append("%" + fmt[i])
+            i += 1
+            continue
+        i += m.end()
+        arg_idx_s, flags, width_s, prec_s, conv = m.groups()
+        if arg_idx_s:
+            val = args[int(arg_idx_s) - 1]
+        else:
+            val = args[ai] if ai < len(args) else None
+            ai += 1
+        width = int(width_s) if width_s else 0
+        prec = int(prec_s) if prec_s is not None else None
+        left = "-" in flags
+        zero = "0" in flags and not left
+        plus = "+" in flags
+        lc = conv.lower()
+        if lc == "s":
+            txt = _jstr(val)
+            if prec is not None:
+                txt = txt[:prec]
+        elif lc == "d":
+            iv = int(val)
+            sign = "-" if iv < 0 else ("+" if plus else "")
+            digits = str(abs(iv))
+            if zero and width > len(sign) + len(digits):
+                digits = digits.zfill(width - len(sign))
+            txt = sign + digits
+        elif lc in ("x", "o"):
+            iv = int(val)
+            base = "x" if lc == "x" else "o"
+            if conv == "X":
+                base = "X"
+            if iv < 0:
+                iv = iv & 0xFFFFFFFF
+            digits = format(iv, base)
+            if zero and width > len(digits):
+                digits = digits.zfill(width)
+            txt = digits
+        elif lc == "f":
+            p = 6 if prec is None else prec
+            fv = float(val)
+            if math.isnan(fv):
+                txt = "NaN"
+            elif math.isinf(fv):
+                txt = "-Infinity" if fv < 0 else "Infinity"
+            else:
+                dec = decimal.Decimal.from_float(fv).quantize(
+                    decimal.Decimal(1).scaleb(-p), rounding=decimal.ROUND_HALF_UP
+                )
+                txt = format(dec, "f")
+                if plus and not txt.startswith("-"):
+                    txt = "+" + txt
+        elif lc == "c":
+            txt = _chr(val)
+        elif lc == "b":
+            txt = "true" if bool(val) else "false"
+            if conv == "B":
+                txt = txt.upper()
+        else:
+            txt = _jstr(val)
+        if len(txt) < width:
+            pad = " " * (width - len(txt))
+            txt = (txt + pad) if left else (pad + txt)
+        out.append(txt)
+    return "".join(out)
+
+
+def _jstr_get_bytes(s: str, charset: Any = "UTF-8") -> JArray:
+    cs = _charset_name(charset)
+    data = s.encode(cs, errors="replace")
+    return JArray([_i8(b) for b in data], "byte")
+
+
+def _jstr_from_bytes(arr: Any, offset: int | str | None = None, length: int | None = None, charset: Any = "UTF-8") -> str:
+    if isinstance(offset, str) or (offset is not None and not isinstance(offset, int)):
+        charset = offset
+        offset = None
+    cs = _charset_name(charset)
+    raw = bytes((int(b) & 0xFF) for b in arr)
+    if offset is not None and length is not None:
+        raw = raw[_i32(offset):_i32(offset) + _i32(length)]
+    return raw.decode(cs, errors="replace")
+
+
+def _jstr_from_chars(arr: Any, offset: int | None = None, count: int | None = None) -> str:
+    if offset is not None and count is not None:
+        arr = arr[_i32(offset):_i32(offset) + _i32(count)]
+    return "".join(_chr(c) for c in arr)
+
+
+def _charset_name(cs: Any) -> str:
+    if cs is None:
+        return "utf-8"
+    name = str(cs).upper()
+    if name in ("UTF-8", "UTF_8", "UTF8"):
+        return "utf-8"
+    if name in ("US-ASCII", "ASCII", "US_ASCII"):
+        return "ascii"
+    if name in ("ISO-8859-1", "ISO_8859_1", "LATIN1"):
+        return "latin-1"
+    if name in ("UTF-16", "UTF_16"):
+        return "utf-16"
+    if name in ("UTF-16BE", "UTF_16BE"):
+        return "utf-16-be"
+    if name in ("UTF-16LE", "UTF_16LE"):
+        return "utf-16-le"
+    _trap(f"java.nio.charset.Charset#{name}")
+    return "utf-8"
+
+
+# ---- StringBuilder ------------------------------------------------------------------------
+
+class JStringBuilder(JObject):
+    def __init__(self, initial: Any = ""):
+        if isinstance(initial, int):
+            self._parts: list[str] = []
+        else:
+            self._parts = [str(initial)] if initial is not None else ["null"]
+
+    def _flat(self) -> str:
+        s = "".join(self._parts)
+        self._parts = [s]
+        return s
+
+    def append(self, x: Any, start: int | None = None, end: int | None = None) -> "JStringBuilder":
+        if isinstance(x, JArray):
+            chars = [_chr(c) for c in x]
+            if start is not None and end is not None:
+                # Java StringBuilder.append(char[], offset, len)
+                chars = chars[_i32(start):_i32(start) + _i32(end)]
+            self._parts.append("".join(chars))
+        elif start is not None and end is not None:
+            self._parts.append(_jstr(x)[_i32(start):_i32(end)])
+        else:
+            self._parts.append(_jstr(x))
+        return self
+
+    def appendCodePoint(self, cp: int) -> "JStringBuilder":
+        self._parts.append(chr(_i32(cp)))
+        return self
+
+    def insert(self, offset: int, x: Any) -> "JStringBuilder":
+        s = self._flat()
+        i = _i32(offset)
+        self._parts = [s[:i] + _jstr(x) + s[i:]]
+        return self
+
+    def deleteCharAt(self, index: int) -> "JStringBuilder":
+        s = self._flat()
+        i = _i32(index)
+        self._parts = [s[:i] + s[i + 1:]]
+        return self
+
+    def delete(self, start: int, end: int) -> "JStringBuilder":
+        s = self._flat()
+        self._parts = [s[:_i32(start)] + s[_i32(end):]]
+        return self
+
+    def replace(self, start: int, end: int, repl: str) -> "JStringBuilder":
+        s = self._flat()
+        self._parts = [s[:_i32(start)] + str(repl) + s[_i32(end):]]
+        return self
+
+    def reverse(self) -> "JStringBuilder":
+        self._parts = [self._flat()[::-1]]
+        return self
+
+    def setLength(self, new_len: int) -> None:
+        s = self._flat()
+        n = _i32(new_len)
+        if n <= len(s):
+            self._parts = [s[:n]]
+        else:
+            self._parts = [s + "\0" * (n - len(s))]
+
+    def setCharAt(self, index: int, ch: int | str) -> None:
+        s = self._flat()
+        i = _i32(index)
+        self._parts = [s[:i] + _chr(ch) + s[i + 1:]]
+
+    def charAt(self, index: int) -> int:
+        return _jstr_char_at(self._flat(), index)
+
+    def length(self) -> int:
+        return _jstr_len(self._flat())
+
+    def substring(self, start: int, end: int | None = None) -> str:
+        return _jstr_substring(self._flat(), start, end)
+
+    def indexOf(self, needle: str, start: int = 0) -> int:
+        return _jstr_index_of(self._flat(), needle, start)
+
+    def toString(self) -> str:
+        return self._flat()
+
+
+# ---- Collections --------------------------------------------------------------------------
+
+class JList(JObject, list):
+    def __init__(self, items=()):
+        list.__init__(self, items)
+
+    def add(self, a: Any, b: Any = None) -> Any:
+        # handled via add_idx / add_val in emitted code; fallback single-arg
+        if b is None:
+            list.append(self, a)
+            return True
+        list.insert(self, _i32(a), b)
+        return None
+
+    def add_val(self, x: Any) -> bool:
+        list.append(self, x)
+        return True
+
+    def add_at(self, idx: int, x: Any) -> None:
+        i = _i32(idx)
+        if i < 0 or i > len(self):
+            raise JIndexOutOfBoundsException(f"Index: {i}, Size: {len(self)}")
+        list.insert(self, i, x)
+
+    def addAll(self, other: Any) -> bool:
+        items = list(other)
+        list.extend(self, items)
+        return bool(items)
+
+    def get(self, idx: int) -> Any:
+        i = _i32(idx)
+        if i < 0 or i >= len(self):
+            raise JIndexOutOfBoundsException(f"Index {i} out of bounds for length {len(self)}")
+        return list.__getitem__(self, i)
+
+    def set(self, idx: int, val: Any) -> Any:
+        i = _i32(idx)
+        if i < 0 or i >= len(self):
+            raise JIndexOutOfBoundsException(f"Index {i} out of bounds for length {len(self)}")
+        old = list.__getitem__(self, i)
+        list.__setitem__(self, i, val)
+        return old
+
+    def remove_at(self, idx: int) -> Any:
+        i = _i32(idx)
+        if i < 0 or i >= len(self):
+            raise JIndexOutOfBoundsException(f"Index {i} out of bounds for length {len(self)}")
+        return list.pop(self, i)
+
+    def remove_val(self, val: Any) -> bool:
+        for i, item in enumerate(self):
+            if _jeq(item, val):
+                list.pop(self, i)
+                return True
+        return False
+
+    def size(self) -> int:
+        return len(self)
+
+    def isEmpty(self) -> bool:
+        return len(self) == 0
+
+    def contains(self, val: Any) -> bool:
+        return any(_jeq(item, val) for item in self)
+
+    def indexOf(self, val: Any) -> int:
+        for i, item in enumerate(self):
+            if _jeq(item, val):
+                return i
+        return -1
+
+    def lastIndexOf(self, val: Any) -> int:
+        for i in range(len(self) - 1, -1, -1):
+            if _jeq(list.__getitem__(self, i), val):
+                return i
+        return -1
+
+    def toArray(self, arr: JArray | None = None) -> JArray:
+        return JArray(list(self))
+
+    def sort(self, cmp: Callable | None = None) -> None:
+        if cmp is None:
+            list.sort(self, key=functools.cmp_to_key(_jcmp))
+        else:
+            list.sort(self, key=functools.cmp_to_key(cmp))
+
+    def subList(self, lo: int, hi: int) -> "JList":
+        return JList(list.__getitem__(self, slice(_i32(lo), _i32(hi))))
+
+    def toString(self) -> str:
+        return "[" + ", ".join(_jstr(x) for x in self) + "]"
+
+    def equals(self, other: Any) -> bool:
+        if not isinstance(other, list) or len(self) != len(other):
+            return False
+        return all(_jeq(a, b) for a, b in zip(self, other))
+
+    # Stack / Deque conveniences
+    def push(self, x: Any) -> Any:
+        list.append(self, x)
+        return x
+
+    def pop(self, index: int = -1) -> Any:
+        if not self:
+            raise JNoSuchElementException()
+        return list.pop(self, index)
+
+    def peek(self) -> Any:
+        return list.__getitem__(self, -1) if self else None
+
+    def offer(self, x: Any) -> bool:
+        list.append(self, x)
+        return True
+
+    def poll(self) -> Any:
+        return list.pop(self, 0) if self else None
+
+    def removeFirst(self) -> Any:
+        if not self:
+            raise JNoSuchElementException()
+        return list.pop(self, 0)
+
+    def removeLast(self) -> Any:
+        if not self:
+            raise JNoSuchElementException()
+        return list.pop(self, -1)
+
+    def addFirst(self, x: Any) -> None:
+        list.insert(self, 0, x)
+
+    def addLast(self, x: Any) -> None:
+        list.append(self, x)
+
+    def peekFirst(self) -> Any:
+        return list.__getitem__(self, 0) if self else None
+
+    def peekLast(self) -> Any:
+        return list.__getitem__(self, -1) if self else None
+
+
+class JDeque(JList):
+    def push(self, x: Any) -> Any:
+        list.insert(self, 0, x)
+        return x
+
+    def pop(self, index: int = 0) -> Any:
+        if not self:
+            raise JNoSuchElementException()
+        return list.pop(self, index)
+
+    def peek(self) -> Any:
+        return list.__getitem__(self, 0) if self else None
+
+
+class JMapEntry(JObject):
+    def __init__(self, key: Any, value: Any):
+        self._key = key
+        self._value = value
+
+    def getKey(self) -> Any:
+        return self._key
+
+    def getValue(self) -> Any:
+        return self._value
+
+    def setValue(self, v: Any) -> Any:
+        old = self._value
+        self._value = v
+        return old
+
+    def toString(self) -> str:
+        return f"{_jstr(self._key)}={_jstr(self._value)}"
+
+
+class JMap(JObject):
+    def __init__(self, other: Any = None, sorted_keys: bool = False):
+        self._data: dict[Any, Any] = {}
+        self._sorted = sorted_keys
+        if isinstance(other, JMap):
+            for k, v in other._data.items():
+                self._data[k] = v
+        elif isinstance(other, dict):
+            self._data.update(other)
+
+    def _keys(self) -> list[Any]:
+        ks = list(self._data.keys())
+        if self._sorted:
+            ks.sort(key=functools.cmp_to_key(_jcmp))
+        return ks
+
+    def put(self, k: Any, v: Any) -> Any:
+        old = self._data.get(k, None)
+        self._data[k] = v
+        return old
+
+    def putIfAbsent(self, k: Any, v: Any) -> Any:
+        if k not in self._data or self._data[k] is None:
+            old = self._data.get(k, None)
+            self._data[k] = v
+            return old
+        return self._data[k]
+
+    def putAll(self, other: "JMap") -> None:
+        self._data.update(other._data)
+
+    def get(self, k: Any) -> Any:
+        return self._data.get(k, None)
+
+    def getOrDefault(self, k: Any, default: Any) -> Any:
+        return self._data.get(k, default)
+
+    def containsKey(self, k: Any) -> bool:
+        return k in self._data
+
+    def containsValue(self, v: Any) -> bool:
+        return any(_jeq(item, v) for item in self._data.values())
+
+    def remove(self, k: Any) -> Any:
+        return self._data.pop(k, None)
+
+    def clear(self) -> None:
+        self._data.clear()
+
+    def size(self) -> int:
+        return len(self._data)
+
+    def isEmpty(self) -> bool:
+        return len(self._data) == 0
+
+    def keySet(self) -> "JSet":
+        return JSet(self._keys(), sorted_items=self._sorted)
+
+    def values(self) -> JList:
+        return JList([self._data[k] for k in self._keys()])
+
+    def entrySet(self) -> "JSet":
+        return JSet([JMapEntry(k, self._data[k]) for k in self._keys()])
+
+    def computeIfAbsent(self, k: Any, fn: Callable[[Any], Any]) -> Any:
+        if k not in self._data or self._data[k] is None:
+            val = fn(k)
+            if val is not None:
+                self._data[k] = val
+            return val
+        return self._data[k]
+
+    def merge(self, k: Any, v: Any, fn: Callable[[Any, Any], Any]) -> Any:
+        old = self._data.get(k, None)
+        nv = v if old is None else fn(old, v)
+        if nv is None:
+            self._data.pop(k, None)
+        else:
+            self._data[k] = nv
+        return nv
+
+    def toString(self) -> str:
+        return "{" + ", ".join(f"{_jstr(k)}={_jstr(self._data[k])}" for k in self._keys()) + "}"
+
+    def __iter__(self):
+        return iter(self._keys())
+
+
+class JSet(JObject):
+    def __init__(self, items=(), sorted_items: bool = False):
+        self._items: list[Any] = []
+        self._seen: set[Any] = set()
+        self._sorted = sorted_items
+        for x in items:
+            self.add(x)
+
+    def add(self, x: Any) -> bool:
+        try:
+            if x in self._seen:
+                return False
+            self._seen.add(x)
+            self._items.append(x)
+            return True
+        except TypeError:
+            if any(_jeq(i, x) for i in self._items):
+                return False
+            self._items.append(x)
+            return True
+
+    def add_val(self, x: Any) -> bool:
+        return self.add(x)
+
+    def contains(self, x: Any) -> bool:
+        try:
+            return x in self._seen
+        except TypeError:
+            return any(_jeq(i, x) for i in self._items)
+
+    def remove(self, x: Any) -> bool:
+        for i, item in enumerate(self._items):
+            if _jeq(item, x):
+                self._items.pop(i)
+                try:
+                    self._seen.discard(x)
+                except TypeError:
+                    pass
+                return True
+        return False
+
+    def clear(self) -> None:
+        self._items.clear()
+        self._seen.clear()
+
+    def size(self) -> int:
+        return len(self._items)
+
+    def isEmpty(self) -> bool:
+        return len(self._items) == 0
+
+    def _ordered(self) -> list[Any]:
+        if self._sorted:
+            return sorted(self._items, key=functools.cmp_to_key(_jcmp))
+        return list(self._items)
+
+    def __iter__(self):
+        return iter(self._ordered())
+
+    def toString(self) -> str:
+        return "[" + ", ".join(_jstr(x) for x in self._ordered()) + "]"
+
+
+class JOptional(JObject):
+    def __init__(self, value: Any):
+        self._value = value
+
+    @staticmethod
+    def of(value: Any) -> "JOptional":
+        if value is None:
+            raise JNullPointerException()
+        return JOptional(value)
+
+    @staticmethod
+    def ofNullable(value: Any) -> "JOptional":
+        return JOptional(value)
+
+    @staticmethod
+    def empty() -> "JOptional":
+        return JOptional(None)
+
+    def isPresent(self) -> bool:
+        return self._value is not None
+
+    def isEmpty(self) -> bool:
+        return self._value is None
+
+    def get(self) -> Any:
+        if self._value is None:
+            raise JNoSuchElementException("No value present")
+        return self._value
+
+    def orElse(self, other: Any) -> Any:
+        return self._value if self._value is not None else other
+
+    def orElseGet(self, supplier: Callable[[], Any]) -> Any:
+        return self._value if self._value is not None else supplier()
+
+    def map(self, fn: Callable[[Any], Any]) -> "JOptional":
+        return JOptional.ofNullable(None if self._value is None else fn(self._value))
+
+
+# ---- Math, Character, Integer/Long/Double, Arrays, Collections, Objects -------------------
+
+class JMath:
+    PI = math.pi
+    E = math.e
+
+    @staticmethod
+    def abs(x: int | float) -> int | float:
+        return abs(x)
+
+    @staticmethod
+    def abs_i(x: int) -> int:
+        return _i32(abs(_i32(x)))
+
+    @staticmethod
+    def abs_l(x: int) -> int:
+        return _i64(abs(_i64(x)))
+
+    @staticmethod
+    def min(a: Any, b: Any) -> Any:
+        if isinstance(a, float) and math.isnan(a):
+            return a
+        if isinstance(b, float) and math.isnan(b):
+            return b
+        return a if a <= b else b
+
+    @staticmethod
+    def max(a: Any, b: Any) -> Any:
+        if isinstance(a, float) and math.isnan(a):
+            return a
+        if isinstance(b, float) and math.isnan(b):
+            return b
+        return a if a >= b else b
+
+    @staticmethod
+    def round(x: float) -> int:
+        # Java Math.round: floor(x + 0.5) (ties toward +infinity)
+        xf = float(x)
+        if math.isnan(xf):
+            return 0
+        if xf >= 9223372036854775807.0:
+            return _LONG_MAX
+        if xf <= -9223372036854775808.0:
+            return _LONG_MIN
+        return _i64(math.floor(xf + 0.5))
+
+    @staticmethod
+    def round_f(x: float) -> int:
+        xf = _f32(x)
+        if math.isnan(xf):
+            return 0
+        return _f2i(math.floor(xf + 0.5))
+
+    @staticmethod
+    def floor(x: float) -> float:
+        return float(math.floor(float(x)))
+
+    @staticmethod
+    def ceil(x: float) -> float:
+        return float(math.ceil(float(x)))
+
+    @staticmethod
+    def sqrt(x: float) -> float:
+        xf = float(x)
+        return math.nan if xf < 0.0 else math.sqrt(xf)
+
+    @staticmethod
+    def pow(a: float, b: float) -> float:
+        return math.pow(float(a), float(b))
+
+    @staticmethod
+    def sin(x: float) -> float:
+        return math.sin(float(x))
+
+    @staticmethod
+    def cos(x: float) -> float:
+        return math.cos(float(x))
+
+    @staticmethod
+    def tan(x: float) -> float:
+        return math.tan(float(x))
+
+    @staticmethod
+    def exp(x: float) -> float:
+        return math.exp(float(x))
+
+    @staticmethod
+    def log(x: float) -> float:
+        xf = float(x)
+        if xf < 0.0:
+            return math.nan
+        if xf == 0.0:
+            return -math.inf
+        return math.log(xf)
+
+    @staticmethod
+    def log10(x: float) -> float:
+        xf = float(x)
+        if xf < 0.0:
+            return math.nan
+        if xf == 0.0:
+            return -math.inf
+        return math.log10(xf)
+
+    @staticmethod
+    def floorDiv(a: int, b: int) -> int:
+        if b == 0:
+            raise JArithmeticException("/ by zero")
+        return a // b
+
+    @staticmethod
+    def floorMod(a: int, b: int) -> int:
+        if b == 0:
+            raise JArithmeticException("/ by zero")
+        return a % b
+
+    @staticmethod
+    def addExact_i(a: int, b: int) -> int:
+        r = _i32(a) + _i32(b)
+        if r < _INT_MIN or r > _INT_MAX:
+            raise JArithmeticException("integer overflow")
+        return r
+
+    @staticmethod
+    def subtractExact_i(a: int, b: int) -> int:
+        r = _i32(a) - _i32(b)
+        if r < _INT_MIN or r > _INT_MAX:
+            raise JArithmeticException("integer overflow")
+        return r
+
+    @staticmethod
+    def multiplyExact_i(a: int, b: int) -> int:
+        r = _i32(a) * _i32(b)
+        if r < _INT_MIN or r > _INT_MAX:
+            raise JArithmeticException("integer overflow")
+        return r
+
+
+class JCharacter:
+    @staticmethod
+    def isDigit(c: int | str) -> bool:
+        return _chr(c).isdigit()
+
+    @staticmethod
+    def isLetter(c: int | str) -> bool:
+        return _chr(c).isalpha()
+
+    @staticmethod
+    def isLetterOrDigit(c: int | str) -> bool:
+        return _chr(c).isalnum()
+
+    @staticmethod
+    def isWhitespace(c: int | str) -> bool:
+        return _chr(c).isspace()
+
+    @staticmethod
+    def isUpperCase(c: int | str) -> bool:
+        return _chr(c).isupper()
+
+    @staticmethod
+    def isLowerCase(c: int | str) -> bool:
+        return _chr(c).islower()
+
+    @staticmethod
+    def toUpperCase(c: int | str) -> int:
+        return ord(_chr(c).upper()[0])
+
+    @staticmethod
+    def toLowerCase(c: int | str) -> int:
+        return ord(_chr(c).lower()[0])
+
+    @staticmethod
+    def digit(c: int | str, radix: int) -> int:
+        r = _i32(radix)
+        if r < 2 or r > 36:
+            return -1
+        ch = _chr(c)
+        if "0" <= ch <= "9":
+            v = ord(ch) - ord("0")
+        elif "a" <= ch <= "z":
+            v = ord(ch) - ord("a") + 10
+        elif "A" <= ch <= "Z":
+            v = ord(ch) - ord("A") + 10
+        else:
+            return -1
+        return v if v < r else -1
+
+    @staticmethod
+    def forDigit(d: int, radix: int) -> int:
+        d, r = _i32(d), _i32(radix)
+        if d < 0 or d >= r or r < 2 or r > 36:
+            return 0
+        return ord("0") + d if d < 10 else ord("a") + (d - 10)
+
+
+class JInteger:
+    MAX_VALUE = _INT_MAX
+    MIN_VALUE = _INT_MIN
+
+    @staticmethod
+    def parseInt(s: str, radix: int = 10) -> int:
+        try:
+            v = int(s, _i32(radix))
+        except ValueError as exc:
+            raise JNumberFormatException(f'For input string: "{s}"') from exc
+        if v < _INT_MIN or v > _INT_MAX:
+            raise JNumberFormatException(f'For input string: "{s}"')
+        return v
+
+    @staticmethod
+    def toString(v: int, radix: int = 10) -> str:
+        n = _i32(v)
+        r = _i32(radix)
+        if r == 10:
+            return str(n)
+        neg = n < 0
+        n = abs(n)
+        digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+        if n == 0:
+            return "0"
+        out = []
+        while n:
+            out.append(digits[n % r])
+            n //= r
+        return ("-" if neg else "") + "".join(reversed(out))
+
+    @staticmethod
+    def toHexString(v: int) -> str:
+        return format(_i32(v) & 0xFFFFFFFF, "x")
+
+    @staticmethod
+    def toBinaryString(v: int) -> str:
+        return format(_i32(v) & 0xFFFFFFFF, "b")
+
+    @staticmethod
+    def bitCount(v: int) -> int:
+        return (_i32(v) & 0xFFFFFFFF).bit_count()
+
+    @staticmethod
+    def numberOfLeadingZeros(v: int) -> int:
+        u = _i32(v) & 0xFFFFFFFF
+        return 32 - u.bit_length()
+
+    @staticmethod
+    def numberOfTrailingZeros(v: int) -> int:
+        u = _i32(v) & 0xFFFFFFFF
+        if u == 0:
+            return 32
+        return (u & -u).bit_length() - 1
+
+    @staticmethod
+    def highestOneBit(v: int) -> int:
+        u = _i32(v) & 0xFFFFFFFF
+        return 0 if u == 0 else _i32(1 << (u.bit_length() - 1))
+
+    @staticmethod
+    def rotateLeft(v: int, dist: int) -> int:
+        u = _i32(v) & 0xFFFFFFFF
+        d = _i32(dist) & 31
+        return _i32(((u << d) | (u >> ((32 - d) & 31))) & 0xFFFFFFFF)
+
+    @staticmethod
+    def rotateRight(v: int, dist: int) -> int:
+        u = _i32(v) & 0xFFFFFFFF
+        d = _i32(dist) & 31
+        return _i32(((u >> d) | (u << ((32 - d) & 31))) & 0xFFFFFFFF)
+
+    @staticmethod
+    def compare(a: int, b: int) -> int:
+        a, b = _i32(a), _i32(b)
+        return -1 if a < b else (1 if a > b else 0)
+
+
+class JLong:
+    MAX_VALUE = _LONG_MAX
+    MIN_VALUE = _LONG_MIN
+
+    @staticmethod
+    def parseLong(s: str, radix: int = 10) -> int:
+        try:
+            v = int(s, _i32(radix))
+        except ValueError as exc:
+            raise JNumberFormatException(f'For input string: "{s}"') from exc
+        if v < _LONG_MIN or v > _LONG_MAX:
+            raise JNumberFormatException(f'For input string: "{s}"')
+        return v
+
+    @staticmethod
+    def toString(v: int, radix: int = 10) -> str:
+        n = _i64(v)
+        r = _i32(radix)
+        if r == 10:
+            return str(n)
+        neg = n < 0
+        n = abs(n)
+        digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+        if n == 0:
+            return "0"
+        out = []
+        while n:
+            out.append(digits[n % r])
+            n //= r
+        return ("-" if neg else "") + "".join(reversed(out))
+
+    @staticmethod
+    def toHexString(v: int) -> str:
+        return format(_i64(v) & 0xFFFFFFFFFFFFFFFF, "x")
+
+    @staticmethod
+    def toBinaryString(v: int) -> str:
+        return format(_i64(v) & 0xFFFFFFFFFFFFFFFF, "b")
+
+    @staticmethod
+    def bitCount(v: int) -> int:
+        return (_i64(v) & 0xFFFFFFFFFFFFFFFF).bit_count()
+
+    @staticmethod
+    def numberOfLeadingZeros(v: int) -> int:
+        u = _i64(v) & 0xFFFFFFFFFFFFFFFF
+        return 64 - u.bit_length()
+
+    @staticmethod
+    def compare(a: int, b: int) -> int:
+        a, b = _i64(a), _i64(b)
+        return -1 if a < b else (1 if a > b else 0)
+
+
+class JDouble:
+    MAX_VALUE = sys.float_info.max
+    MIN_VALUE = 4.9e-324
+    NaN = math.nan
+    POSITIVE_INFINITY = math.inf
+    NEGATIVE_INFINITY = -math.inf
+
+    @staticmethod
+    def parseDouble(s: str) -> float:
+        try:
+            return float(s.strip())
+        except ValueError as exc:
+            raise JNumberFormatException(f'For input string: "{s}"') from exc
+
+    @staticmethod
+    def isNaN(x: float) -> bool:
+        return math.isnan(float(x))
+
+    @staticmethod
+    def isInfinite(x: float) -> bool:
+        return math.isinf(float(x))
+
+    @staticmethod
+    def compare(a: float, b: float) -> int:
+        if math.isnan(a):
+            return 0 if math.isnan(b) else 1
+        if math.isnan(b):
+            return -1
+        return -1 if a < b else (1 if a > b else 0)
+
+    @staticmethod
+    def toString(x: float) -> str:
+        return _jfloat_str(float(x))
+
+
+class JArrays:
+    @staticmethod
+    def sort(arr: JArray, lo: int | None = None, hi: int | None = None) -> None:
+        if lo is None or hi is None:
+            arr.sort(key=functools.cmp_to_key(_jcmp))
+        else:
+            sub = sorted(arr[_i32(lo):_i32(hi)], key=functools.cmp_to_key(_jcmp))
+            arr[_i32(lo):_i32(hi)] = sub
+
+    @staticmethod
+    def fill(arr: JArray, val: Any) -> None:
+        for i in range(len(arr)):
+            arr[i] = val
+
+    @staticmethod
+    def copyOf(arr: JArray, new_len: int) -> JArray:
+        n = _i32(new_len)
+        default = 0 if arr.elem_kind in ("int", "long", "byte", "short", "char") else (0.0 if arr.elem_kind == "float" else None)
+        res = list(arr[:n])
+        if len(res) < n:
+            res.extend([default] * (n - len(res)))
+        return JArray(res, arr.elem_kind)
+
+    @staticmethod
+    def copyOfRange(arr: JArray, lo: int, hi: int) -> JArray:
+        return JArray(list(arr[_i32(lo):_i32(hi)]), arr.elem_kind)
+
+    @staticmethod
+    def equals(a: JArray | None, b: JArray | None) -> bool:
+        if a is b:
+            return True
+        if a is None or b is None or len(a) != len(b):
+            return False
+        return all(_jeq(x, y) for x, y in zip(a, b))
+
+    @staticmethod
+    def toString(arr: JArray | None) -> str:
+        if arr is None:
+            return "null"
+        return "[" + ", ".join(_jstr(x) for x in arr) + "]"
+
+    @staticmethod
+    def asList(*items: Any) -> JList:
+        if len(items) == 1 and isinstance(items[0], JArray):
+            return JList(items[0])
+        return JList(items)
+
+    @staticmethod
+    def binarySearch(arr: JArray, key: Any) -> int:
+        idx = bisect.bisect_left(arr, key)
+        if idx < len(arr) and arr[idx] == key:
+            return idx
+        return -(idx + 1)
+
+
+class JCollections:
+    @staticmethod
+    def sort(lst: JList, cmp: Callable | None = None) -> None:
+        lst.sort(cmp)
+
+    @staticmethod
+    def reverse(lst: JList) -> None:
+        list.reverse(lst)
+
+    @staticmethod
+    def min(lst: Any) -> Any:
+        return min(lst, key=functools.cmp_to_key(_jcmp))
+
+    @staticmethod
+    def max(lst: Any) -> Any:
+        return max(lst, key=functools.cmp_to_key(_jcmp))
+
+    @staticmethod
+    def emptyList() -> JList:
+        return JList()
+
+    @staticmethod
+    def emptyMap() -> JMap:
+        return JMap()
+
+    @staticmethod
+    def emptySet() -> JSet:
+        return JSet()
+
+    @staticmethod
+    def singletonList(x: Any) -> JList:
+        return JList([x])
+
+    @staticmethod
+    def unmodifiableList(lst: JList) -> JList:
+        return JList(lst)
+
+    @staticmethod
+    def swap(lst: JList, i: int, j: int) -> None:
+        i, j = _i32(i), _i32(j)
+        lst[i], lst[j] = lst[j], lst[i]
+
+
+class JObjects:
+    @staticmethod
+    def equals(a: Any, b: Any) -> bool:
+        return _jeq(a, b)
+
+    @staticmethod
+    def hashCode(x: Any) -> int:
+        return _jhash(x)
+
+    @staticmethod
+    def hash(*vals: Any) -> int:
+        h = 1
+        for v in vals:
+            h = _i32(31 * h + _jhash(v))
+        return h
+
+    @staticmethod
+    def requireNonNull(x: Any, msg: Any = None) -> Any:
+        if x is None:
+            raise JNullPointerException(msg)
+        return x
+
+    @staticmethod
+    def toString(x: Any, default: str = "null") -> str:
+        return default if x is None else _jstr(x)
+
+    @staticmethod
+    def isNull(x: Any) -> bool:
+        return x is None
+
+    @staticmethod
+    def nonNull(x: Any) -> bool:
+        return x is not None
+
+
+class JPattern(JObject):
+    def __init__(self, regex: str, flags: int = 0):
+        self._regex = regex
+        self._pat = re.compile(regex, flags)
+
+    @staticmethod
+    def compile(regex: str, flags: int = 0) -> "JPattern":
+        return JPattern(regex, flags)
+
+    def matcher(self, text: str) -> "JMatcher":
+        return JMatcher(self._pat, str(text))
+
+    def split(self, text: str, limit: int = 0) -> JArray:
+        return _jstr_split(str(text), self._regex, limit)
+
+
+class JMatcher(JObject):
+    def __init__(self, pat: re.Pattern[str], text: str):
+        self._pat = pat
+        self._text = text
+        self._match: re.Match[str] | None = None
+        self._pos = 0
+
+    def matches(self) -> bool:
+        self._match = self._pat.fullmatch(self._text)
+        return self._match is not None
+
+    def find(self) -> bool:
+        self._match = self._pat.search(self._text, self._pos)
+        if self._match is None:
+            return False
+        self._pos = self._match.end()
+        return True
+
+    def group(self, idx: int = 0) -> str | None:
+        if self._match is None:
+            raise JIllegalStateException("No match found")
+        return self._match.group(_i32(idx))
+
+    def start(self, idx: int = 0) -> int:
+        if self._match is None:
+            raise JIllegalStateException("No match found")
+        return self._match.start(_i32(idx))
+
+    def end(self, idx: int = 0) -> int:
+        if self._match is None:
+            raise JIllegalStateException("No match found")
+        return self._match.end(_i32(idx))
+
+    def replaceAll(self, repl: str) -> str:
+        return self._pat.sub(repl, self._text)
+
+    def replaceFirst(self, repl: str) -> str:
+        return self._pat.sub(repl, self._text, count=1)
+
+
+class JByteArrayOutputStream(JObject):
+    def __init__(self, size: int = 32):
+        self._buf = io.BytesIO()
+
+    def write(self, b: Any, off: int | None = None, length: int | None = None) -> None:
+        if isinstance(b, int):
+            self._buf.write(bytes([b & 0xFF]))
+        else:
+            raw = bytes((int(x) & 0xFF) for x in b)
+            if off is not None and length is not None:
+                raw = raw[_i32(off):_i32(off) + _i32(length)]
+            self._buf.write(raw)
+
+    def toByteArray(self) -> JArray:
+        return JArray([_i8(x) for x in self._buf.getvalue()], "byte")
+
+    def toString(self, charset: Any = "UTF-8") -> str:
+        return self._buf.getvalue().decode(_charset_name(charset), errors="replace")
+
+    def size(self) -> int:
+        return len(self._buf.getvalue())
+
+    def reset(self) -> None:
+        self._buf = io.BytesIO()
+
+
+class JByteArrayInputStream(JObject):
+    def __init__(self, data: JArray, off: int = 0, length: int | None = None):
+        raw = bytes((int(x) & 0xFF) for x in data)
+        if length is not None:
+            raw = raw[_i32(off):_i32(off) + _i32(length)]
+        self._data = raw
+        self._pos = 0
+
+    def read(self) -> int:
+        if self._pos >= len(self._data):
+            return -1
+        b = self._data[self._pos]
+        self._pos += 1
+        return b
+
+    def available(self) -> int:
+        return len(self._data) - self._pos
+
+
+class JBigInteger(JObject):
+    ZERO: "JBigInteger"
+    ONE: "JBigInteger"
+    TEN: "JBigInteger"
+
+    def __init__(self, val: int | str, radix: int = 10):
+        if isinstance(val, str):
+            self._v = int(val.strip(), _i32(radix))
+        else:
+            self._v = int(val)
+
+    @staticmethod
+    def valueOf(val: int) -> "JBigInteger":
+        return JBigInteger(int(val))
+
+    def add(self, o: "JBigInteger") -> "JBigInteger":
+        return JBigInteger(self._v + o._v)
+
+    def subtract(self, o: "JBigInteger") -> "JBigInteger":
+        return JBigInteger(self._v - o._v)
+
+    def multiply(self, o: "JBigInteger") -> "JBigInteger":
+        return JBigInteger(self._v * o._v)
+
+    def divide(self, o: "JBigInteger") -> "JBigInteger":
+        if o._v == 0:
+            raise JArithmeticException("BigInteger divide by zero")
+        q = abs(self._v) // abs(o._v)
+        return JBigInteger(-q if (self._v < 0) ^ (o._v < 0) else q)
+
+    def remainder(self, o: "JBigInteger") -> "JBigInteger":
+        if o._v == 0:
+            raise JArithmeticException("BigInteger divide by zero")
+        r = abs(self._v) % abs(o._v)
+        return JBigInteger(-r if self._v < 0 else r)
+
+    def mod(self, o: "JBigInteger") -> "JBigInteger":
+        if o._v <= 0:
+            raise JArithmeticException("BigInteger: modulus not positive")
+        return JBigInteger(self._v % o._v)
+
+    def pow(self, exp: int) -> "JBigInteger":
+        return JBigInteger(pow(self._v, _i32(exp)))
+
+    def negate(self) -> "JBigInteger":
+        return JBigInteger(-self._v)
+
+    def abs(self) -> "JBigInteger":
+        return JBigInteger(abs(self._v))
+
+    def intValue(self) -> int:
+        return _i32(self._v)
+
+    def longValue(self) -> int:
+        return _i64(self._v)
+
+    def compareTo(self, o: "JBigInteger") -> int:
+        return -1 if self._v < o._v else (1 if self._v > o._v else 0)
+
+    def equals(self, o: Any) -> bool:
+        return isinstance(o, JBigInteger) and self._v == o._v
+
+    def toString(self, radix: int = 10) -> str:
+        if radix == 10:
+            return str(self._v)
+        return JLong.toString(self._v, radix)
+
+
+JBigInteger.ZERO = JBigInteger(0)
+JBigInteger.ONE = JBigInteger(1)
+JBigInteger.TEN = JBigInteger(10)
+
+
+class _PrintStream:
+    def __init__(self, stream):
+        self._stream = stream
+
+    def println(self, x: Any = "") -> None:
+        self._stream.write(_jstr(x) + "\n")
+        self._stream.flush()
+
+    def print(self, x: Any = "") -> None:
+        self._stream.write(_jstr(x))
+        self._stream.flush()
+
+    def printf(self, fmt: str, *args: Any) -> "_PrintStream":
+        self._stream.write(_jstr_format(fmt, *args))
+        self._stream.flush()
+        return self
+
+
+class JSystem:
+    out = _PrintStream(sys.stdout)
+    err = _PrintStream(sys.stderr)
+
+    @staticmethod
+    def arraycopy(src: JArray, sp: int, dst: JArray, dp: int, ln: int) -> None:
+        _arraycopy(src, sp, dst, dp, ln)
+
+    @staticmethod
+    def identityHashCode(x: Any) -> int:
+        return _i32(id(x))
+
+    @staticmethod
+    def currentTimeMillis() -> int:
+        return _i64(int(time.time() * 1000))
+
+    @staticmethod
+    def nanoTime() -> int:
+        return _i64(time.monotonic_ns())
+
+    @staticmethod
+    def exit(code: int) -> None:
+        raise SystemExit(_i32(code))

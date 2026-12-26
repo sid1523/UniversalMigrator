@@ -1,0 +1,179 @@
+"""Live differential tests for compiler-backed `umig csharp-java` (C# CLR vs Java 17)."""
+from __future__ import annotations
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+import subprocess
+
+from compiler_pipeline.csharp_java import migrate
+from compiler_pipeline.java_csharp import csc
+from compiler_pipeline.routes.contract import TRAP_EXIT_CODE, RouteError
+from compiler_pipeline.routes.javac_toolchain import find_jdk17, run_java
+from universal_migrator.schemas import validate_against_schema
+
+
+def _ready() -> bool:
+    c = csc()
+    if not c:
+        return False
+    if not (Path(c[0]).resolve().parent / "Microsoft.CodeAnalysis.CSharp.dll").is_file():
+        return False
+    try:
+        find_jdk17()
+        return True
+    except RouteError:
+        return False
+
+
+@unittest.skipUnless(_ready(), "Roslyn csc + Microsoft.CodeAnalysis.CSharp.dll + JDK 17 required")
+class CSharpJavaRouteTests(unittest.TestCase):
+    def _diff(self, files: dict[str, str], args=()):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = []
+            for rel, code in files.items():
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(code, encoding="utf-8")
+                paths.append(p)
+            out = root / "out"
+            rep = migrate(paths, out, compare_runs=[{"args": list(args)}], trusted=True)
+            self.assertEqual(validate_against_schema(rep, "csharp-java-v1"), [])
+            self.assertEqual(rep["status"], "tested-only")
+            self.assertFalse(rep["proof"])
+            return rep
+
+    def test_classes_structs_properties_enums_inheritance(self):
+        self._diff(
+            {
+                "Program.cs": """
+                using System;
+                enum Color { Red, Green, Blue }
+                struct Vec {
+                    public int X;
+                    public int Y;
+                    public Vec(int x, int y) { X = x; Y = y; }
+                    public int Sum() => X + Y;
+                }
+                class Animal {
+                    public string Name { get; set; }
+                    public Animal(string name) { Name = name; }
+                    public virtual string Speak() => Name + ":...";
+                }
+                class Cat : Animal {
+                    public Cat(string name) : base(name) {}
+                    public override string Speak() => Name + ":meow";
+                }
+                class Program {
+                    static void Main() {
+                        Vec a = new Vec(1, 2);
+                        Vec b = a;
+                        b.X = 99;
+                        Console.WriteLine($"{a.X},{a.Y} {b.X},{b.Y} {a.Sum()}");
+                        Animal cat = new Cat("Milo");
+                        Console.WriteLine(cat.Speak());
+                        Color c = Color.Green;
+                        Console.WriteLine(c);
+                    }
+                }
+                """,
+            }
+        )
+
+    def test_linq_collections_nullable_and_interpolation(self):
+        self._diff(
+            {
+                "LinqApp.cs": """
+                using System;
+                using System.Collections.Generic;
+                using System.Linq;
+                class LinqApp {
+                    static void Main() {
+                        var nums = new List<int> { 5, 1, 4, 2, 3, 2 };
+                        var evens = nums.Where(x => x % 2 == 0).OrderBy(x => x).Distinct().ToList();
+                        Console.WriteLine(string.Join(",", evens));
+                        Console.WriteLine(nums.Sum());
+                        Console.WriteLine(nums.Count(x => x >= 3));
+                        Console.WriteLine(nums.Any(x => x == 4));
+                        Console.WriteLine(nums.All(x => x > 0));
+                        int? opt = null;
+                        Console.WriteLine(opt ?? 77);
+                        opt = 12;
+                        Console.WriteLine(opt.HasValue ? opt.Value : -1);
+                        double pi = 3.14159;
+                        Console.WriteLine($"{pi:F2}");
+                    }
+                }
+                """,
+            }
+        )
+
+    def test_math_round_ties_to_even_and_abs_overflow(self):
+        self._diff(
+            {
+                "MathEdges.cs": """
+                using System;
+                using System.Collections.Generic;
+                class MathEdges {
+                    static void Main() {
+                        Console.WriteLine(Math.Round(2.5));
+                        Console.WriteLine(Math.Round(3.5));
+                        Console.WriteLine(Math.Round(-2.5));
+                        Console.WriteLine(Math.Round(2.55, 1));
+                        try {
+                            Console.WriteLine(Math.Abs(int.MinValue));
+                        } catch (OverflowException) {
+                            Console.WriteLine("overflow");
+                        }
+                        var map = new Dictionary<string, int>();
+                        map.Add("one", 1);
+                        map["two"] = 2;
+                        Console.WriteLine(map["one"] + map["two"]);
+                        foreach (var kv in map) {
+                            Console.WriteLine($"{kv.Key}={kv.Value}");
+                        }
+                    }
+                }
+                """,
+            }
+        )
+
+    def test_unmapped_bcl_traps_with_exit_70(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "TrapApp.cs"
+            src.write_text(
+                """
+                using System;
+                class TrapApp {
+                    static void Main() {
+                        Console.WriteLine(Environment.MachineName);
+                    }
+                }
+                """,
+                encoding="utf-8",
+            )
+            out = root / "out"
+            rep = migrate([src], out)
+            self.assertTrue(rep["traps"])
+            jdk_home, _ = find_jdk17()
+            cls_dir = root / "cls"
+            cls_dir.mkdir()
+            subprocess.run([str(jdk_home / "bin" / "javac"), "-d", str(cls_dir), str(out / "CsRuntime.java"), str(out / "TrapApp.java")], check=True)
+            res = run_java(jdk_home, cls_dir, "TrapApp")
+            self.assertEqual(res.returncode, TRAP_EXIT_CODE)
+            self.assertIn(b"TRAP:", res.stderr)
+
+    def test_source_error_refused(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "Bad.cs"
+            src.write_text("class Bad { static void Main() { int x = ; } }\n", encoding="utf-8")
+            with self.assertRaises(RouteError) as ctx:
+                migrate([src], root / "out")
+            self.assertIn("source_error", str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

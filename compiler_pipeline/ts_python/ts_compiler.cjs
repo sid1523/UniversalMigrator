@@ -1,0 +1,994 @@
+"use strict";
+const fs = require("fs");
+const path = require("path");
+
+const PY_KEYWORDS = new Set([
+  "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class",
+  "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global",
+  "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise",
+  "return", "try", "while", "with", "yield", "match", "case", "type", "self", "cls",
+]);
+
+function safeId(name) {
+  const clean = String(name).replace(/\$/g, "_d_");
+  return PY_KEYWORDS.has(clean) ? clean + "_" : clean;
+}
+
+function pyStr(s) {
+  return JSON.stringify(String(s));
+}
+
+function run() {
+  const cfgPath = process.argv[2];
+  const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+  const ts = require(cfg.typescript);
+  const outDir = cfg.outDir;
+  fs.mkdirSync(outDir, { recursive: true });
+
+  const rootFiles = cfg.sources.map((p) => path.resolve(p));
+  const entry = path.resolve(cfg.entry);
+  const compilerOptions = {
+    allowJs: true,
+    checkJs: false,
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Node10,
+    noEmit: true,
+    skipLibCheck: true,
+  };
+  const program = ts.createProgram(rootFiles, compilerOptions);
+  const checker = program.getTypeChecker();
+
+  // Check syntactic diagnostics on user files.
+  const userSet = new Set(rootFiles.map((f) => path.normalize(f).toLowerCase()));
+  const srcErrors = [];
+  for (const sf of program.getSourceFiles()) {
+    const norm = path.normalize(sf.fileName).toLowerCase();
+    if (!userSet.has(norm) || sf.isDeclarationFile) continue;
+    for (const d of program.getSyntacticDiagnostics(sf)) {
+      const pos = d.start != null ? sf.getLineAndCharacterOfPosition(d.start) : { line: 0 };
+      const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
+      srcErrors.push(`${sf.fileName}:${pos.line + 1}: ${msg}`);
+    }
+  }
+  if (srcErrors.length > 0) {
+    fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify({
+      status: "source_error",
+      errors: srcErrors,
+      traps: {},
+      files: [],
+      counts: { files: 0, functions: 0, classes: 0 },
+    }, null, 2));
+    process.exit(2);
+  }
+
+  // Order user source files topologically by relative imports.
+  const sfByNorm = new Map();
+  for (const sf of program.getSourceFiles()) {
+    const norm = path.normalize(sf.fileName).toLowerCase();
+    if (userSet.has(norm) && !sf.isDeclarationFile) sfByNorm.set(norm, sf);
+  }
+  const ordered = [];
+  const visited = new Set();
+  function visitFile(sf) {
+    const norm = path.normalize(sf.fileName).toLowerCase();
+    if (visited.has(norm)) return;
+    visited.add(norm);
+    for (const stmt of sf.statements) {
+      if ((ts.isImportDeclaration(stmt) || ts.isExportDeclaration(stmt)) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
+        const res = ts.resolveModuleName(stmt.moduleSpecifier.text, sf.fileName, compilerOptions, ts.sys);
+        if (res.resolvedModule) {
+          const tn = path.normalize(res.resolvedModule.resolvedFileName).toLowerCase();
+          if (sfByNorm.has(tn)) visitFile(sfByNorm.get(tn));
+        }
+      }
+    }
+    ordered.push(sf);
+  }
+  const entrySf = sfByNorm.get(path.normalize(entry).toLowerCase());
+  if (entrySf) visitFile(entrySf);
+  for (const sf of sfByNorm.values()) visitFile(sf);
+
+  const traps = {};
+  const errors = [];
+  let fnCount = 0;
+  let clsCount = 0;
+  let tmp = 0;
+  let usesAsync = false;
+  const importedNames = new Map(); // localName -> exportedName (same flat namespace)
+  const modAliases = new Map(); // namespace alias -> object of module names
+
+  function loc(sf, node) {
+    if (!sf || !node) return "<input>";
+    const lc = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+    return `${path.basename(sf.fileName)}:${lc.line + 1}`;
+  }
+
+  function isNumericType(node) {
+    try {
+      const t = checker.getTypeAtLocation(node);
+      const flags = t.getFlags();
+      return Boolean(flags & (ts.TypeFlags.Number | ts.TypeFlags.NumberLiteral | ts.TypeFlags.BigInt | ts.TypeFlags.BigIntLiteral));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isStringType(node) {
+    try {
+      const t = checker.getTypeAtLocation(node);
+      const flags = t.getFlags();
+      return Boolean(flags & (ts.TypeFlags.String | ts.TypeFlags.StringLiteral | ts.TypeFlags.TemplateLiteral));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function hasAsyncFlag(node) {
+    return Boolean(node.modifiers && node.modifiers.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword));
+  }
+
+  function hasModifier(node, kind) {
+    return Boolean(node.modifiers && node.modifiers.some((m) => m.kind === kind));
+  }
+
+  function collectImports(sf) {
+    importedNames.clear();
+    for (const stmt of sf.statements) {
+      if (ts.isImportDeclaration(stmt) && stmt.importClause) {
+        const ic = stmt.importClause;
+        if (ic.name && ic.namedBindings == null) {
+          // default import: already in same flat namespace
+        }
+        if (ic.namedBindings && ts.isNamedImports(ic.namedBindings)) {
+          for (const el of ic.namedBindings.elements) {
+            if (el.propertyName) {
+              importedNames.set(el.name.text, el.propertyName.text);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  function emitParamList(params, defaults) {
+    const out = [];
+    for (const p of params) {
+      if (ts.isIdentifier(p.name)) {
+        const pn = safeId(p.name.text);
+        if (p.dotDotDotToken) {
+          out.push("*" + pn);
+        } else if (p.initializer) {
+          out.push(`${pn}=${emitExpr(p.initializer)}`);
+        } else {
+          out.push(`${pn}=UNDEFINED`);
+        }
+      } else if (ts.isObjectBindingPattern(p.name) || ts.isArrayBindingPattern(p.name)) {
+        const tn = `_p_${++tmp}`;
+        out.push(tn + (p.initializer ? `=${emitExpr(p.initializer)}` : "=UNDEFINED"));
+        defaults.push(...emitBindingPatternLines(p.name, tn));
+      }
+    }
+    return out;
+  }
+
+  function emitBindingPatternLines(pat, srcExpr) {
+    const lines = [];
+    if (ts.isArrayBindingPattern(pat)) {
+      pat.elements.forEach((el, idx) => {
+        if (ts.isOmittedExpression(el)) return;
+        if (el.dotDotDotToken) {
+          lines.push(`${safeId(el.name.text)} = JSArray(${srcExpr}[${idx}:])`);
+        } else if (ts.isIdentifier(el.name)) {
+          const nm = safeId(el.name.text);
+          const get = `js_get(${srcExpr}, ${idx})`;
+          if (el.initializer) {
+            const tv = `_d_${++tmp}`;
+            lines.push(`${tv} = ${get}`);
+            lines.push(`${nm} = (${emitExpr(el.initializer)} if ${tv} is UNDEFINED else ${tv})`);
+          } else {
+            lines.push(`${nm} = ${get}`);
+          }
+        } else {
+          const tv = `_d_${++tmp}`;
+          lines.push(`${tv} = js_get(${srcExpr}, ${idx})`);
+          lines.push(...emitBindingPatternLines(el.name, tv));
+        }
+      });
+    } else if (ts.isObjectBindingPattern(pat)) {
+      const restKeys = [];
+      for (const el of pat.elements) {
+        if (el.dotDotDotToken) {
+          const rk = restKeys.map((k) => pyStr(k)).join(", ");
+          lines.push(`${safeId(el.name.text)} = JSObj({k: v for k, v in ${srcExpr}.items() if k not in {${rk}}})`);
+          continue;
+        }
+        const key = el.propertyName ? (ts.isIdentifier(el.propertyName) ? el.propertyName.text : emitExpr(el.propertyName)) : el.name.text;
+        restKeys.push(key);
+        const keyLit = el.propertyName && ts.isComputedPropertyName(el.propertyName) ? emitExpr(el.propertyName.expression) : pyStr(key);
+        const get = `js_get(${srcExpr}, ${keyLit})`;
+        if (ts.isIdentifier(el.name)) {
+          const nm = safeId(el.name.text);
+          if (el.initializer) {
+            const tv = `_d_${++tmp}`;
+            lines.push(`${tv} = ${get}`);
+            lines.push(`${nm} = (${emitExpr(el.initializer)} if ${tv} is UNDEFINED else ${tv})`);
+          } else {
+            lines.push(`${nm} = ${get}`);
+          }
+        } else {
+          const tv = `_d_${++tmp}`;
+          lines.push(`${tv} = ${get}`);
+          lines.push(...emitBindingPatternLines(el.name, tv));
+        }
+      }
+    }
+    return lines;
+  }
+
+  function emitStmtList(stmts, ind) {
+    const out = [];
+    for (const s of stmts) {
+      const code = emitStmt(s, ind);
+      if (code) out.push(code);
+    }
+    return out.length ? out.join("") : ind + "pass\n";
+  }
+
+  function emitBlock(node, ind) {
+    if (ts.isBlock(node)) return emitStmtList(node.statements, ind);
+    return emitStmt(node, ind) || (ind + "pass\n");
+  }
+
+  let curSf = null;
+  let globalVars = new Set();
+  let inFunc = false;
+
+  function emitStmt(node, ind, label = "") {
+    if (!node) return "";
+    if (ts.isEmptyStatement(node)) return ind + "pass\n";
+    if (ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return "";
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return "";
+    if (ts.isBlock(node)) return emitStmtList(node.statements, ind);
+
+    if (ts.isVariableStatement(node)) {
+      const lines = [];
+      for (const d of node.declarationList.declarations) {
+        if (!inFunc && ts.isIdentifier(d.name)) globalVars.add(safeId(d.name.text));
+        if (ts.isIdentifier(d.name)) {
+          const nm = safeId(d.name.text);
+          const init = d.initializer ? emitExpr(d.initializer) : "UNDEFINED";
+          lines.push(`${ind}${nm} = ${init}\n`);
+        } else {
+          const tv = `_tmp_${++tmp}`;
+          lines.push(`${ind}${tv} = ${d.initializer ? emitExpr(d.initializer) : "UNDEFINED"}\n`);
+          for (const bl of emitBindingPatternLines(d.name, tv)) {
+            lines.push(`${ind}${bl}\n`);
+          }
+        }
+      }
+      return lines.join("");
+    }
+
+    if (ts.isFunctionDeclaration(node)) {
+      if (!node.body) return "";
+      fnCount++;
+      const nm = node.name ? safeId(node.name.text) : "_default_fn";
+      const isAsync = hasAsyncFlag(node);
+      if (isAsync) usesAsync = true;
+      const prelude = [];
+      const params = emitParamList(node.parameters, prelude);
+      const prevInFunc = inFunc;
+      inFunc = true;
+      const body = emitStmtList(node.body.statements, ind + "    ");
+      inFunc = prevInFunc;
+      let res = `${ind}${isAsync ? "async " : ""}def ${nm}(${params.join(", ")}):\n`;
+      if (prelude.length) res += prelude.map((l) => `${ind}    ${l}\n`).join("");
+      res += body;
+      return res;
+    }
+
+    if (ts.isClassDeclaration(node)) {
+      clsCount++;
+      return emitClass(node, ind);
+    }
+
+    if (ts.isEnumDeclaration(node)) {
+      const nm = safeId(node.name.text);
+      let nextVal = 0;
+      const lines = [`${ind}class ${nm}:\n`];
+      const rev = [];
+      for (const mem of node.members) {
+        const mn = mem.name.text;
+        let v;
+        if (mem.initializer) {
+          v = emitExpr(mem.initializer);
+          if (ts.isNumericLiteral(mem.initializer)) nextVal = Number(mem.initializer.text) + 1;
+        } else {
+          v = String(nextVal++);
+        }
+        lines.push(`${ind}    ${safeId(mn)} = ${v}\n`);
+        if (typeof nextVal === "number" && !mem.initializer) {
+          rev.push(`${v}: ${pyStr(mn)}`);
+        }
+      }
+      if (rev.length) {
+        lines.push(`${ind}    _names = {${rev.join(", ")}}\n`);
+      }
+      return lines.join("");
+    }
+
+    if (ts.isExportAssignment(node)) {
+      return `${ind}_default_export = ${emitExpr(node.expression)}\n`;
+    }
+
+    if (ts.isReturnStatement(node)) {
+      return node.expression ? `${ind}return ${emitExpr(node.expression)}\n` : `${ind}return UNDEFINED\n`;
+    }
+
+    if (ts.isExpressionStatement(node)) {
+      const e = node.expression;
+      // Clean assignment emission (avoid walrus on attributes/subscripts)
+      if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        return emitAssignStmt(e.left, e.right, ind);
+      }
+      if (ts.isBinaryExpression(e) && isCompoundAssign(e.operatorToken.kind)) {
+        return emitCompoundAssignStmt(e.left, e.operatorToken.kind, e.right, ind);
+      }
+      if (ts.isPrefixUnaryExpression(e) || ts.isPostfixUnaryExpression(e)) {
+        if (e.operator === ts.SyntaxKind.PlusPlusToken || e.operator === ts.SyntaxKind.MinusMinusToken) {
+          const op = e.operator === ts.SyntaxKind.PlusPlusToken ? " + 1" : " - 1";
+          return emitUpdateStmt(e.operand, op, ind);
+        }
+      }
+      return `${ind}${emitExpr(e)}\n`;
+    }
+
+    if (ts.isIfStatement(node)) {
+      let s = `${ind}if js_truthy(${emitExpr(node.expression)}):\n`;
+      s += emitBlock(node.thenStatement, ind + "    ");
+      if (node.elseStatement) {
+        if (ts.isIfStatement(node.elseStatement)) {
+          s += `${ind}el` + emitStmt(node.elseStatement, ind).slice(ind.length);
+        } else {
+          s += `${ind}else:\n` + emitBlock(node.elseStatement, ind + "    ");
+        }
+      }
+      return s;
+    }
+
+    if (ts.isWhileStatement(node)) {
+      return `${ind}while js_truthy(${emitExpr(node.expression)}):\n${emitBlock(node.statement, ind + "    ")}`;
+    }
+
+    if (ts.isDoStatement(node)) {
+      return `${ind}while True:\n${emitBlock(node.statement, ind + "    ")}${ind}    if not js_truthy(${emitExpr(node.expression)}): break\n`;
+    }
+
+    if (ts.isForStatement(node)) {
+      let s = "";
+      if (node.initializer) {
+        if (ts.isVariableDeclarationList(node.initializer)) {
+          for (const d of node.initializer.declarations) {
+            if (ts.isIdentifier(d.name)) {
+              s += `${ind}${safeId(d.name.text)} = ${d.initializer ? emitExpr(d.initializer) : "UNDEFINED"}\n`;
+            }
+          }
+        } else {
+          s += emitStmt(ts.factory.createExpressionStatement(node.initializer), ind);
+        }
+      }
+      const cond = node.condition ? `js_truthy(${emitExpr(node.condition)})` : "True";
+      s += `${ind}while ${cond}:\n`;
+      if (node.incrementor) {
+        const brk = `_brk_${++tmp}`;
+        s += `${ind}    ${brk} = False\n`;
+        s += `${ind}    try:\n`;
+        const body = emitBlock(node.statement, ind + "        ").replaceAll(`${ind}        break\n`, `${ind}        ${brk} = True; break\n`);
+        s += body;
+        s += `${ind}    finally:\n`;
+        s += `${ind}        if not ${brk}:\n`;
+        s += emitStmt(ts.factory.createExpressionStatement(node.incrementor), ind + "            ");
+      } else {
+        s += emitBlock(node.statement, ind + "    ");
+      }
+      return s;
+    }
+
+    if (ts.isForOfStatement(node)) {
+      let target = "_item";
+      let prelude = "";
+      if (ts.isVariableDeclarationList(node.initializer)) {
+        const d = node.initializer.declarations[0];
+        if (ts.isIdentifier(d.name)) target = safeId(d.name.text);
+        else {
+          target = `_it_${++tmp}`;
+          prelude = emitBindingPatternLines(d.name, target).map((l) => `${ind}    ${l}\n`).join("");
+        }
+      } else if (ts.isIdentifier(node.initializer)) {
+        target = safeId(node.initializer.text);
+      }
+      return `${ind}for ${target} in ${emitExpr(node.expression)}:\n${prelude}${emitBlock(node.statement, ind + "    ")}`;
+    }
+
+    if (ts.isForInStatement(node)) {
+      let target = "_key";
+      if (ts.isVariableDeclarationList(node.initializer)) {
+        const d = node.initializer.declarations[0];
+        if (ts.isIdentifier(d.name)) target = safeId(d.name.text);
+      }
+      return `${ind}for ${target} in JSObject.keys(${emitExpr(node.expression)}):\n${emitBlock(node.statement, ind + "    ")}`;
+    }
+
+    if (ts.isSwitchStatement(node)) {
+      const sel = `_sw_${++tmp}`;
+      const st = `_sws_${tmp}`;
+      const clauses = node.caseBlock.clauses;
+      let s = `${ind}${sel} = ${emitExpr(node.expression)}\n`;
+      s += `${ind}${st} = -1\n`;
+      let defIdx = -1;
+      let condIdx = 0;
+      clauses.forEach((c, i) => {
+        if (ts.isDefaultClause(c)) { defIdx = i; return; }
+        const kw = condIdx++ === 0 ? "if" : "elif";
+        s += `${ind}${kw} js_strict_eq(${sel}, ${emitExpr(c.expression)}): ${st} = ${i}\n`;
+      });
+      if (defIdx >= 0) s += `${ind}if ${st} == -1: ${st} = ${defIdx}\n`;
+      s += `${ind}while ${st} != -1:\n`;
+      clauses.forEach((c, i) => {
+        s += `${ind}    if ${st} == ${i}:\n`;
+        s += c.statements.length ? emitStmtList(c.statements, ind + "        ") : `${ind}        pass\n`;
+        s += `${ind}        ${st} = ${i + 1 < clauses.length ? i + 1 : -1}\n`;
+        s += `${ind}        continue\n`;
+      });
+      s += `${ind}    break\n`;
+      return s;
+    }
+
+    if (ts.isTryStatement(node)) {
+      let s = `${ind}try:\n` + emitStmtList(node.tryBlock.statements, ind + "    ");
+      if (node.catchClause) {
+        const v = node.catchClause.variableDeclaration;
+        const en = v && ts.isIdentifier(v.name) ? safeId(v.name.text) : "_err";
+        s += `${ind}except Exception as ${en}:\n`;
+        s += emitStmtList(node.catchClause.block.statements, ind + "    ");
+      }
+      if (node.finallyBlock) {
+        s += `${ind}finally:\n` + emitStmtList(node.finallyBlock.statements, ind + "    ");
+      }
+      return s;
+    }
+
+    if (ts.isThrowStatement(node)) {
+      return `${ind}raise ${emitExpr(node.expression)}\n`;
+    }
+    if (ts.isBreakStatement(node)) {
+      return node.label ? `${ind}raise _Break(${pyStr(node.label.text)})\n` : `${ind}break\n`;
+    }
+    if (ts.isContinueStatement(node)) {
+      return node.label ? `${ind}raise _Continue(${pyStr(node.label.text)})\n` : `${ind}continue\n`;
+    }
+    if (ts.isLabeledStatement(node)) {
+      const lbl = node.label.text;
+      let s = `${ind}try:\n`;
+      s += emitStmt(node.statement, ind + "    ", lbl);
+      s += `${ind}except _Break as _b:\n${ind}    if _b.label != ${pyStr(lbl)}: raise\n`;
+      return s;
+    }
+
+    errors.push(`${loc(curSf, node)}: unsupported statement ${ts.SyntaxKind[node.kind]}`);
+    return "";
+  }
+
+  function emitClass(node, ind) {
+    const nm = node.name ? safeId(node.name.text) : "_AnonClass";
+    let base = "";
+    if (node.heritageClauses) {
+      for (const hc of node.heritageClauses) {
+        if (hc.token === ts.SyntaxKind.ExtendsKeyword && hc.types.length > 0) {
+          base = emitExpr(hc.types[0].expression);
+        }
+      }
+    }
+    const lines = [`${ind}class ${nm}${base ? `(${base})` : ""}:\n`];
+    const fieldInits = [];
+    const staticInits = [];
+    let ctorNode = null;
+    const members = [];
+
+    for (const m of node.members) {
+      if (ts.isIndexSignatureDeclaration(m)) continue;
+      if (ts.isPropertyDeclaration(m)) {
+        const mn = ts.isPrivateIdentifier(m.name) ? "_priv_" + m.name.text.slice(1) : safeId(m.name.text);
+        if (hasModifier(m, ts.SyntaxKind.StaticKeyword)) {
+          staticInits.push(`${ind}${nm}.${mn} = ${m.initializer ? emitExpr(m.initializer) : "UNDEFINED"}\n`);
+        } else {
+          fieldInits.push(`self.${mn} = ${m.initializer ? emitExpr(m.initializer) : "UNDEFINED"}`);
+        }
+      } else if (ts.isConstructorDeclaration(m)) {
+        ctorNode = m;
+      } else if (ts.isMethodDeclaration(m) || ts.isGetAccessorDeclaration(m) || ts.isSetAccessorDeclaration(m)) {
+        members.push(m);
+      }
+    }
+
+    // Emit __init__
+    const paramPropInits = [];
+    const ctorPrelude = [];
+    let ctorParams = [];
+    if (ctorNode) {
+      for (const p of ctorNode.parameters) {
+        if (p.modifiers && p.modifiers.some((mod) =>
+          mod.kind === ts.SyntaxKind.PublicKeyword || mod.kind === ts.SyntaxKind.PrivateKeyword ||
+          mod.kind === ts.SyntaxKind.ProtectedKeyword || mod.kind === ts.SyntaxKind.ReadonlyKeyword)) {
+          if (ts.isIdentifier(p.name)) {
+            const pn = safeId(p.name.text);
+            paramPropInits.push(`self.${pn} = ${pn}`);
+          }
+        }
+      }
+      ctorParams = emitParamList(ctorNode.parameters, ctorPrelude);
+    }
+    lines.push(`${ind}    def __init__(self${ctorParams.length ? ", " + ctorParams.join(", ") : ""}):\n`);
+    if (ctorNode && ctorNode.body) {
+      let wroteFields = false;
+      const bodyStmts = ctorNode.body.statements;
+      if (ctorPrelude.length) lines.push(...ctorPrelude.map((l) => `${ind}        ${l}\n`));
+      for (const st of bodyStmts) {
+        lines.push(emitStmt(st, ind + "        "));
+        if (!wroteFields && ts.isExpressionStatement(st) && ts.isCallExpression(st.expression) && st.expression.expression.kind === ts.SyntaxKind.SuperKeyword) {
+          for (const fi of [...fieldInits, ...paramPropInits]) lines.push(`${ind}        ${fi}\n`);
+          wroteFields = true;
+        }
+      }
+      if (!wroteFields) {
+        for (const fi of [...fieldInits, ...paramPropInits]) lines.push(`${ind}        ${fi}\n`);
+      }
+      if (!bodyStmts.length && !fieldInits.length && !paramPropInits.length) lines.push(`${ind}        pass\n`);
+    } else {
+      for (const fi of [...fieldInits, ...paramPropInits]) lines.push(`${ind}        ${fi}\n`);
+      if (!fieldInits.length && !paramPropInits.length) lines.push(`${ind}        pass\n`);
+    }
+
+    // Emit methods / getters / setters
+    const prevInFunc = inFunc;
+    inFunc = true;
+    for (const m of members) {
+      if (!m.body) continue;
+      const isStatic = hasModifier(m, ts.SyntaxKind.StaticKeyword);
+      const isAsync = hasAsyncFlag(m);
+      if (isAsync) usesAsync = true;
+      const mn = ts.isPrivateIdentifier(m.name) ? "_priv_" + m.name.text.slice(1) : safeId(m.name.text);
+      const prelude = [];
+      const params = emitParamList(m.parameters, prelude);
+      if (ts.isGetAccessorDeclaration(m)) {
+        lines.push(`${ind}    @property\n`);
+        lines.push(`${ind}    def ${mn}(self):\n`);
+      } else if (ts.isSetAccessorDeclaration(m)) {
+        lines.push(`${ind}    @${mn}.setter\n`);
+        lines.push(`${ind}    def ${mn}(self, ${params.join(", ")}):\n`);
+      } else if (isStatic) {
+        lines.push(`${ind}    @staticmethod\n`);
+        lines.push(`${ind}    ${isAsync ? "async " : ""}def ${mn}(${params.join(", ")}):\n`);
+      } else {
+        lines.push(`${ind}    ${isAsync ? "async " : ""}def ${mn}(self${params.length ? ", " + params.join(", ") : ""}):\n`);
+      }
+      if (prelude.length) lines.push(...prelude.map((l) => `${ind}        ${l}\n`));
+      lines.push(emitStmtList(m.body.statements, ind + "        "));
+    }
+    inFunc = prevInFunc;
+    if (staticInits.length) lines.push(...staticInits);
+    return lines.join("");
+  }
+
+  function isCompoundAssign(kind) {
+    return [
+      ts.SyntaxKind.PlusEqualsToken, ts.SyntaxKind.MinusEqualsToken,
+      ts.SyntaxKind.AsteriskEqualsToken, ts.SyntaxKind.SlashEqualsToken,
+      ts.SyntaxKind.PercentEqualsToken, ts.SyntaxKind.AmpersandEqualsToken,
+      ts.SyntaxKind.BarEqualsToken, ts.SyntaxKind.CaretEqualsToken,
+      ts.SyntaxKind.LessThanLessThanEqualsToken, ts.SyntaxKind.GreaterThanGreaterThanEqualsToken,
+      ts.SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken,
+      ts.SyntaxKind.QuestionQuestionEqualsToken,
+    ].includes(kind);
+  }
+
+  function emitAssignStmt(left, right, ind) {
+    const rv = emitExpr(right);
+    if (ts.isElementAccessExpression(left)) {
+      return `${ind}js_set(${emitExpr(left.expression)}, ${emitExpr(left.argumentExpression)}, ${rv})\n`;
+    }
+    if (ts.isPropertyAccessExpression(left)) {
+      const prop = ts.isPrivateIdentifier(left.name) ? "_priv_" + left.name.text.slice(1) : safeId(left.name.text);
+      return `${ind}${emitExpr(left.expression)}.${prop} = ${rv}\n`;
+    }
+    if (ts.isIdentifier(left)) {
+      return `${ind}${safeId(left.text)} = ${rv}\n`;
+    }
+    if (ts.isObjectLiteralExpression(left) || ts.isArrayLiteralExpression(left)) {
+      const tv = `_tmp_${++tmp}`;
+      return `${ind}${tv} = ${rv}\n` + emitAssignDestructure(left, tv, ind);
+    }
+    return `${ind}${emitExpr(left)} = ${rv}\n`;
+  }
+
+  function emitAssignDestructure(left, src, ind) {
+    const lines = [];
+    if (ts.isArrayLiteralExpression(left)) {
+      left.elements.forEach((el, i) => {
+        if (ts.isIdentifier(el)) lines.push(`${ind}${safeId(el.text)} = js_get(${src}, ${i})\n`);
+      });
+    }
+    return lines.join("");
+  }
+
+  function emitCompoundAssignStmt(left, kind, right, ind) {
+    const lv = emitExpr(left);
+    const rv = emitExpr(right);
+    let rhs;
+    switch (kind) {
+      case ts.SyntaxKind.PlusEqualsToken: rhs = `js_add(${lv}, ${rv})`; break;
+      case ts.SyntaxKind.MinusEqualsToken: rhs = `(js_num(${lv}) - js_num(${rv}))`; break;
+      case ts.SyntaxKind.AsteriskEqualsToken: rhs = `(js_num(${lv}) * js_num(${rv}))`; break;
+      case ts.SyntaxKind.SlashEqualsToken: rhs = `js_div(${lv}, ${rv})`; break;
+      case ts.SyntaxKind.PercentEqualsToken: rhs = `js_mod(${lv}, ${rv})`; break;
+      case ts.SyntaxKind.AmpersandEqualsToken: rhs = `(js_i32(${lv}) & js_i32(${rv}))`; break;
+      case ts.SyntaxKind.BarEqualsToken: rhs = `(js_i32(${lv}) | js_i32(${rv}))`; break;
+      case ts.SyntaxKind.CaretEqualsToken: rhs = `(js_i32(${lv}) ^ js_i32(${rv}))`; break;
+      case ts.SyntaxKind.LessThanLessThanEqualsToken: rhs = `js_i32(js_i32(${lv}) << (js_u32(${rv}) & 31))`; break;
+      case ts.SyntaxKind.GreaterThanGreaterThanEqualsToken: rhs = `js_i32(js_i32(${lv}) >> (js_u32(${rv}) & 31))`; break;
+      case ts.SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken: rhs = `(js_u32(${lv}) >> (js_u32(${rv}) & 31))`; break;
+      case ts.SyntaxKind.QuestionQuestionEqualsToken: rhs = `(${rv} if (${lv} is None or ${lv} is UNDEFINED) else ${lv})`; break;
+      default: rhs = rv;
+    }
+    if (ts.isElementAccessExpression(left)) {
+      return `${ind}js_set(${emitExpr(left.expression)}, ${emitExpr(left.argumentExpression)}, ${rhs})\n`;
+    }
+    return `${ind}${lv} = ${rhs}\n`;
+  }
+
+  function emitUpdateStmt(operand, delta, ind) {
+    const lv = emitExpr(operand);
+    if (ts.isElementAccessExpression(operand)) {
+      return `${ind}js_set(${emitExpr(operand.expression)}, ${emitExpr(operand.argumentExpression)}, (js_num(${lv})${delta}))\n`;
+    }
+    return `${ind}${lv} = (js_num(${lv})${delta})\n`;
+  }
+
+  function emitExpr(node) {
+    if (!node) return "UNDEFINED";
+    if (ts.isParenthesizedExpression(node)) return `(${emitExpr(node.expression)})`;
+    if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node) || ts.isNonNullExpression(node) || ts.isSatisfiesExpression?.(node)) {
+      return emitExpr(node.expression);
+    }
+    if (node.kind === ts.SyntaxKind.NullKeyword) return "None";
+    if (node.kind === ts.SyntaxKind.TrueKeyword) return "True";
+    if (node.kind === ts.SyntaxKind.FalseKeyword) return "False";
+    if (node.kind === ts.SyntaxKind.ThisKeyword) return "self";
+    if (node.kind === ts.SyntaxKind.SuperKeyword) return "super()";
+    if (ts.isIdentifier(node)) {
+      if (node.text === "undefined") return "UNDEFINED";
+      if (node.text === "NaN") return "float('nan')";
+      if (node.text === "Infinity") return "float('inf')";
+      if (node.text === "Math") return "JSMath";
+      if (node.text === "JSON") return "JSJSON";
+      if (node.text === "Object") return "JSObject";
+      if (node.text === "Number") return "JSNumber";
+      if (node.text === "Promise") return "JSPromise";
+      if (node.text === "parseInt") return "js_parse_int";
+      if (node.text === "parseFloat") return "js_parse_float";
+      if (node.text === "isNaN") return "lambda _x: math.isnan(js_num(_x))";
+      if (node.text === "isFinite") return "lambda _x: math.isfinite(js_num(_x))";
+      if (node.text === "Error") return "JSError";
+      if (node.text === "TypeError") return "JSTypeError";
+      if (node.text === "RangeError") return "JSRangeError";
+      const mapped = importedNames.get(node.text) || node.text;
+      return safeId(mapped);
+    }
+    if (ts.isNumericLiteral(node)) {
+      const txt = node.text.replace(/_/g, "");
+      return txt;
+    }
+    if (ts.isBigIntLiteral(node)) {
+      return node.text.replace(/n$/i, "").replace(/_/g, "");
+    }
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      return pyStr(node.text);
+    }
+    if (ts.isTemplateExpression(node)) {
+      const parts = [pyStr(node.head.text)];
+      for (const span of node.templateSpans) {
+        parts.push(`js_str(${emitExpr(span.expression)})`);
+        if (span.literal.text) parts.push(pyStr(span.literal.text));
+      }
+      return "(" + parts.join(" + ") + ")";
+    }
+    if (ts.isRegularExpressionLiteral(node)) {
+      const raw = node.text;
+      const last = raw.lastIndexOf("/");
+      const pat = raw.slice(1, last);
+      const flags = raw.slice(last + 1);
+      return `JSRegExp(${pyStr(pat)}, ${pyStr(flags)})`;
+    }
+    if (ts.isArrayLiteralExpression(node)) {
+      const hasSpread = node.elements.some((el) => ts.isSpreadElement(el));
+      if (!hasSpread) return `JSArray([${node.elements.map(emitExpr).join(", ")}])`;
+      const parts = node.elements.map((el) => ts.isSpreadElement(el) ? `list(${emitExpr(el.expression)})` : `[${emitExpr(el)}]`);
+      return `JSArray(${parts.join(" + ")})`;
+    }
+    if (ts.isObjectLiteralExpression(node)) {
+      const hasSpread = node.properties.some((p) => ts.isSpreadAssignment(p));
+      const entries = [];
+      for (const p of node.properties) {
+        if (ts.isSpreadAssignment(p)) {
+          entries.push(`**${emitExpr(p.expression)}`);
+        } else if (ts.isShorthandPropertyAssignment(p)) {
+          entries.push(`${pyStr(p.name.text)}: ${safeId(p.name.text)}`);
+        } else if (ts.isPropertyAssignment(p)) {
+          const k = ts.isComputedPropertyName(p.name) ? emitExpr(p.name.expression) : (ts.isIdentifier(p.name) ? pyStr(p.name.text) : pyStr(p.name.text));
+          entries.push(`${k}: ${emitExpr(p.initializer)}`);
+        }
+      }
+      return `JSObj({${entries.join(", ")}})`;
+    }
+    if (ts.isPropertyAccessExpression(node)) {
+      const prop = ts.isPrivateIdentifier(node.name) ? "_priv_" + node.name.text.slice(1) : node.name.text;
+      if (ts.isIdentifier(node.expression) && node.expression.text === "process") {
+        traps[`process.${prop}`] = "unmapped Node.js global API";
+        return `_trap(${pyStr(`process.${prop}`)})`;
+      }
+      if (node.questionDotToken) {
+        const tv = `_opt_${++tmp}`;
+        return `(UNDEFINED if ((${tv} := ${emitExpr(node.expression)}) is None or ${tv} is UNDEFINED) else js_get(${tv}, ${pyStr(prop)}))`;
+      }
+      const obj = emitExpr(node.expression);
+      if (prop === "from" && obj === "Array") return "JSArrayStatic.from_";
+      if (prop === "isArray" && obj === "Array") return "JSArrayStatic.isArray";
+      if (prop === "length") return `js_get(${obj}, 'length')`;
+      if (prop === "size") return `js_get(${obj}, 'size')`;
+      return `js_get(${obj}, ${pyStr(prop)})`;
+    }
+    if (ts.isElementAccessExpression(node)) {
+      const obj = emitExpr(node.expression);
+      const idx = emitExpr(node.argumentExpression);
+      if (node.questionDotToken) {
+        const tv = `_opt_${++tmp}`;
+        return `(UNDEFINED if ((${tv} := ${obj}) is None or ${tv} is UNDEFINED) else js_get(${tv}, ${idx}))`;
+      }
+      return `js_get(${obj}, ${idx})`;
+    }
+    if (ts.isNewExpression(node)) {
+      const ctor = node.expression;
+      const args = (node.arguments || []).map((a) => ts.isSpreadElement(a) ? "*" + emitExpr(a.expression) : emitExpr(a));
+      if (ts.isIdentifier(ctor)) {
+        if (ctor.text === "Map") return `JSMap(${args.join(", ")})`;
+        if (ctor.text === "Set") return `JSSet(${args.join(", ")})`;
+        if (ctor.text === "RegExp") return `JSRegExp(${args.join(", ")})`;
+        if (ctor.text === "Array") return args.length === 1 ? `JSArray([UNDEFINED] * int(${args[0]}))` : `JSArray([${args.join(", ")}])`;
+        if (ctor.text === "Error") return `JSError(${args.join(", ")})`;
+        if (ctor.text === "TypeError") return `JSTypeError(${args.join(", ")})`;
+        if (ctor.text === "RangeError") return `JSRangeError(${args.join(", ")})`;
+      }
+      return `${emitExpr(ctor)}(${args.join(", ")})`;
+    }
+    if (ts.isCallExpression(node)) return emitCall(node);
+    if (ts.isAwaitExpression(node)) {
+      usesAsync = true;
+      return `(await ${emitExpr(node.expression)})`;
+    }
+    if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+      if (ts.isBlock(node.body)) {
+        const stmts = node.body.statements;
+        const ps = node.parameters.map((p) => ts.isIdentifier(p.name) ? safeId(p.name.text) : "_p").join(", ");
+        if (stmts.length === 0) return `(lambda ${ps}: UNDEFINED)`;
+        if (stmts.length === 1 && ts.isReturnStatement(stmts[0])) {
+          return `(lambda ${ps}: ${stmts[0].expression ? emitExpr(stmts[0].expression) : "UNDEFINED"})`;
+        }
+        errors.push(`${loc(curSf, node)}: multi-statement inline arrow/function expression not yet supported`);
+        return "None";
+      }
+      const ps = node.parameters.map((p) => ts.isIdentifier(p.name) ? safeId(p.name.text) : "_p").join(", ");
+      return `(lambda ${ps}: ${emitExpr(node.body)})`;
+    }
+    if (ts.isConditionalExpression(node)) {
+      return `(${emitExpr(node.whenTrue)} if js_truthy(${emitExpr(node.condition)}) else ${emitExpr(node.whenFalse)})`;
+    }
+    if (ts.isPrefixUnaryExpression(node)) {
+      const a = emitExpr(node.operand);
+      switch (node.operator) {
+        case ts.SyntaxKind.PlusToken: return `js_num(${a})`;
+        case ts.SyntaxKind.MinusToken: return `(-js_num(${a}))`;
+        case ts.SyntaxKind.TildeToken: return `js_i32(~js_i32(${a}))`;
+        case ts.SyntaxKind.ExclamationToken: return `(not js_truthy(${a}))`;
+        case ts.SyntaxKind.PlusPlusToken: return `(${a} := js_num(${a}) + 1)`;
+        case ts.SyntaxKind.MinusMinusToken: return `(${a} := js_num(${a}) - 1)`;
+        default: break;
+      }
+    }
+    if (ts.isPostfixUnaryExpression(node)) {
+      const a = emitExpr(node.operand);
+      if (node.operator === ts.SyntaxKind.PlusPlusToken) return `[_o := ${a}, ${a} := js_num(_o) + 1][0]`;
+      if (node.operator === ts.SyntaxKind.MinusMinusToken) return `[_o := ${a}, ${a} := js_num(_o) - 1][0]`;
+    }
+    if (ts.isTypeOfExpression(node)) return `js_typeof(${emitExpr(node.expression)})`;
+    if (ts.isVoidExpression(node)) return `([${emitExpr(node.expression)}], UNDEFINED)[1]`;
+    if (ts.isBinaryExpression(node)) return emitBinary(node);
+    errors.push(`${loc(curSf, node)}: unsupported expression ${ts.SyntaxKind[node.kind]}`);
+    return "UNDEFINED";
+  }
+
+  function emitBinary(node) {
+    const l = emitExpr(node.left), r = emitExpr(node.right);
+    const k = node.operatorToken.kind;
+    switch (k) {
+      case ts.SyntaxKind.PlusToken:
+        if (isNumericType(node.left) && isNumericType(node.right)) return `(${l} + ${r})`;
+        if (isStringType(node.left) || isStringType(node.right)) return `(js_str(${l}) + js_str(${r}))`;
+        return `js_add(${l}, ${r})`;
+      case ts.SyntaxKind.MinusToken: return `(js_num(${l}) - js_num(${r}))`;
+      case ts.SyntaxKind.AsteriskToken: return `(js_num(${l}) * js_num(${r}))`;
+      case ts.SyntaxKind.AsteriskAsteriskToken: return `(js_num(${l}) ** js_num(${r}))`;
+      case ts.SyntaxKind.SlashToken: return `js_div(${l}, ${r})`;
+      case ts.SyntaxKind.PercentToken: return `js_mod(${l}, ${r})`;
+      case ts.SyntaxKind.EqualsEqualsEqualsToken: return `js_strict_eq(${l}, ${r})`;
+      case ts.SyntaxKind.ExclamationEqualsEqualsToken: return `(not js_strict_eq(${l}, ${r}))`;
+      case ts.SyntaxKind.EqualsEqualsToken: return `js_eq(${l}, ${r})`;
+      case ts.SyntaxKind.ExclamationEqualsToken: return `(not js_eq(${l}, ${r}))`;
+      case ts.SyntaxKind.LessThanToken: return `(${l} < ${r})`;
+      case ts.SyntaxKind.LessThanEqualsToken: return `(${l} <= ${r})`;
+      case ts.SyntaxKind.GreaterThanToken: return `(${l} > ${r})`;
+      case ts.SyntaxKind.GreaterThanEqualsToken: return `(${l} >= ${r})`;
+      case ts.SyntaxKind.AmpersandToken: return `js_i32(js_i32(${l}) & js_i32(${r}))`;
+      case ts.SyntaxKind.BarToken: return `js_i32(js_i32(${l}) | js_i32(${r}))`;
+      case ts.SyntaxKind.CaretToken: return `js_i32(js_i32(${l}) ^ js_i32(${r}))`;
+      case ts.SyntaxKind.LessThanLessThanToken: return `js_i32(js_i32(${l}) << (js_u32(${r}) & 31))`;
+      case ts.SyntaxKind.GreaterThanGreaterThanToken: return `js_i32(js_i32(${l}) >> (js_u32(${r}) & 31))`;
+      case ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken: return `(js_u32(${l}) >> (js_u32(${r}) & 31))`;
+      case ts.SyntaxKind.AmpersandAmpersandToken: {
+        const tv = `_and_${++tmp}`;
+        return `(${r} if js_truthy((${tv} := ${l})) else ${tv})`;
+      }
+      case ts.SyntaxKind.BarBarToken: {
+        const tv = `_or_${++tmp}`;
+        return `(${tv} if js_truthy((${tv} := ${l})) else ${r})`;
+      }
+      case ts.SyntaxKind.QuestionQuestionToken: {
+        const tv = `_qq_${++tmp}`;
+        return `(${r} if ((${tv} := ${l}) is None or ${tv} is UNDEFINED) else ${tv})`;
+      }
+      case ts.SyntaxKind.InKeyword: return `(${l} in ${r})`;
+      case ts.SyntaxKind.InstanceOfKeyword: return `isinstance(${l}, ${r})`;
+      case ts.SyntaxKind.EqualsToken: return `(${l} := ${r})`;
+      default:
+        errors.push(`${loc(curSf, node)}: unsupported binary op ${ts.SyntaxKind[k]}`);
+        return "UNDEFINED";
+    }
+  }
+
+  function emitCall(node) {
+    const args = node.arguments.map((a) => ts.isSpreadElement(a) ? "*" + emitExpr(a.expression) : emitExpr(a));
+    if (ts.isPropertyAccessExpression(node.expression)) {
+      const objNode = node.expression.expression;
+      const mn = node.expression.name.text;
+      const obj = emitExpr(objNode);
+
+      if (ts.isIdentifier(objNode) && objNode.text === "console") {
+        if (mn === "log") return `js_console_log(${args.join(", ")})`;
+        if (mn === "error" || mn === "warn") return `js_console_error(${args.join(", ")})`;
+      }
+      if (ts.isIdentifier(objNode) && objNode.text === "process") {
+        traps[`process.${mn}`] = "unmapped Node.js global API";
+        return `_trap(${pyStr(`process.${mn}`)})`;
+      }
+      if (ts.isIdentifier(objNode) && objNode.text === "Math") return `JSMath.${mn}(${args.join(", ")})`;
+      if (ts.isIdentifier(objNode) && objNode.text === "JSON") return `JSJSON.${mn}(${args.join(", ")})`;
+      if (ts.isIdentifier(objNode) && objNode.text === "Object") return `JSObject.${mn}(${args.join(", ")})`;
+      if (ts.isIdentifier(objNode) && objNode.text === "Number") return `JSNumber.${mn}(${args.join(", ")})`;
+      if (ts.isIdentifier(objNode) && objNode.text === "Promise") return `JSPromise.${mn}(${args.join(", ")})`;
+      if (ts.isIdentifier(objNode) && objNode.text === "Array") {
+        if (mn === "from") return `JSArrayStatic.from_(${args.join(", ")})`;
+        if (mn === "isArray") return `JSArrayStatic.isArray(${args.join(", ")})`;
+      }
+      // String methods
+      if (mn === "toFixed") return `js_to_fixed(${obj}, ${args.join(", ")})`;
+      if (mn === "toUpperCase") return `js_str(${obj}).upper()`;
+      if (mn === "toLowerCase") return `js_str(${obj}).lower()`;
+      if (mn === "trim") return `js_str(${obj}).strip()`;
+      if (mn === "trimStart") return `js_str(${obj}).lstrip()`;
+      if (mn === "trimEnd") return `js_str(${obj}).rstrip()`;
+      if (mn === "startsWith") return `js_str(${obj}).startswith(${args.join(", ")})`;
+      if (mn === "endsWith") return `js_str(${obj}).endswith(${args.join(", ")})`;
+      if (mn === "split") return `js_str_split(${obj}, ${args.join(", ")})`;
+      if (mn === "replace") return `js_str_replace(${obj}, ${args.join(", ")})`;
+      if (mn === "replaceAll") return `js_str_replace_all(${obj}, ${args.join(", ")})`;
+      if (mn === "substring") return `js_str_substring(${obj}, ${args.join(", ")})`;
+      if (mn === "match") return `js_str_match(${obj}, ${args.join(", ")})`;
+      if (mn === "charCodeAt") return `js_str_char_code_at(${obj}, ${args.join(", ")})`;
+      if (mn === "charAt") return `(js_str(${obj})[int(${args[0]})] if 0 <= int(${args[0]}) < len(js_str(${obj})) else '')`;
+      if (mn === "repeat") return `(js_str(${obj}) * int(${args[0]}))`;
+      if (mn === "padStart") return `js_str(${obj}).rjust(int(${args[0]}), ${args[1] || "' '"})`;
+      if (mn === "padEnd") return `js_str(${obj}).ljust(int(${args[0]}), ${args[1] || "' '"})`;
+      if (mn === "slice" && isStringType(objNode)) return `js_str_slice(${obj}, ${args.join(", ")})`;
+      if (mn === "includes" && isStringType(objNode)) return `(js_str(${args[0]}) in js_str(${obj}))`;
+      if (mn === "indexOf" && isStringType(objNode)) return `js_str(${obj}).find(js_str(${args[0]}))`;
+      if (mn === "then" && args.length >= 1) return `js_promise_then(${obj}, ${args[0]})`;
+      if (mn === "toString" && args.length === 0) return `js_str(${obj})`;
+
+      // General method call (supports optional chaining ?.)
+      const meth = safeId(mn);
+      if (node.questionDotToken) {
+        const tv = `_opt_${++tmp}`;
+        return `(UNDEFINED if ((${tv} := ${obj}) is None or ${tv} is UNDEFINED) else ${tv}.${meth}(${args.join(", ")}))`;
+      }
+      return `${obj}.${meth}(${args.join(", ")})`;
+    }
+    if (ts.isIdentifier(node.expression) && node.expression.text === "require") {
+      const mod = args[0] || "";
+      traps[`require(${mod})`] = "unmapped CommonJS module";
+      return `_trap(${pyStr(`require(${mod})`)})`;
+    }
+    return `${emitExpr(node.expression)}(${args.join(", ")})`;
+  }
+
+  const chunks = [];
+  for (const sf of ordered) {
+    curSf = sf;
+    collectImports(sf);
+    chunks.push(`# --- module: ${path.basename(sf.fileName)} ---\n`);
+    for (const stmt of sf.statements) {
+      const code = emitStmt(stmt, "");
+      if (code) chunks.push(code);
+    }
+  }
+
+  let body = chunks.join("\n");
+  if (usesAsync) {
+    // Wrap top-level statements containing `await` inside `async def __main__():`
+    const hasTopAwait = /\(await /.test(body) && !/^async def/m.test(body);
+    if (hasTopAwait) {
+      body = "async def __umig_main__():\n" + body.split("\n").map((l) => l ? "    " + l : "").join("\n") + "\nasyncio.run(__umig_main__())\n";
+    }
+  }
+
+  const header = [
+    "# Generated by umig ts-python (TypeScript ts.createProgram + TypeChecker)",
+    "from __future__ import annotations",
+    "import asyncio",
+    "import math",
+    "from js_rt import (",
+    "    UNDEFINED, _Break, _Continue, _trap,",
+    "    JSError, JSTypeError, JSRangeError,",
+    "    JSObj, JSArray, JSArrayStatic, JSMap, JSSet, JSRegExp,",
+    "    JSMath, JSObject, JSNumber, JSJSON, JSPromise,",
+    "    js_i32, js_u32, js_num, js_str, js_console_log, js_console_error,",
+    "    js_truthy, js_typeof, js_strict_eq, js_eq, js_add, js_div, js_mod,",
+    "    js_to_fixed, js_parse_int, js_parse_float, js_get, js_set,",
+    "    js_str_split, js_str_replace, js_str_replace_all, js_str_slice,",
+    "    js_str_substring, js_str_match, js_str_char_code_at, js_promise_then,",
+    ")",
+    "",
+    "",
+  ].join("\n");
+
+  if (errors.length > 0) {
+    fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify({
+      status: "rejected",
+      errors,
+      traps,
+      files: [],
+      counts: { files: ordered.length, functions: fnCount, classes: clsCount },
+    }, null, 2));
+    process.exit(1);
+  }
+
+  fs.writeFileSync(path.join(outDir, "migrated.py"), header + body, "utf8");
+  fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify({
+    status: "translated",
+    errors: [],
+    traps,
+    files: ["migrated.py"],
+    counts: { files: ordered.length, functions: fnCount, classes: clsCount },
+  }, null, 2));
+}
+
+run();

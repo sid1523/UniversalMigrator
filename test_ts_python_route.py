@@ -1,0 +1,182 @@
+"""Live differential tests for compiler-backed `umig ts-python` (Node.js vs Python 3)."""
+from __future__ import annotations
+
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from compiler_pipeline.routes.contract import TRAP_EXIT_CODE, RouteError
+from compiler_pipeline.ts_python import migrate
+from universal_migrator.schemas import validate_against_schema
+from universal_migrator.uir.frontends.ecma import typescript_path
+
+
+def _has_node_ts() -> bool:
+    if not shutil.which("node"):
+        return False
+    try:
+        typescript_path()
+        return True
+    except ValueError:
+        return False
+
+
+@unittest.skipUnless(_has_node_ts(), "Node.js + TypeScript required")
+class TsPythonRouteTests(unittest.TestCase):
+    def _diff(self, files: dict[str, str], entry: str):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = []
+            for rel, code in files.items():
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(code, encoding="utf-8")
+                paths.append(p)
+            out = root / "out"
+            rep = migrate(paths, out, entry=root / entry, compare=True, trusted=True)
+            self.assertEqual(validate_against_schema(rep, "ts-python-v1"), [])
+            self.assertEqual(rep["status"], "tested-only")
+            self.assertFalse(rep["proof"])
+            return rep
+
+    def test_floats_math_and_negative_zero(self):
+        self._diff(
+            {
+                "math_demo.ts": """
+                const x: number = 3.14159;
+                console.log(x.toFixed(2));
+                console.log(Math.round(2.5));
+                console.log(Math.round(-1.5));
+                console.log(Math.round(-2.5));
+                console.log(Math.floor(3.9), Math.ceil(3.1), Math.trunc(-3.9));
+                console.log(0.5 + 0.25);
+                console.log(1 / 0);
+                console.log(Math.sqrt(-1));
+                console.log(parseInt("42px", 10));
+                console.log(parseFloat("3.5abc"));
+                """,
+            },
+            entry="math_demo.ts",
+        )
+
+    def test_multi_file_modules_classes_enums_generics(self):
+        self._diff(
+            {
+                "model.ts": """
+                export enum Role {
+                    Admin = 1,
+                    User = 2,
+                }
+                export interface Named {
+                    label(): string;
+                }
+                export class Person implements Named {
+                    constructor(public name: string, public role: Role) {}
+                    get upper(): string {
+                        return this.name.toUpperCase();
+                    }
+                    label(): string {
+                        return `${this.upper}#${this.role}`;
+                    }
+                }
+                export function identity<T>(x: T): T {
+                    return x;
+                }
+                """,
+                "app.ts": """
+                import { Person, Role, identity } from "./model";
+                const p = identity(new Person("alice", Role.Admin));
+                console.log(p.label());
+                const maybe: { x?: number } | null = null;
+                console.log(maybe?.x ?? 99);
+                const { name, role } = p;
+                console.log(name, role);
+                const nums: number[] = [5, 1, 4, 2, 3];
+                const out = nums.filter(n => n % 2 === 1).map(n => n * 10);
+                console.log(out.join("-"));
+                console.log(nums.reduce((a, b) => a + b, 0));
+                console.log(JSON.stringify({ ok: true, count: out.length }));
+                """,
+            },
+            entry="app.ts",
+        )
+
+    def test_async_await_promise_all(self):
+        self._diff(
+            {
+                "async_demo.ts": """
+                async function double(n: number): Promise<number> {
+                    return n * 2;
+                }
+                async function run(): Promise<void> {
+                    const vals = await Promise.all([double(3), double(5), double(7)]);
+                    console.log(vals.join(","));
+                    const one = await Promise.resolve(42);
+                    console.log(one);
+                }
+                run().then(() => {});
+                """,
+            },
+            entry="async_demo.ts",
+        )
+
+    def test_collections_switch_try_catch(self):
+        self._diff(
+            {
+                "coll.mjs": """
+                const m = new Map();
+                m.set("a", 10);
+                m.set("b", 20);
+                console.log(m.size, m.get("a"), m.has("c"));
+                const s = new Set([1, 2, 2, 3]);
+                console.log(s.size, s.has(2));
+                let acc = 0;
+                const v = 2;
+                switch (v) {
+                    case 1: acc += 1;
+                    case 2: acc += 10;
+                    case 3: acc += 100; break;
+                    default: acc += 1000;
+                }
+                console.log(acc);
+                try {
+                    throw new Error("boom");
+                } catch (e) {
+                    console.log("caught", e.message);
+                } finally {
+                    console.log("done");
+                }
+                const rx = /\\d+/g;
+                console.log("a1b23c4".match(rx).join(":"));
+                """,
+            },
+            entry="coll.mjs",
+        )
+
+    def test_unmapped_node_api_traps_with_exit_70(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "trap.ts"
+            src.write_text("console.log(process.version);\n", encoding="utf-8")
+            out = root / "out"
+            rep = migrate([src], out)
+            self.assertTrue(rep["traps"])
+            proc = subprocess.run([sys.executable, str(out / "migrated.py")], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, TRAP_EXIT_CODE)
+            self.assertIn("TRAP:", proc.stderr)
+
+    def test_source_error_refused(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "bad.ts"
+            src.write_text("const x: number = ;\n", encoding="utf-8")
+            with self.assertRaises(RouteError) as ctx:
+                migrate([src], root / "out")
+            self.assertIn("source_error", str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

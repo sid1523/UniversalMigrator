@@ -80,6 +80,8 @@ def main(argv=None):
     parser.add_argument("--trusted", action="store_true", help="allow native execution of trusted C and Rust programs")
     parser.add_argument("--no-build", action="store_true", help="emit sources only, without compilation or execution")
     parser.add_argument("--c-abi", action="store_true", help="also emit an opt-in C-ABI bridge crate (ffi/) and header (include/migrated.h)")
+    parser.add_argument("--frontend", choices=("auto", "clang", "pycparser"), default="auto", help="C frontend parser (default: auto)")
+    parser.add_argument("--compile-commands", type=Path, help="optional compile_commands.json for include/define flags")
     parser.add_argument("--random", metavar="FIRST:LAST", help="compare a generated batch of seeded C byte kernels")
     args = parser.parse_args(argv)
     try:
@@ -96,7 +98,8 @@ def main(argv=None):
             if not args.sources:
                 parser.error("provide at least one C source file or directory")
             report = migrate(args.sources, args.out, tests=args.tests, compare=args.compare,
-                             trusted=args.trusted, build=not args.no_build, c_abi=args.c_abi)
+                             trusted=args.trusted, build=not args.no_build, c_abi=args.c_abi,
+                             frontend=args.frontend, compile_commands=args.compile_commands)
         print(f"{report['status']} - Cargo {report['kind']}, {len(report['functions'])} functions in {args.out}")
         return 0
     except (OSError, ValueError) as exc:
