@@ -288,14 +288,14 @@ class UIRRealWorldRegressions(unittest.TestCase):
             self.assertEqual(rep["targets"][t]["status"], "tested-only", rep["targets"][t])
             self.assertEqual(rep["targets"][t]["matched"], 255)
 
-    def test_codec_core_245_java_to_python_gate(self):
+    def test_codec_334_java_to_python_gate(self):
         from benchmarks.real_codebases.codec_python import run_gate
 
         rep = run_gate()
         if "java_source" in rep:
-            self.assertEqual(rep["java_source"]["matched"], 245, rep["java_source"])
+            self.assertEqual(rep["java_source"]["matched"], 334, rep["java_source"])
         self.assertEqual(rep["python_target"]["status"], "tested-only", rep["python_target"])
-        self.assertEqual(rep["python_target"]["matched"], 245)
+        self.assertEqual(rep["python_target"]["matched"], 334)
 
 
 if __name__ == "__main__":
