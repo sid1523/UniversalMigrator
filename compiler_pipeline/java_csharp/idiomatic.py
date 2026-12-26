@@ -7,7 +7,14 @@ Implements strictly semantics-preserving rewrites specified in
 - ``#10`` constant-returning ``switch`` with explicit ``default:`` -> ``switch`` expression
 - ``#11`` redundant ``Box.valueOf(literal).<prim>Value()`` elimination
 - ``#13`` pure local null-ternary ``x == null ? def : x`` -> ``(x ?? (def))``
+- ``#14`` redundant identical double cast ``(T)(T)expr`` -> ``(T)expr``
 - ``#15`` redundant ``if (cond) return true; else return false;`` (and fall-through) -> ``return cond;``
+
+Optional ``bounded`` rewrites (enabled only with ``include_bounded=True`` / ``--idiomatic-bounded``):
+- ``#20`` ``JavaString.{indexOf,startsWith,endsWith}(s, "lit")`` -> ``Ordinal`` .NET calls
+- ``#21`` ``JavaString.replace(s, "nonempty", "rep")`` -> ``s.Replace("nonempty", "rep")``
+- ``#22`` ``JavaString.join("sep", new string[] { "a", ... })`` -> ``string.Join(...)``
+- ``#23`` ``JavaString.format(Locale.ROOT, "%0Nd", <nonneg_int>)`` -> ``(<lit>).ToString("DN", CultureInfo.InvariantCulture)``
 
 Every rewrite skips string literals, character literals, and comments.
 """
@@ -69,13 +76,37 @@ _VALUE_OF_START_RE = re.compile(
     r"(?:(?:global::)?java\.lang\.|global::)?(Integer|Long|Double|Float|Short|Byte|Character|Boolean)\.valueOf\("
 )
 
+_DOUBLE_CAST_RE = re.compile(
+    rf"\(\s*({_TYPE_PAT})\s*\)\s*\(\s*\1\s*\)(?=\s*(?:\(|[A-Za-z_0-9'\"]))"
+)
+_LIT_TOKEN_RE = re.compile(r"__umig_lit[x]*_\d+__")
+_STR_ORDINAL_RE = re.compile(
+    rf"\b(?:(?:global::)?java\.lang\.)?JavaString\.(indexOf|startsWith|endsWith)\s*\(\s*({_IDENT_PAT})\s*,\s*({_LIT_TOKEN_RE.pattern})\s*\)"
+)
+_STR_REPLACE_RE = re.compile(
+    rf"\b(?:(?:global::)?java\.lang\.)?JavaString\.replace\s*\(\s*({_IDENT_PAT})\s*,\s*({_LIT_TOKEN_RE.pattern})\s*,\s*({_LIT_TOKEN_RE.pattern})\s*\)"
+)
+_STR_JOIN_RE = re.compile(
+    rf"\b(?:(?:global::)?java\.lang\.)?JavaString\.join\s*\(\s*({_LIT_TOKEN_RE.pattern})\s*,\s*new\s+string\s*\[\s*\]\s*\{{([^}}]*)\}}\s*\)"
+)
+_STR_PAD_FMT_RE = re.compile(
+    rf"\b(?:(?:global::)?java\.lang\.)?JavaString\.format\s*\(\s*(?:(?:global::)?java\.util\.)?Locale\.ROOT\s*,\s*({_LIT_TOKEN_RE.pattern})\s*,\s*([0-9]+)\s*\)"
+)
+_PAD_SPEC_RE = re.compile(r'^"%0([1-9][0-9]*)d"$')
+_ORDINAL_METHOD = {"indexOf": "IndexOf", "startsWith": "StartsWith", "endsWith": "EndsWith"}
+
 REWRITE_LEVELS = {
     "indexed_array_foreach": "proved",
     "pattern_match_is_cast": "proved",
     "constant_switch_expression": "proved",
     "redundant_boxing_unboxing": "proved",
     "null_coalescing_ternary": "proved",
+    "redundant_double_cast": "proved",
     "redundant_boolean_return": "proved",
+    "ordinal_string_calls": "bounded",
+    "nonempty_string_replace": "bounded",
+    "nonnull_string_join": "bounded",
+    "nonneg_zero_pad_format": "bounded",
 }
 
 
@@ -336,10 +367,98 @@ def _rewrite_switch_expressions(chunk: str) -> tuple[str, int]:
     return "".join(out), count
 
 
-def _rewrite_code_chunk(chunk: str, counts: dict[str, int], literals: dict[str, str] | None = None) -> str:
+def _is_nonempty_str_literal(token: str, literals: dict[str, str] | None) -> bool:
+    if not literals or token not in literals:
+        return False
+    raw = literals[token]
+    if raw.startswith('@"'):
+        return len(raw) > 3
+    if raw.startswith('"'):
+        return len(raw) > 2
+    return False
+
+
+def _is_str_literal(token: str, literals: dict[str, str] | None) -> bool:
+    if not literals or token not in literals:
+        return False
+    raw = literals[token]
+    return raw.startswith(('"', '@"'))
+
+
+def _rewrite_bounded_chunk(
+    chunk: str,
+    counts: dict[str, int],
+    literals: dict[str, str] | None,
+) -> str:
+    # 20. JavaString.{indexOf,startsWith,endsWith}(s, "lit") -> Ordinal
+    def repl_ord(m: re.Match[str]) -> str:
+        method, recv, tok = m.groups()
+        if not _is_str_literal(tok, literals):
+            return m.group(0)
+        counts["ordinal_string_calls"] += 1
+        return f"{recv}.{_ORDINAL_METHOD[method]}({tok}, System.StringComparison.Ordinal)"
+
+    chunk = _STR_ORDINAL_RE.sub(repl_ord, chunk)
+
+    # 21. JavaString.replace(s, "nonempty", "rep") -> s.Replace("nonempty", "rep")
+    def repl_replace(m: re.Match[str]) -> str:
+        recv, old_tok, new_tok = m.groups()
+        if not (_is_nonempty_str_literal(old_tok, literals) and _is_str_literal(new_tok, literals)):
+            return m.group(0)
+        counts["nonempty_string_replace"] += 1
+        return f"{recv}.Replace({old_tok}, {new_tok})"
+
+    chunk = _STR_REPLACE_RE.sub(repl_replace, chunk)
+
+    # 22. JavaString.join("sep", new string[] { "a", "b" }) -> string.Join(...)
+    def repl_join(m: re.Match[str]) -> str:
+        sep_tok, elems_raw = m.groups()
+        if not _is_str_literal(sep_tok, literals):
+            return m.group(0)
+        items = [x.strip() for x in elems_raw.split(",") if x.strip()]
+        if not items or not all(_is_str_literal(it, literals) for it in items):
+            return m.group(0)
+        counts["nonnull_string_join"] += 1
+        return f"string.Join({sep_tok}, new string[] {{ {', '.join(items)} }})"
+
+    chunk = _STR_JOIN_RE.sub(repl_join, chunk)
+
+    # 23. JavaString.format(Locale.ROOT, "%0Nd", <nonneg_int>) -> (<lit>).ToString("DN", InvariantCulture)
+    def repl_fmt(m: re.Match[str]) -> str:
+        fmt_tok, num = m.groups()
+        if not literals or fmt_tok not in literals:
+            return m.group(0)
+        spec_m = _PAD_SPEC_RE.fullmatch(literals[fmt_tok])
+        if not spec_m:
+            return m.group(0)
+        width = spec_m.group(1)
+        counts["nonneg_zero_pad_format"] += 1
+        return f'({num}).ToString("D{width}", System.Globalization.CultureInfo.InvariantCulture)'
+
+    return _STR_PAD_FMT_RE.sub(repl_fmt, chunk)
+
+
+def _rewrite_code_chunk(
+    chunk: str,
+    counts: dict[str, int],
+    literals: dict[str, str] | None = None,
+    *,
+    include_bounded: bool = False,
+) -> str:
     # 11. Redundant boxing/unboxing round-trip
     chunk, n = _strip_boxing(chunk, literals)
     counts["redundant_boxing_unboxing"] += n
+
+    # 14. Redundant identical consecutive cast: (T)(T)expr -> (T)expr
+    def repl_dcast(m: re.Match[str]) -> str:
+        counts["redundant_double_cast"] += 1
+        return f"({m.group(1)})"
+
+    while True:
+        updated = _DOUBLE_CAST_RE.sub(repl_dcast, chunk)
+        if updated == chunk:
+            break
+        chunk = updated
 
     # 8. if (x is T) { T s = (T)x; -> if (x is T s) {
     def repl_is(m: re.Match[str]) -> str:
@@ -396,11 +515,14 @@ def _rewrite_code_chunk(chunk: str, counts: dict[str, int], literals: dict[str, 
 
     chunk = _NULL_TERN_EQ_RE.sub(repl_eq, chunk)
     chunk = _NULL_TERN_NE_RE.sub(repl_ne, chunk)
+
+    if include_bounded:
+        chunk = _rewrite_bounded_chunk(chunk, counts, literals)
     return chunk
 
 
-def apply_rewrites(source: str) -> tuple[str, dict[str, int]]:
-    """Apply all ``proved`` ABI-preserving rewrites to one C# source string."""
+def apply_rewrites(source: str, *, include_bounded: bool = False) -> tuple[str, dict[str, int]]:
+    """Apply ``proved`` (and optionally ``bounded``) ABI-preserving rewrites to one C# source string."""
     counts = {name: 0 for name in REWRITE_LEVELS}
     prefix = "__umig_lit_"
     while prefix in source:
@@ -426,13 +548,13 @@ def apply_rewrites(source: str) -> tuple[str, dict[str, int]]:
     for part in masked_parts:
         if part.startswith(("//", "/*")):
             if buf:
-                out_parts.append(_rewrite_code_chunk("".join(buf), counts, literals))
+                out_parts.append(_rewrite_code_chunk("".join(buf), counts, literals, include_bounded=include_bounded))
                 buf.clear()
             out_parts.append(part)
         else:
             buf.append(part)
     if buf:
-        out_parts.append(_rewrite_code_chunk("".join(buf), counts, literals))
+        out_parts.append(_rewrite_code_chunk("".join(buf), counts, literals, include_bounded=include_bounded))
     result = "".join(out_parts)
     if literals:
         token_re = re.compile(re.escape(prefix) + r"\d+__")
@@ -440,7 +562,7 @@ def apply_rewrites(source: str) -> tuple[str, dict[str, int]]:
     return result, counts
 
 
-def rewrite_files(root: Path, relative_files: list[str]) -> dict[str, object]:
+def rewrite_files(root: Path, relative_files: list[str], *, include_bounded: bool = False) -> dict[str, object]:
     """Rewrite generated user C# files under ``root`` and return an honest summary."""
     totals = {name: 0 for name in REWRITE_LEVELS}
     files_changed = 0
@@ -451,7 +573,7 @@ def rewrite_files(root: Path, relative_files: list[str]) -> dict[str, object]:
         if not path.is_file():
             continue
         original = path.read_text(encoding="utf-8")
-        updated, counts = apply_rewrites(original)
+        updated, counts = apply_rewrites(original, include_bounded=include_bounded)
         if updated != original:
             path.write_text(updated, encoding="utf-8")
             files_changed += 1
@@ -459,6 +581,7 @@ def rewrite_files(root: Path, relative_files: list[str]) -> dict[str, object]:
                 totals[k] += v
     return {
         "enabled": True,
+        "include_bounded": include_bounded,
         "files_changed": files_changed,
         "rewrites": {
             name: {"count": totals[name], "level": level}

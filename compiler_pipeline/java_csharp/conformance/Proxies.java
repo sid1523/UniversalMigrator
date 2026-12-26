@@ -13,7 +13,7 @@ public class Proxies {
         } catch (Throwable t) {
             System.out.println(label + " ! " + t.getClass().getName()
                 + (t instanceof UndeclaredThrowableException u ? " <- " + u.getUndeclaredThrowable().getClass().getName() : "")
-                + (t.getMessage() == null ? "" : ": " + t.getMessage()));
+                + (t instanceof NullPointerException || t instanceof ClassCastException || t.getMessage() == null ? "" : ": " + t.getMessage()));
         }
     }
 

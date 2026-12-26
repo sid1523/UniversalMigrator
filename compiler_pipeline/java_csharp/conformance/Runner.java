@@ -7,6 +7,7 @@ public class Runner {
             case "CharsetTables" -> CharsetTables.main(rest);
             case "PrintStreams" -> PrintStreams.main(rest);
             case "Overloads" -> Overloads.main(rest);
+            case "Proxies" -> Proxies.main(rest);
             case "ByteText" -> ByteText.main(rest);
             case "WriterHalves" -> WriterHalves.main(rest);
             case "AnnotationPlaces" -> AnnotationPlaces.main(rest);

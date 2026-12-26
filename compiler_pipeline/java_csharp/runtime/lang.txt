@@ -1,7 +1,8 @@
 //@root java.lang.CharSequence java.lang.Comparable java.io.Serializable java.lang.Cloneable
-//@allow java.lang java.lang.annotation java.lang.constant java.util java.util.function java.util.stream java.util.regex java.util.random java.util.concurrent java.util.concurrent.atomic java.util.concurrent.locks java.math java.io java.text java.nio.charset jdk.internal.math
+//@allow java.lang java.lang.annotation java.lang.constant java.util java.util.function java.util.stream java.util.regex java.util.random java.util.concurrent java.util.concurrent.atomic java.util.concurrent.locks java.math java.io java.text java.nio.charset java.sql.SQLException jdk.internal.math
 //@allow java.lang.reflect.Modifier jdk.internal.util.ArraysSupport jdk.internal.util.Preconditions jdk.internal.util.random.RandomSupport jdk.internal.misc.VM jdk.internal.misc.CDS jdk.internal.misc.Unsafe sun.security.action.GetPropertyAction java.lang.reflect.Array java.lang.reflect.InvocationTargetException java.lang.ReflectiveOperationException java.lang.ref.WeakReference java.lang.ref.SoftReference java.lang.ref.PhantomReference java.lang.ref.Reference java.security.AccessController java.security.PrivilegedAction java.security.PrivilegedExceptionAction jdk.internal.util.StrongReferenceKey
 //@const java.lang.System#getSecurityManager() null
+//@const java.sql.DriverManager#getLogWriter() null
 //@const java.util.stream.AbstractPipeline#isParallel() false
 //@const java.util.stream.Tripwire#ENABLED false
 //@const jdk.internal.misc.VM#isBooted() true

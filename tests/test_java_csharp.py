@@ -47,7 +47,7 @@ class JavaCSharp(unittest.TestCase):
 
     def test_conformance_programs_agree_call_by_call(self):
         names = sorted(p.stem for p in CONFORMANCE.glob('*.java') if p.stem != 'Runner')
-        self.assertEqual(len(names), 37)
+        self.assertEqual(len(names), 38)
         result = java_csharp.compare(sorted(CONFORMANCE.glob('*.java')), self.root / 'out', main='Runner', runs=[{'args': [n]} for n in names])
         self.assertEqual({n: r['output'] for n, r in zip(names, result['runs'])}, dict.fromkeys(names, 'match'), [r for r in result['runs'] if r['output'] != 'match'])
         self.assertEqual({r['java_exit'] for r in result['runs']}, {0})   # two programs that fail alike would match as well
@@ -191,6 +191,7 @@ public class GreetingTest {
             'string s = name == null ? "none" : name;\n'
             'string t = "if (x is string) { string y = (string)x; }";\n'
             'if (obj is string) { string v = (string)obj; return v.Length; }\n'
+            'string dc = (string)(string)obj;\n'
             'if (flag) { return true; } else { return false; }\n'
             'if (ok) { return false; } return true;\n'
             'for (int i = 0; i < arr.Length; i++) { int item = arr[i]; sum += item; }\n'
@@ -200,16 +201,48 @@ public class GreetingTest {
         self.assertEqual(counts['redundant_boxing_unboxing'], 4)
         self.assertEqual(counts['null_coalescing_ternary'], 1)
         self.assertEqual(counts['pattern_match_is_cast'], 1)
+        self.assertEqual(counts['redundant_double_cast'], 1)
         self.assertEqual(counts['redundant_boolean_return'], 2)
         self.assertEqual(counts['indexed_array_foreach'], 1)
         self.assertEqual(counts['constant_switch_expression'], 1)
         self.assertIn('string t = "if (x is string) { string y = (string)x; }";', rewritten)
         self.assertIn('(name ?? ("none"))', rewritten)
         self.assertIn('if (obj is string v) {', rewritten)
+        self.assertIn('string dc = (string)obj;', rewritten)
         self.assertIn('return flag;', rewritten)
         self.assertIn('return !(ok);', rewritten)
         self.assertIn('foreach (int item in arr) {', rewritten)
         self.assertIn('return code switch { 1 => "one", 2 => "two", _ => "other" };', rewritten)
+
+        bounded_sample = (
+            'int idx = JavaString.indexOf(s, "ab");\n'
+            'bool st = JavaString.startsWith(s, "pre");\n'
+            'bool en = JavaString.endsWith(s, "suf");\n'
+            'string rep = JavaString.replace(s, "old", "new");\n'
+            'string jn = JavaString.join(",", new string[] { "a", "b" });\n'
+            'string pad = JavaString.format(java.util.Locale.ROOT, "%05d", 42);\n'
+        )
+        # Default proved-only mode must leave bounded patterns untouched.
+        self.assertEqual(apply_rewrites(bounded_sample)[0], bounded_sample)
+        b_out, b_counts = apply_rewrites(bounded_sample, include_bounded=True)
+        self.assertEqual(b_counts['ordinal_string_calls'], 3)
+        self.assertEqual(b_counts['nonempty_string_replace'], 1)
+        self.assertEqual(b_counts['nonnull_string_join'], 1)
+        self.assertEqual(b_counts['nonneg_zero_pad_format'], 1)
+        self.assertIn('s.IndexOf("ab", System.StringComparison.Ordinal)', b_out)
+        self.assertIn('s.StartsWith("pre", System.StringComparison.Ordinal)', b_out)
+        self.assertIn('s.EndsWith("suf", System.StringComparison.Ordinal)', b_out)
+        self.assertIn('s.Replace("old", "new")', b_out)
+        self.assertIn('string.Join(",", new string[] { "a", "b" })', b_out)
+        self.assertIn('(42).ToString("D5", System.Globalization.CultureInfo.InvariantCulture)', b_out)
+
+        for unsafe_bounded in (
+            'string r = JavaString.replace(s, "", "x");',
+            'string p = JavaString.format(java.util.Locale.ROOT, "%05d", -42);',
+            'int i = JavaString.indexOf(s, other);',
+            'string j = JavaString.join(",", new string[] { "a", other });',
+        ):
+            self.assertEqual(apply_rewrites(unsafe_bounded, include_bounded=True)[0], unsafe_bounded, unsafe_bounded)
 
         for unsafe in (
             'return x == null ? d : x + y;',
