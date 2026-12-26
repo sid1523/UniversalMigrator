@@ -33,7 +33,8 @@ files with relative, slash-separated names.
 | `--accept CLASS#MEMBER` | a Java runtime member you agree to lose; reaching it stops the program |
 | `--keep CLASS#MEMBER` | a Java runtime member to translate although only reflection reaches it, such as `java.util.Date#<init>()` |
 | `--encoding NAME` | encoding of the Java files, as for `javac` |
-| `--idiomatic` | apply 6 checked ABI-preserving `proved` rewrites (`#6`, `#8`, `#10`, `#11`, `#13`, `#15`) to generated user C# |
+| `--idiomatic` | apply 7 checked ABI-preserving `proved` rewrites (`#6`, `#8`, `#10`, `#11`, `#13`, `#14`, `#15`) to generated user C# |
+| `--idiomatic-bounded` | also apply 4 opt-in `bounded` rewrites (`#20`–`#23`) for literal string/format calls |
 | `--compare ARGS` | writes `evidence.json` with a level for every method |
 | `--tests DIR` | writes `tests.json` with both results for every test |
 | `--java-option OPTION` | an option for the JVM that runs the tests, such as the `--add-opens` of the library's own build |
@@ -67,7 +68,7 @@ Windows 11, JDK 17.0.16, .NET Framework 4.8. The conformance programs were run o
 | | every call, 1.37 million | 525 methods agree, 1,839 not called, 0 differ |
 | ASM 9.6 | 4,002 output lines | all identical |
 | | every call, 11.8 million | 254 methods agree, 257 not called, 0 differ |
-| Conformance programs | 37 programs, 6,117 output lines | all identical |
+| Conformance programs | 38 programs (incl. `Proxies.java` with `java.sql.SQLException` + `DriverManager#getLogWriter() -> null`), all identical call-by-call |
 | Random programs | seeds 1400–1949 and 5000–5699 | 1,250 of 1,250 identical |
 | Letter case | every code point from U+0000 to U+1FFFF | identical |
 

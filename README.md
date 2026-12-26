@@ -12,7 +12,7 @@ The deepest route migrates whole Java programs and libraries, including the part
 umig java-csharp src/main/java --tests src/test/java --resources src/main/resources --out out
 ```
 
-Apache Commons Codec 1.17.1 migrates with its own test suite: 971 of 973 results are identical, and the other two pass with fewer charsets. Jackson core and ASM produce identical output on the drivers used. Code it cannot translate is an error with every reason listed. Pass `--idiomatic` to apply six checked ABI-preserving `proved` rewrites (`#6`, `#8`, `#10`, `#11`, `#13`, `#15`) to generated user C#. See the [guide, results and known differences](docs/JAVA_CSHARP.md).
+Apache Commons Codec 1.17.1 migrates with its own test suite: 971 of 973 results are identical, and the other two pass with fewer charsets. Jackson core and ASM produce identical output on the drivers used. Code it cannot translate is an error with every reason listed. Pass `--idiomatic` to apply seven checked ABI-preserving `proved` rewrites (`#6`, `#8`, `#10`, `#11`, `#13`, `#14`, `#15`) to generated user C#, or `--idiomatic-bounded` to also enable four literal-guarded `bounded` rewrites (`#20`–`#23`). All 38 conformance programs (including `Proxies.java`) match JDK 17 call-by-call. See the [guide, results and known differences](docs/JAVA_CSHARP.md).
 
 ## C to Safe Rust
 

@@ -4,7 +4,7 @@ This draft specifies the native scalar IR. The pipeline builds MIR from structur
 
 ## Structured HIR
 
-`semantic_core.FunctionIR` describes a scalar expression function. `flow_engine.Program` describes a closed set of structured functions with typed local declarations, assignments, branches, loops, returns and resolved direct calls. Values carry a typed expression and an ordered sequence of calls. Each call has a result slot, symbol, selected signature and typed arguments.
+`compiler_pipeline.native.semantic_core.FunctionIR` describes a scalar expression function. `compiler_pipeline.native.flow_engine.Program` describes a closed set of structured functions with typed local declarations, assignments, branches, loops, returns and resolved direct calls. Values carry a typed expression and an ordered sequence of calls. Each call has a result slot, symbol, selected signature and typed arguments.
 
 Integer types specify signedness and width explicitly. The supported IDs are `i8`, `i16`, `i32`, `i64`, `i128` and their unsigned `u` counterparts. Native comparisons produce `u8` with values in the range 0–1. Source frontends resolve promotions and conversion types before MIR construction.
 

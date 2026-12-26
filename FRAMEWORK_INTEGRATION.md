@@ -15,7 +15,7 @@ python migrator.py framework list
 python migrator.py framework inventory /path/to/repository
 python migrator.py framework lower examples/frameworks/fastapi-json.txt output-json --source-framework fastapi --target-framework json-c --type i32 --accept-contract
 python migrator.py framework web examples/frameworks/fastapi-app.py output-web --source-framework fastapi --target-framework spring --accept-contract
-python -m unittest -v test_framework_migration
+python -m unittest discover -s tests -p test_framework_migration.py
 ```
 
 Output directories must not exist. The CLI requires explicit acceptance of the restricted semantic contract and unverified per-invocation target build. It does not install dependencies or run source/target programs. `migration-report.json` describes the accepted contract. Inventory is literal dependency evidence only; it does not resolve transitive dependencies, evaluate build conditions or prove APIs are used. Direct declarations are read from requirements.txt, pyproject.toml, Cargo.toml, pom.xml, .csproj and selected single-line CMake declarations. Gradle, Conan, vcpkg, workspace inheritance and other build-system forms are not implemented. Native CMake dependency evidence does not prove source language.
@@ -27,7 +27,7 @@ Output directories must not exist. The CLI requires explicit acceptance of the r
 * CRC-32/ISO-HDLC: zlib, Boost, Guava, exact unsigned 32-bit result for up to one million readable bytes. Source pointer and length must be valid. No streaming state or alternate polynomial.
 * Static JSON web routes: Python FastAPI, Flask and Django source modules with canonical imports and initialization, literal static paths and synchronous single-return handlers. Output native framework projects for FastAPI, Flask, Django, Spring Boot, Axum and ASP.NET Core. Successful GET on exact declared path, status 200, JSON content type and equal parsed JSON only. Static response objects and arrays may be nested within bounds. Middleware, authentication, deployment, dynamic routes, handlers with parameters, other methods, unknown routes, redirects, OpenAPI differences, headers, settings and content negotiation are outside contract. Django target requires DJANGO_SECRET_KEY in the environment. Target build manifests include selected dependency versions, not verified lockfiles.
 
-The fragment mode accepts canonical expressions (Python AST matching, exact trimmed expression for other languages), not arbitrary source functions; source binding and input contracts are caller assertions, not compiler-proven. Use `framework_migration.OPERATIONS` to inspect canonical forms. The web frontend recognizes a whole narrowly constrained Python module. General framework applications must still be rejected, not silently rewritten.
+The fragment mode accepts canonical expressions (Python AST matching, exact trimmed expression for other languages), not arbitrary source functions; source binding and input contracts are caller assertions, not compiler-proven. Use `universal_migrator.frameworks.migration.OPERATIONS` to inspect canonical forms. The web frontend recognizes a whole narrowly constrained Python module. General framework applications must still be rejected, not silently rewritten.
 
 ## Validation and counts
 
