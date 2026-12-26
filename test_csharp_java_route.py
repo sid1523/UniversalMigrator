@@ -139,6 +139,77 @@ class CSharpJavaRouteTests(unittest.TestCase):
             }
         )
 
+    def test_extended_linq_regex_encoding_bitconverter_datetime(self):
+        self._diff(
+            {
+                "BclApp.cs": """
+                using System;
+                using System.Collections.Generic;
+                using System.IO;
+                using System.Linq;
+                using System.Text;
+                using System.Text.RegularExpressions;
+                class BclApp {
+                    static void Main() {
+                        var a = new List<int> { 1, 2, 3 };
+                        var b = new List<int> { 2, 3, 4 };
+                        Console.WriteLine(string.Join(",", a.Union(b)));
+                        Console.WriteLine(string.Join(",", a.Intersect(b)));
+                        Console.WriteLine(string.Join(",", a.Except(b)));
+                        Console.WriteLine(string.Join(",", Enumerable.Repeat("x", 3)));
+                        Console.WriteLine(a.Aggregate(1, (acc, x) => acc * x));
+                        foreach (var g in new List<string> { "ant", "ape", "bat" }.GroupBy(s => s[0])) {
+                            Console.WriteLine($"{g.Key}:{g.Count()}");
+                        }
+
+                        var m = Regex.Match("id=42:ok", @"id=(\\d+):(\\w+)");
+                        Console.WriteLine($"{m.Success}:{m.Groups[1].Value}:{m.Groups[2].Value}");
+                        Console.WriteLine(Regex.Replace("a1b22c", @"\\d+", "#"));
+
+                        byte[] raw = Encoding.UTF8.GetBytes("universal-migrator");
+                        string b64 = Convert.ToBase64String(raw);
+                        Console.WriteLine(b64);
+                        Console.WriteLine(Encoding.UTF8.GetString(Convert.FromBase64String(b64)));
+                        byte[] le = BitConverter.GetBytes(0x12345678);
+                        Console.WriteLine(BitConverter.ToString(le) + ":" + BitConverter.ToInt32(le, 0));
+
+                        var d1 = new DateTime(2026, 12, 26, 10, 0, 0);
+                        var d2 = d1.AddDays(5).AddHours(2);
+                        Console.WriteLine(d2.ToString("yyyy-MM-dd HH:mm:ss"));
+                        Console.WriteLine((int)(d2 - d1).TotalHours);
+                        Console.WriteLine(Path.GetFileNameWithoutExtension("dir/file.txt") + ":" + Path.GetExtension("dir/file.txt"));
+                    }
+                }
+                """,
+            }
+        )
+
+    def test_sorted_dict_and_biginteger(self):
+        self._diff(
+            {
+                "SortBig.cs": """
+                using System;
+                using System.Collections.Generic;
+                using System.Numerics;
+                class SortBig {
+                    static void Main() {
+                        var sd = new SortedDictionary<string, int>();
+                        sd.Add("z", 3);
+                        sd.Add("a", 1);
+                        sd.Add("m", 2);
+                        foreach (var kv in sd) {
+                            Console.WriteLine($"{kv.Key}={kv.Value}");
+                        }
+                        BigInteger x = BigInteger.Parse("123456789012345678901234567890");
+                        BigInteger y = BigInteger.Parse("987654321098765432109876543210");
+                        Console.WriteLine((x + y).ToString());
+                        Console.WriteLine(BigInteger.Pow(BigInteger.Parse("2"), 80).ToString());
+                    }
+                }
+                """,
+            }
+        )
+
     def test_unmapped_bcl_traps_with_exit_70(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

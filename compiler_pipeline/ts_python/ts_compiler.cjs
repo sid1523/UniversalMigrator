@@ -136,9 +136,35 @@ function run() {
     importedNames.clear();
     for (const stmt of sf.statements) {
       if (ts.isImportDeclaration(stmt) && stmt.importClause) {
+        const modSpec = ts.isStringLiteral(stmt.moduleSpecifier) ? stmt.moduleSpecifier.text : "";
         const ic = stmt.importClause;
-        if (ic.name && ic.namedBindings == null) {
-          // default import: already in same flat namespace
+        if (modSpec === "crypto" || modSpec === "node:crypto") {
+          if (ic.name) importedNames.set(ic.name.text, "JSNodeCrypto");
+          if (ic.namedBindings && ts.isNamespaceImport(ic.namedBindings)) importedNames.set(ic.namedBindings.name.text, "JSNodeCrypto");
+          if (ic.namedBindings && ts.isNamedImports(ic.namedBindings)) {
+            for (const el of ic.namedBindings.elements) {
+              importedNames.set(el.name.text, `JSNodeCrypto.${(el.propertyName || el.name).text}`);
+            }
+          }
+          continue;
+        }
+        if (modSpec === "path" || modSpec === "node:path") {
+          if (ic.name) importedNames.set(ic.name.text, "JSNodePath");
+          if (ic.namedBindings && ts.isNamespaceImport(ic.namedBindings)) importedNames.set(ic.namedBindings.name.text, "JSNodePath");
+          if (ic.namedBindings && ts.isNamedImports(ic.namedBindings)) {
+            for (const el of ic.namedBindings.elements) {
+              importedNames.set(el.name.text, `JSNodePath.${(el.propertyName || el.name).text}`);
+            }
+          }
+          continue;
+        }
+        if (modSpec === "buffer" || modSpec === "node:buffer") {
+          if (ic.namedBindings && ts.isNamedImports(ic.namedBindings)) {
+            for (const el of ic.namedBindings.elements) {
+              if ((el.propertyName || el.name).text === "Buffer") importedNames.set(el.name.text, "JSBuffer");
+            }
+          }
+          continue;
         }
         if (ic.namedBindings && ts.isNamedImports(ic.namedBindings)) {
           for (const el of ic.namedBindings.elements) {
@@ -675,6 +701,13 @@ function run() {
       if (node.text === "Object") return "JSObject";
       if (node.text === "Number") return "JSNumber";
       if (node.text === "Promise") return "JSPromise";
+      if (node.text === "Date") return "JSDate";
+      if (node.text === "URL") return "JSURL";
+      if (node.text === "URLSearchParams") return "JSURLSearchParams";
+      if (node.text === "Buffer") return "JSBuffer";
+      if (node.text === "TextEncoder") return "JSTextEncoder";
+      if (node.text === "TextDecoder") return "JSTextDecoder";
+      if (node.text === "Uint8Array") return "JSBuffer";
       if (node.text === "parseInt") return "js_parse_int";
       if (node.text === "parseFloat") return "js_parse_float";
       if (node.text === "isNaN") return "lambda _x: math.isnan(js_num(_x))";
@@ -682,8 +715,9 @@ function run() {
       if (node.text === "Error") return "JSError";
       if (node.text === "TypeError") return "JSTypeError";
       if (node.text === "RangeError") return "JSRangeError";
-      const mapped = importedNames.get(node.text) || node.text;
-      return safeId(mapped);
+      const mapped = importedNames.get(node.text);
+      if (mapped && mapped.includes(".")) return mapped;
+      return safeId(mapped || node.text);
     }
     if (ts.isNumericLiteral(node)) {
       const txt = node.text.replace(/_/g, "");
@@ -764,6 +798,12 @@ function run() {
         if (ctor.text === "Map") return `JSMap(${args.join(", ")})`;
         if (ctor.text === "Set") return `JSSet(${args.join(", ")})`;
         if (ctor.text === "RegExp") return `JSRegExp(${args.join(", ")})`;
+        if (ctor.text === "Date") return `JSDate(${args.join(", ")})`;
+        if (ctor.text === "URL") return `JSURL(${args.join(", ")})`;
+        if (ctor.text === "URLSearchParams") return `JSURLSearchParams(${args.join(", ")})`;
+        if (ctor.text === "TextEncoder") return `JSTextEncoder(${args.join(", ")})`;
+        if (ctor.text === "TextDecoder") return `JSTextDecoder(${args.join(", ")})`;
+        if (ctor.text === "Uint8Array") return `JSBuffer(${args.join(", ")})`;
         if (ctor.text === "Array") return args.length === 1 ? `JSArray([UNDEFINED] * int(${args[0]}))` : `JSArray([${args.join(", ")}])`;
         if (ctor.text === "Error") return `JSError(${args.join(", ")})`;
         if (ctor.text === "TypeError") return `JSTypeError(${args.join(", ")})`;
@@ -885,6 +925,15 @@ function run() {
       if (ts.isIdentifier(objNode) && objNode.text === "Object") return `JSObject.${mn}(${args.join(", ")})`;
       if (ts.isIdentifier(objNode) && objNode.text === "Number") return `JSNumber.${mn}(${args.join(", ")})`;
       if (ts.isIdentifier(objNode) && objNode.text === "Promise") return `JSPromise.${mn}(${args.join(", ")})`;
+      if (ts.isIdentifier(objNode) && objNode.text === "Date" && mn === "UTC") return `JSDate.UTC(${args.join(", ")})`;
+      if (ts.isIdentifier(objNode) && objNode.text === "Buffer") {
+        if (mn === "from") return `JSBuffer.from_(${args.join(", ")})`;
+        return `JSBuffer.${mn}(${args.join(", ")})`;
+      }
+      if (ts.isIdentifier(objNode) && objNode.text === "String") {
+        if (mn === "fromCharCode") return `js_str_from_char_code(${args.join(", ")})`;
+        if (mn === "fromCodePoint") return `js_str_from_code_point(${args.join(", ")})`;
+      }
       if (ts.isIdentifier(objNode) && objNode.text === "Array") {
         if (mn === "from") return `JSArrayStatic.from_(${args.join(", ")})`;
         if (mn === "isArray") return `JSArrayStatic.isArray(${args.join(", ")})`;
@@ -912,6 +961,13 @@ function run() {
       if (mn === "includes" && isStringType(objNode)) return `(js_str(${args[0]}) in js_str(${obj}))`;
       if (mn === "indexOf" && isStringType(objNode)) return `js_str(${obj}).find(js_str(${args[0]}))`;
       if (mn === "then" && args.length >= 1) return `js_promise_then(${obj}, ${args[0]})`;
+      if (mn === "toPrecision") return `js_num_to_precision(${obj}, ${args.join(", ")})`;
+      if (mn === "toExponential") return `js_num_to_exponential(${obj}, ${args.join(", ")})`;
+      if (mn === "codePointAt") return `js_str_code_point_at(${obj}, ${args.join(", ")})`;
+      if (mn === "normalize") return `js_str_normalize(${obj}, ${args.join(", ")})`;
+      if (mn === "localeCompare") return `js_str_locale_compare(${obj}, ${args.join(", ")})`;
+      if (mn === "at" && isStringType(objNode)) return `js_str_at(${obj}, ${args.join(", ")})`;
+      if (mn === "toString" && args.length === 1 && isNumericType(objNode)) return `js_num_to_radix(${obj}, ${args[0]})`;
       if (mn === "toString" && args.length === 0) return `js_str(${obj})`;
 
       // General method call (supports optional chaining ?.)
@@ -965,6 +1021,10 @@ function run() {
     "    js_to_fixed, js_parse_int, js_parse_float, js_get, js_set,",
     "    js_str_split, js_str_replace, js_str_replace_all, js_str_slice,",
     "    js_str_substring, js_str_match, js_str_char_code_at, js_promise_then,",
+    "    JSDate, JSURL, JSURLSearchParams, JSBuffer, JSTextEncoder, JSTextDecoder,",
+    "    JSNodeCrypto, JSNodePath, JSNodePathPosix,",
+    "    js_str_at, js_str_code_point_at, js_str_from_char_code, js_str_from_code_point,",
+    "    js_str_normalize, js_str_locale_compare, js_num_to_radix, js_num_to_precision, js_num_to_exponential,",
     ")",
     "",
     "",

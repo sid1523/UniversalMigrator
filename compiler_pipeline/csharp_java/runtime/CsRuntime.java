@@ -316,6 +316,322 @@ public final class CsRuntime {
             Collections.reverse(out);
             return out;
         }
+        public static <T, R> List<R> selectMany(Iterable<T> src, Function<T, Iterable<R>> fn) {
+            List<R> out = new ArrayList<>();
+            for (T x : src) for (R y : fn.apply(x)) out.add(y);
+            return out;
+        }
+        public static <T, K> List<CsGrouping<K, T>> groupBy(Iterable<T> src, Function<T, K> keyFn) {
+            Map<K, List<T>> map = new LinkedHashMap<>();
+            for (T x : src) map.computeIfAbsent(keyFn.apply(x), k -> new ArrayList<>()).add(x);
+            List<CsGrouping<K, T>> out = new ArrayList<>();
+            for (Map.Entry<K, List<T>> e : map.entrySet()) out.add(new CsGrouping<>(e.getKey(), e.getValue()));
+            return out;
+        }
+        public static <T, K, V> Map<K, V> toDictionary(Iterable<T> src, Function<T, K> keyFn, Function<T, V> valFn) {
+            Map<K, V> out = new LinkedHashMap<>();
+            for (T x : src) dictAdd(out, keyFn.apply(x), valFn.apply(x));
+            return out;
+        }
+        public static <A, B, R> List<R> zip(Iterable<A> first, Iterable<B> second, BiFunction<A, B, R> fn) {
+            Iterator<A> ia = first.iterator();
+            Iterator<B> ib = second.iterator();
+            List<R> out = new ArrayList<>();
+            while (ia.hasNext() && ib.hasNext()) out.add(fn.apply(ia.next(), ib.next()));
+            return out;
+        }
+        public static <T> List<T> concat(Iterable<T> first, Iterable<T> second) {
+            List<T> out = new ArrayList<>(toListRaw(first));
+            out.addAll(toListRaw(second));
+            return out;
+        }
+        public static <T> List<T> union(Iterable<T> first, Iterable<T> second) {
+            Set<T> set = new LinkedHashSet<>(toListRaw(first));
+            set.addAll(toListRaw(second));
+            return new ArrayList<>(set);
+        }
+        public static <T> List<T> intersect(Iterable<T> first, Iterable<T> second) {
+            Set<T> s2 = new HashSet<>(toListRaw(second));
+            Set<T> out = new LinkedHashSet<>();
+            for (T x : first) if (s2.contains(x)) out.add(x);
+            return new ArrayList<>(out);
+        }
+        public static <T> List<T> except(Iterable<T> first, Iterable<T> second) {
+            Set<T> s2 = new HashSet<>(toListRaw(second));
+            Set<T> out = new LinkedHashSet<>();
+            for (T x : first) if (!s2.contains(x)) out.add(x);
+            return new ArrayList<>(out);
+        }
+        public static double average(Iterable<Integer> src) {
+            List<Integer> l = toListRaw(src);
+            if (l.isEmpty()) throw new CsInvalidOperationException("Sequence contains no elements");
+            return (double) sum(l) / l.size();
+        }
+        public static <T> T single(Iterable<T> src) {
+            List<T> l = toListRaw(src);
+            if (l.size() != 1) throw new CsInvalidOperationException("Sequence does not contain a single element");
+            return l.get(0);
+        }
+        public static <T> T singleOrDefault(Iterable<T> src) {
+            List<T> l = toListRaw(src);
+            if (l.size() > 1) throw new CsInvalidOperationException("Sequence contains more than one element");
+            return l.isEmpty() ? null : l.get(0);
+        }
+        public static <T> T lastOrDefault(Iterable<T> src) {
+            List<T> l = toListRaw(src);
+            return l.isEmpty() ? null : l.get(l.size() - 1);
+        }
+        public static <T> T elementAt(Iterable<T> src, int idx) {
+            return toListRaw(src).get(idx);
+        }
+        public static <T> List<T> repeat(T element, int count) {
+            List<T> out = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) out.add(element);
+            return out;
+        }
+        public static <T> List<T> takeWhile(Iterable<T> src, Predicate<T> pred) {
+            List<T> out = new ArrayList<>();
+            for (T x : src) { if (!pred.test(x)) break; out.add(x); }
+            return out;
+        }
+        public static <T> List<T> skipWhile(Iterable<T> src, Predicate<T> pred) {
+            List<T> out = new ArrayList<>();
+            boolean skipping = true;
+            for (T x : src) {
+                if (skipping && pred.test(x)) continue;
+                skipping = false;
+                out.add(x);
+            }
+            return out;
+        }
+    }
+
+    public static final class CsGrouping<K, T> extends ArrayList<T> {
+        private final K key;
+        public CsGrouping(K key, Collection<T> items) { super(items); this.key = key; }
+        public K get_Key() { return key; }
+    }
+
+    public static final class CsGroup {
+        private final String value;
+        public CsGroup(String value) { this.value = value == null ? "" : value; }
+        public String get_Value() { return value; }
+        public int get_Length() { return value.length(); }
+        @Override public String toString() { return value; }
+    }
+
+    public static final class CsMatch {
+        private final boolean success;
+        private final String value;
+        private final int index;
+        private final CsGroup[] groups;
+        public CsMatch(boolean success, String value, int index, CsGroup[] groups) {
+            this.success = success; this.value = value; this.index = index; this.groups = groups;
+        }
+        public boolean get_Success() { return success; }
+        public String get_Value() { return value; }
+        public int get_Index() { return index; }
+        public int get_Length() { return value.length(); }
+        public CsGroup groupAt(int i) { return i < groups.length ? groups[i] : new CsGroup(""); }
+        @Override public String toString() { return value; }
+    }
+
+    public static final class CsRegex {
+        public static boolean isMatch(String input, String pattern) {
+            return java.util.regex.Pattern.compile(pattern).matcher(input).find();
+        }
+        public static CsMatch match(String input, String pattern) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile(pattern).matcher(input);
+            if (!m.find()) return new CsMatch(false, "", 0, new CsGroup[0]);
+            CsGroup[] gs = new CsGroup[m.groupCount() + 1];
+            for (int i = 0; i <= m.groupCount(); i++) gs[i] = new CsGroup(m.group(i));
+            return new CsMatch(true, m.group(0), m.start(), gs);
+        }
+        public static List<CsMatch> matches(String input, String pattern) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile(pattern).matcher(input);
+            List<CsMatch> out = new ArrayList<>();
+            while (m.find()) {
+                CsGroup[] gs = new CsGroup[m.groupCount() + 1];
+                for (int i = 0; i <= m.groupCount(); i++) gs[i] = new CsGroup(m.group(i));
+                out.add(new CsMatch(true, m.group(0), m.start(), gs));
+            }
+            return out;
+        }
+        public static String replace(String input, String pattern, String repl) {
+            return java.util.regex.Pattern.compile(pattern).matcher(input).replaceAll(repl);
+        }
+        public static String[] split(String input, String pattern) {
+            return java.util.regex.Pattern.compile(pattern).split(input, -1);
+        }
+    }
+
+    public static final class CsConvert {
+        public static String toBase64String(byte[] data) {
+            return Base64.getEncoder().encodeToString(data);
+        }
+        public static byte[] fromBase64String(String s) {
+            return Base64.getDecoder().decode(s);
+        }
+        public static int toInt32(String s) { return parseInt(s); }
+        public static int toInt32(String s, int base) { return Integer.parseInt(s.trim(), base); }
+        public static int toInt32(double d) { return (int) CsMath.round(d); }
+        public static long toInt64(String s) { return parseLong(s); }
+        public static double toDouble(String s) { return parseDouble(s); }
+        public static boolean toBoolean(int v) { return v != 0; }
+        public static String toString(int v, int base) { return Integer.toString(v, base); }
+        public static String toString(long v, int base) { return Long.toString(v, base); }
+    }
+
+    public static final class CsEncoding {
+        private final java.nio.charset.Charset cs;
+        public static final CsEncoding UTF8 = new CsEncoding(java.nio.charset.StandardCharsets.UTF_8);
+        public static final CsEncoding ASCII = new CsEncoding(java.nio.charset.StandardCharsets.US_ASCII);
+        public static final CsEncoding LATIN1 = new CsEncoding(java.nio.charset.StandardCharsets.ISO_8859_1);
+        public CsEncoding(java.nio.charset.Charset cs) { this.cs = cs; }
+        public byte[] getBytes(String s) { return s.getBytes(cs); }
+        public String getString(byte[] bytes) { return new String(bytes, cs); }
+        public String getString(byte[] bytes, int off, int count) { return new String(bytes, off, count, cs); }
+    }
+
+    public static final class CsBitConverter {
+        public static byte[] getBytes(int v) {
+            return java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(v).array();
+        }
+        public static byte[] getBytes(long v) {
+            return java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN).putLong(v).array();
+        }
+        public static byte[] getBytes(short v) {
+            return java.nio.ByteBuffer.allocate(2).order(java.nio.ByteOrder.LITTLE_ENDIAN).putShort(v).array();
+        }
+        public static byte[] getBytes(double v) {
+            return java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN).putDouble(v).array();
+        }
+        public static int toInt32(byte[] data, int startIndex) {
+            return java.nio.ByteBuffer.wrap(data, startIndex, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt();
+        }
+        public static long toInt64(byte[] data, int startIndex) {
+            return java.nio.ByteBuffer.wrap(data, startIndex, 8).order(java.nio.ByteOrder.LITTLE_ENDIAN).getLong();
+        }
+        public static String toString(byte[] data) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < data.length; i++) {
+                if (i > 0) sb.append('-');
+                sb.append(String.format(Locale.ROOT, "%02X", data[i] & 0xFF));
+            }
+            return sb.toString();
+        }
+    }
+
+    public static final class CsTimeSpan {
+        private final long millis;
+        public CsTimeSpan(long millis) { this.millis = millis; }
+        public static CsTimeSpan fromSeconds(double s) { return new CsTimeSpan(Math.round(s * 1000.0)); }
+        public static CsTimeSpan fromMilliseconds(double ms) { return new CsTimeSpan(Math.round(ms)); }
+        public static CsTimeSpan fromMinutes(double m) { return new CsTimeSpan(Math.round(m * 60000.0)); }
+        public static CsTimeSpan fromHours(double h) { return new CsTimeSpan(Math.round(h * 3600000.0)); }
+        public static CsTimeSpan fromDays(double d) { return new CsTimeSpan(Math.round(d * 86400000.0)); }
+        public double get_TotalSeconds() { return millis / 1000.0; }
+        public double get_TotalMilliseconds() { return (double) millis; }
+        public double get_TotalMinutes() { return millis / 60000.0; }
+        public double get_TotalHours() { return millis / 3600000.0; }
+        public double get_TotalDays() { return millis / 86400000.0; }
+        public int get_Days() { return (int) (millis / 86400000L); }
+        public int get_Hours() { return (int) ((millis / 3600000L) % 24L); }
+        public int get_Minutes() { return (int) ((millis / 60000L) % 60L); }
+        public int get_Seconds() { return (int) ((millis / 1000L) % 60L); }
+        public CsTimeSpan add(CsTimeSpan other) { return new CsTimeSpan(this.millis + other.millis); }
+        public CsTimeSpan subtract(CsTimeSpan other) { return new CsTimeSpan(this.millis - other.millis); }
+        public long toMillis() { return millis; }
+    }
+
+    public static final class CsDateTime {
+        private final java.time.LocalDateTime dt;
+        public CsDateTime(java.time.LocalDateTime dt) { this.dt = dt; }
+        public CsDateTime(int y, int m, int d) { this(java.time.LocalDateTime.of(y, m, d, 0, 0, 0)); }
+        public CsDateTime(int y, int m, int d, int h, int min, int s) { this(java.time.LocalDateTime.of(y, m, d, h, min, s)); }
+        public static CsDateTime parse(String s) {
+            try { return new CsDateTime(java.time.LocalDateTime.parse(s)); }
+            catch (Exception e) { return new CsDateTime(java.time.LocalDate.parse(s).atStartOfDay()); }
+        }
+        public int get_Year() { return dt.getYear(); }
+        public int get_Month() { return dt.getMonthValue(); }
+        public int get_Day() { return dt.getDayOfMonth(); }
+        public int get_Hour() { return dt.getHour(); }
+        public int get_Minute() { return dt.getMinute(); }
+        public int get_Second() { return dt.getSecond(); }
+        public CsDateTime addDays(double days) { return new CsDateTime(dt.plusSeconds(Math.round(days * 86400.0))); }
+        public CsDateTime addHours(double hours) { return new CsDateTime(dt.plusSeconds(Math.round(hours * 3600.0))); }
+        public CsDateTime addMinutes(double minutes) { return new CsDateTime(dt.plusSeconds(Math.round(minutes * 60.0))); }
+        public CsDateTime addSeconds(double seconds) { return new CsDateTime(dt.plusSeconds(Math.round(seconds))); }
+        public CsDateTime add(CsTimeSpan ts) { return new CsDateTime(dt.plusNanos(ts.toMillis() * 1_000_000L)); }
+        public CsTimeSpan subtract(CsDateTime other) {
+            return new CsTimeSpan(java.time.Duration.between(other.dt, this.dt).toMillis());
+        }
+        public String toString(String fmt) {
+            String jfmt = fmt.replace("HH", "HH").replace("mm", "mm").replace("ss", "ss").replace("yyyy", "yyyy").replace("MM", "MM").replace("dd", "dd");
+            return dt.format(java.time.format.DateTimeFormatter.ofPattern(jfmt, Locale.ROOT));
+        }
+        @Override public String toString() {
+            return dt.format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT));
+        }
+    }
+
+    public static final class CsGuid {
+        public static final CsGuid EMPTY = new CsGuid(new UUID(0L, 0L));
+        private final UUID uuid;
+        public CsGuid(UUID uuid) { this.uuid = uuid; }
+        public static CsGuid parse(String s) { return new CsGuid(UUID.fromString(s.trim())); }
+        public static CsGuid newGuid() { return new CsGuid(UUID.randomUUID()); }
+        @Override public String toString() { return uuid.toString(); }
+        @Override public boolean equals(Object o) { return (o instanceof CsGuid g) && uuid.equals(g.uuid); }
+        @Override public int hashCode() { return uuid.hashCode(); }
+    }
+
+    public static final class CsPath {
+        public static String combine(String... parts) {
+            List<String> clean = new ArrayList<>();
+            for (String p : parts) {
+                if (p == null || p.isEmpty()) continue;
+                String norm = p.replace('\\', '/');
+                if (norm.startsWith("/")) clean.clear();
+                clean.add(norm.replaceAll("/+$", ""));
+            }
+            return String.join("/", clean);
+        }
+        public static String getFileName(String p) {
+            if (p == null) return null;
+            String n = p.replace('\\', '/');
+            int idx = n.lastIndexOf('/');
+            return idx >= 0 ? n.substring(idx + 1) : n;
+        }
+        public static String getExtension(String p) {
+            String fn = getFileName(p);
+            if (fn == null) return null;
+            int dot = fn.lastIndexOf('.');
+            return dot >= 0 && dot < fn.length() - 1 ? fn.substring(dot) : "";
+        }
+        public static String getFileNameWithoutExtension(String p) {
+            String fn = getFileName(p);
+            if (fn == null) return null;
+            int dot = fn.lastIndexOf('.');
+            return dot >= 0 ? fn.substring(0, dot) : fn;
+        }
+        public static String getDirectoryName(String p) {
+            if (p == null) return null;
+            String n = p.replace('\\', '/');
+            int idx = n.lastIndexOf('/');
+            return idx < 0 ? "" : (idx == 0 ? "/" : n.substring(0, idx));
+        }
+        public static boolean hasExtension(String p) {
+            return !getExtension(p).isEmpty();
+        }
+    }
+
+    public static final class CsBigInt {
+        public static java.math.BigInteger parse(String s) { return new java.math.BigInteger(s.trim()); }
+        public static java.math.BigInteger pow(java.math.BigInteger b, int exp) { return b.pow(exp); }
+        public static java.math.BigInteger abs(java.math.BigInteger b) { return b.abs(); }
+        public static java.math.BigInteger gcd(java.math.BigInteger a, java.math.BigInteger b) { return a.gcd(b); }
     }
 
     public static <K, V> boolean dictTryGetValue(Map<K, V> map, K key, CsRef<V> out) {

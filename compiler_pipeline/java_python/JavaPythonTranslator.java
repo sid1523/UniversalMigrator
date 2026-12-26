@@ -169,7 +169,9 @@ public final class JavaPythonTranslator {
         py.append("    JObject, JEnum, JArray, JStringBuilder, JList, JDeque, JMap, JMapEntry, JSet,\n");
         py.append("    JOptional, JMath, JCharacter, JInteger, JLong, JDouble, JArrays, JCollections,\n");
         py.append("    JObjects, JPattern, JMatcher, JByteArrayOutputStream, JByteArrayInputStream,\n");
-        py.append("    JBigInteger, JSystem,\n");
+        py.append("    JBigInteger, JSystem, JStream, JIntStream, JCollectors, JByteOrder, JByteBuffer,\n");
+        py.append("    JMessageDigest, JBase64, JCRC32, JAdler32, JLocalDate, JInstant, JDuration,\n");
+        py.append("    JRoundingMode, JBigDecimal, JDataOutputStream, JDataInputStream,\n");
         py.append("    JThrowable, JException, JRuntimeException, JIllegalArgumentException,\n");
         py.append("    JIllegalStateException, JNumberFormatException, JNullPointerException,\n");
         py.append("    JArithmeticException, JIndexOutOfBoundsException, JArrayIndexOutOfBoundsException,\n");
@@ -1237,6 +1239,15 @@ public final class JavaPythonTranslator {
             case "java.math.BigInteger#ZERO" -> "JBigInteger.ZERO";
             case "java.math.BigInteger#ONE" -> "JBigInteger.ONE";
             case "java.math.BigInteger#TEN" -> "JBigInteger.TEN";
+            case "java.nio.ByteOrder#BIG_ENDIAN" -> "JByteOrder.BIG_ENDIAN";
+            case "java.nio.ByteOrder#LITTLE_ENDIAN" -> "JByteOrder.LITTLE_ENDIAN";
+            case "java.math.RoundingMode#HALF_UP" -> "JRoundingMode.HALF_UP";
+            case "java.math.RoundingMode#HALF_EVEN" -> "JRoundingMode.HALF_EVEN";
+            case "java.math.RoundingMode#HALF_DOWN" -> "JRoundingMode.HALF_DOWN";
+            case "java.math.RoundingMode#FLOOR" -> "JRoundingMode.FLOOR";
+            case "java.math.RoundingMode#CEILING" -> "JRoundingMode.CEILING";
+            case "java.math.RoundingMode#UP" -> "JRoundingMode.UP";
+            case "java.math.RoundingMode#DOWN" -> "JRoundingMode.DOWN";
             default -> null;
         };
     }
@@ -1572,6 +1583,86 @@ public final class JavaPythonTranslator {
                 return r + "." + mn + "(" + String.join(", ", ea) + ")";
             }
         }
+        // Streams & Collectors
+        if (mn.equals("stream") && r != null && Set.of("java.util.List", "java.util.ArrayList", "java.util.LinkedList", "java.util.Set", "java.util.HashSet", "java.util.LinkedHashSet", "java.util.TreeSet", "java.util.Collection").contains(owner)) {
+            return r + ".stream()";
+        }
+        if (owner.equals("java.util.Arrays") && mn.equals("stream")) {
+            return "JStream.of(" + ea.get(0) + ")";
+        }
+        if (owner.equals("java.util.stream.Stream") || owner.equals("java.util.stream.IntStream")) {
+            if (ms.isStatic() && mn.equals("of")) return "JStream.of(" + String.join(", ", ea) + ")";
+            if (ms.isStatic() && Set.of("range", "rangeClosed").contains(mn)) return "JIntStream." + mn + "(" + String.join(", ", ea) + ")";
+            if (Set.of("filter", "map", "mapToInt", "flatMap", "distinct", "sorted", "limit", "skip",
+                    "forEach", "count", "anyMatch", "allMatch", "noneMatch", "findFirst",
+                    "reduce", "toList", "collect", "sum", "min", "max", "boxed").contains(mn)) {
+                return r + "." + mn + "(" + String.join(", ", ea) + ")";
+            }
+        }
+        if (owner.equals("java.util.stream.Collectors") && Set.of("toList", "toSet", "joining", "counting", "summingInt", "groupingBy").contains(mn)) {
+            return "JCollectors." + mn + "(" + String.join(", ", ea) + ")";
+        }
+        // ByteBuffer
+        if (owner.equals("java.nio.ByteBuffer")) {
+            if (ms.isStatic() && Set.of("allocate", "wrap").contains(mn)) return "JByteBuffer." + mn + "(" + String.join(", ", ea) + ")";
+            if (mn.equals("put")) {
+                return (args.get(0).type.getTag() == TypeTag.ARRAY ? r + ".put_bytes(" : r + ".put_byte(") + String.join(", ", ea) + ")";
+            }
+            if (mn.equals("get")) return r + ".get_byte(" + String.join(", ", ea) + ")";
+            if (Set.of("order", "position", "limit", "remaining", "hasRemaining", "flip", "rewind", "clear",
+                    "array", "putShort", "getShort", "putInt", "getInt", "putLong", "getLong",
+                    "putFloat", "getFloat", "putDouble", "getDouble").contains(mn)) {
+                return r + "." + mn + "(" + String.join(", ", ea) + ")";
+            }
+        }
+        // MessageDigest, Base64, CRC32, Adler32
+        if (owner.equals("java.security.MessageDigest")) {
+            if (ms.isStatic() && mn.equals("getInstance")) return "JMessageDigest.getInstance(" + ea.get(0) + ")";
+            if (Set.of("update", "digest", "reset").contains(mn)) return r + "." + mn + "(" + String.join(", ", ea) + ")";
+        }
+        if (owner.equals("java.util.Base64") && Set.of("getEncoder", "getUrlEncoder", "getDecoder", "getUrlDecoder").contains(mn)) {
+            return "JBase64." + mn + "()";
+        }
+        if ((owner.equals("java.util.Base64.Encoder") || owner.equals("java.util.Base64$Encoder")) && Set.of("withoutPadding", "encode", "encodeToString").contains(mn)) {
+            return r + "." + mn + "(" + String.join(", ", ea) + ")";
+        }
+        if ((owner.equals("java.util.Base64.Decoder") || owner.equals("java.util.Base64$Decoder")) && mn.equals("decode")) {
+            return r + ".decode(" + ea.get(0) + ")";
+        }
+        if ((owner.equals("java.util.zip.CRC32") || owner.equals("java.util.zip.Adler32") || owner.equals("java.util.zip.Checksum")) && Set.of("update", "getValue", "reset").contains(mn)) {
+            return r + "." + mn + "(" + String.join(", ", ea) + ")";
+        }
+        // java.time
+        if (owner.equals("java.time.LocalDate")) {
+            if (ms.isStatic() && Set.of("of", "parse").contains(mn)) return "JLocalDate." + mn + "(" + String.join(", ", ea) + ")";
+            if (Set.of("plusDays", "minusDays", "getYear", "getMonthValue", "getDayOfMonth", "isBefore", "isAfter", "toString").contains(mn)) {
+                return r + "." + mn + "(" + String.join(", ", ea) + ")";
+            }
+        }
+        if (owner.equals("java.time.Instant")) {
+            if (ms.isStatic() && Set.of("ofEpochMilli", "ofEpochSecond").contains(mn)) return "JInstant." + mn + "(" + String.join(", ", ea) + ")";
+            if (Set.of("toEpochMilli", "getEpochSecond", "plusSeconds", "plusMillis", "toString").contains(mn)) {
+                return r + "." + mn + "(" + String.join(", ", ea) + ")";
+            }
+        }
+        if (owner.equals("java.time.Duration")) {
+            if (ms.isStatic() && Set.of("ofSeconds", "ofMillis", "ofMinutes", "ofHours", "between").contains(mn)) return "JDuration." + mn + "(" + String.join(", ", ea) + ")";
+            if (Set.of("toMillis", "getSeconds", "plus", "minus").contains(mn)) return r + "." + mn + "(" + String.join(", ", ea) + ")";
+        }
+        // BigDecimal
+        if (owner.equals("java.math.BigDecimal")) {
+            if (ms.isStatic() && mn.equals("valueOf")) return "JBigDecimal.valueOf(" + ea.get(0) + ")";
+            if (Set.of("add", "subtract", "multiply", "divide", "setScale", "compareTo", "toPlainString", "doubleValue", "intValue", "toString").contains(mn)) {
+                return r + "." + mn + "(" + String.join(", ", ea) + ")";
+            }
+        }
+        // DataOutputStream / DataInputStream
+        if (owner.equals("java.io.DataOutputStream") && Set.of("writeByte", "writeShort", "writeInt", "writeLong", "writeFloat", "writeDouble", "writeUTF", "flush", "close").contains(mn)) {
+            return r + "." + mn + "(" + String.join(", ", ea) + ")";
+        }
+        if (owner.equals("java.io.DataInputStream") && Set.of("readByte", "readUnsignedByte", "readShort", "readUnsignedShort", "readInt", "readLong", "readFloat", "readDouble", "readUTF", "close").contains(mn)) {
+            return r + "." + mn + "(" + String.join(", ", ea) + ")";
+        }
         // Enum / Object / Throwable common methods
         if (mn.equals("name") && r != null && recv.type != null && (recv.type.tsym.flags() & Flags.ENUM) != 0) return r + ".name()";
         if (mn.equals("ordinal") && r != null && recv.type != null && (recv.type.tsym.flags() & Flags.ENUM) != 0) return r + ".ordinal()";
@@ -1637,7 +1728,12 @@ public final class JavaPythonTranslator {
             case "java.util.TreeSet" -> "JSet(sorted_items=True)";
             case "java.io.ByteArrayOutputStream" -> "JByteArrayOutputStream" + args;
             case "java.io.ByteArrayInputStream" -> "JByteArrayInputStream" + args;
+            case "java.io.DataOutputStream" -> "JDataOutputStream" + args;
+            case "java.io.DataInputStream" -> "JDataInputStream" + args;
             case "java.math.BigInteger" -> "JBigInteger" + args;
+            case "java.math.BigDecimal" -> "JBigDecimal" + args;
+            case "java.util.zip.CRC32" -> "JCRC32" + args;
+            case "java.util.zip.Adler32" -> "JAdler32" + args;
             default -> {
                 if (STD_EXCEPTIONS.contains(qn)) yield clsName(cs) + args;
                 traps.put(qn + "#<init>", "unmapped JDK constructor");

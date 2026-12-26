@@ -218,6 +218,7 @@ static class CSharpJavaTranslator
         if (t == null) return "Object";
         if (t is IArrayTypeSymbol arr)
         {
+            if (arr.ElementType.SpecialType == SpecialType.System_Byte) return "byte[]";
             return JavaType(arr.ElementType) + "[]";
         }
         if (t is INamedTypeSymbol nt)
@@ -252,6 +253,18 @@ static class CSharpJavaTranslator
                 return "Map<" + JavaType(nt.TypeArguments[0], boxed: true) + ", " + JavaType(nt.TypeArguments[1], boxed: true) + ">";
             if (full == "System.Collections.Generic.HashSet<T>")
                 return "Set<" + JavaType(nt.TypeArguments[0], boxed: true) + ">";
+            if (full == "System.Collections.Generic.SortedDictionary<TKey, TValue>")
+                return "Map<" + JavaType(nt.TypeArguments[0], boxed: true) + ", " + JavaType(nt.TypeArguments[1], boxed: true) + ">";
+            if (full == "System.Collections.Generic.SortedSet<T>")
+                return "Set<" + JavaType(nt.TypeArguments[0], boxed: true) + ">";
+            if (full == "System.Text.RegularExpressions.Match") return "CsRuntime.CsMatch";
+            if (full == "System.Text.RegularExpressions.Group") return "CsRuntime.CsGroup";
+            if (full == "System.DateTime") return "CsRuntime.CsDateTime";
+            if (full == "System.TimeSpan") return "CsRuntime.CsTimeSpan";
+            if (full == "System.Guid") return "CsRuntime.CsGuid";
+            if (full == "System.Numerics.BigInteger") return "java.math.BigInteger";
+            if (full == "System.Linq.IGrouping<TKey, TElement>")
+                return "CsRuntime.CsGrouping<" + JavaType(nt.TypeArguments[0], boxed: true) + ", " + JavaType(nt.TypeArguments[1], boxed: true) + ">";
             if (full == "System.Collections.Generic.Queue<T>")
                 return "Deque<" + JavaType(nt.TypeArguments[0], boxed: true) + ">";
             if (full == "System.Collections.Generic.Stack<T>")
@@ -558,7 +571,7 @@ static class CSharpJavaTranslator
             var sym = _model.GetDeclaredSymbol(fe);
             var exprType = _model.GetTypeInfo(fe.Expression).Type;
             var iter = EmitExpr(fe.Expression);
-            if (exprType != null && exprType.ToDisplayString().StartsWith("System.Collections.Generic.Dictionary<"))
+            if (exprType != null && (exprType.ToDisplayString().StartsWith("System.Collections.Generic.Dictionary<") || exprType.ToDisplayString().StartsWith("System.Collections.Generic.SortedDictionary<")))
                 iter = iter + ".entrySet()";
             if (exprType != null && exprType.SpecialType == SpecialType.System_String)
                 iter = iter + ".toCharArray()";
@@ -736,6 +749,25 @@ static class CSharpJavaTranslator
         {
             return "CsRuntime.idiv(" + EmitExpr(bin.Left) + ", " + EmitExpr(bin.Right) + ")";
         }
+        var ltName = lt?.ToDisplayString() ?? "";
+        var rtName = rt?.ToDisplayString() ?? "";
+        if (ltName == "System.Numerics.BigInteger" && rtName == "System.Numerics.BigInteger")
+        {
+            var bl = EmitExpr(bin.Left); var br = EmitExpr(bin.Right);
+            if (bin.IsKind(SyntaxKind.AddExpression)) return bl + ".add(" + br + ")";
+            if (bin.IsKind(SyntaxKind.SubtractExpression)) return bl + ".subtract(" + br + ")";
+            if (bin.IsKind(SyntaxKind.MultiplyExpression)) return bl + ".multiply(" + br + ")";
+            if (bin.IsKind(SyntaxKind.DivideExpression)) return bl + ".divide(" + br + ")";
+            if (bin.IsKind(SyntaxKind.ModuloExpression)) return bl + ".remainder(" + br + ")";
+            if (bin.IsKind(SyntaxKind.EqualsExpression)) return bl + ".equals(" + br + ")";
+            if (bin.IsKind(SyntaxKind.NotEqualsExpression)) return "!" + bl + ".equals(" + br + ")";
+            if (bin.IsKind(SyntaxKind.LessThanExpression)) return "(" + bl + ".compareTo(" + br + ") < 0)";
+            if (bin.IsKind(SyntaxKind.GreaterThanExpression)) return "(" + bl + ".compareTo(" + br + ") > 0)";
+        }
+        if (ltName == "System.DateTime" && rtName == "System.DateTime" && bin.IsKind(SyntaxKind.SubtractExpression))
+            return EmitExpr(bin.Left) + ".subtract(" + EmitExpr(bin.Right) + ")";
+        if (ltName == "System.DateTime" && rtName == "System.TimeSpan" && bin.IsKind(SyntaxKind.AddExpression))
+            return EmitExpr(bin.Left) + ".add(" + EmitExpr(bin.Right) + ")";
         return "(" + EmitExpr(bin.Left) + " " + op + " " + EmitExpr(bin.Right) + ")";
     }
 
@@ -797,6 +829,18 @@ static class CSharpJavaTranslator
             return (up.IsStatic ? SafeId(up.ContainingType.Name) : obj) + ".get_" + SafeId(nm) + "()";
         if (ownerName == "System.Text.StringBuilder" && nm == "Length") return obj + ".length()";
         if (ownerName == "System.Exception" && nm == "Message") return obj + ".getMessage()";
+        if (ownerName == "System.Text.Encoding" && nm == "UTF8") return "CsRuntime.CsEncoding.UTF8";
+        if (ownerName == "System.Text.Encoding" && nm == "ASCII") return "CsRuntime.CsEncoding.ASCII";
+        if (ownerName == "System.Text.Encoding" && nm == "Latin1") return "CsRuntime.CsEncoding.LATIN1";
+        if (ownerName == "System.Guid" && nm == "Empty") return "CsRuntime.CsGuid.EMPTY";
+        if (ownerName == "System.Text.RegularExpressions.Capture" && new[] { "Value", "Index", "Length" }.Contains(nm)) return obj + ".get_" + nm + "()";
+        if (ownerName == "System.Text.RegularExpressions.Group" && nm == "Value") return obj + ".get_Value()";
+        if (ownerName == "System.Text.RegularExpressions.Group" && nm == "Length") return obj + ".get_Length()";
+        if (ownerName == "System.Text.RegularExpressions.Group" && (nm == "Success" || nm == "Index")) return obj + ".get_" + nm + "()";
+        if (ownerName == "System.Text.RegularExpressions.Match" && new[] { "Success", "Value", "Index", "Length" }.Contains(nm)) return obj + ".get_" + nm + "()";
+        if (ownerName == "System.Linq.IGrouping" || ownerName.StartsWith("System.Linq.IGrouping<")) { if (nm == "Key") return obj + ".get_Key()"; }
+        if (ownerName == "System.DateTime" && new[] { "Year", "Month", "Day", "Hour", "Minute", "Second" }.Contains(nm)) return obj + ".get_" + nm + "()";
+        if (ownerName == "System.TimeSpan" && new[] { "TotalSeconds", "TotalMilliseconds", "TotalMinutes", "TotalHours", "TotalDays", "Days", "Hours", "Minutes", "Seconds" }.Contains(nm)) return obj + ".get_" + nm + "()";
         if (owner != null && !_userTypes.Contains(owner) && (sym is IPropertySymbol || sym is IFieldSymbol))
         {
             var trapKey = ownerName + "#" + nm;
@@ -814,6 +858,9 @@ static class CSharpJavaTranslator
         if (ty?.SpecialType == SpecialType.System_String) return obj + ".charAt(" + idx + ")";
         if (ty != null && ty.ToDisplayString().StartsWith("System.Collections.Generic.List<")) return obj + ".get(" + idx + ")";
         if (ty != null && ty.ToDisplayString().StartsWith("System.Collections.Generic.Dictionary<")) return "CsRuntime.dictGet(" + obj + ", " + idx + ")";
+        if (ty != null && ty.ToDisplayString().StartsWith("System.Collections.Generic.SortedDictionary<")) return "CsRuntime.dictGet(" + obj + ", " + idx + ")";
+        if (ea.Expression is MemberAccessExpressionSyntax gma && gma.Name.Identifier.Text == "Groups")
+            return EmitExpr(gma.Expression) + ".groupAt(" + idx + ")";
         return obj + "[" + idx + "]";
     }
 
@@ -840,9 +887,11 @@ static class CSharpJavaTranslator
                 var linqName = char.ToLowerInvariant(sym.Name[0]) + sym.Name.Substring(1);
                 var allArgs = new List<string> { recv };
                 allArgs.AddRange(args);
-                if (new[] { "where", "select", "orderBy", "orderByDescending", "distinct", "take", "skip",
-                    "toList", "count", "any", "all", "first", "firstOrDefault", "last", "aggregate",
-                    "sum", "min", "max", "reverse" }.Contains(linqName))
+                if (new[] { "where", "select", "selectMany", "groupBy", "toDictionary", "zip", "concat",
+                    "union", "intersect", "except", "orderBy", "orderByDescending", "distinct", "take", "skip",
+                    "takeWhile", "skipWhile", "toList", "count", "any", "all", "first", "firstOrDefault",
+                    "last", "lastOrDefault", "single", "singleOrDefault", "elementAt", "average",
+                    "aggregate", "sum", "min", "max", "reverse" }.Contains(linqName))
                 {
                     return "CsRuntime.CsLinq." + linqName + "(" + string.Join(", ", allArgs) + ")";
                 }
@@ -930,6 +979,67 @@ static class CSharpJavaTranslator
         if (mn == "ToString" && args.Count == 0 && recvExpr != null) return "CsRuntime.str(" + recvExpr + ")";
         if (mn == "Equals" && args.Count == 1 && recvExpr != null) return "Objects.equals(" + recvExpr + ", " + args[0] + ")";
         if (owner == "System.Linq.Enumerable" && mn == "Range") return "CsRuntime.CsLinq.range(" + string.Join(", ", args) + ")";
+        if (owner == "System.Linq.Enumerable" && mn == "Repeat") return "CsRuntime.CsLinq.repeat(" + string.Join(", ", args) + ")";
+        if (owner == "System.Text.RegularExpressions.Regex")
+        {
+            var rm = char.ToLowerInvariant(mn[0]) + mn.Substring(1);
+            if (new[] { "isMatch", "match", "matches", "replace", "split" }.Contains(rm))
+                return "CsRuntime.CsRegex." + rm + "(" + string.Join(", ", args) + ")";
+        }
+        if (owner == "System.Convert")
+        {
+            var cm = char.ToLowerInvariant(mn[0]) + mn.Substring(1);
+            if (new[] { "toBase64String", "fromBase64String", "toInt32", "toInt64", "toDouble", "toBoolean", "toString" }.Contains(cm))
+                return "CsRuntime.CsConvert." + cm + "(" + string.Join(", ", args) + ")";
+        }
+        if (owner == "System.Text.Encoding" && (mn == "GetBytes" || mn == "GetString"))
+            return recvExpr + "." + (mn == "GetBytes" ? "getBytes" : "getString") + "(" + string.Join(", ", args) + ")";
+        if (owner == "System.BitConverter")
+        {
+            var bm = char.ToLowerInvariant(mn[0]) + mn.Substring(1);
+            if (new[] { "getBytes", "toInt32", "toInt64", "toString" }.Contains(bm))
+                return "CsRuntime.CsBitConverter." + bm + "(" + string.Join(", ", args) + ")";
+        }
+        if (owner == "System.DateTime")
+        {
+            if (mn == "Parse") return "CsRuntime.CsDateTime.parse(" + args[0] + ")";
+            var dm = char.ToLowerInvariant(mn[0]) + mn.Substring(1);
+            if (new[] { "addDays", "addHours", "addMinutes", "addSeconds", "add", "subtract" }.Contains(dm))
+                return recvExpr + "." + dm + "(" + string.Join(", ", args) + ")";
+            if (mn == "ToString" && args.Count == 1) return recvExpr + ".toString(" + args[0] + ")";
+        }
+        if (owner == "System.TimeSpan")
+        {
+            var tm = char.ToLowerInvariant(mn[0]) + mn.Substring(1);
+            if (sym.IsStatic && new[] { "fromSeconds", "fromMilliseconds", "fromMinutes", "fromHours", "fromDays" }.Contains(tm))
+                return "CsRuntime.CsTimeSpan." + tm + "(" + string.Join(", ", args) + ")";
+            if (!sym.IsStatic && (tm == "add" || tm == "subtract"))
+                return recvExpr + "." + tm + "(" + string.Join(", ", args) + ")";
+        }
+        if (owner == "System.Guid")
+        {
+            if (mn == "Parse") return "CsRuntime.CsGuid.parse(" + args[0] + ")";
+            if (mn == "NewGuid") return "CsRuntime.CsGuid.newGuid()";
+        }
+        if (owner == "System.IO.Path")
+        {
+            var pm = char.ToLowerInvariant(mn[0]) + mn.Substring(1);
+            if (new[] { "combine", "getFileName", "getFileNameWithoutExtension", "getExtension", "getDirectoryName", "hasExtension" }.Contains(pm))
+                return "CsRuntime.CsPath." + pm + "(" + string.Join(", ", args) + ")";
+        }
+        if (owner == "System.Numerics.BigInteger")
+        {
+            if (mn == "Parse") return "CsRuntime.CsBigInt.parse(" + args[0] + ")";
+            if (mn == "Pow") return "CsRuntime.CsBigInt.pow(" + string.Join(", ", args) + ")";
+            if (mn == "Abs") return "CsRuntime.CsBigInt.abs(" + args[0] + ")";
+            if (mn == "GreatestCommonDivisor") return "CsRuntime.CsBigInt.gcd(" + string.Join(", ", args) + ")";
+        }
+        if (owner.StartsWith("System.Collections.Generic.SortedDictionary<"))
+        {
+            if (mn == "Add") return "CsRuntime.dictAdd(" + recvExpr + ", " + args[0] + ", " + args[1] + ")";
+            if (mn == "ContainsKey") return recvExpr + ".containsKey(" + args[0] + ")";
+            if (mn == "Remove") return recvExpr + ".remove(" + args[0] + ")";
+        }
         if (owner.StartsWith("System.Collections.Generic.List<"))
         {
             if (mn == "Add") return recvExpr + ".add(" + args[0] + ")";
@@ -984,6 +1094,8 @@ static class CSharpJavaTranslator
         string ctor;
         if (full == "System.Collections.Generic.List<T>") ctor = "new ArrayList<>(" + args + ")";
         else if (full == "System.Collections.Generic.Dictionary<TKey, TValue>") ctor = "new LinkedHashMap<>(" + args + ")";
+        else if (full == "System.Collections.Generic.SortedDictionary<TKey, TValue>") ctor = "new TreeMap<>(" + args + ")";
+        else if (full == "System.Collections.Generic.SortedSet<T>") ctor = "new TreeSet<>(" + args + ")";
         else if (full == "System.Collections.Generic.HashSet<T>") ctor = "new LinkedHashSet<>(" + args + ")";
         else if (full == "System.Collections.Generic.Queue<T>") ctor = "new ArrayDeque<>(" + args + ")";
         else if (full == "System.Collections.Generic.Stack<T>") ctor = "new ArrayDeque<>(" + args + ")";

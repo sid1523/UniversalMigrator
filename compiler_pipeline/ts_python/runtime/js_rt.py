@@ -2,11 +2,19 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import datetime
 import functools
+import hashlib
+import hmac
 import json
 import math
+import posixpath
 import re
+import struct
 import sys
+import unicodedata
+import urllib.parse
 from typing import Any, Callable
 
 TRAP_EXIT_CODE = 70
@@ -557,6 +565,45 @@ class JSArray(list):
             self.append(UNDEFINED)
         super().__setitem__(idx, val)
 
+    # ES2022 Array methods
+    def at(self, idx: int) -> Any:
+        i = int(idx)
+        n = len(self)
+        if i < 0:
+            i += n
+        return list.__getitem__(self, i) if 0 <= i < n else UNDEFINED
+
+    def findLast(self, fn: Callable) -> Any:
+        for i in range(len(self) - 1, -1, -1):
+            if js_truthy(_call_cb(fn, self[i], i, self)):
+                return self[i]
+        return UNDEFINED
+
+    def findLastIndex(self, fn: Callable) -> int:
+        for i in range(len(self) - 1, -1, -1):
+            if js_truthy(_call_cb(fn, self[i], i, self)):
+                return i
+        return -1
+
+    def toSorted(self, cmp: Callable | None = None) -> "JSArray":
+        return JSArray(self).sort(cmp)
+
+    def toReversed(self) -> "JSArray":
+        return JSArray(reversed(self))
+
+    def reduceRight(self, fn: Callable, init: Any = UNDEFINED) -> Any:
+        if init is UNDEFINED:
+            if not self:
+                raise JSTypeError("Reduce of empty array with no initial value")
+            acc = self[-1]
+            start = len(self) - 2
+        else:
+            acc = init
+            start = len(self) - 1
+        for i in range(start, -1, -1):
+            acc = _call_cb(fn, acc, self[i], i, self)
+        return acc
+
 
 class JSMap:
     def __init__(self, entries=()):
@@ -910,3 +957,434 @@ class JSArrayStatic:
     def from_(x: Any, map_fn: Callable | None = None) -> JSArray:
         arr = JSArray(list(x)) if not isinstance(x, dict) else JSArray([UNDEFINED] * int(x.get("length", 0)))
         return arr.map(map_fn) if map_fn is not None else arr
+
+
+# ---- ES2022 String & Number helpers -------------------------------------------------------
+
+def js_str_at(s: str, idx: int) -> Any:
+    text = js_str(s)
+    i = int(idx)
+    if i < 0:
+        i += len(text)
+    return text[i] if 0 <= i < len(text) else UNDEFINED
+
+
+def js_str_code_point_at(s: str, idx: int) -> Any:
+    text = js_str(s)
+    i = int(idx)
+    return ord(text[i]) if 0 <= i < len(text) else UNDEFINED
+
+
+def js_str_from_char_code(*codes: Any) -> str:
+    return "".join(chr(js_i32(c) & 0xFFFF) for c in codes)
+
+
+def js_str_from_code_point(*codes: Any) -> str:
+    return "".join(chr(int(c)) for c in codes)
+
+
+def js_str_normalize(s: str, form: str = "NFC") -> str:
+    return unicodedata.normalize(js_str(form), js_str(s))
+
+
+def js_str_locale_compare(a: str, b: str) -> int:
+    sa, sb = js_str(a), js_str(b)
+    return -1 if sa < sb else (1 if sa > sb else 0)
+
+
+def js_num_to_radix(n: Any, radix: Any = 10) -> str:
+    r = 10 if (radix is UNDEFINED or radix is None) else int(radix)
+    if r == 10:
+        return js_num_str(js_num(n))
+    iv = int(math.trunc(js_num(n)))
+    neg = iv < 0
+    iv = abs(iv)
+    digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    if iv == 0:
+        return "0"
+    out = []
+    while iv:
+        out.append(digits[iv % r])
+        iv //= r
+    return ("-" if neg else "") + "".join(reversed(out))
+
+
+def js_num_to_precision(n: Any, prec: Any = UNDEFINED) -> str:
+    xf = js_num(n)
+    if prec is UNDEFINED:
+        return js_num_str(xf)
+    p = int(prec)
+    if math.isnan(xf):
+        return "NaN"
+    if math.isinf(xf):
+        return "-Infinity" if xf < 0 else "Infinity"
+    return f"{xf:.{p}g}"
+
+
+def js_num_to_exponential(n: Any, digits: Any = UNDEFINED) -> str:
+    xf = js_num(n)
+    if math.isnan(xf):
+        return "NaN"
+    if math.isinf(xf):
+        return "-Infinity" if xf < 0 else "Infinity"
+    if digits is UNDEFINED:
+        s = repr(xf)
+        if "e" not in s:
+            s = f"{xf:.6e}"
+    else:
+        s = f"{xf:.{int(digits)}e}"
+    # Normalize e+05 -> e+5, e-05 -> e-5
+    m = re.match(r"^([^e]+)e([+-])0*(\d+)$", s)
+    return f"{m.group(1)}e{m.group(2)}{m.group(3)}" if m else s
+
+
+# ---- JSDate -------------------------------------------------------------------------------
+
+class JSDate:
+    def __init__(self, *args: Any):
+        if len(args) == 0:
+            self._ms = int(datetime.datetime.now(datetime.timezone.utc).timestamp() * 1000)
+        elif len(args) == 1:
+            v = args[0]
+            if isinstance(v, (int, float)):
+                self._ms = int(v)
+            else:
+                s = js_str(v).replace("Z", "+00:00")
+                dt = datetime.datetime.fromisoformat(s)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=datetime.timezone.utc)
+                self._ms = int(round(dt.timestamp() * 1000))
+        else:
+            y = int(args[0])
+            mo = int(args[1]) + 1
+            d = int(args[2]) if len(args) > 2 else 1
+            h = int(args[3]) if len(args) > 3 else 0
+            mi = int(args[4]) if len(args) > 4 else 0
+            se = int(args[5]) if len(args) > 5 else 0
+            ms = int(args[6]) if len(args) > 6 else 0
+            dt = datetime.datetime(y, mo, d, h, mi, se, ms * 1000, tzinfo=datetime.timezone.utc)
+            self._ms = int(round(dt.timestamp() * 1000))
+
+    @staticmethod
+    def UTC(*args: Any) -> int:
+        return JSDate(*args).getTime()
+
+    def _dt(self) -> datetime.datetime:
+        return datetime.datetime.fromtimestamp(self._ms / 1000.0, tz=datetime.timezone.utc)
+
+    def getTime(self) -> int:
+        return self._ms
+
+    def getUTCFullYear(self) -> int:
+        return self._dt().year
+
+    def getUTCMonth(self) -> int:
+        return self._dt().month - 1
+
+    def getUTCDate(self) -> int:
+        return self._dt().day
+
+    def getUTCHours(self) -> int:
+        return self._dt().hour
+
+    def getUTCMinutes(self) -> int:
+        return self._dt().minute
+
+    def getUTCSeconds(self) -> int:
+        return self._dt().second
+
+    def getUTCMilliseconds(self) -> int:
+        return self._ms % 1000
+
+    def toISOString(self) -> str:
+        dt = self._dt()
+        return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{self._ms % 1000:03d}Z"
+
+    def toString(self) -> str:
+        return self.toISOString()
+
+
+# ---- URL & URLSearchParams ----------------------------------------------------------------
+
+class JSURLSearchParams:
+    def __init__(self, init: Any = ""):
+        self._pairs: list[list[str]] = []
+        if isinstance(init, str):
+            raw = init[1:] if init.startswith("?") else init
+            if raw:
+                for k, v in urllib.parse.parse_qsl(raw, keep_blank_values=True):
+                    self._pairs.append([k, v])
+        elif isinstance(init, dict):
+            for k, v in init.items():
+                self._pairs.append([js_str(k), js_str(v)])
+
+    def get(self, key: str) -> Any:
+        for k, v in self._pairs:
+            if k == key:
+                return v
+        return None
+
+    def getAll(self, key: str) -> JSArray:
+        return JSArray([v for k, v in self._pairs if k == key])
+
+    def has(self, key: str) -> bool:
+        return any(k == key for k, _ in self._pairs)
+
+    def set(self, key: str, val: Any) -> None:
+        sv = js_str(val)
+        replaced = False
+        new_pairs = []
+        for k, v in self._pairs:
+            if k == key:
+                if not replaced:
+                    new_pairs.append([key, sv])
+                    replaced = True
+            else:
+                new_pairs.append([k, v])
+        if not replaced:
+            new_pairs.append([key, sv])
+        self._pairs = new_pairs
+
+    def append(self, key: str, val: Any) -> None:
+        self._pairs.append([key, js_str(val)])
+
+    def delete(self, key: str) -> None:
+        self._pairs = [[k, v] for k, v in self._pairs if k != key]
+
+    def sort(self) -> None:
+        self._pairs.sort(key=lambda pair: pair[0])
+
+    def keys(self) -> JSArray:
+        return JSArray([k for k, _ in self._pairs])
+
+    def values(self) -> JSArray:
+        return JSArray([v for _, v in self._pairs])
+
+    def entries(self) -> JSArray:
+        return JSArray([JSArray([k, v]) for k, v in self._pairs])
+
+    def toString(self) -> str:
+        return urllib.parse.urlencode([(k, v) for k, v in self._pairs], quote_via=urllib.parse.quote_plus)
+
+
+class JSURL:
+    def __init__(self, url: str, base: Any = UNDEFINED):
+        full = urllib.parse.urljoin(js_str(base), js_str(url)) if (base is not UNDEFINED and base is not None) else js_str(url)
+        p = urllib.parse.urlsplit(full)
+        self.protocol = (p.scheme + ":") if p.scheme else ""
+        self.hostname = p.hostname or ""
+        self.port = "" if p.port is None else str(p.port)
+        self.host = f"{self.hostname}:{self.port}" if self.port else self.hostname
+        self.pathname = p.path or "/"
+        self.search = f"?{p.query}" if p.query else ""
+        self.hash = f"#{p.fragment}" if p.fragment else ""
+        self.origin = f"{self.protocol}//{self.host}" if (self.protocol and self.host) else "null"
+        self.searchParams = JSURLSearchParams(p.query)
+
+    @property
+    def href(self) -> str:
+        q = self.searchParams.toString()
+        search = f"?{q}" if q else ""
+        return f"{self.protocol}//{self.host}{self.pathname}{search}{self.hash}"
+
+    def toString(self) -> str:
+        return self.href
+
+
+# ---- Buffer, Uint8Array, TextEncoder, TextDecoder -----------------------------------------
+
+def _buf_enc(enc: str | None) -> str:
+    if not enc:
+        return "utf-8"
+    low = enc.lower().replace("-", "")
+    if low in ("utf8",):
+        return "utf-8"
+    if low in ("ascii",):
+        return "ascii"
+    if low in ("latin1", "binary"):
+        return "latin-1"
+    if low in ("utf16le", "ucs2"):
+        return "utf-16-le"
+    return enc
+
+
+class JSBuffer(bytearray):
+    def __init__(self, data=b""):
+        if isinstance(data, int):
+            super().__init__(max(0, data))
+        else:
+            super().__init__(data)
+
+    @property
+    def length(self) -> int:
+        return len(self)
+
+    @staticmethod
+    def from_(data: Any, encoding: Any = "utf8") -> "JSBuffer":
+        if isinstance(data, str):
+            enc = "utf8" if encoding is UNDEFINED else js_str(encoding)
+            low = enc.lower().replace("-", "")
+            if low == "hex":
+                return JSBuffer(bytes.fromhex(data))
+            if low == "base64":
+                return JSBuffer(base64.b64decode(data))
+            if low == "base64url":
+                pad = (-len(data)) % 4
+                return JSBuffer(base64.urlsafe_b64decode(data + ("=" * pad)))
+            return JSBuffer(data.encode(_buf_enc(enc)))
+        if isinstance(data, (bytes, bytearray, list)):
+            return JSBuffer(bytes((int(b) & 0xFF) for b in data))
+        raise JSTypeError(f"Unsupported Buffer.from input: {type(data)}")
+
+    @staticmethod
+    def alloc(size: int, fill: Any = 0) -> "JSBuffer":
+        n = max(0, int(size))
+        f = 0 if fill is UNDEFINED else (int(fill) & 0xFF)
+        return JSBuffer(bytes([f]) * n)
+
+    @staticmethod
+    def concat(items: Any) -> "JSBuffer":
+        out = bytearray()
+        for item in items:
+            out.extend(item)
+        return JSBuffer(out)
+
+    @staticmethod
+    def byteLength(s: str, encoding: Any = "utf8") -> int:
+        return len(JSBuffer.from_(js_str(s), encoding))
+
+    def toString(self, encoding: Any = "utf8", start: int = 0, end: Any = UNDEFINED) -> str:
+        s = int(start)
+        e = len(self) if end is UNDEFINED else int(end)
+        chunk = bytes(self[s:e])
+        enc = "utf8" if encoding is UNDEFINED else js_str(encoding)
+        low = enc.lower().replace("-", "")
+        if low == "hex":
+            return chunk.hex()
+        if low == "base64":
+            return base64.b64encode(chunk).decode("ascii")
+        if low == "base64url":
+            return base64.urlsafe_b64encode(chunk).decode("ascii").rstrip("=")
+        return chunk.decode(_buf_enc(enc), errors="replace")
+
+    def slice(self, start: int = 0, end: Any = UNDEFINED) -> "JSBuffer":
+        e = len(self) if end is UNDEFINED else int(end)
+        return JSBuffer(bytes(self[int(start):e]))
+
+    def subarray(self, start: int = 0, end: Any = UNDEFINED) -> "JSBuffer":
+        return self.slice(start, end)
+
+    def readUInt32BE(self, offset: int = 0) -> int:
+        return struct.unpack_from(">I", self, int(offset))[0]
+
+    def readInt32BE(self, offset: int = 0) -> int:
+        return struct.unpack_from(">i", self, int(offset))[0]
+
+    def readUInt16BE(self, offset: int = 0) -> int:
+        return struct.unpack_from(">H", self, int(offset))[0]
+
+    def readUInt32LE(self, offset: int = 0) -> int:
+        return struct.unpack_from("<I", self, int(offset))[0]
+
+    def writeUInt32BE(self, value: int, offset: int = 0) -> int:
+        struct.pack_into(">I", self, int(offset), int(value) & 0xFFFFFFFF)
+        return int(offset) + 4
+
+    def equals(self, other: Any) -> bool:
+        return bytes(self) == bytes(other)
+
+
+class JSTextEncoder:
+    def encode(self, text: str = "") -> JSBuffer:
+        return JSBuffer(js_str(text).encode("utf-8"))
+
+
+class JSTextDecoder:
+    def __init__(self, label: Any = "utf-8"):
+        self._enc = _buf_enc("utf-8" if label is UNDEFINED else js_str(label))
+
+    def decode(self, data: Any = b"") -> str:
+        return bytes(data).decode(self._enc, errors="replace")
+
+
+# ---- Node.js crypto & path ----------------------------------------------------------------
+
+class _JSHash:
+    def __init__(self, alg: str, key: bytes | None = None):
+        low = alg.lower().replace("-", "")
+        if low not in ("md5", "sha1", "sha256", "sha512"):
+            _trap(f"node:crypto.hash#{alg}")
+        self._hmac = hmac.new(key, digestmod=low) if key is not None else None
+        self._h = None if self._hmac is not None else hashlib.new(low)
+
+    def update(self, data: Any, encoding: Any = "utf8") -> "_JSHash":
+        raw = JSBuffer.from_(data, encoding) if isinstance(data, str) else bytes(data)
+        if self._hmac is not None:
+            self._hmac.update(raw)
+        else:
+            self._h.update(raw)
+        return self
+
+    def digest(self, encoding: Any = UNDEFINED) -> Any:
+        raw = self._hmac.digest() if self._hmac is not None else self._h.digest()
+        buf = JSBuffer(raw)
+        return buf if (encoding is UNDEFINED or encoding is None) else buf.toString(encoding)
+
+
+class JSNodeCrypto:
+    @staticmethod
+    def createHash(alg: str) -> _JSHash:
+        return _JSHash(js_str(alg))
+
+    @staticmethod
+    def createHmac(alg: str, key: Any) -> _JSHash:
+        raw_key = JSBuffer.from_(key, "utf8") if isinstance(key, str) else bytes(key)
+        return _JSHash(js_str(alg), raw_key)
+
+
+class JSNodePathPosix:
+    @staticmethod
+    def join(*parts: Any) -> str:
+        return posixpath.normpath("/".join(js_str(p) for p in parts if js_str(p)))
+
+    @staticmethod
+    def dirname(p: str) -> str:
+        res = posixpath.dirname(js_str(p))
+        return res if res else "."
+
+    @staticmethod
+    def basename(p: str, ext: Any = UNDEFINED) -> str:
+        b = posixpath.basename(js_str(p).rstrip("/"))
+        if ext is not UNDEFINED and ext and b.endswith(js_str(ext)):
+            b = b[:-len(js_str(ext))]
+        return b
+
+    @staticmethod
+    def extname(p: str) -> str:
+        b = posixpath.basename(js_str(p))
+        if b in ("", ".", ".."):
+            return ""
+        root, ext = posixpath.splitext(b)
+        return ext if root else ""
+
+    @staticmethod
+    def normalize(p: str) -> str:
+        return posixpath.normpath(js_str(p))
+
+    @staticmethod
+    def isAbsolute(p: str) -> bool:
+        return posixpath.isabs(js_str(p))
+
+    @staticmethod
+    def resolve(*parts: Any) -> str:
+        cur = ""
+        for p in parts:
+            s = js_str(p)
+            if not s:
+                continue
+            cur = s if s.startswith("/") else (f"{cur}/{s}" if cur else s)
+        return posixpath.normpath(cur if cur.startswith("/") else "/" + cur)
+
+
+class JSNodePath(JSNodePathPosix):
+    posix = JSNodePathPosix

@@ -240,6 +240,96 @@ class JavaPythonRouteTests(unittest.TestCase):
             self.assertEqual(proc.returncode, TRAP_EXIT_CODE)
             self.assertIn("TRAP:", proc.stderr)
 
+    def test_streams_and_collectors(self):
+        self._diff(
+            {
+                "StreamApp.java": """
+                import java.util.*;
+                import java.util.stream.*;
+                public class StreamApp {
+                    public static void main(String[] args) {
+                        List<Integer> nums = List.of(5, 1, 4, 2, 3, 2);
+                        String evens = nums.stream().filter(x -> x % 2 == 0).distinct().sorted().map(x -> String.valueOf(x * 10)).collect(Collectors.joining(","));
+                        System.out.println(evens);
+                        System.out.println(IntStream.rangeClosed(1, 10).sum());
+                        System.out.println(nums.stream().anyMatch(x -> x == 4));
+                        System.out.println(nums.stream().allMatch(x -> x > 0));
+                        System.out.println(nums.stream().reduce(0, (a, b) -> a + b));
+                    }
+                }
+                """,
+            },
+            main="StreamApp",
+        )
+
+    def test_bytebuffer_data_streams_crypto_base64_zip(self):
+        self._diff(
+            {
+                "IoCryptoApp.java": """
+                import java.io.*;
+                import java.nio.*;
+                import java.nio.charset.StandardCharsets;
+                import java.security.MessageDigest;
+                import java.util.Base64;
+                import java.util.zip.CRC32;
+                import java.util.zip.Adler32;
+                public class IoCryptoApp {
+                    public static void main(String[] args) throws Exception {
+                        ByteBuffer bb = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN);
+                        bb.putInt(0x12345678).putShort((short) 42).putLong(9876543210L);
+                        bb.flip();
+                        System.out.println(bb.getInt() + ":" + bb.getShort() + ":" + bb.getLong());
+
+                        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                        DataOutputStream dos = new DataOutputStream(baos);
+                        dos.writeInt(777);
+                        dos.writeUTF("hello");
+                        DataInputStream dis = new DataInputStream(new ByteArrayInputStream(baos.toByteArray()));
+                        System.out.println(dis.readInt() + ":" + dis.readUTF());
+
+                        byte[] raw = "universal-migrator".getBytes(StandardCharsets.UTF_8);
+                        MessageDigest md = MessageDigest.getInstance("SHA-256");
+                        byte[] digest = md.digest(raw);
+                        System.out.println(Base64.getEncoder().encodeToString(digest));
+                        System.out.println(Base64.getUrlEncoder().withoutPadding().encodeToString(raw));
+
+                        CRC32 crc = new CRC32();
+                        crc.update(raw);
+                        Adler32 ad = new Adler32();
+                        ad.update(raw);
+                        System.out.println(crc.getValue() + ":" + ad.getValue());
+                    }
+                }
+                """,
+            },
+            main="IoCryptoApp",
+        )
+
+    def test_java_time_and_bigdecimal(self):
+        self._diff(
+            {
+                "TimeDecApp.java": """
+                import java.time.*;
+                import java.math.*;
+                public class TimeDecApp {
+                    public static void main(String[] args) {
+                        LocalDate d = LocalDate.of(2026, 12, 26).plusDays(10);
+                        System.out.println(d.toString() + ":" + d.getYear());
+                        Instant a = Instant.ofEpochSecond(1700000000L);
+                        Instant b = a.plusSeconds(90).plusMillis(500);
+                        System.out.println(b.toString());
+                        System.out.println(Duration.between(a, b).toMillis());
+                        BigDecimal x = new BigDecimal("2.55");
+                        System.out.println(x.setScale(1, RoundingMode.HALF_UP).toPlainString());
+                        System.out.println(x.setScale(1, RoundingMode.HALF_EVEN).toPlainString());
+                        System.out.println(new BigDecimal("1.1").add(new BigDecimal("2.2")).toPlainString());
+                    }
+                }
+                """,
+            },
+            main="TimeDecApp",
+        )
+
     def test_source_error_refused(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

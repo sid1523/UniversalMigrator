@@ -168,6 +168,68 @@ class TsPythonRouteTests(unittest.TestCase):
             self.assertEqual(proc.returncode, TRAP_EXIT_CODE)
             self.assertIn("TRAP:", proc.stderr)
 
+    def test_date_url_and_search_params(self):
+        self._diff(
+            {
+                "date_url.ts": """
+                const d = new Date(Date.UTC(2026, 11, 26, 14, 30, 5, 42));
+                console.log(d.toISOString());
+                console.log(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCMilliseconds());
+                const u = new URL("https://example.com:8080/a/b?x=1&y=2#frag");
+                console.log(u.protocol, u.hostname, u.port, u.pathname, u.hash);
+                u.searchParams.set("x", "99");
+                u.searchParams.append("z", "hi there");
+                console.log(u.searchParams.get("x"), u.searchParams.has("y"));
+                console.log(u.searchParams.toString());
+                """,
+            },
+            entry="date_url.ts",
+        )
+
+    def test_buffer_text_codec_crypto_and_path(self):
+        self._diff(
+            {
+                "node_std.mjs": """
+                import crypto from "node:crypto";
+                import path from "node:path";
+                const enc = new TextEncoder();
+                const dec = new TextDecoder();
+                const raw = enc.encode("hello-umig");
+                console.log(raw.length, dec.decode(raw));
+                const buf = Buffer.from("hello-umig", "utf8");
+                console.log(buf.toString("hex"));
+                console.log(buf.toString("base64"));
+                console.log(Buffer.byteLength("hello-umig", "utf8"));
+                const h = crypto.createHash("sha256").update("universal-migrator").digest("hex");
+                console.log(h);
+                const mac = crypto.createHmac("sha256", "secret").update("msg").digest("base64");
+                console.log(mac);
+                console.log(path.posix.join("/a/b", "c/../d.ts"));
+                console.log(path.posix.dirname("/a/b/c.ts"), path.posix.basename("/a/b/c.ts", ".ts"), path.posix.extname("/a/b/c.ts"));
+                """,
+            },
+            entry="node_std.mjs",
+        )
+
+    def test_es2022_array_string_number_helpers(self):
+        self._diff(
+            {
+                "es2022.ts": """
+                const arr: number[] = [3, 1, 4, 1, 5];
+                console.log(arr.at(-1), arr.at(-2));
+                console.log(arr.findLast(x => x < 4));
+                console.log(arr.findLastIndex(x => x === 1));
+                console.log(arr.toSorted((a, b) => a - b).join(","));
+                console.log(arr.toReversed().join(","));
+                console.log(arr.reduceRight((a, b) => a + b, 0));
+                console.log(String.fromCharCode(65, 66, 67));
+                const n: number = 255;
+                console.log(n.toString(16), (3.14159).toPrecision(3));
+                """,
+            },
+            entry="es2022.ts",
+        )
+
     def test_source_error_refused(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

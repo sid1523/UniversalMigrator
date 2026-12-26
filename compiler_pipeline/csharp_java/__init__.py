@@ -116,7 +116,7 @@ def _compile_java_outputs(jdk_home: Path, java_dir: Path, java_files: list[str],
 
 def _compile_csharp_baseline(csc_exe: str, cs_files: list[Path], out_dir: Path, timeout: int) -> Path:
     exe = out_dir / "original.exe"
-    cmd = [csc_exe, "-nologo", "-langversion:latest", "-platform:x64", f"-out:{exe}", *map(str, cs_files)]
+    cmd = [csc_exe, "-nologo", "-langversion:latest", "-platform:x64", "-r:System.Numerics.dll", f"-out:{exe}", *map(str, cs_files)]
     done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
     if done.returncode:
         raise RouteError("csc compilation of original C# failed", [(done.stderr or done.stdout)[-4000:]])
