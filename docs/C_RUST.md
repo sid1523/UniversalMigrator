@@ -19,10 +19,14 @@ umig c-rust examples/c_rust --c-abi --out out
 
 # Generate and differentially compare seeded C kernels
 umig c-rust --random 0:50 --trusted --out out
+
+# Use Clang JSON AST frontend (auto-selected when clang is on PATH) and optional compile_commands.json
+umig c-rust src/ --frontend clang --compile-commands build/compile_commands.json --out out
 ```
 
 Requirements:
 - Python extra: `python -m pip install '.[c-rust]'` (`pycparser>=3`).
+- Optional Clang frontend (`--frontend auto|clang|pycparser`): uses `clang -std=c11 -fsigned-char -fsyntax-only -Xclang -ast-dump=json` when installed (`compile_commands.json` extracts `-I` and `-D` flags per translation unit), falling back to `pycparser` under `auto`. `report.json` records `"frontend": "clang" | "pycparser"`.
 - Rust toolchain: `rustc` (and `cargo` to run `cargo test`). On Windows, `umig` automatically discovers Visual Studio's MSVC `link.exe` and Windows Kits `LIB` paths if they are not already on `PATH` (override with `UMIG_MSVC_LINK`).
 - C compiler for `--compare` / `--tests`: `gcc` or `clang` (compiled with `-std=c11 -fsigned-char -Werror=implicit-function-declaration`).
 

@@ -15,6 +15,17 @@ The target remains lossless source -> HIR -> MIR -> LIR -> target lowering -> ve
 
 `compiler_pipeline/java_csharp/` is a separate closed-world translator written against javac's own tree and symbols. It does not use LIR: it keeps classes, dispatch and exceptions as they are, because C# has them too. `Translator.java` drives it, `World.java` decides what is reachable, `Emitter.java` writes C#, and `runtime/` holds the hand-written bottom layer. See [docs/JAVA_CSHARP.md](docs/JAVA_CSHARP.md).
 
+## Compiler-backed route framework
+
+`compiler_pipeline/routes/` formalizes the `java-csharp` contract for all real-compiler routes (`CompilerRoute` registry, `RouteError`, exit-70 traps, honest `proof: false` reports, atomic `publish_outputs`, shared JDK 17 discovery/helper caching that always uses `<jdk_home>/bin/java`, and zero-waste loaders for `validation/probes/cases/` and `validation/library_mappings/`):
+
+- `compiler_pipeline/java_python/` — `javac 17` attributed AST → Python 3.12+ (`java_rt.py`, schema `java-python-v1`). See [docs/JAVA_PYTHON.md](docs/JAVA_PYTHON.md).
+- `compiler_pipeline/ts_python/` — TypeScript `ts.createProgram` + `TypeChecker` → Python 3.12+ (`js_rt.py`, schema `ts-python-v1`). See [docs/TS_PYTHON.md](docs/TS_PYTHON.md).
+- `compiler_pipeline/csharp_java/` — Roslyn `CSharpCompilation` + `SemanticModel` (via Visual Studio `csc.exe`) → Java 17 (`CsRuntime.java`, schema `csharp-java-v1`). See [docs/CSHARP_JAVA.md](docs/CSHARP_JAVA.md).
+- `compiler_pipeline/c_rust/clang_frontend.py` — optional Clang JSON AST → `pycparser.c_ast` frontend with `compile_commands.json` support (`--frontend auto|clang|pycparser`). See [docs/C_RUST.md](docs/C_RUST.md).
+
+`universal_migrator/uir/` remains frozen as the experimental small-snippet tier.
+
 ## Universal engine gate
 
 `universal_migrator/uir/closed.py` runs after type inference and before every emitter. A frontend that meets something it cannot represent leaves a marker; the gate rejects any module that still contains one, or that uses a name, function, type or method nobody defined.

@@ -16,7 +16,17 @@ Apache Commons Codec 1.17.1 migrates with its own test suite: 971 of 973 results
 
 ## C to Safe Rust
 
-`umig c-rust` translates supported C11 libraries and programs into standalone Cargo projects whose core crate enforces `#![forbid(unsafe_code)]` and `-C overflow-checks=yes`. It supports typed scalar and struct slices, `struct`/`enum`/`typedef`, scoped `malloc`/`calloc`/`free` (`Vec<T>`), recursion, safe `<string.h>`/`<ctype.h>`/`<math.h>`/`<stdlib.h>`/`<stdio.h>` helpers, and an opt-in `--c-abi` strangler bridge crate (`ffi/` + `include/migrated.h`). On the pinned `antirez/smaz` fixture, 93 of 93 vectors match in C and safe Rust (`tested-only`). See the [guide, subset and refusals](docs/C_RUST.md).
+`umig c-rust` translates supported C11 libraries and programs into standalone Cargo projects whose core crate enforces `#![forbid(unsafe_code)]` and `-C overflow-checks=yes`. It supports `--frontend auto|clang|pycparser` (Clang JSON AST + `--compile-commands` when `clang` is installed, `pycparser` fallback), typed scalar and struct slices, `struct`/`enum`/`typedef`, scoped `malloc`/`calloc`/`free` (`Vec<T>`), recursion, safe `<string.h>`/`<ctype.h>`/`<math.h>`/`<stdlib.h>`/`<stdio.h>` helpers, and an opt-in `--c-abi` strangler bridge crate (`ffi/` + `include/migrated.h`). On the pinned `antirez/smaz` fixture, 93 of 93 vectors match in C and safe Rust (`tested-only`). See the [guide, subset and refusals](docs/C_RUST.md).
+
+## Compiler-Backed Multi-Language Routes (`compiler_pipeline/routes/`)
+
+Alongside `umig java-csharp` and `umig c-rust`, real compiler-backed direct-emitting routes follow the same fail-closed contract (real compiler AST/symbols, exit-70 runtime traps, honest `tested-only` differential reports, `proof: false`):
+
+- **`umig java-python`** — Java 17 (`javac` attributed AST) → Python 3.12+ with OOP/overloads/enums/records, Java arithmetic & UTF-16 runtime (`java_rt.py`), and JVM differential gate (`6/6` live tests passing). See [docs/JAVA_PYTHON.md](docs/JAVA_PYTHON.md).
+- **`umig ts-python`** — TypeScript/JS ES modules (`ts.createProgram` + `TypeChecker`) → Python 3.12+ with IEEE-754 floats, classes/enums/generics, `async`/`await` + `Promise.all`, and Node differential gate (`6/6` live tests passing). See [docs/TS_PYTHON.md](docs/TS_PYTHON.md).
+- **`umig csharp-java`** — C# (Roslyn `CSharpCompilation` + `SemanticModel` via Visual Studio `csc.exe`, no `dotnet` CLI required) → Java 17 with value-copy structs, LINQ, nullable types, ties-to-even `Math.Round`, and CLR differential gate (`5/5` live tests passing). See [docs/CSHARP_JAVA.md](docs/CSHARP_JAVA.md).
+
+`umig universal` (UIR) remains frozen as the experimental small-snippet tier.
 
 ## v0.16 stability work
 

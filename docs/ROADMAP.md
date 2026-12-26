@@ -66,3 +66,10 @@ Status on 25 December 2026. "Done" means implemented and checked on the developm
 ## Future Horizons
 
 - Interprocedural heap/ownership proofs, concurrency/atomics memory ordering, Alive2/TableGen/lit integration, and multi-repository (>10 kLOC) end-to-end migration benchmarks.
+
+## Compiler-Backed Route Expansion (`refactor/compiler-backed-routes`, 26 Dec 2026)
+
+- Added shared route framework `compiler_pipeline/routes/` (`registry`, `contract`, `javac_toolchain`, `conformance` reusing `validation/probes/cases` and `validation/library_mappings`).
+- Implemented and live-verified `umig java-python` (`6/6` JVM vs Python), `umig ts-python` (`6/6` Node vs Python including IEEE-754 floats & `async`/`await`), and `umig csharp-java` (`5/5` CLR vs JVM via Visual Studio Roslyn `csc.exe` including structs, LINQ, ties-to-even `Math.Round`, and `Math.Abs(int.MinValue)` overflow).
+- Added `compiler_pipeline/c_rust/clang_frontend.py` (`compile_commands.json` + Clang JSON AST → `pycparser.c_ast`, `--frontend auto|clang|pycparser`).
+- Froze `universal_migrator/uir/` as the experimental small-snippet tier and wired all compiler-backed routes into `migrator.py`, `umig doctor`, `umig schema`, `umig strangle-plan`, `umig strangle-run`, and `pyproject.toml`.
