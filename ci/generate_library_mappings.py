@@ -1015,6 +1015,13 @@ def build_pair_doc(src: str, dst: str, results: dict, versions: dict) -> dict:
     }
 
 
+def render(doc: dict) -> str:
+    """The mapping as JSON with one row on each line."""
+    head = json.dumps({key: value for key, value in doc.items() if key != "rows"}, indent=2)
+    rows = ",\n".join(f"    {json.dumps(row)}" for row in doc["rows"])
+    return f'{head[:-2]},\n  "rows": [\n{rows}\n  ]\n}}\n'
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--overwrite", action="store_true", help="Regenerate existing mapping files too")
@@ -1030,7 +1037,7 @@ def main(argv: list[str] | None = None) -> int:
             if target.exists() and not args.overwrite:
                 continue
             doc = build_pair_doc(src, dst, results, versions)
-            target.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8", newline="\n")
+            target.write_text(render(doc), encoding="utf-8", newline="\n")
             written += 1
     total_files = len(list(OUT_DIR.glob("*_to_*.json")))
     print(f"Wrote {written} new mapping file(s); total matrix files = {total_files}/56.")
