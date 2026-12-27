@@ -103,23 +103,31 @@ def _lower_array_cursors(params: list, body: list, lang: str) -> None:
     from universal_migrator.uir.closed import _rewrite, walk
 
     list_vars: dict[str, N.UIRType] = {
-        p.name: p.ty.params[0] for p in params if p.ty.kind == "list" and p.ty.params
+        p.name: (N.T_U8 if p.ty == N.T_BYTES else p.ty.params[0])
+        for p in params
+        if p.ty == N.T_BYTES or (p.ty.kind == "list" and p.ty.params)
+    }
+    list_types: dict[str, N.UIRType] = {
+        p.name: p.ty
+        for p in params
+        if p.ty == N.T_BYTES or (p.ty.kind == "list" and p.ty.params)
     }
     cursors: dict[str, tuple[str, N.UIRType]] = {}
     cursor_lists: dict[str, N.UIRType] = {}
 
     def collect(stmts: list) -> None:
         for st in stmts:
-            if isinstance(st, N.Decl) and not getattr(st, "points", False) and st.ty.kind == "list" and st.ty.params:
+            if isinstance(st, N.Decl) and not getattr(st, "points", False) and (st.ty == N.T_BYTES or (st.ty.kind == "list" and st.ty.params)):
                 origin = _cursor_origin(st.init, list_vars, cursors) if st.init is not None else None
                 if origin is not None:
                     base, elem_ty, index_expr = origin
                     cursors[st.name] = (base, elem_ty)
-                    cursor_lists[st.name] = N.t_list(elem_ty)
+                    cursor_lists[st.name] = list_types.get(base, N.t_list(elem_ty))
                     st.ty = N.T_I64
                     st.init = index_expr
                 else:
-                    list_vars[st.name] = st.ty.params[0]
+                    list_vars[st.name] = N.T_U8 if st.ty == N.T_BYTES else st.ty.params[0]
+                    list_types[st.name] = st.ty
             for value in vars(st).values():
                 if isinstance(value, list) and value and isinstance(value[0], N.UIRStmt):
                     collect(value)

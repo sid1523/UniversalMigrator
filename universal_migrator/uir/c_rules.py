@@ -53,6 +53,132 @@ def _um_strncmp(a: str, b: str, n: int) -> int:
         i += 1
     return 0
 """
+_C_STRNLEN = """
+def _um_strnlen(s: str, n: int) -> int:
+    lim: int = len(s) if len(s) < n else n
+    return lim if lim > 0 else 0
+"""
+_C_STRNCPY = """
+def _um_strncpy(to: list[int], text: str, n: int) -> None:
+    i: int = 0
+    tlen: int = len(text)
+    while i < n:
+        if i < tlen:
+            code: int = ord(text[i])
+            if code > 127:
+                raise ValueError("a character outside ASCII")
+            to[i] = code
+        else:
+            to[i] = 0
+        i += 1
+"""
+_C_STRNCAT = """
+def _um_strncat(to: list[int], start: int, text: str, n: int) -> None:
+    i: int = 0
+    tlen: int = len(text)
+    while i < n and i < tlen:
+        code: int = ord(text[i])
+        if code > 127:
+            raise ValueError("a character outside ASCII")
+        to[start + i] = code
+        i += 1
+    to[start + i] = 0
+"""
+_C_MEMSET_BUF = """
+def _um_memset_buf(to: list[int], val: int, n: int) -> None:
+    b: int = val & 255
+    s: int = (b ^ 128) - 128
+    i: int = 0
+    while i < n:
+        to[i] = s
+        i += 1
+"""
+_C_MEMSET_BYTES = """
+def _um_memset_bytes(to: bytearray, val: int, n: int) -> None:
+    b: int = val & 255
+    i: int = 0
+    while i < n:
+        to[i] = b
+        i += 1
+"""
+_C_MEMCPY_BUF = """
+def _um_memcpy_buf(to: list[int], src: list[int], n: int) -> None:
+    snap: list[int] = []
+    i: int = 0
+    while i < n:
+        snap.append(src[i])
+        i += 1
+    i = 0
+    while i < n:
+        to[i] = snap[i]
+        i += 1
+"""
+_C_MEMCPY_BYTES = """
+def _um_memcpy_bytes(to: bytearray, src: bytearray, n: int) -> None:
+    snap: bytearray = bytearray(n)
+    i: int = 0
+    while i < n:
+        snap[i] = src[i]
+        i += 1
+    i = 0
+    while i < n:
+        to[i] = snap[i]
+        i += 1
+"""
+_C_MEMCMP_BYTES = """
+def _um_memcmp_bytes(a: bytearray, b: bytearray, n: int) -> int:
+    i: int = 0
+    while i < n:
+        ba: int = a[i] & 255
+        bb: int = b[i] & 255
+        if ba != bb:
+            return ba - bb
+        i += 1
+    return 0
+"""
+_C_MEMCMP_BUF = """
+def _um_memcmp_buf(a: list[int], b: list[int], n: int) -> int:
+    i: int = 0
+    while i < n:
+        ba: int = a[i] & 255
+        bb: int = b[i] & 255
+        if ba != bb:
+            return ba - bb
+        i += 1
+    return 0
+"""
+_C_MEMCMP_BUF_BYTES = """
+def _um_memcmp_buf_bytes(a: list[int], b: bytearray, n: int) -> int:
+    i: int = 0
+    while i < n:
+        ba: int = a[i] & 255
+        bb: int = b[i] & 255
+        if ba != bb:
+            return ba - bb
+        i += 1
+    return 0
+"""
+_C_HELPERS = {
+    "_um_c_text": _C_TEXT,
+    "_um_c_copy": _C_COPY,
+    "_um_c_char": _C_CHAR,
+    "_um_strncmp": _C_STRNCMP,
+    "_um_strnlen": _C_STRNLEN,
+    "_um_strncpy": _C_STRNCPY,
+    "_um_strncat": _C_STRNCAT,
+    "_um_memset_buf": _C_MEMSET_BUF,
+    "_um_memset_bytes": _C_MEMSET_BYTES,
+    "_um_memcpy_buf": _C_MEMCPY_BUF,
+    "_um_memcpy_bytes": _C_MEMCPY_BYTES,
+    "_um_memcmp_bytes": _C_MEMCMP_BYTES,
+    "_um_memcmp_buf": _C_MEMCMP_BUF,
+    "_um_memcmp_buf_bytes": _C_MEMCMP_BUF_BYTES,
+}
+_C_HELPER_REF0 = frozenset({
+    "_um_c_copy", "_um_strncpy", "_um_strncat",
+    "_um_memset_buf", "_um_memset_bytes",
+    "_um_memcpy_buf", "_um_memcpy_bytes",
+})
 
 
 def _empty(ty: N.UIRType) -> N.ListLit:
@@ -325,6 +451,61 @@ def settle_c_text(mod: N.UIRModule) -> None:
             used.add("_um_strncmp")
             limit = e.args[2] if e.args[2].ty == N.T_I64 else N.Cast(e.args[2], N.T_I64)
             return N.Call("_um_strncmp", [text(e.args[0]), text(e.args[1]), limit], N.T_I32)
+        elif isinstance(e, N.Call) and e.callee == "strnlen" and len(e.args) == 2:
+            used.add("_um_strnlen")
+            limit = e.args[1] if e.args[1].ty == N.T_I64 else N.Cast(e.args[1], N.T_I64)
+            return N.Call("_um_strnlen", [text(e.args[0]), limit], N.T_I64)
+        elif isinstance(e, N.Call) and e.callee == "strncpy" and len(e.args) == 3 and buffer(e.args[0]):
+            used.add("_um_strncpy")
+            limit = e.args[2] if e.args[2].ty == N.T_I64 else N.Cast(e.args[2], N.T_I64)
+            return N.Call("_um_strncpy", [e.args[0], text(e.args[1]), limit], N.T_VOID)
+        elif isinstance(e, N.Call) and e.callee == "strncat" and len(e.args) == 3 and buffer(e.args[0]):
+            used.add("_um_strncat")
+            start = N.Intrinsic("str_len", [text(deepcopy(e.args[0]))], N.T_I64)
+            limit = e.args[2] if e.args[2].ty == N.T_I64 else N.Cast(e.args[2], N.T_I64)
+            return N.Call("_um_strncat", [e.args[0], start, text(e.args[1]), limit], N.T_VOID)
+        elif isinstance(e, N.Call) and e.callee == "memset" and len(e.args) == 3:
+            val = e.args[1] if e.args[1].ty == N.T_I64 else N.Cast(e.args[1], N.T_I64)
+            limit = e.args[2] if e.args[2].ty == N.T_I64 else N.Cast(e.args[2], N.T_I64)
+            if e.args[0].ty == N.T_BYTES:
+                used.add("_um_memset_bytes")
+                return N.Call("_um_memset_bytes", [e.args[0], val, limit], N.T_VOID)
+            if buffer(e.args[0]):
+                used.add("_um_memset_buf")
+                return N.Call("_um_memset_buf", [e.args[0], val, limit], N.T_VOID)
+        elif isinstance(e, N.Call) and e.callee in ("memcpy", "memmove") and len(e.args) == 3:
+            limit = e.args[2] if e.args[2].ty == N.T_I64 else N.Cast(e.args[2], N.T_I64)
+            if e.args[0].ty == N.T_BYTES and e.args[1].ty == N.T_BYTES:
+                used.add("_um_memcpy_bytes")
+                return N.Call("_um_memcpy_bytes", [e.args[0], e.args[1], limit], N.T_VOID)
+            if e.args[0].ty == N.T_BYTES and e.args[1].ty == N.T_STR:
+                used.add("_um_memcpy_bytes")
+                return N.Call("_um_memcpy_bytes", [e.args[0], N.Intrinsic("str_to_bytes", [e.args[1]], N.T_BYTES), limit], N.T_VOID)
+            if buffer(e.args[0]) and buffer(e.args[1]):
+                used.add("_um_memcpy_buf")
+                return N.Call("_um_memcpy_buf", [e.args[0], e.args[1], limit], N.T_VOID)
+        elif isinstance(e, N.Call) and e.callee == "memcmp" and len(e.args) == 3:
+            limit = e.args[2] if e.args[2].ty == N.T_I64 else N.Cast(e.args[2], N.T_I64)
+            if e.args[0].ty == N.T_BYTES and e.args[1].ty == N.T_BYTES:
+                used.add("_um_memcmp_bytes")
+                return N.Call("_um_memcmp_bytes", [e.args[0], e.args[1], limit], N.T_I32)
+            if e.args[0].ty == N.T_STR or e.args[1].ty == N.T_STR:
+                a0 = N.Intrinsic("str_to_bytes", [e.args[0]], N.T_BYTES) if e.args[0].ty == N.T_STR else e.args[0]
+                a1 = N.Intrinsic("str_to_bytes", [e.args[1]], N.T_BYTES) if e.args[1].ty == N.T_STR else e.args[1]
+                if a0.ty == N.T_BYTES and a1.ty == N.T_BYTES:
+                    used.add("_um_memcmp_bytes")
+                    return N.Call("_um_memcmp_bytes", [a0, a1, limit], N.T_I32)
+            if buffer(e.args[0]) and buffer(e.args[1]):
+                used.add("_um_memcmp_buf")
+                return N.Call("_um_memcmp_buf", [e.args[0], e.args[1], limit], N.T_I32)
+            if buffer(e.args[0]) and e.args[1].ty in (N.T_BYTES, N.T_STR):
+                used.add("_um_memcmp_buf_bytes")
+                rhs = N.Intrinsic("str_to_bytes", [e.args[1]], N.T_BYTES) if e.args[1].ty == N.T_STR else e.args[1]
+                return N.Call("_um_memcmp_buf_bytes", [e.args[0], rhs, limit], N.T_I32)
+            if e.args[0].ty in (N.T_BYTES, N.T_STR) and buffer(e.args[1]):
+                used.add("_um_memcmp_buf_bytes")
+                lhs = N.Intrinsic("str_to_bytes", [e.args[0]], N.T_BYTES) if e.args[0].ty == N.T_STR else e.args[0]
+                return N.Unary("-", N.Call("_um_memcmp_buf_bytes", [e.args[1], lhs, limit], N.T_I32), N.T_I32)
         elif isinstance(e, N.Call) and e.callee in ("strcpy", "strcat") and len(e.args) == 2 and buffer(e.args[0]):
             used.add("_um_c_copy")
             start = N.Intrinsic("str_len", [text(deepcopy(e.args[0]))], N.T_I64) if e.callee == "strcat" else N.Lit(N.T_I64, 0)
@@ -367,11 +548,13 @@ def settle_c_text(mod: N.UIRModule) -> None:
                         continue
                 at += 1
     for name in sorted(used):
-        made = infer_types(parse_python_to_uir({"_um_c_text": _C_TEXT, "_um_c_copy": _C_COPY, "_um_c_char": _C_CHAR, "_um_strncmp": _C_STRNCMP}[name])).functions
+        made = infer_types(parse_python_to_uir(_C_HELPERS[name])).functions
         for f in made:
-            for p in f.params:
+            for pi, p in enumerate(f.params):
                 if p.ty.kind == "list":
-                    p.ty, p.is_ref = N.t_list(N.T_I32), name == "_um_c_copy"
+                    p.ty, p.is_ref = N.t_list(N.T_I32), (pi == 0 and name in _C_HELPER_REF0)
+                elif p.ty == N.T_BYTES:
+                    p.is_ref = pi == 0 and name in _C_HELPER_REF0
             for n in walk(f.body):
                 if isinstance(n, N.Intrinsic) and n.name == "str_len":
                     n.name = "str_utf16_len"   # ASCII only, so any length is right

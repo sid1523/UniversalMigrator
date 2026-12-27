@@ -6,6 +6,7 @@ duplicating C parsing or type tables.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from functools import lru_cache
 import os
 from pathlib import Path
@@ -15,9 +16,9 @@ import subprocess
 
 from compiler_pipeline.routes import engine_route
 from compiler_pipeline.routes.contract import RouteError
+from repository_engine.trusted_tools import run
 
-# Matches universal_migrator/uir/frontends/c_cpp_fe.py (LP64: long is 64-bit).
-ASSUMED_LONG_BYTES = 8
+VALID_DATA_MODELS = ("host", "lp64", "llp64")
 _LONG_MACRO_RE = re.compile(r"^#define\s+__SIZEOF_LONG__\s+(\d+)\s*$", re.MULTILINE)
 _UNSIGNED_CHAR_RE = re.compile(r"^#define\s+__CHAR_UNSIGNED__\s+", re.MULTILINE)
 _STD_INCLUDE_RE = re.compile(r"^\s*#\s*include\s*<([^>]+)>", re.MULTILINE)
@@ -59,56 +60,106 @@ _INT_BITS = {
 
 
 @lru_cache(maxsize=1)
+def _gcc_predefined_macros() -> str:
+    gcc = shutil.which("gcc")
+    if not gcc:
+        return ""
+    proc = subprocess.run(
+        [gcc, "-dM", "-E", "-xc", os.devnull],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    return proc.stdout if proc.returncode == 0 else ""
+
+
 def host_sizeof_long() -> int:
     """Query the installed ``gcc`` for ``__SIZEOF_LONG__`` (defaults to 8 if unavailable)."""
-    gcc = shutil.which("gcc")
-    if not gcc:
-        return ASSUMED_LONG_BYTES
-    proc = subprocess.run(
-        [gcc, "-dM", "-E", "-xc", os.devnull],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
-    if proc.returncode == 0:
-        if match := _LONG_MACRO_RE.search(proc.stdout):
-            return int(match.group(1))
-    return ASSUMED_LONG_BYTES
+    if match := _LONG_MACRO_RE.search(_gcc_predefined_macros()):
+        return int(match.group(1))
+    return 8
 
 
-@lru_cache(maxsize=1)
 def host_char_unsigned() -> bool:
     """Query the installed ``gcc`` for ``__CHAR_UNSIGNED__``."""
-    gcc = shutil.which("gcc")
-    if not gcc:
-        return False
-    proc = subprocess.run(
-        [gcc, "-dM", "-E", "-xc", os.devnull],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
-    return proc.returncode == 0 and bool(_UNSIGNED_CHAR_RE.search(proc.stdout))
+    return bool(_UNSIGNED_CHAR_RE.search(_gcc_predefined_macros()))
 
 
-def format_frontend_label() -> str:
+def resolve_long_bytes(data_model: str = "host") -> int:
+    """Return assumed ``sizeof(long)`` in bytes for ``data_model`` (``host``, ``lp64``, or ``llp64``)."""
+    dm = data_model.lower()
+    if dm == "host":
+        return host_sizeof_long()
+    if dm == "lp64":
+        return 8
+    if dm == "llp64":
+        return 4
+    raise RouteError(f"unsupported data model: {data_model!r} (expected one of {', '.join(VALID_DATA_MODELS)})")
+
+
+def format_frontend_label(data_model: str = "host") -> str:
     """Describe the C11 frontend and explicit data-model assumptions for ``report.json``."""
+    assumed = resolve_long_bytes(data_model)
+    host = host_sizeof_long()
+    abi = "LP64" if assumed == 8 else "LLP64"
     char_sign = "unsigned" if host_char_unsigned() else "signed"
     return (
         f"gcc -std=c11 -fsyntax-only + UIR + umig-lir-v1 "
-        f"(assumed sizeof(long)={ASSUMED_LONG_BYTES}, LP64; host sizeof(long)={host_sizeof_long()}; char={char_sign})"
+        f"(assumed sizeof(long)={assumed}, {abi}; host sizeof(long)={host}; char={char_sign})"
     )
 
 
-def check_c_gcc(files: list[Path]) -> tuple[bool, str]:
+def _gcc_flags(files: list[Path], include_dirs: Sequence[Path] = (), defines: Mapping[str, str] | None = None) -> list[str]:
+    flags: list[str] = []
+    for inc in dict.fromkeys([*(f.parent for f in files), *(Path(d) for d in include_dirs)]):
+        flags.append(f"-I{inc}")
+    for name, val in (defines or {}).items():
+        flags.append(f"-D{name}" if val == "" else f"-D{name}={val}")
+    return flags
+
+
+def check_c_gcc(
+    files: list[Path],
+    *,
+    include_dirs: Sequence[Path] = (),
+    defines: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
     """Validate C11 inputs with ``gcc -std=c11 -fsyntax-only`` (no clang dependency)."""
-    if not shutil.which("gcc"):
+    gcc = shutil.which("gcc")
+    if not gcc:
         raise RouteError("missing compiler: gcc (umig c-python requires gcc -std=c11)")
-    return engine_route.check_c(files)
+    if not include_dirs and not defines:
+        return engine_route.check_c(files)
+    units = [str(f) for f in files if f.suffix.lower() not in (".h", ".hh", ".hpp", ".hxx")]
+    if not units:
+        raise RouteError("at least one implementation file is required")
+    cmd = [gcc, "-std=c11", *_gcc_flags(files, include_dirs, defines), "-fsyntax-only", "-Werror=implicit-function-declaration", *units]
+    proc = run(cmd, cwd=files[0].parent, timeout=120)
+    return proc.returncode == 0, "" if proc.returncode == 0 else (proc.stderr or proc.stdout).decode(errors="replace")[:4000]
+
+
+def build_c_binary(
+    files: list[Path],
+    work: Path,
+    *,
+    include_dirs: Sequence[Path] = (),
+    defines: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Compile the original C11 program with ``gcc -std=c11 -O1`` and return its run command."""
+    gcc = shutil.which("gcc")
+    if not gcc:
+        raise RouteError("missing compiler: gcc (umig c-python requires gcc -std=c11)")
+    units = [str(f) for f in files if f.suffix.lower() not in (".h", ".hh", ".hpp", ".hxx")]
+    if not units:
+        raise RouteError("at least one implementation file is required")
+    exe = work / ("original.exe" if os.name == "nt" else "original")
+    cmd = [gcc, "-std=c11", "-O1", *_gcc_flags(files, include_dirs, defines), *units, "-lm", "-o", str(exe)]
+    proc = run(cmd, cwd=work, timeout=120)
+    if proc.returncode:
+        raise RouteError("original program does not build", [(proc.stderr or proc.stdout).decode(errors="replace")[:4000]])
+    return [str(exe)]
 
 
 def _loc(node, fallback_file: str) -> str:
@@ -125,10 +176,6 @@ def _refuse(node, fallback_file: str, reason: str) -> None:
     raise ValueError(f"{_loc(node, fallback_file)}: {reason}")
 
 
-def _unwrap_parens(node):
-    return node
-
-
 def _is_null_expr(node, null_ptrs: set[str], c_ast) -> bool:
     while isinstance(node, c_ast.Cast):
         node = node.expr
@@ -139,7 +186,21 @@ def _is_null_expr(node, null_ptrs: set[str], c_ast) -> bool:
     return False
 
 
-def _expr_int_type(node, env: dict[str, str], funcs: dict[str, str], enums: dict[str, int], c_ast, c_types) -> str | None:
+def _long_kind(unsigned: bool, long_bytes: int) -> str:
+    if long_bytes >= 8:
+        return "u64" if unsigned else "i64"
+    return "u32" if unsigned else "i32"
+
+
+def _expr_int_type(
+    node,
+    env: dict[str, str],
+    funcs: dict[str, str],
+    enums: dict[str, int],
+    long_bytes: int,
+    c_ast,
+    c_types,
+) -> str | None:
     if isinstance(node, c_ast.Constant):
         if node.type == "char":
             return "i32"
@@ -151,7 +212,12 @@ def _expr_int_type(node, env: dict[str, str], funcs: dict[str, str], enums: dict
             return None
         suffix = node.value[len(node.value.rstrip("uUlL")):].lower()
         unsigned = "u" in suffix
-        wide = "ll" in suffix or "l" in suffix
+        lcount = suffix.count("l")
+        if lcount == 1:
+            if long_bytes >= 8:
+                return "u64" if unsigned or num >= (1 << 63) else "i64"
+            return "u32" if unsigned or num >= (1 << 31) else ("u64" if num >= (1 << 32) else "i32")
+        wide = lcount >= 2
         if not wide and not unsigned and num < (1 << 31):
             return "i32"
         if not wide and (unsigned or node.value.startswith("0")) and num < (1 << 32):
@@ -170,22 +236,22 @@ def _expr_int_type(node, env: dict[str, str], funcs: dict[str, str], enums: dict
         return None
     if isinstance(node, c_ast.Cast):
         try:
-            return _safe_kind(node.to_type.type, {}, {}, set(), c_ast, c_types)
+            return _safe_kind(node.to_type.type, {}, {}, set(), long_bytes, c_ast, c_types)
         except ValueError:
             return None
     if isinstance(node, c_ast.UnaryOp):
         if node.op == "!":
             return "i32"
         if node.op in ("+", "-", "~"):
-            inner = _expr_int_type(node.expr, env, funcs, enums, c_ast, c_types)
+            inner = _expr_int_type(node.expr, env, funcs, enums, long_bytes, c_ast, c_types)
             return c_types.promote(inner) if inner and (c_types.is_int(inner) or inner == "bool") else None
         if node.op in ("++", "--", "p++", "p--"):
-            return _expr_int_type(node.expr, env, funcs, enums, c_ast, c_types)
+            return _expr_int_type(node.expr, env, funcs, enums, long_bytes, c_ast, c_types)
     if isinstance(node, c_ast.BinaryOp):
         if node.op in ("==", "!=", "<", "<=", ">", ">=", "&&", "||"):
             return "i32"
-        lt = _expr_int_type(node.left, env, funcs, enums, c_ast, c_types)
-        rt = _expr_int_type(node.right, env, funcs, enums, c_ast, c_types)
+        lt = _expr_int_type(node.left, env, funcs, enums, long_bytes, c_ast, c_types)
+        rt = _expr_int_type(node.right, env, funcs, enums, long_bytes, c_ast, c_types)
         if node.op in ("<<", ">>"):
             return c_types.promote(lt) if lt and (c_types.is_int(lt) or lt == "bool") else None
         if lt and rt and (c_types.is_int(lt) or lt == "bool") and (c_types.is_int(rt) or rt == "bool"):
@@ -197,12 +263,12 @@ def _expr_int_type(node, env: dict[str, str], funcs: dict[str, str], enums: dict
     return None
 
 
-def _safe_kind(type_node, typedefs, structs, enum_names, c_ast, c_types) -> str:
-    """Resolve scalar/pointer C types, treating ``long`` as LP64 (8 bytes) matching UIR."""
+def _safe_kind(type_node, typedefs, structs, enum_names, long_bytes: int, c_ast, c_types) -> str:
+    """Resolve scalar/pointer C types using ``long_bytes`` (4 for LLP64, 8 for LP64)."""
     if isinstance(type_node, c_ast.TypeDecl) and isinstance(type_node.type, c_ast.IdentifierType):
         words = list(type_node.type.names)
         if "long" in words and words.count("long") == 1 and "double" not in words:
-            return "u64" if "unsigned" in words else "i64"
+            return _long_kind("unsigned" in words, long_bytes)
     return c_types.kind(type_node, typedefs=typedefs, structs=structs, enums=enum_names)
 
 
@@ -218,7 +284,6 @@ def _collect_seq_effects(node, c_ast, reads: dict[str, list], writes: dict[str, 
     if node is None:
         return
     if isinstance(node, c_ast.BinaryOp) and node.op in ("&&", "||"):
-        # Sequence point between LHS and RHS; check each side independently elsewhere.
         return
     if isinstance(node, c_ast.TernaryOp):
         return
@@ -237,16 +302,12 @@ def _collect_seq_effects(node, c_ast, reads: dict[str, list], writes: dict[str, 
             _collect_seq_effects(node.lvalue, c_ast, reads, writes)
         _collect_seq_effects(node.rvalue, c_ast, reads, writes)
         return
-    if isinstance(node, c_ast.UnaryOp) and node.op == "&":
-        # Taking address does not read the object's value.
-        return
-    if isinstance(node, c_ast.UnaryOp) and node.op == "sizeof":
+    if isinstance(node, c_ast.UnaryOp) and node.op in ("&", "sizeof"):
         return
     if isinstance(node, c_ast.ID):
         reads.setdefault(node.name, []).append(node)
         return
     if isinstance(node, c_ast.FuncCall):
-        # Argument evaluations are unsequenced relative to each other.
         if node.args:
             for arg in node.args.exprs:
                 _collect_seq_effects(arg, c_ast, reads, writes)
@@ -261,7 +322,6 @@ def _collect_seq_effects(node, c_ast, reads: dict[str, list], writes: dict[str, 
 def _check_unsequenced_in_expr(node, fallback_file: str, scalar_vars: set[str], c_ast) -> None:
     if node is None:
         return
-    # Recurse into sequence-pointed sub-expressions independently.
     if isinstance(node, c_ast.BinaryOp) and node.op in ("&&", "||"):
         _check_unsequenced_in_expr(node.left, fallback_file, scalar_vars, c_ast)
         _check_unsequenced_in_expr(node.right, fallback_file, scalar_vars, c_ast)
@@ -285,13 +345,10 @@ def _check_unsequenced_in_expr(node, fallback_file: str, scalar_vars: set[str], 
         if len(wnodes) > 1:
             _refuse(wnodes[1], fallback_file, f"unsequenced modification of '{name}' (undefined behaviour)")
         if name in reads:
-            # Allow simple `x = x + 1` or `x += y` (where the sole write is Assignment to `x` and all reads are in RHS/self-compound).
             if len(wnodes) == 1 and isinstance(wnodes[0], c_ast.Assignment) and isinstance(wnodes[0].lvalue, c_ast.ID) and wnodes[0].lvalue.name == name:
-                # If `node` is NOT that assignment itself (e.g. `a[i] = (i = 2)` or `i + (i = 2)`), it's unsequenced.
                 if node is wnodes[0]:
                     continue
             _refuse(wnodes[0], fallback_file, f"unsequenced modification and access of '{name}' (undefined behaviour)")
-    # Also check inside nested sequence points within children (e.g. `f(a && b)`).
     if isinstance(node, c_ast.FuncCall) and node.args:
         for arg in node.args.exprs:
             if isinstance(arg, (c_ast.BinaryOp, c_ast.TernaryOp, c_ast.ExprList)):
@@ -303,22 +360,42 @@ def _check_constant_ub_expr(
     fallback_file: str,
     env: dict[str, str],
     funcs: dict[str, str],
+    func_arities: dict[str, int],
+    fp_targets: dict[str, str],
     arrays: dict[str, int],
     enums: dict[str, int],
     consts: dict[str, tuple[str, int]],
     null_ptrs: set[str],
     freed_ptrs: set[str],
+    long_bytes: int,
     c_ast,
     c_types,
 ) -> None:
     if node is None:
         return
+    if isinstance(node, c_ast.Cast):
+        # Refuse casting non-zero integer constant to pointer or pointer to narrow integer.
+        to_ty = node.to_type.type
+        if isinstance(to_ty, c_ast.PtrDecl):
+            ival = _eval_const(node.expr, enums, consts, c_ast, c_types)
+            ity = _expr_int_type(node.expr, env, funcs, enums, long_bytes, c_ast, c_types)
+            if ival is not None and ival != 0 and ity is not None:
+                _refuse(node, fallback_file, f"cast of non-zero integer {ival} to pointer is not supported")
+        else:
+            try:
+                target_kind = _safe_kind(to_ty, {}, {}, set(), long_bytes, c_ast, c_types)
+            except ValueError:
+                target_kind = ""
+            if target_kind in ("i8", "u8", "i16", "u16", "i32", "u32") and isinstance(node.expr, c_ast.ID) and env.get(node.expr.name) == "ptr":
+                _refuse(node, fallback_file, f"lossy cast of pointer '{node.expr.name}' to '{target_kind}'")
     if isinstance(node, c_ast.UnaryOp):
         if node.op == "sizeof":
             return
         if node.op == "&" and isinstance(node.expr, c_ast.ArrayRef):
-            # One-past-the-end address `&a[N]` is defined in C11; still check subscript expr.
-            _check_constant_ub_expr(node.expr.subscript, fallback_file, env, funcs, arrays, enums, consts, null_ptrs, freed_ptrs, c_ast, c_types)
+            _check_constant_ub_expr(
+                node.expr.subscript, fallback_file, env, funcs, func_arities, fp_targets,
+                arrays, enums, consts, null_ptrs, freed_ptrs, long_bytes, c_ast, c_types,
+            )
             return
         if node.op == "*":
             if _is_null_expr(node.expr, null_ptrs, c_ast):
@@ -327,7 +404,7 @@ def _check_constant_ub_expr(
                 _refuse(node, fallback_file, f"use after free of '{node.expr.name}' (undefined behaviour)")
         if node.op == "-":
             val = _eval_const(node.expr, enums, consts, c_ast, c_types)
-            ty = _expr_int_type(node.expr, env, funcs, enums, c_ast, c_types)
+            ty = _expr_int_type(node.expr, env, funcs, enums, long_bytes, c_ast, c_types)
             if val is not None and ty in ("i32", "i64") and val == _INT_BOUNDS[ty][0]:
                 _refuse(node, fallback_file, f"signed negation overflow on {ty} minimum (undefined behaviour)")
     if isinstance(node, c_ast.ArrayRef):
@@ -353,8 +430,8 @@ def _check_constant_ub_expr(
         if op in ("/", "%", "<<", ">>", "+", "-", "*"):
             lval = _eval_const(left, enums, consts, c_ast, c_types)
             rval = _eval_const(right, enums, consts, c_ast, c_types)
-            lty = _expr_int_type(left, env, funcs, enums, c_ast, c_types)
-            rty = _expr_int_type(right, env, funcs, enums, c_ast, c_types)
+            lty = _expr_int_type(left, env, funcs, enums, long_bytes, c_ast, c_types)
+            rty = _expr_int_type(right, env, funcs, enums, long_bytes, c_ast, c_types)
             res_ty = (
                 c_types.promote(lty) if op in ("<<", ">>") and lty
                 else c_types.common(lty, rty) if lty and rty
@@ -380,20 +457,61 @@ def _check_constant_ub_expr(
                     lo, hi = _INT_BOUNDS[res_ty]
                     if res < lo or res > hi:
                         _refuse(node, fallback_file, f"signed integer overflow in {res_ty} constant expression (undefined behaviour)")
-    if isinstance(node, c_ast.FuncCall) and isinstance(node.name, c_ast.ID) and node.name.name == "free":
+    if isinstance(node, c_ast.FuncCall) and isinstance(node.name, c_ast.ID):
+        callee = node.name.name
         args = node.args.exprs if node.args else []
-        if len(args) == 1 and isinstance(args[0], c_ast.ID):
+        if callee == "free" and len(args) == 1 and isinstance(args[0], c_ast.ID):
             if args[0].name in freed_ptrs:
                 _refuse(node, fallback_file, f"double free of '{args[0].name}' (undefined behaviour)")
+        elif callee in ("setjmp", "longjmp"):
+            _refuse(node, fallback_file, f"non-local jump '{callee}' is not supported")
+        elif callee == "malloc" and len(args) == 1:
+            sz = _eval_const(args[0], enums, consts, c_ast, c_types)
+            if sz is not None and sz < 0:
+                _refuse(node, fallback_file, f"negative malloc size {sz} (undefined behaviour)")
+        elif callee == "calloc" and len(args) == 2:
+            cnt = _eval_const(args[0], enums, consts, c_ast, c_types)
+            esz = _eval_const(args[1], enums, consts, c_ast, c_types)
+            if (cnt is not None and cnt < 0) or (esz is not None and esz < 0):
+                _refuse(node, fallback_file, "negative calloc argument (undefined behaviour)")
+            if cnt is not None and esz is not None and cnt * esz >= (1 << 64):
+                _refuse(node, fallback_file, "calloc size multiplication overflows 64-bit size_t")
+        elif callee in ("printf", "fprintf"):
+            fmt_idx = 1 if callee == "fprintf" else 0
+            if len(args) > fmt_idx and isinstance(args[fmt_idx], c_ast.Constant) and args[fmt_idx].type == "string":
+                fmt_text = args[fmt_idx].value
+                if re.search(r"(?<!%)%[-+0 #]*(?:\*|\d*)(?:\.\d+)?(?:ll|hh|[hljzt])?[pn]", fmt_text):
+                    _refuse(args[fmt_idx], fallback_file, "unsupported printf conversion (%p/%n)")
+        elif callee in fp_targets and fp_targets[callee] in func_arities:
+            expected_n = func_arities[fp_targets[callee]]
+            if len(args) != expected_n:
+                _refuse(node, fallback_file, f"function pointer '{callee}' called with {len(args)} argument(s), expected {expected_n}")
     for _, child in node.children():
-        _check_constant_ub_expr(child, fallback_file, env, funcs, arrays, enums, consts, null_ptrs, freed_ptrs, c_ast, c_types)
+        _check_constant_ub_expr(
+            child, fallback_file, env, funcs, func_arities, fp_targets,
+            arrays, enums, consts, null_ptrs, freed_ptrs, long_bytes, c_ast, c_types,
+        )
 
 
-def _check_long_and_ldouble(ast, fallback_file: str, host_long_bytes: int, c_ast, c_rust_walk) -> None:
-    """Reject ``long double`` always, and ``long`` (non-``long long``) when host differs from LP64."""
-    mismatch = host_long_bytes != ASSUMED_LONG_BYTES
+def _check_unsupported_and_data_model(ast, fallback_file: str, assumed_long: int, host_long: int, c_ast, c_rust_walk) -> None:
+    """Reject unsupported C11 features and ``long`` mismatches when explicit data model differs from host."""
+    mismatch = assumed_long != host_long
     for node in c_rust_walk(ast):
-        if isinstance(node, c_ast.IdentifierType):
+        if isinstance(node, c_ast.Union) and node.decls is not None:
+            _refuse(node, fallback_file, "union types are not supported (type punning requires memory layout)")
+        elif isinstance(node, c_ast.Decl):
+            quals = set(getattr(node, "quals", ()) or ())
+            if quals & {"volatile", "_Atomic"}:
+                _refuse(node, fallback_file, f"unsupported type qualifier {sorted(quals & {'volatile', '_Atomic'})[0]}")
+            if getattr(node, "bitsize", None) is not None:
+                _refuse(node, fallback_file, "struct bitfields are not supported")
+        elif isinstance(node, c_ast.Struct) and node.decls:
+            for field in node.decls:
+                if isinstance(field, c_ast.Decl) and isinstance(field.type, c_ast.ArrayDecl) and field.type.dim is None:
+                    _refuse(field, fallback_file, "flexible array member is not supported")
+        elif isinstance(node, c_ast.EllipsisParam):
+            _refuse(node, fallback_file, "variadic functions (...) are not supported")
+        elif isinstance(node, c_ast.IdentifierType):
             words = list(node.names)
             if "long" in words and "double" in words:
                 _refuse(node, fallback_file, "platform-dependent 'long double' is not supported")
@@ -401,7 +519,7 @@ def _check_long_and_ldouble(ast, fallback_file: str, host_long_bytes: int, c_ast
                 _refuse(
                     node,
                     fallback_file,
-                    f"platform-dependent 'long' (host GCC sizeof(long)={host_long_bytes}, engine assumes {ASSUMED_LONG_BYTES} LP64)",
+                    f"platform-dependent 'long' (host GCC sizeof(long)={host_long}, requested data model assumes {assumed_long})",
                 )
         elif isinstance(node, c_ast.Constant):
             raw = node.value
@@ -412,7 +530,7 @@ def _check_long_and_ldouble(ast, fallback_file: str, host_long_bytes: int, c_ast
                 _refuse(
                     node,
                     fallback_file,
-                    f"platform-dependent 'long' literal (host GCC sizeof(long)={host_long_bytes}, engine assumes {ASSUMED_LONG_BYTES} LP64)",
+                    f"platform-dependent 'long' literal (host GCC sizeof(long)={host_long}, requested data model assumes {assumed_long})",
                 )
 
 
@@ -443,6 +561,9 @@ def _check_stmt_list(
     fallback_file: str,
     env: dict[str, str],
     funcs: dict[str, str],
+    func_arities: dict[str, int],
+    fp_targets: dict[str, str],
+    local_nonstatic: set[str],
     arrays: dict[str, int],
     typedefs: dict[str, str],
     structs: dict,
@@ -452,6 +573,7 @@ def _check_stmt_list(
     null_ptrs: set[str],
     freed_ptrs: set[str],
     uninit: set[str],
+    long_bytes: int,
     c_ast,
     c_types,
 ) -> None:
@@ -461,11 +583,16 @@ def _check_stmt_list(
             if stmt.init is not None:
                 _check_uninit_reads(stmt.init, fallback_file, uninit, c_ast)
                 _check_unsequenced_in_expr(stmt.init, fallback_file, set(env), c_ast)
-                _check_constant_ub_expr(stmt.init, fallback_file, env, funcs, arrays, enums, consts, null_ptrs, freed_ptrs, c_ast, c_types)
+                _check_constant_ub_expr(
+                    stmt.init, fallback_file, env, funcs, func_arities, fp_targets,
+                    arrays, enums, consts, null_ptrs, freed_ptrs, long_bytes, c_ast, c_types,
+                )
                 written_init: set[str] = set()
                 _mark_written_names(stmt.init, c_ast, written_init)
                 uninit -= written_init
             if name:
+                if "static" not in (stmt.storage or ()):
+                    local_nonstatic.add(name)
                 if isinstance(stmt.type, c_ast.ArrayDecl):
                     size = _eval_const(stmt.type.dim, enums, consts, c_ast, c_types) if stmt.type.dim is not None else None
                     if size is None and isinstance(stmt.init, c_ast.InitList):
@@ -475,6 +602,8 @@ def _check_stmt_list(
                     env[name] = "ptr"
                 elif isinstance(stmt.type, c_ast.PtrDecl):
                     env[name] = "ptr"
+                    if isinstance(stmt.init, c_ast.ID) and stmt.init.name in func_arities:
+                        fp_targets[name] = stmt.init.name
                     if stmt.init is not None and _is_null_expr(stmt.init, null_ptrs, c_ast):
                         null_ptrs.add(name)
                     elif stmt.init is not None:
@@ -483,7 +612,7 @@ def _check_stmt_list(
                         uninit.add(name)
                 else:
                     try:
-                        ty = _safe_kind(stmt.type, typedefs, structs, enum_names, c_ast, c_types)
+                        ty = _safe_kind(stmt.type, typedefs, structs, enum_names, long_bytes, c_ast, c_types)
                     except ValueError:
                         ty = "unknown"
                     env[name] = ty
@@ -494,44 +623,78 @@ def _check_stmt_list(
         elif isinstance(stmt, c_ast.Compound):
             _check_stmt_list(
                 stmt.block_items, fallback_file,
-                dict(env), funcs, dict(arrays), typedefs, structs, enums, enum_names, consts,
-                set(null_ptrs), set(freed_ptrs), set(uninit), c_ast, c_types,
+                dict(env), funcs, func_arities, dict(fp_targets), set(local_nonstatic),
+                dict(arrays), typedefs, structs, enums, enum_names, consts,
+                set(null_ptrs), set(freed_ptrs), set(uninit), long_bytes, c_ast, c_types,
             )
         elif isinstance(stmt, c_ast.If):
             _check_uninit_reads(stmt.cond, fallback_file, uninit, c_ast)
             _check_unsequenced_in_expr(stmt.cond, fallback_file, set(env), c_ast)
-            _check_constant_ub_expr(stmt.cond, fallback_file, env, funcs, arrays, enums, consts, null_ptrs, freed_ptrs, c_ast, c_types)
-            t_null, t_freed, t_uninit = set(null_ptrs), set(freed_ptrs), set(uninit)
-            _check_stmt_list([stmt.iftrue], fallback_file, dict(env), funcs, dict(arrays), typedefs, structs, enums, enum_names, consts, t_null, t_freed, t_uninit, c_ast, c_types)
-            f_null, f_freed, f_uninit = set(null_ptrs), set(freed_ptrs), set(uninit)
+            _check_constant_ub_expr(
+                stmt.cond, fallback_file, env, funcs, func_arities, fp_targets,
+                arrays, enums, consts, null_ptrs, freed_ptrs, long_bytes, c_ast, c_types,
+            )
+            _check_stmt_list(
+                [stmt.iftrue], fallback_file, dict(env), funcs, func_arities, dict(fp_targets),
+                set(local_nonstatic), dict(arrays), typedefs, structs, enums, enum_names, consts,
+                set(null_ptrs), set(freed_ptrs), set(uninit), long_bytes, c_ast, c_types,
+            )
             if stmt.iffalse is not None:
-                _check_stmt_list([stmt.iffalse], fallback_file, dict(env), funcs, dict(arrays), typedefs, structs, enums, enum_names, consts, f_null, f_freed, f_uninit, c_ast, c_types)
-            # Conservative join: drop uninit/null/freed if either branch could have initialized or reassigned.
+                _check_stmt_list(
+                    [stmt.iffalse], fallback_file, dict(env), funcs, func_arities, dict(fp_targets),
+                    set(local_nonstatic), dict(arrays), typedefs, structs, enums, enum_names, consts,
+                    set(null_ptrs), set(freed_ptrs), set(uninit), long_bytes, c_ast, c_types,
+                )
             written: set[str] = set()
             _mark_written_names(stmt.iftrue, c_ast, written)
             _mark_written_names(stmt.iffalse, c_ast, written)
             uninit -= written
             null_ptrs -= written
             freed_ptrs -= written
+            for wn in written:
+                fp_targets.pop(wn, None)
         elif isinstance(stmt, (c_ast.While, c_ast.DoWhile, c_ast.For, c_ast.Switch)):
-            written: set[str] = set()
+            written = set()
             _mark_written_names(stmt, c_ast, written)
+            for wn in written:
+                fp_targets.pop(wn, None)
             if isinstance(stmt, c_ast.For) and stmt.init is not None:
                 sub_items = stmt.init.decls if isinstance(stmt.init, c_ast.DeclList) else [stmt.init]
-                sub_env, sub_arr = dict(env), dict(arrays)
+                sub_env, sub_arr, sub_fp = dict(env), dict(arrays), dict(fp_targets)
                 sub_null, sub_freed, sub_uninit = set(null_ptrs), set(freed_ptrs), set(uninit)
-                _check_stmt_list(sub_items, fallback_file, sub_env, funcs, sub_arr, typedefs, structs, enums, enum_names, consts, sub_null, sub_freed, sub_uninit, c_ast, c_types)
+                _check_stmt_list(
+                    sub_items, fallback_file, sub_env, funcs, func_arities, sub_fp,
+                    set(local_nonstatic), sub_arr, typedefs, structs, enums, enum_names, consts,
+                    sub_null, sub_freed, sub_uninit, long_bytes, c_ast, c_types,
+                )
                 _check_unsequenced_in_expr(stmt.cond, fallback_file, set(sub_env), c_ast)
-                _check_constant_ub_expr(stmt.cond, fallback_file, sub_env, funcs, sub_arr, enums, consts, sub_null, sub_freed, c_ast, c_types)
+                _check_constant_ub_expr(
+                    stmt.cond, fallback_file, sub_env, funcs, func_arities, sub_fp,
+                    sub_arr, enums, consts, sub_null, sub_freed, long_bytes, c_ast, c_types,
+                )
                 _check_unsequenced_in_expr(stmt.next, fallback_file, set(sub_env), c_ast)
-                _check_constant_ub_expr(stmt.next, fallback_file, sub_env, funcs, sub_arr, enums, consts, sub_null, sub_freed, c_ast, c_types)
-                _check_stmt_list([stmt.stmt], fallback_file, sub_env, funcs, sub_arr, typedefs, structs, enums, enum_names, consts, sub_null - written, sub_freed - written, sub_uninit - written, c_ast, c_types)
+                _check_constant_ub_expr(
+                    stmt.next, fallback_file, sub_env, funcs, func_arities, sub_fp,
+                    sub_arr, enums, consts, sub_null, sub_freed, long_bytes, c_ast, c_types,
+                )
+                _check_stmt_list(
+                    [stmt.stmt], fallback_file, sub_env, funcs, func_arities, sub_fp,
+                    set(local_nonstatic), sub_arr, typedefs, structs, enums, enum_names, consts,
+                    sub_null - written, sub_freed - written, sub_uninit - written, long_bytes, c_ast, c_types,
+                )
             else:
                 if getattr(stmt, "cond", None) is not None:
                     _check_uninit_reads(stmt.cond, fallback_file, uninit - written, c_ast)
                     _check_unsequenced_in_expr(stmt.cond, fallback_file, set(env), c_ast)
-                    _check_constant_ub_expr(stmt.cond, fallback_file, env, funcs, arrays, enums, consts, null_ptrs - written, freed_ptrs - written, c_ast, c_types)
-                _check_stmt_list([stmt.stmt], fallback_file, dict(env), funcs, dict(arrays), typedefs, structs, enums, enum_names, consts, null_ptrs - written, freed_ptrs - written, uninit - written, c_ast, c_types)
+                    _check_constant_ub_expr(
+                        stmt.cond, fallback_file, env, funcs, func_arities, fp_targets,
+                        arrays, enums, consts, null_ptrs - written, freed_ptrs - written, long_bytes, c_ast, c_types,
+                    )
+                _check_stmt_list(
+                    [stmt.stmt], fallback_file, dict(env), funcs, func_arities, dict(fp_targets),
+                    set(local_nonstatic), dict(arrays), typedefs, structs, enums, enum_names, consts,
+                    null_ptrs - written, freed_ptrs - written, uninit - written, long_bytes, c_ast, c_types,
+                )
             uninit -= written
             null_ptrs -= written
             freed_ptrs -= written
@@ -540,10 +703,17 @@ def _check_stmt_list(
                 _check_uninit_reads(stmt.lvalue, fallback_file, uninit, c_ast)
             _check_uninit_reads(stmt.rvalue, fallback_file, uninit, c_ast)
             _check_unsequenced_in_expr(stmt, fallback_file, set(env), c_ast)
-            _check_constant_ub_expr(stmt, fallback_file, env, funcs, arrays, enums, consts, null_ptrs, freed_ptrs, c_ast, c_types)
+            _check_constant_ub_expr(
+                stmt, fallback_file, env, funcs, func_arities, fp_targets,
+                arrays, enums, consts, null_ptrs, freed_ptrs, long_bytes, c_ast, c_types,
+            )
             if isinstance(stmt.lvalue, c_ast.ID):
                 name = stmt.lvalue.name
                 uninit.discard(name)
+                if isinstance(stmt.rvalue, c_ast.ID) and stmt.rvalue.name in func_arities:
+                    fp_targets[name] = stmt.rvalue.name
+                else:
+                    fp_targets.pop(name, None)
                 if env.get(name) == "ptr":
                     freed_ptrs.discard(name)
                     if _is_null_expr(stmt.rvalue, null_ptrs, c_ast):
@@ -552,30 +722,51 @@ def _check_stmt_list(
                         null_ptrs.discard(name)
         elif isinstance(stmt, c_ast.Return):
             if stmt.expr is not None:
+                if isinstance(stmt.expr, c_ast.UnaryOp) and stmt.expr.op == "&" and isinstance(stmt.expr.expr, c_ast.ID) and stmt.expr.expr.name in local_nonstatic:
+                    _refuse(stmt, fallback_file, f"returning address of local variable '{stmt.expr.expr.name}' (undefined behaviour)")
                 _check_uninit_reads(stmt.expr, fallback_file, uninit, c_ast)
                 _check_unsequenced_in_expr(stmt.expr, fallback_file, set(env), c_ast)
-                _check_constant_ub_expr(stmt.expr, fallback_file, env, funcs, arrays, enums, consts, null_ptrs, freed_ptrs, c_ast, c_types)
+                _check_constant_ub_expr(
+                    stmt.expr, fallback_file, env, funcs, func_arities, fp_targets,
+                    arrays, enums, consts, null_ptrs, freed_ptrs, long_bytes, c_ast, c_types,
+                )
         else:
             if isinstance(stmt, (c_ast.Case, c_ast.Default)):
-                _check_stmt_list(stmt.stmts, fallback_file, env, funcs, arrays, typedefs, structs, enums, enum_names, consts, null_ptrs, freed_ptrs, uninit, c_ast, c_types)
+                _check_stmt_list(
+                    stmt.stmts, fallback_file, env, funcs, func_arities, fp_targets,
+                    local_nonstatic, arrays, typedefs, structs, enums, enum_names, consts,
+                    null_ptrs, freed_ptrs, uninit, long_bytes, c_ast, c_types,
+                )
                 continue
             if isinstance(stmt, c_ast.Label):
-                _check_stmt_list([stmt.stmt], fallback_file, env, funcs, arrays, typedefs, structs, enums, enum_names, consts, null_ptrs, freed_ptrs, uninit, c_ast, c_types)
+                _check_stmt_list(
+                    [stmt.stmt], fallback_file, env, funcs, func_arities, fp_targets,
+                    local_nonstatic, arrays, typedefs, structs, enums, enum_names, consts,
+                    null_ptrs, freed_ptrs, uninit, long_bytes, c_ast, c_types,
+                )
                 continue
             _check_uninit_reads(stmt, fallback_file, uninit, c_ast)
             _check_unsequenced_in_expr(stmt, fallback_file, set(env), c_ast)
-            _check_constant_ub_expr(stmt, fallback_file, env, funcs, arrays, enums, consts, null_ptrs, freed_ptrs, c_ast, c_types)
+            _check_constant_ub_expr(
+                stmt, fallback_file, env, funcs, func_arities, fp_targets,
+                arrays, enums, consts, null_ptrs, freed_ptrs, long_bytes, c_ast, c_types,
+            )
             if isinstance(stmt, c_ast.FuncCall) and isinstance(stmt.name, c_ast.ID) and stmt.name.name == "free":
                 args = stmt.args.exprs if stmt.args else []
                 if len(args) == 1 and isinstance(args[0], c_ast.ID):
                     freed_ptrs.add(args[0].name)
-            # Passing &x to a function may initialize x.
             written = set()
             _mark_written_names(stmt, c_ast, written)
             uninit -= written
 
 
-def _parse_for_checks(path: Path, include_dirs: list[Path]):
+def _parse_for_checks(
+    path: Path,
+    include_dirs: list[Path],
+    defines: Mapping[str, str] | None = None,
+    *,
+    long_bytes: int = 8,
+):
     """Preprocess with ``c_rust.project.Preprocessor`` and parse with ``pycparser``."""
     from pycparser import CParser, c_ast
 
@@ -584,13 +775,20 @@ def _parse_for_checks(path: Path, include_dirs: list[Path]):
     from compiler_pipeline.c_rust.project import Preprocessor, _PRELUDE
 
     raw = path.read_text(encoding="utf-8-sig")
-    pp = Preprocessor(include_dirs=include_dirs, is_cpp=False, emit_includes=False)
+    pp = Preprocessor(include_dirs=include_dirs, defines=dict(defines or {}), is_cpp=False, emit_includes=False)
     pp.obj_macros.setdefault("NULL", "0")
+    if long_bytes >= 8:
+        pp.obj_macros.setdefault("LONG_MAX", "9223372036854775807L")
+        pp.obj_macros.setdefault("LONG_MIN", "(-9223372036854775807L-1)")
+        pp.obj_macros.setdefault("ULONG_MAX", "18446744073709551615UL")
+    else:
+        pp.obj_macros.setdefault("LONG_MAX", "2147483647L")
+        pp.obj_macros.setdefault("LONG_MIN", "(-2147483647L-1)")
+        pp.obj_macros.setdefault("ULONG_MAX", "4294967295UL")
     try:
         expanded = pp.process(raw, current_file=path)
     except ValueError:
         return None, c_ast, c_types, c_rust_walk
-    # Provide minimal system typedef stubs (e.g., FILE) if the source included <stdio.h>.
     stubs = []
     seen: set[str] = set()
     for header in _STD_INCLUDE_RE.findall(raw):
@@ -603,20 +801,27 @@ def _parse_for_checks(path: Path, include_dirs: list[Path]):
         ast = CParser().parse(prefix + expanded, filename=path.name)
     except Exception:
         return None, c_ast, c_types, c_rust_walk
-    # Adjust line numbers back by the single prelude line.
     for node in c_rust_walk(ast):
         if node.coord is not None and node.coord.line is not None and node.coord.line > 1:
             node.coord.line -= 1
     return ast, c_ast, c_types, c_rust_walk
 
 
-def check_source_file(path: Path, include_dirs: list[Path], *, host_long_bytes: int | None = None) -> None:
-    """Check one C translation unit for LP64/LLP64 ``long`` mismatches and detectable UB."""
-    ast, c_ast, c_types, c_rust_walk = _parse_for_checks(path, include_dirs)
+def check_source_file(
+    path: Path,
+    include_dirs: list[Path],
+    *,
+    defines: Mapping[str, str] | None = None,
+    long_bytes: int | None = None,
+    host_long_bytes: int | None = None,
+) -> None:
+    """Check one C translation unit for data-model mismatches, unsupported constructs, and UB."""
+    host_long = host_sizeof_long() if host_long_bytes is None else host_long_bytes
+    assumed_long = host_long if long_bytes is None else long_bytes
+    ast, c_ast, c_types, c_rust_walk = _parse_for_checks(path, include_dirs, defines, long_bytes=assumed_long)
     if ast is None:
         return
-    long_bytes = host_sizeof_long() if host_long_bytes is None else host_long_bytes
-    _check_long_and_ldouble(ast, path.name, long_bytes, c_ast, c_rust_walk)
+    _check_unsupported_and_data_model(ast, path.name, assumed_long, host_long, c_ast, c_rust_walk)
 
     typedefs: dict[str, str] = {}
     structs: dict[str, object] = {}
@@ -624,13 +829,14 @@ def check_source_file(path: Path, include_dirs: list[Path], *, host_long_bytes: 
     enum_names: set[str] = set()
     consts: dict[str, tuple[str, int]] = {}
     funcs: dict[str, str] = {}
+    func_arities: dict[str, int] = {}
     global_env: dict[str, str] = {}
     global_arrays: dict[str, int] = {}
 
     for ext in ast.ext:
         if isinstance(ext, c_ast.Typedef):
             try:
-                typedefs[ext.name] = _safe_kind(ext.type, typedefs, structs, enum_names, c_ast, c_types)
+                typedefs[ext.name] = _safe_kind(ext.type, typedefs, structs, enum_names, assumed_long, c_ast, c_types)
             except ValueError:
                 pass
             if isinstance(ext.type, c_ast.TypeDecl) and isinstance(ext.type.type, c_ast.Struct) and ext.type.type.decls is not None:
@@ -658,8 +864,13 @@ def check_source_file(path: Path, include_dirs: list[Path], *, host_long_bytes: 
                             enums[ev.name] = val
                             nxt = val + 1
             elif ext.name and isinstance(ext.type, c_ast.FuncDecl):
+                params = ext.type.args.params if ext.type.args else []
+                if len(params) == 1 and isinstance(params[0], c_ast.Typename) and isinstance(params[0].type, c_ast.TypeDecl) and isinstance(params[0].type.type, c_ast.IdentifierType) and params[0].type.type.names == ["void"]:
+                    func_arities[ext.name] = 0
+                else:
+                    func_arities[ext.name] = len(params)
                 try:
-                    funcs[ext.name] = _safe_kind(ext.type.type, typedefs, structs, enum_names, c_ast, c_types)
+                    funcs[ext.name] = _safe_kind(ext.type.type, typedefs, structs, enum_names, assumed_long, c_ast, c_types)
                 except ValueError:
                     pass
             elif ext.name:
@@ -674,7 +885,7 @@ def check_source_file(path: Path, include_dirs: list[Path], *, host_long_bytes: 
                     global_env[ext.name] = "ptr"
                 else:
                     try:
-                        ty = _safe_kind(ext.type, typedefs, structs, enum_names, c_ast, c_types)
+                        ty = _safe_kind(ext.type, typedefs, structs, enum_names, assumed_long, c_ast, c_types)
                     except ValueError:
                         ty = "unknown"
                     global_env[ext.name] = ty
@@ -683,71 +894,95 @@ def check_source_file(path: Path, include_dirs: list[Path], *, host_long_bytes: 
                         if val is not None:
                             consts[ext.name] = (ty, val)
         elif isinstance(ext, c_ast.FuncDef):
+            params = ext.decl.type.args.params if ext.decl.type.args else []
+            if len(params) == 1 and isinstance(params[0], c_ast.Typename) and isinstance(params[0].type, c_ast.TypeDecl) and isinstance(params[0].type.type, c_ast.IdentifierType) and params[0].type.type.names == ["void"]:
+                func_arities[ext.decl.name] = 0
+                params = []
+            else:
+                func_arities[ext.decl.name] = len(params)
             try:
-                funcs[ext.decl.name] = _safe_kind(ext.decl.type.type, typedefs, structs, enum_names, c_ast, c_types)
+                funcs[ext.decl.name] = _safe_kind(ext.decl.type.type, typedefs, structs, enum_names, assumed_long, c_ast, c_types)
             except ValueError:
                 pass
             env = dict(global_env)
             arrays = dict(global_arrays)
-            params = ext.decl.type.args.params if ext.decl.type.args else ()
             for p in params:
                 if isinstance(p, c_ast.Decl) and p.name:
                     if isinstance(p.type, (c_ast.PtrDecl, c_ast.ArrayDecl)):
                         env[p.name] = "ptr"
                     else:
                         try:
-                            env[p.name] = _safe_kind(p.type, typedefs, structs, enum_names, c_ast, c_types)
+                            env[p.name] = _safe_kind(p.type, typedefs, structs, enum_names, assumed_long, c_ast, c_types)
                         except ValueError:
                             env[p.name] = "unknown"
             _check_stmt_list(
                 ext.body.block_items if ext.body else (),
                 path.name,
-                env, funcs, arrays, typedefs, structs, enums, enum_names, consts,
-                set(), set(), set(), c_ast, c_types,
+                env, funcs, func_arities, {}, set(), arrays, typedefs, structs, enums, enum_names, consts,
+                set(), set(), set(), assumed_long, c_ast, c_types,
             )
 
 
-def check_source_files(files: list[Path], *, host_long_bytes: int | None = None) -> None:
+def check_source_files(
+    files: list[Path],
+    *,
+    include_dirs: Sequence[Path] = (),
+    defines: Mapping[str, str] | None = None,
+    long_bytes: int | None = None,
+    host_long_bytes: int | None = None,
+) -> None:
     """Run ``check_source_file`` on every implementation file in ``files``."""
-    include_dirs = list(dict.fromkeys(f.parent for f in files))
-    long_bytes = host_sizeof_long() if host_long_bytes is None else host_long_bytes
+    incs = list(dict.fromkeys([*(f.parent for f in files), *(Path(d) for d in include_dirs)]))
+    host_long = host_sizeof_long() if host_long_bytes is None else host_long_bytes
+    assumed_long = host_long if long_bytes is None else long_bytes
     for f in files:
         if f.suffix.lower() not in (".h", ".hh", ".hpp", ".hxx"):
-            check_source_file(f, include_dirs, host_long_bytes=long_bytes)
+            check_source_file(f, incs, defines=defines, long_bytes=assumed_long, host_long_bytes=host_long)
 
 
 _FILE_LINE_RE = re.compile(r"^[^:\r\n]+:\d+:\s")
-_C_LINE_RE = re.compile(r"^c line (\d+):\s*(.*)$")
+_C_LINE_RE = re.compile(r"^c line (\d+)(?::\d+)?:\s*(.*)$")
 _NEAR_LINE_RE = re.compile(r"\bnear line (\d+)\b")
 _PTR_NAME_RE = re.compile(r"\bthe pointer ([A-Za-z_]\w*)")
 _FUNC_PREFIX_RE = re.compile(r":\s*([A-Za-z_]\w*):\s")
 
 
-def format_refusal(message: str, files: list[Path]) -> str:
+def format_refusal(
+    message: str,
+    files: list[Path],
+    *,
+    include_dirs: Sequence[Path] = (),
+    defines: Mapping[str, str] | None = None,
+    long_bytes: int | None = None,
+) -> str:
     """Ensure refusals from the shared engine carry an accurate ``file:line:`` prefix."""
     if _FILE_LINE_RE.match(message):
         return message
     entry = files[0]
     if match := _C_LINE_RE.match(message):
         return f"{entry.name}:{match.group(1)}: {match.group(2)}"
-    if match := _NEAR_LINE_RE.search(message):
-        return f"{entry.name}:{match.group(1)}: {message}"
+    near_line = int(m.group(1)) if (m := _NEAR_LINE_RE.search(message)) else None
     target_names: list[str] = []
     if match := _PTR_NAME_RE.search(message):
         target_names.append(match.group(1))
     if match := _FUNC_PREFIX_RE.search(message):
         target_names.append(match.group(1))
     if target_names:
-        include_dirs = list(dict.fromkeys(f.parent for f in files))
+        incs = list(dict.fromkeys([*(f.parent for f in files), *(Path(d) for d in include_dirs)]))
+        assumed = resolve_long_bytes("host") if long_bytes is None else long_bytes
         for f in files:
             if f.suffix.lower() in (".h", ".hh", ".hpp", ".hxx"):
                 continue
-            ast, c_ast, _, c_rust_walk = _parse_for_checks(f, include_dirs)
+            ast, c_ast, _, c_rust_walk = _parse_for_checks(f, incs, defines, long_bytes=assumed)
             if ast is None:
                 continue
             for node in c_rust_walk(ast):
                 if isinstance(node, c_ast.FuncDef) and node.decl.name in target_names and node.coord:
-                    return f"{f.name}:{node.coord.line}: {message}"
+                    line = near_line if near_line is not None else node.coord.line
+                    return f"{f.name}:{line}: {message}"
                 if isinstance(node, c_ast.Decl) and node.name in target_names and node.coord:
-                    return f"{f.name}:{node.coord.line}: {message}"
+                    line = near_line if near_line is not None else node.coord.line
+                    return f"{f.name}:{line}: {message}"
+    if near_line is not None:
+        return f"{entry.name}:{near_line}: {message}"
     return f"{entry.name}:1: {message}"

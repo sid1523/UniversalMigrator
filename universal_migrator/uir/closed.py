@@ -1040,20 +1040,28 @@ def validate_closed(mod: N.UIRModule, target: str) -> None:
     is_enum = _enum_values(mod)
     allow_fp = mod.source_lang == "c" and target == "python" and bool(getattr(mod, "allow_func_ptrs", False))
     func_vars: dict[int, set[str]] = {}
+    func_tables: dict[int, set[str]] = {}
     if allow_fp:
         scopes = [*(f for f in mod.functions), None]
         for sc in scopes:
             func_vars[id(sc)] = set()
+            func_tables[id(sc)] = set()
         changed = True
         while changed:
             changed = False
             for sc in scopes:
                 body = sc.body if sc is not None else mod.main_body
                 fv = func_vars[id(sc)]
+                ft = func_tables[id(sc)]
                 for n in walk(body):
                     if isinstance(n, N.Decl) and isinstance(n.init, N.Var) and (n.init.name in functions or n.init.name in fv):
                         if n.name not in fv:
                             fv.add(n.name); changed = True
+                    elif isinstance(n, N.Decl) and isinstance(n.init, N.ListLit) and n.init.items and all(
+                        isinstance(it, N.Var) and (it.name in functions or it.name in fv) for it in n.init.items
+                    ):
+                        if n.name not in ft:
+                            ft.add(n.name); changed = True
                     elif isinstance(n, N.Assign) and isinstance(n.target, N.Var) and isinstance(n.value, N.Var) and (n.value.name in functions or n.value.name in fv):
                         if n.target.name not in fv:
                             fv.add(n.target.name); changed = True
@@ -1098,6 +1106,8 @@ def validate_closed(mod: N.UIRModule, target: str) -> None:
                     m.name for m in [*structs[node.receiver.ty.name].methods, *structs[node.receiver.ty.name].static_methods]} and node.method in {
                     m.name for s in _bases(mod, structs[node.receiver.ty.name]) for m in s.methods}:
                 bad(f"method {node.method} is inherited by {node.receiver.ty.name}, and {target} has no inheritance")
+            elif isinstance(node, N.MethodCall) and node.method == "call" and allow_fp and isinstance(node.receiver, N.Index) and isinstance(node.receiver.receiver, N.Var) and node.receiver.receiver.name in func_tables.get(id(func), ()):
+                continue
             elif isinstance(node, N.MethodCall) and node.receiver.ty.kind in CONTAINERS | {"str", "bytes"} and (mod.source_lang != "python" or (target != "python" and node.method != "pop")):
                 bad(f"method {node.method} of a {node.receiver.ty.kind}")
             elif isinstance(node, N.Var) and node.name not in names:

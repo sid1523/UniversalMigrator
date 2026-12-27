@@ -201,6 +201,20 @@ def _um_file_read(path):
 def _um_file_write(path, content):
     with open(path, "w", encoding="utf-8") as _f:
         _f.write(content)
+def _um_c_printf_int(spec, val, width=None):
+    args = val if width is None else (width, val)
+    if "#" in spec and (val == 0 or spec.endswith("o")):
+        clean = spec.replace("#", "")
+        if spec.endswith("o") and val != 0:
+            s = clean % args
+            if not s.lstrip().startswith("0"):
+                idx = len(s) - len(s.lstrip())
+                s = s[:idx] + "0" + s[idx:]
+                if idx > 0:
+                    s = s[1:]
+            return s
+        return clean % args
+    return spec % args
 def _um_bytes_fill(buf, val):
     b = int(val) & 0xFF
     for _i in range(len(buf)):
@@ -684,6 +698,8 @@ class PythonEmitter(BaseUIREmitter):
             return f"{self.id(e.owner)}.{self.id(e.method)}({', '.join(self.expr(a) for a in e.args)})"
         if isinstance(e, MethodCall):
             recv_s = self.expr(e.receiver)
+            if self.source_lang == "c" and e.method == "call":
+                return f"({recv_s})({', '.join(self.expr(a) for a in e.args)})"
             if (isinstance(e.receiver, Lit) and e.receiver.ty.is_int) or recv_s.lstrip("+-").isdigit():
                 recv_s = f"({recv_s})"
             return f"{recv_s}.{self.id(e.method)}({', '.join(self.expr(a) for a in e.args)})"
@@ -797,8 +813,33 @@ class PythonEmitter(BaseUIREmitter):
             # Tuple evaluation reads the old value first and updates only when reached.
             return f"({a[0]}, ({a[0]} := {updated}))[0]"
         if n == "printf_integer":
-            value = f"({a[1]} & 0xffffffff)" if e.args[0].value[-1] in "oxX" else a[1]
-            return f"({a[0]} % {value})"
+            spec = e.args[0].value
+            conv = spec[-1]
+            length = "ll" if "ll" in spec else "hh" if "hh" in spec else "z" if "z" in spec else "h" if "h" in spec else ""
+            raw_val = a[-1]
+            if length == "hh":
+                val = f"_um_u8({raw_val})" if conv in "uoxX" else f"(((_um_u8({raw_val})) ^ 0x80) - 0x80)"
+            elif length == "h":
+                val = f"_um_u16({raw_val})" if conv in "uoxX" else f"(((_um_u16({raw_val})) ^ 0x8000) - 0x8000)"
+            elif length in ("ll", "z"):
+                val = f"_um_u64({raw_val})" if conv in "uoxX" else f"_um_i64({raw_val})"
+            elif conv in "uoxX":
+                val = f"_um_u32({raw_val})"
+            else:
+                val = f"_um_i32({raw_val})" if e.args[-1].ty not in (T_I64, T_U64) else raw_val
+            py_spec = spec.replace("ll", "").replace("hh", "").replace("z", "").replace("l", "").replace("h", "")
+            if "#" in py_spec:
+                if len(a) == 3:
+                    return f"_um_c_printf_int({py_spec!r}, {val}, {a[1]})"
+                return f"_um_c_printf_int({py_spec!r}, {val})"
+            if len(a) == 3:
+                return f"({py_spec!r} % ({a[1]}, {val}))"
+            return f"({py_spec!r} % {val})"
+        if n == "printf_float":
+            py_spec = e.args[0].value.replace("l", "")
+            if len(a) == 3:
+                return f"({py_spec!r} % ({a[1]}, float({a[2]})))"
+            return f"({py_spec!r} % float({a[1]}))"
         if n == "sqrt" and self.source_lang == "java":
             return f"_um_java_sqrt({a[0]})"
         if n == "round" and self.source_lang == "python":
