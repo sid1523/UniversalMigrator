@@ -1610,7 +1610,7 @@ class Parser:
         if not self.match("SYM", "||"):
             self.eat("SYM", "|")
             while not self.at("SYM", "|"):
-                pat = self._parse_pattern()
+                pat = self._parse_single_pattern()
                 ty = self._parse_type() if self.match("SYM", ":") else None
                 params.append(Param(pat, ty))
                 if not self.match("SYM", ","):
