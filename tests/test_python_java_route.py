@@ -19,6 +19,7 @@ from universal_migrator.strangle_plan import build_strangle_plan
 _ROOT = Path(__file__).resolve().parents[1]
 _UNSEEN = ("ledger.py", "lru.py", "primes.py", "stats.py")
 _NEW_DIR = _ROOT / "benchmarks" / "python_java_new"
+_SUITE_DIR = _ROOT / "benchmarks" / "python_java_suite"
 
 
 @unittest.skipUnless(shutil.which("javac"), "needs JDK 17+ javac")
@@ -49,6 +50,85 @@ class PythonJavaRouteTests(unittest.TestCase):
                 self.assertFalse(rep["proof"])
                 self.assertTrue(rep["comparison"]["matched"])
 
+    def test_harder_python_suite_matches_cpython(self):
+        programs = sorted(_SUITE_DIR.glob("*.py"))
+        self.assertEqual(len(programs), 10)
+        for src in programs:
+            with self.subTest(program=src.name), TemporaryDirectory(prefix="umig-pj-suite-") as tmp:
+                out = Path(tmp) / "out"
+                rep = migrate([src], out, build=True, compare=True, trusted=True)
+                self.assertEqual(validate_against_schema(rep, "python-java-v1"), [])
+                self.assertEqual(rep["status"], "tested-only")
+                self.assertFalse(rep["proof"])
+                self.assertTrue(rep["comparison"]["matched"])
+
+    def test_edge_cases_exceptions_and_multifile_project(self):
+        edge_src = """
+class Token:
+    def __init__(self, v: int):
+        self.v = v
+
+class Finder:
+    def find(self, x: int) -> int:
+        return x * 2
+
+def main() -> None:
+    t1 = Token(5)
+    t2 = Token(5)
+    f = Finder()
+    print("ref", t1 == t2, t1 == t1, f.find(7), "abc".find("b"))
+    s = "hello world"
+    print("unann", s.find("world"))
+    low = -9223372036854775808
+    print("min", f"{low:+d}", bin(low), oct(low), hex(low), low.bit_length(), low.bit_count())
+    try:
+        print(low // -1)
+    except OverflowError:
+        print("ovf-ok")
+    try:
+        print(float("not-a-float"))
+    except ValueError:
+        print("flt-ok")
+
+main()
+"""
+        with TemporaryDirectory(prefix="umig-pj-edge-") as tmp:
+            p = Path(tmp) / "edge.py"
+            p.write_text(edge_src, encoding="utf-8")
+            rep = migrate([p], Path(tmp) / "out", build=True, compare=True, trusted=True)
+            self.assertEqual(rep["status"], "tested-only")
+            self.assertTrue(rep["comparison"]["matched"])
+
+        with TemporaryDirectory(prefix="umig-pj-mf-") as tmp:
+            root = Path(tmp)
+            (root / "models.py").write_text(
+                "from dataclasses import dataclass\n\n"
+                "@dataclass(order=True)\n"
+                "class Score:\n"
+                "    points: int\n"
+                "    bonus: int = 0\n",
+                encoding="utf-8",
+            )
+            (root / "helpers.py").write_text(
+                "from models import Score\n\n"
+                "def describe(s: Score) -> str:\n"
+                "    return '{}:{:02d}'.format(s.points, s.bonus)\n",
+                encoding="utf-8",
+            )
+            (root / "app.py").write_text(
+                "from models import Score\n"
+                "from helpers import describe\n\n"
+                "def main() -> None:\n"
+                "    a = Score(10)\n"
+                "    b = Score(10, 5)\n"
+                "    print(describe(a), describe(b), a < b, a == Score(10, 0))\n\n"
+                "main()\n",
+                encoding="utf-8",
+            )
+            rep = migrate([root / "app.py", root / "helpers.py", root / "models.py"], root / "out", build=True, compare=True, trusted=True)
+            self.assertEqual(rep["status"], "tested-only")
+            self.assertTrue(rep["comparison"]["matched"])
+
     def test_py_migrate_java_shares_same_pipeline(self):
         src = _ROOT / "benchmarks" / "unseen" / "ledger.py"
         with TemporaryDirectory(prefix="umig-pj-shared-") as tmp:
@@ -74,16 +154,25 @@ class PythonJavaRouteTests(unittest.TestCase):
                 migrate([bad], out_bad, build=True)
             rep_bad = json.loads((out_bad / "report.json").read_text(encoding="utf-8"))
             self.assertEqual(rep_bad["status"], "source_error")
-            self.assertTrue(rep_bad["errors"])
+            self.assertRegex(rep_bad["errors"][0], r"bad\.py:1:")
 
-            unsup = Path(tmp) / "unsup.py"
-            unsup.write_text("x = eval('1 + 1')\nprint(x)\n", encoding="utf-8")
-            out_unsup = Path(tmp) / "out_unsup"
-            with self.assertRaises(RouteError):
-                migrate([unsup], out_unsup, build=True)
-            rep_unsup = json.loads((out_unsup / "report.json").read_text(encoding="utf-8"))
-            self.assertEqual(rep_unsup["status"], "rejected")
-            self.assertTrue(rep_unsup["errors"])
+            cases = (
+                ("eval.py", "x = eval('1 + 1')\nprint(x)\n", r"eval\.py:1:"),
+                ("bad_spec.py", "x = 7\nprint(f'{x:#x}')\n", r"bad_spec\.py:2:"),
+                ("tup_idx.py", "def f(es: list[tuple[int, int]]) -> int:\n    for e in es:\n        return e[0]\n    return 0\nprint(f([]))\n", r"tup_idx\.py:\d+:"),
+                ("fin_break.py", "for i in range(3):\n    try:\n        break\n    finally:\n        print(i)\n", r"fin_break\.py:3:"),
+                ("bad_dc.py", "from dataclasses import dataclass\n@dataclass\nclass P:\n    x: int\n    y: int\nprint(P(1))\n", r"bad_dc\.py:6:"),
+            )
+            for fname, src, pattern in cases:
+                with self.subTest(case=fname):
+                    p = Path(tmp) / fname
+                    p.write_text(src, encoding="utf-8")
+                    out = Path(tmp) / f"out_{fname}"
+                    with self.assertRaises(RouteError):
+                        migrate([p], out, build=True)
+                    rep = json.loads((out / "report.json").read_text(encoding="utf-8"))
+                    self.assertEqual(rep["status"], "rejected")
+                    self.assertRegex(rep["errors"][0], pattern)
 
     def test_cli_library_random_strangle_and_cert(self):
         with TemporaryDirectory(prefix="umig-pj-cli-") as tmp:
@@ -95,7 +184,7 @@ class PythonJavaRouteTests(unittest.TestCase):
             self.assertEqual(validate_against_schema(rep_lib, "python-java-v1"), [])
             self.assertEqual(rep_lib["status"], "compiled")
 
-            self.assertEqual(python_java_main(["--random", "0:2", "--trusted"]), 0)
+            self.assertEqual(python_java_main(["--random", "0:10", "--trusted"]), 0)
 
             repo = Path(tmp) / "proj"
             repo.mkdir()

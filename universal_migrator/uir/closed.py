@@ -1102,6 +1102,8 @@ def validate_closed(mod: N.UIRModule, target: str) -> None:
             elif isinstance(node, N.FieldAccess) and node.receiver.ty.kind == "struct" and node.receiver.ty.name in structs and mod.source_lang != "python" and not any(
                     node.field_name in [x.name for x in (*s.fields, *s.constants, *s.methods, *s.static_methods)] for s in _bases(mod, structs[node.receiver.ty.name])):
                 bad(f"type {node.receiver.ty.name} has no member {node.field_name}")
+            elif isinstance(node, N.Index) and mod.source_lang == "python" and target == "java" and node.receiver.ty.kind in ("any", "tuple"):
+                bad("indexing a tuple value" if node.receiver.ty.kind == "tuple" else "indexing a value whose type is not known")
             elif isinstance(node, N.FieldAccess) and node.receiver.ty.kind in SCALARS | CONTAINERS | {"str", "bytes"}:
                 bad(f"member {node.field_name} of a {node.receiver.ty.kind}")
             elif isinstance(node, N.NewStruct) and node.args and node.struct_name in structs and not any(

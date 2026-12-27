@@ -246,6 +246,7 @@ class PythonFrontend:
         self.tuple_tables: dict[str, tuple[int, list[UIRType]]] = {}
         self.func_params: dict[str, _Signature] = {}
         self._dataclass_ctors: set[str] = set()
+        self._user_methods: set[str] = set()
         self.records: list[dict] = []
         self.call_scopes: dict[ast.Call, tuple[dict[str, str], set[str], str]] = {}
         self.linked = False
@@ -369,9 +370,12 @@ class PythonFrontend:
                 self.own_get |= any(isinstance(m, ast.FunctionDef) and m.name == "get" for m in node.body)
                 has_init = False
                 for item in node.body:
-                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == "__init__":
-                        self.func_params[node.name] = _Signature.collect(item.args, skip_self=True)
-                        has_init = True
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        if item.name == "__init__":
+                            self.func_params[node.name] = _Signature.collect(item.args, skip_self=True)
+                            has_init = True
+                        elif not item.name.startswith("__"):
+                            self._user_methods.add(item.name)
                 if not has_init and any(
                     (isinstance(d, ast.Name) and d.id == "dataclass")
                     or (isinstance(d, ast.Attribute) and d.attr == "dataclass")
@@ -586,6 +590,34 @@ class PythonFrontend:
                 return_ty=T_BOOL,
                 body=[Return(cond)],
             ))
+        dc_order_on = any(
+            isinstance(d, ast.Call)
+            and any(kw.arg == "order" and isinstance(kw.value, ast.Constant) and kw.value.value is True for kw in d.keywords)
+            for d in node.decorator_list
+        )
+        if is_dc and dc_order_on and base is None and fields:
+            st_ty = t_struct(node.name)
+            flist = list(fields.values())
+            for dunder, strict_op, last_op in (
+                ("__lt__", "<", "<"),
+                ("__le__", "<", "<="),
+                ("__gt__", ">", ">"),
+                ("__ge__", ">", ">="),
+            ):
+                if dunder in method_names:
+                    continue
+                last_f = flist[-1]
+                cmp_expr: UIRExpr = Binary(last_op, FieldAccess(Var("self", st_ty), last_f.name, last_f.ty), FieldAccess(Var("other", st_ty), last_f.name, last_f.ty), T_BOOL)
+                for fl in reversed(flist[:-1]):
+                    sf = FieldAccess(Var("self", st_ty), fl.name, fl.ty)
+                    of = FieldAccess(Var("other", st_ty), fl.name, fl.ty)
+                    cmp_expr = Binary("||", Binary(strict_op, sf, of, T_BOOL), Binary("&&", Binary("==", sf, of, T_BOOL), cmp_expr, T_BOOL), T_BOOL)
+                methods.append(UIRFunc(
+                    name=dunder,
+                    params=[UIRParam("self", st_ty), UIRParam("other", st_ty)],
+                    return_ty=T_BOOL,
+                    body=[Return(cmp_expr)],
+                ))
         return UIRStruct(
             name=node.name,
             fields=list(fields.values()),
@@ -1433,7 +1465,8 @@ class PythonFrontend:
                 and (meth != "index" or recv.ty == T_STR)
                 and (meth not in ("find", "rfind", "index") or len(args) in (1, 2, 3))
             )
-            if intrinsic_name is not None and str_arity_ok and (recv.ty in (T_STR, T_ANY) or meth in _STR_ANY_METHODS):
+            is_str_clash = meth in self._user_methods and recv.ty == T_ANY
+            if intrinsic_name is not None and str_arity_ok and not is_str_clash and (recv.ty in (T_STR, T_ANY) or (meth in _STR_ANY_METHODS and recv.ty.kind != "struct")):
                 return Intrinsic(intrinsic_name, [recv, *args])
             if meth in ("encode", "decode"):
                 self._utf8(node, node.args, node.keywords)

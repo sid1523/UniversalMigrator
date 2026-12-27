@@ -256,8 +256,7 @@ def _um_text_fill(text: str, width: int, fill: str, before: int) -> str:
     "_um_int_fmt": '''
 def _um_int_fmt(value: int, sign: str, comma: bool) -> str:
     neg: bool = value < 0
-    n: int = -value if neg else value
-    raw: str = str(n)
+    raw: str = str(value)[1:] if neg else str(value)
     if comma:
         grouped: str = ""
         size: int = len(raw)
@@ -486,13 +485,14 @@ class _Python:
         if isinstance(e, N.Binary) and e.op in ("==", "!=") and e.left.ty == e.right.ty and e.left.ty.kind == "list":
             same = self._list("same", e.left, [e.right], N.T_BOOL)
             return N.Unary("!", same, N.T_BOOL) if same is not None and e.op == "!=" else same
-        if (isinstance(e, N.Binary) and e.op in ("==", "!=") and e.left.ty == e.right.ty and e.left.ty.kind == "struct"
+        if (isinstance(e, N.Binary) and e.op in ("==", "!=", "<", "<=", ">", ">=") and e.left.ty == e.right.ty and e.left.ty.kind == "struct"
                 and not any(isinstance(x, N.Lit) and x.value is None for x in (e.left, e.right))):
+            dunder = {"==": "__eq__", "!=": "__eq__", "<": "__lt__", "<=": "__le__", ">": "__gt__", ">=": "__ge__"}[e.op]
             st = next((s for s in self.mod.structs if s.name == e.left.ty.name), None)
-            if st is not None and any(m.name == "__eq__" for m in st.methods):
-                eq = N.MethodCall(e.left, "__eq__", [e.right], N.T_BOOL)
+            if st is not None and any(m.name == dunder for m in st.methods):
+                call_e = N.MethodCall(e.left, dunder, [e.right], N.T_BOOL)
                 self.changed = True
-                return N.Unary("!", eq, N.T_BOOL) if e.op == "!=" else eq
+                return N.Unary("!", call_e, N.T_BOOL) if e.op == "!=" else call_e
         if isinstance(e, N.Intrinsic) and e.name == "list_copy" and len(e.args) == 1 and e.args[0].ty.kind == "dict":
             return self._map("copy", e.args[0], [], e.args[0].ty)
         if not isinstance(e, N.MethodCall):
@@ -532,6 +532,18 @@ class _Python:
             return self._text("_um_text_index", [e.receiver, *args], N.T_I64)
         if kind == "str" and e.method == "count" and len(args) == 1:
             return self._text("_um_text_count", [e.receiver, *args], N.T_I64)
+        if kind == "str":
+            str_map = {
+                "find": ("str_find", N.T_I64), "rfind": ("str_rfind", N.T_I64),
+                "startswith": ("str_starts", N.T_BOOL), "endswith": ("str_ends", N.T_BOOL),
+                "lower": ("str_lower", N.T_STR), "upper": ("str_upper", N.T_STR),
+                "strip": ("str_strip", N.T_STR), "lstrip": ("str_lstrip", N.T_STR),
+                "rstrip": ("str_rstrip", N.T_STR), "replace": ("str_replace", N.T_STR),
+                "split": ("str_split", N.t_list(N.T_STR)), "join": ("str_join", N.T_STR),
+            }
+            if (mapped := str_map.get(e.method)) is not None:
+                self.changed = True
+                return N.Intrinsic(mapped[0], [e.receiver, *args], mapped[1])
         return None
 
     def _copy(self, of: Any):
@@ -605,6 +617,28 @@ class _Python:
                     if put and all(t == put[0] for t in put) and not any(p.kind == "any" for p in put[0]):
                         (empty.key_ty, empty.val_ty), empty.ty = put[0], N.t_dict(*put[0])
                         d.ty, self.changed = empty.ty, True
+        # Propagate concrete field types assigned on self/this inside __init__ to T_ANY struct fields.
+        for s in self.mod.structs:
+            field_map = {f.name: f for f in s.fields if f.ty == N.T_ANY}
+            if not field_map:
+                continue
+            for m in s.methods:
+                if not m.is_ctor:
+                    continue
+                for n in walk(m.body):
+                    if (
+                        isinstance(n, N.Assign)
+                        and isinstance(n.target, N.FieldAccess)
+                        and isinstance(n.target.receiver, N.Var)
+                        and n.target.receiver.name in ("self", "this")
+                        and n.target.field_name in field_map
+                        and n.value.ty != N.T_ANY
+                        and not _vague(n.value.ty)
+                    ):
+                        f = field_map.pop(n.target.field_name)
+                        f.ty = n.value.ty
+                        n.target.ty = n.value.ty
+                        self.changed = True
 
     def loops(self, body: list) -> None:
         """A loop over the items or values of a map is one over its keys."""

@@ -22,6 +22,7 @@ from universal_migrator.uir.nodes import (
     AugAssign,
     Binary,
     Call,
+    Break,
     Cast,
     Decl,
     DictLit,
@@ -253,8 +254,12 @@ class JavaEmitter(BaseUIREmitter):
             lines.append("    static class _UmError extends RuntimeException { final String kind; _UmError(String kind, String message) { super(message); this.kind = kind; } }")
         if py_err:
             lines.append('    static long _um_py_parse_int(String s) { try { return Long.parseLong(s.trim()); } catch (NumberFormatException e) { throw new _UmError("ValueError", "invalid literal for int() with base 10: \'" + s + "\'"); } }')
-            lines.append('    static long _um_py_fdiv(long a, long b) { if (b == 0L) throw new _UmError("ZeroDivisionError", "integer division or modulo by zero"); return Math.floorDiv(a, b); }')
-            lines.append('    static long _um_py_fmod(long a, long b) { if (b == 0L) throw new _UmError("ZeroDivisionError", "integer modulo by zero"); return Math.floorMod(a, b); }')
+            lines.append('    static long _um_py_parse_int_base(String s, long base) { try { return Long.parseLong(s.trim(), (int)base); } catch (NumberFormatException e) { throw new _UmError("ValueError", "invalid literal for int() with base " + base + ": \'" + s + "\'"); } }')
+            lines.append('    static double _um_py_parse_float(String s) { try { return Double.parseDouble(s.trim()); } catch (NumberFormatException e) { throw new _UmError("ValueError", "could not convert string to float: \'" + s + "\'"); } }')
+            lines.append('    static long _um_py_fdiv(long a, long b) { if (b == 0L) throw new _UmError("ZeroDivisionError", "integer division or modulo by zero"); if (a == Long.MIN_VALUE && b == -1L) throw new _UmError("OverflowError", "integer division overflow"); return Math.floorDiv(a, b); }')
+            lines.append('    static long _um_py_fmod(long a, long b) { if (b == 0L) throw new _UmError("ZeroDivisionError", "integer modulo by zero"); if (a == Long.MIN_VALUE && b == -1L) throw new _UmError("OverflowError", "integer modulo overflow"); return Math.floorMod(a, b); }')
+            lines.append('    static <T> T _um_py_list_get(ArrayList<T> a, long i) { int idx = (int)i; if (idx < 0 || idx >= a.size()) throw new _UmError("IndexError", "list index out of range"); return a.get(idx); }')
+            lines.append('    static <T> T _um_py_list_pop(ArrayList<T> a) { if (a.isEmpty()) throw new _UmError("IndexError", "pop from empty list"); return a.remove(a.size() - 1); }')
         for enum in mod.enums:
             lines.append(f"    public static class {self.id(enum.name)} {{")
             for vname, val in enum.variants:
@@ -349,10 +354,41 @@ class JavaEmitter(BaseUIREmitter):
         if ty == T_I32: return f"((int)({val}))"
         return val
 
+    @staticmethod
+    def _has_break(body: list[UIRStmt]) -> bool:
+        for st in body:
+            if isinstance(st, Break):
+                return True
+            if isinstance(st, If) and (JavaEmitter._has_break(st.then_body) or JavaEmitter._has_break(st.else_body)):
+                return True
+            if isinstance(st, TryCatch) and (JavaEmitter._has_break(st.try_body) or JavaEmitter._has_break(st.catch_body) or JavaEmitter._has_break(st.finally_body)):
+                return True
+        return False
+
+    @staticmethod
+    def _definitely_exits(st: UIRStmt) -> bool:
+        if isinstance(st, (Return, Throw)):
+            return True
+        if isinstance(st, If):
+            return JavaEmitter._body_exits(st.then_body) and JavaEmitter._body_exits(st.else_body)
+        if isinstance(st, While):
+            return isinstance(st.cond, Lit) and st.cond.value is True and not JavaEmitter._has_break(st.body)
+        if isinstance(st, TryCatch):
+            return JavaEmitter._body_exits(st.try_body) and JavaEmitter._body_exits(st.catch_body)
+        return False
+
+    @staticmethod
+    def _body_exits(body: list[UIRStmt]) -> bool:
+        return any(JavaEmitter._definitely_exits(st) for st in body)
+
     def stmts(self, body: list[UIRStmt], indent: int) -> list[str]:
         pad = "    " * indent
         out: list[str] = []
+        exited = False
         for st in body:
+            if exited and isinstance(st, Return) and st.value is None:
+                continue
+            exited = self._definitely_exits(st)
             if isinstance(st, Decl):
                 val = self.expr(st.init) if st.init is not None else self.default_val(st.ty)
                 if st.ty in (T_I32, T_U8, T_U16, T_U32):
@@ -568,6 +604,8 @@ class JavaEmitter(BaseUIREmitter):
                 return f"String.valueOf(({self.expr(e.receiver)}).charAt((int)({self.expr(e.index)})))"
             if e.receiver.ty.kind == "dict":
                 return f"_um_known({self.expr(e.receiver)}, {self.expr(e.index)})"
+            if getattr(self, "_py_err", False) and e.receiver.ty.kind == "list":
+                return f"_um_py_list_get({self.expr(e.receiver)}, {self.expr(e.index)})"
             return f"({self.expr(e.receiver)}).get((int)({self.expr(e.index)}))"
         if isinstance(e, Slice):
             recv = self.expr(e.receiver)
@@ -661,8 +699,12 @@ class JavaEmitter(BaseUIREmitter):
         a = [self.expr(x) for x in e.args]
         if getattr(self, "_py_err", False):
             if n == "str_to_int": return f"_um_py_parse_int({a[0]})"
+            if n == "str_to_int_base": return f"_um_py_parse_int_base({a[0]}, {a[1]})"
+            if n == "str_to_float": return f"_um_py_parse_float({a[0]})"
             if n == "fdiv": return f"_um_py_fdiv({a[0]}, {a[1]})"
             if n == "fmod_py": return f"_um_py_fmod({a[0]}, {a[1]})"
+            if n == "list_get": return f"_um_py_list_get({a[0]}, {a[1]})"
+            if n == "list_pop": return f"_um_py_list_pop({a[0]})"
         res = self._dispatch_intrinsic(n, a)
         if res is not None:
             return res
