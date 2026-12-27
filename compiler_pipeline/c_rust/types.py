@@ -1,6 +1,7 @@
 """C scalar, struct, enum and pointer types for the safe Rust emitter."""
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from math import prod
 
 from pycparser import c_ast as c
 
@@ -54,7 +55,40 @@ def struct_name(ty):
     return ty.split(":", 1)[1] if is_struct(ty) else ty
 
 
+def is_handle(ty):
+    """A pointer to a node of a linked structure: a slot number in that struct's heap."""
+    return ty.startswith("h:")
+
+
+def is_fn(ty):
+    return ty.startswith("fn#")
+
+
+class Structs(dict):
+    """Struct definitions by name, with the structs that point to each other and the function pointer types."""
+
+    def __init__(self):
+        super().__init__()
+        self.handles = set()
+        self.fns = []
+
+    def fn_type(self, ret, params):
+        if (ret, params) not in self.fns:
+            self.fns.append((ret, params))
+        return f"fn#{self.fns.index((ret, params))}"
+
+    def copies(self, ty):
+        """Whether C's plain copy of the value is a Rust copy: not when it owns a block."""
+        return not is_struct(ty) or all(f.own is None and self.copies(f.ty) for f in self[struct_name(ty)].fields)
+
+
 def rust_type(ty):
+    if ty == "text":
+        return "&'static [u8]"
+    if is_handle(ty):
+        return "isize"
+    if is_fn(ty):
+        return "Fn" + ty[3:]
     if is_struct(ty):
         return rust_ident(struct_name(ty))
     if ty.endswith("*"):
@@ -69,6 +103,20 @@ class StructField:
     name: str
     ty: str
     array_len: int | None = None
+    dims: tuple = ()
+    own: str | None = None
+
+    @property
+    def rust(self):
+        if self.own:
+            return f"c_rt::HeapBuf<{cell(self.own)}>"
+        return cell(self.ty) if self.array_len is not None else rust_type(self.ty)
+
+    @property
+    def default(self):
+        if self.own:
+            return "c_rt::HeapBuf::null()"
+        return default_expr(self.ty) if self.array_len is None else filled(cell(self.ty), self.array_len, self.ty)
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,18 +131,30 @@ class StructDef:
         return None
 
 
-def type_size(ty, structs=None):
+def cell(ty):
+    """Rust type of an element in memory: every char is a byte."""
+    return "u8" if ty == "i8" else rust_type(ty)
+
+
+def type_layout(ty, structs=None):
+    """Size and alignment of a C type on the 64-bit targets both programs run on."""
     if ty in _SCALAR_BYTES:
-        return _SCALAR_BYTES[ty]
-    if is_struct(ty) and structs is not None:
-        sdef = structs.get(struct_name(ty))
-        if sdef is not None:
-            total = 0
-            for f in sdef.fields:
-                count = f.array_len if f.array_len is not None else 1
-                total += type_size(f.ty, structs) * count
-            return max(1, total)
+        return _SCALAR_BYTES[ty], _SCALAR_BYTES[ty]
+    if ty == "text" or ty.endswith("*") or is_handle(ty) or is_fn(ty):
+        return 8, 8
+    if is_struct(ty) and structs is not None and struct_name(ty) in structs:
+        total, widest = 0, 1
+        for f in structs[struct_name(ty)].fields:
+            size, align = (8, 8) if f.own else type_layout(f.ty, structs)
+            total = -(-total // align) * align + size * (1 if f.array_len is None else f.array_len)
+            widest = max(widest, align)
+        return -(-total // widest) * widest, widest
     return None
+
+
+def type_size(ty, structs=None):
+    layout = type_layout(ty, structs)
+    return layout and layout[0]
 
 
 def default_expr(ty):
@@ -104,7 +164,19 @@ def default_expr(ty):
         return f"0.0{ty}"
     if ty in _INT_TYPES:
         return f"0{ty}"
+    if ty == "text":
+        return "&[]"
+    if is_handle(ty):
+        return "-1isize"
+    if is_fn(ty):
+        return "None"
     return "Default::default()"
+
+
+def filled(rust, count, ty):
+    """An array of ``count`` zero values."""
+    zero = default_expr("u8" if ty == "i8" else ty)
+    return f"std::array::from_fn(|_| {zero})" if is_struct(ty) else f"[{zero}; {count}]"
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,7 +189,11 @@ class Value:
             return self.code
         if self.ty == "()" or ty == "()":
             raise ValueError("void expression used as a value")
-        if is_struct(self.ty) or is_struct(ty):
+        if is_handle(ty) and self.code == "0i32":
+            return "-1isize"
+        if is_fn(ty) and self.code == "0i32":
+            return "None"
+        if any(is_struct(t) or is_handle(t) or is_fn(t) for t in (self.ty, ty)):
             raise ValueError(f"cannot cast between {self.ty} and {ty}")
         if self.ty == "bool" and is_int(ty):
             return f"({self.code} as {ty})"
@@ -137,28 +213,41 @@ class Pointer:
     item: str
     elem: str = ""
     single: bool = False
+    dims: tuple = ()       # sizes of the rows this points to, for an array of arrays
+    row: bool = False      # a whole row, not one of its elements
+    static: bool = False   # memory that lives as long as the program
 
     def __post_init__(self):
         if not self.elem:
             val = "u8" if self.item in ("i8", "u8") else self.item
             object.__setattr__(self, "elem", val)
 
+    @property
+    def stride(self):
+        return prod(self.dims)
+
     def add(self, delta):
-        if self.single:
-            raise ValueError("cannot do pointer arithmetic on a single-struct reference")
         if delta == "0isize":
             return self
-        if self.offset == "0isize":
-            return Pointer(self.base, delta, self.item, self.elem, self.single)
-        return Pointer(self.base, f"({self.offset} + {delta})", self.item, self.elem, self.single)
+        if self.single:
+            raise ValueError("cannot do pointer arithmetic on a single-struct reference")
+        return replace(self, offset=delta if self.offset == "0isize" else f"({self.offset} + {delta})")
 
     def index(self):
-        if self.offset == "0isize":
-            return "0"
-        return f"({self.offset} as usize)"
+        # A null or moved block is empty, so its elements need no test of their own.
+        offset = self.offset.replace(f"{self.base}.at()", "0isize").replace(f"c_rt::text_at({self.base})", "0isize")
+        return "0" if offset == "0isize" else f"({offset} as usize)"
+
+    def slot(self):
+        """The element as a Rust place."""
+        if self.base.startswith("heap_") and self.base.isidentifier():
+            return f"{self.base}[{self.offset}]"
+        if self.single:
+            return f"(*{self.base})" if self.base.startswith("buf_") and self.base.isidentifier() else self.base
+        return f"{self.base}[{self.index()}]"
 
     def elem_rust(self):
-        return rust_type(self.elem)
+        return cell(self.elem)
 
 
 _TYPE = {
@@ -182,19 +271,37 @@ _TYPE = {
 def kind(node, *, typedefs=None, structs=None, enums=None):
     if set(getattr(node, "quals", ())) - {"const", "restrict"}:
         reject(node, "volatile and atomic types require a memory model")
+    names = {"typedefs": typedefs, "structs": structs, "enums": enums}
     if isinstance(node, (c.PtrDecl, c.ArrayDecl)):
-        if isinstance(node.type, c.FuncDecl):
-            reject(node, "function pointers are not supported")
-        item = kind(node.type, typedefs=typedefs, structs=structs, enums=enums)
-        if item.endswith("*"):
-            reject(node, "multi-level pointers are not supported")
+        inner = node.type
+        if isinstance(inner, c.FuncDecl):
+            if structs is None:
+                reject(node, "function pointers are not supported")
+            ret = kind(inner.type, **names)
+            params = tuple(kind(p.type, **names) for p in parameters(inner, node, **names))
+            if ret.endswith("*") or any(p.endswith("**") or p == "()" for p in params):
+                reject(node, "unsupported function pointer signature")
+            return structs.fn_type(ret, params)
+        while isinstance(inner, c.ArrayDecl):  # rows of a multi-dimensional array are stored one after another
+            inner = inner.type
+        item = kind(inner, **names)
         if item == "()":
             reject(node, "void pointers are not supported")
+        if item.endswith("**"):
+            reject(node, "multi-level pointers are not supported")
+        if item.endswith("*"):
+            if isinstance(node, c.ArrayDecl):
+                if item == "i8*":
+                    return "text*"
+                reject(node, "arrays of pointers are not supported")
+            return item + "*"
+        if isinstance(node, c.PtrDecl) and is_struct(item) and struct_name(item) in getattr(structs, "handles", ()):
+            return "h:" + struct_name(item)
         return item + "*"
     if isinstance(node, c.TypeDecl):
         inner = node.type
         if isinstance(inner, c.Struct):
-            if inner.name and (structs is None or inner.name in structs):
+            if inner.name and (structs is None or inner.name in structs or inner.name in getattr(structs, "handles", ())):
                 return f"struct:{inner.name}"
             reject(node, f"unknown struct {inner.name or '<anonymous>'}")
         if isinstance(inner, c.Enum):
@@ -212,15 +319,27 @@ def kind(node, *, typedefs=None, structs=None, enums=None):
     reject(node, "unsupported C declarator or type")
 
 
-def arguments(decl, *, typedefs=None, structs=None, enums=None):
-    params = decl.type.args.params if decl.type.args else []
-    if len(params) == 1 and isinstance(params[0], c.Typename) and kind(
-        params[0].type, typedefs=typedefs, structs=structs, enums=enums
-    ) == "()":
+def row_dims(node, enums=None, consts=None):
+    """Lengths of the inner arrays of what ``node`` points to: ``int a[3][4]`` gives ``(4,)``."""
+    dims = []
+    inner = node.type
+    while isinstance(inner, c.ArrayDecl):
+        dims.append(const_int(inner.dim, enums, consts))
+        inner = inner.type
+    return tuple(dims)
+
+
+def parameters(func, node, **names):
+    params = func.args.params if func.args else []
+    if len(params) == 1 and isinstance(params[0], c.Typename) and kind(params[0].type, **names) == "()":
         return []
     if any(not isinstance(p, (c.Decl, c.Typename)) for p in params):
-        reject(decl, "variadic or old-style function")
+        reject(node, "variadic or old-style function")
     return params
+
+
+def arguments(decl, *, typedefs=None, structs=None, enums=None):
+    return parameters(decl.type, decl, typedefs=typedefs, structs=structs, enums=enums)
 
 
 def promote(ty):

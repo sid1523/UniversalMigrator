@@ -118,6 +118,7 @@ class CCppFrontend(BraceBaseParser):
                  current_file: pathlib.Path | None = None, *, read_include=None, linked=False) -> None:
         pp = CPreprocessor(include_dirs=include_dirs, defines=defines, is_cpp=(lang == "cpp"),
                            emit_includes=(lang != "cpp" or linked), read_include=read_include)
+        pp.keep_lines = True
         expanded = pp.process(text, current_file=current_file)
         tokens = tokenize(expanded, lang=lang)
         super().__init__(tokens, lang)

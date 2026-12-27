@@ -10,25 +10,25 @@ from universal_migrator.io import read_regular
 from universal_migrator.uir.artifacts import check_path
 from universal_migrator.uir.frontends.c_preproc import CPreprocessor
 
-from .lower import Function, walk
+from .program import Program, initializer, walk
 from .types import (
     StructDef,
     StructField,
+    Structs,
     arguments,
-    byte_string,
+    cell,
     const_int,
-    default_expr,
-    floating,
-    integer,
-    is_float,
+    is_handle,
     is_struct,
     kind,
-    literal,
+    prod,
     reject,
+    row_dims,
     rust_ident,
-    rust_type,
     struct_name,
 )
+
+_RUNTIME = Path(__file__).with_name("runtime") / "c_rt.rs"
 
 _PRELUDE = (
     "typedef unsigned long long size_t; typedef signed char int8_t; typedef unsigned char uint8_t; "
@@ -60,6 +60,7 @@ _HEADER_MACROS = {
         "INT64_MAX": "9223372036854775807LL", "INT64_MIN": "(-9223372036854775807LL-1)",
         "UINT64_MAX": "18446744073709551615ULL", "SIZE_MAX": "18446744073709551615ULL",
     },
+    "stdlib.h": {"EXIT_SUCCESS": "0", "EXIT_FAILURE": "1"},
     "math.h": {
         "M_PI": "3.14159265358979323846",
         "M_E": "2.7182818284590452354",
@@ -75,6 +76,7 @@ _RESERVED = {
     "strcpy", "strncpy", "strcat", "strncat", "strstr", "strspn", "strcspn", "strpbrk",
     "printf", "puts", "putchar", "snprintf", "sprintf",
     "malloc", "calloc", "realloc", "free", "abs", "llabs",
+    "strdup", "exit", "fprintf", "fputs", "fputc", "stdout", "stderr", "NULL",
     "atoi", "atoll", "atof", "strtol", "strtoll", "strtoul", "strtoull",
 }
 
@@ -109,30 +111,32 @@ def sources(paths):
 
 
 def signature(decl, *, typedefs, structs, enums):
-    ret = kind(decl.type.type, typedefs=typedefs, structs=structs, enums=enums)
-    params = [kind(p.type, typedefs=typedefs, structs=structs, enums=enums) for p in arguments(
-        decl, typedefs=typedefs, structs=structs, enums=enums
-    )]
-    if ret.endswith("*") or "()" in params:
+    names = {"typedefs": typedefs, "structs": structs, "enums": enums}
+    ret = kind(decl.type.type, **names)
+    params = []
+    for param in arguments(decl, **names):
+        ty = kind(param.type, **names)
+        if ty == "text*":
+            ty = "i8**"  # a parameter that is an array is a pointer
+        elif ty.endswith("*") and is_struct(ty[:-1]) and struct_name(ty[:-1]) in structs.handles:
+            ty = "h:" + struct_name(ty[:-1])
+        params.append(ty)
+    if ret.endswith("**") or "()" in params:
         reject(decl, "unsupported function signature")
     return ret, params
 
 
-def _emit_struct_def(sdef):
-    fields = []
-    defaults = []
-    for f in sdef.fields:
-        rty = "u8" if (f.array_len is not None and f.ty in ("i8", "u8")) else rust_type(f.ty)
-        fname = rust_ident(f.name)
-        if f.array_len is not None:
-            fields.append(f"    pub {fname}: [{rty}; {f.array_len}],")
-            defaults.append(f"            {fname}: [{default_expr(rty)}; {f.array_len}],")
-        else:
-            fields.append(f"    pub {fname}: {rty},")
-            defaults.append(f"            {fname}: {default_expr(rty)},")
+def _emit_struct_def(sdef, structs):
     name = rust_ident(sdef.name)
+    fields, defaults = [], []
+    for f in sdef.fields:
+        fields.append(f"    pub {rust_ident(f.name)}: " + (f"[{f.rust}; {f.array_len}]," if f.array_len is not None else f"{f.rust},"))
+        defaults.append(f"            {rust_ident(f.name)}: {f.default},")
+    plain = structs.copies(f"struct:{sdef.name}")
+    has_functions = any(f.ty.startswith("fn#") for f in sdef.fields)
+    traits = "Debug" if not plain else "Clone, Copy, Debug" if has_functions else "Clone, Copy, Debug, PartialEq"
     return "\n".join([
-        "#[derive(Clone, Copy, Debug, PartialEq)]",
+        f"#[derive({traits})]",
         f"pub struct {name} {{",
         *fields,
         "}",
@@ -146,35 +150,66 @@ def _emit_struct_def(sdef):
     ])
 
 
-def _register_struct(node, name, structs, typedefs, enums, enum_names, parts):
-    if node.decls is None:
-        return
-    if name in structs:
+def _register_struct(node, name, structs, typedefs, enums, enum_names, consts, parts):
+    if node.decls is None or name in structs:
         return
     fields = []
     seen = set()
     for fdecl in node.decls:
-        if not isinstance(fdecl, c.Decl) or not fdecl.name or fdecl.name in seen:
-            reject(fdecl, "invalid or duplicate struct field")
+        if not isinstance(fdecl, c.Decl) or not fdecl.name or fdecl.name in seen or fdecl.bitsize is not None:
+            reject(fdecl, "invalid, unnamed or duplicate struct field")
         seen.add(fdecl.name)
+        inner = fdecl.type
+        while isinstance(inner, (c.ArrayDecl, c.PtrDecl)):
+            inner = inner.type
+        nested = getattr(inner, "type", None)
+        if isinstance(nested, c.Struct) and nested.decls:
+            _register_struct(nested, nested.name or f"{name}_{fdecl.name}", structs, typedefs, enums, enum_names, consts, parts)
+            nested.name = nested.name or f"{name}_{fdecl.name}"
+        fty = kind(fdecl.type, typedefs=typedefs, structs=structs, enums=enum_names)
+        count, dims, own = None, (), None
+        if fty == "()" or fty.endswith("**"):
+            reject(fdecl, "multi-level pointer or void struct fields are not supported")
         if isinstance(fdecl.type, c.ArrayDecl):
             if fdecl.type.dim is None:
                 reject(fdecl, "flexible array member is not supported")
-            arr_len = const_int(fdecl.type.dim, enums)
-            if arr_len <= 0 or arr_len > 65536:
+            dims = row_dims(fdecl.type, enums, consts)
+            count = const_int(fdecl.type.dim, enums, consts) * prod(dims)
+            if count <= 0 or count > 65536:
                 reject(fdecl, "struct array field length out of range")
-            fty = kind(fdecl.type.type, typedefs=typedefs, structs=structs, enums=enum_names)
-            if fty.endswith("*") or fty == "()":
-                reject(fdecl, "pointer or void struct fields are not supported")
-            fields.append(StructField(fdecl.name, fty, arr_len))
-        else:
-            fty = kind(fdecl.type, typedefs=typedefs, structs=structs, enums=enum_names)
-            if fty.endswith("*") or fty == "()":
-                reject(fdecl, "pointer or void struct fields are not supported")
-            fields.append(StructField(fdecl.name, fty, None))
-    sdef = StructDef(name, tuple(fields))
-    structs[name] = sdef
-    parts.append(_emit_struct_def(sdef))
+            fty = fty[:-1]
+        elif fty == "i8*" and "const" in fdecl.type.type.quals:
+            fty = "text"
+        elif fty.endswith("*"):
+            fty = own = fty[:-1]
+        fields.append(StructField(fdecl.name, fty, count, dims, own))
+    structs[name] = StructDef(name, tuple(fields))
+    parts.append(_emit_struct_def(structs[name], structs))
+
+
+def _linked_structs(units):
+    """Structs that a struct field points to: their nodes live in a heap of their own."""
+    aliases, pointed = {}, set()
+    for unit in units:
+        for entry in unit.ext:
+            inner = getattr(entry, "type", None)
+            if isinstance(entry, c.Typedef) and isinstance(inner, c.TypeDecl) and isinstance(inner.type, c.Struct):
+                aliases[entry.name] = inner.type.name or entry.name
+    for unit in units:
+        for node in walk(unit):
+            if not isinstance(node, c.Struct):
+                continue
+            for field in node.decls or []:
+                inner, pointer = getattr(field, "type", None), False
+                while isinstance(inner, (c.ArrayDecl, c.PtrDecl)):
+                    pointer |= isinstance(inner, c.PtrDecl)
+                    inner = inner.type
+                base = getattr(inner, "type", None)
+                if pointer and isinstance(base, c.Struct):
+                    pointed.add(base.name)
+                elif pointer and isinstance(base, c.IdentifierType) and " ".join(base.names) in aliases:
+                    pointed.add(aliases[" ".join(base.names)])
+    return pointed - {None}
 
 
 def _register_enum(node, enum_name, enums, enum_names, consts, parts):
@@ -192,286 +227,30 @@ def _register_enum(node, enum_name, enums, enum_names, consts, parts):
         parts.append(f"pub const {rust_ident(item.name)}: i32 = {val};")
 
 
-def _const_scalar_expr(node, ty, enums, consts):
-    if isinstance(node, c.Constant) and node.type in ("float", "double"):
-        return floating(node).cast(ty)
-    if is_float(ty):
-        if isinstance(node, c.UnaryOp) and node.op == "-" and isinstance(node.expr, c.Constant):
-            inner = floating(node.expr) if node.expr.type in ("float", "double") else integer(node.expr)
-            return f"(-{inner.cast(ty)})"
-        return f"({const_int(node, enums, consts)} as {ty})"
-    val = const_int(node, enums, consts)
-    if ty == "bool":
-        return "true" if val else "false"
-    return f"({val}i64 as {ty})" if val < 0 and ty.startswith("u") else f"{val}{ty}"
-
-
-def _const_struct_expr(node, sdef, structs, enums, consts):
-    if not isinstance(node, c.InitList):
-        reject(node, "struct table initializer requires braces")
-    values = {}
-    idx = 0
-    for item in node.exprs:
-        if isinstance(item, c.NamedInitializer):
-            if len(item.name) != 1 or not isinstance(item.name[0], c.ID):
-                reject(item, "unsupported nested designated initializer")
-            fname = item.name[0].name
-            f = sdef.field(fname)
-            if f is None:
-                reject(item, f"unknown field {fname} in {sdef.name}")
-            expr = item.expr
-        else:
-            if idx >= len(sdef.fields):
-                reject(item, f"excess initializer for struct {sdef.name}")
-            f = sdef.fields[idx]
-            idx += 1
-            expr = item
-        if f.array_len is not None:
-            if isinstance(expr, c.Constant) and expr.type == "string" and f.ty in ("i8", "u8"):
-                raw = literal(expr)
-                if len(raw) > f.array_len:
-                    reject(expr, "string initializer exceeds field length")
-                arr = [f"{b}u8" for b in raw]
-                arr.extend(["0u8"] * (f.array_len - len(arr)))
-                values[f.name] = "[" + ", ".join(arr) + "]"
-            elif isinstance(expr, c.InitList):
-                rty = "u8" if f.ty in ("i8", "u8") else f.ty
-                elems = [_const_scalar_expr(e, rty, enums, consts) for e in expr.exprs]
-                if len(elems) > f.array_len:
-                    reject(expr, "excess array field initializer")
-                elems.extend([default_expr(rty)] * (f.array_len - len(elems)))
-                values[f.name] = "[" + ", ".join(elems) + "]"
-            else:
-                reject(expr, "array field requires brace or string initializer")
-        elif is_struct(f.ty):
-            values[f.name] = _const_struct_expr(expr, structs[struct_name(f.ty)], structs, enums, consts)
-        else:
-            values[f.name] = _const_scalar_expr(expr, f.ty, enums, consts)
-    parts = []
-    for f in sdef.fields:
-        fallback = default_expr(f.ty) if f.array_len is None else f"[{default_expr('u8' if f.ty in ('i8', 'u8') else f.ty)}; {f.array_len}]"
-        parts.append(f"{rust_ident(f.name)}: {values.get(f.name, fallback)}")
-    return f"{rust_ident(sdef.name)} {{ " + ", ".join(parts) + " }"
-
-
-def table(decl, *, typedefs, structs, enums, enum_names, consts):
-    # Static const scalar: `static const int N = 16;`
+def table(decl, program):
+    """A constant at file scope, or None when the variable is state."""
+    names = program.names
+    constant = "const" in decl.quals
     if not isinstance(decl.type, c.ArrayDecl):
-        if "static" in decl.storage and "const" in decl.quals and decl.init is not None:
-            ty = kind(decl.type, typedefs=typedefs, structs=structs, enums=enum_names)
-            if ty.endswith("*") or is_struct(ty) or ty == "()":
-                reject(decl, "only static const scalar or lookup tables are supported at file scope")
-            if is_float(ty):
-                text = f"const {rust_ident(decl.name)}: {ty} = {_const_scalar_expr(decl.init, ty, enums, consts)};"
-                return ("const", (ty, 0)), text
-            val = const_int(decl.init, enums, consts)
-            consts[decl.name] = (ty, val)
-            rval = _const_scalar_expr(decl.init, ty, enums, consts)
-            text = f"const {rust_ident(decl.name)}: {ty} = {rval};"
-            return ("const", (ty, val)), text
-        reject(decl, "only static lookup tables and static const scalars are supported at file scope")
-
-    if "static" not in decl.storage or decl.init is None:
-        reject(decl, "only static lookup tables are supported at file scope")
-    # Static const char name[] = "...";
-    if isinstance(decl.init, c.Constant) and decl.init.type == "string":
-        ty = kind(decl.type.type, typedefs=typedefs, structs=structs, enums=enum_names)
-        if ty not in ("i8", "u8"):
-            reject(decl, "string table must have char element type")
-        raw = literal(decl.init) + b"\0"
-        dim = decl.type.dim
-        size = const_int(dim, enums, consts) if dim else len(raw)
-        if size < len(raw) - 1:
-            reject(decl, "table length shorter than string initializer")
-        padded = list(raw) + [0] * max(0, size - len(raw))
-        padded = padded[:size]
-        entries = [f"{b}u8" for b in padded]
-        name = f"table_{decl.name}"
-        text = f"static {name}: [u8; {len(entries)}] = [" + ", ".join(entries) + "];"
-        return ("table", (name, ty + "*")), text
-
-    if not isinstance(decl.init, c.InitList):
-        reject(decl, "lookup table requires brace initializer")
-    ty = kind(decl.type.type, typedefs=typedefs, structs=structs, enums=enum_names)
-    if ty.endswith("*"):
-        if ty[:-1] not in ("i8", "u8"):
-            reject(decl, "only byte-string pointer lookup tables are supported")
-        entries = [byte_string(literal(s)) for s in decl.init.exprs]
-        rust_elem = "&[u8]"
-    elif is_struct(ty):
-        if "const" not in decl.quals:
-            reject(decl, "struct lookup tables require const storage")
-        sdef = structs[struct_name(ty)]
-        entries = [_const_struct_expr(v, sdef, structs, enums, consts) for v in decl.init.exprs]
-        rust_elem = rust_type(ty)
-    else:
-        if "const" not in decl.quals:
-            reject(decl, "numeric lookup tables require const storage")
-        entries = [_const_scalar_expr(v, ty, enums, consts) for v in decl.init.exprs]
-        rust_elem = ty
-    dim = decl.type.dim
-    if dim:
-        expected = const_int(dim, enums, consts)
-        if expected < len(entries):
-            reject(decl, "table length does not match initializers")
-        if expected > len(entries):
-            fill = default_expr(ty) if not ty.endswith("*") else 'b"\\0"'
-            entries.extend([fill] * (expected - len(entries)))
+        if not constant or decl.init is None or isinstance(decl.type, c.PtrDecl):
+            return None
+        ty = kind(decl.type, **names)
+        if is_struct(ty) or is_handle(ty) or ty.startswith("fn#"):
+            return None
+        text = program.constant(decl.init, ty)
+        program.consts[decl.name] = ty, None if ty in ("f32", "f64") else const_int(decl.init, program.enums, program.consts)
+        return f"pub const {rust_ident(decl.name)}: {ty} = {text};"
+    if decl.init is None:
+        return None
+    ty, count, dims, _ = program.shape(decl)
+    if ty != "text" and not constant:
+        return None
+    if is_struct(ty) and (struct_name(ty) in program.structs.handles or not program.structs.copies(ty)):
+        return None
     name = f"table_{decl.name}"
-    text = f"static {name}: [{rust_elem}; {len(entries)}] = [\n    " + ",\n    ".join(entries) + ",\n];"
-    return ("table", (name, ty)), text
-
-
-_MUTATING_LIBC = {
-    "memcpy": (0,), "memmove": (0,), "memset": (0,),
-    "strcpy": (0,), "strncpy": (0,), "strcat": (0,), "strncat": (0,),
-    "snprintf": (0,), "sprintf": (0,),
-}
-
-
-def _analyze_params(definitions, signatures, structs, typedefs, enums):
-    """Fixed-point analysis for pointer parameter mutability and single-struct vs slice mode."""
-    writes = {name: set() for name in definitions}
-    indexed = {name: set() for name in definitions}
-    param_info = {}
-    for name, defn in definitions.items():
-        _, types = signatures[name]
-        args = arguments(defn.decl, typedefs=typedefs, structs=structs, enums=enums)
-        param_info[name] = [(a.name, ty, "const" in a.quals) for a, ty in zip(args, types)]
-
-    changed = True
-    iters = 0
-    limit = len(definitions) * 3 + 4
-    while changed and iters < limit:
-        changed = False
-        iters += 1
-        for name, defn in definitions.items():
-            infos = param_info[name]
-            ptrs = {pname: idx for idx, (pname, ty, _) in enumerate(infos) if ty.endswith("*")}
-            if not ptrs:
-                continue
-            # Local alias tracking: local_ptr -> param_name
-            origin = {pname: pname for pname in ptrs}
-            for node in walk(defn.body):
-                if isinstance(node, c.Decl) and node.init is not None and isinstance(node.init, c.ID):
-                    if node.init.name in origin and isinstance(node.type, c.PtrDecl):
-                        origin[node.name] = origin[node.init.name]
-                elif isinstance(node, c.Assignment):
-                    lv = node.lvalue
-                    if isinstance(lv, c.ID) and lv.name in origin:
-                        if node.op == "=" and isinstance(node.rvalue, c.ID) and node.rvalue.name in origin:
-                            origin[lv.name] = origin[node.rvalue.name]
-                        elif node.op in ("+=", "-="):
-                            pidx = ptrs[origin[lv.name]]
-                            if pidx not in indexed[name]:
-                                indexed[name].add(pidx); changed = True
-                    elif isinstance(lv, c.ArrayRef) and isinstance(lv.name, c.ID) and lv.name.name in origin:
-                        pidx = ptrs[origin[lv.name.name]]
-                        if pidx not in writes[name]:
-                            writes[name].add(pidx); changed = True
-                        if pidx not in indexed[name]:
-                            indexed[name].add(pidx); changed = True
-                    elif isinstance(lv, c.UnaryOp) and lv.op == "*":
-                        inner = lv.expr
-                        if isinstance(inner, c.UnaryOp) and inner.op in ("p++", "p--", "++", "--"):
-                            inner = inner.expr
-                        if isinstance(inner, c.ID) and inner.name in origin:
-                            pidx = ptrs[origin[inner.name]]
-                            if pidx not in writes[name]:
-                                writes[name].add(pidx); changed = True
-                        elif isinstance(inner, c.BinaryOp) and isinstance(inner.left, c.ID) and inner.left.name in origin:
-                            pidx = ptrs[origin[inner.left.name]]
-                            if pidx not in writes[name]:
-                                writes[name].add(pidx); changed = True
-                            if pidx not in indexed[name]:
-                                indexed[name].add(pidx); changed = True
-                    elif isinstance(lv, c.StructRef):
-                        base = lv.name
-                        while isinstance(base, (c.StructRef, c.ArrayRef)):
-                            base = base.name
-                        if isinstance(base, c.ID) and base.name in origin:
-                            pidx = ptrs[origin[base.name]]
-                            if pidx not in writes[name]:
-                                writes[name].add(pidx); changed = True
-                    elif isinstance(lv, c.ArrayRef):
-                        base = lv.name
-                        while isinstance(base, (c.StructRef, c.ArrayRef)):
-                            base = base.name
-                        if isinstance(base, c.ID) and base.name in origin:
-                            pidx = ptrs[origin[base.name]]
-                            if pidx not in writes[name]:
-                                writes[name].add(pidx); changed = True
-                elif isinstance(node, c.ArrayRef) and isinstance(node.name, c.ID) and node.name.name in origin:
-                    pidx = ptrs[origin[node.name.name]]
-                    if pidx not in indexed[name]:
-                        indexed[name].add(pidx); changed = True
-                elif isinstance(node, c.UnaryOp) and node.op in ("++", "--", "p++", "p--"):
-                    if isinstance(node.expr, c.ID) and node.expr.name in origin:
-                        pidx = ptrs[origin[node.expr.name]]
-                        if pidx not in indexed[name]:
-                            indexed[name].add(pidx); changed = True
-                    elif isinstance(node.expr, c.StructRef):
-                        base = node.expr.name
-                        while isinstance(base, (c.StructRef, c.ArrayRef)):
-                            base = base.name
-                        if isinstance(base, c.ID) and base.name in origin:
-                            pidx = ptrs[origin[base.name]]
-                            if pidx not in writes[name]:
-                                writes[name].add(pidx); changed = True
-                elif isinstance(node, c.BinaryOp) and node.op in ("+", "-", "==", "!="):
-                    for side in (node.left, node.right):
-                        if isinstance(side, c.ID) and side.name in origin:
-                            pidx = ptrs[origin[side.name]]
-                            if pidx not in indexed[name]:
-                                indexed[name].add(pidx); changed = True
-                elif isinstance(node, c.FuncCall) and isinstance(node.name, c.ID):
-                    callee = node.name.name
-                    cargs = node.args.exprs if node.args else []
-                    if callee in _MUTATING_LIBC:
-                        for cidx in _MUTATING_LIBC[callee]:
-                            if cidx < len(cargs):
-                                target = _root_id(cargs[cidx])
-                                if target in origin:
-                                    pidx = ptrs[origin[target]]
-                                    if pidx not in writes[name]:
-                                        writes[name].add(pidx); changed = True
-                                    if pidx not in indexed[name]:
-                                        indexed[name].add(pidx); changed = True
-                    elif callee in definitions:
-                        for cidx, carg in enumerate(cargs):
-                            target = _root_id(carg)
-                            if target in origin:
-                                pidx = ptrs[origin[target]]
-                                if cidx in writes[callee] and pidx not in writes[name]:
-                                    writes[name].add(pidx); changed = True
-                                if cidx in indexed[callee] and pidx not in indexed[name]:
-                                    indexed[name].add(pidx); changed = True
-
-    # Single-struct reference when a struct pointer param is never indexed/offset/NULL-compared.
-    single_params = {}
-    for name, infos in param_info.items():
-        s = set()
-        for idx, (_, ty, _) in enumerate(infos):
-            if ty.endswith("*") and is_struct(ty[:-1]) and idx not in indexed[name]:
-                s.add(idx)
-        single_params[name] = s
-    return writes, single_params
-
-
-def _root_id(expr):
-    if isinstance(expr, c.ID):
-        return expr.name
-    if isinstance(expr, c.Cast):
-        return _root_id(expr.expr)
-    if isinstance(expr, c.UnaryOp) and expr.op in ("&", "p++", "p--", "++", "--"):
-        return _root_id(expr.expr)
-    if isinstance(expr, c.BinaryOp) and expr.op in ("+", "-"):
-        return _root_id(expr.left)
-    if isinstance(expr, c.ArrayRef):
-        return _root_id(expr.name)
-    if isinstance(expr, c.StructRef):
-        return _root_id(expr.name)
-    return None
+    program.tables[decl.name] = name, ty, dims, count
+    text = initializer(decl.init, ty, count, dims, program.structs, program._constants(), constant=True)
+    return f"pub static {name}: [{cell(ty)}; {count}] = {text};"
 
 
 def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands=None):
@@ -503,20 +282,24 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
             raise ValueError(f"input changed: {path.name}")
         return data.decode("utf-8-sig")
 
-    declarations, definitions, tables = {}, {}, {}
-    typedefs, structs, enums, enum_names, consts = {}, {}, {}, set(), {}
-    header = "#![forbid(unsafe_code)]\n#![allow(unused, non_snake_case, non_upper_case_globals, unreachable_code)]"
+    declarations, definitions = {}, {}
+    typedefs, structs, enums, enum_names, consts = {}, Structs(), {}, set(), {}
+    program = Program(structs, typedefs, enums, enum_names, consts)
+    header = "#![forbid(unsafe_code)]\n#![allow(unused, non_snake_case, non_camel_case_types, non_upper_case_globals, unreachable_code)]"
     parts = [header]
     test_parts = [header, "use migrated::*;"]
     owners = {}
     expanded = 0
+    units = []
     for path in files + drivers:
         if active_frontend == "clang":
             from .clang_frontend import parse_c_with_clang
             read(path)
             unit = parse_c_with_clang(path, include_dirs=roots, extra_flags=cc_flags.get(path.resolve(), ()))
         else:
-            source = Preprocessor(include_dirs=roots, read_include=read).process(read(path), path)
+            preprocessor = Preprocessor(include_dirs=roots, read_include=read)
+            preprocessor.keep_lines = preprocessor.line_markers = True
+            source = preprocessor.process(read(path), path)
             expanded += len(source.encode())
             if expanded > 16 * 1024 * 1024:
                 raise ValueError("expanded project exceeds 16 MiB")
@@ -524,6 +307,10 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
                 unit = c_parser.CParser().parse(_PRELUDE + source, filename=path.name)
             except c_parser.ParseError as exc:
                 raise ValueError(str(exc)) from exc
+        units.append(unit)
+    structs.handles = _linked_structs(units)
+    deferred = []
+    for path, unit in zip(files + drivers, units):
         target_parts = test_parts if path in drivers else parts
         for entry in unit.ext:
             if isinstance(entry, c.Typedef) and entry.coord.line == 1:
@@ -532,7 +319,7 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
                 inner = entry.type
                 if isinstance(inner, c.TypeDecl) and isinstance(inner.type, c.Struct):
                     sname = inner.type.name or entry.name
-                    _register_struct(inner.type, sname, structs, typedefs, enums, enum_names, target_parts)
+                    _register_struct(inner.type, sname, structs, typedefs, enums, enum_names, consts, target_parts)
                     typedefs[entry.name] = f"struct:{sname}"
                 elif isinstance(inner, c.TypeDecl) and isinstance(inner.type, c.Enum):
                     _register_enum(inner.type, inner.type.name or entry.name, enums, enum_names, consts, target_parts)
@@ -546,7 +333,7 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
                     sname = decl.type.name
                     if not sname:
                         reject(decl, "anonymous top-level struct without typedef")
-                    _register_struct(decl.type, sname, structs, typedefs, enums, enum_names, target_parts)
+                    _register_struct(decl.type, sname, structs, typedefs, enums, enum_names, consts, target_parts)
                     continue
                 if isinstance(decl.type, c.Enum):
                     _register_enum(decl.type, decl.type.name, enums, enum_names, consts, target_parts)
@@ -555,15 +342,24 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
             if not name or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name) or name in _RESERVED:
                 reject(entry, f"invalid or reserved name {name!r}")
             if not isinstance(decl.type, c.FuncDecl):
-                if name in tables or name in declarations or name in consts:
+                if "extern" in decl.storage and decl.init is None:
+                    continue
+                if name in declarations or name in consts or any(d.name == name for d, _ in deferred):
                     reject(decl, f"duplicate symbol {name}")
-                (tag, payload), text = table(decl, typedefs=typedefs, structs=structs, enums=enums, enum_names=enum_names, consts=consts)
-                if tag == "table":
-                    tables[name] = payload
-                target_parts.append(text)
+                if "const" in decl.quals and not isinstance(decl.type, (c.ArrayDecl, c.PtrDecl)):
+                    if text := table(decl, program):
+                        target_parts.append(text)
+                        continue
+                inner = decl.type
+                while isinstance(inner, (c.ArrayDecl, c.PtrDecl)):
+                    inner = inner.type
+                if isinstance(getattr(inner, "type", None), c.Struct) and inner.type.decls:
+                    inner.type.name = inner.type.name or f"anonymous_{name}"
+                    _register_struct(inner.type, inner.type.name, structs, typedefs, enums, enum_names, consts, target_parts)
+                deferred.append((decl, target_parts))
                 continue
             sig = signature(decl, typedefs=typedefs, structs=structs, enums=enum_names)
-            if declarations.setdefault(name, sig) != sig or name in tables:
+            if declarations.setdefault(name, sig) != sig or name in consts:
                 reject(decl, f"incompatible declaration of {name}")
             if isinstance(entry, c.FuncDef):
                 if name in definitions:
@@ -578,7 +374,14 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
     if drivers and owners.get("main") not in drivers:
         raise ValueError("test driver must define main and the library must not")
 
-    mutations, single_params = _analyze_params(definitions, signatures, structs, typedefs, enum_names)
+    program.definitions, program.signatures = definitions, signatures
+    program.table_functions = {n.name for d, _ in deferred if d.init is not None for n in walk(d.init) if isinstance(n, c.ID)}
+    for decl, target_parts in deferred:
+        if text := table(decl, program):
+            target_parts.append(text)
+        else:
+            program.add_global(decl.name, decl, decl.name)
+    program.analyze()
 
     for name, defn in definitions.items():
         for node in walk(defn.body):
@@ -589,15 +392,20 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
                 if owners[callee] in drivers and owners[name] not in drivers:
                     reject(node, "library calls test-only function")
 
-    # Emit functions cleanly (all mutation/single info is already known!).
-    ctx = {
-        "signatures": signatures, "tables": tables, "mutations": mutations,
-        "single_params": single_params, "structs": structs, "typedefs": typedefs,
-        "enums": enums, "enum_names": enum_names, "consts": consts,
-    }
-    for name, defn in definitions.items():
-        output = test_parts if owners[name] in drivers else parts
-        output.append(Function(defn, **ctx).emit())
+    for name in definitions:
+        if not program.related[name]:
+            program.function(name)
+    emitted = {name for name, _ in program.order}
+    for name in definitions:
+        if name not in emitted:  # nobody calls it with pointers into one buffer
+            program.function(name)
+    program.finish()
+    for key in program.order:
+        (test_parts if owners[key[0]] in drivers else parts).append(program.fill(program.done[key].text))
+    aliases = program.fn_aliases()
+    parts[1:1] = aliases
+    if any("c_rt::" in part for part in parts + test_parts):
+        parts.append(_RUNTIME.read_text(encoding="utf-8").rstrip())
 
     binary = "main" in signatures and not drivers
     if "main" in signatures:
@@ -606,8 +414,9 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
         name: {
             "return": ret,
             "parameters": params,
-            "writes": sorted(mutations[name]),
-            "single_params": sorted(single_params[name]),
+            "writes": sorted(program.writes[name]),
+            "single_params": sorted(program.single[name]),
+            "state": sorted(set().union(*(program.needs[program.label(k)] for k in program.order if k[0] == name))),
             "test": owners[name] in drivers,
             "public": owners[name] not in drivers and "static" not in definitions[name].decl.storage and name != "main",
         }
@@ -618,7 +427,8 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
         "kind": "binary" if binary else "library",
         "inputs": [{"file": path.name, "sha256": digest} for path, digest in hashes.items()],
         "functions": functions,
-        "tables": sorted(tables),
+        "tables": sorted(program.tables),
+        "globals": sorted(program.globals),
         "structs": sorted(structs),
         "enums": sorted(enums),
         "c_abi": bool(c_abi),
@@ -631,6 +441,12 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
     if c_abi:
         if binary:
             raise ValueError("--c-abi is only supported for library crates")
+        for name, info in functions.items():
+            ret, params = signatures[name]
+            types = [ret, *params, *(f.own and "*" or f.ty for s in structs.values() for f in s.fields)]
+            if info["public"] and ((name, ()) not in program.done or info["state"] or ret.endswith("*") or program.owned[name] or program.static[name]
+                                   or any(t == "*" or t.startswith(("h:", "fn#", "text")) or t.endswith("**") for t in types)):
+                reject(definitions[name], f"--c-abi cannot expose {name}: it uses file-scope state, ownership or function pointers")
         from .ffi import generate_bridge
         result.update(generate_bridge(signatures, functions, structs))
     return result, report, files, drivers

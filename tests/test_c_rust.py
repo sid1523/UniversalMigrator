@@ -325,7 +325,7 @@ int main(void) {
 }''')
     report = migrate(unit, tmp_path / "out", compare=True, trusted=True)
     assert report["status"] == "tested-only"
-    assert "Vec<f64>" in (tmp_path / "out/src/lib.rs" if report["kind"] == "library" else tmp_path / "out/src/main.rs").read_text()
+    assert "HeapBuf<f64>" in (tmp_path / "out/src/lib.rs" if report["kind"] == "library" else tmp_path / "out/src/main.rs").read_text()
 
 
 @LIVE
@@ -562,3 +562,55 @@ int main(void) {
     p_rep = migrate(probe, p_out, compare=True, trusted=True)
     assert p_rep["status"] == "tested-only"
     assert p_rep["comparison"]["exit"] == 0
+
+
+CASES = sorted([*(ROOT / "benchmarks/c_rust_new").glob("*.c"), *(ROOT / "tests/fixtures/c_rust").glob("*.c")])
+
+
+@LIVE
+@pytest.mark.parametrize("part", range(4))
+def test_whole_programs_match_gcc(tmp_path, part):
+    for path in CASES[part::4]:
+        report = migrate(path, tmp_path / path.stem, compare=True, trusted=True, frontend="pycparser")
+        assert report["status"] == "tested-only", path.name
+        assert "#![forbid(unsafe_code)]" in (tmp_path / path.stem / "src/main.rs").read_text(encoding="utf-8")
+
+
+NODE = "#include <stdlib.h>\nstruct n{int v;struct n *next;};\nstruct v{int *d;};\nint next(void);\n"
+
+
+@pytest.mark.parametrize("code, reason", [
+    ("int f(struct n **p){ struct n **q = p; q = &(*q)->next; return (*q)->v; }", "unrelated buffers"),
+    ("int f(int **out){ *out = malloc(4); return 0; }", "block|buffer"),
+    ("static void fill(struct v *s){ s->d = malloc(8); }\nint f(void){ struct v a = {0}; fill(&a); int *p = a.d; fill(&a); return p[0]; }",
+     "may point into a block"),
+    ("int f(void){ struct v a; a.d = malloc(8); struct v b = a; return b.d[0]; }", "two owners"),
+    ("int f(void *p){ return p != 0; }", "void pointers"),
+    ("static int *g(int *a, int *b){ return a[0] ? a : b; }", "incompatible origins"),
+    ("struct w{int c;int a[2];};\nint f(struct w *p){ int *a = p->a; int *c = &p->c; a[0] = 1; a = c; return *a; }", "unrelated buffers"),
+])
+def test_pointers_without_a_known_owner_are_refused(tmp_path, code, reason):
+    with pytest.raises(CRustError, match=reason):
+        migrate(source(tmp_path, NODE + code), tmp_path / "out", build=False)
+
+
+def test_file_scope_state_is_refused_across_the_c_abi(tmp_path):
+    with pytest.raises(CRustError, match="--c-abi cannot expose bump"):
+        migrate(source(tmp_path, "static int n;\nint bump(void){return ++n;}"), tmp_path / "out", build=False, c_abi=True)
+
+
+def test_error_names_the_line_after_directives_and_headers(tmp_path):
+    source(tmp_path, "#ifndef H\n#define H\nint g(int);\n\nint h(int);\n#endif\n", "h.h")
+    path = source(tmp_path, '#include <stdio.h>\n#include "h.h"\n#define X(a) \\\n  (a)\n/* two\nlines */\nlong f(long x){return x;}\n')
+    with pytest.raises(CRustError, match=r"unit\.c:7:"):
+        migrate(path, tmp_path / "out", build=False, frontend="pycparser")
+
+
+@LIVE
+def test_a_freed_node_and_a_moved_block_stop_the_program(tmp_path):
+    for i, body in enumerate(("struct n *a = calloc(1, sizeof *a); struct n *b = a; free(a); return b->v;",
+                              "struct v a = {0}; a.d = calloc(2, 4); int *t = a.d; free(t); return a.d[0];")):
+        head = NODE.replace("int next(void);\n", "")
+        migrate(source(tmp_path, f"{head}int main(void){{ {body} }}"), tmp_path / f"out{i}", frontend="pycparser")
+        run = subprocess.run(["cargo", "run", "-q"], cwd=tmp_path / f"out{i}", capture_output=True, text=True, env=msvc_rust_env())
+        assert run.returncode == 101 and "panicked" in run.stderr

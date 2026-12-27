@@ -53,7 +53,18 @@ def _strip_comments_and_splice(text: str) -> str:
     if "\r" in text:
         text = text.replace("\r\n", "\n").replace("\r", "\n")
     if "\\\n" in text:
-        text = _SPLICE_RE.sub("", text)
+        lines, held = [], 0
+        for line in text.split("\n"):  # the joined line comes first, then a blank one for each it took in
+            if held:
+                lines[-1] += line
+            else:
+                lines.append(line)
+            if lines[-1].endswith("\\"):
+                lines[-1], held = lines[-1][:-1], held + 1
+            elif held:
+                lines.extend([""] * held)
+                held = 0
+        text = "\n".join(lines)
     if "//" not in text and "/*" not in text:
         return text
 
@@ -351,6 +362,8 @@ class CPreprocessor:
         self.pragma_once_files: set[pathlib.Path] = set()
         self.is_cpp = is_cpp
         self.emit_includes = emit_includes
+        self.keep_lines = False    # leave a blank line for every dropped one, so that errors name the right line
+        self.line_markers = False  # also mark text from headers, for a parser that reads #line
         self._total_output_bytes = 0
         self._needs_more_lines = False
         self._resolve_cache: dict[tuple[pathlib.Path | None, str], pathlib.Path | None] = {}
@@ -396,10 +409,13 @@ class CPreprocessor:
         cond_stack: list[list[bool]] = []
         idx = 0
         n_lines = len(lines)
+        name = current_file.name if current_file is not None else ""
+        expected = 0 if depth and self.line_markers else 1
 
         while idx < n_lines:
             line = lines[idx]
             idx += 1
+            start = idx
             is_active = not cond_stack or cond_stack[-1][1]
             stripped = line.strip()
             if stripped.startswith("#"):
@@ -461,6 +477,7 @@ class CPreprocessor:
                     inc = self._handle_include(arg, current_file, depth)
                     if inc:
                         out.append(inc)
+                        expected = 0
                 continue
 
             if not is_active:
@@ -485,7 +502,14 @@ class CPreprocessor:
             self._total_output_bytes += len(expanded) + 1
             if self._total_output_bytes > MAX_OUTPUT_BYTES:
                 raise ValueError("preprocessor output exceeds safety bound")
+            if self.keep_lines and expected != start:
+                if expected and expected < start:
+                    out.extend([""] * (start - expected))
+                elif self.line_markers:
+                    out.append(f'#line {start} "{name}"')
             out.append(expanded)
+            if expected or self.line_markers:
+                expected = start + expanded.count("\n") + 1
         if cond_stack:
             raise ValueError("unterminated preprocessor conditional")
         return "\n".join(out)

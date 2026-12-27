@@ -1,31 +1,40 @@
 """Lower C scalar, float, struct, slice, pointer and stdlib expressions to safe Rust."""
 import json
 import re
+from dataclasses import replace
 
 from pycparser import c_ast as c
 
+from .program import ALLOCATORS, called, is_null, unwrap
 from .types import (
     Pointer,
     Value,
     byte_string,
+    cell,
     common,
+    default_expr,
     floating,
     function_name,
     integer,
     is_bool,
     is_float,
+    is_fn,
+    is_handle,
     is_int,
     is_struct,
     kind,
     literal,
+    prod,
     promote,
     reject,
     rust_ident,
+    rust_type,
     struct_name,
     type_size,
 )
 
-_PRINTF_RE = re.compile(r"%([-+0 #]*)(\d*)(?:\.(\d+))?(hh|h|ll|l|z)?([diuoxXcsfeEgG%])")
+_PRINTF_RE = re.compile(r"%([-+0 #]*)(\*|\d*)(?:\.(\*|\d*))?(hh|h|ll|l|z|j|t)?([diuoxXcsfFeEgG%])")
+_PLAIN = re.compile(r"-?[\w.]+|\(-?[\w.]+( as \w+)?\)")
 
 _MATH_UNARY = {
     "fabs": ("f64", "abs"), "fabsf": ("f32", "abs"),
@@ -111,18 +120,37 @@ _CTYPE_PREDS = {
     "iscntrl": "is_ascii_control",
     "ispunct": "is_ascii_punctuation",
 }
+# Where C's "C" locale and Rust's ASCII tests differ: \\v is a space, and a space can be printed.
+_CTYPE_RANGES = {"isspace": "9..=13 | 32", "isprint": "32..=126"}
+
+
+class _Never(list):
+    """Collects nothing: the format needs the general code."""
+
+    def append(self, item):
+        pass
+
+
+def effectful(code):
+    """Whether Rust code may do more than compute a value."""
+    return "{" in code or "\x01" in code
+
+
+def kind_is_cursor(ty):
+    return ty.endswith("**")
 
 
 class Expressions:
     def _root_name(self, base):
-        return base.split(".", 1)[0].split("[", 1)[0]
+        return re.match(r"\(?\*?(\w*)", base).group(1)
 
     def _is_writable(self, base):
-        return base in self.writable or self._root_name(base) in self.writable
+        root = self._root_name(base)
+        return root.startswith("heap_") or base in self.writable or root in self.writable
 
-    def _mark_written(self, base):
-        self.written.add(base)
-        self.written.add(self._root_name(base))
+    def _need_writable(self, node, base):
+        if not self._is_writable(base):
+            reject(node, "write through read-only pointer")
 
     def _check_alive(self, node, name):
         if name in self.freed:
@@ -134,54 +162,42 @@ class Expressions:
                 reject(node, f"unsequenced modification of {name}")
             self._seq_mutated.add(name)
 
-    def _struct_def(self, node, ty):
-        if not is_struct(ty):
-            reject(node, "expected a struct value")
-        sdef = self.structs.get(struct_name(ty))
-        if sdef is None:
-            reject(node, f"unknown struct {struct_name(ty)}")
-        return sdef
+    # -- places ----------------------------------------------------------------------------------------------------
+
+    def text_pointer(self, code):
+        return Pointer(code, f"c_rt::text_at({code})", "i8", static=True)
+
+    def static_slice(self, ptr):
+        if ptr.offset == f"c_rt::text_at({ptr.base})":
+            return ptr.base
+        return f"&{ptr.base}[{'' if ptr.index() == '0' else ptr.index()}..]"
 
     def _resolve_field(self, node):
-        """Return (struct_access_expr, StructField, is_write_root_base)."""
+        """Return (struct place, StructField, name of the variable that holds it)."""
+        value = self.expr(node.name)
         if node.type == "->":
-            ptr = self.pointer(node.name)
-            sdef = self._struct_def(node, ptr.item)
-            f = sdef.field(node.field.name)
-            if f is None:
-                reject(node, f"unknown field {node.field.name} on {sdef.name}")
-            owner = ptr.base if ptr.single else f"{ptr.base}[{ptr.index()}]"
-            return owner, f, ptr.base
-        # Dot access `s.f`
-        if isinstance(node.name, c.StructRef):
-            owner, parent_f, root_base = self._resolve_field(node.name)
-            if parent_f.array_len is not None:
-                reject(node, "field access on array member")
-            sdef = self._struct_def(node, parent_f.ty)
-            f = sdef.field(node.field.name)
-            if f is None:
-                reject(node, f"unknown field {node.field.name} on {sdef.name}")
-            return f"{owner}.{rust_ident(parent_f.name)}", f, root_base
-        if isinstance(node.name, c.ArrayRef):
-            ptr = self.place(node.name)
-            sdef = self._struct_def(node, ptr.item)
-            f = sdef.field(node.field.name)
-            if f is None:
-                reject(node, f"unknown field {node.field.name} on {sdef.name}")
-            return f"{ptr.base}[{ptr.index()}]", f, ptr.base
-        if isinstance(node.name, c.ID):
-            val = self.expr(node.name)
-            if isinstance(val, Value) and is_struct(val.ty):
-                sdef = self._struct_def(node, val.ty)
-                f = sdef.field(node.field.name)
-                if f is None:
-                    reject(node, f"unknown field {node.field.name} on {sdef.name}")
-                return val.code, f, val.code
-        reject(node, "unsupported struct field access")
+            if isinstance(value, Value) and is_handle(value.ty):
+                heap, at = f"heap_{value.ty[2:]}", self._settle(value.code)
+                # An index that needs the heap itself is computed before the heap is borrowed for the node.
+                place = f"c_rt::node({at}, {heap})" if "\x01" in at else f"{heap}[{at}]"
+                value = Value(place, "struct:" + value.ty[2:])
+            elif isinstance(value, Pointer) and value.base and is_struct(value.item) and not value.dims:
+                value = Value(value.slot(), value.item)
+            else:
+                reject(node, "pointer has no known buffer origin")
+        if not isinstance(value, Value) or not is_struct(value.ty):
+            reject(node, "unsupported struct field access")
+        sdef = self.structs.get(struct_name(value.ty))
+        if sdef is None:
+            reject(node, f"unknown struct {struct_name(value.ty)}")
+        f = sdef.field(node.field.name)
+        if f is None:
+            reject(node, f"unknown field {node.field.name} on {sdef.name}")
+        return value.code, f, value.code
 
     def read(self, node):
         value = self.expr(node)
-        if not isinstance(value, Value) or value.ty == "()" or is_struct(value.ty):
+        if not isinstance(value, Value) or value.ty == "()" or is_struct(value.ty) or is_handle(value.ty) or is_fn(value.ty):
             reject(node, "expected a scalar value")
         return value
 
@@ -190,221 +206,352 @@ class Expressions:
         if not isinstance(ptr, Pointer) or not ptr.base:
             reject(node, "pointer has no known buffer origin")
         if write:
-            if not self._is_writable(ptr.base):
-                reject(node, "write through read-only pointer")
-            self._mark_written(ptr.base)
+            self._need_writable(node, ptr.base)
         return ptr
 
+    def _tag(self):
+        self._tags += 1
+        return self._tags
+
+    def once(self, body):
+        """A block with an effect, tagged so that emitting it twice is noticed."""
+        return f"{{ \x03{self._tag()}\x03{body} }}"
+
+    def _settle(self, code):
+        """While the target of an assignment is computed, an index with an effect becomes a statement of its own."""
+        if self._hoist and (effectful(code) or "heap_" in code):
+            return self.temporary(code)
+        return code
+
     def place(self, node, *, write=False):
+        """The element, or the row, that ``a[i]`` or ``*p`` names."""
         if isinstance(node, c.ArrayRef):
-            delta = self.read(node.subscript)
-            if isinstance(node.name, c.StructRef):
-                owner, f, root_base = self._resolve_field(node.name)
-                if f.array_len is None:
-                    reject(node, f"field {f.name} is not an array")
-                if write:
-                    if not self._is_writable(root_base):
-                        reject(node, "write through read-only pointer")
-                    self._mark_written(root_base)
-                idx = "0isize" if delta.code == "0i32" else delta.cast("isize")
-                return Pointer(f"{owner}.{rust_ident(f.name)}", idx, f.ty)
-            ptr = self.pointer(node.name, write=write)
-            return ptr.add("0isize" if delta.code == "0i32" else delta.cast("isize"))
-        if isinstance(node, c.UnaryOp) and node.op == "*":
-            inner = node.expr
-            if isinstance(inner, c.UnaryOp) and inner.op in ("p++", "p--", "++", "--") and isinstance(inner.expr, c.ID):
-                self._check_alive(inner, inner.expr.name)
-                self._check_unsequenced(inner, inner.expr.name)
-                ptr = self.pointer(inner.expr, write=write)
-                if inner.expr.name in self.arrays:
-                    reject(node, "cannot increment an array")
-                op = inner.op[-1]
-                if inner.op.startswith("p"):
-                    offset = f"{{ let pos = {ptr.offset}; {ptr.offset} {op}= 1; pos }}"
-                else:
-                    offset = f"{{ {ptr.offset} {op}= 1; {ptr.offset} }}"
-                return Pointer(ptr.base, offset, ptr.item, ptr.elem, ptr.single)
-            return self.pointer(node.expr, write=write)
-        reject(node, "unsupported lvalue")
-
-    def _inc_dec_scalar(self, node, name, op, postfix):
-        val = self.env[name]
-        if not isinstance(val, Value) or (not is_int(val.ty) and not is_float(val.ty)):
-            reject(node, f"cannot apply {op}{op} to {name}")
-        self._check_unsequenced(node, name)
-        one = Value(f"1.0{val.ty}", val.ty) if is_float(val.ty) else Value("1i32", "i32")
-        nxt = self.binary(node, op, val, one).cast(val.ty)
-        if postfix:
-            return Value(f"{{ let old = {val.code}; {val.code} = {nxt}; old }}", val.ty)
-        return Value(f"{{ {val.code} = {nxt}; {val.code} }}", val.ty)
-
-    def _inc_dec_ptr(self, node, name, op, postfix):
-        self._check_alive(node, name)
-        if name in self.arrays:
-            reject(node, "cannot increment an array")
-        ptr = self.env[name]
-        if ptr.single:
-            reject(node, "cannot increment a single-struct reference")
-        self._check_unsequenced(node, name)
-        if postfix:
-            offset = f"{{ let pos = {ptr.offset}; {ptr.offset} {op}= 1; pos }}"
+            value, delta = self.expr(node.name), self.read(node.subscript)
+            delta = "0isize" if delta.code == "0i32" else delta.cast("isize")
+        elif isinstance(node, c.UnaryOp) and node.op == "*":
+            value, delta = self.expr(node.expr), "0isize"
         else:
-            offset = f"{{ {ptr.offset} {op}= 1; {ptr.offset} }}"
-        return Pointer(ptr.base, offset, ptr.item, ptr.elem, ptr.single)
+            reject(node, "unsupported lvalue")
+        if isinstance(value, Value) and is_handle(value.ty):
+            struct = value.ty[2:]
+            at = value.code if delta == "0isize" else f"({value.code} + {delta})"
+            return Pointer("heap_" + struct, self._settle(at), "struct:" + struct)
+        if not isinstance(value, Pointer) or not value.base:
+            reject(node, "pointer has no known buffer origin")
+        if write:
+            self._need_writable(node, value.base)
+        if value.dims:
+            delta = delta if delta == "0isize" else f"({delta} * {prod(value.dims)})"
+            return replace(value.add(delta), dims=value.dims[1:], row=True)
+        value = value.add(delta)
+        return replace(value, offset=self._settle(value.offset))
+
+    def load(self, ptr):
+        """The value of a place."""
+        if ptr.row:
+            return replace(ptr, row=False)
+        code = ptr.slot()
+        if ptr.item == "text":
+            return self.text_pointer(code)
+        if ptr.item == "i8" and not (ptr.single and not ptr.base.startswith("buf_")):
+            return Value(f"({code} as i8)", "i8")
+        return Value(code, ptr.item)
+
+    def target_type(self, node):
+        """Type of an assignment's target and whether it owns a block, without evaluating the target."""
+        if isinstance(node, c.StructRef):
+            hoist, sequence, self._seq_mutated = self._hoist, self._seq_mutated, None
+            f = self._resolve_field(node)[1]
+            self._hoist, self._seq_mutated = hoist, sequence
+            return f.own or f.ty, bool(f.own)
+        if isinstance(node, c.ID):
+            entry = self.expr(node) if node.name not in self.freed else self.env[node.name]
+            if isinstance(entry, Value):
+                return entry.ty, False
+            if entry.static:
+                return "text", False
+            return entry.item, True
+        sequence, self._seq_mutated = self._seq_mutated, None
+        item = self.place(node).item
+        self._seq_mutated = sequence
+        return item, False
+
+    def lvalue(self, node):
+        """(Rust place, C type, whether it owns a block) of something that can be assigned."""
+        if isinstance(node, c.ID):
+            if node.name not in self.env:
+                reject(node, "write through read-only pointer" if node.name in self.tables or node.name in self.consts else f"unknown identifier {node.name}")
+            entry = self.env[node.name]
+            if node.name in self.arrays:
+                reject(node, "cannot assign to an array")
+            if isinstance(entry, Value):
+                self._need_writable(node, entry.code)
+                return entry.code, entry.ty, False
+            if entry.static:
+                return entry.base, "text", False
+            return entry.base, entry.item, True
+        if isinstance(node, c.StructRef):
+            owner, f, root = self._resolve_field(node)
+            if f.array_len is not None:
+                reject(node, "cannot assign directly to array field")
+            self._need_writable(node, root)
+            return f"{owner}.{rust_ident(f.name)}", f.own or f.ty, bool(f.own)
+        ptr = self.place(node, write=True)
+        if ptr.row:
+            reject(node, "cannot assign to a row")
+        return ptr.slot(), ptr.item, False
+
+    def _bytes(self, node):
+        """Whether a char target is an array element, which Rust stores as an unsigned byte."""
+        if isinstance(node, c.ArrayRef):
+            return True
+        if isinstance(node, c.UnaryOp):
+            ptr = self.expr(node.expr) if isinstance(node.expr, c.ID) else None
+            return not (isinstance(ptr, Pointer) and ptr.single and not ptr.base.startswith("buf_"))
+        return False
+
+    def stored(self, target, ty, node):
+        return Value(f"({target} as i8)", "i8") if ty == "i8" and self._bytes(node) else Value(target, ty)
+
+    def in_memory(self, code, ty, node):
+        return f"({code} as u8)" if ty == "i8" and self._bytes(node) else code
+
+    def convert(self, node, ty, *, moving=False):
+        """The value of an expression as C converts it to ``ty``."""
+        inner = unwrap(node)
+        if ty == "text":
+            value = self.expr(node)
+            if isinstance(value, Pointer) and not value.base:
+                return "&[]"
+            if not isinstance(value, Pointer) or not value.static:
+                reject(node, "a stored string must live as long as the program")
+            return self.static_slice(value)
+        if is_handle(ty) and called(inner) in ("malloc", "calloc"):
+            struct = ty[2:]
+            return f"heap_{struct}.alloc({self._requested(inner, 'struct:' + struct)}, || {rust_ident(struct)}::default())"
+        if is_handle(ty) or is_fn(ty):
+            if is_null(node):
+                return default_expr(ty)
+        value = self.expr(node)
+        if not isinstance(value, Value):
+            reject(node, "pointer assigned to scalar")
+        if is_struct(ty):
+            if value.ty != ty:
+                reject(node, f"expected {ty}, got {value.ty}")
+            local = moving and isinstance(inner, c.ID) and value.code == f"v_{inner.name}"
+            if not self.structs.copies(ty) and not isinstance(inner, c.FuncCall) and not local:
+                reject(node, "copying a struct that owns a block would give the block two owners")
+            return value.code
+        return value.cast(ty)
+
+    # -- increments and conditions ---------------------------------------------------------------------------------
+
+    def _inc_dec(self, node):
+        op, postfix = node.op[-1], node.op.startswith("p")
+        if isinstance(node.expr, c.ID):
+            self._check_unsequenced(node, node.expr.name)
+            entry = self.expr(node.expr)
+            if isinstance(entry, Pointer):
+                if node.expr.name in self.arrays or not re.fullmatch(r"v_\w+|\(\*v_\w+\)", entry.offset):
+                    reject(node, "cannot increment an array")
+                if entry.single:
+                    reject(node, "cannot increment a single-struct reference")
+                step = f"{entry.offset} {op}= {entry.stride}"
+                offset = self.once(f"let pos = {entry.offset}; {step}; pos" if postfix else f"{step}; {entry.offset}")
+                return replace(entry, offset=offset)
+        target, ty, own = self.lvalue(node.expr)
+        if own or ty == "text" or effectful(target):
+            reject(node, "unsupported increment/decrement target")
+        value = self.stored(target, ty, node.expr)
+        one = Value(f"1.0{ty}", ty) if is_float(ty) else Value("1i32", "i32")
+        after = self.in_memory(self.binary(node, op, value, one).cast(ty), ty, node.expr)
+        if postfix:
+            return Value(self.once(f"let old = {value.code}; {target} = {after}; old"), ty)
+        return Value(self.once(f"{target} = {after}; {value.code}"), ty)
+
+    def _branch(self, visit, node):
+        """Evaluate something that may not run: its effects stay inside it."""
+        hoist, sequence = self._hoist, self._seq_mutated
+        self._hoist, self._seq_mutated = False, set()
+        try:
+            return visit(node)
+        finally:
+            self._hoist, self._seq_mutated = hoist, sequence
 
     def truth(self, node):
         if isinstance(node, c.UnaryOp) and node.op == "!":
             return f"!({self.truth(node.expr)})"
-        if isinstance(node, c.UnaryOp) and node.op in ("p++", "p--", "++", "--") and isinstance(node.expr, c.ID):
-            if node.expr.name in self.env and isinstance(self.env[node.expr.name], Value):
-                v = self._inc_dec_scalar(node, node.expr.name, node.op[-1], node.op.startswith("p"))
-                return f"({v.code} != 0)" if not is_float(v.ty) else f"({v.code} != 0.0)"
         if isinstance(node, c.BinaryOp):
             if node.op in ("&&", "||"):
-                saved = self._seq_mutated
-                self._seq_mutated = set()
-                lhs = self.truth(node.left)
-                self._seq_mutated = set()
-                rhs = self.truth(node.right)
-                self._seq_mutated = saved
-                return f"({lhs} {node.op} {rhs})"
+                return f"({self._branch(self.truth, node.left)} {node.op} {self._branch(self.truth, node.right)})"
             if node.op in ("==", "!=", "<", "<=", ">", ">="):
                 a, b = self.expr(node.left), self.expr(node.right)
-                if isinstance(a, Value) and isinstance(b, Value):
-                    if is_bool(a.ty) and is_bool(b.ty) and node.op in ("==", "!="):
-                        return f"({a.code} {node.op} {b.code})"
-                    ty = common(a.ty, b.ty)
-                    return f"({a.cast(ty)} {node.op} {b.cast(ty)})"
-                if isinstance(a, Pointer) and isinstance(b, Pointer):
-                    return self.binary(node, node.op, a, b).code.replace(" as i32", "")
+                if isinstance(a, Value) and isinstance(b, Value) and is_bool(a.ty) and is_bool(b.ty) and node.op in ("==", "!="):
+                    return f"({a.code} {node.op} {b.code})"
+                return self.compare(node, node.op, a, b)
         value = self.expr(node)
         if isinstance(value, Pointer):
-            return f"({value.offset} >= 0)"
+            return "true" if value.single else f"({value.offset} >= 0)"
         if value.ty == "()":
             reject(node, "void condition")
         if is_bool(value.ty):
             return value.code
+        if is_handle(value.ty):
+            return f"({value.code} >= 0)"
+        if is_fn(value.ty):
+            return f"{value.code}.is_some()"
         if is_float(value.ty):
             return f"({value.code} != 0.0)"
         return f"({value.code} != 0)"
 
+    def compare(self, node, op, a, b):
+        """A comparison as a Rust condition."""
+        null = [isinstance(x, Pointer) and not x.base or isinstance(x, Value) and x.code == "0i32" for x in (a, b)]
+        for x, other_null in ((a, null[1]), (b, null[0])):
+            if other_null and op in ("==", "!="):
+                want = "" if op == "!=" else "!"
+                if isinstance(x, Value) and is_fn(x.ty):
+                    return f"({want}{x.code}.is_some())"
+                if isinstance(x, Value) and is_handle(x.ty):
+                    return f"({x.code} {op} -1)"
+                if isinstance(x, Pointer) and x.base:
+                    return ("false" if op == "==" else "true") if x.single else f"({x.offset} {op} -1)"
+        if isinstance(a, Pointer) and isinstance(b, Pointer):
+            if a.base and a.base == b.base and a.single == b.single:
+                return f"({a.offset} {op} {b.offset})"
+            reject(node, "pointers with incompatible origins")
+        if isinstance(a, Pointer) or isinstance(b, Pointer):
+            reject(node, "comparison of a pointer with a number")
+        if is_handle(a.ty) or is_handle(b.ty):
+            if a.ty != b.ty:
+                reject(node, "comparison of unrelated pointers")
+            return f"({a.code} {op} {b.code})"
+        if any(is_fn(x.ty) or is_struct(x.ty) or x.ty == "()" for x in (a, b)):
+            reject(node, "unsupported comparison")
+        ty = common(a.ty, b.ty)
+        left = a.cast(ty)
+        return f"({f'({left})' if op == '<' and left.endswith(ty) else left} {op} {b.cast(ty)})"
+
     def _sizeof_expr(self, node):
-        if isinstance(node.expr, c.ID) and node.expr.name in self.arrays:
-            size = self.arrays[node.expr.name]
-            return Value(f"{size}u64", "u64")
         if isinstance(node.expr, c.Typename):
-            ty = kind(node.expr.type, typedefs=self.typedefs, structs=self.structs, enums=self.enum_names)
-        elif isinstance(node.expr, c.UnaryOp) and node.expr.op == "*":
-            ptr = self.pointer(node.expr.expr)
-            ty = ptr.item
-        elif isinstance(node.expr, c.StructRef):
-            _, f, _ = self._resolve_field(node.expr)
-            sz = type_size(f.ty, self.structs)
-            if sz is None:
-                reject(node, "unsupported sizeof field")
-            return Value(f"{sz * (f.array_len or 1)}u64", "u64")
-        else:
-            val = self.expr(node.expr)
-            if isinstance(val, Pointer):
-                reject(node, "unsupported sizeof pointer")
-            ty = val.ty
-        sz = type_size(ty, self.structs)
-        if sz is None:
-            reject(node, f"unsupported sizeof {ty}")
-        return Value(f"{sz}u64", "u64")
+            names = {"typedefs": self.typedefs, "structs": self.structs, "enums": self.enum_names}
+            size = type_size(kind(node.expr.type, **names), self.structs)
+            if isinstance(node.expr.type, c.ArrayDecl) or size is None:
+                reject(node, "unsupported sizeof")
+            return Value(f"{size}u64", "u64")
+        if isinstance(node.expr, c.ID) and node.expr.name in self.arrays:
+            return Value(f"{self.arrays[node.expr.name]}u64", "u64")
+        if isinstance(node.expr, c.ID) and node.expr.name in self.tables and node.expr.name not in self.env:
+            _, ty, _, count = self.tables[node.expr.name]
+            return Value(f"{count * type_size(ty, self.structs)}u64", "u64")
+        hoist, sequence = self._hoist, self._seq_mutated
+        self._hoist, self._seq_mutated = False, None
+        try:
+            if isinstance(node.expr, c.StructRef):
+                _, f, _ = self._resolve_field(node.expr)
+                size = 8 if f.own else type_size(f.ty, self.structs) * (1 if f.array_len is None else f.array_len)
+            elif isinstance(node.expr, (c.ArrayRef, c.UnaryOp)) and (isinstance(node.expr, c.ArrayRef) or node.expr.op == "*"):
+                at = self.expr(node.expr.name if isinstance(node.expr, c.ArrayRef) else node.expr.expr)
+                size = type_size("struct:" + at.ty[2:] if isinstance(at, Value) else at.item, self.structs) * (
+                    1 if isinstance(at, Value) else at.stride)
+            elif isinstance(node.expr, c.Constant) and node.expr.type == "string":
+                size = len(literal(node.expr)) + 1
+            else:
+                value = self.expr(node.expr)
+                size = 8 if isinstance(value, Pointer) else type_size(value.ty, self.structs)
+        finally:
+            self._hoist, self._seq_mutated = hoist, sequence
+        if size is None:
+            reject(node, "unsupported sizeof")
+        return Value(f"{size}u64", "u64")
 
     def expr(self, node):
         if isinstance(node, c.ID):
             if node.name == "NULL":
                 return Pointer("", "-1isize", "i8")
+            if node.name in self.env:
+                self._check_alive(node, node.name)
+                return self.env[node.name]
             if node.name in _SPECIAL_FLOAT_IDS:
                 return _SPECIAL_FLOAT_IDS[node.name]
             if node.name in self.enums:
                 return Value(f"{self.enums[node.name]}i32", "i32")
             if node.name in self.consts:
-                ty, _ = self.consts[node.name]
-                return Value(rust_ident(node.name), ty)
-            if node.name in self.env:
-                self._check_alive(node, node.name)
-                return self.env[node.name]
+                return Value(rust_ident(node.name), self.consts[node.name][0])
             if node.name in self.tables:
-                tname, item = self.tables[node.name]
-                if item.endswith("*"):
-                    return Pointer(tname, "0isize", item[:-1])
-                return Pointer(tname, "0isize", item)
+                name, item, dims, _ = self.tables[node.name]
+                return Pointer(name, "0isize", item, dims=dims, static=True)
+            if node.name in self.signatures:
+                ty = self.program.function_type(node, node.name)
+                return Value(f"{rust_type(ty)}::Some({function_name(node.name)})", ty)
             reject(node, f"unknown identifier {node.name}")
         if isinstance(node, c.Constant):
             if node.type == "string":
-                return Pointer(byte_string(literal(node)), "0isize", "i8")
+                return Pointer(byte_string(literal(node)), "0isize", "i8", static=True)
             if node.type in ("float", "double"):
                 return floating(node)
             return integer(node)
         if isinstance(node, c.Cast):
             ty = kind(node.to_type.type, typedefs=self.typedefs, structs=self.structs, enums=self.enum_names)
+            if ty == "()":
+                return self.expr(node.expr)
+            if is_handle(ty) or is_fn(ty):
+                value = Value(self.convert(node.expr, ty), ty)
+                return Pointer("", "-1isize", "i8") if is_null(node) else value
             if ty.endswith("*"):
+                if is_null(node.expr):
+                    return Pointer("", "-1isize", "i8")
                 ptr = self.pointer(node.expr)
                 target_item = ty[:-1]
                 # Allow byte-pointer reinterpretation (char* <-> unsigned char*).
-                if {ptr.item, target_item} <= {"i8", "u8"}:
-                    return Pointer(ptr.base, ptr.offset, target_item, "u8", ptr.single)
-                if ptr.item == target_item:
-                    return Pointer(ptr.base, ptr.offset, target_item, ptr.elem, ptr.single)
+                if ptr.item == target_item or {ptr.item, target_item} <= {"i8", "u8"}:
+                    return replace(ptr, item=target_item)
                 reject(node, f"incompatible pointer cast from {ptr.item}* to {ty}")
             return Value(self.read(node.expr).cast(ty), ty)
+        if isinstance(node, c.CompoundLiteral):
+            ty = kind(node.type.type, typedefs=self.typedefs, structs=self.structs, enums=self.enum_names)
+            if not is_struct(ty):
+                reject(node, "unsupported compound literal")
+            return Value(self._initial(node.init, ty), ty)
         if isinstance(node, c.StructRef):
             owner, f, _ = self._resolve_field(node)
-            fname = rust_ident(f.name)
+            place = f"{owner}.{rust_ident(f.name)}"
             if f.array_len is not None:
-                return Pointer(f"{owner}.{fname}", "0isize", f.ty)
-            return Value(f"{owner}.{fname}", f.ty)
-        if isinstance(node, c.ArrayRef) and isinstance(node.name, c.ID) and node.name.name in self.tables:
-            table, item = self.tables[node.name.name]
-            entry = f"{table}[{self.read(node.subscript).cast('usize')}]"
-            return Pointer(entry, "0isize", item[:-1]) if item.endswith("*") else Value(entry, item)
+                return Pointer(place, "0isize", f.ty, dims=f.dims)
+            if f.own:
+                return Pointer(place, f"{place}.at()", f.own)
+            return self.text_pointer(place) if f.ty == "text" else Value(place, f.ty)
+        if isinstance(node, c.UnaryOp) and node.op == "*" and isinstance(node.expr, (c.ID, c.StructRef)):
+            value = self.expr(node.expr)
+            if isinstance(value, Value) and is_fn(value.ty):
+                return value
         if isinstance(node, c.ArrayRef) or (isinstance(node, c.UnaryOp) and node.op == "*"):
-            ptr = self.place(node)
-            if ptr.single:
-                return Value(f"(*{ptr.base})" if ptr.base.startswith("buf_") else ptr.base, ptr.item)
-            if is_struct(ptr.item):
-                return Value(f"{ptr.base}[{ptr.index()}]", ptr.item)
-            elem = f"{ptr.base}[{ptr.index()}]"
-            if ptr.item == "i8" and ptr.elem == "u8":
-                return Value(f"({elem} as i8)", "i8")
-            return Value(elem, ptr.item)
+            return self.load(self.place(node))
         if isinstance(node, c.UnaryOp):
             if node.op in ("++", "--", "p++", "p--"):
-                if isinstance(node.expr, c.ID) and node.expr.name in self.env:
-                    entry = self.env[node.expr.name]
-                    if isinstance(entry, Pointer):
-                        return self._inc_dec_ptr(node, node.expr.name, node.op[-1], node.op.startswith("p"))
-                    return self._inc_dec_scalar(node, node.expr.name, node.op[-1], node.op.startswith("p"))
-                if isinstance(node.expr, c.StructRef):
-                    owner, f, root_base = self._resolve_field(node.expr)
-                    if not self._is_writable(root_base):
-                        reject(node, "write through read-only pointer")
-                    self._mark_written(root_base)
-                    fld = f"{owner}.{rust_ident(f.name)}"
-                    val = Value(fld, f.ty)
-                    one = Value(f"1.0{f.ty}", f.ty) if is_float(f.ty) else Value("1i32", "i32")
-                    nxt = self.binary(node, node.op[-1], val, one).cast(f.ty)
-                    if node.op.startswith("p"):
-                        return Value(f"{{ let old = {fld}; {fld} = {nxt}; old }}", f.ty)
-                    return Value(f"{{ {fld} = {nxt}; {fld} }}", f.ty)
-                reject(node, "unsupported increment/decrement target")
+                return self._inc_dec(node)
             if node.op == "&":
-                if isinstance(node.expr, c.ArrayRef):
-                    return self.place(node.expr)
-                if isinstance(node.expr, c.StructRef):
-                    owner, f, _ = self._resolve_field(node.expr)
-                    if f.array_len is not None:
-                        return Pointer(f"{owner}.{rust_ident(f.name)}", "0isize", f.ty)
-                    return Pointer(f"{owner}.{rust_ident(f.name)}", "0isize", f.ty, single=True)
-                if isinstance(node.expr, c.ID) and node.expr.name in self.env:
-                    target = self.env[node.expr.name]
-                    if isinstance(target, Value) and is_struct(target.ty):
-                        return Pointer(target.code, "0isize", target.ty, single=True)
-                    if isinstance(target, Value) and target.ty != "()":
-                        return Pointer(target.code, "0isize", target.ty, single=True)
+                target = node.expr
+                if isinstance(target, c.ArrayRef) or (isinstance(target, c.UnaryOp) and target.op == "*"):
+                    ptr = self.place(target)
+                    if ptr.base.startswith("heap_") and ptr.base.isidentifier():
+                        return Value(ptr.offset, "h:" + ptr.base[5:])
+                    if ptr.row:
+                        reject(node, "address of a row")
+                    return ptr
+                if isinstance(target, c.ID) and target.name in self.arrays:
+                    reject(node, "address of an array")
+                value = self.expr(target)
+                if isinstance(target, c.StructRef) and isinstance(value, Pointer) and value.offset == "0isize":
+                    return value
+                if isinstance(value, Value) and is_fn(value.ty) and isinstance(target, c.ID) and target.name not in self.env:
+                    return value
+                if isinstance(value, Value) and isinstance(target, (c.ID, c.StructRef)) and value.ty != "()":
+                    if is_struct(value.ty) and struct_name(value.ty) in self.structs.handles:
+                        if match := re.fullmatch(r"heap_\w+\[(.*)\]", value.code):
+                            return Value(match.group(1), "h:" + struct_name(value.ty))
+                        reject(node, "address of a node stored inside another value")
+                    return Pointer(value.code, "0isize", value.ty, single=True)
                 reject(node, "unsupported address-of expression")
             if node.op == "!":
                 return Value(f"(!{self.truth(node.expr)} as i32)", "i32")
@@ -442,76 +589,86 @@ class Expressions:
             return Value(f"{{ {' '.join(stmts)} {last.code} }}", last.ty)
         if isinstance(node, c.BinaryOp):
             if node.op in ("&&", "||"):
-                saved = self._seq_mutated
-                self._seq_mutated = set()
-                lhs = self.truth(node.left)
-                self._seq_mutated = set()
-                rhs = self.truth(node.right)
-                self._seq_mutated = saved
-                return Value(f"(({lhs} {node.op} {rhs}) as i32)", "i32")
+                return Value(f"({self.truth(node)} as i32)", "i32")
             return self.binary(node, node.op, self.expr(node.left), self.expr(node.right))
         if isinstance(node, c.TernaryOp):
-            saved = self._seq_mutated
-            self._seq_mutated = set()
-            cond = self.truth(node.cond)
-            self._seq_mutated = set()
-            a = self.read(node.iftrue)
-            self._seq_mutated = set()
-            b = self.read(node.iffalse)
-            self._seq_mutated = saved
-            ty = common(a.ty, b.ty)
+            cond = self._branch(self.truth, node.cond)
+            a, b = self._branch(self.expr, node.iftrue), self._branch(self.expr, node.iffalse)
+            if isinstance(a, Pointer) and isinstance(b, Pointer):
+                if (a.base == b.base or not a.base or not b.base) and not a.single and not b.single:
+                    return replace(a if a.base else b, offset=f"(if {cond} {{ {a.offset} }} else {{ {b.offset} }})")
+                if a.static and b.static and a.item == b.item and not a.dims:
+                    return self.text_pointer(f"(if {cond} {{ {self.static_slice(a)} }} else {{ {self.static_slice(b)} }})")
+                reject(node, "pointers with incompatible origins")
+            null = next((x for x in (a, b) if isinstance(x, Pointer) and not x.base), None)
+            if null is not None:
+                ty = (b if null is a else a).ty
+                a, b = (Value(default_expr(ty), ty) if x is null else x for x in (a, b))
+            if not isinstance(a, Value) or not isinstance(b, Value) or "()" in (a.ty, b.ty):
+                reject(node, "unsupported conditional expression")
+            same = a.ty == b.ty and not is_int(a.ty) and not is_bool(a.ty)
+            if same and is_struct(a.ty) and not self.structs.copies(a.ty):
+                reject(node, "copying a struct that owns a block would give the block two owners")
+            ty = a.ty if same else common(a.ty, b.ty)
             return Value(f"(if {cond} {{ {a.cast(ty)} }} else {{ {b.cast(ty)} }})", ty)
         if isinstance(node, c.FuncCall) and isinstance(node.name, c.ID):
-            return self.call(node, node.name.name, node.args.exprs if node.args else [])
+            if node.name.name not in self.env and node.name.name not in self.tables:
+                return self.call(node, node.name.name, node.args.exprs if node.args else [])
+        if isinstance(node, c.FuncCall):
+            return self._pointer_call(node)
         reject(node, f"unsupported expression {type(node).__name__}")
 
     def _assign_expr(self, node):
         """Evaluate an assignment occurring inside an expression, e.g. `(c = *p++) != 0`."""
-        rhs = self.expr(node.rvalue)
-        if isinstance(node.lvalue, c.ID):
-            cur = self.expr(node.lvalue)
-            if isinstance(cur, Value) and isinstance(rhs, Value):
-                if node.op != "=":
-                    rhs = self.binary(node, node.op[:-1], cur, rhs)
-                casted = rhs.cast(cur.ty)
-                return Value(f"{{ let __v = {casted}; {cur.code} = __v; __v }}", cur.ty)
-        elif isinstance(node.lvalue, c.StructRef):
-            owner, f, root_base = self._resolve_field(node.lvalue)
-            if not self._is_writable(root_base):
-                reject(node, "write through read-only pointer")
-            self._mark_written(root_base)
-            fld = f"{owner}.{rust_ident(f.name)}"
-            cur = Value(fld, f.ty)
+        left = node.lvalue
+        if isinstance(left, c.ID) and left.name in self.env and self._borrowed(left.name):
+            entry, value = self.env[left.name], self.expr(node.rvalue)
             if node.op != "=":
-                rhs = self.binary(node, node.op[:-1], cur, rhs)
-            casted = rhs.cast(f.ty)
-            return Value(f"{{ let __v = {casted}; {fld} = __v; __v }}", f.ty)
-        elif isinstance(node.lvalue, (c.ArrayRef, c.UnaryOp)):
-            dest = self.place(node.lvalue, write=True)
-            if dest.single:
-                target = f"(*{dest.base})" if dest.base.startswith("buf_") else dest.base
-            else:
-                target = f"{dest.base}[{dest.index()}]"
-            if node.op != "=":
-                cur_val = Value(f"({target} as i8)" if dest.item == "i8" and dest.elem == "u8" else target, dest.item)
-                rhs = self.binary(node, node.op[:-1], cur_val, rhs)
-            casted = rhs.cast(dest.elem)
-            ret = "(__v as i8)" if dest.item == "i8" and dest.elem == "u8" else "__v"
-            return Value(f"{{ let __v = {casted}; {target} = __v; {ret} }}", dest.item)
-        reject(node, "unsupported assignment expression")
+                value = self.binary(node, node.op[:-1], entry, value)
+            if not isinstance(value, Pointer) or value.base not in ("", entry.base) or not entry.base:
+                reject(node, "pointer assignment inside an expression needs a pointer that already has this buffer")
+            return replace(entry, offset=self.once(f"{entry.offset} = {value.offset}; {entry.offset}"))
+        rhs = None if node.op == "=" else self.expr(node.rvalue)
+        ty, own = self.target_type(left)
+        if rhs is None:
+            code = self.owned(node.rvalue, ty) if own else self.convert(node.rvalue, ty)
+        target, ty, own = self.lvalue(left)
+        if own:
+            if rhs is not None or not isinstance(left, c.ID) or left.name not in self.owners:
+                reject(node, "unsupported assignment expression")
+            self.freed.discard(left.name)
+            entry = self.env[left.name]
+            return replace(entry, offset=self.once(f"{target} = {code}; {entry.offset} = {target}.at(); {entry.offset}"))
+        if rhs is not None:
+            if effectful(target):
+                reject(node, "compound assignment with effectful index")
+            code = self.binary(node, node.op[:-1], self.stored(target, ty, left), rhs).cast(ty)
+        if ty == "text" or (is_struct(ty) and not self.structs.copies(ty)):
+            reject(node, "unsupported assignment expression")
+        return Value(self.once(f"let __v = {code}; {target} = {self.in_memory('__v', ty, left)}; __v"), ty)
 
     def binary(self, node, op, a, b):
+        if op in ("==", "!=", "<", "<=", ">", ">="):
+            return Value(f"({self.compare(node, op, a, b)} as i32)", "i32")
         if isinstance(a, Pointer) and isinstance(b, Pointer):
-            if op == "-" and a.base and a.base == b.base and not a.single and not b.single:
-                return Value(f"(({a.offset} - {b.offset}) as i64)", "i64")
-            if op in ("==", "!=") and (not a.base or not b.base or a.base == b.base):
-                return Value(f"(({a.offset} {op} {b.offset}) as i32)", "i32")
+            if op == "-" and a.base and a.base == b.base and not a.single and not b.single and a.dims == b.dims:
+                return Value(f"((({a.offset} - {b.offset}) / {a.stride}) as i64)" if a.dims else f"(({a.offset} - {b.offset}) as i64)", "i64")
             reject(node, "pointers with incompatible origins")
+        if isinstance(b, Pointer) and op == "+":
+            a, b = b, a
         if isinstance(a, Pointer) or isinstance(b, Pointer):
-            if isinstance(a, Pointer) and a.base and not a.single and op in ("+", "-") and isinstance(b, Value):
-                delta = b.cast("isize")
+            if isinstance(a, Pointer) and a.base and not a.single and op in ("+", "-") and isinstance(b, Value) and is_int(b.ty):
+                delta = b.cast("isize") if not a.dims else f"({b.cast('isize')} * {a.stride})"
                 return a.add(delta if op == "+" else f"(-{delta})")
             reject(node, "unsupported pointer arithmetic")
+        if is_handle(a.ty) or is_handle(b.ty):
+            if op == "-" and a.ty == b.ty:
+                return Value(f"(({a.code} - {b.code}) as i64)", "i64")
+            if op in ("+", "-") and is_handle(a.ty) and is_int(b.ty):
+                return Value(f"({a.code} {op} {b.cast('isize')})", a.ty)
+            reject(node, "unsupported pointer arithmetic")
+        if any(is_struct(x.ty) or is_fn(x.ty) or x.ty == "()" for x in (a, b)):
+            reject(node, "expected a scalar value")
         if op in ("<<", ">>"):
             if is_float(a.ty) or is_float(b.ty):
                 reject(node, "bitwise shift on floating-point value")
@@ -519,8 +676,6 @@ class Expressions:
             return Value(f"({a.cast(ty)} {op} {b.code})", ty)
         ty = common(a.ty, b.ty)
         left, right = a.cast(ty), b.cast(ty)
-        if op in ("==", "!=", "<", "<=", ">", ">="):
-            return Value(f"(({left} {op} {right}) as i32)", "i32")
         if is_float(ty):
             if op not in ("+", "-", "*", "/"):
                 reject(node, f"unsupported float operator {op}")
@@ -532,85 +687,190 @@ class Expressions:
             reject(node, f"unsupported operator {op}")
         return Value(f"({left} {op} {right})", ty)
 
-    def _format_printf(self, node, args, fmt_arg_idx):
-        text = literal(args[fmt_arg_idx]).decode("utf-8", errors="replace").split("\0", 1)[0]
-        values = []
-        pos = fmt_arg_idx + 1
-        out = []
-        cursor = 0
-        for m in _PRINTF_RE.finditer(text):
-            literal_chunk = text[cursor:m.start()]
-            out.append(literal_chunk.replace("{", "{{").replace("}", "}}"))
-            cursor = m.end()
-            flags, width, prec, length, spec = m.groups()
-            if spec == "%":
-                if flags or width or prec or length:
-                    reject(node, "unsupported %% modifier")
-                out.append("%")
-                continue
-            if pos >= len(args):
+    def _format_printf(self, node, args, at):
+        """printf's bytes: ``print!`` arguments when Rust formats them the same way, and code for the general case."""
+        raw = literal(args[at]).split(b"\0", 1)[0]
+        text = raw.decode("latin-1")
+        rest = iter(args[at + 1:])
+        simple, plain, values, cursor = [], [], [], 0
+
+        def argument():
+            arg = next(rest, None)
+            if arg is None:
                 reject(node, "missing printf argument")
-            arg_node = args[pos]
-            pos += 1
+            return arg
+
+        for m in _PRINTF_RE.finditer(text):
+            flags, width, precision, length, spec = m.groups()
+            chunk = text[cursor:m.start()]
+            if "%" in chunk:
+                reject(node, "unsupported printf format specifier")
+            simple.append(chunk.replace("{", "{{").replace("}", "}}"))
+            cursor = m.end()
+            if spec == "%":
+                if flags or width or precision is not None or length:
+                    reject(node, "unsupported %% modifier")
+                simple.append("%")
+                continue
+            for star in (width, precision):
+                if star == "*":
+                    values.append(f"c_rt::Arg::I({self.read(argument()).cast('i32')} as i64)")
+            arg = argument()
             if spec == "s":
-                p = self.pointer(arg_node)
-                expr = f'String::from_utf8_lossy({p.base}[{p.index()}..].split(|&b| b == 0).next().unwrap_or(&[]))'
-                values.append(expr)
-                align = "<" if "-" in flags else ">"
-                out.append(f"{{:{align}{width}}}" if width else "{}")
-            elif spec == "c":
-                arg = self.read(arg_node)
-                values.append(f"(({arg.code} as u8) as char)")
-                out.append("{}")
-            elif spec in ("d", "i", "u", "o", "x", "X"):
-                arg = self.read(arg_node)
-                if spec in ("d", "i"):
-                    cast_ty = "i64" if length == "ll" else "i32"
-                    fmt_kind = ""
-                elif length == "ll":
-                    cast_ty = "u64"
-                    fmt_kind = "" if spec == "u" else spec
-                elif length == "z":
-                    cast_ty = "u64"
-                    fmt_kind = "" if spec == "u" else spec
-                else:
-                    cast_ty = "u32"
-                    fmt_kind = "" if spec == "u" else spec
-                values.append(arg.cast(cast_ty))
-                spec_bits = ""
-                if "-" in flags:
-                    spec_bits += "<"
-                elif "+" in flags and spec in ("d", "i"):
-                    spec_bits += "+"
-                if "0" in flags and "-" not in flags:
-                    spec_bits += "0"
-                spec_bits += width + fmt_kind
-                out.append(f"{{:{spec_bits}}}" if spec_bits else "{}")
-            elif spec in ("f", "e", "E", "g", "G"):
-                arg = self.read(arg_node)
-                values.append(arg.cast("f64"))
-                p_val = prec if prec != "" and prec is not None else ("6" if spec == "f" else "")
-                f_spec = ""
-                if "+" in flags:
-                    f_spec += "+"
-                if "0" in flags and "-" not in flags:
-                    f_spec += "0"
-                if width:
-                    f_spec += width
-                if p_val != "":
-                    f_spec += f".{p_val}"
-                if spec in ("e", "E"):
-                    f_spec += spec
-                out.append(f"{{:{f_spec}}}" if f_spec else "{}")
+                p = self.pointer(arg)
+                if cell(p.item) != "u8" or length:
+                    reject(arg, "%s needs a string")
+                values.append(f"c_rt::Arg::S(&{p.base}[{p.index()}..])")
+                simple = None
+            elif spec in "fFeEgG":
+                values.append(f"c_rt::Arg::F({self.read(arg).cast('f64')})")
+                simple = None
             else:
-                reject(node, f"unsupported printf format %{spec}")
-        tail = text[cursor:]
-        if "%" in tail:
+                value = self.read(arg)
+                if is_float(value.ty):
+                    reject(arg, f"%{spec} needs an integer")
+                bits = {"hh": 8, "h": 16, "ll": 64, "z": 64, "j": 64, "t": 64}.get(length, 32)
+                signed = spec in "dic"
+                code = value.cast(("i" if signed else "u") + str(bits))
+                values.append(f"c_rt::Arg::{'I' if signed else 'U'}({code} as {'i64' if signed else 'u64'})")
+                if spec == "c" or precision is not None or width == "*" or set(flags) - {"-", "0"}:
+                    simple = None
+                elif simple is not None:
+                    how = ("<" if "-" in flags else "0" if "0" in flags and width else "") + width + (spec if spec in "xXo" else "")
+                    simple.append(f"{{:{how}}}" if how and how != "<" else "{}")
+                    plain.append(code)
+            if simple is None:
+                simple = _Never()
+        if "%" in text[cursor:]:
             reject(node, "unsupported printf format specifier")
-        out.append(tail.replace("{", "{{").replace("}", "}}"))
-        if pos != len(args):
+        if next(rest, None) is not None:
             reject(node, "extra printf arguments")
-        return json.dumps("".join(out)), values
+        code = f"&c_rt::format({byte_string(raw)[:-3]}\", &[{', '.join(values)}])"
+        if isinstance(simple, _Never) or not text.isascii():
+            return None, code
+        if any("\x01" in value for value in plain):  # print! borrows its arguments; a call among them needs copies
+            plain = [f"{{ {value} }}" for value in plain]
+        return ", ".join([json.dumps("".join(simple) + text[cursor:].replace("{", "{{").replace("}", "}}")), *plain]), code
+
+    # -- calls -----------------------------------------------------------------------------------------------------
+
+    def _arguments(self, node, args, kinds, callee):
+        """Lower the arguments of a call. Returns statements to run first, Rust arguments, pointers and shared buffers."""
+        program = self.program
+        facts = callee if callee in program.definitions else next((n for n, t in program.taken.items() if t == callee), None)
+        writes, single, owned, static = (group.get(facts, set()) for group in (program.writes, program.single, program.owned, program.static))
+        if len(args) != len(kinds):
+            reject(node, f"wrong argument count for {callee}")
+        first, values, pointers = [], {}, {}
+        for index, (arg, ty) in enumerate(zip(args, kinds)):
+            if ty.endswith("**"):
+                inner = arg.expr if isinstance(arg, c.UnaryOp) and arg.op == "&" else c.ID("*" + arg.name) if isinstance(arg, c.ID) else None
+                name = getattr(inner, "name", None)
+                if not isinstance(inner, c.ID) or name not in self.env or not self._borrowed(name) or not self.env[name].base:
+                    reject(arg, "multi-level pointers are not supported here: pass the address of a pointer that has a buffer")
+                p = self.env[name]
+                if cell(p.item) != cell(ty.rstrip("*")):
+                    reject(arg, "incompatible pointer argument")
+                if index in writes:
+                    self._need_writable(arg, p.base)
+                values[index] = [f"&{'mut ' if index in writes else ''}{p.base}[..]", f"&mut {p.offset}"]
+                pointers[index] = replace(p, offset="0isize")
+            elif index in owned:
+                values[index] = [self.owned(arg, ty[:-1])]
+            elif index in static:
+                values[index] = [self.convert(arg, "text")]
+            elif ty.endswith("*"):
+                p = self.pointer(arg, write=index in writes)
+                if cell(p.item) != cell(ty[:-1]) or p.stride != (self._row(callee, index) if callee in program.definitions else 1):
+                    reject(arg, f"incompatible pointer argument: {p.item}* for {ty}")
+                pointers[index] = p
+            else:
+                code = self.convert(arg, ty)
+                if (pointers or values) and any(k.endswith("*") for k in kinds[:index]) and not _PLAIN.fullmatch(code):
+                    self._temporaries += 1
+                    first.append(f"let arg_{self._temporaries} = {code};")
+                    code = f"arg_{self._temporaries}"
+                values[index] = [code]
+        if callee in program.replaces or (callee not in program.definitions and program.replaces & set(program.taken)):
+            for name, entry in self.env.items():
+                if isinstance(entry, Pointer) and entry.base and name not in self.arrays and self._borrowed(name) and not entry.static:
+                    root = self._root_name(entry.base)
+                    if "." in entry.base and any(self._root_name(p.base) == root for p in pointers.values()) or root.startswith("g_"):
+                        reject(node, f"{name} may point into a block that {callee} replaces")
+        shared = {}
+        by_global = {g.name: source for source, g in program.globals.items()}
+        for index, p in pointers.items():
+            root = self._root_name(p.base)
+            if root in by_global and by_global[root] in program.uses.get(callee, ()) and p.base in (root, f"(*{root})"):
+                shared[index] = root
+        for index, p in pointers.items():
+            for other in (i for i in pointers if i < index):
+                q = pointers[other]
+                together = facts in program.related and {(index, other), (other, index)} & program.related[facts]
+                if isinstance(shared.get(index), int) or isinstance(shared.get(index), str) or isinstance(shared.get(other), str):
+                    continue
+                if not together and not (index in writes or other in writes):
+                    continue
+                if p.base == q.base and not p.single and not q.single and not kinds[index].endswith("**") and not kinds[other].endswith("**"):
+                    shared[index] = shared.get(other, other)
+                elif self._overlap(p.base, q.base):
+                    reject(node, "two arguments point into the same value and one of them is written")
+        if shared and callee not in program.definitions:
+            reject(node, "arguments of a call through a pointer share a buffer")
+        reps = {r for r in shared.values() if isinstance(r, int)}
+        for index, p in pointers.items():
+            if index in values:
+                continue
+            ref = "&mut " if index in writes else "&"
+            if isinstance(shared.get(index), str) and p.single:
+                values[index] = []
+            elif index in shared:
+                values[index] = [p.offset]
+            elif index in reps:
+                group = {index} | {i for i, r in shared.items() if r == index}
+                values[index] = [f"&{'mut ' if group & writes else ''}{p.base}[..]", p.offset]
+            elif index in single:
+                values[index] = [ref + p.slot()]
+            elif p.single:
+                values[index] = [f"std::slice::{'from_mut' if index in writes else 'from_ref'}({ref}{p.slot()})"]
+            else:
+                start = p.index()
+                values[index] = [f"{ref}{p.base}[{'' if start == '0' else start}..]"]
+        roots = {self._root_name(p.base) for i, p in pointers.items() if not isinstance(shared.get(i), str)}
+        return first, [code for i in range(len(args)) for code in values[i]], pointers, tuple(sorted(shared.items())), roots
+
+    def _row(self, callee, index):
+        from .types import row_dims
+        arg = self.program.parameters[callee][index]
+        return prod(row_dims(arg.type, self.enums, self.consts)) if isinstance(arg.type, (c.ArrayDecl, c.PtrDecl)) else 1
+
+    @staticmethod
+    def _overlap(a, b):
+        a, b = a.strip("(*)"), b.strip("(*)")
+        if a.startswith("heap_") and b.startswith("heap_") and a.split("[")[0] == b.split("[")[0]:
+            return True
+        short, long = sorted((a, b), key=len)
+        return long == short or long.startswith((short + ".", short + "["))
+
+    def _finish_call(self, node, target, label, first, values, roots):
+        self.calls.add(label)
+        self.program.pending_checks.append((node, label, roots))
+        call = f"{target}({', '.join(values)}\x01A{label}~{self._tag()}\x01)"
+        return f"({{ {' '.join(first)} {call} }})" if first else call
+
+    def _direct_call(self, node, name, args):
+        first, values, pointers, shared, roots = self._arguments(node, args, self.signatures[name][1], name)
+        self.program.function(name, shared)
+        label = self.program.label((name, shared))
+        return self._finish_call(node, function_name(name) + label[len(name):], label, first, values, roots), pointers, shared
+
+    def _pointer_call(self, node):
+        value = self.expr(node.name)
+        if not isinstance(value, Value) or not is_fn(value.ty):
+            reject(node, "call of something that is not a function")
+        ret, kinds = self.structs.fns[int(value.ty[3:])]
+        first, values, _, _, roots = self._arguments(node, node.args.exprs if node.args else [], kinds, value.ty)
+        return Value(self._finish_call(node, f'({value.code}.expect("null function pointer"))', value.ty, first, values, roots), ret)
 
     def call(self, node, name, args):
         if name in _BUILTIN_LIBC_ALIAS:
@@ -656,7 +916,7 @@ class Expressions:
             out_ty = out_ptr.item
             if not is_int(out_ty):
                 reject(node, f"{name} output pointer must point to an integer")
-            target = (f"(*{out_ptr.base})" if out_ptr.base.startswith("buf_") else out_ptr.base) if out_ptr.single else f"{out_ptr.base}[{out_ptr.index()}]"
+            target = out_ptr.slot()
             return Value(
                 f"({{ let (__r, __ov) = ({a.cast('i128')}).{op}({b.cast('i128')}); "
                 f"let __n = __r as {out_ty}; {target} = __n; "
@@ -666,46 +926,42 @@ class Expressions:
         if name == "assert" and len(args) == 1:
             return Value(f"assert!({self.truth(args[0])})", "()")
         if name in self.signatures:
-            ret, kinds = self.signatures[name]
-            if len(args) != len(kinds):
-                reject(node, f"wrong argument count for {name}")
-            single_set = self.single_params.get(name, set())
-            mut_set = self.mutations.get(name, set())
-            values = []
-            for index, (arg, ty) in enumerate(zip(args, kinds)):
-                if ty.endswith("*"):
-                    mutable = index in mut_set
-                    p = self.pointer(arg, write=mutable)
-                    ref_prefix = "&mut " if mutable else "&"
-                    if index in single_set:
-                        if p.single:
-                            if p.base.startswith("buf_"):
-                                values.append(f"{ref_prefix}*{p.base}")
-                            else:
-                                values.append(f"{ref_prefix}{p.base}")
-                        else:
-                            values.append(f"{ref_prefix}{p.base}[{p.index()}]")
-                    else:
-                        if p.single:
-                            fn = "from_mut" if mutable else "from_ref"
-                            inner = f"{ref_prefix}*{p.base}" if p.base.startswith("buf_") else f"{ref_prefix}{p.base}"
-                            values.append(f"std::slice::{fn}({inner})")
-                        else:
-                            start = "" if p.offset == "0isize" else p.index()
-                            values.append(f"{ref_prefix}{p.base}[{start}..]")
-                else:
-                    values.append(self.read(arg).cast(ty))
-            return Value(f"{function_name(name)}({', '.join(values)})", ret)
+            ret = self.signatures[name][0]
+            if not ret.endswith("*"):
+                return Value(self._direct_call(node, name, args)[0], ret)
+            mode = self.program.result_mode(node, name)
+            if mode == "own":
+                reject(node, f"the block returned by {name} needs a variable that owns it")
+            code, pointers, shared = self._direct_call(node, name, args)
+            if mode == "text":
+                return self.text_pointer(code)
+            if mode[0] == "global":
+                return Pointer(mode[1], code, ret[:-1])
+            _, index, path = mode
+            p = pointers[index]
+            whole = path or p.offset == "0isize" or kind_is_cursor(self.signatures[name][1][index]) or index in dict(shared) or index in dict(shared).values()
+            offset = code if whole else f"{{ let at = {p.offset}; let found = {code}; if found < 0 {{ -1 }} else {{ at + found }} }}"
+            base = p.slot() + path if path else p.base
+            return Pointer(base, offset, ret[:-1])
         if name == "free" and len(args) == 1:
-            if not isinstance(args[0], c.ID):
-                reject(node, "free expects a local heap pointer variable")
-            ptr_name = args[0].name
-            self._check_alive(node, ptr_name)
-            buf = self.heap_buffers.get(ptr_name)
-            if not buf:
-                reject(node, f"free of non-heap pointer {ptr_name}")
-            self.freed.add(ptr_name)
-            return Value(f"{buf}.clear()", "()")
+            inner = unwrap(args[0])
+            if is_null(inner):
+                return Value("()", "()")
+            value = self.expr(inner)
+            if isinstance(value, Value) and is_handle(value.ty):
+                return Value(f"heap_{value.ty[2:]}.free({value.code})", "()")
+            if not isinstance(value, Pointer) or not self._owns(inner, value):
+                reject(node, "free of a pointer that does not own a block")
+            self._need_writable(node, value.base)
+            if isinstance(inner, c.ID):
+                if inner.name in self.moving:
+                    return Value(f"{{ assert!({value.offset} <= 0, \"free of an inner pointer\"); {value.base}.free() }}", "()")
+                self.freed.add(inner.name)
+            return Value(f"{value.base}.free()", "()")
+        if name in ALLOCATORS:
+            reject(node, "a new block needs a variable or a field that owns it")
+        if name == "exit" and len(args) == 1:
+            return Value(f"std::process::exit({self.read(args[0]).cast('i32')})", "()")
         if name == "abs" and len(args) == 1:
             return Value(f"({self.read(args[0]).cast('i32')}).abs()", "i32")
         if name == "llabs" and len(args) == 1:
@@ -726,6 +982,8 @@ class Expressions:
             return Value(f"(({self.read(args[0]).cast(pty)}).{_MATH_PRED[name]}() as i32)", "i32")
         if name in _CTYPE_PREDS and len(args) == 1:
             v = self.read(args[0]).cast("u8")
+            if name in _CTYPE_RANGES:
+                return Value(f"(matches!({v}, {_CTYPE_RANGES[name]}) as i32)", "i32")
             return Value(f"({v}.{_CTYPE_PREDS[name]}() as i32)", "i32")
         if name == "tolower" and len(args) == 1:
             v = self.read(args[0]).cast("u8")
@@ -912,8 +1170,7 @@ class Expressions:
             size = self.read(args[2]).cast("usize")
             if is_struct(dst.item):
                 if dst.single:
-                    target = f"(*{dst.base})" if dst.base.startswith("buf_") else dst.base
-                    return Value(f"{{ assert!(({val}) == 0); {target} = Default::default(); }}", "()")
+                    return Value(f"{{ assert!(({val}) == 0); {dst.slot()} = Default::default(); }}", "()")
                 sz = type_size(dst.item, self.structs) or 1
                 return Value(
                     f"{{ assert!(({val}) == 0); let d = {dst.index()}; let n = ({size}) / {sz}; "
@@ -953,40 +1210,31 @@ class Expressions:
             )
             return Value(start + copy + " }", "()")
         if name == "putchar" and len(args) == 1:
-            ch = self.read(args[0]).cast("u8")
-            return Value(f'print!("{{}}", ({ch}) as char)', "i32")
+            return Value(f"({{ let byte = {self.read(args[0]).cast('u8')}; c_rt::print(&[byte]); byte as i32 }})", "i32")
         if name == "puts" and len(args) == 1:
-            if isinstance(args[0], c.Constant) and args[0].type == "string":
-                text = literal(args[0]).decode("utf-8", errors="replace").split("\0", 1)[0]
-                return Value(f'({{ println!("{{}}", {json.dumps(text)}); 0i32 }})', "i32")
             p = self.pointer(args[0])
-            return Value(
-                f'({{ let __s = String::from_utf8_lossy({p.base}[{p.index()}..].split(|&b| b == 0).next().unwrap_or(&[])); '
-                f'println!("{{}}", __s); 0i32 }})',
-                "i32",
-            )
+            return Value(f'(c_rt::print(c_rt::cut(&{p.base}[{p.index()}..])) + c_rt::print(b"\\n"))', "i32")
+        if name in ("fputs", "fputc", "putc", "fprintf") and len(args) >= 2:
+            stream = args[0] if name == "fprintf" else args[1]
+            if not isinstance(stream, c.ID) or stream.name not in ("stdout", "stderr") or stream.name in self.env:
+                reject(node, "only stdout and stderr are supported")
+            to = "c_rt::print" if stream.name == "stdout" else "c_rt::eprint"
+            if name == "fprintf":
+                return Value(f"{to}({self._format_printf(node, args, 1)[1]})", "i32")
+            if name == "fputs":
+                p = self.pointer(args[0])
+                return Value(f"{to}(c_rt::cut(&{p.base}[{p.index()}..]))", "i32")
+            return Value(f"({{ let byte = {self.read(args[0]).cast('u8')}; {to}(&[byte]); byte as i32 }})", "i32")
         if name == "printf" and args:
-            fmt, values = self._format_printf(node, args, 0)
-            return Value("print!(" + ", ".join([fmt, *values]) + ")", "()")
-        if name == "sprintf" and len(args) >= 2:
+            return Value(f"c_rt::print({self._format_printf(node, args, 0)[1]})", "i32")
+        if name in ("sprintf", "snprintf") and len(args) >= (2 if name == "sprintf" else 3):
             dst = self.pointer(args[0], write=True)
-            fmt, values = self._format_printf(node, args, 1)
+            cap = self.read(args[1]).cast("usize") if name == "snprintf" else "usize::MAX"
+            code = self._format_printf(node, args, 1 if name == "sprintf" else 2)[1]
             return Value(
-                f"({{ let __s = format!({', '.join([fmt, *values])}); let __b = __s.as_bytes(); "
-                f"let __d = {dst.index()}; {dst.base}[__d..][..__b.len()].copy_from_slice(__b); "
-                f"{dst.base}[__d + __b.len()] = 0u8; __b.len() as i32 }})",
-                "i32",
-            )
-        if name == "snprintf" and len(args) >= 3:
-            dst = self.pointer(args[0], write=True)
-            cap = self.read(args[1]).cast("usize")
-            fmt, values = self._format_printf(node, args, 2)
-            return Value(
-                f"({{ let __s = format!({', '.join([fmt, *values])}); let __b = __s.as_bytes(); "
-                f"let __cap = {cap}; let __d = {dst.index()}; "
-                f"if __cap > 0 {{ let __n = __b.len().min(__cap - 1); "
-                f"{dst.base}[__d..][..__n].copy_from_slice(&__b[..__n]); {dst.base}[__d + __n] = 0u8; }} "
-                f"__b.len() as i32 }})",
+                f"({{ let made = {code[1:]}; let cap: usize = {cap}; let at = {dst.index()}; "
+                f"if cap > 0 {{ let n = made.len().min(cap - 1); "
+                f"{dst.base}[at..][..n].copy_from_slice(&made[..n]); {dst.base}[at + n] = 0u8; }} made.len() as i32 }})",
                 "i32",
             )
         reject(node, f"unsupported call {name}")
