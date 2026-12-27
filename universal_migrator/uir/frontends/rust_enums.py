@@ -464,6 +464,11 @@ class Results(_Flags):
     def of(self, e: Any) -> tuple | None:
         """What a value is a Result of."""
         name = e.callee if isinstance(e, N.Call) else e.method if isinstance(e, (N.MethodCall, N.StaticCall)) else None
+        if isinstance(e, N.Call) and name and name.startswith("_um_rust_parse_"):
+            kind = name[len("_um_rust_parse_"):]
+            ty = {"i32": N.T_I32, "i64": N.T_I64, "u8": N.T_U8, "u16": N.T_U16, "u32": N.T_U32, "u64": N.T_U64, "bool": N.T_BOOL}.get(kind)
+            if ty is not None:
+                return (ty, N.T_STR)
         if name is not None:
             found = {self.results.get(id(f)) for f in self.by_name.get(name, ())}
             return found.pop() if len(found) == 1 else None

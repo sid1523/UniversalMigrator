@@ -49,6 +49,7 @@ packages = [
     "compiler_pipeline.python_java",
     "compiler_pipeline.routes",
     "compiler_pipeline.rust_c",
+    "compiler_pipeline.rust_java",
     "compiler_pipeline.ts_python",
     "repository_engine",
     "universal_migrator",

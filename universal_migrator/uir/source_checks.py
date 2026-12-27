@@ -90,6 +90,19 @@ def settle_source_checks(mod: N.UIRModule, target: str) -> None:
             return N.Binary("-", N.Intrinsic("clz32", e.args, N.T_I64), N.Lit(N.T_I64, 32 - width), N.T_I64)
         if family == "ctz":
             return N.Intrinsic("ctz32", [N.Binary("|", wide(of), N.Lit(N.T_I64, 1 << width), N.T_I64)], N.T_I64)
+        mask = (1 << width) - 1
+        if family in ("rotl", "rotr") and len(e.args) == 2:
+            sh = N.Binary("&", wide(e.args[1]), N.Lit(N.T_I64, width - 1), N.T_I64)
+            inv = N.Binary("-", N.Lit(N.T_I64, width), sh, N.T_I64)
+            v = N.Binary("&", wide(of), N.Lit(N.T_I64, mask), N.T_I64)
+            left, right = (sh, inv) if family == "rotl" else (inv, sh)
+            rotated = N.Binary("&", N.Binary("|", N.Binary("<<", v, left, N.T_I64), N.Binary(">>", v, right, N.T_I64), N.T_I64), N.Lit(N.T_I64, mask), N.T_I64)
+            return N.Cast(N.Ternary(N.Binary("==", sh, N.Lit(N.T_I64, 0), N.T_BOOL), v, rotated, N.T_I64), of.ty)
+        if family == "bswap" and width == 16:
+            v = N.Binary("&", wide(of), N.Lit(N.T_I64, mask), N.T_I64)
+            return N.Cast(N.Binary("|", N.Binary("<<", N.Binary("&", v, N.Lit(N.T_I64, 0xFF), N.T_I64), N.Lit(N.T_I64, 8), N.T_I64), N.Binary(">>", v, N.Lit(N.T_I64, 8), N.T_I64), N.T_I64), of.ty)
+        if family == "bswap" and width == 8:
+            return of
         raise ValueError(f"{_FAIL}bits of a {of.ty} moved around")
 
     def change(e: Any) -> Any:

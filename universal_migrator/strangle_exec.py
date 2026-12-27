@@ -441,6 +441,29 @@ def _handle_c_python(ctx: dict) -> dict:
     }
 
 
+def _handle_rust_java(ctx: dict) -> dict:
+    from compiler_pipeline import rust_java
+
+    rs_sources = [p for p in ctx["main_srcs"] if p.suffix.lower() == ".rs"]
+    if not rs_sources:
+        raise ValueError(f"no Rust source files found for step {ctx['num']}")
+    step_dir = ctx["step_dir"]
+    rep = rust_java.migrate(rs_sources, step_dir, build=True, library=True)
+    manifest = manifest_from_route_report(
+        ctx["slug"],
+        rep,
+        step_dir,
+        toolchains={"python": sys.version.split()[0], **{t: p for t in ("rustc", "javac", "java") if (p := shutil.which(t))}},
+    )
+    manifest_path = _write_manifest(step_dir, manifest)
+    return {
+        "status": "migrated",
+        "verification": rep["status"],
+        "artifacts": manifest["artifacts"],
+        "certificate_manifest": str(manifest_path),
+    }
+
+
 def _handle_python_java(ctx: dict) -> dict:
     from compiler_pipeline import python_java
 
@@ -503,6 +526,7 @@ _ROUTE_HANDLERS = {
     ("python", "typescript"): _handle_python_target,
     ("c", "cpp"): _handle_c_cpp,
     ("c", "python"): _handle_c_python,
+    ("rust", "java"): _handle_rust_java,
     ("cpp", "csharp"): _handle_cpp_csharp,
     ("csharp", "java"): _handle_csharp_java,
     ("typescript", "python"): _handle_ts_python,

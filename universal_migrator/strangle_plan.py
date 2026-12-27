@@ -36,6 +36,7 @@ _ROUTES = {
     ("c", "python"): "umig c-python",
     ("rust", "c"): "umig rust-c",
     ("rust", "cpp"): "umig rust-cpp",
+    ("rust", "java"): "umig rust-java",
     ("cpp", "csharp"): "umig cpp-csharp",
     ("cpp", "rust"): "umig strangle (C/C++ SCC incremental bridge)",
     ("c", "cpp"): "umig strangle --to cpp",

@@ -1111,7 +1111,9 @@ class CEmitter:
         if k == "bool":
             return "true" if d["value"] else "false"
         if k == "char":
-            return f"((uint32_t){ord(d['value'])}u)"
+            cv = d["value"]
+            code = cv if isinstance(cv, int) else ord(cv)
+            return f"((uint32_t){code}u)"
         if k == "str":
             return f"umig_str_new({_escape_c_str(d['value'])})"
         if k == "bytes":

@@ -605,6 +605,7 @@ _RUST = {
     ("str", "contains", 1): _with_text("str_contains", T_BOOL), ("str", "starts_with", 1): _with_text("str_starts", T_BOOL), ("str", "ends_with", 1): _with_text("str_ends", T_BOOL),
     ("str", "to_lowercase", 0): _to("str_lower", T_STR), ("str", "to_uppercase", 0): _to("str_upper", T_STR), ("str", "trim", 0): _to("str_strip", T_STR),
     ("str", "split_whitespace", 0): lambda r, a: N.Call("_um_text_words", [r], N.t_list(T_STR)),
+    ("str", "split", 1): _js_split,
     **{(kind, "in debug", 0): lambda r, a: N.Cast(r, T_STR) if r.ty.bits != N.T_LETTER.bits else None for kind in ("i32", "i64", "u32", "u64", "bool")}, ("list", "in debug", 0): _debug_list,
     **{(kind, "in hex", 3): lambda r, a: N.Call("_um_hex", [N.Cast(r, T_I64), *a], T_STR) for kind in ("u8", "u16", "u32", "i32", "i64")},
     ("str", "replace", 2): _replace, ("str", "repeat", 1): _rust_repeat,
@@ -669,7 +670,7 @@ STATEMENTS: dict[str, dict[tuple[str, str, int], Callable]] = {
     "csharp": {("list", "Add", 1): _PUSH, ("list", "Clear", 0): _do("list_clear"), ("list", "Reverse", 0): _do("list_reverse"), ("list", "Sort", 0): _sort_numbers, ("list", "AddRange", 1): _do("list_extend")},
     "cpp": {("list", "push_back", 1): _PUSH, ("list", "emplace_back", 1): _PUSH, ("list", "pop_back", 0): _do("list_pop"), ("list", "clear", 0): _do("list_clear"), ("str", "append", 1): _append_text,
             ("str", "push_back", 1): lambda r, a: _append_text(r, [Intrinsic("chr", [a[0]], T_STR) if a[0].ty.is_int and not isinstance(a[0], Lit) else a[0]])},
-    "rust": {("list", "push", 1): _PUSH, ("list", "clear", 0): _do("list_clear"), ("list", "sort", 0): _sort, ("list", "reverse", 0): _do("list_reverse"), ("dict", "insert", 2): _set_item,
+    "rust": {("list", "push", 1): _PUSH, ("list", "clear", 0): _do("list_clear"), ("list", "sort", 0): _sort, ("list", "reverse", 0): _do("list_reverse"), ("dict", "insert", 2): _set_item, ("dict", "remove", 1): _do("dict_del"),
              ("str", "push_str", 1): _append_text, ("str", "push", 1): lambda r, a: _append_text(r, [Intrinsic("chr", [a[0]], T_STR) if a[0].ty.is_int and not isinstance(a[0], Lit) else a[0]])},
     **dict.fromkeys(ECMA, {("list", "push", 1): _PUSH, ("list", "reverse", 0): _do("list_reverse"), ("dict", "set", 2): _set_item, ("list", "sort_numbers", 0): _sort_numbers}),
 }

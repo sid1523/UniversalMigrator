@@ -166,6 +166,11 @@ def collect_report() -> dict[str, object]:
             "ready": bool(roslyn_dlls_ok and jdk17_ok),
             "requires": ["Roslyn csc with Microsoft.CodeAnalysis.CSharp.dll", "JDK 17+"],
         },
+        "rust_java": {
+            "ready": bool(tools["rustc"]["available"] and jdk17_ok),
+            "requires": ["rustc", "JDK 17+"],
+            "comparison_ready": bool(rust_can_link and jdk17_ok),
+        },
         "cpp_csharp": {
             "ready": bool(has_cpp_compiler and csc_cmd is not None),
             "requires": ["g++ or clang++", "Roslyn csc (Visual Studio or UMIG_CSC)"],

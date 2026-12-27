@@ -305,5 +305,23 @@ fn main() {
                 self._run_diff(code, target)
 
 
+    def test_char_byte_literals_and_unseen_closure_parse(self):
+        from compiler_pipeline.rust_c.parser import parse_rust
+
+        inv_path = Path(__file__).resolve().parents[1] / "benchmarks" / "unseen" / "inv.rs"
+        parse_rust(inv_path.read_text(encoding="utf-8"), str(inv_path))
+        code = """
+fn main() {
+    let c: char = 'A';
+    let b: u8 = b'Z';
+    let nl: char = '\\n';
+    println!("{} {} {}", c, b, nl == '\\n');
+}
+"""
+        for target in _both_targets():
+            with self.subTest(target=target):
+                self._run_diff(code, target)
+
+
 if __name__ == "__main__":
     unittest.main()

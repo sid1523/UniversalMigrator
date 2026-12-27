@@ -563,7 +563,16 @@ def _merge(mod: N.UIRModule, family: list[N.UIRStruct], lang: str) -> None:
     begin = N.UIRFunc(top, [number], N.T_VOID, [N.Assign(N.FieldAccess(N.Var(me, this.ty), "class_number", N.T_I64), N.Var("class_number", N.T_I64))], is_ctor=True)
     if lang == "python":
         begin.name = "__init__"
-    statics = [m for s in family for m in s.static_methods]
+    statics: list[N.UIRFunc] = []
+    static_map: dict[tuple[str, str], str] = {}
+    static_counts = Counter(m.name for s in family for m in s.static_methods)
+    for s in family:
+        for m in s.static_methods:
+            if static_counts[m.name] > 1:
+                old_name = m.name
+                m.name = named(s.name, m.name)
+                static_map[(s.name, old_name)] = m.name
+            statics.append(m)
     constants = [c for s in family for c in s.constants]
     if any(n > 1 for n in Counter([*(m.name for m in statics), *(c.name for c in constants)]).values()):
         raise ValueError(f"{_FAIL}a static member that two classes of one family have")
@@ -579,6 +588,7 @@ def _merge(mod: N.UIRModule, family: list[N.UIRStruct], lang: str) -> None:
                 raise ValueError(f"{_FAIL}a {e.struct_name} made in this way")
             return N.Call(f"new_{e.struct_name}", e.args, this.ty)
         if isinstance(e, N.StaticCall) and e.owner in known:
+            e.method = static_map.get((e.owner, e.method), e.method)
             e.owner = top
         return e
 

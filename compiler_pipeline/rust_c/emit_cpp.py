@@ -1039,7 +1039,9 @@ class CppEmitter:
         if k == "bool":
             return "true" if d["value"] else "false"
         if k == "char":
-            return f"static_cast<char32_t>({ord(d['value'])}u)"
+            cv = d["value"]
+            code = cv if isinstance(cv, int) else ord(cv)
+            return f"static_cast<char32_t>({code}u)"
         if k == "str":
             return f"std::string({_escape_cpp_str(d['value'])})"
         if k == "bytes":

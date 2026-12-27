@@ -39,6 +39,7 @@ class RoutesArchitectureTests(unittest.TestCase):
         self.assertEqual(prefer_compiler_route("cpp", "csharp"), "umig cpp-csharp")
         self.assertEqual(prefer_compiler_route("rust", "c"), "umig rust-c")
         self.assertEqual(prefer_compiler_route("rust", "cpp"), "umig rust-cpp")
+        self.assertEqual(prefer_compiler_route("rust", "java"), "umig rust-java")
         for tgt in ("c", "cpp", "rust", "csharp", "javascript", "typescript"):
             self.assertEqual(prefer_compiler_route("python", tgt), f"umig py-migrate --to {tgt}")
             self.assertIsNotNone(get_route("python", tgt))
@@ -47,6 +48,7 @@ class RoutesArchitectureTests(unittest.TestCase):
         self.assertIsNotNone(get_route("java", "python"))
         self.assertIsNotNone(get_route("rust", "c"))
         self.assertIsNotNone(get_route("rust", "cpp"))
+        self.assertIsNotNone(get_route("rust", "java"))
 
         rep = build_report(
             "java-python-v1",
@@ -86,11 +88,11 @@ class RoutesArchitectureTests(unittest.TestCase):
         self.assertEqual(cmp_bad["differences"], ["exit", "stdout"])
 
     def test_schemas_and_doctor_capabilities(self):
-        for schema in ("java-python-v1", "ts-python-v1", "csharp-java-v1", "cpp-csharp-v1", "rust-c-v1", "rust-cpp-v1", "py-target-v1", "python-java-v1", "c-python-v1"):
+        for schema in ("java-python-v1", "ts-python-v1", "csharp-java-v1", "cpp-csharp-v1", "rust-c-v1", "rust-cpp-v1", "py-target-v1", "python-java-v1", "c-python-v1", "rust-java-v1"):
             self.assertIn(schema, SCHEMAS)
         doc = collect_report()
         caps = doc["capabilities"]
-        for name in ("java_csharp", "java_python", "ts_python", "csharp_java", "cpp_csharp", "c_rust", "c_rust_clang", "rust_c", "rust_cpp", "py_migrate", "python_java", "c_python"):
+        for name in ("java_csharp", "java_python", "ts_python", "csharp_java", "cpp_csharp", "c_rust", "c_rust_clang", "rust_c", "rust_cpp", "py_migrate", "python_java", "c_python", "rust_java"):
             self.assertIn(name, caps)
 
     def test_strangle_plan_routes_new_compiler_backed_pairs(self):

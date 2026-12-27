@@ -290,10 +290,13 @@ def check_whole_numbers(mod: N.UIRModule, target: str, loose: dict[int, object])
 
     if source in ("java", "rust") and target != source:
         def saturate(e):
-            if isinstance(e, N.Cast) and e.expr.ty == N.T_F64 and e.ty.kind in ("u8", "u16", "i32", "u32", "i64") and not isinstance(e.expr, N.Cast):
-                least, most = RANGES[e.ty.kind]
-                text = _FROM_FLOAT.format(e.ty.kind, least, most, "-9223372036854775807 - 1" if e.ty.kind == "i64" else least, 2**63 if e.ty.kind == "i64" else most)
-                return wide(call(f"_um_int_from_float_{e.ty.kind}", text, [e.expr]), e.ty)
+            if isinstance(e, N.Cast) and e.expr.ty == N.T_F64 and not isinstance(e.expr, N.Cast):
+                if e.ty.kind == "u64" and target == "java":
+                    return N.Intrinsic("f64_to_u64", [e.expr], N.T_U64)
+                if e.ty.kind in ("u8", "u16", "i32", "u32", "i64"):
+                    least, most = RANGES[e.ty.kind]
+                    text = _FROM_FLOAT.format(e.ty.kind, least, most, "-9223372036854775807 - 1" if e.ty.kind == "i64" else least, 2**63 if e.ty.kind == "i64" else most)
+                    return wide(call(f"_um_int_from_float_{e.ty.kind}", text, [e.expr]), e.ty)
             return e
 
         for part in (mod.constants, mod.structs, mod.functions, mod.main_body):
