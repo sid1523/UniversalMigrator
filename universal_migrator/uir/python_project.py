@@ -184,6 +184,9 @@ def link_python(root: Path, entry: Path, read: Callable[[Path], str], exports: l
                     if package in ("math", "sys"):
                         names[alias] = package if not is_from else package + "." + item.name
                     continue
+                if not dependency and not level and is_from and package == "dataclasses" and item.name in ("dataclass", "field"):
+                    names[alias] = item.name
+                    continue
                 if is_from:
                     bindings = load(dependency) if dependency and dependency not in visiting else {}
                     if item.name in bindings:

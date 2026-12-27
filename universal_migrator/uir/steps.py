@@ -202,11 +202,54 @@ def settle_steps(mod: N.UIRModule) -> None:
         steps.body(body, steps.numbers(func, body))
 
 
+def _whole(e):
+    """The name of the text that ``e`` points into: ``t``, ``(uint8_t *)t``, ``t + 2``."""
+    while isinstance(e, (N.Cast, N.Binary)):
+        if isinstance(e, N.Binary) and e.op not in ("+", "-"):
+            return None
+        e = e.expr if isinstance(e, N.Cast) else e.left
+    return e.name if isinstance(e, N.Var) and not getattr(e, "deref", False) else None
+
+
+def _refuse_writes_through_a_second_name(func, body) -> None:
+    """``char *p = dest; *p++ = c;``: a text here is a value, so what is written through ``p`` would never reach ``dest``."""
+    texts = {p.name for p in func.params if p.ty == N.T_STR} if func else set()
+    texts |= {n.name for n in walk(body) if isinstance(n, N.Decl) and n.ty == N.T_STR}
+    chars = {v.name for v in [*(func.params if func else []), *(n for n in walk(body) if isinstance(n, N.Decl))]
+             if v.ty.kind == "list" and v.ty.params and v.ty.params[0].kind in ("i8", "i32", "char", "any")}
+    strings = {n.name for n in walk(body) if isinstance(n, N.Decl) and n.ty == N.T_STR}   # char *r = b, where b is an array of char
+    source: dict[str, str] = {}
+    for _ in range(3):   # q = p = dest
+        for n in walk(body):
+            name, value = (n.name, n.init) if isinstance(n, N.Decl) else (
+                n.target.name, n.value) if isinstance(n, N.Assign) and isinstance(n.target, N.Var) and not getattr(n.target, "deref", False) else (None, None)
+            if name in strings and isinstance(value, N.Index) and isinstance(value.receiver, N.Var) and value.receiver.name in chars | texts:
+                raise ValueError(f"{_FAIL}the pointer {name}, which starts inside {value.receiver.name}")
+            other = _whole(value) if name else None
+            if other in chars and name in strings:
+                source[name] = other
+            if other and other != name and (other in texts or other in source):
+                source[name] = other
+    for n in walk(body):
+        if not isinstance(n, (N.Assign, N.AugAssign)):
+            continue
+        to = n.target
+        if isinstance(to, N.Index):
+            to = to.receiver
+        elif not getattr(to, "deref", False):
+            continue
+        while isinstance(to, N.Cast):
+            to = to.expr
+        if isinstance(to, N.Var) and to.name in source:
+            raise ValueError(f"{_FAIL}the pointer {to.name}, which writes into the text {source[to.name]}")
+
+
 def settle_text_pointers(mod: N.UIRModule) -> None:
     """``for (const char *p = text; *p; p++)``: a pointer that walks a text is the text and a position in it."""
     if mod.source_lang != "c":
         return
     for func, body in bodies(mod):
+        _refuse_writes_through_a_second_name(func, body)
         params = {p.name for p in func.params if p.ty == N.T_STR} if func else set()
         decls: dict[str, list] = {}
         for n in walk(body):

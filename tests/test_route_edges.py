@@ -53,6 +53,19 @@ class RouteEdgeTests(unittest.TestCase):
             with self.assertRaisesRegex(RouteError, "hides the one that the loop counts with"):
                 migrate([source], Path(tmp) / "out")
 
+    @unittest.skipUnless(shutil.which("gcc"), "requires gcc")
+    def test_c_writes_through_a_second_name_of_a_text_are_refused(self):
+        from compiler_pipeline.c_python import migrate
+
+        # Found on lemire/fastbase64: every write through p was dropped and the output still counted as compiled.
+        for start in ("char *p = dest;", "char *p; p = dest;", "unsigned char *p = (unsigned char *)dest;"):
+            for write in ("*p++ = 'x';", "p[0] = 'x';"):
+                with self.subTest(start + write), TemporaryDirectory() as tmp:
+                    source = Path(tmp) / "write.c"
+                    source.write_text(f'#include <stdio.h>\nvoid put(char *dest) {{ {start} {write} }}\nint main(void) {{ char b[4] = "abc"; put(b); puts(b); return 0; }}\n', encoding="utf-8")
+                    with self.assertRaisesRegex(RouteError, "the pointer p, which (writes into|walks one text)"):
+                        migrate([source], Path(tmp) / "out")
+
 
 if __name__ == "__main__":
     unittest.main()
