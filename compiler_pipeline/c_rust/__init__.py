@@ -4,12 +4,12 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from compiler_pipeline.native_tools import msvc_rust_env
+from compiler_pipeline.routes.conformance import find_tool, observe
 from repository_engine.trusted_tools import run
 from universal_migrator.io import json_bytes, write_new_directory
 from universal_migrator.uir.artifacts import check_path
@@ -35,9 +35,8 @@ class CRustError(ValueError):
 
 
 def _tool(*names):
-    for name in names:
-        if path := shutil.which(name):
-            return path
+    if path := find_tool(*names):
+        return path
     raise CRustError("missing tool: " + " or ".join(names))
 
 
@@ -100,11 +99,6 @@ def _rust(root, outputs, *flags):
     return binary
 
 
-def _observe(executable, cwd):
-    proc = run([str(executable)], cwd=cwd, timeout=20, max_output=4 * 1024 * 1024)
-    return proc.returncode, proc.stdout.replace(b"\r\n", b"\n"), proc.stderr.replace(b"\r\n", b"\n")
-
-
 def _compare(root, files, drivers, binary, flags=()):
     original = root / ("original.exe" if os.name == "nt" else "original")
     compiler = _tool("gcc", "clang")
@@ -117,7 +111,7 @@ def _compare(root, files, drivers, binary, flags=()):
     for index, program in enumerate((original, binary)):
         work = root / f"run-{index}"
         work.mkdir()
-        results.append(_observe(program, work))
+        results.append(observe([str(program)], work))
     (rc, stdout, stderr), actual = results
     if actual != results[0]:
         fields = [name for name, a, b in zip(("exit", "stdout", "stderr"), results[0], actual) if a != b]

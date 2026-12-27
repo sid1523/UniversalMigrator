@@ -9,11 +9,11 @@ and optionally executes live differential checks against ``rustc``.
 from __future__ import annotations
 
 import os
-import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from compiler_pipeline.native_tools import msvc_rust_env
+from compiler_pipeline.routes.conformance import find_tool, observe
 from compiler_pipeline.routes.contract import (
     RouteError,
     build_report,
@@ -49,15 +49,8 @@ target_include_directories(migrated PRIVATE include)
 """
 
 
-def _find_tool(*names: str) -> str | None:
-    for name in names:
-        if path := shutil.which(name):
-            return path
-    return None
-
-
 def _check_rust_source(entry: Path, *, is_lib: bool) -> tuple[bool, str]:
-    rustc = _find_tool("rustc")
+    rustc = find_tool("rustc")
     if rustc is None:
         return True, ""
     with TemporaryDirectory(prefix="umig-rustc-meta-") as tmp:
@@ -74,7 +67,7 @@ def _check_rust_source(entry: Path, *, is_lib: bool) -> tuple[bool, str]:
 
 def _build_native(root: Path, target: str, *, is_lib: bool) -> tuple[str, Path | None]:
     if target == "c":
-        cc = _find_tool("gcc", "clang")
+        cc = find_tool("gcc", "clang")
         if cc is None:
             raise RouteError("missing C compiler (gcc or clang)")
         src = root / "src" / "migrated.c"
@@ -92,7 +85,7 @@ def _build_native(root: Path, target: str, *, is_lib: bool) -> tuple[str, Path |
         if res.returncode != 0:
             raise RouteError(f"{Path(cc).stem} compilation failed", [(res.stderr or res.stdout).decode(errors="replace")[:4000]])
         return Path(cc).stem, exe
-    cxx = _find_tool("g++", "clang++")
+    cxx = find_tool("g++", "clang++")
     if cxx is None:
         raise RouteError("missing C++ compiler (g++ or clang++)")
     src = root / "src" / "migrated.cpp"
@@ -112,13 +105,8 @@ def _build_native(root: Path, target: str, *, is_lib: bool) -> tuple[str, Path |
     return Path(cxx).stem, exe
 
 
-def _observe(exe: Path, cwd: Path) -> tuple[int, bytes, bytes]:
-    proc = run([str(exe)], cwd=cwd, timeout=20, max_output=4 * 1024 * 1024)
-    return proc.returncode, proc.stdout.replace(b"\r\n", b"\n"), proc.stderr.replace(b"\r\n", b"\n")
-
-
 def _compare_with_rustc(root: Path, entry: Path, target_exe: Path, compiler: str) -> dict[str, object]:
-    rustc = _find_tool("rustc")
+    rustc = find_tool("rustc")
     if rustc is None:
         raise RouteError("missing rustc for differential comparison")
     rs_exe = root / ("original_rs.exe" if os.name == "nt" else "original_rs")
@@ -134,7 +122,7 @@ def _compare_with_rustc(root: Path, entry: Path, target_exe: Path, compiler: str
     for idx, exe in enumerate((rs_exe, target_exe)):
         wdir = root / f"cmp-{idx}"
         wdir.mkdir()
-        runs.append(_observe(exe, wdir))
+        runs.append(observe([str(exe)], wdir))
     (rc_rs, out_rs, err_rs), (rc_tg, out_tg, err_tg) = runs
     matched = (rc_rs, out_rs, err_rs) == (rc_tg, out_tg, err_tg)
     if not matched:

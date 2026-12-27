@@ -14,35 +14,22 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from compiler_pipeline.routes.conformance import compare_outputs
-from compiler_pipeline.routes.contract import RouteError, build_report, publish_outputs
+from compiler_pipeline.routes.contract import (
+    RouteError,
+    build_report,
+    new_destination,
+    publish_outputs,
+    read_translation,
+    source_files,
+)
 from compiler_pipeline.routes.node_toolchain import find_node_and_typescript
-from universal_migrator.uir.artifacts import check_path
 
 HERE = Path(__file__).resolve().parent
 COMPILER_CJS = HERE / "ts_compiler.cjs"
 RUNTIME_PY = HERE / "runtime" / "js_rt.py"
 SCHEMA = "ts-python-v1"
 FRONTEND = "TypeScript ts.createProgram + TypeChecker"
-
-
-def _ts_files(paths) -> list[Path]:
-    found: list[Path] = []
-    exts = {".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"}
-    for raw in paths:
-        p = Path(raw)
-        if not p.exists():
-            raise RouteError(f"no such file or directory: {p}")
-        if p.is_file():
-            found.append(p.resolve())
-        else:
-            for item in sorted(p.rglob("*")):
-                if item.is_file() and item.suffix.lower() in exts and "node_modules" not in item.parts:
-                    found.append(item.resolve())
-    return list(dict.fromkeys(found))
-
-
-def _resolve_node_and_ts() -> tuple[str, str]:
-    return find_node_and_typescript()
+SUFFIXES = frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"})
 
 
 def _run_node_baseline(node: str, ts_js: str, entry: Path, work: Path, timeout: int) -> subprocess.CompletedProcess[bytes]:
@@ -87,17 +74,15 @@ def migrate(
     if compare and not trusted:
         raise RouteError("running Node and generated Python requires --trusted for trusted inputs")
 
-    dest = check_path(Path(destination))
-    if dest.exists():
-        raise RouteError(f"output must be a new directory: {dest}")
+    dest = new_destination(destination)
 
-    src_files = _ts_files(sources)
+    src_files = source_files(sources, SUFFIXES, skip_dirs=("node_modules",))
     if not src_files:
         raise RouteError("no TypeScript/JavaScript source files found")
     entry_file = Path(entry).resolve() if entry else src_files[0]
     src_lang = "javascript" if entry_file.suffix.lower() in (".js", ".mjs", ".cjs") else "typescript"
 
-    node, ts_js = _resolve_node_and_ts()
+    node, ts_js = find_node_and_typescript()
     with TemporaryDirectory(prefix="umig-tsp-") as tmp:
         work = Path(tmp)
         gen_dir = work / "gen"
@@ -119,22 +104,8 @@ def migrate(
             timeout=timeout,
             check=False,
         )
-        rep_file = gen_dir / "report.json"
-        if not rep_file.is_file():
-            raise RouteError(
-                "ts_compiler.cjs exited without writing report.json",
-                [(proc.stderr or proc.stdout)[-4000:]],
-            )
-        raw = json.loads(rep_file.read_text(encoding="utf-8"))
-        if raw.get("status") != "translated":
-            raise RouteError(
-                f"ts-python {raw.get('status', 'rejected')}",
-                raw.get("errors") or [(proc.stderr or proc.stdout)[-2000:]],
-            )
-
-        outputs: dict[str, bytes] = {"js_rt.py": RUNTIME_PY.read_bytes()}
-        for rel in raw.get("files", []):
-            outputs[rel] = (gen_dir / rel).read_bytes()
+        raw, files = read_translation(gen_dir, proc, route="ts-python", tool="ts_compiler.cjs")
+        outputs = {"js_rt.py": RUNTIME_PY.read_bytes(), **files}
         for rel, data in outputs.items():
             if rel.endswith(".py"):
                 compile(data.decode("utf-8"), rel, "exec")

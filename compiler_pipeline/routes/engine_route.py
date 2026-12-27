@@ -31,6 +31,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from compiler_pipeline.native_tools import msvc_rust_env
+from compiler_pipeline.routes.conformance import find_tool, observe, show
 from compiler_pipeline.routes.contract import (
     RouteError,
     build_report,
@@ -152,9 +153,8 @@ def _decode(proc) -> str:
 
 
 def _tool(*names: str) -> str:
-    for name in names:
-        if found := shutil.which(name):
-            return found
+    if found := find_tool(*names):
+        return found
     raise RouteError(f"missing compiler: {' or '.join(names)}")
 
 
@@ -311,11 +311,6 @@ def build_target(work: Path, target: str, main_rel: str, *, library: bool) -> tu
     raise RouteError(f"unsupported target language: {target!r}")
 
 
-def observe(command: list[str], cwd: Path) -> tuple[int, bytes, bytes]:
-    proc = run(command, cwd=cwd, timeout=20, max_output=4 * 1024 * 1024)
-    return proc.returncode, proc.stdout.replace(b"\r\n", b"\n"), proc.stderr.replace(b"\r\n", b"\n")
-
-
 def lower_with_engine(route: EngineRoute, files: list[Path], target: str, library: bool, exports: list[str]) -> str:
     """Default lowering: one file through ``migrate_source``, several through ``migrate_files``."""
     if len(files) == 1 and not exports:
@@ -347,15 +342,11 @@ def _compare(route: EngineRoute, files: list[Path], runner: list[str], compiler:
     want = observe(route.run_source(files, build), original)
     got = observe(runner, migrated)
     names = ("exit", "stdout", "stderr") if route.compare_stderr else ("exit", "stdout")
-    diffs = [f"{name}: {route.source}={_show(a)} {target}={_show(b)}" for name, a, b in zip(names, want, got) if a != b]
+    diffs = [f"{name}: {route.source}={show(a)} {target}={show(b)}" for name, a, b in zip(names, want, got) if a != b]
     if diffs:
         raise RouteError(f"{route.label} and {target} outputs differ", diffs)
     return {"matched": True, "compiler": compiler, "exit": want[0],
             "stdout_sha256": sha256_bytes(want[1]), "stderr_sha256": sha256_bytes(want[2])}
-
-
-def _show(value: int | bytes) -> str:
-    return repr(value.decode(errors="replace")) if isinstance(value, bytes) else str(value)
 
 
 def migrate(

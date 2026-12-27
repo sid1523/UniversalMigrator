@@ -2,8 +2,13 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Mapping
+
+from repository_engine.trusted_tools import run
+
+from .contract import RouteError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PROBES_DIR = REPO_ROOT / "validation" / "probes" / "cases"
@@ -85,6 +90,40 @@ def compare_outputs(
         "expected": {"exit": exp_rc, "stdout": norm_exp_out, "stderr": norm_exp_err},
         "actual": {"exit": act_rc, "stdout": norm_act_out, "stderr": norm_act_err},
     }
+
+
+def compare_runs(runs, original, translated, *, label: str) -> dict[str, object]:
+    """Run both programs with the arguments and input of each run; any difference is an error."""
+    cases = []
+    for spec in runs:
+        args = spec.get("args", ()) if isinstance(spec, dict) else list(spec)
+        stdin = spec.get("stdin", b"") if isinstance(spec, dict) else b""
+        want, got = original(args, stdin), translated(args, stdin)
+        cases.append({"args": list(args), **compare_outputs(
+            (want.returncode, want.stdout, want.stderr), (got.returncode, got.stdout, got.stderr))})
+    failed = [c for c in cases if not c["matched"]]
+    matched = len(cases) - len(failed)
+    if failed:
+        first = failed[0]
+        raise RouteError(
+            f"{label} differ ({matched}/{len(cases)} matched)",
+            [f"diffs={first['differences']} expected={first['expected']} actual={first['actual']}"],
+        )
+    return {"runs": len(cases), "matched": matched, "cases": cases}
+
+
+def find_tool(*names: str) -> str | None:
+    """The first of ``names`` that is on PATH."""
+    return next(filter(None, map(shutil.which, names)), None)
+
+
+def observe(command: list[str], cwd: Path) -> tuple[int, bytes, bytes]:
+    proc = run(command, cwd=cwd, timeout=20, max_output=4 * 1024 * 1024)
+    return proc.returncode, proc.stdout.replace(b"\r\n", b"\n"), proc.stderr.replace(b"\r\n", b"\n")
+
+
+def show(value: int | bytes) -> str:
+    return repr(value.decode(errors="replace")) if isinstance(value, bytes) else str(value)
 
 
 def summary_counts(results: list[Mapping[str, object]]) -> dict[str, int]:

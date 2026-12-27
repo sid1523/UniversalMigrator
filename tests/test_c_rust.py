@@ -159,7 +159,7 @@ def test_original_test_driver_and_cargo(tmp_path):
 def test_mismatch_and_equal_failures_cannot_pass(tmp_path):
     unit = source(tmp_path, 'int main(void){return 0;}')
     out = tmp_path / "out"
-    with patch("compiler_pipeline.c_rust._observe", side_effect=[(0, b"one", b""), (0, b"two", b"")]):
+    with patch("compiler_pipeline.c_rust.observe", side_effect=[(0, b"one", b""), (0, b"two", b"")]):
         with pytest.raises(CRustError, match="stdout"):
             migrate(unit, out, trusted=True, compare=True)
     assert not out.exists()

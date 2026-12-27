@@ -1,15 +1,21 @@
 """Compiler-backed Java 17 -> Python 3.12+ migration route."""
 from __future__ import annotations
 
-import json
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from compiler_pipeline.routes.conformance import compare_outputs
-from compiler_pipeline.routes.contract import RouteError, build_report, publish_outputs
+from compiler_pipeline.routes.conformance import compare_runs as compare_all
+from compiler_pipeline.routes.contract import (
+    RouteError,
+    build_report,
+    new_destination,
+    publish_outputs,
+    read_translation,
+    source_files,
+)
 from compiler_pipeline.routes.javac_toolchain import (
     DEFAULT_JVM_FLAGS,
     JAVAC_EXPORTS,
@@ -19,7 +25,6 @@ from compiler_pipeline.routes.javac_toolchain import (
     route_cache_root,
     run_java,
 )
-from universal_migrator.uir.artifacts import check_path
 
 HERE = Path(__file__).resolve().parent
 RUNTIME_PY = HERE / "runtime" / "java_rt.py"
@@ -28,13 +33,7 @@ FRONTEND = "javac 17 attributed AST"
 
 
 def _java_files(paths) -> list[Path]:
-    found: list[Path] = []
-    for raw in paths:
-        p = Path(raw)
-        if not p.exists():
-            raise RouteError(f"no such file or directory: {p}")
-        found.extend([p] if p.is_file() else sorted(p.rglob("*.java")))
-    return [p.resolve() for p in dict.fromkeys(found) if p.name not in ("module-info.java", "package-info.java")]
+    return [p for p in source_files(paths, frozenset({".java"})) if p.name not in ("module-info.java", "package-info.java")]
 
 
 def _translator_jar(jdk_home: Path) -> Path:
@@ -86,9 +85,7 @@ def migrate(
     if compare_runs and not main:
         raise RouteError("--compare requires --main")
 
-    dest = check_path(Path(destination))
-    if dest.exists():
-        raise RouteError(f"output must be a new directory: {dest}")
+    dest = new_destination(destination)
 
     src_files = _java_files(sources)
     lib_files = _java_files(libraries)
@@ -124,22 +121,8 @@ def migrate(
             timeout=timeout,
             extra_jvm_flags=(*DEFAULT_JVM_FLAGS, *JAVAC_EXPORTS),
         )
-        rep_file = gen_dir / "report.json"
-        if not rep_file.is_file():
-            raise RouteError(
-                "JavaPythonTranslator exited without writing report.json",
-                [(proc.stderr or proc.stdout).decode("utf-8", "replace")[-4000:]],
-            )
-        raw = json.loads(rep_file.read_text(encoding="utf-8"))
-        if raw.get("status") != "translated":
-            raise RouteError(
-                f"java-python {raw.get('status', 'rejected')}",
-                raw.get("errors") or [(proc.stderr or proc.stdout).decode("utf-8", "replace")[-2000:]],
-            )
-
-        outputs: dict[str, bytes] = {"java_rt.py": RUNTIME_PY.read_bytes()}
-        for rel in raw.get("files", []):
-            outputs[rel] = (gen_dir / rel).read_bytes()
+        raw, files = read_translation(gen_dir, proc, route="java-python", tool="JavaPythonTranslator")
+        outputs = {"java_rt.py": RUNTIME_PY.read_bytes(), **files}
 
         # Bytecode compile check for all emitted Python files.
         for rel, data in outputs.items():
@@ -152,31 +135,14 @@ def migrate(
             shutil.copyfile(RUNTIME_PY, gen_dir / "java_rt.py")
             classes = _compile_jvm(jdk_home, src_files, lib_files, list(classpath), work, timeout)
             full_cp = str(classes) + (sep + cp_str if cp_str else "")
-            cases = []
-            for spec in compare_runs:
-                args = spec.get("args", ()) if isinstance(spec, dict) else list(spec)
-                stdin = spec.get("stdin", b"") if isinstance(spec, dict) else b""
-                jvm = run_java(jdk_home, full_cp, main, args, stdin=stdin, timeout=timeout)
-                py_proc = subprocess.run(
+            comparison = compare_all(
+                compare_runs,
+                lambda args, stdin: run_java(jdk_home, full_cp, main, args, stdin=stdin, timeout=timeout),
+                lambda args, stdin: subprocess.run(
                     [sys.executable, str(gen_dir / "migrated.py"), *args],
-                    input=stdin,
-                    capture_output=True,
-                    timeout=timeout,
-                    check=False,
-                )
-                cmp_res = compare_outputs(
-                    (jvm.returncode, jvm.stdout, jvm.stderr),
-                    (py_proc.returncode, py_proc.stdout, py_proc.stderr),
-                )
-                cases.append({"args": list(args), **cmp_res})
-            matched = sum(1 for c in cases if c["matched"])
-            comparison = {"runs": len(cases), "matched": matched, "cases": cases}
-            if matched != len(cases):
-                first = next(c for c in cases if not c["matched"])
-                raise RouteError(
-                    f"JVM and Python differ ({matched}/{len(cases)} matched)",
-                    [f"diffs={first['differences']} expected={first['expected']} actual={first['actual']}"],
-                )
+                    input=stdin, capture_output=True, timeout=timeout, check=False),
+                label="JVM and Python",
+            )
             status = "tested-only"
 
         report = build_report(

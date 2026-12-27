@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 from typing import Mapping
 
@@ -26,6 +27,40 @@ def sha256_bytes(data: bytes) -> str:
 
 def sha256_file(path: Path) -> str:
     return sha256_bytes(Path(path).read_bytes())
+
+
+def new_destination(destination) -> Path:
+    dest = check_path(Path(destination))
+    if dest.exists():
+        raise RouteError(f"output must be a new directory: {dest}")
+    return dest
+
+
+def source_files(paths, suffixes: frozenset[str], *, skip_dirs: tuple[str, ...] = ()) -> list[Path]:
+    """The files named in ``paths``, and those with one of ``suffixes`` below the directories there."""
+    found: list[Path] = []
+    for raw in paths:
+        p = Path(raw)
+        if not p.exists():
+            raise RouteError(f"no such file or directory: {p}")
+        found.extend([p] if p.is_file() else sorted(
+            f for f in p.rglob("*")
+            if f.suffix.lower() in suffixes and f.is_file() and not any(d in f.parts for d in skip_dirs)))
+    return list(dict.fromkeys(p.resolve() for p in found))
+
+
+def read_translation(gen_dir: Path, proc, *, route: str, tool: str) -> tuple[dict, dict[str, bytes]]:
+    """The report and the files that a translator process left in ``gen_dir``."""
+    said = proc.stderr or proc.stdout
+    if isinstance(said, bytes):
+        said = said.decode("utf-8", "replace")
+    report = gen_dir / "report.json"
+    if not report.is_file():
+        raise RouteError(f"{tool} exited without writing report.json", [said[-4000:]])
+    raw = json.loads(report.read_text(encoding="utf-8-sig"))
+    if raw.get("status") != "translated":
+        raise RouteError(f"{route} {raw.get('status', 'rejected')}", raw.get("errors") or [said[-2000:]])
+    return raw, {rel: (gen_dir / rel).read_bytes() for rel in raw.get("files", [])}
 
 
 def build_report(
@@ -71,9 +106,7 @@ def publish_outputs(
     report: Mapping[str, object],
 ) -> Path:
     """Atomically write generated files and ``report.json`` into a new directory."""
-    dest = check_path(Path(destination))
-    if dest.exists():
-        raise RouteError(f"output must be a new directory: {dest}")
+    dest = new_destination(destination)
     payload: dict[str, bytes] = {}
     for rel, content in outputs.items():
         norm = rel.replace("\\", "/").lstrip("/")

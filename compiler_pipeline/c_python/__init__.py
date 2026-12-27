@@ -22,6 +22,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from compiler_pipeline.routes import engine_route
+from compiler_pipeline.routes.conformance import observe, show
 from compiler_pipeline.routes.contract import (
     RouteError,
     build_report,
@@ -136,15 +137,11 @@ ROUTE = engine_route.EngineRoute(
 
 def _observe_case(cmd: list[str], cwd: Path, stdin_bytes: bytes) -> tuple[int, bytes, bytes]:
     if not stdin_bytes:
-        return engine_route.observe(cmd, cwd)
+        return observe(cmd, cwd)
     proc = subprocess.run(cmd, cwd=cwd, input=stdin_bytes, capture_output=True, timeout=20, check=False)
     if len(proc.stdout) + len(proc.stderr) > 4 * 1024 * 1024:
         raise RouteError("program output exceeded 4 MiB budget")
     return proc.returncode, proc.stdout.replace(b"\r\n", b"\n"), proc.stderr.replace(b"\r\n", b"\n")
-
-
-def _show(value: int | bytes) -> str:
-    return repr(value.decode(errors="replace")) if isinstance(value, bytes) else str(value)
 
 
 def migrate(
@@ -261,7 +258,7 @@ def migrate(
                     p_dir.mkdir()
                     want = _observe_case([*orig_cmd, *args], c_dir, stdin_bytes)
                     got = _observe_case([*runner, *args], p_dir, stdin_bytes)
-                    diffs = [f"{n}: c={_show(a)} python={_show(b)}" for n, a, b in zip(names, want, got) if a != b]
+                    diffs = [f"{n}: c={show(a)} python={show(b)}" for n, a, b in zip(names, want, got) if a != b]
                     if diffs:
                         raise RouteError(f"C and python outputs differ (case {idx})", diffs)
                     results.append({
