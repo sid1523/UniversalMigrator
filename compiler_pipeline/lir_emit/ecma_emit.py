@@ -261,6 +261,8 @@ class JavaScriptEmitter(BaseUIREmitter):
         for st in body:
             if isinstance(st, ir.Decl):
                 init = " = " + self.expr(st.init) if st.init is not None else ""
+                if st.ty == ir.T_BYTES and isinstance(st.init, ir.ListLit):
+                    init = f" = Uint8Array.from({self.expr(st.init)}, (b) => Number(b))"
                 keyword = "const" if st.is_const else "let"
                 lines.append(f"{pad}{keyword} {self.id(st.name)}{self.annotation(st.ty)}{init};")
             elif isinstance(st, (ir.Assign, ir.AugAssign)):
@@ -512,7 +514,7 @@ class JavaScriptEmitter(BaseUIREmitter):
             return f"Uint8Array.from({args[0]}, (b) => Number(b))"
         if n == "bytes_to_str":
             return f'new TextDecoder("utf-8", {{ fatal: true }}).decode({args[0]})'
-        if n == "bytes_hex":
+        if n in ("bytes_hex", "bytes_to_hex"):
             return f'Array.from({args[0]}, (b) => b.toString(16).padStart(2, "0")).join("")'
         if n == "gcd" and len(args) == 2:
             if self.big:

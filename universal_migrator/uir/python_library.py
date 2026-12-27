@@ -272,14 +272,11 @@ def _um_int_base(value: int, base: int, upper: bool, width: int, zero: bool) -> 
     if n < 0:
         sign = "-"
         n = -n
-    if n == 0:
-        out: str = "0"
-    else:
-        out = ""
-        while n > 0:
-            d: int = n % base
-            out = digits[d:d + 1] + out
-            n = n // base
+    out: str = "0" if n == 0 else ""
+    while n > 0:
+        d: int = n % base
+        out = digits[d:d + 1] + out
+        n = n // base
     if zero:
         while len(sign) + len(out) < width:
             out = "0" + out
@@ -484,6 +481,8 @@ class _Python:
                 return self._map("update", e.receiver, args, N.T_VOID)
             if e.method == "copy" and not args:
                 return self._map("copy", e.receiver, [], e.receiver.ty)
+        if kind == "bytes" and e.method == "hex" and not args:
+            return N.Intrinsic("bytes_to_hex", [e.receiver], N.T_STR)
         if kind == "str" and e.method == "index" and len(args) == 1:
             return self._text("_um_text_index", [e.receiver, *args], N.T_I64)
         if kind == "str" and e.method == "count" and len(args) == 1:

@@ -206,7 +206,7 @@ def scaled_add(a: int, b: int, k: int) -> int:
         with TemporaryDirectory(prefix="umig-py-strangle-") as tmp:
             repo = Path(tmp) / "proj"
             repo.mkdir()
-            (repo / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8")
+            (repo / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "0.1.0"\n[project.scripts]\ncalc = "calc:add_one"\n', encoding="utf-8")
             (repo / "calc.py").write_text("def add_one(x: int) -> int:\n    return x + 1\n", encoding="utf-8")
             for target in ("cpp", "java", "javascript"):
                 if target not in READY:

@@ -68,7 +68,7 @@ def _um_str_title(s: str) -> str:
     i: int = 0
     while i < len(s):
         ch: str = s[i]
-        if ch.isalpha():
+        if ch.lower() != ch.upper():
             if new_word:
                 out = out + ch.upper()
                 new_word = False

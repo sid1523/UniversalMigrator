@@ -570,6 +570,7 @@ def execute_strangle_plan(
                 "num": num,
                 "slug": slug,
                 "step_dir": step_dir,
+                "target_language": target_language,
                 "main_srcs": main_srcs,
                 "test_srcs": test_srcs,
                 "proj_roots": proj_roots,
