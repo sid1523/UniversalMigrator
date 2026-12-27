@@ -66,7 +66,7 @@ from universal_migrator.uir.nodes import (
 from universal_migrator.uir.pointers import settle_pointers
 from universal_migrator.uir.sequences import QUEUE, STACK, ends
 
-_PRINTF_SPEC_RE = re.compile(r"%%|%[-+0 #]*(?:\*|\d*)(?:\.\d+)?(?:ll|hh|[hljzt])?[diuoxXfFeEgGaAcs]")
+_PRINTF_SPEC_RE = re.compile(r"%%|%[-+0 #]*(?:\*|\d*)(?:\.(?:\*|\d+))?(?:ll|hh|[hljzt])?[diuoxXfFeEgGaAcs]")
 
 _C_INT_WORDS = frozenset({"signed", "unsigned", "short", "long", "int", "char", "const", "volatile", "inline", "static", "extern", "constexpr", "register", "struct", "enum", "class"})
 
@@ -115,7 +115,8 @@ class CCppFrontend(BraceBaseParser):
     def __init__(self, text: str, lang: str = "c", module_name: str = "module",
                  include_dirs: list[pathlib.Path] | None = None,
                  defines: dict[str, str] | None = None,
-                 current_file: pathlib.Path | None = None, *, read_include=None, linked=False) -> None:
+                 current_file: pathlib.Path | None = None, *, read_include=None, linked=False,
+                 long_bytes: int = 8) -> None:
         pp = CPreprocessor(include_dirs=include_dirs, defines=defines, is_cpp=(lang == "cpp"),
                            emit_includes=(lang != "cpp" or linked), read_include=read_include)
         pp.keep_lines = True
@@ -123,6 +124,7 @@ class CCppFrontend(BraceBaseParser):
         tokens = tokenize(expanded, lang=lang)
         super().__init__(tokens, lang)
         self.module_name = module_name
+        self.long_bytes = long_bytes
         self.static_method_names: set[tuple[str, str]] = set()
         self.enumerators: dict[str, int] = {}
         self.enum_types: dict[str, UIRType] = {}
@@ -206,8 +208,9 @@ class CCppFrontend(BraceBaseParser):
             elif "short" in words:
                 ty = T_U16 if "unsigned" in words else T_SHORT
             elif "unsigned" in words:
-                ty = T_U64 if words.count("long") >= 2 or "long" in words else T_U32
-            elif words.count("long") >= 2 or "long" in words:
+                is_wide = words.count("long") >= 2 or ("long" in words and self.long_bytes >= 8)
+                ty = T_U64 if is_wide else T_U32
+            elif words.count("long") >= 2 or ("long" in words and self.long_bytes >= 8):
                 ty = T_I64
             else:
                 ty = T_I32
@@ -1128,6 +1131,10 @@ class CCppFrontend(BraceBaseParser):
         if isinstance(expr, Call):
             if expr.callee == "puts" and len(expr.args) == 1:
                 return Print(args=list(expr.args), newline=True)
+            if expr.callee == "putchar" and len(expr.args) == 1:
+                return Print(args=[Call("_um_c_char", [expr.args[0]], T_STR)], newline=False, sep="")
+            if expr.callee == "fputs" and len(expr.args) == 2 and isinstance(expr.args[1], Var) and expr.args[1].name in ("stderr", "stdout"):
+                return Print(args=[expr.args[0]], newline=False, stderr=expr.args[1].name == "stderr", sep="")
             is_err = False
             pargs = expr.args
             if expr.callee == "fprintf" and len(pargs) >= 2 and isinstance(pargs[0], Var) and pargs[0].name in ("stderr", "stdout"):
@@ -1166,20 +1173,41 @@ class CCppFrontend(BraceBaseParser):
                             arg_idx += 2
                             pos = m.end()
                             continue
+                        if re.fullmatch(r"%[-+0 #]*\*(?:ll|hh|[hlz])?[diuoxX]", tok):
+                            if arg_idx + 1 >= len(val_args):
+                                ok = False
+                                break
+                            parts.append(Intrinsic("printf_integer", [Lit(T_STR, tok), val_args[arg_idx], val_args[arg_idx + 1]], T_STR))
+                            arg_idx += 2
+                            pos = m.end()
+                            continue
+                        if re.fullmatch(r"%[-+0 #]*\d*\.\*l?[fFeEgG]", tok):
+                            if arg_idx + 1 >= len(val_args):
+                                ok = False
+                                break
+                            parts.append(Intrinsic("printf_float", [Lit(T_STR, tok), val_args[arg_idx], val_args[arg_idx + 1]], T_STR))
+                            arg_idx += 2
+                            pos = m.end()
+                            continue
                         if padded := re.fullmatch(r"%([-0]?)([1-9]\d*)?(ll|hh|[hljzt])?([dius])", tok):
                             side, width, size, kind = padded.groups()
                             if (side and not width) or (side == "0" and kind != "d" and kind != "i"):
                                 raise ValueError(f"unsupported printf conversion {tok}: format would be lost")
-                            kind = {"s": "text", "u": "unsigned"}.get(kind, "signed") + (" 32" if size is None else "")
-                            spec = {"": ">", "-": "<", "0": "0"}[side] + width if width else ""
-                            parts.append(MethodCall(value, "format to", [Lit(T_STR, spec), Lit(T_STR, kind)], T_STR if width else T_ANY))
+                            if size in ("hh", "h") and kind in ("d", "i", "u"):
+                                parts.append(Intrinsic("printf_integer", [Lit(T_STR, tok), value], T_STR))
+                            else:
+                                kind = {"s": "text", "u": "unsigned"}.get(kind, "signed") + (" 32" if size is None else "")
+                                spec = {"": ">", "-": "<", "0": "0"}[side] + width if width else ""
+                                parts.append(MethodCall(value, "format to", [Lit(T_STR, spec), Lit(T_STR, kind)], T_STR if width else T_ANY))
                         elif padded := re.fullmatch(r"%(-?)([1-9]\d*)?(\.\d{1,2})?l?[fF]", tok):
                             spec = (("<" if padded[1] else ">") + padded[2] if padded[2] else "") + (padded[3] or ".6") + "f"
                             parts.append(MethodCall(value, "format to", [Lit(T_STR, spec)], T_STR))
                         elif tok == "%c":
                             parts.append(Call("_um_c_char", [value], T_STR))
-                        elif re.fullmatch(r"%0?[1-9]?[0-9]{0,2}[dioxX]", tok):
+                        elif re.fullmatch(r"%[-+0 #]*(?:[1-9]\d*)?(?:ll|hh|[hlz])?[diuoxX]", tok):
                             parts.append(Intrinsic("printf_integer", [Lit(T_STR, tok), value], T_STR))
+                        elif re.fullmatch(r"%[-+0 #]*(?:[1-9]\d*)?(?:\.\d+)?l?[fFeEgG]", tok):
+                            parts.append(Intrinsic("printf_float", [Lit(T_STR, tok), value], T_STR))
                         else:
                             raise ValueError(f"unsupported printf conversion {tok}: format would be lost")
                         arg_idx += 1
@@ -1311,8 +1339,9 @@ class CCppFrontend(BraceBaseParser):
 def parse_c_to_uir(source: str, module_name: str = "module", *,
                    include_dirs: list[pathlib.Path] | None = None,
                    defines: dict[str, str] | None = None,
-                   current_file: pathlib.Path | None = None) -> UIRModule:
-    return CCppFrontend(source, "c", module_name, include_dirs, defines, current_file).parse()
+                   current_file: pathlib.Path | None = None,
+                   long_bytes: int = 8) -> UIRModule:
+    return CCppFrontend(source, "c", module_name, include_dirs, defines, current_file, long_bytes=long_bytes).parse()
 
 
 def parse_cpp_to_uir(source: str, module_name: str = "module", *,

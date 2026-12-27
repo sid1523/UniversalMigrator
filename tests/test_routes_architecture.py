@@ -31,6 +31,7 @@ class RoutesArchitectureTests(unittest.TestCase):
         self.assertEqual(TRAP_EXIT_CODE, 70)
         self.assertEqual(prefer_compiler_route("java", "csharp"), "umig java-csharp")
         self.assertEqual(prefer_compiler_route("c", "rust"), "umig c-rust")
+        self.assertEqual(prefer_compiler_route("c", "python"), "umig c-python")
         self.assertEqual(prefer_compiler_route("java", "python"), "umig java-python")
         self.assertEqual(prefer_compiler_route("typescript", "python"), "umig ts-python")
         self.assertEqual(prefer_compiler_route("javascript", "python"), "umig ts-python")
@@ -85,11 +86,11 @@ class RoutesArchitectureTests(unittest.TestCase):
         self.assertEqual(cmp_bad["differences"], ["exit", "stdout"])
 
     def test_schemas_and_doctor_capabilities(self):
-        for schema in ("java-python-v1", "ts-python-v1", "csharp-java-v1", "cpp-csharp-v1", "rust-c-v1", "rust-cpp-v1", "py-target-v1", "python-java-v1"):
+        for schema in ("java-python-v1", "ts-python-v1", "csharp-java-v1", "cpp-csharp-v1", "rust-c-v1", "rust-cpp-v1", "py-target-v1", "python-java-v1", "c-python-v1"):
             self.assertIn(schema, SCHEMAS)
         doc = collect_report()
         caps = doc["capabilities"]
-        for name in ("java_csharp", "java_python", "ts_python", "csharp_java", "cpp_csharp", "c_rust", "c_rust_clang", "rust_c", "rust_cpp", "py_migrate", "python_java"):
+        for name in ("java_csharp", "java_python", "ts_python", "csharp_java", "cpp_csharp", "c_rust", "c_rust_clang", "rust_c", "rust_cpp", "py_migrate", "python_java", "c_python"):
             self.assertIn(name, caps)
 
     def test_strangle_plan_routes_new_compiler_backed_pairs(self):

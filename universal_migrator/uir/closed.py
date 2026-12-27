@@ -1038,6 +1038,39 @@ def validate_closed(mod: N.UIRModule, target: str) -> None:
     constants = {c.name for c in mod.constants}
     shared = {n.name for n in mod.main_body if isinstance(n, N.Decl)}
     is_enum = _enum_values(mod)
+    allow_fp = mod.source_lang == "c" and target == "python" and bool(getattr(mod, "allow_func_ptrs", False))
+    func_vars: dict[int, set[str]] = {}
+    func_tables: dict[int, set[str]] = {}
+    if allow_fp:
+        scopes = [*(f for f in mod.functions), None]
+        for sc in scopes:
+            func_vars[id(sc)] = set()
+            func_tables[id(sc)] = set()
+        changed = True
+        while changed:
+            changed = False
+            for sc in scopes:
+                body = sc.body if sc is not None else mod.main_body
+                fv = func_vars[id(sc)]
+                ft = func_tables[id(sc)]
+                for n in walk(body):
+                    if isinstance(n, N.Decl) and isinstance(n.init, N.Var) and (n.init.name in functions or n.init.name in fv):
+                        if n.name not in fv:
+                            fv.add(n.name); changed = True
+                    elif isinstance(n, N.Decl) and isinstance(n.init, N.ListLit) and n.init.items and all(
+                        isinstance(it, N.Var) and (it.name in functions or it.name in fv) for it in n.init.items
+                    ):
+                        if n.name not in ft:
+                            ft.add(n.name); changed = True
+                    elif isinstance(n, N.Assign) and isinstance(n.target, N.Var) and isinstance(n.value, N.Var) and (n.value.name in functions or n.value.name in fv):
+                        if n.target.name not in fv:
+                            fv.add(n.target.name); changed = True
+                    elif isinstance(n, N.Call) and n.callee in functions:
+                        for arg, param in zip(n.args, functions[n.callee].params):
+                            if isinstance(arg, N.Var) and (arg.name in functions or arg.name in fv):
+                                pf = func_vars[id(functions[n.callee])]
+                                if param.name not in pf:
+                                    pf.add(param.name); changed = True
     for name in {n for n in functions if sum(f.name == n for f in mod.functions) > 1}:
         problems[f"{name}: overloaded function"] = None
 
@@ -1073,12 +1106,18 @@ def validate_closed(mod: N.UIRModule, target: str) -> None:
                     m.name for m in [*structs[node.receiver.ty.name].methods, *structs[node.receiver.ty.name].static_methods]} and node.method in {
                     m.name for s in _bases(mod, structs[node.receiver.ty.name]) for m in s.methods}:
                 bad(f"method {node.method} is inherited by {node.receiver.ty.name}, and {target} has no inheritance")
+            elif isinstance(node, N.MethodCall) and node.method == "call" and allow_fp and isinstance(node.receiver, N.Index) and isinstance(node.receiver.receiver, N.Var) and node.receiver.receiver.name in func_tables.get(id(func), ()):
+                continue
             elif isinstance(node, N.MethodCall) and node.receiver.ty.kind in CONTAINERS | {"str", "bytes"} and (mod.source_lang != "python" or (target != "python" and node.method != "pop")):
                 bad(f"method {node.method} of a {node.receiver.ty.kind}")
             elif isinstance(node, N.Var) and node.name not in names:
+                if allow_fp and node.name in functions:
+                    continue
                 bad(f"function {node.name} used as a value" if node.name in functions else f"unknown name {node.name}")
             elif isinstance(node, N.Call):
                 if node.callee in names and node.callee not in structs and node.callee not in functions:
+                    if allow_fp and node.callee in func_vars.get(id(func), ()):
+                        continue
                     bad(f"call through the variable {node.callee}")
                 elif node.callee in functions:
                     if any(a.ty.kind == "list" and p.ty.kind == "struct" for a, p in zip(node.args, functions[node.callee].params)):
@@ -1137,7 +1176,7 @@ def validate_closed(mod: N.UIRModule, target: str) -> None:
                     if arg.ty.kind in CONTAINERS and (arg.ty.kind == "dict" or {target, mod.source_lang} & {"javascript", "typescript", "c", "cpp", "csharp"} or any(x.kind not in ("i32", "i64", "u8", "u16", "u32", "u64") for x in _leaves(arg.ty))):
                         bad(f"printing a whole {arg.ty.kind}, which {target} formats differently")
         if func and target not in _BY_REFERENCE:
-            by_reference = {p.name for p in func.params if p.is_ref and p.ty.kind in SCALARS | {"str"}}
+            by_reference = {p.name for p in func.params if p.is_ref and p.ty.kind in SCALARS | {"str", "struct"}}
             for node in walk(body):
                 if isinstance(node, (N.Assign, N.AugAssign)) and isinstance(node.target, N.Var) and node.target.name in by_reference:
                     bad(f"assigns to the caller's {node.target.name}, which {target} passes by value")

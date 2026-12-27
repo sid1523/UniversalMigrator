@@ -434,19 +434,57 @@ class BraceBaseParser:
             init.elem_ty, init.ty = inner, ty
 
     def _whole_struct(self, init: ListLit, ty: UIRType) -> UIRExpr:
-        """``{"bolts", 120, 0.25}`` where C expects a struct of plain values, with zeros for the ones not named."""
+        """``{"bolts", 120, 0.25}`` or designated ``{.y = 5, .x = 2}`` for plain or nested structs."""
         fields = next((s.fields for s in getattr(self, "structs", ()) if s.name == ty.name), None)
-        plain = {"str"} | {t.kind for t in (T_I32, T_I64, T_F64, T_U8, T_U32, T_U64)}
-        if not fields or len(init.items) > len(fields) or any(f.ty.kind not in plain for f in fields) or any(isinstance(i, ListLit) for i in init.items):
+        plain = {"str"} | {t.kind for t in (T_I32, T_I64, T_F64, T_U8, T_U16, T_U32, T_U64, T_BOOL)}
+        if not fields or any(f.ty.kind not in plain and f.ty.kind != "struct" for f in fields):
             return self.unparsed(f"braces initialize a {ty.name}")
-        items = list(init.items)
-        for field in fields[len(items):]:
-            if field.ty == T_STR:
-                return self.unparsed(f"braces initialize a {ty.name} without its text {field.name}")
-            items.append(Lit(field.ty, 0.0 if field.ty == T_F64 else 0))
+        by_name = {f.name: f for f in fields}
+        has_desig = any(getattr(i, "designator", None) for i in init.items)
+        if has_desig:
+            assigned: dict[str, UIRExpr] = {}
+            pos = 0
+            for raw_item in init.items:
+                fname = getattr(raw_item, "designator", None)
+                if fname is not None:
+                    if fname not in by_name:
+                        return self.unparsed(f"braces initialize a {ty.name} with unknown field {fname}")
+                    assigned[fname] = raw_item
+                    pos = [f.name for f in fields].index(fname) + 1
+                elif pos < len(fields):
+                    assigned[fields[pos].name] = raw_item
+                    pos += 1
+                else:
+                    return self.unparsed(f"braces initialize a {ty.name}")
+            items = [
+                assigned[f.name] if f.name in assigned
+                else (ListLit(T_ANY, []) if f.ty.kind == "struct" else Lit(f.ty, 0.0 if f.ty == T_F64 else (False if f.ty == T_BOOL else 0)))
+                for f in fields
+            ]
+        else:
+            if len(init.items) > len(fields):
+                return self.unparsed(f"braces initialize a {ty.name}")
+            if any(isinstance(i, ListLit) and f.ty.kind != "struct" for i, f in zip(init.items, fields)):
+                return self.unparsed(f"braces initialize a {ty.name}")
+            items = list(init.items)
+            for field in fields[len(items):]:
+                if field.ty == T_STR:
+                    return self.unparsed(f"braces initialize a {ty.name} without its text {field.name}")
+                if field.ty.kind == "struct":
+                    items.append(ListLit(T_ANY, []))
+                else:
+                    items.append(Lit(field.ty, 0.0 if field.ty == T_F64 else (False if field.ty == T_BOOL else 0)))
         made = []
         for item, field in zip(items, fields):
-            if isinstance(item, Lit) and item.ty.is_int and field.ty == T_F64:
+            if field.ty.kind == "struct":
+                if isinstance(item, ListLit):
+                    nested = self._whole_struct(item, field.ty)
+                    if isinstance(nested, Intrinsic) and nested.name.startswith("unparsed:"):
+                        return nested
+                    item = nested
+            elif isinstance(item, ListLit):
+                return self.unparsed(f"braces initialize a {ty.name}")
+            elif isinstance(item, Lit) and item.ty.is_int and field.ty == T_F64:
                 item = Lit(T_F64, float(item.value))
             elif field.ty == T_STR and not (item.ty == T_STR or (isinstance(item, (Var, Index, FieldAccess)) and item.ty.kind == "any")):   # validate_closed looks at its type
                 return self.unparsed(f"braces initialize a {ty.name} with a text that is not a literal")
@@ -1239,7 +1277,15 @@ class BraceBaseParser:
                     elif self.peek() == "[":
                         self.skip_balanced("[", "]")
                         self.take("=")
-                items.append(self.parse_expr())
+                if self.lang == "c" and self.peek() == "." and self.peek_kind(1) == "IDENT" and self.peek(2) == "=":
+                    self.pop()
+                    fname = self.pop().text
+                    self.pop()
+                    item = self.parse_expr()
+                    item.designator = fname
+                    items.append(item)
+                else:
+                    items.append(self.parse_expr())
                 if self.lang == "cpp":
                     self.take("...")
                 if not self.take(","):

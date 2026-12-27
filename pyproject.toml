@@ -37,6 +37,7 @@ all = [
 packages = [
     "adapter_catalogs",
     "compiler_pipeline",
+    "compiler_pipeline.c_python",
     "compiler_pipeline.c_rust",
     "compiler_pipeline.cpp_csharp",
     "compiler_pipeline.csharp_java",
