@@ -69,6 +69,8 @@ class Function(Expressions):
         self.indent = 1
         self.labels = set()
         self.loops = []
+        self.break_targets = []
+        self._switch_id = 0
         self.local_bytes = 0
         self.pointer_declarations = {}
         self._seq_mutated = None
@@ -295,6 +297,19 @@ class Function(Expressions):
                 reject(node, "complex chained assignment")
             self.statement(right)
             right = right.lvalue
+        if isinstance(left, c.ID) and left.name in self.heap_buffers and op == "=":
+            inner_r = _unwrap_cast(right)
+            if isinstance(inner_r, c.FuncCall) and isinstance(inner_r.name, c.ID) and inner_r.name.name == "realloc":
+                rargs = inner_r.args.exprs if inner_r.args else []
+                if len(rargs) == 2 and isinstance(rargs[0], c.ID) and rargs[0].name == left.name:
+                    self._check_alive(node, left.name)
+                    buf = self.heap_buffers[left.name]
+                    ptr = self.env[left.name]
+                    elem_sz = type_size(ptr.item, self.structs) or 1
+                    byte_expr = self.read(rargs[1]).cast("usize")
+                    new_cnt = f"({byte_expr}) / {elem_sz}" if elem_sz > 1 else byte_expr
+                    self.line(f"{buf}.resize({new_cnt}, {default_expr(ptr.elem)});")
+                    return
         if isinstance(left, c.StructRef):
             owner, f, root_base = self._resolve_field(left)
             if f.array_len is not None:
@@ -349,68 +364,128 @@ class Function(Expressions):
     def switch(self, node):
         if not isinstance(node.stmt, c.Compound):
             reject(node, "unstructured switch")
-        test = self.read(node.cond)
-        self.line(f"match {test.code} {{")
-        self.indent += 1
-        default = False
-        pending_patterns = []
-        items = node.stmt.block_items or []
-        for case in items:
-            if default:
-                reject(case, "default must be the last case")
-            if isinstance(case, c.Case):
-                val = const_int(case.expr, self.enums, self.consts)
-                pattern = str(val)
-            elif isinstance(case, c.Default):
-                pattern = "_"
-                default = True
-            else:
-                reject(case, "switch requires constant integer, char or enum cases")
-            # Collect nested Case/Default nodes produced by pycparser for grouped labels:
-            # `case 'a': case 'e': stmt; break;` parses as Case('a', [Case('e', [stmt, break])])
-            cur = case
-            while True:
-                body = cur.stmts or []
-                if len(body) == 1 and isinstance(body[0], (c.Case, c.Default)):
-                    if pattern != "_":
-                        pending_patterns.append(pattern)
-                    cur = body[0]
-                    if isinstance(cur, c.Case):
-                        pattern = str(const_int(cur.expr, self.enums, self.consts))
+
+        # Flatten pycparser's nested Case/Default chains (pycparser nests fallthrough
+        # labels inside the preceding Case.stmts) into ordered (patterns, body, is_default) sections.
+        sections = []
+
+        def _collect_sections(stmts, cur_pats, cur_default):
+            idx = 0
+            while idx < len(stmts):
+                item = stmts[idx]
+                if isinstance(item, (c.Case, c.Default)):
+                    if isinstance(item, c.Case):
+                        pat = str(const_int(item.expr, self.enums, self.consts))
+                        is_def = False
                     else:
-                        pattern = "_"
-                        default = True
-                    continue
-                break
-            if not body:
-                if pattern == "_":
-                    default = True
-                pending_patterns.append(pattern)
-                continue
+                        pat = "_"
+                        is_def = True
+                    pats = [*cur_pats, pat] if not is_def else ["_"]
+                    is_d = cur_default or is_def
+                    inner = list(item.stmts or [])
+                    # Separate leading non-case body statements from any chained Case/Default tail
+                    body = []
+                    tail_idx = len(inner)
+                    for k, sub in enumerate(inner):
+                        if isinstance(sub, (c.Case, c.Default)):
+                            tail_idx = k
+                            break
+                        if any(isinstance(n, (c.Case, c.Default)) for n in walk(sub)):
+                            reject(sub, "unstructured nested case inside switch")
+                        body.append(sub)
+                    if not body and tail_idx < len(inner):
+                        _collect_sections(inner[tail_idx:], pats, is_d)
+                    else:
+                        sections.append((pats, body, is_d))
+                        if tail_idx < len(inner):
+                            _collect_sections(inner[tail_idx:], [], False)
+                    cur_pats, cur_default = [], False
+                else:
+                    if not sections:
+                        reject(item, "switch requires constant integer, char or enum cases")
+                    if any(isinstance(n, (c.Case, c.Default)) for n in walk(item)):
+                        reject(item, "unstructured nested case inside switch")
+                    sections[-1][1].append(item)
+                idx += 1
+
+        _collect_sections(node.stmt.block_items or [], [], False)
+
+        # Preserve whether each section body was originally braced `{ ... }` so local
+        # variables declared inside a case block stay block-scoped in state-dispatch mode.
+        norm_sections = []
+        for pats, body, is_def in sections:
+            was_braced = len(body) == 1 and isinstance(body[0], c.Compound)
             while len(body) == 1 and isinstance(body[0], c.Compound):
                 body = body[0].block_items or []
-            if not isinstance(body[-1], (c.Break, c.Return)):
-                reject(cur, "switch fallthrough")
-            if isinstance(body[-1], c.Break):
-                body = body[:-1]
-            if any(isinstance(n, c.Break) for s in body for n in walk(s)):
-                reject(cur, "conditional switch break")
-            if default or "_" in pending_patterns:
-                pat_str = "_"
-                default = True
-            else:
-                pat_str = " | ".join([*pending_patterns, pattern])
-            pending_patterns.clear()
-            self.line(pat_str + " => {")
-            self.block(c.Compound(body))
-            self.line("},")
-        if pending_patterns:
-            pat_str = "_" if "_" in pending_patterns else " | ".join(pending_patterns)
-            if pat_str == "_":
-                default = True
-            self.line(pat_str + " => {},")
-        if not default:
-            self.line("_ => {},")
+            norm_sections.append((pats, body, is_def, was_braced))
+
+        # Check if simple `match` emission applies (no fallthrough, no inner breaks, default last/absent)
+        default_indices = [i for i, (_, _, d, _) in enumerate(norm_sections) if d]
+        if len(default_indices) > 1:
+            reject(node, "multiple default labels in switch")
+        default_last = not default_indices or default_indices[0] == len(norm_sections) - 1
+        simple = default_last
+        for _, body, _, _ in norm_sections:
+            if not body or not isinstance(body[-1], (c.Break, c.Return)):
+                simple = False
+                break
+            if any(isinstance(n, c.Break) for s in body[:-1] for n in walk(s)):
+                simple = False
+                break
+
+        test = self.read(node.cond)
+        if simple:
+            self.line(f"match {test.code} {{")
+            self.indent += 1
+            for pats, body, is_def, _ in norm_sections:
+                if isinstance(body[-1], c.Break):
+                    body = body[:-1]
+                pat_str = "_" if is_def else " | ".join(pats)
+                self.line(pat_str + " => {")
+                self.block(c.Compound(body))
+                self.line("},")
+            if not default_indices:
+                self.line("_ => {},")
+            self.indent -= 1
+            self.line("}")
+            return
+
+        # Structured state-dispatch lowering for fallthrough, conditional break, and
+        # non-trailing default (inspired by c2rust CFG structuring, 100% safe Rust).
+        sid = self._switch_id
+        self._switch_id += 1
+        sw_label = f"switch_{sid}"
+        target_var = f"__target_{sid}"
+        fall_var = f"__fall_{sid}"
+        self.line(f"'{sw_label}: {{")
+        self.indent += 1
+        self.line(f"let {target_var}: i32 = match {test.code} {{")
+        self.indent += 1
+        for i, (pats, _, is_def, _) in enumerate(norm_sections):
+            if not is_def:
+                self.line(f"{' | '.join(pats)} => {i},")
+        fallback = default_indices[0] if default_indices else -1
+        self.line(f"_ => {fallback},")
+        self.indent -= 1
+        self.line("};")
+        self.line(f"let mut {fall_var}: bool = false;")
+        self.break_targets.append(sw_label)
+        try:
+            for i, (_, body, _, was_braced) in enumerate(norm_sections):
+                self.line(f"if {fall_var} || {target_var} == {i} {{")
+                self.indent += 1
+                self.line(f"{fall_var} = true;")
+                if body:
+                    if was_braced:
+                        self.line("{")
+                        self.block(c.Compound(body))
+                        self.line("}")
+                    else:
+                        self.sequence(body)
+                self.indent -= 1
+                self.line("}")
+        finally:
+            self.break_targets.pop()
         self.indent -= 1
         self.line("}")
 
@@ -422,13 +497,16 @@ class Function(Expressions):
         if init:
             self.statement(init)
         test = "true" if node.cond is None or isinstance(node, c.DoWhile) else self.truth(node.cond)
-        self.line(f"'loop_{len(self.loops)}: while {test} {{")
+        loop_label = f"loop_{len(self.loops)}"
+        self.line(f"'{loop_label}: while {test} {{")
         self.indent += 1
         label = f"step_{len(self.loops)}"
         self.loops.append(label)
+        self.break_targets.append(loop_label)
         self.line(f"'{label}: {{")
         self.block(node.stmt)
         self.line("}")
+        self.break_targets.pop()
         self.loops.pop()
         if isinstance(node, c.For) and node.next:
             self.statement(node.next)
@@ -488,8 +566,8 @@ class Function(Expressions):
             self.switch(node)
         elif isinstance(node, c.Goto) and node.name in self.labels:
             self.line(f"break 'jump_{node.name};")
-        elif isinstance(node, c.Break) and self.loops:
-            self.line(f"break 'loop_{len(self.loops) - 1};")
+        elif isinstance(node, c.Break) and self.break_targets:
+            self.line(f"break '{self.break_targets[-1]};")
         elif isinstance(node, c.Continue) and self.loops:
             self.line(f"break '{self.loops[-1]};")
         elif not isinstance(node, c.EmptyStatement):

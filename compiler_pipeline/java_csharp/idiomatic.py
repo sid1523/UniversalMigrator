@@ -11,10 +11,13 @@ Implements strictly semantics-preserving rewrites specified in
 - ``#15`` redundant ``if (cond) return true; else return false;`` (and fall-through) -> ``return cond;``
 
 Optional ``bounded`` rewrites (enabled only with ``include_bounded=True`` / ``--idiomatic-bounded``):
+- ``#12`` ``new StringBuilder().append("a").append("b")...toString()`` (2+ literal args) -> ``string.Concat("a", "b", ...)``
 - ``#20`` ``JavaString.{indexOf,startsWith,endsWith}(s, "lit")`` -> ``Ordinal`` .NET calls
 - ``#21`` ``JavaString.replace(s, "nonempty", "rep")`` -> ``s.Replace("nonempty", "rep")``
 - ``#22`` ``JavaString.join("sep", new string[] { "a", ... })`` -> ``string.Join(...)``
 - ``#23`` ``JavaString.format(Locale.ROOT, "%0Nd", <nonneg_int>)`` -> ``(<lit>).ToString("DN", CultureInfo.InvariantCulture)``
+- ``#24`` ``JavaMath.{abs,ceil,floor,sqrt}(<safe_literal>)`` -> ``System.Math.*`` (guarded against ``int.MinValue``, ``long.MinValue``, ``ceil(-0.x)``)
+- ``#25`` ``JavaString.{compareTo,equalsIgnoreCase}(s, "lit")`` -> ``Ordinal`` / ASCII-guarded ``OrdinalIgnoreCase`` (informed by ``NightOwl888/J2N``, Apache-2.0)
 
 Every rewrite skips string literals, character literals, and comments.
 """
@@ -95,6 +98,24 @@ _STR_PAD_FMT_RE = re.compile(
 _PAD_SPEC_RE = re.compile(r'^"%0([1-9][0-9]*)d"$')
 _ORDINAL_METHOD = {"indexOf": "IndexOf", "startsWith": "StartsWith", "endsWith": "EndsWith"}
 
+_STR_COMPARE_RE = re.compile(
+    rf"\b(?:(?:global::)?java\.lang\.)?JavaString\.compareTo\s*\(\s*({_IDENT_PAT})\s*,\s*({_LIT_TOKEN_RE.pattern})\s*\)"
+)
+_STR_EQ_IC_RE = re.compile(
+    rf"\b(?:(?:global::)?java\.lang\.)?JavaString\.equalsIgnoreCase\s*\(\s*({_IDENT_PAT})\s*,\s*({_LIT_TOKEN_RE.pattern})\s*\)"
+)
+_SB_CONCAT_RE = re.compile(
+    rf"\bnew\s+(?:(?:global::)?java\.lang\.)?StringBuilder\s*\(\s*\)\s*((?:\.\s*append\s*\(\s*{_LIT_TOKEN_RE.pattern}\s*\)){{2,}})\s*\.\s*toString\s*\(\s*\)"
+)
+_SB_APPEND_ARG_RE = re.compile(rf"\.\s*append\s*\(\s*({_LIT_TOKEN_RE.pattern})\s*\)")
+_MATH_ABS_LIT_RE = re.compile(
+    r"\b(?:(?:global::)?java\.lang\.)?JavaMath\.abs\s*\(\s*(-?[0-9]+L?)\s*\)"
+)
+_MATH_FLOAT_LIT_RE = re.compile(
+    r"\b(?:(?:global::)?java\.lang\.)?JavaMath\.(ceil|floor|sqrt)\s*\(\s*(-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?[dD]?)\s*\)"
+)
+_MATH_DOTNET_MAP = {"ceil": "Ceiling", "floor": "Floor", "sqrt": "Sqrt"}
+
 REWRITE_LEVELS = {
     "indexed_array_foreach": "proved",
     "pattern_match_is_cast": "proved",
@@ -103,10 +124,13 @@ REWRITE_LEVELS = {
     "null_coalescing_ternary": "proved",
     "redundant_double_cast": "proved",
     "redundant_boolean_return": "proved",
+    "local_stringbuilder_concat": "bounded",
     "ordinal_string_calls": "bounded",
     "nonempty_string_replace": "bounded",
     "nonnull_string_join": "bounded",
     "nonneg_zero_pad_format": "bounded",
+    "safe_math_calls": "bounded",
+    "j2n_ordinal_string_compare": "bounded",
 }
 
 
@@ -435,7 +459,76 @@ def _rewrite_bounded_chunk(
         counts["nonneg_zero_pad_format"] += 1
         return f'({num}).ToString("D{width}", System.Globalization.CultureInfo.InvariantCulture)'
 
-    return _STR_PAD_FMT_RE.sub(repl_fmt, chunk)
+    chunk = _STR_PAD_FMT_RE.sub(repl_fmt, chunk)
+
+    # 24. JavaMath.{abs,ceil,floor,sqrt}(safe_lit) -> System.Math.* (guarded for MinValue / -0.x / negative sqrt)
+    def repl_abs(m: re.Match[str]) -> str:
+        num = m.group(1)
+        try:
+            if num.endswith("L"):
+                val = int(num[:-1])
+                if val <= -9223372036854775808 or val > 9223372036854775807:
+                    return m.group(0)
+            else:
+                val = int(num)
+                if val <= -2147483648 or val > 2147483647:
+                    return m.group(0)
+        except ValueError:
+            return m.group(0)
+        counts["safe_math_calls"] += 1
+        return f"System.Math.Abs({num})"
+
+    def repl_math_float(m: re.Match[str]) -> str:
+        fn, num = m.groups()
+        cleaned = num.rstrip("dD")
+        try:
+            val = float(cleaned)
+        except ValueError:
+            return m.group(0)
+        if not (val == val and abs(val) != float("inf")):
+            return m.group(0)
+        if fn == "ceil" and -1.0 < val <= 0.0 and cleaned.startswith("-"):
+            # .NET Framework 4.8.1 returns +0.0 instead of JDK's -0.0 for ceil(-0.x).
+            return m.group(0)
+        if fn == "sqrt" and val < 0.0:
+            return m.group(0)
+        counts["safe_math_calls"] += 1
+        return f"System.Math.{_MATH_DOTNET_MAP[fn]}({num})"
+
+    chunk = _MATH_ABS_LIT_RE.sub(repl_abs, chunk)
+    chunk = _MATH_FLOAT_LIT_RE.sub(repl_math_float, chunk)
+
+    # 25. J2N-informed ordinal string comparison and ASCII-guarded equalsIgnoreCase
+    def repl_cmp(m: re.Match[str]) -> str:
+        recv, tok = m.groups()
+        if not _is_str_literal(tok, literals):
+            return m.group(0)
+        counts["j2n_ordinal_string_compare"] += 1
+        return f"string.CompareOrdinal({recv}, {tok})"
+
+    def repl_eq_ic(m: re.Match[str]) -> str:
+        recv, tok = m.groups()
+        if not _is_str_literal(tok, literals):
+            return m.group(0)
+        raw = literals[tok]
+        body = raw[2:-1] if raw.startswith('@"') else raw[1:-1]
+        if any(ord(ch) < 0x20 or ord(ch) > 0x7E for ch in body):
+            return m.group(0)
+        counts["j2n_ordinal_string_compare"] += 1
+        return f"string.Equals({recv}, {tok}, System.StringComparison.OrdinalIgnoreCase)"
+
+    chunk = _STR_COMPARE_RE.sub(repl_cmp, chunk)
+    chunk = _STR_EQ_IC_RE.sub(repl_eq_ic, chunk)
+
+    # 12. new StringBuilder().append("a").append("b")...toString() -> string.Concat("a", "b", ...)
+    def repl_sb(m: re.Match[str]) -> str:
+        toks = _SB_APPEND_ARG_RE.findall(m.group(1))
+        if len(toks) < 2 or not all(_is_str_literal(t, literals) for t in toks):
+            return m.group(0)
+        counts["local_stringbuilder_concat"] += 1
+        return f"string.Concat({', '.join(toks)})"
+
+    return _SB_CONCAT_RE.sub(repl_sb, chunk)
 
 
 def _rewrite_code_chunk(

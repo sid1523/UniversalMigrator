@@ -181,6 +181,49 @@ static inline void *umig_xrealloc(void *ptr, size_t n) {
         U v = (U)x; U r = 0; \
         for (int i = 0; i < (BITS); ++i) { r = (U)((r << 1) | (v & 1)); v >>= 1; } \
         return (T)r; \
+    } \
+    static inline T umig_div_euclid_##Name(T a, T b) { \
+        if (b == 0) umig_panic("attempt to divide by zero"); \
+        if (a == TMIN && b == -1) umig_panic("attempt to divide with overflow"); \
+        T q = (T)(a / b); \
+        T r = (T)(a % b); \
+        if (r < 0) q = (T)(b > 0 ? q - 1 : q + 1); \
+        return q; \
+    } \
+    static inline T umig_rem_euclid_##Name(T a, T b) { \
+        if (b == 0) umig_panic("attempt to calculate the remainder with a divisor of zero"); \
+        if (a == TMIN && b == -1) umig_panic("attempt to calculate the remainder with overflow"); \
+        T r = (T)(a % b); \
+        if (r < 0) r = (T)(b > 0 ? r + b : r - b); \
+        return r; \
+    } \
+    static inline U umig_abs_diff_##Name(T a, T b) { \
+        return a >= b ? (U)((U)a - (U)b) : (U)((U)b - (U)a); \
+    } \
+    static inline T umig_signum_##Name(T a) { return (T)((a > 0) - (a < 0)); } \
+    static inline T umig_wrapping_div_##Name(T a, T b) { \
+        if (b == 0) umig_panic("attempt to divide by zero"); \
+        return (a == TMIN && b == -1) ? TMIN : (T)(a / b); \
+    } \
+    static inline T umig_wrapping_rem_##Name(T a, T b) { \
+        if (b == 0) umig_panic("attempt to calculate the remainder with a divisor of zero"); \
+        return (a == TMIN && b == -1) ? (T)0 : (T)(a % b); \
+    } \
+    static inline T umig_wrapping_abs_##Name(T a) { \
+        return a == TMIN ? TMIN : (a < 0 ? (T)(-a) : a); \
+    } \
+    static inline T umig_saturating_pow_##Name(T base, uint32_t exp) { \
+        T acc = 1; T b = base; \
+        while (exp > 0) { \
+            if (exp & 1) acc = umig_saturating_mul_##Name(acc, b); \
+            exp >>= 1; \
+            if (exp > 0) b = umig_saturating_mul_##Name(b, b); \
+        } \
+        return acc; \
+    } \
+    static inline uint32_t umig_ilog2_##Name(T x) { \
+        if (x <= 0) umig_panic("argument of integer logarithm must be positive"); \
+        return (uint32_t)(BITS) - 1u - umig_leading_zeros_##Name(x); \
     }
 
 #define UMIG_DEF_UNSIGNED_ARITH(Name, U, UMAX, BITS) \
@@ -283,6 +326,31 @@ static inline void *umig_xrealloc(void *ptr, size_t n) {
         U r = 0; \
         for (int i = 0; i < (BITS); ++i) { r = (U)((r << 1) | (x & 1)); x >>= 1; } \
         return r; \
+    } \
+    static inline U umig_div_euclid_##Name(U a, U b) { return umig_div_##Name(a, b); } \
+    static inline U umig_rem_euclid_##Name(U a, U b) { return umig_rem_##Name(a, b); } \
+    static inline U umig_abs_diff_##Name(U a, U b) { return a >= b ? (U)(a - b) : (U)(b - a); } \
+    static inline U umig_wrapping_div_##Name(U a, U b) { return umig_div_##Name(a, b); } \
+    static inline U umig_wrapping_rem_##Name(U a, U b) { return umig_rem_##Name(a, b); } \
+    static inline bool umig_is_power_of_two_##Name(U x) { return x != 0 && (x & (U)(x - 1)) == 0; } \
+    static inline uint32_t umig_ilog2_##Name(U x) { \
+        if (x == 0) umig_panic("argument of integer logarithm must be positive"); \
+        return (uint32_t)(BITS) - 1u - umig_leading_zeros_##Name(x); \
+    } \
+    static inline U umig_next_power_of_two_##Name(U x) { \
+        if (x <= 1) return (U)1; \
+        uint32_t lz = umig_leading_zeros_##Name((U)(x - 1)); \
+        if (lz == 0) umig_panic("attempt to add with overflow"); \
+        return (U)((U)1 << ((BITS) - lz)); \
+    } \
+    static inline U umig_saturating_pow_##Name(U base, uint32_t exp) { \
+        U acc = 1; U b = base; \
+        while (exp > 0) { \
+            if (exp & 1) acc = umig_saturating_mul_##Name(acc, b); \
+            exp >>= 1; \
+            if (exp > 0) b = umig_saturating_mul_##Name(b, b); \
+        } \
+        return acc; \
     }
 
 UMIG_DEF_SIGNED_ARITH(i8, int8_t, uint8_t, INT8_MIN, INT8_MAX, 8)
@@ -317,6 +385,54 @@ static inline size_t umig_swap_bytes_usize(size_t x) {
     return sizeof(size_t) == 8 ? (size_t)umig_swap_bytes_u64((uint64_t)x) : (size_t)umig_swap_bytes_u32((uint32_t)x);
 }
 static inline ptrdiff_t umig_swap_bytes_isize(ptrdiff_t x) { return (ptrdiff_t)umig_swap_bytes_usize((size_t)x); }
+
+/* ---- Portable unaligned endian helpers (from FStarLang/karamel & AeneasVerif/eurydice, Apache-2.0/MIT) ---- */
+static inline bool umig_host_is_le(void) {
+    uint16_t one = 1;
+    uint8_t b = 0;
+    memcpy(&b, &one, 1);
+    return b == 1;
+}
+static inline uint16_t umig_load16_le(const uint8_t *p) {
+    uint16_t v; memcpy(&v, p, 2); return umig_host_is_le() ? v : umig_swap_bytes_u16(v);
+}
+static inline uint16_t umig_load16_be(const uint8_t *p) {
+    uint16_t v; memcpy(&v, p, 2); return umig_host_is_le() ? umig_swap_bytes_u16(v) : v;
+}
+static inline uint32_t umig_load32_le(const uint8_t *p) {
+    uint32_t v; memcpy(&v, p, 4); return umig_host_is_le() ? v : umig_swap_bytes_u32(v);
+}
+static inline uint32_t umig_load32_be(const uint8_t *p) {
+    uint32_t v; memcpy(&v, p, 4); return umig_host_is_le() ? umig_swap_bytes_u32(v) : v;
+}
+static inline uint64_t umig_load64_le(const uint8_t *p) {
+    uint64_t v; memcpy(&v, p, 8); return umig_host_is_le() ? v : umig_swap_bytes_u64(v);
+}
+static inline uint64_t umig_load64_be(const uint8_t *p) {
+    uint64_t v; memcpy(&v, p, 8); return umig_host_is_le() ? umig_swap_bytes_u64(v) : v;
+}
+static inline void umig_store16_le(uint8_t *p, uint16_t v) {
+    uint16_t o = umig_host_is_le() ? v : umig_swap_bytes_u16(v); memcpy(p, &o, 2);
+}
+static inline void umig_store16_be(uint8_t *p, uint16_t v) {
+    uint16_t o = umig_host_is_le() ? umig_swap_bytes_u16(v) : v; memcpy(p, &o, 2);
+}
+static inline void umig_store32_le(uint8_t *p, uint32_t v) {
+    uint32_t o = umig_host_is_le() ? v : umig_swap_bytes_u32(v); memcpy(p, &o, 4);
+}
+static inline void umig_store32_be(uint8_t *p, uint32_t v) {
+    uint32_t o = umig_host_is_le() ? umig_swap_bytes_u32(v) : v; memcpy(p, &o, 4);
+}
+static inline void umig_store64_le(uint8_t *p, uint64_t v) {
+    uint64_t o = umig_host_is_le() ? v : umig_swap_bytes_u64(v); memcpy(p, &o, 8);
+}
+static inline void umig_store64_be(uint8_t *p, uint64_t v) {
+    uint64_t o = umig_host_is_le() ? umig_swap_bytes_u64(v) : v; memcpy(p, &o, 8);
+}
+static inline uint32_t umig_f32_to_bits(float x) { uint32_t b; memcpy(&b, &x, 4); return b; }
+static inline float umig_f32_from_bits(uint32_t b) { float x; memcpy(&x, &b, 4); return x; }
+static inline uint64_t umig_f64_to_bits(double x) { uint64_t b; memcpy(&b, &x, 8); return b; }
+static inline double umig_f64_from_bits(uint64_t b) { double x; memcpy(&x, &b, 8); return x; }
 
 /* ---- Rust 1.45+ saturating float-to-int casts ---- */
 static inline int64_t umig_f64_to_i64(double x) {
@@ -773,6 +889,157 @@ UMIG_VEC_DECL(UmigVecF64, double)
 UMIG_VEC_DECL(UmigVecBool, bool)
 UMIG_VEC_DECL(UmigVecChar, uint32_t)
 UMIG_VEC_DECL(UmigVecStr, UmigStr)
+
+/* ---- Checked arithmetic returning Option ---- */
+#define UMIG_DEF_CHECKED_SIGNED(Name, T, U, TMIN, TMAX, OptT) \
+    static inline OptT umig_checked_add_##Name(T a, T b) { \
+        if ((b > 0 && a > (T)(TMAX - b)) || (b < 0 && a < (T)(TMIN - b))) return OptT##_none(); \
+        return OptT##_some((T)((U)a + (U)b)); \
+    } \
+    static inline OptT umig_checked_sub_##Name(T a, T b) { \
+        if ((b < 0 && a > (T)(TMAX + b)) || (b > 0 && a < (T)(TMIN + b))) return OptT##_none(); \
+        return OptT##_some((T)((U)a - (U)b)); \
+    } \
+    static inline OptT umig_checked_mul_##Name(T a, T b) { \
+        if (a == 0 || b == 0) return OptT##_some((T)0); \
+        if ((a == -1 && b == TMIN) || (b == -1 && a == TMIN)) return OptT##_none(); \
+        T r = (T)((U)a * (U)b); \
+        return r / b != a ? OptT##_none() : OptT##_some(r); \
+    } \
+    static inline OptT umig_checked_div_##Name(T a, T b) { \
+        if (b == 0 || (a == TMIN && b == -1)) return OptT##_none(); \
+        return OptT##_some((T)(a / b)); \
+    } \
+    static inline OptT umig_checked_rem_##Name(T a, T b) { \
+        if (b == 0 || (a == TMIN && b == -1)) return OptT##_none(); \
+        return OptT##_some((T)(a % b)); \
+    }
+
+#define UMIG_DEF_CHECKED_UNSIGNED(Name, U, UMAX, OptU) \
+    static inline OptU umig_checked_add_##Name(U a, U b) { \
+        return a > (U)(UMAX - b) ? OptU##_none() : OptU##_some((U)(a + b)); \
+    } \
+    static inline OptU umig_checked_sub_##Name(U a, U b) { \
+        return a < b ? OptU##_none() : OptU##_some((U)(a - b)); \
+    } \
+    static inline OptU umig_checked_mul_##Name(U a, U b) { \
+        return (a != 0 && b > (U)(UMAX / a)) ? OptU##_none() : OptU##_some((U)(a * b)); \
+    } \
+    static inline OptU umig_checked_div_##Name(U a, U b) { \
+        return b == 0 ? OptU##_none() : OptU##_some((U)(a / b)); \
+    } \
+    static inline OptU umig_checked_rem_##Name(U a, U b) { \
+        return b == 0 ? OptU##_none() : OptU##_some((U)(a % b)); \
+    }
+
+UMIG_DEF_CHECKED_SIGNED(i32, int32_t, uint32_t, INT32_MIN, INT32_MAX, UmigOptI32)
+UMIG_DEF_CHECKED_SIGNED(i64, int64_t, uint64_t, INT64_MIN, INT64_MAX, UmigOptI64)
+UMIG_DEF_CHECKED_UNSIGNED(u32, uint32_t, UINT32_MAX, UmigOptU32)
+UMIG_DEF_CHECKED_UNSIGNED(u64, uint64_t, UINT64_MAX, UmigOptU64)
+UMIG_DEF_CHECKED_UNSIGNED(usize, size_t, SIZE_MAX, UmigOptUsize)
+
+/* ---- Rust byte-array endian helpers ---- */
+static inline UmigVecU8 umig_to_le_bytes_u16(uint16_t v) {
+    UmigVecU8 o = UmigVecU8_new(); uint8_t b[2]; umig_store16_le(b, v);
+    for (int i = 0; i < 2; ++i) UmigVecU8_push(&o, b[i]); return o;
+}
+static inline UmigVecU8 umig_to_be_bytes_u16(uint16_t v) {
+    UmigVecU8 o = UmigVecU8_new(); uint8_t b[2]; umig_store16_be(b, v);
+    for (int i = 0; i < 2; ++i) UmigVecU8_push(&o, b[i]); return o;
+}
+static inline UmigVecU8 umig_to_le_bytes_u32(uint32_t v) {
+    UmigVecU8 o = UmigVecU8_new(); uint8_t b[4]; umig_store32_le(b, v);
+    for (int i = 0; i < 4; ++i) UmigVecU8_push(&o, b[i]); return o;
+}
+static inline UmigVecU8 umig_to_be_bytes_u32(uint32_t v) {
+    UmigVecU8 o = UmigVecU8_new(); uint8_t b[4]; umig_store32_be(b, v);
+    for (int i = 0; i < 4; ++i) UmigVecU8_push(&o, b[i]); return o;
+}
+static inline UmigVecU8 umig_to_le_bytes_u64(uint64_t v) {
+    UmigVecU8 o = UmigVecU8_new(); uint8_t b[8]; umig_store64_le(b, v);
+    for (int i = 0; i < 8; ++i) UmigVecU8_push(&o, b[i]); return o;
+}
+static inline UmigVecU8 umig_to_be_bytes_u64(uint64_t v) {
+    UmigVecU8 o = UmigVecU8_new(); uint8_t b[8]; umig_store64_be(b, v);
+    for (int i = 0; i < 8; ++i) UmigVecU8_push(&o, b[i]); return o;
+}
+static inline uint16_t umig_from_le_bytes_u16(UmigVecU8 v) { if (v.len != 2) umig_panic("expected 2 bytes"); return umig_load16_le(v.data); }
+static inline uint16_t umig_from_be_bytes_u16(UmigVecU8 v) { if (v.len != 2) umig_panic("expected 2 bytes"); return umig_load16_be(v.data); }
+static inline int16_t umig_from_le_bytes_i16(UmigVecU8 v) { return (int16_t)umig_from_le_bytes_u16(v); }
+static inline int16_t umig_from_be_bytes_i16(UmigVecU8 v) { return (int16_t)umig_from_be_bytes_u16(v); }
+static inline uint32_t umig_from_le_bytes_u32(UmigVecU8 v) { if (v.len != 4) umig_panic("expected 4 bytes"); return umig_load32_le(v.data); }
+static inline uint32_t umig_from_be_bytes_u32(UmigVecU8 v) { if (v.len != 4) umig_panic("expected 4 bytes"); return umig_load32_be(v.data); }
+static inline int32_t umig_from_le_bytes_i32(UmigVecU8 v) { return (int32_t)umig_from_le_bytes_u32(v); }
+static inline int32_t umig_from_be_bytes_i32(UmigVecU8 v) { return (int32_t)umig_from_be_bytes_u32(v); }
+static inline uint64_t umig_from_le_bytes_u64(UmigVecU8 v) { if (v.len != 8) umig_panic("expected 8 bytes"); return umig_load64_le(v.data); }
+static inline uint64_t umig_from_be_bytes_u64(UmigVecU8 v) { if (v.len != 8) umig_panic("expected 8 bytes"); return umig_load64_be(v.data); }
+static inline int64_t umig_from_le_bytes_i64(UmigVecU8 v) { return (int64_t)umig_from_le_bytes_u64(v); }
+static inline int64_t umig_from_be_bytes_i64(UmigVecU8 v) { return (int64_t)umig_from_be_bytes_u64(v); }
+
+/* ---- Additional String & Vec helpers (Eurydice-inspired) ---- */
+static inline UmigStr umig_str_trim_start(UmigStr s) {
+    size_t i = 0; while (i < s.len && isspace((unsigned char)s.data[i])) ++i;
+    return umig_str_from_len(s.data + i, s.len - i);
+}
+static inline UmigStr umig_str_trim_end(UmigStr s) {
+    size_t j = s.len; while (j > 0 && isspace((unsigned char)s.data[j - 1])) --j;
+    return umig_str_from_len(s.data, j);
+}
+static inline UmigOptStr umig_str_strip_prefix(UmigStr s, UmigStr p) {
+    if (!umig_str_starts_with(s, p)) return UmigOptStr_none();
+    return UmigOptStr_some(umig_str_from_len(s.data + p.len, s.len - p.len));
+}
+static inline UmigOptStr umig_str_strip_suffix(UmigStr s, UmigStr p) {
+    if (!umig_str_ends_with(s, p)) return UmigOptStr_none();
+    return UmigOptStr_some(umig_str_from_len(s.data, s.len - p.len));
+}
+static inline UmigOptUsize umig_str_find_opt(UmigStr s, UmigStr p) {
+    int64_t idx = umig_str_find_idx(s, p);
+    return idx < 0 ? UmigOptUsize_none() : UmigOptUsize_some((size_t)idx);
+}
+static inline size_t umig_str_chars_count(UmigStr s) {
+    size_t c = 0;
+    for (size_t i = 0; i < s.len; ++i) {
+        if (((unsigned char)s.data[i] & 0xC0u) != 0x80u) ++c;
+    }
+    return c;
+}
+#define UMIG_VEC_EXTRA(Name, T, OptT, EqExpr) \
+    static inline OptT Name##_pop(Name *v) { \
+        bool ok = false; T x = Name##_pop_raw(v, &ok); \
+        return ok ? OptT##_some(x) : OptT##_none(); \
+    } \
+    static inline void Name##_resize(Name *v, size_t new_len, T val) { \
+        if (new_len <= v->len) { v->len = new_len; return; } \
+        while (v->len < new_len) Name##_push(v, val); \
+    } \
+    static inline void Name##_extend(Name *v, Name other) { \
+        for (size_t i = 0; i < other.len; ++i) Name##_push(v, other.data[i]); \
+    } \
+    static inline void Name##_copy_from_slice(Name *dst, Name src) { \
+        if (dst->len != src.len) umig_panic("source slice length does not match destination slice length"); \
+        if (src.len > 0) memcpy(dst->data, src.data, src.len * sizeof(T)); \
+    } \
+    static inline bool Name##_contains(Name v, T x) { \
+        for (size_t i = 0; i < v.len; ++i) { T a = v.data[i]; if (EqExpr) return true; } \
+        return false; \
+    } \
+    static inline void Name##_dedup(Name *v) { \
+        if (v->len <= 1) return; \
+        size_t w = 1; \
+        for (size_t i = 1; i < v->len; ++i) { \
+            T a = v->data[w - 1], x = v->data[i]; \
+            if (!(EqExpr)) v->data[w++] = v->data[i]; \
+        } \
+        v->len = w; \
+    }
+
+UMIG_VEC_EXTRA(UmigVecI64, int64_t, UmigOptI64, (a == x))
+UMIG_VEC_EXTRA(UmigVecI32, int32_t, UmigOptI32, (a == x))
+UMIG_VEC_EXTRA(UmigVecU64, uint64_t, UmigOptU64, (a == x))
+UMIG_VEC_EXTRA(UmigVecU32, uint32_t, UmigOptU32, (a == x))
+UMIG_VEC_EXTRA(UmigVecUsize, size_t, UmigOptUsize, (a == x))
+UMIG_VEC_EXTRA(UmigVecStr, UmigStr, UmigOptStr, umig_str_eq(a, x))
 
 static inline UmigVecStr umig_str_split(UmigStr s, UmigStr sep) {
     UmigVecStr out = UmigVecStr_new();

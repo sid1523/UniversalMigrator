@@ -171,6 +171,19 @@ def collect_report() -> dict[str, object]:
             "requires": ["rustc", "g++ or clang++"],
             "comparison_ready": bool(rust_can_link and has_cpp_compiler),
         },
+        "py_migrate": {
+            "ready": True,
+            "requires": ["python>=3.12 (target compiler for --compare)"],
+            "targets": {
+                "c": has_c_compiler,
+                "cpp": has_cpp_compiler,
+                "java": jdk17_ok,
+                "rust": rust_can_link,
+                "csharp": bool(tools["dotnet"]["available"] or csc_cmd is not None),
+                "javascript": bool(tools["node"]["available"]),
+                "typescript": bool(tools["node"]["available"] and compiler),
+            },
+        },
         "strict_csharp_to_python": {
             "ready": bool(tools["dotnet"]["available"]),
             "requires": ["dotnet (.NET 10 SDK)"],

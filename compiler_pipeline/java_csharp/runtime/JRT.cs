@@ -58,7 +58,7 @@ public static class JRT {
     public static long div(long a, long b) => b == -1 ? unchecked(-a) : a / b;
     // the .NET Framework JIT folds an inlined "x % 0" to x, so zero is tested explicitly
     public static int rem(int a, int b) => b == -1 ? 0 : b == 0 ? throw new DivideByZeroException() : a % b;
-    public static long rem(long a, long b) => b == -1 ? 0 : a % b;
+    public static long rem(long a, long b) => b == -1 ? 0 : b == 0 ? throw new DivideByZeroException() : a % b;
     // floating to integral conversions saturate and map NaN to zero
     public static int d2i(double d) => d != d ? 0 : d >= 2147483647.0 ? int.MaxValue : d <= -2147483648.0 ? int.MinValue : (int)d;
     public static long d2l(double d) => d != d ? 0 : d >= 9223372036854775807.0 ? long.MaxValue : d <= -9223372036854775808.0 ? long.MinValue : (long)d;

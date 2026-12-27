@@ -121,6 +121,28 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
         module="compiler_pipeline.rust_c",
         description="Safe Rust 2021 to standalone C++17 with checked/wrapping/exact-width runtime and rustc differential gate.",
     ),
+    *(
+        CompilerRoute(
+            name=f"py-{t}",
+            source="python",
+            target=t,
+            command=f"umig py-migrate --to {t}",
+            frontend="CPython ast + py_target desugar + UIR + umig-lir-v1",
+            status="compiler-backed",
+            schema="py-target-v1",
+            module="compiler_pipeline.py_target",
+            description=f"Python 3 to {label} via shared UIR+LIR pipeline with modern Python desugaring and CPython differential gate.",
+        )
+        for t, label in (
+            ("c", "ISO C11"),
+            ("cpp", "C++17"),
+            ("java", "Java 17"),
+            ("rust", "Rust 2021"),
+            ("csharp", "C#"),
+            ("javascript", "JavaScript (ES modules)"),
+            ("typescript", "TypeScript (strict)"),
+        )
+    ),
 )
 
 _BY_PAIR: dict[tuple[str, str], CompilerRoute] = {

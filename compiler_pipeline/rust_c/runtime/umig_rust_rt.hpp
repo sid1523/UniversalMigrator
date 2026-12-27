@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -394,6 +395,158 @@ inline T abs_checked(T x) {
 }
 
 template <typename T>
+inline T div_euclid(T a, T b) {
+    if (b == 0) panic("attempt to divide by zero");
+    if constexpr (std::is_signed_v<T>) {
+        if (a == std::numeric_limits<T>::min() && b == -1) panic("attempt to divide with overflow");
+        T q = static_cast<T>(a / b);
+        T r = static_cast<T>(a % b);
+        if (r < 0) q = static_cast<T>(b > 0 ? q - 1 : q + 1);
+        return q;
+    } else {
+        return static_cast<T>(a / b);
+    }
+}
+
+template <typename T>
+inline T rem_euclid(T a, T b) {
+    if (b == 0) panic("attempt to calculate the remainder with a divisor of zero");
+    if constexpr (std::is_signed_v<T>) {
+        if (a == std::numeric_limits<T>::min() && b == -1) panic("attempt to calculate the remainder with overflow");
+        T r = static_cast<T>(a % b);
+        if (r < 0) r = static_cast<T>(b > 0 ? r + b : r - b);
+        return r;
+    } else {
+        return static_cast<T>(a % b);
+    }
+}
+
+template <typename T>
+inline std::make_unsigned_t<T> abs_diff(T a, T b) {
+    using U = std::make_unsigned_t<T>;
+    return a >= b ? static_cast<U>(static_cast<U>(a) - static_cast<U>(b))
+                  : static_cast<U>(static_cast<U>(b) - static_cast<U>(a));
+}
+
+template <typename T>
+inline T signum(T a) {
+    if constexpr (std::is_signed_v<T>) return static_cast<T>((a > 0) - (a < 0));
+    return a > 0 ? T{1} : T{0};
+}
+
+template <typename T>
+inline bool is_power_of_two(T x) {
+    using U = std::make_unsigned_t<T>;
+    U v = static_cast<U>(x);
+    return v != 0 && (v & static_cast<U>(v - 1)) == 0;
+}
+
+template <typename T>
+inline std::uint32_t ilog2(T x) {
+    if (x <= 0) panic("argument of integer logarithm must be positive");
+    return static_cast<std::uint32_t>(sizeof(T) * 8 - 1) - leading_zeros<T>(x);
+}
+
+template <typename T>
+inline T next_power_of_two(T x) {
+    using U = std::make_unsigned_t<T>;
+    U v = static_cast<U>(x);
+    if (v <= 1) return T{1};
+    std::uint32_t lz = leading_zeros<U>(static_cast<U>(v - 1));
+    if (lz == 0) panic("attempt to add with overflow");
+    return static_cast<T>(U{1} << (sizeof(T) * 8 - lz));
+}
+
+template <typename T>
+inline T saturating_pow(T base, std::uint32_t exp) {
+    T acc = 1; T b = base;
+    while (exp > 0) {
+        if (exp & 1u) acc = saturating_mul<T>(acc, b);
+        exp >>= 1;
+        if (exp > 0) b = saturating_mul<T>(b, b);
+    }
+    return acc;
+}
+
+template <typename T>
+inline T saturating_neg(T a) {
+    if constexpr (std::is_signed_v<T>) {
+        return a == std::numeric_limits<T>::min() ? std::numeric_limits<T>::max() : static_cast<T>(-a);
+    }
+    return T{0};
+}
+
+template <typename T>
+inline T wrapping_div(T a, T b) {
+    if (b == 0) panic("attempt to divide by zero");
+    if constexpr (std::is_signed_v<T>) {
+        if (a == std::numeric_limits<T>::min() && b == -1) return std::numeric_limits<T>::min();
+    }
+    return static_cast<T>(a / b);
+}
+
+template <typename T>
+inline T wrapping_rem(T a, T b) {
+    if (b == 0) panic("attempt to calculate the remainder with a divisor of zero");
+    if constexpr (std::is_signed_v<T>) {
+        if (a == std::numeric_limits<T>::min() && b == -1) return T{0};
+    }
+    return static_cast<T>(a % b);
+}
+
+template <typename T>
+inline T wrapping_abs(T a) {
+    if constexpr (std::is_signed_v<T>) {
+        return a == std::numeric_limits<T>::min() ? std::numeric_limits<T>::min() : (a < 0 ? static_cast<T>(-a) : a);
+    }
+    return a;
+}
+
+// ---- Portable unaligned endian helpers (from FStarLang/karamel & AeneasVerif/eurydice, Apache-2.0/MIT) ----
+inline bool host_is_le() {
+    std::uint16_t one = 1;
+    std::uint8_t b = 0;
+    std::memcpy(&b, &one, 1);
+    return b == 1;
+}
+template <typename T>
+inline std::vector<std::uint8_t> to_le_bytes(T x) {
+    using U = std::make_unsigned_t<T>;
+    U v = static_cast<U>(x);
+    std::vector<std::uint8_t> out(sizeof(T));
+    for (std::size_t i = 0; i < sizeof(T); ++i) out[i] = static_cast<std::uint8_t>((v >> (i * 8)) & U{0xFF});
+    return out;
+}
+template <typename T>
+inline std::vector<std::uint8_t> to_be_bytes(T x) {
+    using U = std::make_unsigned_t<T>;
+    U v = static_cast<U>(x);
+    std::vector<std::uint8_t> out(sizeof(T));
+    for (std::size_t i = 0; i < sizeof(T); ++i) out[sizeof(T) - 1 - i] = static_cast<std::uint8_t>((v >> (i * 8)) & U{0xFF});
+    return out;
+}
+template <typename T>
+inline T from_le_bytes(const std::vector<std::uint8_t> &b) {
+    if (b.size() != sizeof(T)) panic("invalid byte slice length for from_le_bytes");
+    using U = std::make_unsigned_t<T>;
+    U v = 0;
+    for (std::size_t i = 0; i < sizeof(T); ++i) v = static_cast<U>(v | (static_cast<U>(b[i]) << (i * 8)));
+    return static_cast<T>(v);
+}
+template <typename T>
+inline T from_be_bytes(const std::vector<std::uint8_t> &b) {
+    if (b.size() != sizeof(T)) panic("invalid byte slice length for from_be_bytes");
+    using U = std::make_unsigned_t<T>;
+    U v = 0;
+    for (std::size_t i = 0; i < sizeof(T); ++i) v = static_cast<U>((v << 8) | static_cast<U>(b[i]));
+    return static_cast<T>(v);
+}
+inline std::uint32_t f32_to_bits(float x) { std::uint32_t b; std::memcpy(&b, &x, 4); return b; }
+inline float f32_from_bits(std::uint32_t b) { float x; std::memcpy(&x, &b, 4); return x; }
+inline std::uint64_t f64_to_bits(double x) { std::uint64_t b; std::memcpy(&b, &x, 8); return b; }
+inline double f64_from_bits(std::uint64_t b) { double x; std::memcpy(&x, &b, 8); return x; }
+
+template <typename T>
 inline T clamp(T x, T lo, T hi) {
     if (lo > hi) panic("min > max in clamp");
     return x < lo ? lo : (x > hi ? hi : x);
@@ -507,6 +660,19 @@ template <typename T>
 inline void vec_sort(std::vector<T> &v) { std::sort(v.begin(), v.end()); }
 template <typename T>
 inline void vec_reverse(std::vector<T> &v) { std::reverse(v.begin(), v.end()); }
+template <typename T>
+inline void vec_resize(std::vector<T> &v, std::size_t n, T val) { v.resize(n, std::move(val)); }
+template <typename T>
+inline void vec_dedup(std::vector<T> &v) { v.erase(std::unique(v.begin(), v.end()), v.end()); }
+template <typename T>
+inline void vec_extend(std::vector<T> &v, const std::vector<T> &other) {
+    v.insert(v.end(), other.begin(), other.end());
+}
+template <typename T>
+inline void vec_copy_from_slice(std::vector<T> &dst, const std::vector<T> &src) {
+    if (dst.size() != src.size()) panic("source slice length does not match destination slice length");
+    std::copy(src.begin(), src.end(), dst.begin());
+}
 
 // ---- String helpers ----
 inline std::string str_trim(const std::string &s) {
@@ -514,6 +680,29 @@ inline std::string str_trim(const std::string &s) {
     while (i < j && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
     while (j > i && std::isspace(static_cast<unsigned char>(s[j - 1]))) --j;
     return s.substr(i, j - i);
+}
+inline std::string str_trim_start(const std::string &s) {
+    std::size_t i = 0;
+    while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+    return s.substr(i);
+}
+inline std::string str_trim_end(const std::string &s) {
+    std::size_t j = s.size();
+    while (j > 0 && std::isspace(static_cast<unsigned char>(s[j - 1]))) --j;
+    return s.substr(0, j);
+}
+inline std::optional<std::string> str_strip_prefix(const std::string &s, const std::string &p) {
+    if (p.size() <= s.size() && s.compare(0, p.size(), p) == 0) return s.substr(p.size());
+    return std::nullopt;
+}
+inline std::optional<std::string> str_strip_suffix(const std::string &s, const std::string &p) {
+    if (p.size() <= s.size() && s.compare(s.size() - p.size(), p.size(), p) == 0) return s.substr(0, s.size() - p.size());
+    return std::nullopt;
+}
+inline std::size_t str_chars_count(const std::string &s) {
+    std::size_t c = 0;
+    for (unsigned char b : s) if ((b & 0xC0u) != 0x80u) ++c;
+    return c;
 }
 inline std::string str_to_upper(std::string s) {
     for (char &c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));

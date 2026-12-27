@@ -278,6 +278,14 @@ class CppEmitter:
             for c in self.prog.consts:
                 if c.name == nm or c.name == short:
                     return self.prog.resolve_ty(c.ty)
+            if "::" in nm:
+                if "f64::" in nm:
+                    return TY_F64
+                if "f32::" in nm:
+                    return TY_F32
+                parts = nm.split("::")
+                if parts[-1] in ("MIN", "MAX") and parts[-2] in INT_TYPES:
+                    return Ty(parts[-2])
             return TY_UNKNOWN
         if k == "ref":
             return self._infer(d["expr"])
@@ -386,6 +394,10 @@ class CppEmitter:
                     head, tail = parts[-2], parts[-1]
                     if head == "Self" and self._cur_self_ty:
                         head = self._cur_self_ty
+                    if tail in ("from_le_bytes", "from_be_bytes") and head in INT_TYPES:
+                        return Ty(head)
+                    if tail == "from_bits" and head in ("f32", "f64"):
+                        return Ty(head)
                     if head in self.prog.enums:
                         return Ty("enum", name=head)
                     if f"{head}::{tail}" in self._fn_sigs:
@@ -394,18 +406,27 @@ class CppEmitter:
         if k == "method":
             ot = self._infer(d["obj"])
             mn = d["name"]
-            if mn in _BIT_METHODS:
-                return TY_U32 if mn in ("leading_zeros", "trailing_zeros", "count_ones", "count_zeros", "leading_ones", "trailing_ones") else ot
-            if mn in _WRAPPING_METHODS or mn in _SATURATING_METHODS or mn in ("abs", "min", "max", "clamp", "pow"):
+            if mn in _BIT_METHODS or mn == "ilog2":
+                return TY_U32 if mn in ("leading_zeros", "trailing_zeros", "count_ones", "count_zeros", "leading_ones", "trailing_ones", "ilog2") else ot
+            if mn in _WRAPPING_METHODS or mn in _SATURATING_METHODS or mn in ("abs", "min", "max", "clamp", "pow", "div_euclid", "rem_euclid", "signum", "next_power_of_two", "to_le", "to_be", "from_le", "from_be", "wrapping_div", "wrapping_rem", "wrapping_abs", "saturating_pow", "saturating_neg"):
                 return ot
+            if mn == "abs_diff":
+                umap = {"i8": "u8", "i16": "u16", "i32": "u32", "i64": "u64", "isize": "usize"}
+                return Ty(umap.get(ot.kind, ot.kind))
+            if mn in ("to_le_bytes", "to_be_bytes"):
+                return Ty("vec", args=(Ty("u8"),))
+            if mn == "to_bits":
+                return TY_U32 if ot.kind == "f32" else Ty("u64")
             if mn in _CHECKED_METHODS:
                 return Ty("option", args=(ot,))
             if mn in ("len",):
                 return TY_USIZE
-            if mn in ("is_empty", "is_some", "is_none", "is_ok", "is_err", "contains", "contains_key", "starts_with", "ends_with"):
+            if mn in ("is_empty", "is_some", "is_none", "is_ok", "is_err", "contains", "contains_key", "starts_with", "ends_with", "is_power_of_two", "is_nan", "is_infinite", "is_finite", "is_sign_positive", "is_sign_negative"):
                 return TY_BOOL
             if mn in ("to_string", "to_uppercase", "to_lowercase", "trim", "trim_start", "trim_end", "replace", "repeat", "join"):
                 return TY_STRING
+            if mn in ("strip_prefix", "strip_suffix"):
+                return Ty("option", args=(TY_STRING,))
             if mn == "find":
                 return Ty("option", args=(TY_USIZE,))
             if mn in ("unwrap", "expect", "unwrap_or"):
@@ -1043,6 +1064,14 @@ class CppEmitter:
                     if _is_c_enum(edef):
                         return f"{_safe_ident(en)}::{_safe_ident(vn)}"
                     return f"{_safe_ident(en)}::make_{_safe_ident(vn)}()"
+                if nm in ("std::i8::MAX", "i8::MAX"):
+                    return "std::numeric_limits<std::int8_t>::max()"
+                if nm in ("std::i8::MIN", "i8::MIN"):
+                    return "std::numeric_limits<std::int8_t>::min()"
+                if nm in ("std::i16::MAX", "i16::MAX"):
+                    return "std::numeric_limits<std::int16_t>::max()"
+                if nm in ("std::i16::MIN", "i16::MIN"):
+                    return "std::numeric_limits<std::int16_t>::min()"
                 if nm in ("std::i32::MAX", "i32::MAX"):
                     return "std::numeric_limits<std::int32_t>::max()"
                 if nm in ("std::i32::MIN", "i32::MIN"):
@@ -1051,19 +1080,29 @@ class CppEmitter:
                     return "std::numeric_limits<std::int64_t>::max()"
                 if nm in ("std::i64::MIN", "i64::MIN"):
                     return "std::numeric_limits<std::int64_t>::min()"
+                if nm in ("std::isize::MAX", "isize::MAX"):
+                    return "std::numeric_limits<std::ptrdiff_t>::max()"
+                if nm in ("std::isize::MIN", "isize::MIN"):
+                    return "std::numeric_limits<std::ptrdiff_t>::min()"
                 if nm in ("std::u8::MAX", "u8::MAX"):
                     return "std::numeric_limits<std::uint8_t>::max()"
+                if nm in ("std::u16::MAX", "u16::MAX"):
+                    return "std::numeric_limits<std::uint16_t>::max()"
                 if nm in ("std::u32::MAX", "u32::MAX"):
                     return "std::numeric_limits<std::uint32_t>::max()"
                 if nm in ("std::u64::MAX", "u64::MAX"):
                     return "std::numeric_limits<std::uint64_t>::max()"
-                if nm in ("std::f64::consts::PI", "f64::consts::PI"):
+                if nm in ("std::usize::MAX", "usize::MAX"):
+                    return "std::numeric_limits<std::size_t>::max()"
+                if nm in ("std::f64::consts::PI", "f64::consts::PI", "std::f32::consts::PI", "f32::consts::PI"):
                     return "3.14159265358979323846"
-                if nm in ("std::f64::INFINITY", "f64::INFINITY"):
+                if nm in ("std::f64::consts::E", "f64::consts::E", "std::f32::consts::E", "f32::consts::E"):
+                    return "2.7182818284590452354"
+                if nm in ("std::f64::INFINITY", "f64::INFINITY", "std::f32::INFINITY", "f32::INFINITY"):
                     return "std::numeric_limits<double>::infinity()"
-                if nm in ("std::f64::NEG_INFINITY", "f64::NEG_INFINITY"):
+                if nm in ("std::f64::NEG_INFINITY", "f64::NEG_INFINITY", "std::f32::NEG_INFINITY", "f32::NEG_INFINITY"):
                     return "(-std::numeric_limits<double>::infinity())"
-                if nm in ("std::f64::NAN", "f64::NAN"):
+                if nm in ("std::f64::NAN", "f64::NAN", "std::f32::NAN", "f32::NAN"):
                     return "std::numeric_limits<double>::quiet_NaN()"
             return _safe_ident(nm.split("::")[-1])
         if k == "ref" or k == "deref":
@@ -1313,6 +1352,11 @@ class CppEmitter:
                 head, tail = parts[-2], parts[-1]
                 if head == "Self" and self._cur_self_ty:
                     head = self._cur_self_ty
+                if tail in ("from_le_bytes", "from_be_bytes") and head in INT_TYPES:
+                    return f"umig_rs::{tail}<{self._cpp_ty(Ty(head))}>({self._emit_expr(args[0], Ty('vec', args=(Ty('u8'),)))})"
+                if tail == "from_bits" and head in ("f32", "f64"):
+                    bt = TY_U32 if head == "f32" else Ty("u64")
+                    return f"umig_rs::{head}_from_bits({self._emit_expr(args[0], bt)})"
                 if head in self.prog.enums:
                     edef = self.prog.enums[head]
                     vdef = next((v for v in edef.variants if v.name == tail), None)
@@ -1349,16 +1393,37 @@ class CppEmitter:
             if mn in ("rotate_left", "rotate_right"):
                 return f"umig_rs::{mn}<{tname}>({os_s}, static_cast<std::uint32_t>({self._emit_expr(args[0])}))"
             return f"umig_rs::{mn}<{tname}>({os_s})"
-        if mn in _WRAPPING_METHODS:
+        if mn in _WRAPPING_METHODS or mn in ("wrapping_div", "wrapping_rem", "wrapping_abs"):
             tname = self._cpp_ty(ot if ot.is_int() else TY_I32)
-            if mn == "wrapping_neg":
-                return f"umig_rs::wrapping_neg<{tname}>({os_s})"
+            if mn in ("wrapping_neg", "wrapping_abs"):
+                return f"umig_rs::{mn}<{tname}>({os_s})"
             if mn in ("wrapping_shl", "wrapping_shr", "wrapping_pow"):
                 return f"umig_rs::{mn}<{tname}>({os_s}, static_cast<std::uint32_t>({self._emit_expr(args[0])}))"
             return f"umig_rs::{mn}<{tname}>({os_s}, {self._emit_expr(args[0], ot)})"
-        if mn in _SATURATING_METHODS:
+        if mn in _SATURATING_METHODS or mn in ("saturating_pow", "saturating_neg"):
+            tname = self._cpp_ty(ot if ot.is_int() else TY_I32)
+            if mn == "saturating_neg":
+                return f"umig_rs::saturating_neg<{tname}>({os_s})"
+            if mn == "saturating_pow":
+                return f"umig_rs::saturating_pow<{tname}>({os_s}, static_cast<std::uint32_t>({self._emit_expr(args[0])}))"
+            return f"umig_rs::{mn}<{tname}>({os_s}, {self._emit_expr(args[0], ot)})"
+        if mn in ("div_euclid", "rem_euclid", "abs_diff"):
             tname = self._cpp_ty(ot if ot.is_int() else TY_I32)
             return f"umig_rs::{mn}<{tname}>({os_s}, {self._emit_expr(args[0], ot)})"
+        if mn in ("signum", "ilog2", "is_power_of_two", "next_power_of_two"):
+            tname = self._cpp_ty(ot if ot.is_int() else TY_I32)
+            return f"umig_rs::{mn}<{tname}>({os_s})"
+        if mn in ("to_le_bytes", "to_be_bytes"):
+            tname = self._cpp_ty(ot if ot.is_int() else TY_U32)
+            return f"umig_rs::{mn}<{tname}>({os_s})"
+        if mn in ("to_le", "from_le"):
+            tname = self._cpp_ty(ot if ot.is_int() else TY_U32)
+            return f"(umig_rs::host_is_le() ? ({os_s}) : umig_rs::swap_bytes<{tname}>({os_s}))"
+        if mn in ("to_be", "from_be"):
+            tname = self._cpp_ty(ot if ot.is_int() else TY_U32)
+            return f"(umig_rs::host_is_le() ? umig_rs::swap_bytes<{tname}>({os_s}) : ({os_s}))"
+        if mn == "to_bits" and ot.is_float():
+            return f"umig_rs::{ot.kind}_to_bits({os_s})"
         if mn in _CHECKED_METHODS:
             tname = self._cpp_ty(ot if ot.is_int() else TY_I32)
             return f"umig_rs::{mn}<{tname}>({os_s}, {self._emit_expr(args[0], ot)})"
@@ -1372,13 +1437,37 @@ class CppEmitter:
             return f"std::pow({os_s}, {self._emit_expr(args[0], ot)})"
         if mn == "powi" and ot.is_float():
             return f"std::pow({os_s}, static_cast<double>({self._emit_expr(args[0])}))"
-        if mn in ("floor", "ceil", "round", "sqrt", "sin", "cos", "tan", "exp") and ot.is_float():
+        if mn in ("floor", "ceil", "round", "sqrt", "sin", "cos", "tan", "exp", "trunc", "log2", "log10") and ot.is_float():
             return f"std::{mn}({os_s})"
         if mn == "ln" and ot.is_float():
             return f"std::log({os_s})"
-        if mn == "min" and (ot.is_int() or ot.is_float()):
+        if mn == "fract" and ot.is_float():
+            return f"(({os_s}) - std::trunc({os_s}))"
+        if mn == "recip" and ot.is_float():
+            return f"(1.0 / ({os_s}))"
+        if mn in ("hypot", "atan2") and ot.is_float():
+            return f"std::{mn}({os_s}, {self._emit_expr(args[0], ot)})"
+        if mn == "to_radians" and ot.is_float():
+            return f"(({os_s}) * 0.017453292519943295769)"
+        if mn == "to_degrees" and ot.is_float():
+            return f"(({os_s}) * 57.295779513082320877)"
+        if mn == "is_nan" and ot.is_float():
+            return f"std::isnan({os_s})"
+        if mn == "is_infinite" and ot.is_float():
+            return f"std::isinf({os_s})"
+        if mn == "is_finite" and ot.is_float():
+            return f"std::isfinite({os_s})"
+        if mn == "is_sign_negative" and ot.is_float():
+            return f"std::signbit({os_s})"
+        if mn == "is_sign_positive" and ot.is_float():
+            return f"(!std::signbit({os_s}))"
+        if mn == "min" and ot.is_float():
+            return f"std::fmin({os_s}, {self._emit_expr(args[0], ot)})"
+        if mn == "min" and ot.is_int():
             return f"std::min({os_s}, {self._emit_expr(args[0], ot)})"
-        if mn == "max" and (ot.is_int() or ot.is_float()):
+        if mn == "max" and ot.is_float():
+            return f"std::fmax({os_s}, {self._emit_expr(args[0], ot)})"
+        if mn == "max" and ot.is_int():
             return f"std::max({os_s}, {self._emit_expr(args[0], ot)})"
         if mn == "clamp":
             return f"umig_rs::clamp({os_s}, {self._emit_expr(args[0], ot)}, {self._emit_expr(args[1], ot)})"
@@ -1393,6 +1482,14 @@ class CppEmitter:
             return os_s
         if mn == "trim":
             return f"umig_rs::str_trim({os_s})"
+        if mn == "trim_start":
+            return f"umig_rs::str_trim_start({os_s})"
+        if mn == "trim_end":
+            return f"umig_rs::str_trim_end({os_s})"
+        if mn == "strip_prefix":
+            return f"umig_rs::str_strip_prefix({os_s}, {self._emit_expr(args[0])})"
+        if mn == "strip_suffix":
+            return f"umig_rs::str_strip_suffix({os_s}, {self._emit_expr(args[0])})"
         if mn == "to_uppercase":
             return f"umig_rs::str_to_upper({os_s})"
         if mn == "to_lowercase":
@@ -1476,6 +1573,14 @@ class CppEmitter:
             return f"umig_rs::vec_sort({os_s})"
         if mn == "reverse":
             return f"umig_rs::vec_reverse({os_s})"
+        if mn == "resize":
+            return f"umig_rs::vec_resize({os_s}, static_cast<std::size_t>({self._emit_expr(args[0])}), {self._emit_expr(args[1], ot.args[0] if ot.args else None)})"
+        if mn == "dedup":
+            return f"umig_rs::vec_dedup({os_s})"
+        if mn == "extend":
+            return f"umig_rs::vec_extend({os_s}, {self._emit_expr(args[0])})"
+        if mn == "copy_from_slice":
+            return f"umig_rs::vec_copy_from_slice({os_s}, {self._emit_expr(args[0])})"
         if mn == "iter" or mn == "into_iter":
             return os_s
         if mn == "sum":

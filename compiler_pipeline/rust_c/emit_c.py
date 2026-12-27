@@ -57,8 +57,14 @@ _BIT_METHODS = frozenset({
 _WRAPPING_METHODS = frozenset({
     "wrapping_add", "wrapping_sub", "wrapping_mul", "wrapping_neg",
     "wrapping_shl", "wrapping_shr", "wrapping_pow",
+    "wrapping_div", "wrapping_rem", "wrapping_abs",
 })
-_SATURATING_METHODS = frozenset({"saturating_add", "saturating_sub", "saturating_mul"})
+_SATURATING_METHODS = frozenset({
+    "saturating_add", "saturating_sub", "saturating_mul", "saturating_pow", "saturating_neg",
+})
+_CHECKED_METHODS = frozenset({
+    "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem",
+})
 _KNOWN_UNMAPPED_STD = (
     "std::fs::", "std::io::", "std::env::", "std::net::", "std::thread::",
     "std::process::", "std::sync::", "std::time::", "std::path::",
@@ -241,6 +247,14 @@ class CEmitter:
             for c in self.prog.consts:
                 if c.name == nm or c.name == nm.split("::")[-1]:
                     return self.prog.resolve_ty(c.ty)
+            if "::" in nm:
+                if "f64::" in nm:
+                    return TY_F64
+                if "f32::" in nm:
+                    return TY_F32
+                parts = nm.split("::")
+                if parts[-1] in ("MIN", "MAX") and parts[-2] in INT_TYPES:
+                    return Ty(parts[-2])
             return TY_UNKNOWN
         if k in ("ref", "deref"):
             return self._infer(d["expr"])
@@ -315,6 +329,10 @@ class CEmitter:
                     head, tail = nm.split("::")[-2], nm.split("::")[-1]
                     if head == "Self" and self._cur_self_ty:
                         head = self._cur_self_ty
+                    if tail in ("from_le_bytes", "from_be_bytes") and head in INT_TYPES:
+                        return Ty(head)
+                    if tail == "from_bits" and head in ("f32", "f64"):
+                        return Ty(head)
                     if head in self.prog.enums:
                         return Ty("enum", name=head)
                     if f"{head}::{tail}" in self._fn_sigs:
@@ -323,16 +341,35 @@ class CEmitter:
         if k == "method":
             ot = self._infer(d["obj"])
             mn = d["name"]
-            if mn in _BIT_METHODS:
-                return TY_U32 if mn in ("leading_zeros", "trailing_zeros", "count_ones", "count_zeros", "leading_ones", "trailing_ones") else ot
-            if mn in _WRAPPING_METHODS or mn in _SATURATING_METHODS or mn in ("abs", "min", "max", "clamp", "pow"):
+            if mn in _BIT_METHODS or mn == "ilog2":
+                return TY_U32 if mn in ("leading_zeros", "trailing_zeros", "count_ones", "count_zeros", "leading_ones", "trailing_ones", "ilog2") else ot
+            if mn in _WRAPPING_METHODS or mn in _SATURATING_METHODS or mn in ("abs", "min", "max", "clamp", "pow", "div_euclid", "rem_euclid", "signum", "next_power_of_two", "to_le", "to_be", "from_le", "from_be"):
                 return ot
-            if mn == "len":
+            if mn in _CHECKED_METHODS:
+                return Ty("option", args=(ot,))
+            if mn == "abs_diff":
+                umap = {"i8": "u8", "i16": "u16", "i32": "u32", "i64": "u64", "isize": "usize"}
+                return Ty(umap.get(ot.kind, ot.kind))
+            if mn in ("to_le_bytes", "to_be_bytes"):
+                return Ty("vec", args=(Ty("u8"),))
+            if mn == "to_bits":
+                return TY_U32 if ot.kind == "f32" else Ty("u64")
+            if mn in ("len",):
                 return TY_USIZE
-            if mn in ("is_empty", "is_some", "is_none", "is_ok", "is_err", "contains", "contains_key", "starts_with", "ends_with"):
+            if mn in ("is_empty", "is_some", "is_none", "is_ok", "is_err", "contains", "contains_key", "starts_with", "ends_with", "is_power_of_two", "is_nan", "is_infinite", "is_finite", "is_sign_positive", "is_sign_negative"):
                 return TY_BOOL
-            if mn in ("to_string", "to_uppercase", "to_lowercase", "trim", "replace", "repeat", "join"):
+            if mn in ("to_string", "to_uppercase", "to_lowercase", "trim", "trim_start", "trim_end", "replace", "repeat", "join"):
                 return TY_STRING
+            if mn in ("strip_prefix", "strip_suffix"):
+                return Ty("option", args=(TY_STRING,))
+            if mn == "find":
+                return Ty("option", args=(TY_USIZE,))
+            if mn == "split":
+                return Ty("vec", args=(TY_STRING,))
+            if mn == "collect":
+                return ot if ot.kind == "vec" else Ty("vec", args=(TY_STRING,))
+            if mn in ("pop",) and ot.kind == "vec" and ot.args:
+                return Ty("option", args=(ot.args[0],))
             if mn in ("unwrap", "unwrap_or", "expect") and ot.kind in ("option", "result") and ot.args:
                 return ot.args[0]
             if mn in ("copied", "cloned"):
@@ -343,7 +380,7 @@ class CEmitter:
                 return Ty("result", args=(dst, TY_STRING))
             if mn == "get" and ot.kind == "map" and len(ot.args) > 1:
                 return Ty("option", args=(ot.args[1],))
-            if mn in ("floor", "ceil", "round", "sqrt") and ot.is_float():
+            if mn in ("floor", "ceil", "round", "sqrt", "trunc", "fract", "recip", "hypot", "atan2", "log2", "log10", "ln", "exp", "sin", "cos", "tan", "powf", "powi", "to_radians", "to_degrees") and ot.is_float():
                 return ot
             if ot.kind in ("struct", "enum") and f"{ot.name}::{mn}" in self._fn_sigs:
                 return self._fn_sigs[f"{ot.name}::{mn}"][1]
@@ -691,32 +728,43 @@ class CEmitter:
         for ps in pre:
             out.append(f"{indent}{ps}")
         tmp = self._fresh_tmp("_m")
-        out.append(f"{indent}{{ {self._c_ty(sty)} {tmp} = {sv};")
-        for idx, arm in enumerate(d["arms"]):
+        matched_var = self._fresh_tmp("_matched")
+        out.append(f"{indent}{{ {self._c_ty(sty)} {tmp} = {sv}; bool {matched_var} = false;")
+        for arm in d["arms"]:
             cond, binds = self._emit_pat(arm.pattern, tmp, sty)
-            kw = "if" if idx == 0 else "else if"
-            out.append(f"{indent}{kw} ({cond}) {{")
+            out.append(f"{indent}if (!{matched_var} && ({cond})) {{")
             self._push_scope()
             for bn, be, bty in binds:
                 cn = self._bind(bn, bty)
                 out.append(f"{indent}    {self._c_ty(bty)} {cn} = {be};")
+            g_indent = indent + "    "
+            if arm.guard is not None:
+                gp: list[str] = []
+                g_expr = self._emit_expr(arm.guard, TY_BOOL, gp)
+                for ps in gp:
+                    out.append(f"{g_indent}{ps}")
+                out.append(f"{g_indent}if ({g_expr}) {{")
+                g_indent += "    "
+            out.append(f"{g_indent}{matched_var} = true;")
             if arm.body.kind == "block":
-                self._emit_block(arm.body.data["block"], out, indent + "    ", True)
+                self._emit_block(arm.body.data["block"], out, g_indent, True)
             elif arm.body.kind == "macro" and arm.body.data["name"] in ("panic", "unreachable", "todo", "unimplemented"):
                 pre2: list[str] = []
                 ex = self._emit_expr(arm.body, None, pre2)
                 for ps in pre2:
-                    out.append(f"{indent}    {ps}")
-                out.append(f"{indent}    {ex};")
+                    out.append(f"{g_indent}{ps}")
+                out.append(f"{g_indent}{ex};")
             else:
                 pre2 = []
                 ex = self._emit_expr(arm.body, self._cur_fn_ret, pre2)
                 for ps in pre2:
-                    out.append(f"{indent}    {ps}")
-                out.append(f"{indent}    return {ex};")
+                    out.append(f"{g_indent}{ps}")
+                out.append(f"{g_indent}return {ex};")
+            if arm.guard is not None:
+                out.append(f"{indent}    }}")
             self._pop_scope()
             out.append(f"{indent}}}")
-        out.append(f'{indent}umig_panic("non-exhaustive match");')
+        out.append(f'{indent}if (!{matched_var}) umig_panic("non-exhaustive match");')
         out.append(f"{indent}}}")
 
     def _emit_ctrl_val(self, e: Expr, dst: str, dst_ty: Ty, out: list[str], indent: str) -> None:
@@ -748,23 +796,34 @@ class CEmitter:
             for ps in pre:
                 out.append(f"{indent}{ps}")
             tmp = self._fresh_tmp("_m")
-            out.append(f"{indent}{{ {self._c_ty(sty)} {tmp} = {sv};")
-            for idx, arm in enumerate(d["arms"]):
+            matched_var = self._fresh_tmp("_matched")
+            out.append(f"{indent}{{ {self._c_ty(sty)} {tmp} = {sv}; bool {matched_var} = false;")
+            for arm in d["arms"]:
                 cond, binds = self._emit_pat(arm.pattern, tmp, sty)
-                kw = "if" if idx == 0 else "else if"
-                out.append(f"{indent}{kw} ({cond}) {{")
+                out.append(f"{indent}if (!{matched_var} && ({cond})) {{")
                 self._push_scope()
                 for bn, be, bty in binds:
                     cn = self._bind(bn, bty)
                     out.append(f"{indent}    {self._c_ty(bty)} {cn} = {be};")
+                g_indent = indent + "    "
+                if arm.guard is not None:
+                    gp: list[str] = []
+                    g_expr = self._emit_expr(arm.guard, TY_BOOL, gp)
+                    for ps in gp:
+                        out.append(f"{g_indent}{ps}")
+                    out.append(f"{g_indent}if ({g_expr}) {{")
+                    g_indent += "    "
+                out.append(f"{g_indent}{matched_var} = true;")
                 if arm.body.kind == "block":
-                    self._emit_block(arm.body.data["block"], out, indent + "    ", False, target_var=dst, target_ty=dst_ty)
+                    self._emit_block(arm.body.data["block"], out, g_indent, False, target_var=dst, target_ty=dst_ty)
                 else:
                     pre2: list[str] = []
                     ex = self._emit_expr(arm.body, dst_ty, pre2)
                     for ps in pre2:
-                        out.append(f"{indent}    {ps}")
-                    out.append(f"{indent}    {dst} = {ex};")
+                        out.append(f"{g_indent}{ps}")
+                    out.append(f"{g_indent}{dst} = {ex};")
+                if arm.guard is not None:
+                    out.append(f"{indent}    }}")
                 self._pop_scope()
                 out.append(f"{indent}}}")
             out.append(f"{indent}}}")
@@ -827,6 +886,25 @@ class CEmitter:
             self._emit_block(d["body"], out, indent + "    ", False)
             out.append(f"{indent}}}")
             return
+        if k == "while_let":
+            sty = self._infer(d["scrut"])
+            tmp = self._fresh_tmp("_wl")
+            out.append(f"{indent}while (true) {{")
+            pre = []
+            sv = self._emit_expr(d["scrut"], None, pre)
+            for ps in pre:
+                out.append(f"{indent}    {ps}")
+            out.append(f"{indent}    {self._c_ty(sty)} {tmp} = {sv};")
+            cond, binds = self._emit_pat(d["pattern"], tmp, sty)
+            out.append(f"{indent}    if (!({cond})) break;")
+            self._push_scope()
+            for bn, be, bty in binds:
+                cn = self._bind(bn, bty)
+                out.append(f"{indent}    {self._c_ty(bty)} {cn} = {be};")
+            self._emit_block(d["body"], out, indent + "    ", False)
+            self._pop_scope()
+            out.append(f"{indent}}}")
+            return
         if k == "loop":
             out.append(f"{indent}while (true) {{")
             self._emit_block(d["body"], out, indent + "    ", False)
@@ -873,26 +951,37 @@ class CEmitter:
             for ps in pre:
                 out.append(f"{indent}{ps}")
             tmp = self._fresh_tmp("_m")
-            out.append(f"{indent}{{ {self._c_ty(sty)} {tmp} = {sv};")
-            for idx, arm in enumerate(d["arms"]):
+            matched_var = self._fresh_tmp("_matched")
+            out.append(f"{indent}{{ {self._c_ty(sty)} {tmp} = {sv}; bool {matched_var} = false;")
+            for arm in d["arms"]:
                 cond, binds = self._emit_pat(arm.pattern, tmp, sty)
-                kw = "if" if idx == 0 else "else if"
-                out.append(f"{indent}{kw} ({cond}) {{")
+                out.append(f"{indent}if (!{matched_var} && ({cond})) {{")
                 self._push_scope()
                 for bn, be, bty in binds:
                     cn = self._bind(bn, bty)
                     out.append(f"{indent}    {self._c_ty(bty)} {cn} = {be};")
+                g_indent = indent + "    "
+                if arm.guard is not None:
+                    gp: list[str] = []
+                    g_expr = self._emit_expr(arm.guard, TY_BOOL, gp)
+                    for ps in gp:
+                        out.append(f"{g_indent}{ps}")
+                    out.append(f"{g_indent}if ({g_expr}) {{")
+                    g_indent += "    "
+                out.append(f"{g_indent}{matched_var} = true;")
                 if arm.body.kind == "block":
-                    self._emit_block(arm.body.data["block"], out, indent + "    ", False)
-                elif arm.body.kind in ("if", "if_let", "while", "loop", "for", "match"):
-                    self._emit_ctrl(arm.body, out, indent + "    ")
+                    self._emit_block(arm.body.data["block"], out, g_indent, False)
+                elif arm.body.kind in ("if", "if_let", "while", "while_let", "loop", "for", "match"):
+                    self._emit_ctrl(arm.body, out, g_indent)
                 else:
                     pre2: list[str] = []
                     ex = self._emit_expr(arm.body, None, pre2)
                     for ps in pre2:
-                        out.append(f"{indent}    {ps}")
+                        out.append(f"{g_indent}{ps}")
                     if ex:
-                        out.append(f"{indent}    {ex};")
+                        out.append(f"{g_indent}{ex};")
+                if arm.guard is not None:
+                    out.append(f"{indent}    }}")
                 self._pop_scope()
                 out.append(f"{indent}}}")
             out.append(f"{indent}}}")
@@ -1021,6 +1110,12 @@ class CEmitter:
             return f"((uint32_t){ord(d['value'])}u)"
         if k == "str":
             return f"umig_str_new({_escape_c_str(d['value'])})"
+        if k == "bytes":
+            tmp = self._fresh_tmp("_bytes")
+            pre.append(f"UmigVecU8 {tmp} = UmigVecU8_new();")
+            for b in d["value"].encode("latin-1", errors="replace"):
+                pre.append(f"UmigVecU8_push(&{tmp}, (uint8_t){b}u);")
+            return tmp
         if k == "unit":
             return ""
         if k == "path":
@@ -1038,6 +1133,14 @@ class CEmitter:
                     if _is_c_enum(edef):
                         return f"{_safe_ident(en)}__{_safe_ident(vn)}"
                     return f"{_safe_ident(en)}__make_{_safe_ident(vn)}()"
+                if nm.endswith("i8::MAX"):
+                    return "INT8_MAX"
+                if nm.endswith("i8::MIN"):
+                    return "INT8_MIN"
+                if nm.endswith("i16::MAX"):
+                    return "INT16_MAX"
+                if nm.endswith("i16::MIN"):
+                    return "INT16_MIN"
                 if nm.endswith("i32::MAX"):
                     return "INT32_MAX"
                 if nm.endswith("i32::MIN"):
@@ -1046,19 +1149,29 @@ class CEmitter:
                     return "INT64_MAX"
                 if nm.endswith("i64::MIN"):
                     return "INT64_MIN"
+                if nm.endswith("isize::MAX"):
+                    return "PTRDIFF_MAX"
+                if nm.endswith("isize::MIN"):
+                    return "PTRDIFF_MIN"
                 if nm.endswith("u8::MAX"):
                     return "UINT8_MAX"
+                if nm.endswith("u16::MAX"):
+                    return "UINT16_MAX"
                 if nm.endswith("u32::MAX"):
                     return "UINT32_MAX"
                 if nm.endswith("u64::MAX"):
                     return "UINT64_MAX"
-                if nm in ("std::f64::consts::PI", "f64::consts::PI"):
+                if nm.endswith("usize::MAX"):
+                    return "SIZE_MAX"
+                if nm in ("std::f64::consts::PI", "f64::consts::PI", "std::f32::consts::PI", "f32::consts::PI"):
                     return "3.14159265358979323846"
-                if nm in ("std::f64::INFINITY", "f64::INFINITY"):
+                if nm in ("std::f64::consts::E", "f64::consts::E", "std::f32::consts::E", "f32::consts::E"):
+                    return "2.7182818284590452354"
+                if nm in ("std::f64::INFINITY", "f64::INFINITY", "std::f32::INFINITY", "f32::INFINITY"):
                     return "INFINITY"
-                if nm in ("std::f64::NEG_INFINITY", "f64::NEG_INFINITY"):
+                if nm in ("std::f64::NEG_INFINITY", "f64::NEG_INFINITY", "std::f32::NEG_INFINITY", "f32::NEG_INFINITY"):
                     return "(-INFINITY)"
-                if nm in ("std::f64::NAN", "f64::NAN"):
+                if nm in ("std::f64::NAN", "f64::NAN", "std::f32::NAN", "f32::NAN"):
                     return "NAN"
             return _safe_ident(nm.split("::")[-1])
         if k in ("ref", "deref"):
@@ -1156,6 +1269,17 @@ class CEmitter:
             for x in d["elems"]:
                 pre.append(f"{vty}_push(&{tmp}, {self._emit_expr(x, et, pre)});")
             return tmp
+        if k == "array_repeat":
+            et = expected.args[0] if (expected and expected.args) else self._infer(d["value"])
+            vty = _C_VEC_MAP.get(et.kind, "UmigVecI64")
+            tmp = self._fresh_tmp("_vec")
+            val_s = self._emit_expr(d["value"], et, pre)
+            cnt_s = self._emit_expr(d["count"], TY_USIZE, pre)
+            ri = self._fresh_tmp("_ri")
+            rn = self._fresh_tmp("_rn")
+            pre.append(f"{vty} {tmp} = {vty}_new();")
+            pre.append(f"for (size_t {ri} = 0, {rn} = (size_t)({cnt_s}); {ri} < {rn}; ++{ri}) {vty}_push(&{tmp}, {val_s});")
+            return tmp
         if k == "try":
             it = self._infer(d["expr"])
             val = self._emit_expr(d["expr"], None, pre)
@@ -1233,6 +1357,11 @@ class CEmitter:
                 head, tail = nm.split("::")[-2], nm.split("::")[-1]
                 if head == "Self" and self._cur_self_ty:
                     head = self._cur_self_ty
+                if tail in ("from_le_bytes", "from_be_bytes") and head in INT_TYPES:
+                    return f"umig_{tail}_{head}({self._emit_expr(args[0], Ty('vec', args=(Ty('u8'),)), pre)})"
+                if tail == "from_bits" and head in ("f32", "f64"):
+                    bt = TY_U32 if head == "f32" else Ty("u64")
+                    return f"umig_{head}_from_bits({self._emit_expr(args[0], bt, pre)})"
                 if head in self.prog.enums:
                     vdef = next((v for v in self.prog.enums[head].variants if v.name == tail), None)
                     cargs = [self._emit_expr(a, self.prog.resolve_ty(vdef.tuple_types[i]) if (vdef and i < len(vdef.tuple_types)) else None, pre) for i, a in enumerate(args)]
@@ -1259,23 +1388,68 @@ class CEmitter:
                 return f"umig_{mn}_{suf}({os_s}, (uint32_t)({self._emit_expr(args[0], None, pre)}))"
             return f"umig_{mn}_{suf}({os_s})"
         if mn in _WRAPPING_METHODS:
-            if mn == "wrapping_neg":
-                return f"umig_wrapping_neg_{suf}({os_s})"
+            if mn in ("wrapping_neg", "wrapping_abs"):
+                return f"umig_{mn}_{suf}({os_s})"
             if mn in ("wrapping_shl", "wrapping_shr", "wrapping_pow"):
                 return f"umig_{mn}_{suf}({os_s}, (uint32_t)({self._emit_expr(args[0], None, pre)}))"
             return f"umig_{mn}_{suf}({os_s}, {self._emit_expr(args[0], ot, pre)})"
         if mn in _SATURATING_METHODS:
+            if mn == "saturating_neg":
+                return f"umig_saturating_neg_{suf}({os_s})"
+            if mn == "saturating_pow":
+                return f"umig_saturating_pow_{suf}({os_s}, (uint32_t)({self._emit_expr(args[0], None, pre)}))"
             return f"umig_{mn}_{suf}({os_s}, {self._emit_expr(args[0], ot, pre)})"
+        if mn in _CHECKED_METHODS:
+            return f"umig_{mn}_{suf}({os_s}, {self._emit_expr(args[0], ot, pre)})"
+        if mn in ("div_euclid", "rem_euclid", "abs_diff"):
+            return f"umig_{mn}_{suf}({os_s}, {self._emit_expr(args[0], ot, pre)})"
+        if mn in ("signum", "ilog2", "is_power_of_two", "next_power_of_two"):
+            return f"umig_{mn}_{suf}({os_s})"
+        if mn in ("to_le_bytes", "to_be_bytes"):
+            ut = {"i16": "u16", "u16": "u16", "i32": "u32", "u32": "u32", "i64": "u64", "u64": "u64"}.get(suf, "u32")
+            return f"umig_{mn}_{ut}(({self._c_ty(Ty(ut))})({os_s}))"
+        if mn in ("to_le", "from_le"):
+            return f"(umig_host_is_le() ? ({os_s}) : umig_swap_bytes_{suf}({os_s}))"
+        if mn in ("to_be", "from_be"):
+            return f"(umig_host_is_le() ? umig_swap_bytes_{suf}({os_s}) : ({os_s}))"
+        if mn == "to_bits" and ot.is_float():
+            return f"umig_{ot.kind}_to_bits({os_s})"
         if mn == "abs":
             return f"fabs({os_s})" if ot.is_float() else f"umig_abs_{suf}({os_s})"
         if mn == "pow" and ot.is_int():
             return f"umig_pow_{suf}({os_s}, (uint32_t)({self._emit_expr(args[0], None, pre)}))"
-        if mn in ("floor", "ceil", "round", "sqrt") and ot.is_float():
+        if mn in ("floor", "ceil", "round", "sqrt", "trunc", "sin", "cos", "tan", "exp", "log2", "log10") and ot.is_float():
             return f"{mn}({os_s})"
-        if mn == "min" and ot.is_int():
-            return f"umig_min_{suf}({os_s}, {self._emit_expr(args[0], ot, pre)})"
-        if mn == "max" and ot.is_int():
-            return f"umig_max_{suf}({os_s}, {self._emit_expr(args[0], ot, pre)})"
+        if mn == "ln" and ot.is_float():
+            return f"log({os_s})"
+        if mn == "fract" and ot.is_float():
+            return f"(({os_s}) - trunc({os_s}))"
+        if mn == "recip" and ot.is_float():
+            return f"(1.0 / ({os_s}))"
+        if mn in ("hypot", "atan2") and ot.is_float():
+            return f"{mn}({os_s}, {self._emit_expr(args[0], ot, pre)})"
+        if mn == "powf" and ot.is_float():
+            return f"pow({os_s}, {self._emit_expr(args[0], ot, pre)})"
+        if mn == "powi" and ot.is_float():
+            return f"pow({os_s}, (double)({self._emit_expr(args[0], None, pre)}))"
+        if mn == "to_radians" and ot.is_float():
+            return f"(({os_s}) * 0.017453292519943295769)"
+        if mn == "to_degrees" and ot.is_float():
+            return f"(({os_s}) * 57.295779513082320877)"
+        if mn == "is_nan" and ot.is_float():
+            return f"isnan({os_s})"
+        if mn == "is_infinite" and ot.is_float():
+            return f"isinf({os_s})"
+        if mn == "is_finite" and ot.is_float():
+            return f"isfinite({os_s})"
+        if mn == "is_sign_negative" and ot.is_float():
+            return f"((bool)signbit({os_s}))"
+        if mn == "is_sign_positive" and ot.is_float():
+            return f"(!signbit({os_s}))"
+        if mn == "min":
+            return f"fmin({os_s}, {self._emit_expr(args[0], ot, pre)})" if ot.is_float() else f"umig_min_{suf}({os_s}, {self._emit_expr(args[0], ot, pre)})"
+        if mn == "max":
+            return f"fmax({os_s}, {self._emit_expr(args[0], ot, pre)})" if ot.is_float() else f"umig_max_{suf}({os_s}, {self._emit_expr(args[0], ot, pre)})"
         if mn == "clamp" and ot.is_int():
             return f"umig_clamp_{suf}({os_s}, {self._emit_expr(args[0], ot, pre)}, {self._emit_expr(args[1], ot, pre)})"
         # Strings
@@ -1285,6 +1459,22 @@ class CEmitter:
             return os_s
         if mn == "trim":
             return f"umig_str_trim({os_s})"
+        if mn == "trim_start":
+            return f"umig_str_trim_start({os_s})"
+        if mn == "trim_end":
+            return f"umig_str_trim_end({os_s})"
+        if mn == "strip_prefix":
+            return f"umig_str_strip_prefix({os_s}, {self._emit_expr(args[0], None, pre)})"
+        if mn == "strip_suffix":
+            return f"umig_str_strip_suffix({os_s}, {self._emit_expr(args[0], None, pre)})"
+        if mn == "find":
+            return f"umig_str_find_opt({os_s}, {self._emit_expr(args[0], None, pre)})"
+        if mn == "split":
+            return f"umig_str_split({os_s}, {self._emit_expr(args[0], None, pre)})"
+        if mn == "join":
+            return f"umig_vec_str_join({os_s}, {self._emit_expr(args[0], None, pre)})"
+        if mn == "collect":
+            return os_s
         if mn == "to_uppercase":
             return f"umig_str_to_uppercase({os_s})"
         if mn == "to_lowercase":
@@ -1338,6 +1528,24 @@ class CEmitter:
             return f"{self._c_ty(ot)}_get({os_s}, {self._emit_expr(args[0], ot.args[0] if ot.args else None, pre)})"
         if mn == "contains_key" and ot.kind == "map":
             return f"{self._c_ty(ot)}_contains({os_s}, {self._emit_expr(args[0], ot.args[0] if ot.args else None, pre)})"
+        if mn == "contains" and ot.kind == "vec":
+            return f"{self._c_ty(ot)}_contains({os_s}, {self._emit_expr(args[0], ot.args[0] if ot.args else None, pre)})"
+        if mn == "pop" and ot.kind == "vec":
+            return f"{self._c_ty(ot)}_pop(&{os_s})"
+        if mn == "remove" and ot.kind == "vec":
+            return f"{self._c_ty(ot)}_remove(&{os_s}, (size_t)({self._emit_expr(args[0], None, pre)}))"
+        if mn == "insert" and ot.kind == "vec":
+            return f"{self._c_ty(ot)}_insert(&{os_s}, (size_t)({self._emit_expr(args[0], None, pre)}), {self._emit_expr(args[1], ot.args[0] if ot.args else None, pre)})"
+        if mn == "swap" and ot.kind == "vec":
+            return f"{self._c_ty(ot)}_swap(&{os_s}, (size_t)({self._emit_expr(args[0], None, pre)}), (size_t)({self._emit_expr(args[1], None, pre)}))"
+        if mn == "resize" and ot.kind == "vec":
+            return f"{self._c_ty(ot)}_resize(&{os_s}, (size_t)({self._emit_expr(args[0], None, pre)}), {self._emit_expr(args[1], ot.args[0] if ot.args else None, pre)})"
+        if mn == "dedup" and ot.kind == "vec":
+            return f"{self._c_ty(ot)}_dedup(&{os_s})"
+        if mn == "extend" and ot.kind == "vec":
+            return f"{self._c_ty(ot)}_extend(&{os_s}, {self._emit_expr(args[0], None, pre)})"
+        if mn == "copy_from_slice" and ot.kind == "vec":
+            return f"{self._c_ty(ot)}_copy_from_slice(&{os_s}, {self._emit_expr(args[0], None, pre)})"
         if mn == "sort":
             return f"{self._c_ty(ot)}_sort(&{os_s})"
         if mn == "reverse":
@@ -1440,6 +1648,17 @@ class CEmitter:
             pre.append(f"{vty} {tmp} = {vty}_new();")
             for a in args:
                 pre.append(f"{vty}_push(&{tmp}, {self._emit_expr(a, et, pre)});")
+            return tmp
+        if mn == "vec_repeat":
+            et = self._infer(args[0])
+            vty = _C_VEC_MAP.get(et.kind, "UmigVecI64")
+            tmp = self._fresh_tmp("_vec")
+            val_s = self._emit_expr(args[0], et, pre)
+            cnt_s = self._emit_expr(args[1], TY_USIZE, pre)
+            ri = self._fresh_tmp("_ri")
+            rn = self._fresh_tmp("_rn")
+            pre.append(f"{vty} {tmp} = {vty}_new();")
+            pre.append(f"for (size_t {ri} = 0, {rn} = (size_t)({cnt_s}); {ri} < {rn}; ++{ri}) {vty}_push(&{tmp}, {val_s});")
             return tmp
         if mn == "assert":
             cond = self._emit_expr(args[0], TY_BOOL, pre)

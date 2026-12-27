@@ -38,6 +38,12 @@ _ROUTES = {
     ("cpp", "rust"): "umig strangle (C/C++ SCC incremental bridge)",
     ("c", "cpp"): "umig strangle --to cpp",
     ("python", "rust"): "umig pyo3",
+    ("python", "c"): "umig py-migrate --to c",
+    ("python", "cpp"): "umig py-migrate --to cpp",
+    ("python", "java"): "umig py-migrate --to java",
+    ("python", "csharp"): "umig py-migrate --to csharp",
+    ("python", "javascript"): "umig py-migrate --to javascript",
+    ("python", "typescript"): "umig py-migrate --to typescript",
 }
 
 

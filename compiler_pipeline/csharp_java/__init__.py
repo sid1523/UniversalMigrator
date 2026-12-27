@@ -46,7 +46,7 @@ def _roslyn_toolchain() -> tuple[str, Path, Path]:
         TRANSLATOR_CS,
         route_cache_root("csharp-java"),
         exe_name="CSharpJavaTranslator.exe",
-        cache_tag="umig-csj-v1",
+        cache_tag="umig-csj-v2",
     )
 
 
@@ -137,10 +137,13 @@ def migrate(
                 raw.get("errors") or [(proc.stderr or proc.stdout)[-2000:]],
             )
 
-        outputs: dict[str, bytes] = {"CsRuntime.java": RUNTIME_JAVA.read_bytes()}
+        rt_rel = "umig/rt/CsRuntime.java"
+        outputs: dict[str, bytes] = {rt_rel: RUNTIME_JAVA.read_bytes()}
         for rel in raw.get("files", []):
             outputs[rel] = (gen_dir / rel).read_bytes()
-        shutil.copyfile(RUNTIME_JAVA, gen_dir / "CsRuntime.java")
+        rt_dst = gen_dir / rt_rel
+        rt_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(RUNTIME_JAVA, rt_dst)
         java_files = sorted(k for k in outputs if k.endswith(".java"))
 
         status = "generated"

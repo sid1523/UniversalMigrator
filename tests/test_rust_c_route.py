@@ -262,6 +262,48 @@ pub fn add_scaled(a: i32, b: i32, k: i32) -> i32 {
                 self.assertEqual(rep["status"], "completed", rep)
                 self.assertEqual(rep["steps"][0]["status"], "migrated")
 
+    def test_endian_bytes_euclid_checked_float_nan_and_match_guards(self):
+        code = """
+fn classify_guarded(x: i32) -> i32 {
+    match x {
+        n if n < 0 => -1,
+        n if n % 2 == 0 => 2,
+        n if n > 100 => 100,
+        _ => 1,
+    }
+}
+fn main() {
+    let le = (0x12345678u32).to_le_bytes();
+    let be = (0x12345678u32).to_be_bytes();
+    println!("{} {} {} {}", le[0], le[3], u32::from_le_bytes(le), u32::from_be_bytes(be));
+    let bits = (3.5f64).to_bits();
+    println!("{} {}", bits, f64::from_bits(bits));
+    println!("{} {} {} {}", (-7i32).div_euclid(3), (-7i32).rem_euclid(3), (-7i32).div_euclid(-3), (-7i32).rem_euclid(-3));
+    println!("{} {} {} {} {}", (-5i32).abs_diff(3), (-9i32).signum(), (16u32).is_power_of_two(), (13u32).next_power_of_two(), (32u32).ilog2());
+    println!("{} {} {} {}", (2i32.checked_add(3)).unwrap(), (i32::MAX.checked_add(1)).is_none(), (10u8).saturating_pow(4), (-7i32).wrapping_abs());
+    let nan = f64::NAN;
+    println!("{} {} {} {} {}", nan.min(3.5), nan.max(3.5), nan.is_nan(), (-0.0f64).is_sign_negative(), (3.0f64).hypot(4.0));
+    println!("{} {} {} {}", classify_guarded(-5), classify_guarded(4), classify_guarded(101), classify_guarded(7));
+
+    let mut v = vec![10i64; 3];
+    v.push(20);
+    v.resize(5, 99);
+    v.dedup();
+    let mut popped: i64 = 0;
+    while let Some(x) = v.pop() {
+        popped += x;
+    }
+    println!("{} {}", v.len(), popped);
+
+    let s = String::from("  alpha,beta,gamma  ");
+    let parts: Vec<&str> = s.trim().split(",").collect();
+    println!("{} {} {}", parts.len(), parts.join("-"), String::from("  hi  ").trim_start());
+}
+"""
+        for target in _both_targets():
+            with self.subTest(target=target):
+                self._run_diff(code, target)
+
 
 if __name__ == "__main__":
     unittest.main()

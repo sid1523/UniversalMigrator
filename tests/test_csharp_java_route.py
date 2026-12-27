@@ -231,7 +231,7 @@ class CSharpJavaRouteTests(unittest.TestCase):
             jdk_home, _ = find_jdk17()
             cls_dir = root / "cls"
             cls_dir.mkdir()
-            subprocess.run([str(jdk_home / "bin" / "javac"), "-d", str(cls_dir), str(out / "CsRuntime.java"), str(out / "TrapApp.java")], check=True)
+            subprocess.run([str(jdk_home / "bin" / "javac"), "-d", str(cls_dir), str(out / "umig" / "rt" / "CsRuntime.java"), str(out / "TrapApp.java")], check=True)
             res = run_java(jdk_home, cls_dir, "TrapApp")
             self.assertEqual(res.returncode, TRAP_EXIT_CODE)
             self.assertIn(b"TRAP:", res.stderr)
@@ -249,10 +249,79 @@ class CSharpJavaRouteTests(unittest.TestCase):
         from compiler_pipeline.routes.conformance import load_probe_cases
 
         probes = {p.name: p for p in load_probe_cases("csharp")}
-        for name in ("csharp_float.cs", "csharp_round.cs", "csharp_array.cs"):
+        for name in ("csharp_float.cs", "csharp_round.cs", "csharp_array.cs", "csharp_char.cs", "csharp_decimal.cs"):
             with self.subTest(probe=name):
                 self.assertIn(name, probes)
                 self._diff({"Program.cs": probes[name].read_text(encoding="utf-8")})
+        # Overflow probes: both CLR and JVM must print identical stdout prefix and abort with overflow.
+        for name in ("csharp_min.cs", "csharp_quotient.cs"):
+            with self.subTest(probe=name):
+                self.assertIn(name, probes)
+                with TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    src = root / "Program.cs"
+                    src.write_text(probes[name].read_text(encoding="utf-8"), encoding="utf-8")
+                    out = root / "out"
+                    rep = migrate([src], out, build=True, compare_runs=(), trusted=False)
+                    jdk_home, _ = find_jdk17()
+                    cls_dir = root / "cls"
+                    cls_dir.mkdir()
+                    jfiles = [str(out / f) for f in rep["files"] if f.endswith(".java")]
+                    subprocess.run([str(jdk_home / "bin" / "javac"), "-d", str(cls_dir), *jfiles], check=True)
+                    jvm = run_java(jdk_home, cls_dir, rep["entry_class"])
+                    self.assertNotEqual(jvm.returncode, 0)
+                    self.assertIn(b"CsOverflowException", jvm.stderr)
+
+    def test_namespaces_null_conditional_decimal_and_cs2j_helpers(self):
+        self._diff(
+            {
+                "Models.cs": """
+                using System;
+                namespace Demo.Core {
+                    public enum Mode { Fast, Safe, Strict }
+                    public class Box : IDisposable {
+                        public string Label { get; set; }
+                        public Box(string label) { Label = label; }
+                        public void Dispose() { Console.WriteLine("disposed:" + Label); }
+                    }
+                }
+                """,
+                "App.cs": """
+                using System;
+                using System.Collections.Generic;
+                using Demo.Core;
+                namespace Demo.App {
+                    class App {
+                        static void Main() {
+                            using (var b = new Box("cfg")) {
+                                Box empty = null;
+                                Console.WriteLine((empty?.Label ?? "none") + ":" + (b?.Label?.Length ?? -1));
+                            }
+                            decimal price = 0.1m + 0.2m;
+                            Console.WriteLine($"{price}|{(price == 0.3m)}|{Math.Round(2.5m)}");
+                            string raw = "  a,,b,  ";
+                            Console.WriteLine(raw.Trim(new char[] { ' ', ',' }));
+                            Console.WriteLine("42".PadLeft(5, '0') + ":" + "hi".PadRight(5, '_'));
+                            Console.WriteLine(string.Join("|", raw.Split(new char[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries)));
+                            Console.WriteLine(string.Compare("abc", "ABC", true));
+                            Console.WriteLine($"|{42,5}|{-42,-5}|{255:X4}|");
+                            Console.WriteLine(Enum.IsDefined(typeof(Mode), 1) + ":" + Enum.Parse(typeof(Mode), "strict", true));
+                            var dt = new DateTime(2024, 2, 29, 9, 5, 0);
+                            Console.WriteLine(dt.ToString("s") + "|" + dt.DayOfWeek + "|" + DateTime.IsLeapYear(2024) + "|" + DateTime.DaysInMonth(2024, 2));
+                            var d = new Dictionary<string, int> { { "x", 1 }, { "y", 2 } };
+                            int got;
+                            Console.WriteLine(d.TryGetValue("x", out got) + ":" + got);
+                            int parsed;
+                            Console.WriteLine(int.TryParse("123", out parsed) + ":" + parsed);
+                            var s = new HashSet<int> { 1, 2, 3 };
+                            s.IntersectWith(new List<int> { 2, 3, 4 });
+                            Console.WriteLine(string.Join(",", s));
+                        }
+                    }
+                }
+                """,
+            }
+        )
 
 
 if __name__ == "__main__":

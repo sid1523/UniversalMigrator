@@ -41,14 +41,63 @@ _MATH_UNARY = {
     "log": ("f64", "ln"), "logf": ("f32", "ln"),
     "log2": ("f64", "log2"), "log2f": ("f32", "log2"),
     "log10": ("f64", "log10"), "log10f": ("f32", "log10"),
+    "asin": ("f64", "asin"), "asinf": ("f32", "asin"),
+    "acos": ("f64", "acos"), "acosf": ("f32", "acos"),
+    "atan": ("f64", "atan"), "atanf": ("f32", "atan"),
+    "sinh": ("f64", "sinh"), "sinhf": ("f32", "sinh"),
+    "cosh": ("f64", "cosh"), "coshf": ("f32", "cosh"),
+    "tanh": ("f64", "tanh"), "tanhf": ("f32", "tanh"),
+    "cbrt": ("f64", "cbrt"), "cbrtf": ("f32", "cbrt"),
+    "expm1": ("f64", "exp_m1"), "expm1f": ("f32", "exp_m1"),
+    "log1p": ("f64", "ln_1p"), "log1pf": ("f32", "ln_1p"),
+    "__builtin_fabs": ("f64", "abs"), "__builtin_fabsf": ("f32", "abs"),
 }
 _MATH_BINARY = {
     "fmin": ("f64", "min"), "fminf": ("f32", "min"),
     "fmax": ("f64", "max"), "fmaxf": ("f32", "max"),
     "pow": ("f64", "powf"), "powf": ("f32", "powf"),
+    "hypot": ("f64", "hypot"), "hypotf": ("f32", "hypot"),
+    "atan2": ("f64", "atan2"), "atan2f": ("f32", "atan2"),
+    "copysign": ("f64", "copysign"), "copysignf": ("f32", "copysign"),
 }
 _MATH_PRED = {
     "isnan": "is_nan", "isinf": "is_infinite", "isfinite": "is_finite",
+    "signbit": "is_sign_negative",
+    "__builtin_isnan": "is_nan", "__builtin_isfinite": "is_finite",
+    "__builtin_signbit": "is_sign_negative", "__builtin_signbitf": "is_sign_negative",
+}
+_SPECIAL_FLOAT_IDS = {
+    "INFINITY": Value("f32::INFINITY", "f32"),
+    "NAN": Value("f32::NAN", "f32"),
+    "HUGE_VAL": Value("f64::INFINITY", "f64"),
+    "HUGE_VALF": Value("f32::INFINITY", "f32"),
+}
+_BUILTIN_LIBC_ALIAS = {
+    "__builtin_memcpy": "memcpy", "__builtin_memmove": "memmove",
+    "__builtin_memset": "memset", "__builtin_memcmp": "memcmp",
+    "__builtin_memchr": "memchr", "__builtin_strlen": "strlen",
+    "__builtin_strnlen": "strnlen", "__builtin_strcmp": "strcmp",
+    "__builtin_strncmp": "strncmp", "__builtin_strcpy": "strcpy",
+    "__builtin_strncpy": "strncpy", "__builtin_strcat": "strcat",
+    "__builtin_strncat": "strncat", "__builtin_strchr": "strchr",
+    "__builtin_strrchr": "strrchr", "__builtin_strstr": "strstr",
+}
+_BUILTIN_OVERFLOW = {
+    "__builtin_add_overflow": "overflowing_add",
+    "__builtin_sadd_overflow": "overflowing_add",
+    "__builtin_saddll_overflow": "overflowing_add",
+    "__builtin_uadd_overflow": "overflowing_add",
+    "__builtin_uaddll_overflow": "overflowing_add",
+    "__builtin_sub_overflow": "overflowing_sub",
+    "__builtin_ssub_overflow": "overflowing_sub",
+    "__builtin_ssubll_overflow": "overflowing_sub",
+    "__builtin_usub_overflow": "overflowing_sub",
+    "__builtin_usubll_overflow": "overflowing_sub",
+    "__builtin_mul_overflow": "overflowing_mul",
+    "__builtin_smul_overflow": "overflowing_mul",
+    "__builtin_smulll_overflow": "overflowing_mul",
+    "__builtin_umul_overflow": "overflowing_mul",
+    "__builtin_umulll_overflow": "overflowing_mul",
 }
 _CTYPE_PREDS = {
     "isdigit": "is_ascii_digit",
@@ -268,6 +317,8 @@ class Expressions:
         if isinstance(node, c.ID):
             if node.name == "NULL":
                 return Pointer("", "-1isize", "i8")
+            if node.name in _SPECIAL_FLOAT_IDS:
+                return _SPECIAL_FLOAT_IDS[node.name]
             if node.name in self.enums:
                 return Value(f"{self.enums[node.name]}i32", "i32")
             if node.name in self.consts:
@@ -562,6 +613,56 @@ class Expressions:
         return json.dumps("".join(out)), values
 
     def call(self, node, name, args):
+        if name in _BUILTIN_LIBC_ALIAS:
+            return self.call(node, _BUILTIN_LIBC_ALIAS[name], args)
+        if name == "__builtin_expect" and len(args) == 2:
+            return self.read(args[0])
+        if name == "__builtin_inf" and not args:
+            return Value("f64::INFINITY", "f64")
+        if name == "__builtin_inff" and not args:
+            return Value("f32::INFINITY", "f32")
+        if name == "__builtin_nan" and len(args) == 1:
+            return Value("f64::NAN", "f64")
+        if name == "__builtin_nanf" and len(args) == 1:
+            return Value("f32::NAN", "f32")
+        # GCC/Clang bit builtins adapted from immunant/c2rust (BSD-3-Clause) into safe Rust
+        if name in ("__builtin_clz", "__builtin_clzll") and len(args) == 1:
+            cast_ty = "u64" if name.endswith("ll") else "u32"
+            return Value(f"(({self.read(args[0]).cast(cast_ty)}).leading_zeros() as i32)", "i32")
+        if name in ("__builtin_ctz", "__builtin_ctzll") and len(args) == 1:
+            cast_ty = "u64" if name.endswith("ll") else "u32"
+            return Value(f"(({self.read(args[0]).cast(cast_ty)}).trailing_zeros() as i32)", "i32")
+        if name in ("__builtin_popcount", "__builtin_popcountll") and len(args) == 1:
+            cast_ty = "u64" if name.endswith("ll") else "u32"
+            return Value(f"(({self.read(args[0]).cast(cast_ty)}).count_ones() as i32)", "i32")
+        if name in ("__builtin_ffs", "__builtin_ffsll") and len(args) == 1:
+            cast_ty = "u64" if name.endswith("ll") else "u32"
+            return Value(
+                f"({{ let __x = {self.read(args[0]).cast(cast_ty)}; "
+                f"if __x == 0 {{ 0i32 }} else {{ (__x.trailing_zeros() + 1) as i32 }} }})",
+                "i32",
+            )
+        if name == "__builtin_bswap16" and len(args) == 1:
+            return Value(f"({self.read(args[0]).cast('u16')}).swap_bytes()", "u16")
+        if name == "__builtin_bswap32" and len(args) == 1:
+            return Value(f"({self.read(args[0]).cast('u32')}).swap_bytes()", "u32")
+        if name == "__builtin_bswap64" and len(args) == 1:
+            return Value(f"({self.read(args[0]).cast('u64')}).swap_bytes()", "u64")
+        if name in _BUILTIN_OVERFLOW and len(args) == 3:
+            op = _BUILTIN_OVERFLOW[name]
+            a = self.read(args[0])
+            b = self.read(args[1])
+            out_ptr = self.pointer(args[2], write=True)
+            out_ty = out_ptr.item
+            if not is_int(out_ty):
+                reject(node, f"{name} output pointer must point to an integer")
+            target = (f"(*{out_ptr.base})" if out_ptr.base.startswith("buf_") else out_ptr.base) if out_ptr.single else f"{out_ptr.base}[{out_ptr.index()}]"
+            return Value(
+                f"({{ let (__r, __ov) = ({a.cast('i128')}).{op}({b.cast('i128')}); "
+                f"let __n = __r as {out_ty}; {target} = __n; "
+                f"((__ov || ((__n as i128) != __r)) as i32) }})",
+                "i32",
+            )
         if name == "assert" and len(args) == 1:
             return Value(f"assert!({self.truth(args[0])})", "()")
         if name in self.signatures:
@@ -612,13 +713,17 @@ class Expressions:
         if name in _MATH_UNARY and len(args) == 1:
             ty, method = _MATH_UNARY[name]
             return Value(f"({self.read(args[0]).cast(ty)}).{method}()", ty)
+        if name in ("fmod", "fmodf") and len(args) == 2:
+            ty = "f32" if name.endswith("f") else "f64"
+            return Value(f"({self.read(args[0]).cast(ty)} % {self.read(args[1]).cast(ty)})", ty)
         if name in _MATH_BINARY and len(args) == 2:
             ty, method = _MATH_BINARY[name]
             a = self.read(args[0]).cast(ty)
             b = self.read(args[1]).cast(ty)
             return Value(f"({a}).{method}({b})", ty)
         if name in _MATH_PRED and len(args) == 1:
-            return Value(f"(({self.read(args[0]).cast('f64')}).{_MATH_PRED[name]}() as i32)", "i32")
+            pty = "f32" if name.endswith("f") else "f64"
+            return Value(f"(({self.read(args[0]).cast(pty)}).{_MATH_PRED[name]}() as i32)", "i32")
         if name in _CTYPE_PREDS and len(args) == 1:
             v = self.read(args[0]).cast("u8")
             return Value(f"({v}.{_CTYPE_PREDS[name]}() as i32)", "i32")
@@ -704,6 +809,103 @@ class Expressions:
                 f"while k < n {{ {dst.base}[d + k] = 0u8; k += 1; }} }}",
                 "()",
             )
+        if name == "strcat" and len(args) == 2:
+            dst = self.pointer(args[0], write=True)
+            src = self.pointer(args[1])
+            return Value(
+                f"{{ let d0 = {dst.index()}; let s0 = {src.index()}; "
+                f"let dlen = {dst.base}[d0..].iter().position(|&b| b == 0).expect(\"missing NUL\"); "
+                f"let slen = {src.base}[s0..].iter().position(|&b| b == 0).expect(\"missing NUL\") + 1; "
+                f"{dst.base}[d0 + dlen..][..slen].copy_from_slice(&{src.base}[s0..][..slen]); }}",
+                "()",
+            )
+        if name == "strncat" and len(args) == 3:
+            dst = self.pointer(args[0], write=True)
+            src = self.pointer(args[1])
+            n = self.read(args[2]).cast("usize")
+            return Value(
+                f"{{ let d0 = {dst.index()}; let s0 = {src.index()}; let n = {n}; "
+                f"let dlen = {dst.base}[d0..].iter().position(|&b| b == 0).expect(\"missing NUL\"); "
+                f"let src_s = &{src.base}[s0..]; let lim = n.min(src_s.len()); "
+                f"let slen = src_s[..lim].iter().position(|&b| b == 0).unwrap_or(lim); "
+                f"{dst.base}[d0 + dlen..][..slen].copy_from_slice(&src_s[..slen]); "
+                f"{dst.base}[d0 + dlen + slen] = 0u8; }}",
+                "()",
+            )
+        if name == "strstr" and len(args) == 2:
+            hay = self.pointer(args[0])
+            ndl = self.pointer(args[1])
+            offset_expr = (
+                f"{{ let h0 = {hay.index()}; let n0 = {ndl.index()}; "
+                f"let hs = {hay.base}[h0..].split(|&b| b == 0).next().unwrap_or(&[]); "
+                f"let ns = {ndl.base}[n0..].split(|&b| b == 0).next().unwrap_or(&[]); "
+                f"if ns.is_empty() {{ h0 as isize }} else {{ "
+                f"match hs.windows(ns.len()).position(|w| w == ns) {{ Some(k) => (h0 + k) as isize, None => -1isize }} }} }}"
+            )
+            return Pointer(hay.base, offset_expr, hay.item, hay.elem)
+        if name in ("strspn", "strcspn") and len(args) == 2:
+            s = self.pointer(args[0])
+            acc = self.pointer(args[1])
+            cond = "acc_s.contains(b)" if name == "strspn" else "!acc_s.contains(b)"
+            return Value(
+                f"({{ let s0 = {s.index()}; let a0 = {acc.index()}; "
+                f"let ss = {s.base}[s0..].split(|&b| b == 0).next().unwrap_or(&[]); "
+                f"let acc_s = {acc.base}[a0..].split(|&b| b == 0).next().unwrap_or(&[]); "
+                f"ss.iter().take_while(|b| {cond}).count() as u64 }})",
+                "u64",
+            )
+        if name == "strpbrk" and len(args) == 2:
+            s = self.pointer(args[0])
+            acc = self.pointer(args[1])
+            offset_expr = (
+                f"{{ let s0 = {s.index()}; let a0 = {acc.index()}; "
+                f"let ss = {s.base}[s0..].split(|&b| b == 0).next().unwrap_or(&[]); "
+                f"let acc_s = {acc.base}[a0..].split(|&b| b == 0).next().unwrap_or(&[]); "
+                f"match ss.iter().position(|b| acc_s.contains(b)) {{ Some(k) => (s0 + k) as isize, None => -1isize }} }}"
+            )
+            return Pointer(s.base, offset_expr, s.item, s.elem)
+        if name in ("atoi", "atoll") and len(args) == 1:
+            p = self.pointer(args[0])
+            rty = "i64" if name == "atoll" else "i32"
+            return Value(
+                f"({{ let s0 = {p.index()}; let raw = {p.base}[s0..].split(|&b| b == 0).next().unwrap_or(&[]); "
+                f"let t = String::from_utf8_lossy(raw); let tr = t.trim_start(); "
+                f"let (neg, rest) = if let Some(r) = tr.strip_prefix('-') {{ (true, r) }} "
+                f"else if let Some(r) = tr.strip_prefix('+') {{ (false, r) }} else {{ (false, tr) }}; "
+                f"let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect(); "
+                f"let mag: {rty} = digits.parse().unwrap_or(0); if neg {{ mag.wrapping_neg() }} else {{ mag }} }})",
+                rty,
+            )
+        if name == "atof" and len(args) == 1:
+            p = self.pointer(args[0])
+            return Value(
+                f"({{ let s0 = {p.index()}; let raw = {p.base}[s0..].split(|&b| b == 0).next().unwrap_or(&[]); "
+                f"let t = String::from_utf8_lossy(raw); t.trim_start().split_whitespace().next().unwrap_or(\"\").parse::<f64>().unwrap_or(0.0) }})",
+                "f64",
+            )
+        if name in ("strtol", "strtoll", "strtoul", "strtoull") and len(args) == 3:
+            p = self.pointer(args[0])
+            endp = args[1]
+            if not (isinstance(endp, c.ID) and endp.name == "NULL") and not (
+                isinstance(endp, c.Cast) and isinstance(endp.expr, c.Constant) and endp.expr.value == "0"
+            ):
+                reject(node, f"{name} currently requires NULL endptr")
+            base_expr = self.read(args[2]).cast("i32")
+            unsigned = name.startswith("strtou")
+            rty = "u64" if unsigned else "i64"
+            return Value(
+                f"({{ let s0 = {p.index()}; let raw = {p.base}[s0..].split(|&b| b == 0).next().unwrap_or(&[]); "
+                f"let t = String::from_utf8_lossy(raw); let tr = t.trim_start(); "
+                f"let (neg, mut rest) = if let Some(r) = tr.strip_prefix('-') {{ (true, r) }} "
+                f"else if let Some(r) = tr.strip_prefix('+') {{ (false, r) }} else {{ (false, tr) }}; "
+                f"let mut b: u32 = ({base_expr}) as u32; "
+                f"if b == 0 {{ if rest.starts_with(\"0x\") || rest.starts_with(\"0X\") {{ b = 16; rest = &rest[2..]; }} "
+                f"else if rest.starts_with('0') && rest.len() > 1 {{ b = 8; rest = &rest[1..]; }} else {{ b = 10; }} }} "
+                f"else if b == 16 && (rest.starts_with(\"0x\") || rest.starts_with(\"0X\")) {{ rest = &rest[2..]; }} "
+                f"let mut acc: u64 = 0; for ch in rest.chars() {{ match ch.to_digit(b) {{ Some(d) => acc = acc.saturating_mul(b as u64).saturating_add(d as u64), None => break }} }} "
+                f"if neg {{ (acc as {rty}).wrapping_neg() }} else {{ acc as {rty} }} }})",
+                rty,
+            )
         if name == "memset" and len(args) == 3:
             dst = self.pointer(args[0], write=True)
             val = self.read(args[1]).cast("u8")
@@ -754,11 +956,27 @@ class Expressions:
             ch = self.read(args[0]).cast("u8")
             return Value(f'print!("{{}}", ({ch}) as char)', "i32")
         if name == "puts" and len(args) == 1:
-            text = literal(args[0]).decode("utf-8", errors="replace").split("\0", 1)[0]
-            return Value(f'println!("{{}}", {json.dumps(text)})', "()")
+            if isinstance(args[0], c.Constant) and args[0].type == "string":
+                text = literal(args[0]).decode("utf-8", errors="replace").split("\0", 1)[0]
+                return Value(f'({{ println!("{{}}", {json.dumps(text)}); 0i32 }})', "i32")
+            p = self.pointer(args[0])
+            return Value(
+                f'({{ let __s = String::from_utf8_lossy({p.base}[{p.index()}..].split(|&b| b == 0).next().unwrap_or(&[])); '
+                f'println!("{{}}", __s); 0i32 }})',
+                "i32",
+            )
         if name == "printf" and args:
             fmt, values = self._format_printf(node, args, 0)
             return Value("print!(" + ", ".join([fmt, *values]) + ")", "()")
+        if name == "sprintf" and len(args) >= 2:
+            dst = self.pointer(args[0], write=True)
+            fmt, values = self._format_printf(node, args, 1)
+            return Value(
+                f"({{ let __s = format!({', '.join([fmt, *values])}); let __b = __s.as_bytes(); "
+                f"let __d = {dst.index()}; {dst.base}[__d..][..__b.len()].copy_from_slice(__b); "
+                f"{dst.base}[__d + __b.len()] = 0u8; __b.len() as i32 }})",
+                "i32",
+            )
         if name == "snprintf" and len(args) >= 3:
             dst = self.pointer(args[0], write=True)
             cap = self.read(args[1]).cast("usize")

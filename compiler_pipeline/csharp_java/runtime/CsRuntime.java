@@ -1,13 +1,19 @@
+package umig.rt;
+
 import java.util.*;
 import java.util.function.*;
 import java.util.stream.*;
 import java.math.BigDecimal;
+import java.math.MathContext;
 import java.math.RoundingMode;
 
 /**
  * Zero-dependency Java 17 runtime backing compiler-backed `umig csharp-java` translations.
- * Preserves C# Math.Round (ties-to-even), Math.Abs overflow checks, LINQ, value-type ref/out,
- * and loud exit-70 traps for unmapped BCL members.
+ * Preserves C# Math.Round (ties-to-even), Math.Abs/idiv/irem overflow checks, Decimal,
+ * LINQ, value-type ref/out, and loud exit-70 traps for unmapped BCL members.
+ *
+ * String, Enum, and DateTime support helpers adapt algorithms from twiglet/cs2j
+ * (CS2JLibrary, Apache License 2.0). See THIRD_PARTY_NOTICES.md.
  */
 public final class CsRuntime {
     public static final int TRAP_EXIT_CODE = 70;
@@ -17,6 +23,15 @@ public final class CsRuntime {
         System.err.flush();
         System.exit(TRAP_EXIT_CODE);
         return null;
+    }
+
+    public static <T, R> R nullCond(T target, Function<T, R> fn) {
+        return target == null ? null : fn.apply(target);
+    }
+
+    public static final class CsStringSplitOptions {
+        public static final int NONE = 0;
+        public static final int REMOVE_EMPTY_ENTRIES = 1;
     }
 
     public static final class CsRef<T> {
@@ -82,6 +97,7 @@ public final class CsRuntime {
         }
         public static double abs(double x) { return Math.abs(x); }
         public static float abs(float x) { return Math.abs(x); }
+        public static BigDecimal abs(BigDecimal x) { return x.abs(); }
 
         public static double round(double x) {
             if (Double.isNaN(x) || Double.isInfinite(x)) return x;
@@ -92,26 +108,87 @@ public final class CsRuntime {
             if (Double.isNaN(x) || Double.isInfinite(x)) return x;
             return BigDecimal.valueOf(x).setScale(digits, RoundingMode.HALF_EVEN).doubleValue();
         }
+        public static BigDecimal round(BigDecimal x) { return x.setScale(0, RoundingMode.HALF_EVEN); }
+        public static BigDecimal round(BigDecimal x, int digits) { return x.setScale(digits, RoundingMode.HALF_EVEN); }
         public static double floor(double x) { return Math.floor(x); }
+        public static BigDecimal floor(BigDecimal x) { return x.setScale(0, RoundingMode.FLOOR); }
         public static double ceiling(double x) { return Math.ceil(x); }
+        public static BigDecimal ceiling(BigDecimal x) { return x.setScale(0, RoundingMode.CEILING); }
         public static double truncate(double x) { return x < 0 ? Math.ceil(x) : Math.floor(x); }
+        public static BigDecimal truncate(BigDecimal x) { return x.setScale(0, RoundingMode.DOWN); }
         public static double sqrt(double x) { return Math.sqrt(x); }
         public static double pow(double a, double b) { return Math.pow(a, b); }
+        public static double sin(double x) { return Math.sin(x); }
+        public static double cos(double x) { return Math.cos(x); }
+        public static double tan(double x) { return Math.tan(x); }
+        public static double asin(double x) { return Math.asin(x); }
+        public static double acos(double x) { return Math.acos(x); }
+        public static double atan(double x) { return Math.atan(x); }
+        public static double atan2(double y, double x) { return Math.atan2(y, x); }
+        public static double sinh(double x) { return Math.sinh(x); }
+        public static double cosh(double x) { return Math.cosh(x); }
+        public static double tanh(double x) { return Math.tanh(x); }
+        public static double log(double x) { return Math.log(x); }
+        public static double log(double x, double base) { return Math.log(x) / Math.log(base); }
+        public static double log10(double x) { return Math.log10(x); }
+        public static double exp(double x) { return Math.exp(x); }
+        public static long bigMul(int a, int b) { return (long) a * (long) b; }
         public static int min(int a, int b) { return Math.min(a, b); }
         public static long min(long a, long b) { return Math.min(a, b); }
         public static double min(double a, double b) { return Math.min(a, b); }
+        public static BigDecimal min(BigDecimal a, BigDecimal b) { return a.compareTo(b) <= 0 ? a : b; }
         public static int max(int a, int b) { return Math.max(a, b); }
         public static long max(long a, long b) { return Math.max(a, b); }
         public static double max(double a, double b) { return Math.max(a, b); }
+        public static BigDecimal max(BigDecimal a, BigDecimal b) { return a.compareTo(b) >= 0 ? a : b; }
         public static int clamp(int v, int lo, int hi) { return Math.max(lo, Math.min(hi, v)); }
+        public static long clamp(long v, long lo, long hi) { return Math.max(lo, Math.min(hi, v)); }
         public static double clamp(double v, double lo, double hi) { return Math.max(lo, Math.min(hi, v)); }
         public static int sign(int x) { return Integer.compare(x, 0); }
+        public static int sign(long x) { return Long.compare(x, 0L); }
         public static int sign(double x) { return Double.isNaN(x) ? 0 : Double.compare(x, 0.0); }
+        public static int sign(BigDecimal x) { return x.signum(); }
+    }
+
+    public static final class CsDecimal {
+        private static final MathContext MC = new MathContext(29, RoundingMode.HALF_EVEN);
+        public static BigDecimal of(String s) { return new BigDecimal(s.trim()); }
+        public static BigDecimal of(int v) { return BigDecimal.valueOf(v); }
+        public static BigDecimal of(long v) { return BigDecimal.valueOf(v); }
+        public static BigDecimal of(double v) { return BigDecimal.valueOf(v); }
+        public static BigDecimal of(BigDecimal v) { return v; }
+        public static BigDecimal add(BigDecimal a, BigDecimal b) { return a.add(b); }
+        public static BigDecimal sub(BigDecimal a, BigDecimal b) { return a.subtract(b); }
+        public static BigDecimal mul(BigDecimal a, BigDecimal b) { return a.multiply(b); }
+        public static BigDecimal div(BigDecimal a, BigDecimal b) {
+            if (b.signum() == 0) throw new CsDivideByZeroException();
+            BigDecimal q = a.divide(b, MC);
+            return q.stripTrailingZeros().scale() < 0 ? q.setScale(0) : q.stripTrailingZeros();
+        }
+        public static BigDecimal rem(BigDecimal a, BigDecimal b) {
+            if (b.signum() == 0) throw new CsDivideByZeroException();
+            return a.remainder(b);
+        }
+        public static BigDecimal neg(BigDecimal a) { return a.negate(); }
+        public static int compare(BigDecimal a, BigDecimal b) { return a.compareTo(b); }
+        public static boolean eq(BigDecimal a, BigDecimal b) { return a.compareTo(b) == 0; }
+        public static BigDecimal parse(String s) {
+            try { return new BigDecimal(s.trim()); }
+            catch (NumberFormatException e) { throw new CsFormatException("Input string was not in a correct format."); }
+        }
     }
 
     public static String str(Object x) {
         if (x == null) return "";
         if (x instanceof Boolean b) return b ? "True" : "False";
+        if (x instanceof BigDecimal bd) return bd.toPlainString();
+        if (x instanceof Float f) {
+            if (Float.isNaN(f)) return "NaN";
+            if (Float.isInfinite(f)) return f < 0 ? "-Infinity" : "Infinity";
+            if (f == 0.0f) return "0";
+            if (f == Math.rint(f) && Math.abs(f) < 1e7f) return String.valueOf(f.longValue());
+            return f.toString();
+        }
         if (x instanceof Double d) {
             if (Double.isNaN(d)) return "NaN";
             if (Double.isInfinite(d)) return d < 0 ? "-Infinity" : "Infinity";
@@ -133,24 +210,49 @@ public final class CsRuntime {
                 if (end < 0) break;
                 String token = fmt.substring(i + 1, end);
                 String[] parts = token.split(":", 2);
-                int idx = Integer.parseInt(parts[0].split(",")[0].trim());
+                String[] idxAlign = parts[0].split(",", 2);
+                int idx = Integer.parseInt(idxAlign[0].trim());
+                int align = idxAlign.length == 2 ? Integer.parseInt(idxAlign[1].trim()) : 0;
                 Object val = idx < args.length ? args[idx] : null;
+                String piece;
                 if (parts.length == 2 && val instanceof Number n) {
                     String spec = parts[1].trim();
                     if (spec.startsWith("F") || spec.startsWith("f")) {
                         int d = spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 2;
-                        out.append(BigDecimal.valueOf(n.doubleValue()).setScale(d, RoundingMode.HALF_EVEN).toPlainString());
+                        BigDecimal bd = (val instanceof BigDecimal b) ? b : BigDecimal.valueOf(n.doubleValue());
+                        piece = bd.setScale(d, RoundingMode.HALF_EVEN).toPlainString();
+                    } else if (spec.startsWith("N") || spec.startsWith("n")) {
+                        int d = spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 2;
+                        piece = String.format(Locale.ROOT, "%,." + d + "f", n.doubleValue());
+                    } else if (spec.startsWith("P") || spec.startsWith("p")) {
+                        int d = spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 2;
+                        piece = String.format(Locale.ROOT, "%." + d + "f %%", n.doubleValue() * 100.0);
                     } else if (spec.startsWith("D") || spec.startsWith("d")) {
                         int w = spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 0;
-                        out.append(String.format(Locale.ROOT, "%0" + Math.max(1, w) + "d", n.longValue()));
+                        long lv = n.longValue();
+                        String digits = String.valueOf(lv < 0 ? -lv : lv);
+                        String padded = w > digits.length() ? "0".repeat(w - digits.length()) + digits : digits;
+                        piece = lv < 0 ? "-" + padded : padded;
                     } else if (spec.startsWith("X") || spec.startsWith("x")) {
-                        out.append(String.format(Locale.ROOT, "%" + spec.charAt(0), n.intValue()));
+                        String w = spec.length() > 1 ? "0" + spec.substring(1) : "";
+                        piece = String.format(Locale.ROOT, "%" + w + spec.charAt(0), n.intValue());
+                    } else if (spec.startsWith("E") || spec.startsWith("e")) {
+                        int d = spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 6;
+                        piece = String.format(Locale.ROOT, "%." + d + spec.charAt(0), n.doubleValue());
                     } else {
-                        out.append(str(val));
+                        piece = str(val);
                     }
                 } else {
-                    out.append(str(val));
+                    piece = str(val);
                 }
+                if (align != 0) {
+                    int width = Math.abs(align);
+                    if (piece.length() < width) {
+                        String pad = " ".repeat(width - piece.length());
+                        piece = align > 0 ? pad + piece : piece + pad;
+                    }
+                }
+                out.append(piece);
                 i = end + 1;
             } else if (c == '}' && i + 1 < fmt.length() && fmt.charAt(i + 1) == '}') {
                 out.append('}'); i += 2;
@@ -179,6 +281,49 @@ public final class CsRuntime {
         for (Object item : items) j.add(str(item));
         return j.toString();
     }
+    // .NET Unicode whitespace table adapted from twiglet/cs2j StringSupport.java (Apache-2.0)
+    private static final char[] NET_WSCHARS = {
+        0x9, 0xA, 0xB, 0xC, 0xD, 0x20, 0xA0, 0x2000, 0x2001, 0x2002, 0x2003,
+        0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200A, 0x200B, 0x3000, 0xFEFF
+    };
+    private static boolean isCharIn(char c, char[] cs) {
+        for (char f : cs) if (f == c) return true;
+        return false;
+    }
+    public static String strTrim(String in) { return strTrim(in, NET_WSCHARS, true, true); }
+    public static String strTrim(String in, char... filters) { return strTrim(in, (filters == null || filters.length == 0) ? NET_WSCHARS : filters, true, true); }
+    public static String strTrimStart(String in, char... filters) { return strTrim(in, (filters == null || filters.length == 0) ? NET_WSCHARS : filters, true, false); }
+    public static String strTrimEnd(String in, char... filters) { return strTrim(in, (filters == null || filters.length == 0) ? NET_WSCHARS : filters, false, true); }
+    public static String strTrim(String in, char[] filters, boolean trimStart, boolean trimEnd) {
+        if (in == null) return null;
+        int first = 0, last = in.length();
+        if (trimStart) while (first < last && isCharIn(in.charAt(first), filters)) first++;
+        if (trimEnd) while (last > first && isCharIn(in.charAt(last - 1), filters)) last--;
+        return in.substring(first, last);
+    }
+    public static String strPadLeft(String in, int totalWidth) { return strPadLeft(in, totalWidth, ' '); }
+    public static String strPadLeft(String in, int totalWidth, char padChar) {
+        if (in.length() >= totalWidth) return in;
+        char[] p = new char[totalWidth - in.length()];
+        Arrays.fill(p, padChar);
+        return new String(p) + in;
+    }
+    public static String strPadRight(String in, int totalWidth) { return strPadRight(in, totalWidth, ' '); }
+    public static String strPadRight(String in, int totalWidth, char padChar) {
+        if (in.length() >= totalWidth) return in;
+        char[] p = new char[totalWidth - in.length()];
+        Arrays.fill(p, padChar);
+        return in + new String(p);
+    }
+    public static int strCompare(String s1, String s2) { return strCompare(s1, s2, false); }
+    public static int strCompare(String s1, String s2, boolean ignoreCase) {
+        if (s1 == null) return s2 == null ? 0 : -1;
+        if (s2 == null) return 1;
+        return ignoreCase ? s1.compareToIgnoreCase(s2) : s1.compareTo(s2);
+    }
+    public static String strRemove(String s, int start) { return s.substring(0, start); }
+    public static String strRemove(String s, int start, int count) { return s.substring(0, start) + s.substring(start + count); }
+    public static String strInsert(String s, int start, String value) { return s.substring(0, start) + value + s.substring(start); }
     public static String[] strSplit(String s, char... seps) {
         if (seps.length == 0) return s.split("\\s+");
         StringBuilder pat = new StringBuilder("[");
@@ -186,14 +331,55 @@ public final class CsRuntime {
         pat.append("]");
         return s.split(pat.toString(), -1);
     }
+    public static String[] strSplit(String s, char[] seps, int options) {
+        String[] raw = strSplit(s, seps);
+        if (options != CsStringSplitOptions.REMOVE_EMPTY_ENTRIES) return raw;
+        List<String> out = new ArrayList<>();
+        for (String p : raw) if (!p.isEmpty()) out.add(p);
+        return out.toArray(new String[0]);
+    }
     public static String[] strSplit(String s, String sep) {
         return s.split(java.util.regex.Pattern.quote(sep), -1);
+    }
+    public static String[] strSplit(String s, String[] seps, int options) {
+        StringBuilder pat = new StringBuilder();
+        for (int i = 0; i < seps.length; i++) {
+            if (i > 0) pat.append("|");
+            pat.append(java.util.regex.Pattern.quote(seps[i]));
+        }
+        String[] raw = pat.length() == 0 ? new String[]{s} : s.split(pat.toString(), -1);
+        if (options != CsStringSplitOptions.REMOVE_EMPTY_ENTRIES) return raw;
+        List<String> out = new ArrayList<>();
+        for (String p : raw) if (!p.isEmpty()) out.add(p);
+        return out.toArray(new String[0]);
     }
     public static String strSubstring(String s, int start, int length) {
         return s.substring(start, start + length);
     }
     public static boolean strIsNullOrEmpty(String s) { return s == null || s.isEmpty(); }
     public static boolean strIsNullOrWhiteSpace(String s) { return s == null || s.isBlank(); }
+
+    public static final class CsEnum {
+        // Adapted from twiglet/cs2j EnumSupport.java (Apache-2.0)
+        public static boolean isDefined(Class<?> e, int v) {
+            Object[] cs = e.getEnumConstants();
+            return cs != null && v >= 0 && v < cs.length;
+        }
+        public static <E extends Enum<E>> E parse(Class<E> e, String name) { return parse(e, name, false); }
+        public static <E extends Enum<E>> E parse(Class<E> e, String name, boolean ignoreCase) {
+            if (!ignoreCase) return Enum.valueOf(e, name);
+            for (E val : e.getEnumConstants()) {
+                if (val.name().equalsIgnoreCase(name)) return val;
+            }
+            throw new CsArgumentException("Requested value '" + name + "' was not found.");
+        }
+        public static String[] getNames(Class<?> e) {
+            Object[] cs = e.getEnumConstants();
+            String[] names = new String[cs.length];
+            for (int i = 0; i < cs.length; i++) names[i] = ((Enum<?>) cs[i]).name();
+            return names;
+        }
+    }
 
     public static int parseInt(String s) {
         try { return Integer.parseInt(s.trim()); }
@@ -210,6 +396,21 @@ public final class CsRuntime {
     public static boolean tryParseInt(String s, CsRef<Integer> out) {
         try { out.value = Integer.parseInt(s.trim()); return true; }
         catch (Exception e) { out.value = 0; return false; }
+    }
+    public static boolean tryParseLong(String s, CsRef<Long> out) {
+        try { out.value = Long.parseLong(s.trim()); return true; }
+        catch (Exception e) { out.value = 0L; return false; }
+    }
+    public static boolean tryParseDouble(String s, CsRef<Double> out) {
+        try { out.value = Double.parseDouble(s.trim()); return true; }
+        catch (Exception e) { out.value = 0.0; return false; }
+    }
+    public static boolean tryParseBool(String s, CsRef<Boolean> out) {
+        if (s == null) { out.value = false; return false; }
+        String t = s.trim();
+        if (t.equalsIgnoreCase("true")) { out.value = true; return true; }
+        if (t.equalsIgnoreCase("false")) { out.value = false; return true; }
+        out.value = false; return false;
     }
 
     public static final class CsLinq {
@@ -404,6 +605,20 @@ public final class CsRuntime {
             }
             return out;
         }
+        public static <T> boolean contains(Iterable<T> src, T item) {
+            for (T x : src) if (Objects.equals(x, item)) return true;
+            return false;
+        }
+        public static <T> Set<T> toHashSet(Iterable<T> src) {
+            return new LinkedHashSet<>(toListRaw(src));
+        }
+        public static <T> List<T> defaultIfEmpty(Iterable<T> src, T fallback) {
+            List<T> l = toListRaw(src);
+            if (!l.isEmpty()) return new ArrayList<>(l);
+            List<T> out = new ArrayList<>(1);
+            out.add(fallback);
+            return out;
+        }
     }
 
     public static final class CsGrouping<K, T> extends ArrayList<T> {
@@ -568,9 +783,21 @@ public final class CsRuntime {
             return new CsTimeSpan(java.time.Duration.between(other.dt, this.dt).toMillis());
         }
         public String toString(String fmt) {
-            String jfmt = fmt.replace("HH", "HH").replace("mm", "mm").replace("ss", "ss").replace("yyyy", "yyyy").replace("MM", "MM").replace("dd", "dd");
+            // Standard ISO/UTC specifiers adapted from twiglet/cs2j DateTimeSupport.java (Apache-2.0)
+            String jfmt;
+            if ("s".equals(fmt)) jfmt = "yyyy-MM-dd'T'HH:mm:ss";
+            else if ("u".equals(fmt)) jfmt = "yyyy-MM-dd HH:mm:ss'Z'";
+            else if ("o".equals(fmt) || "O".equals(fmt)) jfmt = "yyyy-MM-dd'T'HH:mm:ss.SSSSSSS";
+            else jfmt = fmt.replace("tt", "a");
             return dt.format(java.time.format.DateTimeFormatter.ofPattern(jfmt, Locale.ROOT));
         }
+        public String get_DayOfWeek() {
+            String n = dt.getDayOfWeek().name();
+            return n.charAt(0) + n.substring(1).toLowerCase(Locale.ROOT);
+        }
+        public static boolean isLeapYear(int year) { return java.time.Year.isLeap(year); }
+        public static int daysInMonth(int year, int month) { return java.time.YearMonth.of(year, month).lengthOfMonth(); }
+        public static int compare(CsDateTime a, CsDateTime b) { return a.dt.compareTo(b.dt); }
         @Override public String toString() {
             return dt.format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT));
         }
@@ -657,12 +884,42 @@ public final class CsRuntime {
         return list.remove(idx);
     }
 
+    public static <T> void listAddRange(List<T> list, Iterable<T> items) {
+        for (T x : items) list.add(x);
+    }
+
+    public static <T> void setUnionWith(Set<T> set, Iterable<T> other) {
+        for (T x : other) set.add(x);
+    }
+
+    public static <T> void setIntersectWith(Set<T> set, Iterable<T> other) {
+        Set<T> keep = new HashSet<>();
+        for (T x : other) keep.add(x);
+        set.retainAll(keep);
+    }
+
+    public static <T> void setExceptWith(Set<T> set, Iterable<T> other) {
+        for (T x : other) set.remove(x);
+    }
+
     public static int idiv(int a, int b) {
         if (b == 0) throw new CsDivideByZeroException();
+        if (a == Integer.MIN_VALUE && b == -1) throw new CsOverflowException();
         return a / b;
     }
     public static long idiv(long a, long b) {
         if (b == 0L) throw new CsDivideByZeroException();
+        if (a == Long.MIN_VALUE && b == -1L) throw new CsOverflowException();
         return a / b;
+    }
+    public static int irem(int a, int b) {
+        if (b == 0) throw new CsDivideByZeroException();
+        if (a == Integer.MIN_VALUE && b == -1) throw new CsOverflowException();
+        return a % b;
+    }
+    public static long irem(long a, long b) {
+        if (b == 0L) throw new CsDivideByZeroException();
+        if (a == Long.MIN_VALUE && b == -1L) throw new CsOverflowException();
+        return a % b;
     }
 }

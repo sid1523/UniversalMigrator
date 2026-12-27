@@ -43,6 +43,7 @@ packages = [
     "compiler_pipeline.java_python",
     "compiler_pipeline.lir_emit",
     "compiler_pipeline.native",
+    "compiler_pipeline.py_target",
     "compiler_pipeline.routes",
     "compiler_pipeline.rust_c",
     "compiler_pipeline.ts_python",

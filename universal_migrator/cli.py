@@ -32,6 +32,7 @@ _COMMAND_MODULES = {
     'c-rust': 'compiler_pipeline.c_rust.cli',
     'rust-c': 'compiler_pipeline.rust_c.cli',
     'rust-cpp': 'compiler_pipeline.rust_c.cli_cpp',
+    'py-migrate': 'compiler_pipeline.py_target.cli',
     'analyze': 'compiler_pipeline.cli',
     'verify-ir': 'compiler_pipeline.lir_cli',
     'native': 'compiler_pipeline.native.native_cli',

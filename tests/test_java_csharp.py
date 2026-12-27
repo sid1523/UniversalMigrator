@@ -221,6 +221,13 @@ public class GreetingTest {
             'string rep = JavaString.replace(s, "old", "new");\n'
             'string jn = JavaString.join(",", new string[] { "a", "b" });\n'
             'string pad = JavaString.format(java.util.Locale.ROOT, "%05d", 42);\n'
+            'int ab = JavaMath.abs(-12);\n'
+            'double ce = JavaMath.ceil(-2.5);\n'
+            'double fl = JavaMath.floor(2.7);\n'
+            'double sq = JavaMath.sqrt(9.0);\n'
+            'int cm = JavaString.compareTo(s, "abc");\n'
+            'bool ei = JavaString.equalsIgnoreCase(s, "Hello");\n'
+            'string sb = new java.lang.StringBuilder().append("foo").append("-").append("bar").toString();\n'
         )
         # Default proved-only mode must leave bounded patterns untouched.
         self.assertEqual(apply_rewrites(bounded_sample)[0], bounded_sample)
@@ -229,18 +236,34 @@ public class GreetingTest {
         self.assertEqual(b_counts['nonempty_string_replace'], 1)
         self.assertEqual(b_counts['nonnull_string_join'], 1)
         self.assertEqual(b_counts['nonneg_zero_pad_format'], 1)
+        self.assertEqual(b_counts['safe_math_calls'], 4)
+        self.assertEqual(b_counts['j2n_ordinal_string_compare'], 2)
+        self.assertEqual(b_counts['local_stringbuilder_concat'], 1)
         self.assertIn('s.IndexOf("ab", System.StringComparison.Ordinal)', b_out)
         self.assertIn('s.StartsWith("pre", System.StringComparison.Ordinal)', b_out)
         self.assertIn('s.EndsWith("suf", System.StringComparison.Ordinal)', b_out)
         self.assertIn('s.Replace("old", "new")', b_out)
         self.assertIn('string.Join(",", new string[] { "a", "b" })', b_out)
         self.assertIn('(42).ToString("D5", System.Globalization.CultureInfo.InvariantCulture)', b_out)
+        self.assertIn('System.Math.Abs(-12)', b_out)
+        self.assertIn('System.Math.Ceiling(-2.5)', b_out)
+        self.assertIn('System.Math.Floor(2.7)', b_out)
+        self.assertIn('System.Math.Sqrt(9.0)', b_out)
+        self.assertIn('string.CompareOrdinal(s, "abc")', b_out)
+        self.assertIn('string.Equals(s, "Hello", System.StringComparison.OrdinalIgnoreCase)', b_out)
+        self.assertIn('string.Concat("foo", "-", "bar")', b_out)
 
         for unsafe_bounded in (
             'string r = JavaString.replace(s, "", "x");',
             'string p = JavaString.format(java.util.Locale.ROOT, "%05d", -42);',
             'int i = JavaString.indexOf(s, other);',
             'string j = JavaString.join(",", new string[] { "a", other });',
+            'int m = JavaMath.abs(-2147483648);',
+            'long ml = JavaMath.abs(-9223372036854775808L);',
+            'double c0 = JavaMath.ceil(-0.5);',
+            'double sn = JavaMath.sqrt(-1.0);',
+            'bool eu = JavaString.equalsIgnoreCase(s, "straße");',
+            'string sbx = new java.lang.StringBuilder().append("a").append(x).toString();',
         ):
             self.assertEqual(apply_rewrites(unsafe_bounded, include_bounded=True)[0], unsafe_bounded, unsafe_bounded)
 
@@ -297,6 +320,35 @@ public class GreetingTest {
         jvm = subprocess.run([str(home / 'bin' / 'java'), '-cp', str(cls_dir), 'Idiom'], capture_output=True, text=True, check=True, timeout=30)
         cs = subprocess.run([str(exe)], capture_output=True, text=True, check=True, timeout=30)
         self.assertEqual(cs.stdout, jvm.stdout)
+        self.assertEqual(cs.stderr, '')
+
+    def test_long_rem_by_zero_and_idiomatic_bounded(self):
+        src = self.write('LongAndBounded.java', (
+            'public class LongAndBounded {\n'
+            '  static long modLong(long a, long b) { return a % b; }\n'
+            '  public static void main(String[] a) {\n'
+            '    try {\n'
+            '      System.out.println(modLong(10L, 0L));\n'
+            '      System.out.println("NO_THROW");\n'
+            '    } catch (ArithmeticException e) {\n'
+            '      System.out.println("DIV_ZERO");\n'
+            '    }\n'
+            '    System.out.println(Math.abs(-12) + "," + Math.ceil(-2.5) + "," + Math.floor(2.7) + "," + Math.sqrt(9.0));\n'
+            '    System.out.println("abc".compareTo("abd") + "," + "Hello".equalsIgnoreCase("hello"));\n'
+            '    System.out.println(new StringBuilder().append("foo").append("-").append("bar").toString());\n'
+            '  }\n'
+            '}\n'
+        ))
+        out = self.root / 'lb-out'
+        migration = java_csharp.migrate([src], out, main='LongAndBounded', idiomatic=True, idiomatic_bounded=True)
+        self.assertTrue(migration.report['idiomatic_rewrites']['include_bounded'])
+        exe = java_csharp.build(migration)
+        home, _, _ = java_csharp.toolchain()
+        cls_dir = java_csharp._compile_java(home, self.root, [src], (), None, 60, folder='lb-java')
+        jvm = subprocess.run([str(home / 'bin' / 'java'), '-cp', str(cls_dir), 'LongAndBounded'], capture_output=True, text=True, check=True, timeout=30)
+        cs = subprocess.run([str(exe)], capture_output=True, text=True, check=True, timeout=30)
+        self.assertEqual(cs.stdout, jvm.stdout)
+        self.assertIn('DIV_ZERO', cs.stdout)
         self.assertEqual(cs.stderr, '')
 
 

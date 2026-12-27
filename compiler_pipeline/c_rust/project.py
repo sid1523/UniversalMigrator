@@ -60,13 +60,22 @@ _HEADER_MACROS = {
         "INT64_MAX": "9223372036854775807LL", "INT64_MIN": "(-9223372036854775807LL-1)",
         "UINT64_MAX": "18446744073709551615ULL", "SIZE_MAX": "18446744073709551615ULL",
     },
+    "math.h": {
+        "M_PI": "3.14159265358979323846",
+        "M_E": "2.7182818284590452354",
+        "M_SQRT2": "1.41421356237309504880",
+        "M_LN2": "0.69314718055994530942",
+        "M_LN10": "2.30258509299404568402",
+    },
 }
 _RESERVED = {
     "self", "Self", "super", "crate", "_", "c_main",
     "memcpy", "memmove", "memcmp", "memset", "memchr",
-    "strlen", "strnlen", "strcmp", "strncmp", "strchr", "strrchr", "strcpy", "strncpy",
-    "printf", "puts", "putchar", "snprintf",
-    "malloc", "calloc", "free", "abs", "llabs",
+    "strlen", "strnlen", "strcmp", "strncmp", "strchr", "strrchr",
+    "strcpy", "strncpy", "strcat", "strncat", "strstr", "strspn", "strcspn", "strpbrk",
+    "printf", "puts", "putchar", "snprintf", "sprintf",
+    "malloc", "calloc", "realloc", "free", "abs", "llabs",
+    "atoi", "atoll", "atof", "strtol", "strtoll", "strtoul", "strtoull",
 }
 
 
@@ -315,7 +324,8 @@ def table(decl, *, typedefs, structs, enums, enum_names, consts):
 
 _MUTATING_LIBC = {
     "memcpy": (0,), "memmove": (0,), "memset": (0,),
-    "strcpy": (0,), "strncpy": (0,), "snprintf": (0,),
+    "strcpy": (0,), "strncpy": (0,), "strcat": (0,), "strncat": (0,),
+    "snprintf": (0,), "sprintf": (0,),
 }
 
 

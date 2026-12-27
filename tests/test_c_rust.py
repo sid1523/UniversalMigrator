@@ -71,7 +71,7 @@ def test_trust_and_publication_gates(tmp_path):
     ("int f(const char *p){*p=1;return 0;}", "read-only"),
     ("int f(void){return external(42);}", "unsupported call"),
     ("int f(void){again: goto again;}", "forward jump"),
-    ("int f(int n){switch(n){case 1:n++;default:return n;}}", "fallthrough"),
+    ("int f(int n){switch(n){while(n>0){case 1: n--;}}}", "switch"),
     ("#include <unknown.h>\nint f(void){return 1;}", "system header"),
     ("int f(int x){return x;} int f(int x){return 1;}", "duplicate function"),
     ("int f(int); unsigned f(int x){return 1;}", "incompatible declaration"),
@@ -427,3 +427,138 @@ def test_pinned_smaz_93_vectors(tmp_path):
     assert report["status"] == "tested-only"
     assert validate_against_schema(report, "c-rust-v1") == []
     assert "#![forbid(unsafe_code)]" in (tmp_path / "smaz-crate/src/lib.rs").read_text()
+
+
+@LIVE
+def test_c2rust_builtins_and_overflow_safe_rust(tmp_path):
+    path = source(tmp_path, r'''#include <stdint.h>
+#include <stdio.h>
+int main(void) {
+    unsigned int x = 0x00F01000u;
+    int ov_out = 0;
+    int ov1 = __builtin_add_overflow(2000000000, 2000000000, &ov_out);
+    int sub_out = 0;
+    int ov2 = __builtin_sub_overflow(10, 3, &sub_out);
+    int mul_out = 0;
+    int ov3 = __builtin_mul_overflow(100000, 100000, &mul_out);
+    printf("%d %d %d %d %d %u %llu\n",
+           __builtin_clz(x), __builtin_ctz(x), __builtin_popcount(x),
+           __builtin_ffs(0), __builtin_ffs(8),
+           __builtin_bswap32(0x12345678u),
+           (unsigned long long)__builtin_bswap64(0x0102030405060708ULL));
+    printf("%d %d %d %d %d %d\n",
+           ov1, ov2, sub_out, ov3,
+           __builtin_expect(42, 42),
+           __builtin_signbit(-0.0));
+    return 0;
+}''', "builtins.c")
+    out = tmp_path / "out"
+    rep = migrate(path, out, compare=True, trusted=True)
+    assert rep["status"] == "tested-only"
+    assert rep["comparison"]["exit"] == 0
+    assert "#![forbid(unsafe_code)]" in (out / "src/main.rs").read_text()
+
+
+@LIVE
+def test_structured_switch_fallthrough_and_conditional_break(tmp_path):
+    path = source(tmp_path, r'''#include <stdio.h>
+int tail_hash(int len) {
+    int h = 0;
+    switch (len) {
+        case 3: h += 100;
+        case 2: h += 10;
+        case 1: h += 1;
+            break;
+        default: h = -1;
+            break;
+    }
+    return h;
+}
+int cond_break_and_default_first(int x, int flag) {
+    int r = 0;
+    switch (x) {
+        default: r += 1000; break;
+        case 1:
+            r += 1;
+            if (flag) break;
+            r += 2;
+        case 2:
+            r += 4;
+            break;
+    }
+    return r;
+}
+int switch_in_loop(int n) {
+    int total = 0;
+    for (int i = 0; i < n; i++) {
+        switch (i) {
+            case 2: continue;
+            case 4: break;
+            default: total += i;
+        }
+        total += 100;
+    }
+    return total;
+}
+int main(void) {
+    printf("%d %d %d %d\n", tail_hash(3), tail_hash(2), tail_hash(1), tail_hash(9));
+    printf("%d %d %d %d\n",
+           cond_break_and_default_first(1, 1),
+           cond_break_and_default_first(1, 0),
+           cond_break_and_default_first(2, 0),
+           cond_break_and_default_first(9, 0));
+    printf("%d\n", switch_in_loop(6));
+    return 0;
+}''', "switches.c")
+    out = tmp_path / "out"
+    rep = migrate(path, out, compare=True, trusted=True)
+    assert rep["status"] == "tested-only"
+    assert rep["comparison"]["exit"] == 0
+    assert "#![forbid(unsafe_code)]" in (out / "src/main.rs").read_text()
+
+
+@LIVE
+def test_expanded_libc_string_stdlib_math_and_probe(tmp_path):
+    path = source(tmp_path, r'''#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int main(void) {
+    char buf[64];
+    strcpy(buf, "hi");
+    strcat(buf, "-");
+    strncat(buf, "world!!", 5);
+    puts(buf);
+    const char *hit = strstr(buf, "wor");
+    printf("%d %llu %llu %c\n",
+           hit != NULL ? (int)(hit - buf) : -1,
+           (unsigned long long)strspn("123abc", "0123456789"),
+           (unsigned long long)strcspn("abc9xy", "0123456789"),
+           *strpbrk("abc9xy", "0123456789"));
+    printf("%d %lld %ld %llu\n",
+           atoi("  -42x"), atoll("123456"), strtol("0x1a", NULL, 0),
+           (unsigned long long)strtoul("255", NULL, 10));
+    int *arr = (int *)calloc(2, sizeof(int));
+    arr[0] = 7;
+    arr[1] = 8;
+    arr = (int *)realloc(arr, 4 * sizeof(int));
+    arr[2] = 9;
+    printf("%d %d %d %d\n", arr[0], arr[1], arr[2], arr[3]);
+    free(arr);
+    printf("%.3f %.3f %.3f %.3f %.3f\n",
+           fmod(7.5, 2.0), hypot(3.0, 4.0), atan2(0.0, 1.0), copysign(2.0, -5.0), cbrt(27.0));
+    char out_s[32];
+    int wn = sprintf(out_s, "%s:%d", "ok", 99);
+    printf("%d %s\n", wn, out_s);
+    return 0;
+}''', "libc_ext.c")
+    out = tmp_path / "out"
+    rep = migrate(path, out, compare=True, trusted=True)
+    assert rep["status"] == "tested-only"
+    assert rep["comparison"]["exit"] == 0
+
+    probe = ROOT / "validation/probes/cases/c_float.c"
+    p_out = tmp_path / "probe_out"
+    p_rep = migrate(probe, p_out, compare=True, trusted=True)
+    assert p_rep["status"] == "tested-only"
+    assert p_rep["comparison"]["exit"] == 0
