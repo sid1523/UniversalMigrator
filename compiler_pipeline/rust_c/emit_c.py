@@ -1,18 +1,20 @@
 """Direct ISO C11 emitter for `umig rust-c`."""
 from __future__ import annotations
 
-import re
 
+from .emit_common import (
+    _BIT_METHODS,
+    _FMT_RE,
+    _KNOWN_UNMAPPED_STD,
+    Emitter,
+    _escape_str,
+    _is_c_enum,
+)
 from .parser import Block, EnumDef, Expr, FnDef, Pattern, StructDef
 from .types import (
     INT_TYPES,
     TY_BOOL,
-    TY_CHAR,
-    TY_F32,
-    TY_F64,
-    TY_I32,
     TY_I64,
-    TY_STR,
     TY_STRING,
     TY_U32,
     TY_UNIT,
@@ -48,12 +50,6 @@ _C_KEYWORDS = frozenset({
     "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "_Bool",
     "main_rs",
 })
-_FMT_RE = re.compile(r"\{\{|\}\}|\{([^}:]*)(?::([^}]*))?\}")
-_BIT_METHODS = frozenset({
-    "leading_zeros", "trailing_zeros", "count_ones", "count_zeros",
-    "leading_ones", "trailing_ones", "rotate_left", "rotate_right",
-    "swap_bytes", "reverse_bits",
-})
 _WRAPPING_METHODS = frozenset({
     "wrapping_add", "wrapping_sub", "wrapping_mul", "wrapping_neg",
     "wrapping_shl", "wrapping_shr", "wrapping_pow",
@@ -65,40 +61,6 @@ _SATURATING_METHODS = frozenset({
 _CHECKED_METHODS = frozenset({
     "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem",
 })
-_KNOWN_UNMAPPED_STD = (
-    "std::fs::", "std::io::", "std::env::", "std::net::", "std::thread::",
-    "std::process::", "std::sync::", "std::time::", "std::path::",
-)
-
-
-def _escape_c_str(s: str) -> str:
-    out = ['"']
-    for ch in s:
-        o = ord(ch)
-        if ch == "\\":
-            out.append("\\\\")
-        elif ch == '"':
-            out.append('\\"')
-        elif ch == "\n":
-            out.append("\\n")
-        elif ch == "\r":
-            out.append("\\r")
-        elif ch == "\t":
-            out.append("\\t")
-        elif ch == "\0":
-            out.append("\\0")
-        elif 32 <= o < 127:
-            out.append(ch)
-        else:
-            for b in ch.encode("utf-8"):
-                out.append(f"\\x{b:02x}")
-    out.append('"')
-    return "".join(out)
-
-
-def _safe_ident(name: str) -> str:
-    clean = name.replace("::", "__")
-    return f"rs_{clean}" if clean in _C_KEYWORDS else clean
 
 
 def _fmt_c_int(val: int, ty: Ty) -> str:
@@ -130,61 +92,15 @@ def _fmt_c_int(val: int, ty: Ty) -> str:
     return str(val)
 
 
-def _is_c_enum(edef: EnumDef) -> bool:
-    return all(v.kind == "unit" for v in edef.variants)
+class CEmitter(Emitter):
+    KEYWORDS = _C_KEYWORDS
+    CHECKED = _CHECKED_METHODS
+    FLOAT_METHODS = frozenset(("floor", "ceil", "round", "sqrt", "trunc", "fract", "recip", "hypot", "atan2", "log2", "log10", "ln", "exp", "sin", "cos", "tan", "powf", "powi", "to_radians", "to_degrees"))
+    NONE_OF = TY_I64
 
-
-class CEmitter:
     def __init__(self, prog: Program):
-        self.prog = prog
-        self._scopes: list[dict[str, tuple[str, Ty]]] = []
-        self._used_names: set[str] = set()
-        self._tmp_id = 0
-        self._cur_fn_ret: Ty = TY_UNIT
-        self._cur_self_ty: str | None = None
-        self._cur_self_is_ptr: bool = False
-        self._fn_sigs: dict[str, tuple[list[Ty], Ty]] = {}
-        self._build_sigs()
-
-    def _build_sigs(self) -> None:
-        for fname, fn in self.prog.functions.items():
-            self._fn_sigs[fname] = (
-                [self.prog.resolve_ty(p.ty) for p in fn.params],
-                self.prog.resolve_ty(fn.ret_ty) if fn.ret_ty else TY_UNIT,
-            )
-        for (tname, mname), fn in self.prog.methods.items():
-            self._fn_sigs[f"{tname}::{mname}"] = (
-                [self.prog.resolve_ty(p.ty) for p in fn.params if not p.is_self],
-                self.prog.resolve_ty(fn.ret_ty) if fn.ret_ty else TY_UNIT,
-            )
-
-    def _fresh_tmp(self, prefix: str = "_t") -> str:
-        self._tmp_id += 1
-        return f"{prefix}_{self._tmp_id}"
-
-    def _push_scope(self) -> None:
-        self._scopes.append({})
-
-    def _pop_scope(self) -> None:
-        self._scopes.pop()
-
-    def _bind(self, rs_name: str, ty: Ty) -> str:
-        base = _safe_ident(rs_name)
-        name = base
-        if name in self._used_names:
-            k = 1
-            while f"{base}__{k}" in self._used_names:
-                k += 1
-            name = f"{base}__{k}"
-        self._used_names.add(name)
-        self._scopes[-1][rs_name] = (name, ty)
-        return name
-
-    def _lookup(self, rs_name: str) -> tuple[str, Ty] | None:
-        for sc in reversed(self._scopes):
-            if rs_name in sc:
-                return sc[rs_name]
-        return None
+        super().__init__(prog)
+        self._cur_self_is_ptr = False
 
     def _c_ty(self, ty: Ty) -> str:
         if ty.kind in _C_INT_MAP:
@@ -213,196 +129,17 @@ class CEmitter:
                 return "UmigMapI64Str"
             return "UmigMapI64I64"
         if ty.kind in ("struct", "enum"):
-            return _safe_ident(ty.name)
+            return self._ident(ty.name)
         return "int64_t"
 
-    # ---- Type inference ----
-    def _infer(self, e: Expr) -> Ty:
-        k, d = e.kind, e.data
-        if k == "int":
-            suf = d.get("suffix") or ""
-            if suf in INT_TYPES:
-                return Ty(suf)
-            v = int(d["value"])
-            return TY_I64 if (v > 2147483647 or v < -2147483648) else TY_I32
-        if k == "float":
-            return TY_F32 if d.get("suffix") == "f32" else TY_F64
-        if k == "bool":
-            return TY_BOOL
-        if k == "char":
-            return TY_CHAR
-        if k in ("str", "bytes"):
-            return TY_STR
-        if k == "unit":
-            return TY_UNIT
-        if k == "path":
-            nm = d["name"]
-            if nm == "None":
-                return Ty("option", args=(TY_I64,))
-            found = self._lookup(nm) or self._lookup(nm.split("::")[-1])
-            if found:
-                return found[1]
-            if "::" in nm and nm.split("::")[0] in self.prog.enums:
-                return Ty("enum", name=nm.split("::")[0])
-            for c in self.prog.consts:
-                if c.name == nm or c.name == nm.split("::")[-1]:
-                    return self.prog.resolve_ty(c.ty)
-            if "::" in nm:
-                if "f64::" in nm:
-                    return TY_F64
-                if "f32::" in nm:
-                    return TY_F32
-                parts = nm.split("::")
-                if parts[-1] in ("MIN", "MAX") and parts[-2] in INT_TYPES:
-                    return Ty(parts[-2])
-            return TY_UNKNOWN
-        if k in ("ref", "deref"):
-            return self._infer(d["expr"])
-        if k == "cast":
-            return self.prog.resolve_ty(d["ty"])
-        if k == "unop":
-            t = self._infer(d["expr"])
-            return TY_BOOL if (d["op"] == "!" and t.kind == "bool") else t
-        if k == "binop":
-            if d["op"] in ("==", "!=", "<", "<=", ">", ">=", "&&", "||"):
-                return TY_BOOL
-            lt, rt = self._infer(d["lhs"]), self._infer(d["rhs"])
-            if lt.is_int() or lt.is_float():
-                return lt
-            if rt.is_int() or rt.is_float():
-                return rt
-            return TY_I32
-        if k == "field":
-            ot = self._infer(d["obj"])
-            if ot.kind == "struct" and ot.name in self.prog.structs:
-                for f in self.prog.structs[ot.name].fields:
-                    if f.name == d["name"]:
-                        return self.prog.resolve_ty(f.ty)
-            return TY_UNKNOWN
-        if k == "array_repeat":
-            return Ty("vec", args=(self._infer(d["value"]),))
-        if k == "array":
-            return Ty("vec", args=(self._infer(d["elems"][0]) if d["elems"] else TY_I64,))
-        if k == "index":
-            ot = self._infer(d["obj"])
-            if ot.kind == "vec" and ot.args:
-                return ot.args[0]
-            if ot.kind == "map" and len(ot.args) > 1:
-                return ot.args[1]
-            return TY_UNKNOWN
-        if k == "struct_lit":
-            nm = d["name"].split("::")[-1]
-            if nm in self.prog.structs:
-                return Ty("struct", name=nm)
-            if "::" in d["name"] and d["name"].split("::")[0] in self.prog.enums:
-                return Ty("enum", name=d["name"].split("::")[0])
-            return TY_UNKNOWN
-        if k == "macro":
-            mn = d["name"]
-            if mn == "format":
-                return TY_STRING
-            if mn == "matches":
-                return TY_BOOL
-            if mn == "vec":
-                return Ty("vec", args=(self._infer(d["args"][0]) if d["args"] else TY_I64,))
-            if mn == "vec_repeat":
-                return Ty("vec", args=(self._infer(d["args"][0]),))
-            return TY_UNIT
-        if k == "call":
-            c = d["callee"]
-            if c.kind == "path":
-                nm = c.data["name"]
-                if nm == "Some":
-                    return Ty("option", args=(self._infer(d["args"][0]) if d["args"] else TY_I64,))
-                if nm == "Ok":
-                    return Ty("result", args=(self._infer(d["args"][0]) if d["args"] else TY_I64, TY_STRING))
-                if nm == "Err":
-                    return Ty("result", args=(TY_I64, self._infer(d["args"][0]) if d["args"] else TY_STRING))
-                if nm in ("String::from", "String::new"):
-                    return TY_STRING
-                if nm == "Vec::new":
-                    return Ty("vec", args=(TY_I64,))
-                if nm in ("HashMap::new", "BTreeMap::new", "std::collections::HashMap::new", "std::collections::BTreeMap::new"):
-                    return Ty("map", args=(TY_STRING, TY_I64))
-                if nm in self._fn_sigs:
-                    return self._fn_sigs[nm][1]
-                short = nm.split("::")[-1]
-                if short in self._fn_sigs:
-                    return self._fn_sigs[short][1]
-                if "::" in nm:
-                    head, tail = nm.split("::")[-2], nm.split("::")[-1]
-                    if head == "Self" and self._cur_self_ty:
-                        head = self._cur_self_ty
-                    if tail in ("from_le_bytes", "from_be_bytes") and head in INT_TYPES:
-                        return Ty(head)
-                    if tail == "from_bits" and head in ("f32", "f64"):
-                        return Ty(head)
-                    if head in self.prog.enums:
-                        return Ty("enum", name=head)
-                    if f"{head}::{tail}" in self._fn_sigs:
-                        return self._fn_sigs[f"{head}::{tail}"][1]
-            return TY_UNKNOWN
-        if k == "method":
-            ot = self._infer(d["obj"])
-            mn = d["name"]
-            if mn in _BIT_METHODS or mn == "ilog2":
-                return TY_U32 if mn in ("leading_zeros", "trailing_zeros", "count_ones", "count_zeros", "leading_ones", "trailing_ones", "ilog2") else ot
-            if mn in _WRAPPING_METHODS or mn in _SATURATING_METHODS or mn in ("abs", "min", "max", "clamp", "pow", "div_euclid", "rem_euclid", "signum", "next_power_of_two", "to_le", "to_be", "from_le", "from_be"):
-                return ot
-            if mn in _CHECKED_METHODS:
-                return Ty("option", args=(ot,))
-            if mn == "abs_diff":
-                umap = {"i8": "u8", "i16": "u16", "i32": "u32", "i64": "u64", "isize": "usize"}
-                return Ty(umap.get(ot.kind, ot.kind))
-            if mn in ("to_le_bytes", "to_be_bytes"):
-                return Ty("vec", args=(Ty("u8"),))
-            if mn == "to_bits":
-                return TY_U32 if ot.kind == "f32" else Ty("u64")
-            if mn in ("len",):
-                return TY_USIZE
-            if mn in ("is_empty", "is_some", "is_none", "is_ok", "is_err", "contains", "contains_key", "starts_with", "ends_with", "is_power_of_two", "is_nan", "is_infinite", "is_finite", "is_sign_positive", "is_sign_negative"):
-                return TY_BOOL
-            if mn in ("to_string", "to_uppercase", "to_lowercase", "trim", "trim_start", "trim_end", "replace", "repeat", "join"):
-                return TY_STRING
-            if mn in ("strip_prefix", "strip_suffix"):
-                return Ty("option", args=(TY_STRING,))
-            if mn == "find":
-                return Ty("option", args=(TY_USIZE,))
-            if mn == "split":
-                return Ty("vec", args=(TY_STRING,))
-            if mn == "collect":
-                return ot if ot.kind == "vec" else Ty("vec", args=(TY_STRING,))
-            if mn in ("pop",) and ot.kind == "vec" and ot.args:
-                return Ty("option", args=(ot.args[0],))
-            if mn in ("unwrap", "unwrap_or", "expect") and ot.kind in ("option", "result") and ot.args:
-                return ot.args[0]
-            if mn in ("copied", "cloned"):
-                return ot
-            if mn == "parse":
-                targs = d.get("targs") or []
-                dst = self.prog.resolve_ty(targs[0]) if targs else TY_I64
-                return Ty("result", args=(dst, TY_STRING))
-            if mn == "get" and ot.kind == "map" and len(ot.args) > 1:
-                return Ty("option", args=(ot.args[1],))
-            if mn in ("floor", "ceil", "round", "sqrt", "trunc", "fract", "recip", "hypot", "atan2", "log2", "log10", "ln", "exp", "sin", "cos", "tan", "powf", "powi", "to_radians", "to_degrees") and ot.is_float():
-                return ot
-            if ot.kind in ("struct", "enum") and f"{ot.name}::{mn}" in self._fn_sigs:
-                return self._fn_sigs[f"{ot.name}::{mn}"][1]
-            return TY_UNKNOWN
-        if k == "try":
-            it = self._infer(d["expr"])
-            return it.args[0] if (it.kind in ("option", "result") and it.args) else it
-        if k == "block":
-            return self._infer(d["block"].tail) if d["block"].tail else TY_UNIT
-        if k == "if":
-            return self._infer(d["then"].tail) if d["then"].tail else TY_UNIT
-        if k == "match":
-            for arm in d["arms"]:
-                t = self._infer(arm.body)
-                if t.kind not in ("never", "unknown"):
-                    return t
-            return TY_UNIT
-        return TY_UNKNOWN
+    def _infer_method(self, ot: Ty, mn: str, d: dict) -> Ty:
+        if mn == "split":
+            return Ty("vec", args=(TY_STRING,))
+        if mn == "collect":
+            return ot if ot.kind == "vec" else Ty("vec", args=(TY_STRING,))
+        if mn in ("unwrap", "unwrap_or", "expect") and ot.kind in ("option", "result") and ot.args:
+            return ot.args[0]
+        return super()._infer_method(ot, mn, d)
 
     # ---- Top-level emission ----
     def emit(self) -> tuple[str, str]:
@@ -429,7 +166,7 @@ class CEmitter:
             if c.value.kind in ("int", "float", "bool", "char"):
                 pre: list[str] = []
                 val = self._emit_expr(c.value, self.prog.resolve_ty(c.ty), pre)
-                hdr.append(f"static const {cty} {_safe_ident(c.name)} = {val};")
+                hdr.append(f"static const {cty} {self._ident(c.name)} = {val};")
         if self.prog.consts:
             hdr.append("")
 
@@ -461,47 +198,47 @@ class CEmitter:
         return "\n".join(hdr), "\n".join(src)
 
     def _emit_struct_def(self, sdef: StructDef) -> list[str]:
-        nm = _safe_ident(sdef.name)
+        nm = self._ident(sdef.name)
         lines = [f"typedef struct {nm} {{"]
         if not sdef.fields:
             lines.append("    uint8_t _unit;")
         for f in sdef.fields:
-            lines.append(f"    {self._c_ty(self.prog.resolve_ty(f.ty))} {_safe_ident(f.name)};")
+            lines.append(f"    {self._c_ty(self.prog.resolve_ty(f.ty))} {self._ident(f.name)};")
         lines.append(f"}} {nm};")
         lines.append("")
         return lines
 
     def _emit_enum_def(self, edef: EnumDef) -> list[str]:
-        nm = _safe_ident(edef.name)
+        nm = self._ident(edef.name)
         if _is_c_enum(edef):
             lines = [f"typedef enum {nm} {{"]
             nxt = 0
             for v in edef.variants:
                 if v.discriminant is not None and v.discriminant.kind == "int":
                     nxt = int(v.discriminant.data["value"])
-                lines.append(f"    {nm}__{_safe_ident(v.name)} = {nxt},")
+                lines.append(f"    {nm}__{self._ident(v.name)} = {nxt},")
                 nxt += 1
             lines.append(f"}} {nm};")
             lines.append("")
             return lines
         lines = [f"typedef enum {nm}Tag {{"]
         for i, v in enumerate(edef.variants):
-            lines.append(f"    {nm}Tag__{_safe_ident(v.name)} = {i},")
+            lines.append(f"    {nm}Tag__{self._ident(v.name)} = {i},")
         lines.append(f"}} {nm}Tag;")
         lines.append(f"typedef struct {nm} {{")
         lines.append(f"    {nm}Tag tag;")
         for v in edef.variants:
-            vn = _safe_ident(v.name)
+            vn = self._ident(v.name)
             if v.kind == "tuple":
                 for i, tt in enumerate(v.tuple_types):
                     lines.append(f"    {self._c_ty(self.prog.resolve_ty(tt))} {vn}_{i};")
             elif v.kind == "struct":
                 for sf in v.struct_fields:
-                    lines.append(f"    {self._c_ty(self.prog.resolve_ty(sf.ty))} {vn}_{_safe_ident(sf.name)};")
+                    lines.append(f"    {self._c_ty(self.prog.resolve_ty(sf.ty))} {vn}_{self._ident(sf.name)};")
         lines.append(f"}} {nm};")
         # Constructor helpers
         for v in edef.variants:
-            vn = _safe_ident(v.name)
+            vn = self._ident(v.name)
             if v.kind == "unit":
                 lines.append(f"static inline {nm} {nm}__make_{vn}(void) {{ {nm} r; memset(&r, 0, sizeof(r)); r.tag = {nm}Tag__{vn}; return r; }}")
             elif v.kind == "tuple":
@@ -509,26 +246,26 @@ class CEmitter:
                 assigns = "; ".join(f"r.{vn}_{i} = p{i}" for i in range(len(v.tuple_types)))
                 lines.append(f"static inline {nm} {nm}__make_{vn}({', '.join(args)}) {{ {nm} r; memset(&r, 0, sizeof(r)); r.tag = {nm}Tag__{vn}; {assigns}; return r; }}")
             elif v.kind == "struct":
-                args = [f"{self._c_ty(self.prog.resolve_ty(sf.ty))} {_safe_ident(sf.name)}" for sf in v.struct_fields]
-                assigns = "; ".join(f"r.{vn}_{_safe_ident(sf.name)} = {_safe_ident(sf.name)}" for sf in v.struct_fields)
+                args = [f"{self._c_ty(self.prog.resolve_ty(sf.ty))} {self._ident(sf.name)}" for sf in v.struct_fields]
+                assigns = "; ".join(f"r.{vn}_{self._ident(sf.name)} = {self._ident(sf.name)}" for sf in v.struct_fields)
                 lines.append(f"static inline {nm} {nm}__make_{vn}({', '.join(args)}) {{ {nm} r; memset(&r, 0, sizeof(r)); r.tag = {nm}Tag__{vn}; {assigns}; return r; }}")
         lines.append("")
         return lines
 
     def _emit_fn_sig(self, fn: FnDef) -> str:
         rty = self.prog.resolve_ty(fn.ret_ty) if fn.ret_ty else TY_UNIT
-        params = [f"{self._c_ty(self.prog.resolve_ty(p.ty))} {_safe_ident(p.pattern.name or 'arg')}" for p in fn.params]
-        return f"{self._c_ty(rty)} {_safe_ident(fn.name)}({', '.join(params) or 'void'})"
+        params = [f"{self._c_ty(self.prog.resolve_ty(p.ty))} {self._ident(p.pattern.name or 'arg')}" for p in fn.params]
+        return f"{self._c_ty(rty)} {self._ident(fn.name)}({', '.join(params) or 'void'})"
 
     def _emit_method_sig(self, tname: str, fn: FnDef) -> str:
         rty = self.prog.resolve_ty(fn.ret_ty) if fn.ret_ty else TY_UNIT
         params: list[str] = []
         for p in fn.params:
             if p.is_self:
-                params.append(f"{_safe_ident(tname)}* self_arg" if p.self_mut else f"{_safe_ident(tname)} self_arg")
+                params.append(f"{self._ident(tname)}* self_arg" if p.self_mut else f"{self._ident(tname)} self_arg")
             else:
-                params.append(f"{self._c_ty(self.prog.resolve_ty(p.ty))} {_safe_ident(p.pattern.name or 'arg')}")
-        return f"{self._c_ty(rty)} {_safe_ident(tname)}__M__{_safe_ident(fn.name)}({', '.join(params) or 'void'})"
+                params.append(f"{self._c_ty(self.prog.resolve_ty(p.ty))} {self._ident(p.pattern.name or 'arg')}")
+        return f"{self._c_ty(rty)} {self._ident(tname)}__M__{self._ident(fn.name)}({', '.join(params) or 'void'})"
 
     def _emit_fn_def(self, fn: FnDef) -> list[str]:
         self._used_names = set()
@@ -546,7 +283,7 @@ class CEmitter:
                 pty = self.prog.resolve_ty(p.ty)
                 pn = self._bind(p.pattern.name or "arg", pty)
                 pstrs.append(f"{self._c_ty(pty)} {pn}")
-            hdr = f"{self._c_ty(rty)} {_safe_ident(fn.name)}({', '.join(pstrs) or 'void'})"
+            hdr = f"{self._c_ty(rty)} {self._ident(fn.name)}({', '.join(pstrs) or 'void'})"
         lines = [f"{hdr} {{"]
         assert fn.body is not None
         self._emit_block(fn.body, lines, "    ", return_tail=not is_main and rty.kind not in ("unit", "never"))
@@ -568,12 +305,12 @@ class CEmitter:
         for p in fn.params:
             if p.is_self:
                 sn = self._bind("self", self_ty)
-                pstrs.append(f"{_safe_ident(tname)}* {sn}" if p.self_mut else f"{_safe_ident(tname)} {sn}")
+                pstrs.append(f"{self._ident(tname)}* {sn}" if p.self_mut else f"{self._ident(tname)} {sn}")
             else:
                 pty = self.prog.resolve_ty(p.ty)
                 pn = self._bind(p.pattern.name or "arg", pty)
                 pstrs.append(f"{self._c_ty(pty)} {pn}")
-        hdr = f"{self._c_ty(rty)} {_safe_ident(tname)}__M__{_safe_ident(fn.name)}({', '.join(pstrs) or 'void'})"
+        hdr = f"{self._c_ty(rty)} {self._ident(tname)}__M__{self._ident(fn.name)}({', '.join(pstrs) or 'void'})"
         lines = [f"{hdr} {{"]
         assert fn.body is not None
         self._emit_block(fn.body, lines, "    ", return_tail=rty.kind not in ("unit", "never"))
@@ -1002,8 +739,8 @@ class CEmitter:
                 for v in edef.variants:
                     if v.name == pat.name and v.kind == "unit":
                         if _is_c_enum(edef):
-                            return f"({scrut} == {_safe_ident(sty.name)}__{_safe_ident(v.name)})", binds
-                        return f"({scrut}.tag == {_safe_ident(sty.name)}Tag__{_safe_ident(v.name)})", binds
+                            return f"({scrut} == {self._ident(sty.name)}__{self._ident(v.name)})", binds
+                        return f"({scrut}.tag == {self._ident(sty.name)}Tag__{self._ident(v.name)})", binds
             binds.append((pat.name, scrut, sty))
             return "true", binds
         if pat.kind == "lit":
@@ -1011,7 +748,7 @@ class CEmitter:
             if isinstance(v, bool):
                 return f"({scrut} == {'true' if v else 'false'})", binds
             if isinstance(v, str):
-                return f"umig_str_eq({scrut}, umig_str_new({_escape_c_str(v)}))", binds
+                return f"umig_str_eq({scrut}, umig_str_new({_escape_str(v)}))", binds
             return f"({scrut} == {v})", binds
         if pat.kind == "range":
             op = "<=" if pat.inclusive else "<"
@@ -1055,13 +792,13 @@ class CEmitter:
             if en in self.prog.enums:
                 edef = self.prog.enums[en]
                 if _is_c_enum(edef):
-                    return f"({scrut} == {_safe_ident(en)}__{_safe_ident(short)})", binds
+                    return f"({scrut} == {self._ident(en)}__{self._ident(short)})", binds
                 vdef = next((v for v in edef.variants if v.name == short), None)
-                conds = [f"({scrut}.tag == {_safe_ident(en)}Tag__{_safe_ident(short)})"]
+                conds = [f"({scrut}.tag == {self._ident(en)}Tag__{self._ident(short)})"]
                 if vdef and vdef.kind == "tuple":
                     for i, sub in enumerate(pat.sub):
                         ft = self.prog.resolve_ty(vdef.tuple_types[i]) if i < len(vdef.tuple_types) else TY_I64
-                        sc, sb = self._emit_pat(sub, f"{scrut}.{_safe_ident(short)}_{i}", ft)
+                        sc, sb = self._emit_pat(sub, f"{scrut}.{self._ident(short)}_{i}", ft)
                         conds.append(sc)
                         binds.extend(sb)
                 return f"({' && '.join(conds)})", binds
@@ -1070,14 +807,14 @@ class CEmitter:
             if "::" in pat.name and pat.name.split("::")[0] in self.prog.enums:
                 en = pat.name.split("::")[0]
                 vdef = next((v for v in self.prog.enums[en].variants if v.name == short), None)
-                conds = [f"({scrut}.tag == {_safe_ident(en)}Tag__{_safe_ident(short)})"]
+                conds = [f"({scrut}.tag == {self._ident(en)}Tag__{self._ident(short)})"]
                 for fn, fp in pat.fields:
                     ft = TY_I64
                     if vdef:
                         for sf in vdef.struct_fields:
                             if sf.name == fn:
                                 ft = self.prog.resolve_ty(sf.ty)
-                    sc, sb = self._emit_pat(fp, f"{scrut}.{_safe_ident(short)}_{_safe_ident(fn)}", ft)
+                    sc, sb = self._emit_pat(fp, f"{scrut}.{self._ident(short)}_{self._ident(fn)}", ft)
                     conds.append(sc)
                     binds.extend(sb)
                 return f"({' && '.join(conds)})", binds
@@ -1088,7 +825,7 @@ class CEmitter:
                     for sf in self.prog.structs[short].fields:
                         if sf.name == fn:
                             ft = self.prog.resolve_ty(sf.ty)
-                sc, sb = self._emit_pat(fp, f"{scrut}.{_safe_ident(fn)}", ft)
+                sc, sb = self._emit_pat(fp, f"{scrut}.{self._ident(fn)}", ft)
                 conds.append(sc)
                 binds.extend(sb)
             return f"({' && '.join(conds) or 'true'})", binds
@@ -1115,7 +852,7 @@ class CEmitter:
             code = cv if isinstance(cv, int) else ord(cv)
             return f"((uint32_t){code}u)"
         if k == "str":
-            return f"umig_str_new({_escape_c_str(d['value'])})"
+            return f"umig_str_new({_escape_str(d['value'])})"
         if k == "bytes":
             tmp = self._fresh_tmp("_bytes")
             pre.append(f"UmigVecU8 {tmp} = UmigVecU8_new();")
@@ -1137,8 +874,8 @@ class CEmitter:
                 if en in self.prog.enums:
                     edef = self.prog.enums[en]
                     if _is_c_enum(edef):
-                        return f"{_safe_ident(en)}__{_safe_ident(vn)}"
-                    return f"{_safe_ident(en)}__make_{_safe_ident(vn)}()"
+                        return f"{self._ident(en)}__{self._ident(vn)}"
+                    return f"{self._ident(en)}__make_{self._ident(vn)}()"
                 if nm.endswith("i8::MAX"):
                     return "INT8_MAX"
                 if nm.endswith("i8::MIN"):
@@ -1179,7 +916,7 @@ class CEmitter:
                     return "(-INFINITY)"
                 if nm in ("std::f64::NAN", "f64::NAN", "std::f32::NAN", "f32::NAN"):
                     return "NAN"
-            return _safe_ident(nm.split("::")[-1])
+            return self._ident(nm.split("::")[-1])
         if k in ("ref", "deref"):
             return self._emit_expr(d["expr"], expected, pre)
         if k == "cast":
@@ -1248,8 +985,8 @@ class CEmitter:
         if k == "field":
             obj_e = d["obj"]
             if obj_e.kind == "path" and obj_e.data["name"] == "self" and self._cur_self_is_ptr:
-                return f"{self._emit_expr(obj_e, None, pre)}->{_safe_ident(d['name'])}"
-            return f"{self._emit_expr(obj_e, None, pre)}.{_safe_ident(d['name'])}"
+                return f"{self._emit_expr(obj_e, None, pre)}->{self._ident(d['name'])}"
+            return f"{self._emit_expr(obj_e, None, pre)}.{self._ident(d['name'])}"
         if k == "tuple_field":
             return f"{self._emit_expr(d['obj'], None, pre)}._{d['index']}"
         if k == "index":
@@ -1316,16 +1053,16 @@ class CEmitter:
             if vdef:
                 fmap = dict(d["fields"])
                 args = [self._emit_expr(fmap[sf.name], self.prog.resolve_ty(sf.ty), pre) for sf in vdef.struct_fields]
-                return f"{_safe_ident(en)}__make_{_safe_ident(short)}({', '.join(args)})"
+                return f"{self._ident(en)}__make_{self._ident(short)}({', '.join(args)})"
         sdef = self.prog.structs.get(short)
         tmp = self._fresh_tmp("_st")
         if d["base"]:
-            pre.append(f"{_safe_ident(short)} {tmp} = {self._emit_expr(d['base'], None, pre)};")
+            pre.append(f"{self._ident(short)} {tmp} = {self._emit_expr(d['base'], None, pre)};")
         else:
-            pre.append(f"{_safe_ident(short)} {tmp}; memset(&{tmp}, 0, sizeof({tmp}));")
+            pre.append(f"{self._ident(short)} {tmp}; memset(&{tmp}, 0, sizeof({tmp}));")
         for fn, fv in d["fields"]:
             fty = next((self.prog.resolve_ty(sf.ty) for sf in sdef.fields if sf.name == fn), None) if sdef else None
-            pre.append(f"{tmp}.{_safe_ident(fn)} = {self._emit_expr(fv, fty, pre)};")
+            pre.append(f"{tmp}.{self._ident(fn)} = {self._emit_expr(fv, fty, pre)};")
         return tmp
 
     def _emit_call(self, d: dict, expected: Ty | None, pre: list[str]) -> str:
@@ -1335,7 +1072,7 @@ class CEmitter:
             nm = c.data["name"]
             if any(nm.startswith(p) for p in _KNOWN_UNMAPPED_STD):
                 self.prog.traps[nm] = f"unmapped stdlib call {nm}"
-                pre.append(f"umig_trap({_escape_c_str(nm)});")
+                pre.append(f"umig_trap({_escape_str(nm)});")
                 return "0"
             if nm == "Some":
                 et = expected.args[0] if (expected and expected.kind == "option" and expected.args) else (self._infer(args[0]) if args else TY_I64)
@@ -1371,15 +1108,15 @@ class CEmitter:
                 if head in self.prog.enums:
                     vdef = next((v for v in self.prog.enums[head].variants if v.name == tail), None)
                     cargs = [self._emit_expr(a, self.prog.resolve_ty(vdef.tuple_types[i]) if (vdef and i < len(vdef.tuple_types)) else None, pre) for i, a in enumerate(args)]
-                    return f"{_safe_ident(head)}__make_{_safe_ident(tail)}({', '.join(cargs)})"
+                    return f"{self._ident(head)}__make_{self._ident(tail)}({', '.join(cargs)})"
                 if (head, tail) in self.prog.methods:
                     sig = self._fn_sigs.get(f"{head}::{tail}", ([], TY_UNIT))[0]
                     cargs = [self._emit_expr(a, sig[i] if i < len(sig) else None, pre) for i, a in enumerate(args)]
-                    return f"{_safe_ident(head)}__M__{_safe_ident(tail)}({', '.join(cargs)})"
+                    return f"{self._ident(head)}__M__{self._ident(tail)}({', '.join(cargs)})"
             short = nm.split("::")[-1]
             sig = self._fn_sigs.get(nm, self._fn_sigs.get(short, ([], TY_UNIT)))[0]
             cargs = [self._emit_expr(a, sig[i] if i < len(sig) else None, pre) for i, a in enumerate(args)]
-            return f"{_safe_ident(short)}({', '.join(cargs)})"
+            return f"{self._ident(short)}({', '.join(cargs)})"
         return "0"
 
     def _emit_method(self, d: dict, expected: Ty | None, pre: list[str]) -> str:
@@ -1564,9 +1301,9 @@ class CEmitter:
             recv = f"&{os_s}" if is_mut_self else os_s
             sig = [self.prog.resolve_ty(p.ty) for p in mfn.params if not p.is_self]
             cargs = [self._emit_expr(a, sig[i] if i < len(sig) else None, pre) for i, a in enumerate(args)]
-            return f"{_safe_ident(ot.name)}__M__{_safe_ident(mn)}({', '.join([recv, *cargs])})"
+            return f"{self._ident(ot.name)}__M__{self._ident(mn)}({', '.join([recv, *cargs])})"
         self.prog.traps[f"method:{mn}"] = f"unmapped method .{mn}()"
-        pre.append(f"umig_trap({_escape_c_str(f'unmapped method .{mn}()')});")
+        pre.append(f"umig_trap({_escape_str(f'unmapped method .{mn}()')});")
         return "0"
 
     # ---- Format & Macros ----
@@ -1610,7 +1347,7 @@ class CEmitter:
         parts: list[str] = []
         for m in _FMT_RE.finditer(fmt_text):
             if m.start() > pos:
-                parts.append(f"umig_str_new({_escape_c_str(fmt_text[pos:m.start()])})")
+                parts.append(f"umig_str_new({_escape_str(fmt_text[pos:m.start()])})")
             tok = m.group(0)
             if tok == "{{":
                 parts.append('umig_str_new("{")')
@@ -1629,7 +1366,7 @@ class CEmitter:
                 parts.append(self._fmt_single(expr, spec, pre))
             pos = m.end()
         if pos < len(fmt_text):
-            parts.append(f"umig_str_new({_escape_c_str(fmt_text[pos:])})")
+            parts.append(f"umig_str_new({_escape_str(fmt_text[pos:])})")
         if not parts:
             return "umig_str_empty()"
         if len(parts) == 1:
@@ -1691,5 +1428,5 @@ class CEmitter:
             cond, _ = self._emit_pat(d["pattern"], tmp, tt)
             return f"({cond})"
         self.prog.traps[f"macro:{mn}!"] = f"unmapped macro {mn}!"
-        pre.append(f"umig_trap({_escape_c_str(f'unmapped macro {mn}!')});")
+        pre.append(f"umig_trap({_escape_str(f'unmapped macro {mn}!')});")
         return "0"
