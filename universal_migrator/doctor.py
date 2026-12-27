@@ -175,6 +175,10 @@ def collect_report() -> dict[str, object]:
             "requires": ["rustc", "g++ or clang++"],
             "comparison_ready": bool(rust_can_link and has_cpp_compiler),
         },
+        "python_java": {
+            "ready": jdk17_ok,
+            "requires": ["python>=3.12", "JDK 17+"],
+        },
         "py_migrate": {
             "ready": True,
             "requires": ["python>=3.12 (target compiler for --compare)"],

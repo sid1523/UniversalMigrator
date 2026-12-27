@@ -245,6 +245,8 @@ class PythonFrontend:
         self.from_imports: dict[str, tuple[str, str]] = {}
         self.tuple_tables: dict[str, tuple[int, list[UIRType]]] = {}
         self.func_params: dict[str, _Signature] = {}
+        self._dataclass_ctors: set[str] = set()
+        self._user_methods: set[str] = set()
         self.records: list[dict] = []
         self.call_scopes: dict[ast.Call, tuple[dict[str, str], set[str], str]] = {}
         self.linked = False
@@ -366,9 +368,27 @@ class PythonFrontend:
             if isinstance(node, ast.ClassDef):
                 self.struct_names.add(node.name)
                 self.own_get |= any(isinstance(m, ast.FunctionDef) and m.name == "get" for m in node.body)
+                has_init = False
                 for item in node.body:
-                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == "__init__":
-                        self.func_params[node.name] = _Signature.collect(item.args, skip_self=True)
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        if item.name == "__init__":
+                            self.func_params[node.name] = _Signature.collect(item.args, skip_self=True)
+                            has_init = True
+                        elif not item.name.startswith("__"):
+                            self._user_methods.add(item.name)
+                if not has_init and any(
+                    (isinstance(d, ast.Name) and d.id == "dataclass")
+                    or (isinstance(d, ast.Attribute) and d.attr == "dataclass")
+                    or (isinstance(d, ast.Call) and ((isinstance(d.func, ast.Name) and d.func.id == "dataclass") or (isinstance(d.func, ast.Attribute) and d.func.attr == "dataclass")))
+                    for d in node.decorator_list
+                ):
+                    dc_params: dict[str, tuple[ast.arg, ast.expr | None]] = {}
+                    for item in node.body:
+                        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+                            dc_params[item.target.id] = (ast.arg(arg=item.target.id, annotation=item.annotation), item.value)
+                    if dc_params:
+                        self.func_params[node.name] = _Signature(list(dc_params), set(), dc_params, False)
+                        self._dataclass_ctors.add(node.name)
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self.func_params[node.name] = _Signature.collect(node.args)
             elif isinstance(node, ast.Import):
@@ -546,6 +566,58 @@ class PythonFrontend:
             if fname in method_names:
                 del fields[fname]
         constants = [c for c in constants if c.name not in method_names]
+        is_dc = any(
+            (isinstance(d, ast.Name) and d.id == "dataclass")
+            or (isinstance(d, ast.Attribute) and d.attr == "dataclass")
+            or (isinstance(d, ast.Call) and ((isinstance(d.func, ast.Name) and d.func.id == "dataclass") or (isinstance(d.func, ast.Attribute) and d.func.attr == "dataclass")))
+            for d in node.decorator_list
+        )
+        dc_eq_off = any(
+            isinstance(d, ast.Call)
+            and any(kw.arg == "eq" and isinstance(kw.value, ast.Constant) and kw.value.value is False for kw in d.keywords)
+            for d in node.decorator_list
+        )
+        if is_dc and not dc_eq_off and base is None and fields and "__eq__" not in method_names:
+            st_ty = t_struct(node.name)
+            flist = list(fields.values())
+            cond: UIRExpr = Binary("==", FieldAccess(Var("self", st_ty), flist[0].name, flist[0].ty), FieldAccess(Var("other", st_ty), flist[0].name, flist[0].ty), T_BOOL)
+            for fl in flist[1:]:
+                rhs = Binary("==", FieldAccess(Var("self", st_ty), fl.name, fl.ty), FieldAccess(Var("other", st_ty), fl.name, fl.ty), T_BOOL)
+                cond = Binary("&&", cond, rhs, T_BOOL)
+            methods.append(UIRFunc(
+                name="__eq__",
+                params=[UIRParam("self", st_ty), UIRParam("other", st_ty)],
+                return_ty=T_BOOL,
+                body=[Return(cond)],
+            ))
+        dc_order_on = any(
+            isinstance(d, ast.Call)
+            and any(kw.arg == "order" and isinstance(kw.value, ast.Constant) and kw.value.value is True for kw in d.keywords)
+            for d in node.decorator_list
+        )
+        if is_dc and dc_order_on and base is None and fields:
+            st_ty = t_struct(node.name)
+            flist = list(fields.values())
+            for dunder, strict_op, last_op in (
+                ("__lt__", "<", "<"),
+                ("__le__", "<", "<="),
+                ("__gt__", ">", ">"),
+                ("__ge__", ">", ">="),
+            ):
+                if dunder in method_names:
+                    continue
+                last_f = flist[-1]
+                cmp_expr: UIRExpr = Binary(last_op, FieldAccess(Var("self", st_ty), last_f.name, last_f.ty), FieldAccess(Var("other", st_ty), last_f.name, last_f.ty), T_BOOL)
+                for fl in reversed(flist[:-1]):
+                    sf = FieldAccess(Var("self", st_ty), fl.name, fl.ty)
+                    of = FieldAccess(Var("other", st_ty), fl.name, fl.ty)
+                    cmp_expr = Binary("||", Binary(strict_op, sf, of, T_BOOL), Binary("&&", Binary("==", sf, of, T_BOOL), cmp_expr, T_BOOL), T_BOOL)
+                methods.append(UIRFunc(
+                    name=dunder,
+                    params=[UIRParam("self", st_ty), UIRParam("other", st_ty)],
+                    return_ty=T_BOOL,
+                    body=[Return(cmp_expr)],
+                ))
         return UIRStruct(
             name=node.name,
             fields=list(fields.values()),
@@ -1153,7 +1225,7 @@ class PythonFrontend:
                     pairs[again] = (pairs[again][0], value)
                 else:
                     self._reject(node, "a key given twice in one dict")
-            kt = pairs[0][0].ty if pairs else T_STR
+            kt = pairs[0][0].ty if pairs else T_ANY
             vt = pairs[0][1].ty if pairs else T_ANY
             return DictLit(kt, vt, pairs)
         if isinstance(node, ast.Subscript):
@@ -1393,7 +1465,8 @@ class PythonFrontend:
                 and (meth != "index" or recv.ty == T_STR)
                 and (meth not in ("find", "rfind", "index") or len(args) in (1, 2, 3))
             )
-            if intrinsic_name is not None and str_arity_ok and (recv.ty in (T_STR, T_ANY) or meth in _STR_ANY_METHODS):
+            is_str_clash = meth in self._user_methods and recv.ty == T_ANY
+            if intrinsic_name is not None and str_arity_ok and not is_str_clash and (recv.ty in (T_STR, T_ANY) or (meth in _STR_ANY_METHODS and recv.ty.kind != "struct")):
                 return Intrinsic(intrinsic_name, [recv, *args])
             if meth in ("encode", "decode"):
                 self._utf8(node, node.args, node.keywords)
@@ -1427,6 +1500,8 @@ class PythonFrontend:
             if meth == "clear":
                 return Intrinsic("list_clear", [recv], T_VOID)
             if meth == "copy":
+                if recv.ty.kind == "dict":
+                    return MethodCall(recv, "copy", args)
                 return Intrinsic("bytes_copy" if recv.ty == T_BYTES else "list_copy", [recv])
             if meth == "keys" and not args:
                 kt = recv.ty.params[0] if recv.ty.kind == "dict" and recv.ty.params else None
@@ -1511,8 +1586,10 @@ class PythonFrontend:
                 result.append(supplied.pop(key))
             elif default is None:
                 self._reject(node, f"argument count for {name}, missing {key!r}")
-            elif supplied:
-                if not isinstance(default, ast.Constant):
+            elif supplied or name in self._dataclass_ctors:
+                if name in self._dataclass_ctors and isinstance(default, ast.Call):
+                    self._reject(node, f"unsupported dataclass field default for {key!r} in {name}")
+                if supplied and not isinstance(default, ast.Constant):
                     self._reject(node, f"cannot reorder nonliteral default {key!r} in {name}")
                 result.append(self._expr(default))
         return result

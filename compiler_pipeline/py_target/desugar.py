@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import copy
 from dataclasses import dataclass, field
+import string
 
 
 @dataclass
@@ -100,6 +101,272 @@ def _um_str_splitlines(s: str) -> list[str]:
     if start < len(s):
         out.append(s[start:])
     return out
+""",
+    "str_center": """
+def _um_str_center(s: str, width: int, fillchar: str) -> str:
+    if len(fillchar) != 1:
+        raise TypeError("The fill character must be exactly one character long")
+    marg: int = width - len(s)
+    if marg <= 0:
+        return s
+    left: int = marg // 2 + (marg & width & 1)
+    lpad: str = ""
+    i: int = 0
+    while i < left:
+        lpad = lpad + fillchar
+        i += 1
+    rpad: str = ""
+    j: int = 0
+    while j < marg - left:
+        rpad = rpad + fillchar
+        j += 1
+    return lpad + s + rpad
+""",
+    "str_ljust": """
+def _um_str_ljust(s: str, width: int, fillchar: str) -> str:
+    if len(fillchar) != 1:
+        raise TypeError("The fill character must be exactly one character long")
+    pad: int = width - len(s)
+    if pad <= 0:
+        return s
+    out: str = s
+    i: int = 0
+    while i < pad:
+        out = out + fillchar
+        i += 1
+    return out
+""",
+    "str_rjust": """
+def _um_str_rjust(s: str, width: int, fillchar: str) -> str:
+    if len(fillchar) != 1:
+        raise TypeError("The fill character must be exactly one character long")
+    pad: int = width - len(s)
+    if pad <= 0:
+        return s
+    pre: str = ""
+    i: int = 0
+    while i < pad:
+        pre = pre + fillchar
+        i += 1
+    return pre + s
+""",
+    "str_swapcase": """
+def _um_str_swapcase(s: str) -> str:
+    out: str = ""
+    i: int = 0
+    while i < len(s):
+        ch: str = s[i]
+        code: int = ord(ch)
+        if code > 127:
+            raise ValueError("swapcase of a letter beyond ASCII")
+        if code >= 65 and code <= 90:
+            out = out + chr(code + 32)
+        elif code >= 97 and code <= 122:
+            out = out + chr(code - 32)
+        else:
+            out = out + ch
+        i += 1
+    return out
+""",
+    "str_expandtabs": """
+def _um_str_expandtabs(s: str, tabsize: int) -> str:
+    out: str = ""
+    col: int = 0
+    i: int = 0
+    while i < len(s):
+        ch: str = s[i]
+        if ch == "\\t":
+            if tabsize > 0:
+                spaces: int = tabsize - (col % tabsize)
+                k: int = 0
+                while k < spaces:
+                    out = out + " "
+                    k += 1
+                col += spaces
+        else:
+            out = out + ch
+            if ch == "\\n" or ch == "\\r":
+                col = 0
+            else:
+                col += 1
+        i += 1
+    return out
+""",
+    "str_rindex": """
+def _um_str_rindex(s: str, sub: str) -> int:
+    pos: int = s.rfind(sub)
+    if pos < 0:
+        raise ValueError("substring not found")
+    return pos
+""",
+    "str_partition": """
+def _um_str_partition(s: str, sep: str) -> tuple[str, str, str]:
+    if len(sep) == 0:
+        raise ValueError("empty separator")
+    pos: int = s.find(sep)
+    if pos < 0:
+        return (s, "", "")
+    return (s[:pos], sep, s[pos + len(sep):])
+""",
+    "str_rpartition": """
+def _um_str_rpartition(s: str, sep: str) -> tuple[str, str, str]:
+    if len(sep) == 0:
+        raise ValueError("empty separator")
+    pos: int = s.rfind(sep)
+    if pos < 0:
+        return ("", "", s)
+    return (s[:pos], sep, s[pos + len(sep):])
+""",
+    "str_repr": """
+def _um_str_repr(s: str) -> str:
+    quote: str = "'"
+    if "'" in s and '"' not in s:
+        quote = '"'
+    out: str = quote
+    i: int = 0
+    while i < len(s):
+        ch: str = s[i]
+        code: int = ord(ch)
+        if ch == quote or code == 92:
+            out = out + chr(92) + ch
+        elif code == 10:
+            out = out + chr(92) + "n"
+        elif code == 13:
+            out = out + chr(92) + "r"
+        elif code == 9:
+            out = out + chr(92) + "t"
+        else:
+            out = out + ch
+        i += 1
+    return out + quote
+""",
+    "int_base_prefix": """
+def _um_int_base_prefix(value: int, base: int, prefix: str) -> str:
+    if value == -9223372036854775808:
+        if base == 2:
+            return "-0b1000000000000000000000000000000000000000000000000000000000000000"
+        if base == 8:
+            return "-0o1000000000000000000000"
+        return "-0x8000000000000000"
+    digits: str = "0123456789abcdef"
+    neg: bool = value < 0
+    n: int = -value if neg else value
+    body: str = "0" if n == 0 else ""
+    while n > 0:
+        d: int = n % base
+        body = digits[d:d + 1] + body
+        n = n // base
+    if neg:
+        return "-" + prefix + body
+    return prefix + body
+""",
+    "int_bit_length": """
+def _um_int_bit_length(value: int) -> int:
+    if value == 0:
+        return 0
+    if value == -9223372036854775808:
+        return 64
+    n: int = -value if value < 0 else value
+    bits: int = 0
+    while n > 0:
+        bits += 1
+        n = n >> 1
+    return bits
+""",
+    "int_bit_count": """
+def _um_int_bit_count(value: int) -> int:
+    if value == -9223372036854775808:
+        return 1
+    n: int = -value if value < 0 else value
+    count: int = 0
+    while n > 0:
+        n = n & (n - 1)
+        count += 1
+    return count
+""",
+    "divmod": """
+def _um_divmod(a: int, b: int) -> tuple[int, int]:
+    return (a // b, a % b)
+""",
+    "pow_mod": """
+def _um_pow_mod(base: int, exp: int, mod: int) -> int:
+    if mod == 0:
+        raise ValueError("pow() 3rd argument cannot be 0")
+    if exp < 0:
+        raise ValueError("negative exponent in 3-arg pow() is unsupported")
+    if mod > 3037000499 or mod < -3037000499:
+        raise OverflowError("pow() 3rd argument exceeds 64-bit safe range")
+    result: int = 1 % mod
+    b: int = base % mod
+    e: int = exp
+    while e > 0:
+        if e % 2 == 1:
+            result = (result * b) % mod
+        b = (b * b) % mod
+        e = e // 2
+    return result
+""",
+    "math_factorial": """
+def _um_math_factorial(n: int) -> int:
+    if n < 0:
+        raise ValueError("factorial() not defined for negative values")
+    if n > 20:
+        raise OverflowError("factorial() exceeds 64-bit integer range")
+    acc: int = 1
+    i: int = 2
+    while i <= n:
+        acc = acc * i
+        i += 1
+    return acc
+""",
+    "math_isclose": """
+def _um_math_isclose(a: float, b: float, rel_tol: float, abs_tol: float) -> bool:
+    if rel_tol < 0.0 or abs_tol < 0.0:
+        raise ValueError("tolerances must be non-negative")
+    if a == b:
+        return True
+    if (a != a) or (b != b):
+        return False
+    diff: float = abs(a - b)
+    if (diff - diff) != 0.0:
+        return False
+    ma: float = abs(a)
+    mb: float = abs(b)
+    scale: float = ma if ma >= mb else mb
+    bound: float = rel_tol * scale
+    if abs_tol > bound:
+        bound = abs_tol
+    return diff <= bound
+""",
+    "math_copysign": """
+def _um_math_copysign(x: float, y: float) -> float:
+    mag: float = abs(x)
+    if y < 0.0:
+        return -mag
+    if y == 0.0 and (1.0 / y) < 0.0:
+        return -mag
+    return mag
+""",
+    "math_radians": """
+def _um_math_radians(x: float) -> float:
+    return x * 0.017453292519943295
+""",
+    "math_degrees": """
+def _um_math_degrees(x: float) -> float:
+    return x * 57.29577951308232
+""",
+    "math_trunc": """
+def _um_math_trunc(x: float) -> int:
+    return int(x)
+""",
+    "math_prod_i64": """
+def _um_math_prod_i64(items: list[int]) -> int:
+    acc: int = 1
+    i: int = 0
+    while i < len(items):
+        acc = acc * items[i]
+        i += 1
+    return acc
 """,
     "math_comb": """
 def _um_math_comb(n: int, k: int) -> int:
@@ -308,30 +575,61 @@ class _EnumLower(ast.NodeTransformer):
 # Pass 2: try ... finally (without except)
 # ---------------------------------------------------------------------------
 
+def _rewrite_finally_returns(stmts: list[ast.stmt], finalbody: list[ast.stmt], state: DesugarState, *, in_loop: bool = False) -> list[ast.stmt]:
+    out: list[ast.stmt] = []
+    for st in stmts:
+        if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out.append(st)
+        elif isinstance(st, ast.Return):
+            if st.value is None:
+                out.extend(copy.deepcopy(finalbody))
+                out.append(st)
+            else:
+                tmp = state.fresh("fret")
+                out.append(ast.Assign(targets=[ast.Name(id=tmp, ctx=ast.Store())], value=st.value))
+                out.extend(copy.deepcopy(finalbody))
+                out.append(ast.Return(value=_name(tmp)))
+        elif isinstance(st, (ast.Break, ast.Continue)) and not in_loop:
+            raise ValueError(f"{getattr(st, 'lineno', 1)}: unsupported finally around {type(st).__name__.lower()}")
+        else:
+            nested_loop = in_loop or isinstance(st, (ast.For, ast.AsyncFor, ast.While))
+            for attr in ("body", "orelse", "finalbody"):
+                if hasattr(st, attr) and isinstance(getattr(st, attr), list):
+                    setattr(st, attr, _rewrite_finally_returns(getattr(st, attr), finalbody, state, in_loop=nested_loop))
+            if isinstance(st, ast.Try):
+                for h in st.handlers:
+                    h.body = _rewrite_finally_returns(h.body, finalbody, state, in_loop=nested_loop)
+            out.append(st)
+    return out
+
+
 class _TryFinallyLower(ast.NodeTransformer):
+    def __init__(self, state: DesugarState) -> None:
+        self.state = state
+
     def visit_Try(self, node: ast.Try) -> ast.AST:
         node = self.generic_visit(node)  # type: ignore[assignment]
         if not node.finalbody:
             return node
+        fin_copy = copy.deepcopy(node.finalbody)
+        try_body = _rewrite_finally_returns([*node.body, *node.orelse], node.finalbody, self.state)
         if node.handlers:
-            # Keep handlers, append finally to each handler + normal tail
-            fin_copy = copy.deepcopy(node.finalbody)
             new_handlers = []
             for h in node.handlers:
-                h.body = [*h.body, *copy.deepcopy(node.finalbody)]
+                h_body = _rewrite_finally_returns(h.body, node.finalbody, self.state)
+                h.body = [*h_body, *copy.deepcopy(node.finalbody)]
                 new_handlers.append(h)
             return [
-                ast.Try(body=[*node.body, *node.orelse], handlers=new_handlers, orelse=[], finalbody=[]),
+                ast.Try(body=try_body, handlers=new_handlers, orelse=[], finalbody=[]),
                 *fin_copy,
             ]
-        # Pure try ... finally -> try ... except Exception: <finally>; raise ; <finally>
         exc_handler = ast.ExceptHandler(
             type=_name("Exception"),
             name=None,
             body=[*copy.deepcopy(node.finalbody), ast.Raise()],
         )
         return [
-            ast.Try(body=[*node.body, *node.orelse], handlers=[exc_handler], orelse=[], finalbody=[]),
+            ast.Try(body=try_body, handlers=[exc_handler], orelse=[], finalbody=[]),
             *node.finalbody,
         ]
 
@@ -807,6 +1105,210 @@ def _lower_tuple_returns(tree: ast.Module, state: DesugarState) -> None:
 # Pass 8: Pure-Python stdlib helpers (str/math/json/bytes.hex(sep))
 # ---------------------------------------------------------------------------
 
+def _infer_simple_kind(expr: ast.expr, env: dict[str, str]) -> str | None:
+    if isinstance(expr, ast.Constant):
+        if isinstance(expr.value, bool):
+            return "bool"
+        if isinstance(expr.value, int):
+            return "int"
+        if isinstance(expr.value, float):
+            return "float"
+        if isinstance(expr.value, str):
+            return "str"
+    if isinstance(expr, ast.Name) and expr.id in env:
+        return env[expr.id]
+    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.UAdd, ast.USub)):
+        return _infer_simple_kind(expr.operand, env)
+    return None
+
+
+def _ann_kind(ann: ast.expr | None) -> str | None:
+    if isinstance(ann, ast.Name) and ann.id in ("int", "float", "bool", "str"):
+        return ann.id
+    return None
+
+
+def _lower_format_call(node: ast.Call) -> ast.JoinedStr | None:
+    if not (
+        isinstance(node.func, ast.Attribute)
+        and node.func.attr == "format"
+        and isinstance(node.func.value, ast.Constant)
+        and isinstance(node.func.value.value, str)
+    ):
+        return None
+    if any(isinstance(a, ast.Starred) for a in node.args) or any(kw.arg is None for kw in node.keywords):
+        return None
+    template = node.func.value.value
+    kw_map = {kw.arg: kw.value for kw in node.keywords if kw.arg is not None}
+    try:
+        parsed = list(string.Formatter().parse(template))
+    except ValueError:
+        return None
+    parts: list[ast.expr] = []
+    auto_idx: int | None = None
+    for literal_text, field_name, format_spec, conversion in parsed:
+        if literal_text:
+            parts.append(ast.Constant(value=literal_text))
+        if field_name is None:
+            continue
+        if conversion not in (None, "s"):
+            return None
+        if "." in field_name or "[" in field_name or "{" in (format_spec or ""):
+            return None
+        if field_name == "":
+            if auto_idx == -1:
+                return None
+            idx = 0 if auto_idx is None else auto_idx
+            auto_idx = idx + 1
+            if idx >= len(node.args):
+                return None
+            val_expr = copy.deepcopy(node.args[idx])
+        elif field_name.isdigit():
+            if auto_idx not in (None, -1):
+                return None
+            auto_idx = -1
+            idx = int(field_name)
+            if idx >= len(node.args):
+                return None
+            val_expr = copy.deepcopy(node.args[idx])
+        elif field_name in kw_map:
+            val_expr = copy.deepcopy(kw_map[field_name])
+        else:
+            return None
+        spec_node = ast.JoinedStr(values=[ast.Constant(value=format_spec)]) if format_spec else None
+        parts.append(ast.FormattedValue(value=val_expr, conversion=-1, format_spec=spec_node))
+    return ast.JoinedStr(values=parts)
+
+
+class _FStringAndFormatLower(ast.NodeTransformer):
+    def __init__(self, state: DesugarState) -> None:
+        self.state = state
+        self.env_stack: list[dict[str, str]] = [{}]
+
+    def _collect_env(self, stmts: list[ast.stmt], base: dict[str, str]) -> dict[str, str]:
+        env = dict(base)
+        for st in stmts:
+            if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
+                k = _ann_kind(st.annotation)
+                if k:
+                    env[st.target.id] = k
+            elif isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+                k = _infer_simple_kind(st.value, env)
+                if k:
+                    env[st.targets[0].id] = k
+        return env
+
+    def visit_Module(self, node: ast.Module) -> ast.AST:
+        self.env_stack = [self._collect_env(node.body, {})]
+        return self.generic_visit(node)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
+        fn_env = dict(self.env_stack[-1])
+        for a in node.args.args:
+            k = _ann_kind(a.annotation)
+            if k:
+                fn_env[a.arg] = k
+        fn_env = self._collect_env(node.body, fn_env)
+        self.env_stack.append(fn_env)
+        node = self.generic_visit(node)  # type: ignore[assignment]
+        self.env_stack.pop()
+        return node
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        node = self.generic_visit(node)  # type: ignore[assignment]
+        lowered = _lower_format_call(node)
+        return lowered if lowered is not None else node
+
+    def visit_FormattedValue(self, node: ast.FormattedValue) -> ast.AST:
+        node = self.generic_visit(node)  # type: ignore[assignment]
+        if node.conversion == 115:  # !s
+            node.conversion = -1
+            return node
+        if node.conversion == 114:  # !r (produced by f"{x=}")
+            if isinstance(node.value, ast.Constant) and isinstance(node.value.value, (str, int, float, bool, type(None))):
+                if node.format_spec is None:
+                    return ast.Constant(value=repr(node.value.value))
+                node.value = ast.Constant(value=repr(node.value.value))
+                node.conversion = -1
+                return node
+            kind = _infer_simple_kind(node.value, self.env_stack[-1])
+            if kind in ("int", "float", "bool"):
+                node.conversion = -1
+                return node
+            if kind == "str":
+                node.value = _call_name(_need_helper(self.state, "str_repr"), [node.value])
+                node.conversion = -1
+                return node
+        return node
+
+
+def _lower_list_and_reversed_block(stmts: list[ast.stmt], state: DesugarState) -> list[ast.stmt]:
+    out: list[ast.stmt] = []
+    for st in stmts:
+        if (
+            isinstance(st, ast.For)
+            and isinstance(st.iter, ast.Call)
+            and isinstance(st.iter.func, ast.Name)
+            and st.iter.func.id == "reversed"
+            and len(st.iter.args) == 1
+            and not st.iter.keywords
+        ):
+            src_v = state.fresh("rsrc")
+            idx_v = state.fresh("ridx")
+            st.body = _lower_list_and_reversed_block(st.body, state)
+            st.orelse = _lower_list_and_reversed_block(st.orelse, state)
+            out.append(ast.Assign(targets=[ast.Name(id=src_v, ctx=ast.Store())], value=st.iter.args[0]))
+            out.append(ast.Assign(targets=[ast.Name(id=idx_v, ctx=ast.Store())], value=ast.BinOp(left=_call_name("len", [_name(src_v)]), op=ast.Sub(), right=ast.Constant(value=1))))
+            elem = ast.Subscript(value=_name(src_v), slice=_name(idx_v), ctx=ast.Load())
+            out.append(ast.While(
+                test=ast.Compare(left=_name(idx_v), ops=[ast.GtE()], comparators=[ast.Constant(value=0)]),
+                body=[
+                    ast.Assign(targets=[st.target], value=elem),
+                    *st.body,
+                    ast.AugAssign(target=ast.Name(id=idx_v, ctx=ast.Store()), op=ast.Sub(), value=ast.Constant(value=1)),
+                ],
+                orelse=st.orelse,
+            ))
+            continue
+        if (
+            isinstance(st, (ast.Assign, ast.AnnAssign))
+            and isinstance(st.value, ast.Call)
+            and isinstance(st.value.func, ast.Name)
+            and st.value.func.id == "list"
+            and len(st.value.args) == 1
+            and isinstance(st.value.args[0], ast.Call)
+            and isinstance(st.value.args[0].func, ast.Name)
+            and st.value.args[0].func.id == "reversed"
+            and len(st.value.args[0].args) == 1
+            and not st.value.args[0].keywords
+        ):
+            src_v = state.fresh("rsrc")
+            dst_v = state.fresh("rdst")
+            idx_v = state.fresh("ridx")
+            out.append(ast.Assign(targets=[ast.Name(id=src_v, ctx=ast.Store())], value=st.value.args[0].args[0]))
+            out.append(ast.Assign(targets=[ast.Name(id=dst_v, ctx=ast.Store())], value=ast.List(elts=[], ctx=ast.Load())))
+            out.append(ast.Assign(targets=[ast.Name(id=idx_v, ctx=ast.Store())], value=ast.BinOp(left=_call_name("len", [_name(src_v)]), op=ast.Sub(), right=ast.Constant(value=1))))
+            out.append(ast.While(
+                test=ast.Compare(left=_name(idx_v), ops=[ast.GtE()], comparators=[ast.Constant(value=0)]),
+                body=[
+                    ast.Expr(value=ast.Call(func=ast.Attribute(value=_name(dst_v), attr="append", ctx=ast.Load()), args=[ast.Subscript(value=_name(src_v), slice=_name(idx_v), ctx=ast.Load())], keywords=[])),
+                    ast.AugAssign(target=ast.Name(id=idx_v, ctx=ast.Store()), op=ast.Sub(), value=ast.Constant(value=1)),
+                ],
+                orelse=[],
+            ))
+            st.value = _name(dst_v)
+            out.append(st)
+            continue
+        for attr in ("body", "orelse", "finalbody"):
+            if hasattr(st, attr) and isinstance(getattr(st, attr), list):
+                setattr(st, attr, _lower_list_and_reversed_block(getattr(st, attr), state))
+        if isinstance(st, ast.Try):
+            for h in st.handlers:
+                h.body = _lower_list_and_reversed_block(h.body, state)
+        out.append(st)
+    return out
+
+
 class _StdlibHelpers(ast.NodeTransformer):
     def __init__(self, state: DesugarState) -> None:
         self.state = state
@@ -814,10 +1316,58 @@ class _StdlibHelpers(ast.NodeTransformer):
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
         node = self.generic_visit(node)  # type: ignore[assignment]
+        if isinstance(node.func, ast.Name) and not node.keywords:
+            if node.func.id == "pow" and len(node.args) == 3:
+                return _call_name(_need_helper(self.state, "pow_mod"), list(node.args))
+            if node.func.id == "bin" and len(node.args) == 1:
+                return _call_name(_need_helper(self.state, "int_base_prefix"), [node.args[0], ast.Constant(value=2), ast.Constant(value="0b")])
+            if node.func.id == "oct" and len(node.args) == 1:
+                return _call_name(_need_helper(self.state, "int_base_prefix"), [node.args[0], ast.Constant(value=8), ast.Constant(value="0o")])
+            if node.func.id == "hex" and len(node.args) == 1:
+                return _call_name(_need_helper(self.state, "int_base_prefix"), [node.args[0], ast.Constant(value=16), ast.Constant(value="0x")])
+            if node.func.id == "divmod" and len(node.args) == 2:
+                return _call_name(_need_helper(self.state, "divmod"), list(node.args))
+            if (
+                node.func.id == "list"
+                and len(node.args) == 1
+                and isinstance(node.args[0], ast.Call)
+                and isinstance(node.args[0].func, ast.Name)
+                and node.args[0].func.id == "range"
+                and not node.args[0].keywords
+            ):
+                iv = self.state.fresh("rg")
+                return ast.ListComp(
+                    elt=_name(iv),
+                    generators=[ast.comprehension(target=ast.Name(id=iv, ctx=ast.Store()), iter=node.args[0], ifs=[], is_async=0)],
+                )
         if isinstance(node.func, ast.Attribute):
             attr = node.func.attr
             recv = node.func.value
             args = node.args
+            if attr == "bit_length" and not args:
+                return _call_name(_need_helper(self.state, "int_bit_length"), [recv])
+            if attr == "bit_count" and not args:
+                return _call_name(_need_helper(self.state, "int_bit_count"), [recv])
+            if attr == "center" and len(args) in (1, 2):
+                fill = args[1] if len(args) == 2 else ast.Constant(value=" ")
+                return _call_name(_need_helper(self.state, "str_center"), [recv, args[0], fill])
+            if attr == "ljust" and len(args) in (1, 2):
+                fill = args[1] if len(args) == 2 else ast.Constant(value=" ")
+                return _call_name(_need_helper(self.state, "str_ljust"), [recv, args[0], fill])
+            if attr == "rjust" and len(args) in (1, 2):
+                fill = args[1] if len(args) == 2 else ast.Constant(value=" ")
+                return _call_name(_need_helper(self.state, "str_rjust"), [recv, args[0], fill])
+            if attr == "swapcase" and not args:
+                return _call_name(_need_helper(self.state, "str_swapcase"), [recv])
+            if attr == "expandtabs" and len(args) in (0, 1):
+                tabsize = args[0] if args else ast.Constant(value=8)
+                return _call_name(_need_helper(self.state, "str_expandtabs"), [recv, tabsize])
+            if attr == "rindex" and len(args) == 1:
+                return _call_name(_need_helper(self.state, "str_rindex"), [recv, args[0]])
+            if attr == "partition" and len(args) == 1:
+                return _call_name(_need_helper(self.state, "str_partition"), [recv, args[0]])
+            if attr == "rpartition" and len(args) == 1:
+                return _call_name(_need_helper(self.state, "str_rpartition"), [recv, args[0]])
             if attr == "removeprefix" and len(args) == 1:
                 return _call_name(_need_helper(self.state, "str_removeprefix"), [recv, args[0]])
             if attr == "removesuffix" and len(args) == 1:
@@ -840,6 +1390,22 @@ class _StdlibHelpers(ast.NodeTransformer):
                     return _call_name(_need_helper(self.state, "math_perm"), args)
                 if attr == "hypot" and len(args) == 2:
                     return _call_name(_need_helper(self.state, "math_hypot"), args)
+                if attr == "factorial" and len(args) == 1:
+                    return _call_name(_need_helper(self.state, "math_factorial"), args)
+                if attr == "isclose" and len(args) in (2, 3, 4):
+                    rel = args[2] if len(args) >= 3 else ast.Constant(value=1e-9)
+                    ab = args[3] if len(args) >= 4 else ast.Constant(value=0.0)
+                    return _call_name(_need_helper(self.state, "math_isclose"), [args[0], args[1], rel, ab])
+                if attr == "copysign" and len(args) == 2:
+                    return _call_name(_need_helper(self.state, "math_copysign"), args)
+                if attr == "radians" and len(args) == 1:
+                    return _call_name(_need_helper(self.state, "math_radians"), args)
+                if attr == "degrees" and len(args) == 1:
+                    return _call_name(_need_helper(self.state, "math_degrees"), args)
+                if attr == "trunc" and len(args) == 1:
+                    return _call_name(_need_helper(self.state, "math_trunc"), args)
+                if attr == "prod" and len(args) == 1:
+                    return _call_name(_need_helper(self.state, "math_prod_i64"), args)
             if isinstance(recv, ast.Name) and recv.id == "json" and attr == "dumps" and len(args) == 1:
                 self.used_json = True
                 arg = args[0]
@@ -863,15 +1429,27 @@ def desugar_python(source: str, *, target: str) -> str:
     state = DesugarState()
 
     tree = _EnumLower(state).visit(tree)
-    tree = _TryFinallyLower().visit(tree)
+    tree = _TryFinallyLower(state).visit(tree)
     tree.body = _lower_walrus_block(tree.body)
     tree = _MatchLower(state).visit(tree)
     tree = _SetLower(state).visit(tree)
+    tree.body = _lower_list_and_reversed_block(tree.body, state)
+    tree = _FStringAndFormatLower(state).visit(tree)
     _lift_nested(tree, state)
-    if target in ("c", "java", "csharp"):
-        _lower_tuple_returns(tree, state)
     stdlib_pass = _StdlibHelpers(state)
     tree = stdlib_pass.visit(tree)
+    if target in ("c", "java", "csharp"):
+        # Add helper defs first so tuple-returning helpers (divmod, partition, rpartition) get dataclass-lowered too!
+        if state.helpers:
+            helper_stmts: list[ast.stmt] = []
+            for hsrc in state.helpers.values():
+                helper_stmts.extend(ast.parse(hsrc).body)
+            insert_at = 0
+            while insert_at < len(tree.body) and isinstance(tree.body[insert_at], (ast.Import, ast.ImportFrom)):
+                insert_at += 1
+            tree.body = [*tree.body[:insert_at], *helper_stmts, *tree.body[insert_at:]]
+            state.helpers.clear()
+        _lower_tuple_returns(tree, state)
     if stdlib_pass.used_json:
         tree.body = [
             s for s in tree.body

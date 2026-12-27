@@ -154,6 +154,17 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
             ("typescript", "TypeScript (strict)"),
         )
     ),
+    CompilerRoute(
+        name="python-java",
+        source="python",
+        target="java",
+        command="umig python-java",
+        frontend="CPython ast + py_target desugar + UIR + umig-lir-v1",
+        status="compiler-backed",
+        schema="python-java-v1",
+        module="compiler_pipeline.python_java",
+        description="Python 3 to Java 17 on the shared engine harness with modern Python desugaring and CPython differential gate.",
+    ),
 )
 
 _BY_PAIR: dict[tuple[str, str], CompilerRoute] = {
