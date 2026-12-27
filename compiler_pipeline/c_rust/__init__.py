@@ -81,10 +81,10 @@ def _give_values(root, outputs, message):
     return given
 
 
-def _rust(root, outputs):
+def _rust(root, outputs, *flags):
     rustc = _tool("rustc")
     env = msvc_rust_env()
-    base = [rustc, "--edition=2021", "-C", "overflow-checks=yes", "-F", "unsafe-code"]
+    base = [rustc, "--edition=2021", "-C", "overflow-checks=yes", "-F", "unsafe-code", *flags]
     binary = root / ("translated.exe" if os.name == "nt" else "translated")
     if "src/main.rs" in outputs:
         _compile([*base, "src/main.rs", "-o", str(binary)], root, env=env)
@@ -109,6 +109,7 @@ def _compare(root, files, drivers, binary, flags=()):
     original = root / ("original.exe" if os.name == "nt" else "original")
     compiler = _tool("gcc", "clang")
     includes = [f"-I{d}" for d in sorted({p.parent for p in files})]
+    includes += [f"-fmacro-prefix-map={d}{os.sep}=" for d in sorted({p.parent for p in files + drivers})]     # __FILE__ is a name
     _compile([compiler, "-std=c11", "-D_GNU_SOURCE", "-D_USE_MATH_DEFINES", "-fsigned-char", "-Werror=implicit-function-declaration",
               *includes, *flags, *map(str, files + drivers), "-o", str(original)], root)
     # Use fresh working directories. Neither program sees the other's output files.
@@ -127,7 +128,7 @@ def _compare(root, files, drivers, binary, flags=()):
             "stdout_sha256": hashlib.sha256(stdout).hexdigest(), "stderr_sha256": hashlib.sha256(stderr).hexdigest()}
 
 
-def migrate(sources, destination, *, tests=(), compare=False, trusted=False, build=True, c_abi=False, frontend="auto", compile_commands=None):
+def migrate(sources, destination, *, tests=(), compare=False, trusted=False, build=True, c_abi=False, frontend="auto", compile_commands=None, memory="typed"):
     """Publish a fresh crate only after the requested compilation and comparison gates."""
     if isinstance(sources, (str, Path)):
         sources = [sources]
@@ -148,7 +149,7 @@ def migrate(sources, destination, *, tests=(), compare=False, trusted=False, bui
             raise CRustError("install the C parser with python -m pip install '.[c-rust]'") from error
         raise
     try:
-        outputs, report, files, drivers = translate(sources, tests, c_abi=c_abi, frontend=frontend, compile_commands=compile_commands)
+        outputs, report, files, drivers = translate(sources, tests, c_abi=c_abi, frontend=frontend, compile_commands=compile_commands, memory=memory)
         if compare and report["kind"] != "binary" and not drivers:
             raise CRustError("a library needs a C test driver with --tests")
         outputs["Cargo.toml"] = _MANIFEST + (_TEST if drivers else "")
@@ -164,7 +165,7 @@ def migrate(sources, destination, *, tests=(), compare=False, trusted=False, bui
                 unset = []
                 while True:
                     try:
-                        binary = _rust(root, outputs)
+                        binary = _rust(root, outputs, *(["-O"] if memory == "flat" and execute else []))
                         break
                     except CRustError as error:
                         given = _give_values(root, outputs, getattr(error, "message", ""))

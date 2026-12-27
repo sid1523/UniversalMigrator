@@ -620,3 +620,64 @@ def test_a_freed_node_and_a_moved_block_stop_the_program(tmp_path):
         migrate(source(tmp_path, f"{head}int main(void){{ {body} }}"), tmp_path / f"out{i}", frontend="pycparser")
         run = subprocess.run(["cargo", "run", "-q"], cwd=tmp_path / f"out{i}", capture_output=True, text=True, env=msvc_rust_env())
         assert run.returncode == 101 and "panicked" in run.stderr
+
+
+FLAT = sorted((ROOT / "tests/fixtures/c_rust_flat").glob("*.c"))
+
+
+@LIVE
+@pytest.mark.parametrize("part", range(4))
+def test_flat_memory_programs_match_gcc(tmp_path, part):
+    for path in [*FLAT, *CASES][part::4]:
+        out = tmp_path / path.parent.name / path.stem
+        report = migrate(path, out, compare=True, trusted=True, memory="flat")
+        assert (report["status"], report["memory"]) == ("tested-only", "flat"), path.name
+        assert validate_against_schema(report, "c-rust-v1") == []
+        assert "#![forbid(unsafe_code)]" in (out / "src/main.rs").read_text(encoding="utf-8")
+
+
+@LIVE
+def test_flat_memory_library_with_a_driver(tmp_path):
+    library = source(tmp_path, "#include <stdlib.h>\nint count; static char zeros[100]; const char *last = \"none\";\n"
+                     "void *keep(void **slot, size_t n) { count++; *slot = malloc(n); return *slot; }\nchar *text(void) { return zeros; }\n", "lib.c")
+    driver = source(tmp_path, "#include <stdio.h>\n#include <stdlib.h>\nextern int count; extern const char *last;\n"
+                    "void *keep(void **slot, size_t n); char *text(void); static int own[5]; static const char *name = \"driver\";\n"
+                    "int main(void) { void *p; int *q = keep(&p, 8); q[1] = 7; text()[3] = 'x'; own[4] = 9;\n"
+                    'printf("%d %d %s %s %d %d\\n", count, ((int *)p)[1], last, name, own[4], text()[3]); free(p); return 0; }\n', "drv.c")
+    assert migrate(library, tmp_path / "out", tests=driver, trusted=True, memory="flat")["status"] == "tested-only"
+
+
+@pytest.mark.parametrize("code, reason", [
+    ("struct __attribute__((packed)) P { char c; int i; };\nint f(void) { return sizeof(struct P); }", "unit.c:1: attribute packed"),
+    ("int f(void) { long double x = 1; return x; }", "long double"),
+    ("int nope(int);\nint f(void) { return nope(1); }", "nope is used but not defined"),
+    ("struct s { char c; int b : 3; };\nint f(struct s *p) { return p->b; }", "compilers place it differently"),
+    ("int f(void) { return drand48(); }", "unsupported call drand48"),
+    ("#include <math.h>\nint f(int *p) { return *p + q; }", "q is not a constant|unknown"),
+])
+def test_flat_memory_refusals(tmp_path, code, reason):
+    with pytest.raises(CRustError, match=reason):
+        migrate(source(tmp_path, code), tmp_path / "out", build=False, memory="flat")
+
+
+@LIVE
+@pytest.mark.parametrize("code, reason", [
+    ("int *p = malloc(4); free(p); free(p);", "not a live block"),
+    ("int *p = 0; return *p;", "null pointer"),
+    ("volatile int one = 1; int i = 2147483647; i += one; return i > 0;", "overflow"),
+    ("int (*f)(int) = (int (*)(int))other; return f(1);", "pointer of another type"),
+])
+def test_flat_memory_stops_where_c_is_undefined(tmp_path, code, reason):
+    from compiler_pipeline.c_rust import _rust
+    path = source(tmp_path, "#include <stdlib.h>\nstatic double other(double x) { return x; }\nint main(void) { " + code + " return 0; }")
+    migrate(path, tmp_path / "out", build=False, memory="flat")
+    done = subprocess.run([str(_rust(tmp_path / "out", {"src/main.rs": ""}))], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 101 and reason in done.stderr
+
+
+def test_stringify_and_line_of_a_macro_call_over_several_lines():
+    from compiler_pipeline.c_rust.project import Preprocessor
+    pre = Preprocessor()
+    pre.keep_lines = True
+    out = pre.process('#define S(x) #x __LINE__\nS(a   +\n  "b\\n" - c)\nend\n')
+    assert out.split("\n")[1:4] == ['"a + \\"b\\\\n\\" - c" __LINE__', "", "end"]

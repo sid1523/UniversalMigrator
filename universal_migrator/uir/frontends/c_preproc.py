@@ -497,6 +497,8 @@ class CPreprocessor:
                     joined += 1
                     self._needs_more_lines = False
                     expanded = self._expand_line(line)
+                if joined and self.keep_lines:
+                    expanded = expanded.replace("\n", " ")    # a macro call belongs to the line where it starts
             else:
                 expanded = line
             self._total_output_bytes += len(expanded) + 1
@@ -794,6 +796,18 @@ class CPreprocessor:
         return args, i, False
 
     @staticmethod
+    def _stringify(text: str) -> str:
+        """`#x`: white space between tokens is one space, and only literals have their quotes and backslashes escaped."""
+        out, at = [], 0
+        for m in _EXPAND_SCAN_RE.finditer(text):
+            if m.lastgroup == "str":
+                out.append(re.sub(r"\s+", " ", text[at : m.start()]))
+                out.append(m.group(0).replace("\\", "\\\\").replace('"', '\\"'))
+                at = m.end()
+        out.append(re.sub(r"\s+", " ", text[at:]))
+        return '"' + "".join(out).strip() + '"'
+
+    @staticmethod
     def _subst_params(body: str, mapping: dict[str, str]) -> str:
         def repl(m: re.Match[str]) -> str:
             if m.lastgroup == "str":
@@ -801,8 +815,7 @@ class CPreprocessor:
             if m.lastgroup == "stringify":
                 p = m.group("stringify")
                 if p in mapping:
-                    escaped = mapping[p].replace("\\", "\\\\").replace('"', '\\"')
-                    return f'"{escaped}"'
+                    return CPreprocessor._stringify(mapping[p])
                 return m.group(0)
             nm = m.group("ident")
             return mapping.get(nm, nm)

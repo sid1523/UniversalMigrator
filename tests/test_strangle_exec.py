@@ -175,7 +175,7 @@ class StrangleExecTests(unittest.TestCase):
                 "add_library(consumer STATIC consumer.c)\n"
                 "target_link_libraries(consumer PUBLIC badlib)\n"
             ),
-            "bad.c": "void use_ptr(void *p) { (void)p; }\n",
+            "bad.c": "union both { int i; float f; };\nfloat same(int i) { union both b; b.i = i; return b.f; }\n",
             "consumer.c": "int ok(int x) { return x + 1; }\n",
         })
         report = execute_strangle_plan(self.root, self.out, target_language="rust", c_abi=False)

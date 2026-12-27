@@ -20,6 +20,9 @@ umig c-rust examples/c_rust --c-abi --out out
 # Generate and differentially compare seeded C kernels
 umig c-rust --random 0:50 --trusted --out out
 
+# Keep C's memory as it is: unions, T** fields, one void* for several types, FILE*, varargs, goto
+umig c-rust lib.c --memory flat --tests check.c --trusted --out out
+
 # Use Clang JSON AST frontend (auto-selected when clang is on PATH) and optional compile_commands.json
 umig c-rust src/ --frontend clang --compile-commands build/compile_commands.json --out out
 ```
@@ -32,7 +35,20 @@ Requirements:
 
 `--compare` and `--tests` execute native code directly on the host and require `--trusted`. Output directories must be new and empty.
 
-## Supported C Subset
+## Two kinds of memory (`--memory typed|flat`)
+
+`typed` (the default) turns pointers into slices, references and owned blocks. The Rust reads like Rust, but every pointer needs one type and one owner, and code that does not have that is refused.
+
+`flat` keeps the memory of the C program as one array of bytes (`c_mem::Mem`) and a pointer as an address in it. It is still `#![forbid(unsafe_code)]`, but the result reads like C: `m.w32(v_p.wrapping_add(8), 1i32)`. Use it for code that `typed` refuses, and as a start for rewriting by hand.
+
+- **What it adds:** pointers of any depth, unions, anonymous members, bit fields, pointer casts, custom allocators and pools, variadic functions, library functions as values, any `goto` and `switch` (Duff's device too), `long`, and files: `fopen`, `fclose`, `fgets`, `fgetc`, `ungetc`, `fread`, `fwrite`, `fseek`, `ftell`, `fprintf`, `fscanf`, `sscanf`, `feof`, `ferror`, `remove`, `stdin`.
+- **What stops the program (exit 101):** a null pointer, an address outside the memory, freeing what is not a live block, a function pointer of another type, signed overflow, division by zero, a stack of more than 16 MiB.
+- **What it does not notice:** an access past the end of one object that lands in another one, and use after free. They read and write the wrong bytes, as in C, but never outside the array. `typed` does notice them.
+- **Layout** is that of gcc for the system the translator runs on, so `long` has 4 bytes on Windows and 8 elsewhere (`long_bytes` in `report.json`). Packed and aligned structs, and bit fields that compilers place differently, are refused.
+- **Not supported:** `long double`, atomics, threads, sockets, SIMD, `setjmp`, signals, locales other than C, `--c-abi`, and the Clang frontend.
+- Math functions come from Rust's library; the last digit can differ from the C library (`pow(10, -23)` in mingw).
+
+## Supported C Subset (`--memory typed`)
 
 - **Types:** `char` (`i8`), `signed char` (`i8`), `unsigned char` (`u8`), `short` (`i16`), `unsigned short` (`u16`), `int` (`i32`), `unsigned` (`u32`), `long long` (`i64`), `unsigned long long` (`u64`), `int8_t`..`uint64_t`, `size_t`, `ptrdiff_t`, `ssize_t`, `intptr_t`, `uintptr_t`, `bool`/`_Bool`, `float` (`f32`), `double` (`f64`), `void`, `typedef`, `enum`, and `struct` (scalar, nested struct, array, pointer, string and function pointer fields).
 - **Pointers & memory:**
@@ -73,7 +89,7 @@ The core migrated crate (`src/lib.rs`) always enforces `#![forbid(unsafe_code)]`
 ## Refusals & Known Limits
 
 - Bare `long` / `unsigned long` and `long double` are refused because their width is platform-dependent (LP64 vs LLP64).
-- Multi-level pointers beyond a cursor parameter (`node **link`, `*out = malloc(..)`), a `void*` with two types or to another `void*`, `FILE *`, unions, variadic functions, `volatile`/`_Atomic`, backward `goto`, and arbitrary incompatible pointer casts (other than `char*` ↔ `unsigned char*`) are refused by name.
+- Multi-level pointers beyond a cursor parameter (`node **link`, `*out = malloc(..)`), a `void*` with two types or to another `void*`, `FILE *`, unions, variadic functions, `volatile`/`_Atomic`, backward `goto`, and arbitrary incompatible pointer casts (other than `char*` ↔ `unsigned char*`) are refused by name. `--memory flat` accepts most of them.
 - A block with two owners is refused: copying a struct that owns one, or keeping a pointer into a block that is replaced.
 - `--c-abi` refuses public functions that use file-scope state, linked structs, ownership transfer or function pointers.
 - Memory is never handed back to linked structs' slots, so a program that allocates and frees nodes forever grows.
@@ -86,5 +102,7 @@ Windows 11, `rustc 1.97.1` (`x86_64-pc-windows-msvc`), `gcc 12.1.0` (MSYS2):
 
 - Ten new C programs (`benchmarks/c_rust_new`), written before the translator was widened: **0 of 10** matched on the first run, **10 of 10** match gcc now. The four in `benchmarks/unseen` went from 1 to 4.
 - Fourteen further programs written afterwards to break it (`tests/fixtures/c_rust`) match, among them 500 random `printf` formats.
-- Real repositories, one library file at a time, 36 files from 9 C projects (2026-12-27): **5 compile**, and all 5 give the output of the C original: `smaz.c` (93 of 93 pinned vectors), `quicktimebase64.c` from fastbase64, `kmath.c` and `keigen.c` from klib, `make_tables.c` from yyjson. The rest are refused: `FILE *`, `T **` fields, unions, one `void *` with several types, variadic functions, SIMD and system headers.
+- Real repositories, 36 library and tool files from 9 C projects (2026-12-27). With `--memory typed` **5 compile**. With `--memory flat` **25 compile**; the other 11 need SIMD, zlib, sockets, threads, curl or `drand48`.
+- Of those 25, the output was compared with gcc's for **23**, by the project's own tests where it has some and otherwise by a small driver, and is the same for 21: smaz, map, vec, inih, genann (460,000 checks), 3 files of yyjson (JSON Patch, pointers, 300 random doubles), 10 of klib and 3 of fastbase64. The header-only optparse matches with its own test too. The other two are tinyexpr and its test program: 1 of 10,125 checks differs, because mingw's `pow` is a digit off there and Rust's is not. The two command line tools `repl.c` and `jsoninfo.c` were only compiled.
+- A loop over 2 million numbers takes 0.17 s with `gcc -O2`, 0.15 s with `typed` and 0.23 s with `flat`.
 - `test_c_rust.py`: covers Base64 encode/decode, CRC32, struct/enum INI scanner, floating-point stats kernel with `<math.h>` and `malloc`/`calloc`/`free`, recursive quicksort + binary search on `int*` slices, C-ABI strangler linking, seeded differential batches, and negative refusal gates.

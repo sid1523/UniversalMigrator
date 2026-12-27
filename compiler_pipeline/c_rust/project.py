@@ -307,7 +307,7 @@ def table(decl, program):
     return f"pub static {name}: [{cell(ty)}; {count}] = {text};"
 
 
-def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands=None):
+def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands=None, memory="typed"):
     files = sources(paths)
     drivers = sources(tests) if tests else []
     if set(drivers).intersection(files):
@@ -335,6 +335,16 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
         if hashes.setdefault(path, digest) != digest:
             raise ValueError(f"input changed: {path.name}")
         return data.decode("utf-8-sig")
+
+    if memory == "flat":
+        if c_abi:
+            raise ValueError("a C ABI is not available with flat memory")
+        if frontend == "clang":
+            raise ValueError("flat memory reads C with pycparser, not with clang")
+        from .flat import translate_flat
+        return (*translate_flat(files, drivers, read, hashes, cc_flags), files, drivers)
+    if memory != "typed":
+        raise ValueError(f"unsupported memory {memory!r}; expected typed or flat")
 
     declarations, definitions = {}, {}
     typedefs, structs, enums, enum_names, consts = {}, Structs(), {}, set(), {}

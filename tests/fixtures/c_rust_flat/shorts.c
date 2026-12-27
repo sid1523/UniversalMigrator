@@ -1,0 +1,3 @@
+#include <stdio.h>
+#include <stdint.h>
+int main(void){int8_t a=-100;uint8_t b=200;int16_t c=a*b;uint16_t d=60000;uint32_t e=d*2u;printf("%d %d %u\n",c,a+b,e);printf("%d %d\n",(uint8_t)(a+b),(int8_t)b);uint32_t z=1u<<31;printf("%u %d %d\n",z>>31,(int)z<0,(int32_t)z>>31);uint64_t w=0xffffffffu+1ull;printf("%llu\n",(unsigned long long)w);printf("%d\n",(a>b)+(a<b)*10);a+=200;b-=250;printf("%d %d\n",a,b);b=~b;printf("%d %d\n",b,-b);char ch='z';ch+=10;printf("%d\n",ch);uint32_t r=5;r=(r<<27)|(r>>5);printf("%u\n",r);float f=16777217;double q=1/3.f;printf("%.1f %.17g\n",f,q);int i=7;i^=i<<3;i|=1;i&=~8;i>>=1;printf("%d\n",i);long long L=-5;printf("%lld %lld %llu\n",L/2,L%3,(unsigned long long)L>>60);unsigned u=7;printf("%d\n",(int)(u-8>0));f+=0.1;printf("%.3f\n",f/3);return 0;}

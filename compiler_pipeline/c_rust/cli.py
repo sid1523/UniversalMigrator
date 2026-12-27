@@ -82,6 +82,8 @@ def main(argv=None):
     parser.add_argument("--c-abi", action="store_true", help="also emit an opt-in C-ABI bridge crate (ffi/) and header (include/migrated.h)")
     parser.add_argument("--frontend", choices=("auto", "clang", "pycparser"), default="auto", help="C frontend parser (default: auto)")
     parser.add_argument("--compile-commands", type=Path, help="optional compile_commands.json for include/define flags")
+    parser.add_argument("--memory", choices=("typed", "flat"), default="typed",
+                        help="typed: slices, structs and owned blocks; flat: one checked byte array, for unions, untyped memory and files")
     parser.add_argument("--random", metavar="FIRST:LAST", help="compare a generated batch of seeded C byte kernels")
     args = parser.parse_args(argv)
     try:
@@ -92,14 +94,14 @@ def main(argv=None):
             with TemporaryDirectory() as tmp:
                 path = Path(tmp) / "batch.c"
                 path.write_text(batch(first, last), encoding="utf-8")
-                report = migrate(path, args.out, compare=True, trusted=args.trusted)
+                report = migrate(path, args.out, compare=True, trusted=args.trusted, memory=args.memory)
             print(f"{last - first} seeded kernels matched")
         else:
             if not args.sources:
                 parser.error("provide at least one C source file or directory")
             report = migrate(args.sources, args.out, tests=args.tests, compare=args.compare,
                              trusted=args.trusted, build=not args.no_build, c_abi=args.c_abi,
-                             frontend=args.frontend, compile_commands=args.compile_commands)
+                             frontend=args.frontend, compile_commands=args.compile_commands, memory=args.memory)
         print(f"{report['status']} - Cargo {report['kind']}, {len(report['functions'])} functions in {args.out}")
         return 0
     except (OSError, ValueError) as exc:
