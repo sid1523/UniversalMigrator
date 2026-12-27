@@ -13,7 +13,9 @@ Pure-Python deterministic verification works with zero optional dependencies:
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from itertools import product
+import operator
 from typing import Any
 
 from compiler_pipeline.lir import (
@@ -56,12 +58,245 @@ class _EvalTrap(Exception):
         self.kind = kind
 
 
+class _Unsupported(Exception):
+    """An operation this interpreter does not model. Unlike a trap, no handler sees it."""
+
+
 # ---------------------------------------------------------------------------
 # Reference LIR Interpreter (supports scalars, heap, aliasing, containers, exceptions)
 # ---------------------------------------------------------------------------
 
 # Each interpreted call uses one Python frame, and Python stops at about 1000.
 MAX_CALL_DEPTH = 400
+
+_ARITH = {'add': operator.add, 'sub': operator.sub, 'mul': operator.mul}
+_BITWISE = {'and': operator.and_, 'or': operator.or_, 'xor': operator.xor}
+_COMPARE = {'eq': operator.eq, 'ne': operator.ne, 'lt': operator.lt, 'le': operator.le, 'gt': operator.gt}
+_NO_EFFECT = frozenset({'assume_nonnull', 'assume_null', 'end_borrow', 'escape'})
+
+_Step = Callable[[dict[str, Any]], Any]
+
+
+def _ok(result: tuple[str, Any]) -> Any:
+    if result[0] != 'ok':
+        raise _EvalTrap(*result)
+    return result[1]
+
+
+def _js_str(val: Any) -> str:
+    if isinstance(val, bool):
+        return 'true' if val else 'false'
+    return 'null' if val is None else str(val)
+
+
+def _decode_unary(x: str, attrs: dict[str, Any], ik: str, contract: dict[str, str]) -> _Step:
+    uop = attrs.get('operator')
+    is_int = is_int_kind(ik)
+    if uop == '!':
+        return lambda env: not bool(env[x])
+    if uop == '~':
+        return (lambda env: wrap_int(~env[x], ik)) if is_int else (lambda env: ~env[x])
+    if uop == '-':
+        if not is_int:
+            return lambda env: -env[x]
+        ov = contract['signed_overflow'] if is_signed_int(ik) else contract['unsigned_overflow']
+        return lambda env: _ok(apply_int_arith('sub', 0, env[x], ik, ov))
+    return lambda env: env[x]
+
+
+def _decode_binop(x: str, y: str, attrs: dict[str, Any], ik: str, contract: dict[str, str]) -> _Step:
+    bop = attrs['operator']
+    is_int = is_int_kind(ik)
+    if bop == 'land':
+        return lambda env: bool(env[x]) and bool(env[y])
+    if bop == 'lor':
+        return lambda env: bool(env[x]) or bool(env[y])
+    if bop in _BITWISE:
+        raw_op = _BITWISE[bop]
+        return (lambda env: wrap_int(raw_op(env[x], env[y]), ik)) if is_int else (lambda env: raw_op(env[x], env[y]))
+    if bop in _ARITH and is_int:
+        ov = attrs.get('overflow', contract['signed_overflow'] if is_signed_int(ik) else contract['unsigned_overflow'])
+        raw_op = _ARITH[bop]
+        lo, hi = int_bounds(ik)
+
+        def arith(env):
+            a, b = env[x], env[y]
+            if not (isinstance(a, int) and isinstance(b, int)):
+                raise _EvalTrap('unsupported', f'{bop.upper()}_OF_TEXT')
+            raw = raw_op(a, b)
+            return raw if lo <= raw <= hi else _ok(apply_int_arith(bop, a, b, ik, ov))
+        return arith
+    if bop in ('div', 'fdiv', 'rem') and is_int:
+        dmode = 'floor' if bop == 'fdiv' else attrs.get('division', contract['division_mode'])
+        imode = attrs.get('invalid_division', contract['invalid_division'])
+        return lambda env: _ok(apply_int_div(bop, env[x], env[y], ik, dmode, imode))
+    if bop in ('shl', 'shr', 'ushr') and is_int:
+        smode = attrs.get('shift_mode', contract['shift_semantics'])
+        return lambda env: _ok(apply_int_shift(bop, env[x], env[y], ik, smode))
+
+    def other(env):
+        a, b = env[x], env[y]
+        if bop == 'add':
+            return f'{_js_str(a)}{_js_str(b)}' if isinstance(a, str) or isinstance(b, str) else a + b
+        if bop == 'sub':
+            return a - b
+        if bop == 'mul':
+            if (held := next((v for v in (a, b) if isinstance(v, (list, tuple, str, bytes, bytearray))), None)) is not None and any(
+                    isinstance(v, int) and v * max(1, len(held)) > 1_000_000 for v in (a, b)):
+                raise _EvalTrap('step_limit', 'LONG_REPETITION')
+            return a * b
+        if bop == 'div':
+            if b == 0:
+                raise _EvalTrap('exception', 'DIV_BY_ZERO')
+            return a / b
+        if bop == 'pow':
+            return a ** b
+        if bop in ('in', 'not_in') and isinstance(b, (str, bytes, list, tuple, dict, set)):
+            return (a in b) == (bop == 'in')
+        raise _Unsupported(f'BINOP_{bop}')
+    return other
+
+
+def _decode_cmp(x: str, y: str, cop: str, ik: str) -> _Step:
+    compare = _COMPARE.get(cop, operator.ge)
+    ordered = cop not in ('eq', 'ne')
+    yes, no = (1, 0) if is_int_kind(ik) else (True, False)
+
+    def cmp(env):
+        a, b = env[x], env[y]
+        if ordered and isinstance(a, str) != isinstance(b, str):
+            raise _EvalTrap('unsupported', 'CMP_OF_TEXT_AND_NUMBER')
+        return yes if compare(a, b) else no
+    return cmp
+
+
+def _decode_cast(x: str, attrs: dict[str, Any], ik: str) -> _Step:
+    is_int = is_int_kind(ik)
+    is_number = is_int or ik in ('f32', 'f64')
+    lo, hi = int_bounds(ik) if is_int else (0, 0)
+
+    def cast(env):
+        v = env[x]
+        if is_number and isinstance(v, str):
+            raise _Unsupported('CAST_TEXT')
+        if is_int and type(v) is int:
+            if lo <= v <= hi:
+                return v
+            if attrs.get('checked'):
+                raise _EvalTrap('exception', 'CAST_OVERFLOW')
+            return wrap_int(v, ik)
+        return bool(v) if ik == 'bool' else v
+    return cast
+
+
+def _decode_overflow_check(x: str, y: str, attrs: dict[str, Any]) -> _Step:
+    bop = attrs.get('operator', 'add')
+    raw_op = _ARITH.get(bop, operator.mul)
+    lo, hi = int_bounds('i64')
+
+    def check(env):
+        a, b = env[x], env[y]
+        if type(a) is int and type(b) is int and not (lo <= raw_op(a, b) <= hi):
+            raise _EvalTrap('exception' if attrs.get('on_fail') == 'exception' else 'trap', f'OVERFLOW_{bop.upper()}')
+    return check
+
+
+def _decode_null_check(x: str, attrs: dict[str, Any]) -> _Step:
+    def check(env):
+        if env[x] is None:
+            raise _EvalTrap('exception' if attrs.get('on_fail') == 'exception' else 'trap', 'NULL_DEREFERENCE')
+    return check
+
+
+def _decode_intrinsic(args: list[str], attrs: dict[str, Any]) -> _Step | None:
+    name = attrs.get('name', '')
+    if name == 'list_len':   # reads the heap
+        return None
+    if name in ('fdiv', 'fmod_py'):
+        x, y = args[:2]
+        divide = operator.floordiv if name == 'fdiv' else operator.mod
+
+        def division(env):
+            a, b = env[x], env[y]
+            if b == 0:
+                raise _EvalTrap('exception', 'DIV_BY_ZERO')
+            return divide(a, b)
+        return division
+    if name == 'abs':
+        return lambda env: abs(env[args[0]])
+    if name in ('min', 'max'):
+        pick = min if name == 'min' else max
+
+        def extreme(env):
+            vals = [env[a] for a in args]
+            if len({isinstance(v, str) for v in vals}) > 1:   # a sample number given to a text parameter
+                raise _EvalTrap('unsupported', f'{name.upper()}_OF_TEXT_AND_NUMBER')
+            return pick(vals)
+        return extreme
+    if name == 'java_integer_api':
+        from compiler_pipeline.native.java_integer_ops import _java_integer_api
+
+        def java_api(env):
+            try:
+                return _java_integer_api(attrs['api'], int(attrs['width']), *[env[a] for a in args])
+            except OverflowError:
+                raise _EvalTrap('exception', 'JAVA_OVERFLOW')
+            except ZeroDivisionError:
+                raise _EvalTrap('exception', 'DIV_BY_ZERO')
+        return java_api
+
+    def unknown(env):
+        raise _Unsupported(f'INTRINSIC_{name}')
+    return unknown
+
+
+def _decode(inst: dict[str, Any], contract: dict[str, str]) -> tuple[_Step | None, str | None]:
+    """The computation of an instruction that only reads values, and the name its result gets."""
+    op, args, attrs, ik = inst['op'], inst['args'], inst['attrs'], inst['type']['kind']
+    if op == 'const':
+        val = attrs.get('value')
+        step = lambda env: val  # noqa: E731
+    elif op in ('copy', 'borrow', 'field_ptr', 'index_ptr'):
+        step = operator.itemgetter(args[0])
+    elif op == 'unary':
+        step = _decode_unary(args[0], attrs, ik, contract)
+    elif op == 'binop':
+        step = _decode_binop(args[0], args[1], attrs, ik, contract)
+    elif op == 'cmp':
+        step = _decode_cmp(args[0], args[1], attrs['operator'], ik)
+    elif op == 'cast':
+        step = _decode_cast(args[0], attrs, ik)
+    elif op == 'select':
+        test, yes, no = args[:3]
+        step = lambda env: env[yes] if env[test] else env[no]  # noqa: E731
+    elif op == 'intrinsic':
+        step = _decode_intrinsic(args, attrs)
+    elif op == 'overflow_check':
+        return _decode_overflow_check(args[0], args[1], attrs), None
+    elif op == 'null_check':
+        return _decode_null_check(args[0], attrs), None
+    elif op in _NO_EFFECT:
+        return (lambda env: None), None
+    else:
+        return None, None
+    return step, inst['id']
+
+
+class _Block:
+    """A basic block with everything decoded that does not depend on the values at run time."""
+    __slots__ = ('exceptional', 'incoming', 'kind', 'steps', 'targets', 'term', 'value')
+
+    def __init__(self, block: dict[str, Any], contract: dict[str, str]):
+        phis = block['phis']
+        # What the phis read for each predecessor. One that is not here traps.
+        self.incoming = {
+            prev: ([phi['id'] for phi in phis], [phi['inputs'][prev] for phi in phis])
+            for prev in phis[0]['inputs'] if all(prev in phi['inputs'] for phi in phis)
+        } if phis else None
+        self.steps = [(*_decode(inst, contract), inst) for inst in block['instructions']]
+        self.term = term = block['terminator']
+        self.kind, self.value = term['kind'], term.get('value')
+        self.targets, self.exceptional = term.get('targets'), term.get('exceptional_targets')
 
 
 def eval_lir_function(
@@ -74,9 +309,16 @@ def eval_lir_function(
     _mutations: list[tuple[str, str, Any]] | None = None,
     _stdout: list[str] | None = None,
     _depth: int = 0,
+    _code: dict[int, dict[str, _Block]] | None = None,
 ) -> dict[str, Any]:
-    """Deterministically execute a umig-lir-v1 function under its exact SemanticContract."""
+    """Deterministically execute a umig-lir-v1 function under its exact SemanticContract.
+
+    ``_code`` keeps decoded blocks between calls. Functions are known by identity there, so
+    they must stay alive and unchanged for as long as it is used.
+    """
     contract = fn['contract']
+    code = _code if _code is not None else {}
+    blocks = code.setdefault(id(fn), {})
     env: dict[str, Any] = {}
     heap: dict[str, dict[str, Any]] = _heap if _heap is not None else {}
     site_seq = len(heap)
@@ -105,7 +347,7 @@ def eval_lir_function(
     prev: str | None = None
     steps = 0
 
-    def _error_result(status: str, kind: str) -> dict[str, Any]:
+    def _error_result(status: str, kind: str, steps: int) -> dict[str, Any]:
         return {
             'status': status,
             'error_kind': kind,
@@ -137,170 +379,41 @@ def eval_lir_function(
         return None
 
     while True:
-        block = fn['blocks'][cur]
-        phi_updates = {}
-        for phi in block['phis']:
-            if prev is None or prev not in phi['inputs']:
+        block = blocks.get(cur)
+        if block is None:
+            block = blocks[cur] = _Block(fn['blocks'][cur], contract)
+        if block.incoming is not None:
+            moves = block.incoming.get(prev)
+            if moves is None:
                 return {'status': 'trap', 'error_kind': 'PHI_PREDECESSOR', 'value': None, 'steps': steps}
-            phi_updates[phi['id']] = env[phi['inputs'][prev]]
-        env.update(phi_updates)
+            names, sources = moves
+            if len(names) == 1:
+                env[names[0]] = env[sources[0]]
+            else:   # all are read before any is written
+                env.update(zip(names, [env[a] for a in sources]))
 
-        exc_targets = list(block['terminator'].get('exceptional_targets', ()))
         try:
-            for inst in block['instructions']:
+            for step, result, inst in block.steps:
                 steps += 1
                 if steps > max_steps:
                     return {'status': 'step_limit', 'error_kind': 'STEP_LIMIT', 'value': None, 'steps': steps}
+                if moved_vars and not moved_vars.isdisjoint(inst['args']):
+                    raise _EvalTrap('trap', 'USE_AFTER_MOVE')
+                if step is not None:
+                    val = step(env)
+                    if result is not None:
+                        env[result] = val
+                    continue
+
                 op = inst['op']
                 iid = inst['id']
                 iargs = inst['args']
                 attrs = inst['attrs']
-                ik = inst['type']['kind']
-
-                for a in iargs:
-                    if a in moved_vars:
-                        raise _EvalTrap('trap', 'USE_AFTER_MOVE')
-
-                if op == 'const':
-                    val = attrs.get('value')
-                    if iid is not None:
-                        env[iid] = None if val is None else val
-                elif op == 'copy':
-                    if iid is not None:
-                        env[iid] = env[iargs[0]]
-                elif op == 'move':
+                if op == 'move':
                     val = env[iargs[0]]
                     moved_vars.add(iargs[0])
                     if iid is not None:
                         env[iid] = val
-                elif op == 'unary':
-                    v = env[iargs[0]]
-                    uop = attrs.get('operator')
-                    if uop == '!':
-                        res = not bool(v)
-                    elif uop == '~':
-                        res = wrap_int(~v, ik) if is_int_kind(ik) else ~v
-                    elif uop == '-':
-                        if is_int_kind(ik):
-                            ov = contract['signed_overflow'] if is_signed_int(ik) else contract['unsigned_overflow']
-                            st, res = apply_int_arith('sub', 0, v, ik, ov)
-                            if st != 'ok':
-                                raise _EvalTrap(st, res)
-                        else:
-                            res = -v
-                    else:
-                        res = v
-                    if iid is not None:
-                        env[iid] = res
-                elif op == 'binop':
-                    a, b = env[iargs[0]], env[iargs[1]]
-                    bop = attrs['operator']
-                    if bop == 'land':
-                        res = bool(a) and bool(b)
-                    elif bop == 'lor':
-                        res = bool(a) or bool(b)
-                    elif bop in ('and', 'or', 'xor'):
-                        raw = (a & b) if bop == 'and' else ((a | b) if bop == 'or' else (a ^ b))
-                        res = wrap_int(raw, ik) if is_int_kind(ik) else raw
-                    elif bop in ('add', 'sub', 'mul') and is_int_kind(ik):
-                        ov = attrs.get('overflow', contract['signed_overflow'] if is_signed_int(ik) else contract['unsigned_overflow'])
-                        if not (isinstance(a, int) and isinstance(b, int)):
-                            raise _EvalTrap('unsupported', f'{bop.upper()}_OF_TEXT')
-                        st, res = apply_int_arith(bop, a, b, ik, ov)
-                        if st != 'ok':
-                            raise _EvalTrap(st, res)
-                    elif bop in ('div', 'fdiv', 'rem') and is_int_kind(ik):
-                        dmode = 'floor' if bop == 'fdiv' else attrs.get('division', contract['division_mode'])
-                        imode = attrs.get('invalid_division', contract['invalid_division'])
-                        st, res = apply_int_div(bop, a, b, ik, dmode, imode)
-                        if st != 'ok':
-                            raise _EvalTrap(st, res)
-                    elif bop in ('shl', 'shr', 'ushr') and is_int_kind(ik):
-                        smode = attrs.get('shift_mode', contract['shift_semantics'])
-                        st, res = apply_int_shift(bop, a, b, ik, smode)
-                        if st != 'ok':
-                            raise _EvalTrap(st, res)
-                    elif bop == 'add':
-                        if isinstance(a, str) or isinstance(b, str):
-                            def _js_str(val: Any) -> str:
-                                if isinstance(val, bool):
-                                    return 'true' if val else 'false'
-                                if val is None:
-                                    return 'null'
-                                return str(val)
-                            res = f'{_js_str(a)}{_js_str(b)}'
-                        else:
-                            res = a + b
-                    elif bop == 'sub':
-                        res = a - b
-                    elif bop == 'mul':
-                        if (held := next((x for x in (a, b) if isinstance(x, (list, tuple, str, bytes, bytearray))), None)) is not None and any(
-                                isinstance(x, int) and x * max(1, len(held)) > 1_000_000 for x in (a, b)):
-                            raise _EvalTrap('step_limit', 'LONG_REPETITION')
-                        res = a * b
-                    elif bop == 'div':
-                        if b == 0:
-                            raise _EvalTrap('exception', 'DIV_BY_ZERO')
-                        res = a / b
-                    elif bop == 'pow':
-                        res = a ** b
-                    elif bop == 'in':
-                        if not isinstance(b, (str, bytes, list, tuple, dict, set)):
-                            return {'status': 'unsupported', 'error_kind': 'BINOP_in', 'value': None, 'steps': steps}
-                        res = a in b
-                    elif bop == 'not_in':
-                        if not isinstance(b, (str, bytes, list, tuple, dict, set)):
-                            return {'status': 'unsupported', 'error_kind': 'BINOP_not_in', 'value': None, 'steps': steps}
-                        res = a not in b
-                    else:
-                        return {'status': 'unsupported', 'error_kind': f'BINOP_{bop}', 'value': None, 'steps': steps}
-                    if iid is not None:
-                        env[iid] = res
-                elif op == 'cmp':
-                    a, b = env[iargs[0]], env[iargs[1]]
-                    cop = attrs['operator']
-                    if cop not in ('eq', 'ne') and isinstance(a, str) != isinstance(b, str):
-                        raise _EvalTrap('unsupported', 'CMP_OF_TEXT_AND_NUMBER')
-                    res = (
-                        a == b if cop == 'eq' else
-                        a != b if cop == 'ne' else
-                        a < b if cop == 'lt' else
-                        a <= b if cop == 'le' else
-                        a > b if cop == 'gt' else
-                        a >= b
-                    )
-                    if iid is not None:
-                        env[iid] = (1 if res else 0) if is_int_kind(ik) else bool(res)
-                elif op == 'cast':
-                    v = env[iargs[0]]
-                    if isinstance(v, str) and (is_int_kind(ik) or ik in ('f32', 'f64')):
-                        return {'status': 'unsupported', 'error_kind': 'CAST_TEXT', 'value': None, 'steps': steps}
-                    if is_int_kind(ik) and type(v) is int:
-                        lo, hi = int_bounds(ik)
-                        if attrs.get('checked') and not (lo <= v <= hi):
-                            raise _EvalTrap('exception', 'CAST_OVERFLOW')
-                        res = wrap_int(v, ik)
-                    elif ik == 'bool':
-                        res = bool(v)
-                    else:
-                        res = v
-                    if iid is not None:
-                        env[iid] = res
-                elif op == 'select':
-                    if iid is not None:
-                        env[iid] = env[iargs[1]] if env[iargs[0]] else env[iargs[2]]
-                elif op == 'overflow_check':
-                    a, b = env[iargs[0]], env[iargs[1]]
-                    if type(a) is not int or type(b) is not int:
-                        continue
-                    bop = attrs.get('operator', 'add')
-                    raw = a + b if bop == 'add' else (a - b if bop == 'sub' else a * b)
-                    lo, hi = int_bounds('i64')
-                    if not (lo <= raw <= hi):
-                        raise _EvalTrap('exception' if attrs.get('on_fail') == 'exception' else 'trap', f'OVERFLOW_{bop.upper()}')
-                elif op == 'null_check':
-                    if env[iargs[0]] is None:
-                        raise _EvalTrap('exception' if attrs.get('on_fail') == 'exception' else 'trap', 'NULL_DEREFERENCE')
                 elif op == 'bounds_check':
                     obj = _deref_live(env[iargs[0]])
                     if obj is None:
@@ -339,9 +452,6 @@ def eval_lir_function(
                             env[iid] = ('$ptr', oid)
                     elif iid is not None:
                         env[iid] = src
-                elif op in ('borrow', 'field_ptr', 'index_ptr'):
-                    if iid is not None:
-                        env[iid] = env[iargs[0]]
                 elif op == 'load':
                     obj = _deref_live(env[iargs[0]])
                     if obj is None:
@@ -402,30 +512,8 @@ def eval_lir_function(
                 elif op == 'intrinsic':
                     name = attrs.get('name', '')
                     vals = [env[a] for a in iargs]
-                    if name == 'list_len' and isinstance(vals[0], tuple) and vals[0][0] == '$ptr':
+                    if isinstance(vals[0], tuple) and vals[0][0] == '$ptr':
                         res = len(heap[vals[0][1]]['data'])
-                    elif name == 'abs':
-                        res = abs(vals[0])
-                    elif name in ('min', 'max') and len({isinstance(v, str) for v in vals}) > 1:   # a sample number given to a text parameter
-                        raise _EvalTrap('unsupported', f'{name.upper()}_OF_TEXT_AND_NUMBER')
-                    elif name == 'min':
-                        res = min(vals)
-                    elif name == 'max':
-                        res = max(vals)
-                    elif name in ('fdiv', 'fmod_py'):
-                        if vals[1] == 0:
-                            raise _EvalTrap('exception', 'DIV_BY_ZERO')
-                        res = vals[0] // vals[1] if name == 'fdiv' else vals[0] % vals[1]
-                    elif name == 'java_integer_api':
-                        from compiler_pipeline.native.java_integer_ops import (
-                            _java_integer_api,
-                        )
-                        try:
-                            res = _java_integer_api(attrs['api'], int(attrs['width']), *vals)
-                        except OverflowError:
-                            raise _EvalTrap('exception', 'JAVA_OVERFLOW')
-                        except ZeroDivisionError:
-                            raise _EvalTrap('exception', 'DIV_BY_ZERO')
                     else:
                         return {'status': 'unsupported', 'error_kind': f'INTRINSIC_{name}', 'value': None, 'steps': steps}
                     if iid is not None:
@@ -439,7 +527,7 @@ def eval_lir_function(
                             callees[callee_name], [env[a] for a in iargs],
                             max_steps=max_steps - steps, callees=callees,
                             _heap=heap, _mutations=observable_mutations,
-                            _stdout=stdout_buf, _depth=_depth + 1,
+                            _stdout=stdout_buf, _depth=_depth + 1, _code=code,
                         )
                         steps += cres.get('steps', 0)
                         if cres['status'] != 'ok':
@@ -452,13 +540,14 @@ def eval_lir_function(
                     sep = str(attrs.get('sep', ' '))
                     nl = '\n' if attrs.get('newline', True) else ''
                     stdout_buf.append(sep.join(str(env[a]) for a in iargs) + nl)
-                elif op in ('assume_nonnull', 'assume_null', 'end_borrow', 'escape'):
-                    pass
 
-            term = block['terminator']
-            tkind = term['kind']
-            if tkind == 'return':
-                val = env[term['value']] if term.get('value') is not None else None
+            tkind = block.kind
+            if tkind == 'jump':
+                prev, cur = cur, block.targets[0]
+            elif tkind == 'branch':
+                prev, cur = cur, block.targets[0 if env[block.value] else 1]
+            elif tkind == 'return':
+                val = env[block.value] if block.value is not None else None
                 leaked = sorted(k for k, v in heap.items() if v['status'] == 'live' and v['region'] == 'heap')
                 return {
                     'status': 'ok',
@@ -469,19 +558,17 @@ def eval_lir_function(
                     'leaked_sites': leaked,
                     'steps': steps,
                 }
-            if tkind == 'throw':
-                raise _EvalTrap('exception', term.get('attrs', {}).get('exc_type', 'Exception'))
-            if tkind == 'jump':
-                prev, cur = cur, term['targets'][0]
-            elif tkind == 'branch':
-                prev, cur = cur, term['targets'][0 if bool(env[term['value']]) else 1]
+            elif tkind == 'throw':
+                raise _EvalTrap('exception', block.term.get('attrs', {}).get('exc_type', 'Exception'))
             else:
                 return {'status': 'ub', 'error_kind': 'UNREACHABLE', 'value': None, 'steps': steps}
         except _EvalTrap as trap:
-            if exc_targets:
-                prev, cur = cur, exc_targets[0]
+            if block.exceptional:
+                prev, cur = cur, block.exceptional[0]
                 continue
-            return _error_result(trap.status, trap.kind)
+            return _error_result(trap.status, trap.kind, steps)
+        except _Unsupported as unknown:
+            return {'status': 'unsupported', 'error_kind': str(unknown), 'value': None, 'steps': steps}
 
 
 # ---------------------------------------------------------------------------
@@ -957,12 +1044,13 @@ def _verify_function_pair(
         return {'status': 'INCOMPLETE', 'backend': 'unsupported_domain', 'cases_tested': 0}
 
     tested = undecided = 0
+    code: dict[int, dict[str, _Block]] = {}
     for vec in vectors:
-        sr = eval_lir_function(sfn, vec, callees=src_callees)
+        sr = eval_lir_function(sfn, vec, callees=src_callees, _code=code)
         if sr['status'] == 'step_limit':
             undecided += 1  # the source did not finish, so there is no result to compare
             continue
-        tr = eval_lir_function(tfn, vec, callees=tgt_callees)
+        tr = eval_lir_function(tfn, vec, callees=tgt_callees, _code=code)
         tested += 1
         if sr['status'] == 'unsupported' or tr['status'] == 'unsupported':
             return {'status': 'INCOMPLETE', 'backend': 'reference_interpreter', 'cases_tested': tested, 'reason': sr.get('error_kind') or tr.get('error_kind')}
