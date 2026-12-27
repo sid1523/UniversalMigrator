@@ -37,6 +37,7 @@ from universal_migrator.uir.nodes import (
     MethodCall,
     NewStruct,
     Print,
+    Return,
     Slice,
     StaticCall,
     Switch,
@@ -237,10 +238,23 @@ class JavaEmitter(BaseUIREmitter):
     def emit(self, mod: UIRModule, *, include_main: bool = True, class_name: str = "Main") -> str:
         self.struct_names = {s.name for s in mod.structs}
         self.enum_names = {e.name for e in mod.enums}
+        py_err = mod.source_lang == "python" and self.typed_errors(mod)
+        self._py_err = py_err
+        self._ret_ty = T_VOID
         header = JAVA_RUNTIME.replace("public class Main {", f"public class {class_name} {{\n    static void _um_assert(boolean b) {{ if (!b) throw new AssertionError(); }}", 1)
+        if py_err:
+            header = header.replace(
+                'static <K, V> V _um_known(Map<K, V> m, Object k) { if (!m.containsKey(k)) throw new java.util.NoSuchElementException("no such key"); return m.get(k); }',
+                'static <K, V> V _um_known(Map<K, V> m, Object k) { if (!m.containsKey(k)) throw new _UmError("KeyError", String.valueOf(k)); return m.get(k); }',
+                1,
+            )
         lines: list[str] = [header]
         if self.typed_errors(mod):
             lines.append("    static class _UmError extends RuntimeException { final String kind; _UmError(String kind, String message) { super(message); this.kind = kind; } }")
+        if py_err:
+            lines.append('    static long _um_py_parse_int(String s) { try { return Long.parseLong(s.trim()); } catch (NumberFormatException e) { throw new _UmError("ValueError", "invalid literal for int() with base 10: \'" + s + "\'"); } }')
+            lines.append('    static long _um_py_fdiv(long a, long b) { if (b == 0L) throw new _UmError("ZeroDivisionError", "integer division or modulo by zero"); return Math.floorDiv(a, b); }')
+            lines.append('    static long _um_py_fmod(long a, long b) { if (b == 0L) throw new _UmError("ZeroDivisionError", "integer modulo by zero"); return Math.floorMod(a, b); }')
         for enum in mod.enums:
             lines.append(f"    public static class {self.id(enum.name)} {{")
             for vname, val in enum.variants:
@@ -309,7 +323,12 @@ class JavaEmitter(BaseUIREmitter):
             st_kw = "static " if is_static else ""
             sig = f"public {st_kw}{self.java_type(fn.return_ty)} {self.id(fn.name)}({', '.join(params)})"
         lines = [f"{pad}{sig} {{"]
-        lines.extend(self.stmts(fn.body, indent + 1))
+        prev_ret = getattr(self, "_ret_ty", T_VOID)
+        self._ret_ty = T_VOID if fn.is_ctor else fn.return_ty
+        try:
+            lines.extend(self.stmts(fn.body, indent + 1))
+        finally:
+            self._ret_ty = prev_ret
         lines.append(f"{pad}}}")
         return lines
 
@@ -385,7 +404,8 @@ class JavaEmitter(BaseUIREmitter):
                     lhs = self.expr(st.target)
                     rhs = self.expr(st.value)
                     if st.op == "//":
-                        out.append(f"{pad}{lhs} = Math.floorDiv({lhs}, {rhs});")
+                        div_expr = f"_um_py_fdiv({lhs}, {rhs})" if getattr(self, "_py_err", False) else f"Math.floorDiv({lhs}, {rhs})"
+                        out.append(f"{pad}{lhs} = {div_expr};")
                     elif st.target.ty in (T_U8, T_U16, T_U32):
                         out.append(f"{pad}{lhs} = {self._cast_val(f'({lhs} {st.op} {rhs})', st.target.ty)};")
                     else:
@@ -431,6 +451,8 @@ class JavaEmitter(BaseUIREmitter):
                 out.append(f"{pad}throw new _UmError({escape_json_str(st.exc_type[3:])}, {self.expr(st.message)});")
             elif isinstance(st, Throw):
                 out.append(f"{pad}throw new RuntimeException(String.valueOf({self.expr(st.message)}));")
+            elif isinstance(st, Return) and st.value is None and getattr(self, "_ret_ty", T_VOID) != T_VOID:
+                out.append(f'{pad}throw new AssertionError("unreachable");')
             elif (simple := self._emit_brace_simple(st, pad)) is not None:
                 out.append(simple)
             elif isinstance(st, Print):
@@ -479,7 +501,7 @@ class JavaEmitter(BaseUIREmitter):
             l = self.expr(e.left)
             r = self.expr(e.right)
             op = e.op
-            if op == "//": return f"Math.floorDiv({l}, {r})"
+            if op == "//": return f"_um_py_fdiv({l}, {r})" if getattr(self, "_py_err", False) else f"Math.floorDiv({l}, {r})"
             if op == "**": return f"Math.pow((double)({l}), (double)({r}))"
             if op in ("==", "!=") and (e.left.ty == T_STR or e.right.ty == T_STR):
                 eq = f"Objects.equals({l}, {r})"
@@ -637,6 +659,10 @@ class JavaEmitter(BaseUIREmitter):
     def emit_intrinsic(self, e: Intrinsic) -> str:
         n = e.name
         a = [self.expr(x) for x in e.args]
+        if getattr(self, "_py_err", False):
+            if n == "str_to_int": return f"_um_py_parse_int({a[0]})"
+            if n == "fdiv": return f"_um_py_fdiv({a[0]}, {a[1]})"
+            if n == "fmod_py": return f"_um_py_fmod({a[0]}, {a[1]})"
         res = self._dispatch_intrinsic(n, a)
         if res is not None:
             return res
