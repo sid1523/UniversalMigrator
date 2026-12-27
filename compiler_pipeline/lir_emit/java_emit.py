@@ -69,6 +69,12 @@ public class Main {
     static int _um_u8(long x) { return (int)(x & 0xFFL); }
     static int _um_u16(long x) { return (int)(x & 0xFFFFL); }
     static long _um_u32(long x) { return x & 0xFFFFFFFFL; }
+    static long _um_f64_to_u64(double x) {
+        if (Double.isNaN(x) || x <= 0.0) return 0L;
+        if (x >= 18446744073709551616.0) return -1L;
+        if (x >= 9223372036854775808.0) return ((long)(x - 9223372036854775808.0)) ^ Long.MIN_VALUE;
+        return (long)x;
+    }
     static int _um_rotl32(int x, int n) { return Integer.rotateLeft(x, n); }
     static int _um_rotr32(int x, int n) { return Integer.rotateRight(x, n); }
     static long _um_rotl64(long x, int n) { return Long.rotateLeft(x, n); }
@@ -161,6 +167,15 @@ public class Main {
         if (e >= -4 && e < 16) return d.scale() <= 0 ? d.toPlainString() + ".0" : d.toPlainString();
         String n = d.unscaledValue().abs().toString();
         return (v < 0 ? "-" : "") + n.charAt(0) + (n.length() > 1 ? "." + n.substring(1) : "") + "e" + (e < 0 ? "-" : "+") + (Math.abs(e) < 10 ? "0" : "") + Math.abs(e);
+    }
+    static String _um_rust_float(double v) {
+        if (Double.isNaN(v)) return "NaN";
+        if (Double.isInfinite(v)) return v < 0 ? "-inf" : "inf";
+        if (v == 0) return Double.doubleToRawLongBits(v) < 0 ? "-0" : "0";
+        java.math.BigDecimal exact = new java.math.BigDecimal(v), d = exact;
+        for (int p = 1; p <= 17; p++) { d = exact.round(new java.math.MathContext(p, java.math.RoundingMode.HALF_EVEN)); if (d.doubleValue() == v) break; }
+        d = d.stripTrailingZeros();
+        return d.toPlainString();
     }
     static String _um_bytes_to_hex(ArrayList<Integer> b) {
         char[] h = "0123456789abcdef".toCharArray();
@@ -523,6 +538,8 @@ class JavaEmitter(BaseUIREmitter):
         if isinstance(e, Cast):
             val = self.expr(e.expr)
             if e.target_ty == T_STR: return f"String.valueOf({val})"
+            if e.expr.ty == T_U64 and e.target_ty == T_F64:
+                return f"((({val}) >= 0L) ? (double)({val}) : ((double)((({val}) >>> 1) | (({val}) & 1L)) * 2.0))"
             if e.expr.ty == T_BOOL and e.target_ty.is_int:
                 if e.target_ty in (T_I32, T_U8, T_U16):
                     return f"(({val}) ? 1 : 0)"
@@ -601,7 +618,9 @@ class JavaEmitter(BaseUIREmitter):
         "str_from_int": "String.valueOf({0})", "str_from_uint": "Long.toUnsignedString({0})",
         "str_from_float": "String.valueOf({0})", "str_from_bool": "String.valueOf({0})",
         "f64_fixed": "_um_fixed({0}, {1}, {2})",
+        "f64_to_u64": "_um_f64_to_u64({0})",
         "str_from_py_float": '_um_py_float({0})',
+        "str_from_rust_float": '_um_rust_float({0})',
         "str_from_char": "Character.toString((int)(long)({0}))", "chr": "Character.toString((int)(long)({0}))",
         "str_to_int": "Long.parseLong(({0}).trim())", "str_to_int_base": "Long.parseLong(({0}).trim(), (int)({1}))",
         "str_to_float": "Double.parseDouble(({0}).trim())", "str_hex_lower": "Long.toHexString({0})",

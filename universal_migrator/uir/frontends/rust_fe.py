@@ -32,6 +32,7 @@ from universal_migrator.uir.nodes import (
     Assign,
     AugAssign,
     Binary,
+    Call,
     Cast,
     Decl,
     DictLit,
@@ -381,7 +382,7 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
             if tok == "fn":
                 fn = self._parse_fn()
                 if fn.name == "main":
-                    self._main_result = self.result_fns.get(id(fn))
+                    self._main_result = self.result_fns.pop(id(fn), None)
                     mod.main_body.extend(fn.body)
                 else:
                     mod.functions.append(fn)
@@ -628,8 +629,20 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
             self.result_fns[id(fn)] = result
         return fn
 
+    def cast_to(self, value: UIRExpr, ty: UIRType) -> UIRExpr:
+        made = super().cast_to(value, ty)
+        if ty == T_LETTER:
+            made.is_char = True
+        return made
+
     def parse_primary(self) -> UIRExpr:
-        return self.made_variant() or super().parse_primary()
+        if (v := self.made_variant()) is not None:
+            return v
+        if self.peek() in ("f32", "f64") and self.peek(1) == "::" and self.peek(2) in ("NAN", "INFINITY", "NEG_INFINITY"):
+            self.pop(); self.pop()
+            val = {"NAN": float("nan"), "INFINITY": float("inf"), "NEG_INFINITY": float("-inf")}[self.pop().text]
+            return Lit(T_F64, val)
+        return super().parse_primary()
 
     def parse_while(self) -> list[UIRStmt]:
         if self.peek(1) == "let":
@@ -1032,6 +1045,8 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
             return MethodCall(recv.receiver, "get_or", [recv.args[0], args[0]])
         if method in ("is_ascii_digit", "is_ascii_alphabetic", "is_ascii_alphanumeric") and not args:
             return Intrinsic({"digit": "char_is_digit", "alphabetic": "char_is_alpha", "alphanumeric": "char_is_alnum"}[method[9:]], [recv], T_BOOL)
+        if method == "parse" and not args and fish is not None and fish.kind in ("i32", "i64", "u8", "u16", "u32", "u64", "bool"):
+            return Call(f"_um_rust_parse_{fish.kind}", [recv])
         if method == "to_string" and not args:
             return Cast(recv, T_STR)
         return MethodCall(recv, method, args)

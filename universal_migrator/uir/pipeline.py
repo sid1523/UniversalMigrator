@@ -151,7 +151,10 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
     )
     from universal_migrator.uir.python_rules import settle_python_rules
     from universal_migrator.uir.references import settle_boxes, settle_number_pointers
-    from universal_migrator.uir.rust_rules import settle_containers_of_rust
+    from universal_migrator.uir.rust_rules import (
+        settle_containers_of_rust,
+        settle_rust_numbers,
+    )
     from universal_migrator.uir.sequences import mark_ends, settle_sequences
     from universal_migrator.uir.sharing import settle_sharing
     from universal_migrator.uir.source_checks import settle_source_checks
@@ -187,6 +190,7 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
     settle_containers_of_rust(mod)
     loose = loose_numbers(mod)
     infer_types(mod)
+    settle_rust_numbers(mod, loose)
     settle_c_text(mod)
     check_map_loops(mod)
     settle_counts(mod)

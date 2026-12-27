@@ -121,6 +121,17 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
         module="compiler_pipeline.rust_c",
         description="Safe Rust 2021 to standalone C++17 with checked/wrapping/exact-width runtime and rustc differential gate.",
     ),
+    CompilerRoute(
+        name="rust-java",
+        source="rust",
+        target="java",
+        command="umig rust-java",
+        frontend="rustc --edition=2021 metadata + UIR + umig-lir-v1",
+        status="compiler-backed",
+        schema="rust-java-v1",
+        module="compiler_pipeline.rust_java",
+        description="Safe Rust 2021 to standalone Java 17 via UIR+LIR with rustc validation and JVM differential gate.",
+    ),
     *(
         CompilerRoute(
             name=f"py-{t}",

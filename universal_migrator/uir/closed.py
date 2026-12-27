@@ -945,6 +945,8 @@ def spell_values(mod: N.UIRModule, target: str) -> None:
         if e.ty == N.T_F64 and mod.source_lang != target and not (printed and (mod.source_lang, target) == ("java", "python")):   # that emitter prints as Java does
             if mod.source_lang in ("javascript", "typescript") and target == "python":
                 return N.Intrinsic("str_from_js_number", [e], N.T_STR)
+            if mod.source_lang == "rust" and target == "java":
+                return N.Intrinsic("str_from_rust_float", [e], N.T_STR)
             if mod.source_lang != "python":
                 raise ValueError("source uses constructs this engine does not model: "
                                  f"a decimal number turned into text, which {mod.source_lang} and {target} write differently")
