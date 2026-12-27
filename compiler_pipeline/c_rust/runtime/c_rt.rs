@@ -217,4 +217,87 @@ pub mod c_rt {
         std::io::stderr().write_all(text).expect("stderr");
         text.len() as i32
     }
+
+    thread_local! { static ERRNO: std::cell::Cell<i32> = const { std::cell::Cell::new(0) }; }
+
+    pub fn errno() -> i32 { ERRNO.with(|e| e.get()) }
+    pub fn set_errno(value: i32) -> i32 { ERRNO.with(|e| e.set(value)); value }
+
+    /// strtol and its family: the value and how many bytes it took. ``wide`` is false where C's long may have 32 bits.
+    pub fn integer(text: &[u8], base: i32, signed: bool, wide: bool) -> (u64, usize) {
+        let digit = |at: usize| text.get(at).and_then(|&b| (b as char).to_digit(36)).map_or(99, |d| d as i32);
+        let mut at = text.iter().take_while(|&&b| matches!(b, 9..=13 | 32)).count();
+        let negative = text.get(at) == Some(&b'-');
+        if negative || text.get(at) == Some(&b'+') { at += 1; }
+        let mut base = base;
+        if (base == 0 || base == 16) && text.get(at) == Some(&b'0') && matches!(text.get(at + 1), Some(b'x' | b'X')) && digit(at + 2) < 16 {
+            at += 2;
+            base = 16;
+        } else if base == 0 {
+            base = if text.get(at) == Some(&b'0') { 8 } else { 10 };
+        }
+        assert!((2..=36).contains(&base), "base of a number out of range");
+        let start = at;
+        let (mut value, mut over) = (0u64, false);
+        while digit(at) < base {
+            let next = value.checked_mul(base as u64).and_then(|v| v.checked_add(digit(at) as u64));
+            over |= next.is_none();
+            value = next.unwrap_or(u64::MAX);
+            at += 1;
+        }
+        if at == start { return (0, 0); }
+        let limit = if !signed { u64::MAX } else { i64::MAX as u64 + negative as u64 };
+        let result = if over || value > limit {
+            assert!(wide, "a number that is out of range has another value where long has 32 bits");
+            set_errno(34);
+            if signed { limit } else { return (u64::MAX, at); }
+        } else { value };
+        if !wide {
+            assert!(signed || !negative || result == 0, "a negated unsigned long depends on the size of long");
+            let narrow = if !signed { u32::MAX as u64 } else { i32::MAX as u64 + negative as u64 };
+            assert!(result <= narrow, "a number that does not fit in 32 bits depends on the size of long");
+        }
+        (if negative { result.wrapping_neg() } else { result }, at)
+    }
+
+    /// qsort. Where C leaves the order of equal elements open, they keep the order they had.
+    pub fn sort<T>(items: &mut [T], mut compare: impl FnMut(&[T], &[T]) -> i32) {
+        let mut order: Vec<usize> = (0..items.len()).collect();
+        order.sort_by(|&i, &j| compare(&items[i..], &items[j..]).cmp(&0));
+        for at in 0..order.len() {   // swap the elements into place: they need not be copyable
+            let mut from = order[at];
+            while from < at { from = order[from]; }
+            items.swap(at, from);
+        }
+    }
+
+    pub fn search<T>(items: &[T], mut compare: impl FnMut(&[T]) -> i32) -> isize {
+        let (mut low, mut high) = (0, items.len());
+        while low < high {
+            let middle = (low + high) / 2;
+            match compare(&items[middle..]) {
+                0 => return middle as isize,
+                order if order < 0 => high = middle,
+                _ => low = middle + 1,
+            }
+        }
+        -1
+    }
+
+    pub fn compare_caseless(a: &[u8], b: &[u8], limit: usize) -> i32 {
+        for at in 0..limit {
+            let (x, y) = (a[at].to_ascii_lowercase(), b[at].to_ascii_lowercase());
+            if x != y || x == 0 { return x as i32 - y as i32; }
+        }
+        0
+    }
+
+    pub fn now() -> i64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(-1, |d| d.as_secs() as i64)
+    }
+
+    pub fn clock() -> i64 {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed().as_micros() as i64
+    }
 }

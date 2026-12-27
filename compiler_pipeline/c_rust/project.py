@@ -10,7 +10,8 @@ from universal_migrator.io import read_regular
 from universal_migrator.uir.artifacts import check_path
 from universal_migrator.uir.frontends.c_preproc import CPreprocessor
 
-from .program import Program, initializer, walk
+from .program import Program, called, initializer, replace_nodes, walk
+from .void_pointers import settle_void_pointers
 from .types import (
     StructDef,
     StructField,
@@ -35,11 +36,15 @@ _PRELUDE = (
     "typedef short int16_t; typedef unsigned short uint16_t; typedef int int32_t; "
     "typedef unsigned int uint32_t; typedef long long int64_t; typedef unsigned long long uint64_t; "
     "typedef _Bool bool; typedef long long ptrdiff_t; typedef long long ssize_t; "
-    "typedef long long intptr_t; typedef unsigned long long uintptr_t;\n"
+    "typedef long long intptr_t; typedef unsigned long long uintptr_t; "
+    "typedef long long time_t; typedef long long clock_t; typedef long long off_t; typedef int pid_t; "
+    "typedef unsigned int mode_t; typedef int sig_atomic_t; typedef struct __um_file FILE; typedef struct __um_va_list va_list;\n"
 )
 _HEADERS = {
     "assert.h", "ctype.h", "limits.h", "math.h", "stdbool.h",
     "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "string.h",
+    "errno.h", "fcntl.h", "float.h", "inttypes.h", "locale.h", "signal.h", "stdarg.h", "strings.h", "time.h", "unistd.h",
+    "sys/stat.h", "sys/time.h", "sys/types.h",
 }
 _HEADER_MACROS = {
     "stdbool.h": {"true": "1", "false": "0"},
@@ -60,6 +65,19 @@ _HEADER_MACROS = {
         "INT64_MAX": "9223372036854775807LL", "INT64_MIN": "(-9223372036854775807LL-1)",
         "UINT64_MAX": "18446744073709551615ULL", "SIZE_MAX": "18446744073709551615ULL",
     },
+    "errno.h": {"EPERM": "1", "ENOENT": "2", "EINTR": "4", "EIO": "5", "E2BIG": "7", "EBADF": "9", "ENOMEM": "12", "EACCES": "13", "EFAULT": "14",
+                "EBUSY": "16", "EEXIST": "17", "EINVAL": "22", "ENOSPC": "28", "EPIPE": "32", "EDOM": "33", "ERANGE": "34"},
+    "float.h": {
+        "FLT_RADIX": "2", "FLT_MANT_DIG": "24", "DBL_MANT_DIG": "53", "FLT_DIG": "6", "DBL_DIG": "15",
+        "FLT_EPSILON": "1.1920928955078125e-07F", "DBL_EPSILON": "2.220446049250313e-16",
+        "FLT_MAX": "3.4028234663852886e+38F", "DBL_MAX": "1.7976931348623157e+308",
+        "FLT_MIN": "1.1754943508222875e-38F", "DBL_MIN": "2.2250738585072014e-308",
+        "FLT_MAX_EXP": "128", "DBL_MAX_EXP": "1024", "FLT_MIN_EXP": "(-125)", "DBL_MIN_EXP": "(-1021)",
+        "FLT_MAX_10_EXP": "38", "DBL_MAX_10_EXP": "308", "FLT_MIN_10_EXP": "(-37)", "DBL_MIN_10_EXP": "(-307)",
+    },
+    "inttypes.h": {f"PRI{c}{size}": f'"{length}{c}"' for size, length in ((8, "hh"), (16, "h"), (32, ""), (64, "ll"), ("MAX", "ll"), ("PTR", "ll")) for c in "dioux"}
+    | {f"PRIX{size}": f'"{length}X"' for size, length in ((8, "hh"), (16, "h"), (32, ""), (64, "ll"), ("MAX", "ll"), ("PTR", "ll"))},
+    "time.h": {"CLOCKS_PER_SEC": "1000000LL"},
     "stdlib.h": {"EXIT_SUCCESS": "0", "EXIT_FAILURE": "1"},
     "math.h": {
         "M_PI": "3.14159265358979323846",
@@ -77,7 +95,7 @@ _RESERVED = {
     "printf", "puts", "putchar", "snprintf", "sprintf",
     "malloc", "calloc", "realloc", "free", "abs", "llabs",
     "strdup", "exit", "fprintf", "fputs", "fputc", "stdout", "stderr", "NULL",
-    "atoi", "atoll", "atof", "strtol", "strtoll", "strtoul", "strtoull",
+    "atoi", "atoll", "atof", "strtol", "strtoll", "strtoul", "strtoull", "errno", "qsort", "bsearch", "strcasecmp", "strncasecmp", "time", "clock",
 }
 
 
@@ -86,7 +104,8 @@ class Preprocessor(CPreprocessor):
         if arg.startswith("<"):
             if not arg.endswith(">") or arg[1:-1] not in _HEADERS:
                 raise ValueError(f"unsupported system header {arg}")
-            for macro, body in _HEADER_MACROS.get(arg[1:-1], {}).items():
+            both = _HEADER_MACROS["stdint.h"] if arg == "<inttypes.h>" else {}   # it includes the other one
+            for macro, body in {**both, **_HEADER_MACROS.get(arg[1:-1], {})}.items():
                 self.obj_macros.setdefault(macro, body)
             return ""
         if not arg.startswith('"'):
@@ -212,6 +231,41 @@ def _linked_structs(units):
     return pointed - {None}
 
 
+# What a C library may leave in errno after these differs between libraries.
+_SETS_ERRNO = {"sqrt", "pow", "exp", "log", "log2", "log10", "fmod", "acos", "asin"}
+
+
+def _errno_calls(units):
+    """``errno`` is a call that reads it, and an assignment to it a call that sets it."""
+    def change(node):
+        if isinstance(node, c.Assignment) and called(node.lvalue) == "errno":
+            if node.op != "=":
+                reject(node, "unsupported assignment to errno")
+            return c.FuncCall(c.ID("__um_set_errno", node.coord), c.ExprList([node.rvalue]), node.coord)
+        if isinstance(node, c.ID) and node.name == "errno":
+            return c.FuncCall(c.ID("errno", node.coord), None, node.coord)
+        return node
+
+    calls, reads = {}, {}
+    for unit in units:
+        for entry in unit.ext:
+            if isinstance(entry, c.FuncDef):
+                if any(isinstance(n, c.ID) and n.name == "errno" for n in walk(entry.body)):
+                    entry.body = replace_nodes(entry.body, change)
+                    if any(called(n) == "errno" for n in walk(entry.body)):
+                        reads[entry.decl.name] = entry
+                calls[entry.decl.name] = {n.name for n in walk(entry.body) if isinstance(n, c.ID)}
+    for name, entry in reads.items():
+        reached, todo = set(), [name]
+        while todo:
+            at = todo.pop()
+            for other in calls.get(at, set()) - reached:
+                reached.add(other)
+                todo.append(other)
+        if reached & _SETS_ERRNO:
+            reject(entry, f"errno after {sorted(reached & _SETS_ERRNO)[0]} is not supported")
+
+
 def _register_enum(node, enum_name, enums, enum_names, consts, parts):
     if enum_name:
         enum_names.add(enum_name)
@@ -297,7 +351,9 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
             read(path)
             unit = parse_c_with_clang(path, include_dirs=roots, extra_flags=cc_flags.get(path.resolve(), ()))
         else:
-            preprocessor = Preprocessor(include_dirs=roots, read_include=read)
+            flags = cc_flags.get(path.resolve(), ())
+            defines = dict(f[2:].partition("=")[::2] if "=" in f else (f[2:], "1") for f in flags if f.startswith("-D"))
+            preprocessor = Preprocessor(include_dirs=[*roots, *(Path(f[2:]) for f in flags if f.startswith("-I"))], defines=defines, read_include=read)
             preprocessor.keep_lines = preprocessor.line_markers = True
             source = preprocessor.process(read(path), path)
             expanded += len(source.encode())
@@ -308,6 +364,8 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
             except c_parser.ParseError as exc:
                 raise ValueError(str(exc)) from exc
         units.append(unit)
+    opaque = settle_void_pointers(units)
+    _errno_calls(units)
     structs.handles = _linked_structs(units)
     deferred = []
     for path, unit in zip(files + drivers, units):
@@ -339,6 +397,8 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
                     _register_enum(decl.type, decl.type.name, enums, enum_names, consts, target_parts)
                     continue
             name = getattr(decl, "name", "")
+            if name == "errno" and "extern" in getattr(decl, "storage", ()):
+                continue
             if not name or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name) or name in _RESERVED:
                 reject(entry, f"invalid or reserved name {name!r}")
             if not isinstance(decl.type, c.FuncDecl):
@@ -433,6 +493,7 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
         "enums": sorted(enums),
         "c_abi": bool(c_abi),
         "frontend": active_frontend,
+        "opaque_pointers": opaque,
         "proof": False,
     }
     result = {"src/main.rs" if binary else "src/lib.rs": "\n\n".join(parts) + "\n"}

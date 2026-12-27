@@ -262,6 +262,7 @@ _TYPE = {
     "signed long long int": "i64", "int64_t": "i64",
     "unsigned long long": "u64", "unsigned long long int": "u64",
     "uint64_t": "u64", "size_t": "u64",
+    "time_t": "i64", "clock_t": "i64", "off_t": "i64", "pid_t": "i32", "mode_t": "u32", "sig_atomic_t": "i32",
     "ptrdiff_t": "i64", "ssize_t": "i64", "intptr_t": "i64", "uintptr_t": "u64",
     "bool": "bool", "_Bool": "bool",
     "float": "f32", "double": "f64",
@@ -316,6 +317,8 @@ def kind(node, *, typedefs=None, structs=None, enums=None):
                 return _TYPE[name]
             if typedefs and name in typedefs:
                 return typedefs[name]
+            if name in ("FILE", "va_list"):
+                reject(node, "files (FILE *) are not supported" if name == "FILE" else "variable arguments (va_list) are not supported")
     reject(node, "unsupported C declarator or type")
 
 

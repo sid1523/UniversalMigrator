@@ -44,6 +44,8 @@ Requirements:
   - Pointers into a parameter or a global can be returned (`return &s->items[i]`). `const char **cursor` parameters work when the caller passes the address of a pointer that has a buffer.
   - Two arguments that point into the same buffer (`swap(&v[i], &v[j])`, `find(begin, end)`) get a variant of the function that takes the buffer once.
   - Multi-dimensional arrays, strings in `const char *` variables, fields and tables, compound literals of structs.
+- **`void *`:** gets the type of what it points to. All `void *` that flow into each other through casts, assignments, calls, returns, callbacks and `memcpy` form one group; a group with one type becomes a pointer to that type (`char` and `unsigned char` count as one), and a group with two is refused with both names. One that is only passed around becomes bytes and is listed in `report.json` as `opaque_pointers`; in a library, a test driver that uses it decides the type.
+- **Variables set later:** a variable that Rust cannot prove to be set before it is read starts as zero (a pointer as null, so using it stops the program), and is listed in `report.json` as `unset_variables`. A well-defined C program never reads that value.
 - **File-scope and `static` variables:** passed as `&mut` parameters to every function that uses them, itself or through a call. `main` owns them. There is no `static mut`.
 - **Function pointers:** `Option<fn(..)>` with typedefs, tables, fields and parameters, for functions that do not return a pointer or keep one.
 - **Control flow & expressions:**
@@ -56,7 +58,10 @@ Requirements:
   - `<string.h>`: `strlen`, `strnlen`, `memcpy`, `memmove`, `memcmp`, `memset`, `memchr`, `strcmp`, `strncmp`, `strchr`, `strrchr`, `strcpy`, `strncpy`. (`memcmp`/`strcmp`/`strncmp` compare unsigned bytes per C.)
   - `<ctype.h>`: ASCII C-locale `isdigit`, `isxdigit`, `isalpha`, `isalnum`, `isspace`, `isupper`, `islower`, `isprint`, `iscntrl`, `ispunct`, `tolower`, `toupper`.
   - `<math.h>`: `fabs`/`fabsf`, `sqrt`/`sqrtf`, `floor`/`floorf`, `ceil`/`ceilf`, `round`/`roundf`, `trunc`/`truncf`, `sin`/`sinf`, `cos`/`cosf`, `tan`/`tanf`, `exp`/`expf`, `log`/`logf`, `log2`/`log2f`, `log10`/`log10f`, `pow`/`powf`, `fmin`/`fminf`, `fmax`/`fmaxf`, `isnan`, `isinf`, `isfinite`.
-  - `<stdlib.h>`: `abs`, `llabs`, `malloc`, `calloc`, `realloc`, `free`, `exit`, `atoi`, `strtol` family.
+  - `<stdlib.h>`: `abs`, `llabs`, `malloc`, `calloc`, `realloc`, `free`, `exit`, `atoi`, `strtol` family with an end pointer, `qsort` and `bsearch` with a comparison function named in the call (equal elements keep their order, which C leaves open). `strtol`/`strtoul` stop the program where the result depends on the size of `long`.
+  - `<errno.h>`: reading and setting `errno`; `strtoll`/`strtoull` set `ERANGE`. Reading it after a math function is refused, because C libraries differ there.
+  - `<float.h>`, `<inttypes.h>` (`PRId64` and the like), `<strings.h>` (`strcasecmp`, `strncasecmp`), `<time.h>` (`time(NULL)`, `clock`).
+  - `<fcntl.h>`, `<locale.h>`, `<signal.h>`, `<stdarg.h>`, `<unistd.h>`, `<sys/stat.h>`, `<sys/time.h>`, `<sys/types.h>` can be included, but using a function from them, `FILE *` or `va_list` is refused by name.
   - `<stdio.h>`: `printf`, `fprintf`, `puts`, `fputs`, `putchar`, `fputc` (to `stdout` and `stderr`), `sprintf`, `snprintf`, with every flag, width, precision and `*` for `d i u o x X c s f e g`.
 
 ## Opt-In C-ABI Strangler Bridge (`--c-abi`)
@@ -68,7 +73,7 @@ The core migrated crate (`src/lib.rs`) always enforces `#![forbid(unsafe_code)]`
 ## Refusals & Known Limits
 
 - Bare `long` / `unsigned long` and `long double` are refused because their width is platform-dependent (LP64 vs LLP64).
-- Multi-level pointers beyond a cursor parameter (`node **link`, `*out = malloc(..)`), `void*` (so also `qsort`), unions, variadic functions, `volatile`/`_Atomic`, backward `goto`, and arbitrary incompatible pointer casts (other than `char*` ↔ `unsigned char*`) are refused by name.
+- Multi-level pointers beyond a cursor parameter (`node **link`, `*out = malloc(..)`), a `void*` with two types or to another `void*`, `FILE *`, unions, variadic functions, `volatile`/`_Atomic`, backward `goto`, and arbitrary incompatible pointer casts (other than `char*` ↔ `unsigned char*`) are refused by name.
 - A block with two owners is refused: copying a struct that owns one, or keeping a pointer into a block that is replaced.
 - `--c-abi` refuses public functions that use file-scope state, linked structs, ownership transfer or function pointers.
 - Memory is never handed back to linked structs' slots, so a program that allocates and frees nodes forever grows.
@@ -81,5 +86,5 @@ Windows 11, `rustc 1.97.1` (`x86_64-pc-windows-msvc`), `gcc 12.1.0` (MSYS2):
 
 - Ten new C programs (`benchmarks/c_rust_new`), written before the translator was widened: **0 of 10** matched on the first run, **10 of 10** match gcc now. The four in `benchmarks/unseen` went from 1 to 4.
 - Fourteen further programs written afterwards to break it (`tests/fixtures/c_rust`) match, among them 500 random `printf` formats.
-- `antirez/smaz` (`2f625846`): **93 of 93** pinned compression/decompression/short-buffer vectors matched in C and safe Rust (`tested-only`; measured before the widening, the pinned source was not cached for a rerun), with zero `unsafe` in `src/lib.rs`.
+- Real repositories, one library file at a time, 36 files from 9 C projects (2026-12-27): **5 compile**, and all 5 give the output of the C original: `smaz.c` (93 of 93 pinned vectors), `quicktimebase64.c` from fastbase64, `kmath.c` and `keigen.c` from klib, `make_tables.c` from yyjson. The rest are refused: `FILE *`, `T **` fields, unions, one `void *` with several types, variadic functions, SIMD and system headers.
 - `test_c_rust.py`: covers Base64 encode/decode, CRC32, struct/enum INI scanner, floating-point stats kernel with `<math.h>` and `malloc`/`calloc`/`free`, recursive quicksort + binary search on `int*` slices, C-ABI strangler linking, seeded differential batches, and negative refusal gates.

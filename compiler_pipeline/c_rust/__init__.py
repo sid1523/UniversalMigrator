@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -44,7 +45,40 @@ def _compile(command, root, *, env=None):
     result = run(command, cwd=root, env=env, timeout=120)
     if result.returncode:
         message = (result.stderr or result.stdout).decode(errors="replace")
-        raise CRustError(f"{Path(command[0]).stem} compilation failed:\n{message[:4000]}")
+        error = CRustError(f"{Path(command[0]).stem} compilation failed:\n{message[:4000]}")
+        error.message = message
+        raise error
+
+
+_LINE = re.compile(r"^\s*(\d+)\s*\|", re.M)
+
+
+def _give_values(root, outputs, message):
+    """Give a start value to the variables that Rust cannot prove to be set before they are read.
+
+    A C program that is well defined never reads that value. A pointer starts as null, so reading through it stops.
+    """
+    given = []
+    for block in message.split("\nerror")[0 if message.startswith("error") else 1:]:
+        where = re.search(r"--> (\S+?):\d+", block)
+        if "[E0381]" not in block.split("\n", 1)[0] or not where:
+            continue
+        name = where.group(1).replace("\\", "/")
+        if name not in outputs:
+            continue
+        lines = outputs[name].split("\n")
+        variable = re.search(r"binding `(\w+)`", block)
+        variable = variable.group(1) if variable else ""
+        for line in dict.fromkeys(_LINE.findall(block)):
+            found = re.search(rf"let mut {variable}: ([^;=]+);", lines[int(line) - 1])
+            if found:
+                old, ty = found.group(0), found.group(1)
+                value = "-1" if ty == "isize" else "false" if ty == "bool" else f"0.0{ty}" if ty[0] == "f" else f"0{ty}" if re.fullmatch(r"[iu]\d+", ty) else "Default::default()"
+                lines[int(line) - 1] = lines[int(line) - 1].replace(old, f"let mut {variable}: {ty} = {value};")
+                given.append(variable.removeprefix("v_"))
+        outputs[name] = "\n".join(lines)
+        (root / name).write_bytes(outputs[name].encode())
+    return given
 
 
 def _rust(root, outputs):
@@ -71,12 +105,12 @@ def _observe(executable, cwd):
     return proc.returncode, proc.stdout.replace(b"\r\n", b"\n"), proc.stderr.replace(b"\r\n", b"\n")
 
 
-def _compare(root, files, drivers, binary):
+def _compare(root, files, drivers, binary, flags=()):
     original = root / ("original.exe" if os.name == "nt" else "original")
     compiler = _tool("gcc", "clang")
     includes = [f"-I{d}" for d in sorted({p.parent for p in files})]
-    _compile([compiler, "-std=c11", "-fsigned-char", "-Werror=implicit-function-declaration",
-              *includes, *map(str, files + drivers), "-o", str(original)], root)
+    _compile([compiler, "-std=c11", "-D_GNU_SOURCE", "-D_USE_MATH_DEFINES", "-fsigned-char", "-Werror=implicit-function-declaration",
+              *includes, *flags, *map(str, files + drivers), "-o", str(original)], root)
     # Use fresh working directories. Neither program sees the other's output files.
     results = []
     for index, program in enumerate((original, binary)):
@@ -127,10 +161,25 @@ def migrate(sources, destination, *, tests=(), compare=False, trusted=False, bui
                 for name, text in outputs.items():
                     (root / name).parent.mkdir(parents=True, exist_ok=True)
                     (root / name).write_bytes(text.encode())
-                binary = _rust(root, outputs)
+                unset = []
+                while True:
+                    try:
+                        binary = _rust(root, outputs)
+                        break
+                    except CRustError as error:
+                        given = _give_values(root, outputs, getattr(error, "message", ""))
+                        if not given or len(unset) > 256:
+                            raise
+                        unset += given
+                report["unset_variables"] = unset
                 report["status"] = "compiled"
                 if execute:
-                    report["comparison"] = _compare(root, files, drivers, binary)
+                    flags = {}
+                    if compile_commands is not None:
+                        from .clang_frontend import load_compile_commands
+                        commands = load_compile_commands(Path(compile_commands))
+                        flags = dict.fromkeys(f for p in files + drivers for f in commands.get(p.resolve(), ()))
+                    report["comparison"] = _compare(root, files, drivers, binary, flags)
                     report["status"] = "tested-only"
                     for info in report["functions"].values():
                         info["verification"] = "tested-only"

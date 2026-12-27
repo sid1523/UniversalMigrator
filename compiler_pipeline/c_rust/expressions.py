@@ -779,6 +779,10 @@ class Expressions:
                 values[index] = [self.owned(arg, ty[:-1])]
             elif index in static:
                 values[index] = [self.convert(arg, "text")]
+            elif ty.endswith("*") and is_null(arg) and facts and index not in single and index not in program.nulls[facts]:
+                values[index] = [f"&{'mut ' if index in writes else ''}[]"]   # nobody asks whether it is null
+            elif ty.endswith("*") and is_null(arg):
+                reject(arg, f"NULL for an argument that {callee} compares with NULL, keeps or takes as a reference is not supported")
             elif ty.endswith("*"):
                 p = self.pointer(arg, write=index in writes)
                 if cell(p.item) != cell(ty[:-1]) or p.stride != (self._row(callee, index) if callee in program.definitions else 1):
@@ -871,6 +875,37 @@ class Expressions:
         ret, kinds = self.structs.fns[int(value.ty[3:])]
         first, values, _, _, roots = self._arguments(node, node.args.exprs if node.args else [], kinds, value.ty)
         return Value(self._finish_call(node, f'({value.code}.expect("null function pointer"))', value.ty, first, values, roots), ret)
+
+    def _ordered(self, node, name, args):
+        """qsort and bsearch with a comparison function that is named in the call."""
+        key, (base, count, size, compare) = (None, args) if name == "qsort" else (args[0], args[1:])
+        compare = unwrap(compare)
+        compare = compare.expr if isinstance(compare, c.UnaryOp) and compare.op == "&" else compare
+        func = compare.name if isinstance(compare, c.ID) and compare.name not in self.env else None
+        if func not in self.program.definitions:
+            reject(node, f"{name} needs a comparison function that is named in the call")
+        items = self.pointer(base, write=name == "qsort")
+        ret, kinds = self.signatures[func]
+        single = self.program.single[func]
+        if (ret != "i32" or len(kinds) != 2 or any(not k.endswith("*") or cell(k[:-1]) != cell(items.item) for k in kinds)
+                or self.program.writes[func] or items.single or items.dims):
+            reject(node, f"{func} does not compare elements of the type that {name} gets")
+        self.program.function(func, ())
+        self.calls.add(func)
+        self.program.pending_checks.append((node, func, {self._root_name(items.base)}))
+        state = f"\x01A{func}~{self._tag()}\x01"
+        width = type_size(items.item, self.structs)
+        whole = (f"let n = {self.read(count).cast('usize')}; assert!({self.read(size).cast('u64')} == {width}, \"size of an element\"); let at = {items.index()};")
+        if name == "qsort":
+            left, right = (f"&{v}[0]" if i in single else v for i, v in enumerate("ab"))
+            return Value(f"{{ {whole} c_rt::sort(&mut {items.base}[at..][..n], |a, b| {function_name(func)}({left}, {right}{state})); }}", "()")
+        wanted = self.pointer(key)
+        if cell(wanted.item) != cell(items.item):
+            reject(node, "bsearch for a key of another type")
+        first = f"&{wanted.slot()}" if 0 in single else f"std::slice::from_ref(&{wanted.slot()})" if wanted.single else f"&{wanted.base}[{'' if wanted.index() == '0' else wanted.index()}..]"
+        second = "&b[0]" if 1 in single else "b"
+        return replace(items, offset=f"{{ {whole} let found = c_rt::search(&{items.base}[at..][..n], |b| {function_name(func)}({first}, {second}{state})); "
+                                     "if found < 0 { -1 } else { at as isize + found } }")
 
     def call(self, node, name, args):
         if name in _BUILTIN_LIBC_ALIAS:
@@ -1142,28 +1177,33 @@ class Expressions:
                 "f64",
             )
         if name in ("strtol", "strtoll", "strtoul", "strtoull") and len(args) == 3:
-            p = self.pointer(args[0])
-            endp = args[1]
-            if not (isinstance(endp, c.ID) and endp.name == "NULL") and not (
-                isinstance(endp, c.Cast) and isinstance(endp.expr, c.Constant) and endp.expr.value == "0"
-            ):
-                reject(node, f"{name} currently requires NULL endptr")
-            base_expr = self.read(args[2]).cast("i32")
-            unsigned = name.startswith("strtou")
-            rty = "u64" if unsigned else "i64"
-            return Value(
-                f"({{ let s0 = {p.index()}; let raw = {p.base}[s0..].split(|&b| b == 0).next().unwrap_or(&[]); "
-                f"let t = String::from_utf8_lossy(raw); let tr = t.trim_start(); "
-                f"let (neg, mut rest) = if let Some(r) = tr.strip_prefix('-') {{ (true, r) }} "
-                f"else if let Some(r) = tr.strip_prefix('+') {{ (false, r) }} else {{ (false, tr) }}; "
-                f"let mut b: u32 = ({base_expr}) as u32; "
-                f"if b == 0 {{ if rest.starts_with(\"0x\") || rest.starts_with(\"0X\") {{ b = 16; rest = &rest[2..]; }} "
-                f"else if rest.starts_with('0') && rest.len() > 1 {{ b = 8; rest = &rest[1..]; }} else {{ b = 10; }} }} "
-                f"else if b == 16 && (rest.starts_with(\"0x\") || rest.starts_with(\"0X\")) {{ rest = &rest[2..]; }} "
-                f"let mut acc: u64 = 0; for ch in rest.chars() {{ match ch.to_digit(b) {{ Some(d) => acc = acc.saturating_mul(b as u64).saturating_add(d as u64), None => break }} }} "
-                f"if neg {{ (acc as {rty}).wrapping_neg() }} else {{ acc as {rty} }} }})",
-                rty,
-            )
+            p, end = self.pointer(args[0]), unwrap(args[1])
+            signed = not name.startswith("strtou")
+            ty = "i64" if signed else "u64"
+            made = (f"let at = {p.index()}; let (value, used) = c_rt::integer(&{p.base}[at..], {self.read(args[2]).cast('i32')}, "
+                    f"{str(signed).lower()}, {str(name.endswith('ll')).lower()});")
+            if is_null(end):
+                return Value(f"{{ {made} value as {ty} }}", ty)
+            inner = end.expr if isinstance(end, c.UnaryOp) and end.op == "&" else None
+            entry = self.env.get(inner.name) if isinstance(inner, c.ID) else None
+            if isinstance(entry, Pointer) and entry.base != p.base and inner.name not in self.owners:
+                self.set_pointer(inner.name, replace(p, offset="0isize"), node)   # now it has the buffer of the text
+                entry = self.env[inner.name]
+            if not isinstance(entry, Pointer) or entry.base not in (p.base, f"view_{inner.name}") or not re.fullmatch(r"v_\w+|\(\*v_\w+\)", entry.offset):
+                reject(node, f"{name} needs NULL or the address of a pointer that has the same buffer as the text")
+            return Value(self.once(f"{made} {entry.offset} = (at + used) as isize; value as {ty}"), ty)
+        if name == "errno" and not args:
+            return Value("c_rt::errno()", "i32")
+        if name == "__um_set_errno" and len(args) == 1:
+            return Value(f"c_rt::set_errno({self.read(args[0]).cast('i32')})", "i32")
+        if name in ("time", "clock") and (name == "clock" and not args or len(args) == 1 and is_null(args[0])):
+            return Value("c_rt::now()" if name == "time" else "c_rt::clock()", "i64")
+        if name in ("strcasecmp", "strncasecmp") and len(args) == (2 if name == "strcasecmp" else 3):
+            a, b = self.pointer(args[0]), self.pointer(args[1])
+            limit = self.read(args[2]).cast("usize") if len(args) == 3 else "usize::MAX"
+            return Value(f"c_rt::compare_caseless(&{a.base}[{a.index()}..], &{b.base}[{b.index()}..], {limit})", "i32")
+        if name == "qsort" and len(args) == 4 or name == "bsearch" and len(args) == 5:
+            return self._ordered(node, name, args)
         if name == "memset" and len(args) == 3:
             dst = self.pointer(args[0], write=True)
             val = self.read(args[1]).cast("u8")

@@ -30,7 +30,7 @@ from .types import (
 ALLOCATORS = ("malloc", "calloc", "realloc", "strdup")
 _WRITES = {
     **dict.fromkeys(("memcpy", "memmove", "memset", "strcpy", "strncpy", "strcat", "strncat", "snprintf", "sprintf",
-                     "free", "realloc"), 0),
+                     "free", "realloc", "qsort"), 0),
 }
 
 
@@ -387,18 +387,19 @@ class Program:
         self.indexed = {n: set() for n in names}
         self.owned = {n: set() for n in names}
         self.static = {n: set() for n in names}
+        self.nulls = {n: set() for n in names}    # parameters that are compared with NULL or kept
         self.related = {n: set() for n in names}  # parameters that are compared with each other share a buffer
         while True:
-            before = [{n: set(s) for n, s in group.items()} for group in (self.writes, self.indexed, self.owned, self.static)]
+            before = [{n: set(s) for n, s in group.items()} for group in (self.writes, self.indexed, self.owned, self.static, self.nulls)]
             for name in names:
                 self._parameter_facts(name, own_fields, text_fields)
             for cls in set(self.taken.values()):
                 members = [n for n, t in self.taken.items() if t == cls]
-                for group in (self.writes, self.indexed):
+                for group in (self.writes, self.indexed, self.nulls):
                     union = set().union(*(group[n] for n in members))
                     for n in members:
                         group[n] |= union
-            if before == [self.writes, self.indexed, self.owned, self.static]:
+            if before == [self.writes, self.indexed, self.owned, self.static, self.nulls]:
                 break
         for name in self.taken:
             if self.owned[name] or self.static[name]:
@@ -468,8 +469,17 @@ class Program:
         def itself(node):
             return same.get(direct_id(node), set())
 
-        writes, indexed = self.writes[name], self.indexed[name]
+        writes, indexed, nulls = self.writes[name], self.indexed[name], self.nulls[name]
         for node in nodes:
+            asked = [node.cond] if isinstance(node, (c.If, c.While, c.DoWhile, c.For, c.TernaryOp)) and node.cond else []
+            if isinstance(node, c.UnaryOp) and node.op == "!" or isinstance(node, c.Return) and node.expr is not None:
+                asked = [node.expr]
+            elif isinstance(node, c.BinaryOp) and node.op in ("&&", "||", "==", "!=", "-", "<", ">", "<=", ">="):
+                asked = [node.left, node.right]
+            elif isinstance(node, c.Assignment) and not (isinstance(node.lvalue, c.ID) and node.lvalue.name in declared - set(self.globals)):
+                asked = [node.rvalue]
+            for item in asked:
+                nulls |= itself(unwrap(item))
             if isinstance(node, c.Assignment):
                 left, right = node.lvalue, unwrap(node.rvalue)
                 if not isinstance(left, c.ID):
@@ -507,6 +517,8 @@ class Program:
                 callee, args = called(node), call_args(node)
                 if callee in _WRITES and args:
                     writes |= reached(args[0])
+                    if callee == "qsort":
+                        indexed |= itself(args[0])
                     if callee in ("memcpy", "memmove"):
                         indexed |= itself(args[0]) | itself(args[1])
                     if callee == "free" and isinstance(unwrap(args[0]), c.ID):
@@ -521,6 +533,8 @@ class Program:
                             writes |= reached(arg)
                         if i in self.indexed[target]:
                             indexed |= itself(arg)
+                        if i in self.nulls[target]:
+                            nulls |= itself(arg)
                         if callee in self.definitions and isinstance(unwrap(arg), c.ID):
                             if i in self.owned[target]:
                                 self.owned[name] |= itself(arg)

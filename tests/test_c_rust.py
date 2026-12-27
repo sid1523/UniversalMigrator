@@ -585,7 +585,13 @@ NODE = "#include <stdlib.h>\nstruct n{int v;struct n *next;};\nstruct v{int *d;}
     ("static void fill(struct v *s){ s->d = malloc(8); }\nint f(void){ struct v a = {0}; fill(&a); int *p = a.d; fill(&a); return p[0]; }",
      "may point into a block"),
     ("int f(void){ struct v a; a.d = malloc(8); struct v b = a; return b.d[0]; }", "two owners"),
-    ("int f(void *p){ return p != 0; }", "void pointers"),
+    ("static int f(const void *p){ return *(const unsigned char *)p; }\nint g(void){ int a = 5; char b = 'x'; return f(&a) + f(&b); }",
+     "used as char \\* and as i32 \\*"),
+    ("static void swap(void *a, void *b, size_t n){ unsigned char t[32]; memcpy(t, a, n); memcpy(a, b, n); memcpy(b, t, n); }\n"
+     "int g(void){ int x = 1, y = 2; swap(&x, &y, sizeof x); return x; }", "incompatible element types"),
+    ("static int asks(const int *p){ return p == NULL; }\nint g(void){ return asks(NULL); }", "compares with NULL"),
+    ("#include <stdio.h>\nint f(FILE *in){ return fgetc(in); }", "files"),
+    ("#include <errno.h>\n#include <math.h>\nint f(double x){ errno = 0; x = log(x); return errno; }", "errno after log"),
     ("static int *g(int *a, int *b){ return a[0] ? a : b; }", "incompatible origins"),
     ("struct w{int c;int a[2];};\nint f(struct w *p){ int *a = p->a; int *c = &p->c; a[0] = 1; a = c; return *a; }", "unrelated buffers"),
 ])
