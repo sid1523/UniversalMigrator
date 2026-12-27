@@ -101,6 +101,22 @@ def _um_str_splitlines(s: str) -> list[str]:
         out.append(s[start:])
     return out
 """,
+    "pow_mod": """
+def _um_pow_mod(base: int, exp: int, mod: int) -> int:
+    if mod == 0:
+        raise ValueError("pow() 3rd argument cannot be 0")
+    if exp < 0:
+        raise ValueError("negative exponent in 3-arg pow() is unsupported")
+    result: int = 1 % mod
+    b: int = base % mod
+    e: int = exp
+    while e > 0:
+        if e % 2 == 1:
+            result = (result * b) % mod
+        b = (b * b) % mod
+        e = e // 2
+    return result
+""",
     "math_comb": """
 def _um_math_comb(n: int, k: int) -> int:
     if n < 0 or k < 0:
@@ -814,6 +830,8 @@ class _StdlibHelpers(ast.NodeTransformer):
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
         node = self.generic_visit(node)  # type: ignore[assignment]
+        if isinstance(node.func, ast.Name) and node.func.id == "pow" and len(node.args) == 3 and not node.keywords:
+            return _call_name(_need_helper(self.state, "pow_mod"), list(node.args))
         if isinstance(node.func, ast.Attribute):
             attr = node.func.attr
             recv = node.func.value
