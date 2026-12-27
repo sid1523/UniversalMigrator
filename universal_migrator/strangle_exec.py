@@ -397,6 +397,29 @@ def _handle_rust_cpp(ctx: dict) -> dict:
     }
 
 
+def _handle_python_java(ctx: dict) -> dict:
+    from compiler_pipeline import python_java
+
+    py_sources = [p for p in ctx["main_srcs"] if p.suffix.lower() == ".py"]
+    if not py_sources:
+        raise ValueError(f"no Python source files found for step {ctx['num']}")
+    step_dir = ctx["step_dir"]
+    rep = python_java.migrate(py_sources, step_dir, build=True, library=True)
+    manifest = manifest_from_route_report(
+        ctx["slug"],
+        rep,
+        step_dir,
+        toolchains=_java_toolchains(),
+    )
+    manifest_path = _write_manifest(step_dir, manifest)
+    return {
+        "status": "migrated",
+        "verification": rep["status"],
+        "artifacts": manifest["artifacts"],
+        "certificate_manifest": str(manifest_path),
+    }
+
+
 def _handle_python_target(ctx: dict) -> dict:
     from compiler_pipeline import py_target
 
@@ -430,7 +453,7 @@ _ROUTE_HANDLERS = {
     ("python", "rust"): _handle_python_rust,
     ("python", "c"): _handle_python_target,
     ("python", "cpp"): _handle_python_target,
-    ("python", "java"): _handle_python_target,
+    ("python", "java"): _handle_python_java,
     ("python", "csharp"): _handle_python_target,
     ("python", "javascript"): _handle_python_target,
     ("python", "typescript"): _handle_python_target,

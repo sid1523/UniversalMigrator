@@ -358,6 +358,28 @@ SCHEMAS: dict[str, dict] = {
             "proof": {"type": "boolean"},
         },
     },
+    "python-java-v1": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "python-java-v1",
+        "type": "object",
+        "required": [
+            "schema", "status", "source_language", "target_language",
+            "frontend", "files", "traps", "errors", "proof",
+        ],
+        "properties": {
+            "schema": {"type": "string", "const": "python-java-v1"},
+            "status": {"type": "string"},
+            "source_language": {"type": "string", "const": "python"},
+            "target_language": {"type": "string", "const": "java"},
+            "frontend": {"type": "string"},
+            "files": {"type": "array"},
+            "traps": {"type": "object"},
+            "errors": {"type": "array"},
+            "counts": {"type": "object"},
+            "comparison": {"type": "object"},
+            "proof": {"type": "boolean"},
+        },
+    },
     "py-target-v1": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "py-target-v1",
