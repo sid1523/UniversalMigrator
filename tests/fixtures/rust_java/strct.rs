@@ -1,0 +1,1 @@
+struct A{v:Vec<i32>,n:i32} impl A{fn new()->A{A{v:Vec::new(),n:0}} fn add(&mut self,x:i32)->&mut A{self.v.push(x);self.n+=x;self} fn mx(&self)->i32{let mut m=self.v[0]; for i in 0..self.v.len(){if self.v[i]>m{m=self.v[i];}} m}} fn main(){let mut a=A::new(); a.add(3); a.add(7); a.add(5); println!("{} {} {}",a.n,a.mx(),a.v.len());}

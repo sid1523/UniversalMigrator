@@ -572,7 +572,7 @@ class _EnumLower(ast.NodeTransformer):
 
 
 # ---------------------------------------------------------------------------
-# Pass 2: try ... finally (without except)
+# Pass 2: try ... finally; the handlers go into a try of their own inside it
 # ---------------------------------------------------------------------------
 
 def _rewrite_finally_returns(stmts: list[ast.stmt], finalbody: list[ast.stmt], state: DesugarState, *, in_loop: bool = False) -> list[ast.stmt]:
@@ -609,20 +609,17 @@ class _TryFinallyLower(ast.NodeTransformer):
 
     def visit_Try(self, node: ast.Try) -> ast.AST:
         node = self.generic_visit(node)  # type: ignore[assignment]
+        after: list[ast.stmt] = []
+        before: list[ast.stmt] = []
+        if node.handlers and node.orelse:   # it runs after the body, where the handlers no longer catch
+            ok = self.state.fresh("ok")
+            before = [ast.Assign(targets=[ast.Name(id=ok, ctx=ast.Store())], value=ast.Constant(False))]
+            node.body = [*node.body, ast.Assign(targets=[ast.Name(id=ok, ctx=ast.Store())], value=ast.Constant(True))]
+            after, node.orelse = [ast.If(test=_name(ok), body=node.orelse, orelse=[])], []
         if not node.finalbody:
-            return node
-        fin_copy = copy.deepcopy(node.finalbody)
-        try_body = _rewrite_finally_returns([*node.body, *node.orelse], node.finalbody, self.state)
-        if node.handlers:
-            new_handlers = []
-            for h in node.handlers:
-                h_body = _rewrite_finally_returns(h.body, node.finalbody, self.state)
-                h.body = [*h_body, *copy.deepcopy(node.finalbody)]
-                new_handlers.append(h)
-            return [
-                ast.Try(body=try_body, handlers=new_handlers, orelse=[], finalbody=[]),
-                *fin_copy,
-            ]
+            return [*before, node, *after] if after else node
+        inner = [*before, ast.Try(body=node.body, handlers=node.handlers, orelse=[], finalbody=[]), *after] if node.handlers else [*node.body, *node.orelse]
+        try_body = _rewrite_finally_returns(inner, node.finalbody, self.state)
         exc_handler = ast.ExceptHandler(
             type=_name("Exception"),
             name=None,

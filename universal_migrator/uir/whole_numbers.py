@@ -166,6 +166,9 @@ def loose_numbers(mod: N.UIRModule) -> dict[int, object]:
             if isinstance(n, N.Cast) or (isinstance(n, N.Decl) and any(ty == N.T_ANY or (ty == N.T_I64 and not ty.bits) for ty in (n.ty, *n.ty.params)))}
 
 
+_TYPES = {"u8": N.T_U8, "u16": N.T_U16, "i32": N.T_I32, "u32": N.T_U32}
+
+
 class _Kinds:
     """Rust's integer types within one function. A literal takes the type of what it meets, and i32 if it meets nothing."""
 
@@ -182,8 +185,41 @@ class _Kinds:
                 (self.lists if n.ty.kind == "list" else self.free).add(n.name)
             elif isinstance(n, (N.ForRange, N.ForEach)):
                 self.free.add(n.var)
+        self.settling = False
         for n in walk(body):
             self.meet(n, func)
+        self.settling = True   # every name has its type now; the numbers beside them take it
+        for n in walk(body):
+            self.meet(n, func)
+
+    def give(self, e, kind: str) -> None:
+        """``1 << 40`` for a ``u64`` is computed as one."""
+        if self.of(e) is not None or kind not in RANGES or kind == "bool":
+            return
+        if isinstance(e, N.Binary):
+            self.give(e.left, kind)
+            if e.op not in ("<<", ">>"):
+                self.give(e.right, kind)
+        elif isinstance(e, N.Unary):
+            self.give(e.operand, kind)
+        elif isinstance(e, N.Ternary):
+            self.give(e.then_expr, kind)
+            self.give(e.else_expr, kind)
+        elif isinstance(e, N.Intrinsic):
+            for a in e.args:
+                self.give(a, kind)
+        e.sure = kind
+
+    def pair(self, a, b):
+        """Two expressions of one type. ``a`` may be the name of the type."""
+        x, y = (e if isinstance(e, str) else self.of(e) for e in (a, b))
+        found = self.join(x, y)
+        if self.settling and found is not None:
+            kind = found[1:] if found[0] == "=" else self.known.get(self.root(found), "=i32")[1:]
+            for e in (a, b):
+                if not isinstance(e, str):
+                    self.give(e, kind)
+        return found
 
     def root(self, name: str) -> str:
         while (up := self.parent.get(name, name)) != name:
@@ -208,6 +244,8 @@ class _Kinds:
         return a
 
     def of(self, e):
+        if hasattr(e, "sure"):
+            return f"={e.sure}"
         if isinstance(e, N.Lit):
             return None if e.ty == N.T_I64 and not e.ty.bits else f"={e.ty.kind}"
         if isinstance(e, N.Cast) and id(e) not in self.loose and e.ty.is_int and e.expr.ty.is_int:
@@ -221,7 +259,7 @@ class _Kinds:
                 return self.join(self.of(e.left), self.of(e.right))
             if e.op in ("<<", ">>"):
                 return self.of(e.left)
-        if isinstance(e, N.Unary) and e.op == "-":
+        if isinstance(e, N.Unary) and e.op in ("-", "~"):
             return self.of(e.operand)
         if isinstance(e, N.Ternary):
             return self.join(self.of(e.then_expr), self.of(e.else_expr))
@@ -236,32 +274,36 @@ class _Kinds:
         if isinstance(n, N.Decl) and n.init is not None:
             if n.ty.kind == "list":
                 for item in n.init.items if isinstance(n.init, N.ListLit) else ():
-                    self.join(f"{n.name}[]" if n.name in self.lists else f"={n.ty.params[0].kind}", self.of(item))
+                    self.pair(f"{n.name}[]" if n.name in self.lists else f"={n.ty.params[0].kind}", item)
             else:
-                self.join(n.name if n.name in self.free else f"={n.ty.kind}", self.of(n.init))
+                self.pair(n.name if n.name in self.free else f"={n.ty.kind}", n.init)
         elif isinstance(n, (N.Assign, N.AugAssign)) and not (isinstance(n, N.AugAssign) and n.op.rstrip("=") in ("<<", ">>")):
-            self.join(self.of(n.target), self.of(n.value))
+            self.pair(n.target, n.value)
         elif isinstance(n, N.Binary):
             if n.op in ("==", "!=", "<", "<=", ">", ">=") and n.left.ty.is_int:
-                self.join(self.of(n.left), self.of(n.right))
+                self.pair(n.left, n.right)
+            elif n.op in ("+", "-", "*", "/", "%", "&", "|", "^") and n.left.ty.is_int:
+                self.pair(n.left, n.right)
             else:
                 self.of(n)
+        elif isinstance(n, N.Cast) and id(n) not in self.loose and n.ty.is_int and n.expr.ty.is_int:
+            self.pair(f"={n.ty.kind}", n.expr)
         elif isinstance(n, N.ForRange):
-            self.join(self.join(n.var, self.of(n.start)), self.of(n.stop))
+            self.pair(self.pair(n.var, n.start) or n.var, n.stop)
         elif isinstance(n, N.ForEach):
             of = n.iterable
             self.join(n.var, f"{of.name}[]" if isinstance(of, N.Var) and of.name in self.lists else f"={of.ty.params[0].kind}" if of.ty.kind == "list" and of.ty.params else "=i64")
         elif isinstance(n, N.Return) and n.value is not None and func:
-            self.join(f"={func.return_ty.kind}", self.of(n.value))
+            self.pair(f"={func.return_ty.kind}", n.value)
         elif isinstance(n, N.Intrinsic) and n.name == "list_push" and isinstance(n.args[0], N.Var) and n.args[0].name in self.lists:
-            self.join(f"{n.args[0].name}[]", self.of(n.args[1]))
+            self.pair(f"{n.args[0].name}[]", n.args[1])
         elif isinstance(n, (N.Call, N.NewStruct)):
             wanted = [p.ty for p in self.functions[n.callee].params] if isinstance(n, N.Call) and n.callee in self.functions else [f.ty for f in self.structs[n.struct_name].fields] if isinstance(n, N.NewStruct) and n.struct_name in self.structs else []
             for a, ty in zip(n.args, wanted):
                 if isinstance(a, N.Var) and a.name in self.lists and ty.params:
                     self.join(f"{a.name}[]", f"={ty.params[0].kind}")
                 elif ty.is_int:
-                    self.join(f"={ty.kind}", self.of(a))
+                    self.pair(f"={ty.kind}", a)
 
     def kind(self, e) -> str:
         found = self.of(e)
@@ -302,6 +344,29 @@ def check_whole_numbers(mod: N.UIRModule, target: str, loose: dict[int, object])
         for part in (mod.constants, mod.structs, mod.functions, mod.main_body):
             _rewrite(part, saturate)
 
+    if source == "python":   # the sign of what is left over, also where the type was only found late
+        numbers = ("i64", "i32", "bool", "f64")
+
+        def left_over(e):
+            if isinstance(e, N.Binary) and e.op == "%" and e.left.ty.kind in numbers and e.right.ty.kind in numbers:
+                return N.Intrinsic("fmod_py", [e.left, e.right], N.T_F64 if N.T_F64 in (e.left.ty, e.right.ty) else N.T_I64)
+            if isinstance(e, N.Binary) and e.op == "%" and target != "python" and N.T_ANY in (e.left.ty, e.right.ty) and N.T_STR not in (e.left.ty, e.right.ty):
+                raise ValueError("source uses constructs this engine does not model: % of a value whose type is not known")
+            return e
+
+        def step(st):
+            if isinstance(st, N.AugAssign) and st.op.rstrip("=") == "%" and st.target.ty.kind in numbers and st.value.ty.kind in numbers:
+                if any(isinstance(n, (N.Call, N.MethodCall, N.StaticCall, N.Intrinsic)) for n in walk(st.target)):
+                    raise ValueError("source uses constructs this engine does not model: %= on a target that is worked out by a call")
+                return N.Assign(st.target, N.Binary("%", copy.deepcopy(st.target), st.value, st.target.ty))
+            return st
+
+        for func in [*mod.functions, *(m for s in mod.structs for m in (*s.methods, *s.static_methods))]:
+            func.body = _each_statement(func.body, step)
+        mod.main_body = _each_statement(mod.main_body, step)
+        for part in (mod.constants, mod.structs, mod.functions, mod.main_body):
+            _rewrite(part, left_over)
+
     if source == "rust" or (source == "python" and target in ("c", "cpp", "java", "csharp", "rust")):
         own = {"cpp": ("+", "*", "-"), "rust": ("+", "*", "-")}.get(target, ()) if source == "python" else ()   # what the emitter checks itself
         for func in [*mod.functions, *(m for s in mod.structs for m in (*s.methods, *s.static_methods)), None]:
@@ -329,6 +394,8 @@ def check_whole_numbers(mod: N.UIRModule, target: str, loose: dict[int, object])
                     negated = True
                 else:
                     negated = False
+                if source == "rust" and isinstance(e, N.Unary) and e.op == "~" and (k := kind(e)) in ("u8", "u16", "u32"):
+                    return wide(N.Binary("^", wide(e.operand), N.Lit(N.T_I64, RANGES[k][1]), N.T_I64), _TYPES[k])
                 if not isinstance(e, N.Binary) or e.op not in _NAMES or not e.left.ty.is_int or not e.right.ty.is_int:
                     return e
                 if e.op in own and not negated:
@@ -365,6 +432,7 @@ def check_whole_numbers(mod: N.UIRModule, target: str, loose: dict[int, object])
         for part in (mod.constants, mod.structs, mod.functions, mod.main_body):
             _rewrite(part, divide)
 
+    from universal_migrator.uir.classes import _stop
     from universal_migrator.uir.frontends import parse_to_uir
     from universal_migrator.uir.typecheck import infer_types
 
@@ -372,4 +440,9 @@ def check_whole_numbers(mod: N.UIRModule, target: str, loose: dict[int, object])
         if texts:
             made = parse_to_uir("".join(texts.values()), lang)
             infer_types(made)
+            if source == "python":   # Python has no such error, so no handler of the program may take it
+                for n in walk(made.functions):
+                    for key in ("body", "then_body", "else_body"):
+                        if isinstance(part := getattr(n, key, None), list):
+                            setattr(n, key, [x for st in part for x in ([*_stop("integer overflow"), N.Return(N.Lit(N.T_I64, 0))] if isinstance(st, N.Throw) else [st])])
             mod.functions[:0] = [f for f in made.functions if f.name not in {g.name for g in mod.functions}]

@@ -82,10 +82,6 @@ def main() -> None:
     low = -9223372036854775808
     print("min", f"{low:+d}", bin(low), oct(low), hex(low), low.bit_length(), low.bit_count())
     try:
-        print(low // -1)
-    except OverflowError:
-        print("ovf-ok")
-    try:
         print(float("not-a-float"))
     except ValueError:
         print("flt-ok")
@@ -98,6 +94,11 @@ main()
             rep = migrate([p], Path(tmp) / "out", build=True, compare=True, trusted=True)
             self.assertEqual(rep["status"], "tested-only")
             self.assertTrue(rep["comparison"]["matched"])
+            # A number that needs more than 64 bits stops the program; no handler of the program may take it.
+            for i, big in enumerate(("low // -1", "x + x + x", "x * 4")):
+                p.write_text(f"def main():\n    x = 2 ** 62\n    low = -9223372036854775808\n    try:\n        print({big})\n    except Exception:\n        print('caught')\n    finally:\n        print('fin')\nmain()\n", encoding="utf-8")
+                with self.assertRaisesRegex(RouteError, r"java=70(.|\n)*integer overflow"):
+                    migrate([p], Path(tmp) / f"big{i}", build=True, compare=True, trusted=True)
 
         with TemporaryDirectory(prefix="umig-pj-mf-") as tmp:
             root = Path(tmp)

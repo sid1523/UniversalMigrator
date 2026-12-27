@@ -1,0 +1,3 @@
+fn main() {
+let x:i32=2147483647; let y=x/1; println!("{}",y); let z=y+1; println!("{}",z);
+}

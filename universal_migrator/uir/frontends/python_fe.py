@@ -1142,7 +1142,10 @@ class PythonFrontend:
             return Var(name)
         if isinstance(node, ast.UnaryOp):
             op = _UNARY_OP_MAP.get(type(node.op), "-")
-            return Unary(op, self._expr(node.operand))
+            of = self._expr(node.operand)
+            if op != "!" and isinstance(of, Lit) and of.ty in (T_I64, T_F64):   # -7 is as much a number as 7
+                return Unary(op, of, of.ty)
+            return Unary(op, of)
         if isinstance(node, ast.BinOp):
             if type(node.op) not in _BINOP_MAP:
                 self._reject(node, "unknown operator")

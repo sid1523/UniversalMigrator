@@ -367,6 +367,8 @@ def usual_conversions(mod: N.UIRModule, target: str) -> None:
         if isinstance(e, (N.MethodCall, N.StaticCall, N.NewStruct)) and (given := of(e)):
             e.args = [a if p.is_ref else fit(a, p.ty) for a, p in zip(e.args, given)]
             return e
+        if isinstance(e, N.Unary) and e.op in ("-", "~") and (e.operand.ty.kind in _SMALL or e.operand.ty.bits) and not isinstance(e.operand, N.Lit):
+            return N.Unary(e.op, N.Cast(e.operand, N.T_I32), N.T_I32)   # C computes with int
         if isinstance(e, N.Unary) and e.op in ("-", "~") and promoted(e.operand) in ("u32", "u64"):
             ty = N.T_U32 if promoted(e.operand) == "u32" else N.T_U64
             e.ty = N.T_I64 if ty == N.T_U32 or e.op == "-" else wide
@@ -376,6 +378,8 @@ def usual_conversions(mod: N.UIRModule, target: str) -> None:
         if not isinstance(e, N.Binary) or (not e.left.ty.is_int and e.left.ty != N.T_BOOL) or (not e.right.ty.is_int and e.right.ty != N.T_BOOL):
             return e
         width = promoted(e.left) if e.op in ("<<", ">>") else common(promoted(e.left), promoted(e.right))
+        if width == "i32" and e.op not in _COMPARE and e.op not in ("&&", "||") and (e.ty.kind in _SMALL or e.ty.bits):
+            e.left, e.ty = N.Cast(e.left, N.T_I32), N.T_I32   # C computes with int
         if width not in ("u32", "u64"):
             return e
         ty = N.T_U32 if width == "u32" else N.T_U64

@@ -395,7 +395,7 @@ static int bad(int v[4]) { return (int)(sizeof(v) / sizeof(v[0])); }
 int main(void) { int v[4] = {1,2,3,4}; printf("%d\\n", bad(v)); return 0; }
 """, "sizeof"),
     ('int main(void) { printf("%s", "\\xff"); return 0; }', "not UTF-8"),
-    ('int main(void) { printf("%e", 1.5); return 0; }', "format would be lost"),
+    ('int main(void) { printf("%.3s", "abcdef"); return 0; }', "format would be lost"),
 ])
 def test_refused_by_name(source, reason):
     with pytest.raises(ValueError, match=reason):

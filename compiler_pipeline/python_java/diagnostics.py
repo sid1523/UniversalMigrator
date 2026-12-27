@@ -113,6 +113,8 @@ def annotate_refusal(message: str, files: list[Path]) -> str:
     by_name = {f.name: f for f in files}
     entry = files[0]
 
+    if len(files) == 1 and (m := re.match(r"(\d+): (.*)", text, re.S)):   # the lowering knows the line, not the file
+        return f"{entry.name}:{m.group(1)}: {m.group(2)}"
     if m := _ALREADY_LOC.match(text):
         prefix, line_no, rest = m.group(1), m.group(2), m.group(3)
         matched = by_name.get(Path(prefix).name) or by_stem.get(prefix)

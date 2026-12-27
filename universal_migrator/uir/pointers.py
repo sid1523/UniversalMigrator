@@ -47,6 +47,8 @@ def _settle(body: list, lang: str) -> None:
     at = 0
     while at < len(body):
         st = body[at]
+        if lang == "c" and isinstance(st, N.Decl) and st.ty.kind == "list" and isinstance(st.init, (N.Index, N.FieldAccess)):
+            st.points = True   # ``int *row = grid[1];`` is the row, not a copy of it
         if isinstance(st, N.Decl) and getattr(st, "points", False):
             init_inner = st.init
             while isinstance(init_inner, N.Cast):

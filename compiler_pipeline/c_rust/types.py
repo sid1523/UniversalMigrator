@@ -275,7 +275,7 @@ def kind(node, *, typedefs=None, structs=None, enums=None):
     if isinstance(node, (c.PtrDecl, c.ArrayDecl)):
         inner = node.type
         if isinstance(inner, c.FuncDecl):
-            if structs is None:
+            if not isinstance(structs, Structs):   # checks of other routes hand in a plain dict
                 reject(node, "function pointers are not supported")
             ret = kind(inner.type, **names)
             params = tuple(kind(p.type, **names) for p in parameters(inner, node, **names))

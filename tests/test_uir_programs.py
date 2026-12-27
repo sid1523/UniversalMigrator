@@ -337,7 +337,7 @@ main()
 REFUSED = {
     "optional": {"c": "memory-model verification"},
     "mathwork": {"c": "floating floor division", "java": "floating floor division", "rust": "floating floor division", "csharp": "floating floor division"},
-    "tuples": {"c": "TupleLit", "java": "TupleLit", "csharp": "TupleLit"},
+    "tuples": {"c": "TupleLit", "java": "indexing a tuple value", "csharp": "TupleLit"},
 }
 
 

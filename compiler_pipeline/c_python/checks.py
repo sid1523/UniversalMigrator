@@ -970,16 +970,15 @@ def format_refusal(
     if target_names:
         incs = list(dict.fromkeys([*(f.parent for f in files), *(Path(d) for d in include_dirs)]))
         assumed = resolve_long_bytes("host") if long_bytes is None else long_bytes
-        for f in files:
-            if f.suffix.lower() in (".h", ".hh", ".hpp", ".hxx"):
-                continue
-            ast, c_ast, _, c_rust_walk = _parse_for_checks(f, incs, defines, long_bytes=assumed)
+        parsed = [(f, *_parse_for_checks(f, incs, defines, long_bytes=assumed)) for f in files if f.suffix.lower() not in (".h", ".hh", ".hpp", ".hxx")]
+        for f, ast, c_ast, _, c_rust_walk in parsed:   # the function itself, before a file that only declares it
+            for node in c_rust_walk(ast) if ast is not None else ():
+                if isinstance(node, c_ast.FuncDef) and node.decl.name in target_names and node.coord:
+                    return f"{f.name}:{near_line if near_line is not None else node.coord.line}: {message}"
+        for f, ast, c_ast, _, c_rust_walk in parsed:
             if ast is None:
                 continue
             for node in c_rust_walk(ast):
-                if isinstance(node, c_ast.FuncDef) and node.decl.name in target_names and node.coord:
-                    line = near_line if near_line is not None else node.coord.line
-                    return f"{f.name}:{line}: {message}"
                 if isinstance(node, c_ast.Decl) and node.name in target_names and node.coord:
                     line = near_line if near_line is not None else node.coord.line
                     return f"{f.name}:{line}: {message}"

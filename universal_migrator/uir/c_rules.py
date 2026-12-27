@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from copy import deepcopy
+from typing import Any
 
 from universal_migrator.uir import nodes as N
 from universal_migrator.uir.closed import _rewrite, walk
@@ -185,6 +186,83 @@ def _empty(ty: N.UIRType) -> N.ListLit:
     made = N.ListLit(ty.params[0], [])
     made.ty = ty
     return made
+
+
+def settle_scopes(mod: N.UIRModule) -> None:
+    """A variable that hides another one of C or C++ gets its own name; not every target has blocks that end a name."""
+    if mod.source_lang not in ("c", "cpp"):
+        return
+    count = 0
+
+    def use(e: Any, env: dict[str, str]) -> None:
+        for n in walk(e):
+            if isinstance(n, N.Var):
+                n.name = env.get(n.name, n.name)
+            elif isinstance(n, N.Call) and n.callee in env:
+                n.callee = env[n.callee]
+
+    def named(name: str, env: dict[str, str], own: set[str]) -> str:
+        nonlocal count
+        if name not in env or name in own:
+            return env.get(name, name)
+        count += 1
+        return f"{name}_in{count}"
+
+    def children(st: Any, env: dict[str, str]) -> None:
+        env = dict(env)
+        if isinstance(st, (N.ForRange, N.ForEach)):
+            for key, value in vars(st).items():
+                if isinstance(value, N.UIRExpr):
+                    use(value, env)
+            old, st.var = st.var, named(st.var, env, set())
+            env[old] = st.var
+        shared = (dict(env), set())   # the cases of a switch are one block
+        for key, value in vars(st).items():
+            if isinstance(value, N.UIRExpr):
+                if not isinstance(st, (N.ForRange, N.ForEach)):
+                    use(value, env)
+            elif isinstance(value, list) and value and isinstance(value[0], N.UIRStmt):
+                block(value, env)
+            elif isinstance(value, list) and value and isinstance(value[0], N.SwitchCase):
+                for case in value:
+                    use(case.values, env)
+                    block(case.body, *shared, keep=True)
+            elif isinstance(value, (list, tuple)) and not isinstance(st, (N.ForRange, N.ForEach)):
+                use(value, env)
+
+    def block(body: list, env: dict[str, str], own: set[str] | None = None, keep: bool = False) -> None:
+        env, own = env if keep else dict(env), set() if own is None else own
+        before: list[tuple[str, str | None]] = []
+        for st in body:
+            if isinstance(st, N.Decl):
+                use(st.init, env)
+                old = st.name
+                if getattr(st, "of_loop", False):
+                    before.append((old, env.get(old)))
+                    st.name = env[old] = named(old, env, set())
+                else:
+                    st.name = env[old] = named(old, env, own)
+                    own.add(old)
+                continue
+            children(st, env)
+            if before and isinstance(st, N.While):
+                for name, was in reversed(before):
+                    env.pop(name)
+                    if was is not None:
+                        env[name] = was
+                before = []
+
+    outer = {c.name: c.name for c in mod.constants if hasattr(c, "name")}
+    for func in [*mod.functions, *(m for s in mod.structs for m in (*s.methods, *s.static_methods))]:
+        env = dict(outer)
+        for p in func.params:
+            if p.name in outer:
+                old, p.name = p.name, named(p.name, env, set())
+                env[old] = p.name
+            else:
+                env[p.name] = p.name
+        block(func.body, env)
+    block(mod.main_body, outer)
 
 
 def _functions(mod: N.UIRModule):

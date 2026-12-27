@@ -907,6 +907,8 @@ class TypeInferencer:
             return expr.ty
         if isinstance(expr, Unary):
             ot = self._infer_expr(expr.operand, env)
+            if expr.op == "!" and self.mod.source_lang == "rust" and ot.is_int:
+                expr.op = "~"   # Rust writes both with one sign
             expr.ty = T_BOOL if expr.op == "!" else ot
             return expr.ty
         if isinstance(expr, Binary):

@@ -117,6 +117,7 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
         settle_c,
         settle_c_text,
         settle_char_buffers,
+        settle_scopes,
     )
     from universal_migrator.uir.classes import settle_classes, settle_errors
     from universal_migrator.uir.closed import (
@@ -174,6 +175,7 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
     from universal_migrator.uir.type_names import rename_types
     from universal_migrator.uir.whole_numbers import check_whole_numbers, loose_numbers
 
+    settle_scopes(mod)
     mark_ends(mod)
     settle_errors(mod, target)
     settle_classes(mod, target)

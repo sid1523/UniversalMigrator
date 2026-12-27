@@ -1009,6 +1009,8 @@ class BraceBaseParser:
         """A cast; narrow signed types wrap by sign extension."""
         if ty.kind == "struct" and ty.name in NARROW:
             return sign_extend(value, NARROW[ty.name])
+        if self.lang in ("c", "cpp") and ty.bits in (8, 16):
+            return sign_extend(value, ty.bits)
         return Cast(value, ty)
 
     def unparsed(self, what: str) -> UIRExpr:
@@ -1658,6 +1660,8 @@ class BraceBaseParser:
         init_stmts: list[UIRStmt] = []
         if not self.take(";"):
             init_stmts = self.parse_decl_or_expr_stmt(consume_semi=True)
+            for d in init_stmts:
+                d.of_loop = True   # its name ends with the loop, see ``settle_scopes``
         cond: UIRExpr = Lit(T_BOOL, True)
         cond_pre: list[UIRStmt] = []
         if not self.take(";"):
@@ -1673,6 +1677,11 @@ class BraceBaseParser:
                     break
             self.need(")")
         body = self.parse_stmt_or_block()
+        if self.lang in ("c", "cpp"):
+            from universal_migrator.uir.closed import walk
+
+            if {n.name for n in walk(body) if isinstance(n, Decl)} & {n.name for n in walk(update_stmts) if isinstance(n, Var)}:
+                raise ValueError("a variable inside a loop hides the one that the loop counts with")
         stepped = [*_step_before_continue(body, update_stmts), *deepcopy(update_stmts)]
         if cond_pre:
             return [*init_stmts, While(Lit(T_BOOL, True), [*cond_pre, If(Unary("!", cond), [Break()]), *stepped])]
