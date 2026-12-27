@@ -434,19 +434,30 @@ class BraceBaseParser:
             init.elem_ty, init.ty = inner, ty
 
     def _whole_struct(self, init: ListLit, ty: UIRType) -> UIRExpr:
-        """``{"bolts", 120, 0.25}`` where C expects a struct of plain values, with zeros for the ones not named."""
+        """``{"bolts", 120, 0.25}`` where C expects a struct of plain or nested-struct values, with zeros for omitted fields."""
         fields = next((s.fields for s in getattr(self, "structs", ()) if s.name == ty.name), None)
         plain = {"str"} | {t.kind for t in (T_I32, T_I64, T_F64, T_U8, T_U32, T_U64)}
-        if not fields or len(init.items) > len(fields) or any(f.ty.kind not in plain for f in fields) or any(isinstance(i, ListLit) for i in init.items):
+        if not fields or len(init.items) > len(fields) or any(f.ty.kind not in plain and f.ty.kind != "struct" for f in fields):
+            return self.unparsed(f"braces initialize a {ty.name}")
+        if any(isinstance(i, ListLit) and f.ty.kind != "struct" for i, f in zip(init.items, fields)):
             return self.unparsed(f"braces initialize a {ty.name}")
         items = list(init.items)
         for field in fields[len(items):]:
             if field.ty == T_STR:
                 return self.unparsed(f"braces initialize a {ty.name} without its text {field.name}")
-            items.append(Lit(field.ty, 0.0 if field.ty == T_F64 else 0))
+            if field.ty.kind == "struct":
+                items.append(ListLit(T_ANY, []))
+            else:
+                items.append(Lit(field.ty, 0.0 if field.ty == T_F64 else 0))
         made = []
         for item, field in zip(items, fields):
-            if isinstance(item, Lit) and item.ty.is_int and field.ty == T_F64:
+            if field.ty.kind == "struct":
+                if isinstance(item, ListLit):
+                    nested = self._whole_struct(item, field.ty)
+                    if isinstance(nested, Intrinsic) and nested.name.startswith("unparsed:"):
+                        return nested
+                    item = nested
+            elif isinstance(item, Lit) and item.ty.is_int and field.ty == T_F64:
                 item = Lit(T_F64, float(item.value))
             elif field.ty == T_STR and not (item.ty == T_STR or (isinstance(item, (Var, Index, FieldAccess)) and item.ty.kind == "any")):   # validate_closed looks at its type
                 return self.unparsed(f"braces initialize a {ty.name} with a text that is not a literal")
