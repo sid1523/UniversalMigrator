@@ -121,6 +121,7 @@ def manifest_from_route_report(
         "java-python-v1": ("javac", "java"),
         "ts-python-v1": ("node",),
         "csharp-java-v1": ("csc", "javac", "java"),
+        "cpp-csharp-v1": ("g++", "clang++", "csc"),
         "java-csharp-v1": ("javac", "java", "csc"),
         "rust-c-v1": ("rustc", "gcc", "clang"),
         "rust-cpp-v1": ("rustc", "g++", "clang++"),

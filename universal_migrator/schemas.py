@@ -314,6 +314,28 @@ SCHEMAS: dict[str, dict] = {
             "proof": {"type": "boolean"},
         },
     },
+    "cpp-csharp-v1": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "cpp-csharp-v1",
+        "type": "object",
+        "required": [
+            "schema", "status", "source_language", "target_language",
+            "frontend", "files", "traps", "errors", "proof",
+        ],
+        "properties": {
+            "schema": {"type": "string", "const": "cpp-csharp-v1"},
+            "status": {"type": "string"},
+            "source_language": {"type": "string", "const": "cpp"},
+            "target_language": {"type": "string", "const": "csharp"},
+            "frontend": {"type": "string"},
+            "files": {"type": "array"},
+            "traps": {"type": "object"},
+            "errors": {"type": "array"},
+            "counts": {"type": "object"},
+            "comparison": {"type": "object"},
+            "proof": {"type": "boolean"},
+        },
+    },
     "rust-c-v1": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "rust-c-v1",

@@ -57,6 +57,7 @@ All statements below are consolidated strictly from the existing repository docu
 
 ## C → Safe Rust (`docs/C_RUST.md`)
 
+- `umig cpp-csharp` has no compiler syntax tree behind it, and refuses what [CPP_CSHARP.md](CPP_CSHARP.md) lists (multiple inheritance, object slicing, template specialization, unordered iteration, and more).
 - `umig c-rust` emits `#![forbid(unsafe_code)]` Rust crates for scalar and struct slices, `struct`/`enum`/`typedef`, heap blocks with one owner, linked structs, file-scope and `static` variables (passed as parameters), function pointers with known targets, `switch` fallthrough, recursion, and standard `<string.h>`/`<ctype.h>`/`<math.h>`/`<stdlib.h>`/`<stdio.h>` helpers.
 - Opt-in `--c-abi` places `extern "C"` wrappers in a separate `ffi/` `staticlib` crate and generates `include/migrated.h`; ambiguous unbounded mutable pointer parameters without a following length parameter are refused.
 - Bare `long`/`unsigned long`, `long double`, multi-level pointers beyond `const char **cursor` parameters, `void*` (and `qsort`), unions, variadics, `volatile`/`_Atomic`, blocks with two owners, backward `goto`, and arbitrary incompatible pointer casts are refused by name.

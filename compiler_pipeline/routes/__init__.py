@@ -100,6 +100,17 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
         description="C# to Java 17 using Roslyn semantic analysis (via Visual Studio csc.exe), LINQ/value-type runtime, and CLR differential gate.",
     ),
     CompilerRoute(
+        name="cpp-csharp",
+        source="cpp",
+        target="csharp",
+        command="umig cpp-csharp",
+        frontend="g++ -std=c++17 -fsyntax-only (no compiler syntax tree) + own C++ parser and typed lowering",
+        status="compiler-backed",
+        schema="cpp-csharp-v1",
+        module="compiler_pipeline.cpp_csharp",
+        description="C++17 to C# with C++ value semantics, monomorphized templates, a checked runtime, and a g++/csc differential gate.",
+    ),
+    CompilerRoute(
         name="rust-c",
         source="rust",
         target="c",

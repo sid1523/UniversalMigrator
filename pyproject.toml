@@ -38,6 +38,7 @@ packages = [
     "adapter_catalogs",
     "compiler_pipeline",
     "compiler_pipeline.c_rust",
+    "compiler_pipeline.cpp_csharp",
     "compiler_pipeline.csharp_java",
     "compiler_pipeline.java_csharp",
     "compiler_pipeline.java_python",
@@ -70,6 +71,7 @@ compiler_pipeline = ["*.java", "*.cs"]
 "compiler_pipeline.csharp_java" = ["*.cs", "runtime/*.java"]
 "compiler_pipeline.rust_c" = ["runtime/*"]
 "compiler_pipeline.c_rust" = ["runtime/*"]
+"compiler_pipeline.cpp_csharp" = ["runtime/*"]
 repository_engine = ["*.java"]
 universal_migrator = ["data/*.json"]
 "universal_migrator.uir" = ["*.java"]

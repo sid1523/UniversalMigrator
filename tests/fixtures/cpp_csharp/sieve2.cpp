@@ -1,0 +1,2 @@
+#include <bits/stdc++.h>
+int main(){ const int N=100000; std::vector<bool> p(N+1,true); p[0]=p[1]=false; for(int i=2;i*i<=N;++i) if(p[i]) for(int j=i*i;j<=N;j+=i) p[j]=false; std::cout<<std::count(p.begin(),p.end(),true); std::vector<char> c(3); c[0]=65; std::cout<<c[0]<<(int)c[1]; std::vector<std::string> s(2); s[1]+="q"; std::cout<<s[0]<<s[1]; std::array<std::array<int,2>,2> a{{{1,2},{3,4}}}; std::cout<<a[1][0]; auto t=std::make_tuple(1,2.5,std::string("x")); std::get<0>(t)++; std::cout<<std::get<0>(t)<<std::get<2>(t); long f=1; for(int i=1;i<=12;++i) f*=i; std::cout<<f; }

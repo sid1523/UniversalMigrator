@@ -156,6 +156,7 @@ Exit code `0`. Documents `--out`, `--main`, `--library`, `--classpath`, `--accep
 umig java-python src/ --main com.example.App --out out --compare "" --trusted
 umig ts-python src/ --entry src/app.ts --out out --compare --trusted
 umig csharp-java Program.cs --out out --compare "" --trusted
+umig cpp-csharp main.cpp --out out --compare --trusted
 umig rust-c src/main.rs --out out_c --compare --trusted
 umig rust-cpp src/main.rs --out out_cpp --compare --trusted
 umig rust-c --target c --random 0:10 --trusted

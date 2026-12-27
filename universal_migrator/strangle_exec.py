@@ -298,6 +298,26 @@ def _handle_csharp_java(ctx: dict) -> dict:
     }
 
 
+def _handle_cpp_csharp(ctx: dict) -> dict:
+    from compiler_pipeline import cpp_csharp
+
+    sources = [p for p in ctx["main_srcs"] if p.suffix.lower() in (".cpp", ".cc", ".cxx", ".h", ".hh", ".hpp", ".hxx")]
+    units = [p for p in sources if p.suffix.lower() in (".cpp", ".cc", ".cxx")]
+    if not units:
+        raise ValueError(f"no C++ source files found for step {ctx['num']}")
+    step_dir = ctx["step_dir"]
+    library = not any(re.search(r"\bmain\s*\(", p.read_text(encoding="utf-8-sig", errors="replace")) for p in units)
+    rep = cpp_csharp.migrate(units + [p for p in sources if p not in units], step_dir, library=library)
+    manifest = manifest_from_route_report(ctx["slug"], rep, step_dir)
+    manifest_path = _write_manifest(step_dir, manifest)
+    return {
+        "status": "migrated",
+        "verification": rep["status"],
+        "artifacts": manifest["artifacts"],
+        "certificate_manifest": str(manifest_path),
+    }
+
+
 def _handle_ts_python(ctx: dict) -> dict:
     from compiler_pipeline import ts_python
 
@@ -435,6 +455,7 @@ _ROUTE_HANDLERS = {
     ("python", "javascript"): _handle_python_target,
     ("python", "typescript"): _handle_python_target,
     ("c", "cpp"): _handle_c_cpp,
+    ("cpp", "csharp"): _handle_cpp_csharp,
     ("csharp", "java"): _handle_csharp_java,
     ("typescript", "python"): _handle_ts_python,
     ("javascript", "python"): _handle_ts_python,

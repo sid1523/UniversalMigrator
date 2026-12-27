@@ -29,6 +29,7 @@ _COMMAND_MODULES = {
     'java-python': 'compiler_pipeline.java_python.cli',
     'ts-python': 'compiler_pipeline.ts_python.cli',
     'csharp-java': 'compiler_pipeline.csharp_java.cli',
+    'cpp-csharp': 'compiler_pipeline.cpp_csharp.cli',
     'c-rust': 'compiler_pipeline.c_rust.cli',
     'rust-c': 'compiler_pipeline.rust_c.cli',
     'rust-cpp': 'compiler_pipeline.rust_c.cli_cpp',

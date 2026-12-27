@@ -35,6 +35,7 @@ _ROUTES = {
     ("c", "rust"): "umig c-rust --c-abi (safe Rust crate + C-ABI bridge) / umig strangle",
     ("rust", "c"): "umig rust-c",
     ("rust", "cpp"): "umig rust-cpp",
+    ("cpp", "csharp"): "umig cpp-csharp",
     ("cpp", "rust"): "umig strangle (C/C++ SCC incremental bridge)",
     ("c", "cpp"): "umig strangle --to cpp",
     ("python", "rust"): "umig pyo3",
