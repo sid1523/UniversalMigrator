@@ -56,6 +56,17 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
         description="C11 to safe Rust (#![forbid(unsafe_code)]) Cargo crate with optional --c-abi strangler bridge.",
     ),
     CompilerRoute(
+        name="c-python",
+        source="c",
+        target="python",
+        command="umig c-python",
+        frontend="gcc -std=c11 -fsyntax-only + UIR + umig-lir-v1 (assumed sizeof(long)=8, LP64)",
+        status="compiler-backed",
+        schema="c-python-v1",
+        module="compiler_pipeline.c_python",
+        description="C11 to standalone Python 3 via GCC syntax check, UIR/LIR fixed-width helpers, and UB/data-model refusals.",
+    ),
+    CompilerRoute(
         name="java-python",
         source="java",
         target="python",

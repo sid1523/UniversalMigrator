@@ -33,6 +33,7 @@ _ROUTES = {
     ("typescript", "python"): "umig ts-python",
     ("javascript", "python"): "umig ts-python",
     ("c", "rust"): "umig c-rust --c-abi (safe Rust crate + C-ABI bridge) / umig strangle",
+    ("c", "python"): "umig c-python",
     ("rust", "c"): "umig rust-c",
     ("rust", "cpp"): "umig rust-cpp",
     ("cpp", "rust"): "umig strangle (C/C++ SCC incremental bridge)",

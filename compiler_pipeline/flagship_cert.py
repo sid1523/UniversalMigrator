@@ -124,6 +124,7 @@ def manifest_from_route_report(
         "java-csharp-v1": ("javac", "java", "csc"),
         "rust-c-v1": ("rustc", "gcc", "clang"),
         "rust-cpp-v1": ("rustc", "g++", "clang++"),
+        "c-python-v1": ("gcc", "clang"),
         "py-target-v1": ("gcc", "g++", "javac", "rustc", "csc", "node"),
     }.get(schema, ())
     tools = toolchains or _detect_toolchains(*default_tools)

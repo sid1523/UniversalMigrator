@@ -136,6 +136,11 @@ def collect_report() -> dict[str, object]:
             "ready": bool(tools["clang"]["available"] and rust_can_link),
             "requires": ["clang", "rustc with linker"],
         },
+        "c_python": {
+            "ready": bool(tools["gcc"]["available"]),
+            "requires": ["gcc (C11)", "python>=3.12"],
+            "ub_checks_ready": bool(packages["pycparser"]["available"]),
+        },
         "javascript_typescript_input": {
             "ready": bool(tools["node"]["available"] and compiler),
             "requires": ["node", "typescript"],

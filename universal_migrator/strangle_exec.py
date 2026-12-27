@@ -397,6 +397,30 @@ def _handle_rust_cpp(ctx: dict) -> dict:
     }
 
 
+def _handle_c_python(ctx: dict) -> dict:
+    from compiler_pipeline import c_python
+
+    c_sources = [p for p in ctx["main_srcs"] if p.suffix.lower() in (".c", ".h")]
+    impls = [p for p in c_sources if p.suffix.lower() == ".c"]
+    if not impls:
+        raise ValueError(f"no C source files found for step {ctx['num']}")
+    step_dir = ctx["step_dir"]
+    rep = c_python.migrate(c_sources, step_dir, build=True, library=True)
+    manifest = manifest_from_route_report(
+        ctx["slug"],
+        rep,
+        step_dir,
+        toolchains={"python": sys.version.split()[0], **({"gcc": p} if (p := shutil.which("gcc")) else {})},
+    )
+    manifest_path = _write_manifest(step_dir, manifest)
+    return {
+        "status": "migrated",
+        "verification": rep["status"],
+        "artifacts": manifest["artifacts"],
+        "certificate_manifest": str(manifest_path),
+    }
+
+
 def _handle_python_target(ctx: dict) -> dict:
     from compiler_pipeline import py_target
 
@@ -423,6 +447,7 @@ def _handle_python_target(ctx: dict) -> dict:
 
 _ROUTE_HANDLERS = {
     ("c", "rust"): _handle_c_rust,
+    ("c", "python"): _handle_c_python,
     ("rust", "c"): _handle_rust_c,
     ("rust", "cpp"): _handle_rust_cpp,
     ("java", "csharp"): _handle_java_csharp,

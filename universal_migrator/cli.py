@@ -30,6 +30,7 @@ _COMMAND_MODULES = {
     'ts-python': 'compiler_pipeline.ts_python.cli',
     'csharp-java': 'compiler_pipeline.csharp_java.cli',
     'c-rust': 'compiler_pipeline.c_rust.cli',
+    'c-python': 'compiler_pipeline.c_python.cli',
     'rust-c': 'compiler_pipeline.rust_c.cli',
     'rust-cpp': 'compiler_pipeline.rust_c.cli_cpp',
     'py-migrate': 'compiler_pipeline.py_target.cli',
