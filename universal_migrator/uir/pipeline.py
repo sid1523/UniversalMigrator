@@ -244,7 +244,6 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
         optimize_lir,
     )
     from compiler_pipeline.lir_emit import _check_target_constraints, emit_lir
-    from compiler_pipeline.memory_model import verify_memory_equivalence
 
     lower_errors(mod, target)
     _check_target_constraints(mod, target)
@@ -268,9 +267,8 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
         if rep["status"] not in ("VERIFIED", "BOUNDED_VERIFIED"):
             raise ValueError(f"LIR transformation verification failed: {rep['status']}")
     else:
-        mem = verify_memory_equivalence(opt_lir, target_lir)
         ver = verify_lir_transformation(opt_lir, target_lir, use_smt=False, finite_limit=64)
-        ver["memory_equivalence"] = mem
+        mem = ver["memory_equivalence"]
         mod.lir_verification = ver
         if mem["status"] in ("UNSOUND_LOWERING", "MISMATCH"):
             raise ValueError(f"LIR memory-model verification failed: {mem['status']}")

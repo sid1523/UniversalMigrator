@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from compiler_pipeline.lir import validate_lir_module
 from compiler_pipeline.lir_emit.c_emit import CEmitter
 from compiler_pipeline.lir_emit.cpp_emit import CppEmitter
 from compiler_pipeline.lir_emit.csharp_emit import CSharpEmitter
@@ -43,8 +42,7 @@ def emit_lir(lir_mod: dict[str, Any], target: str, *, include_main: bool = True)
     """Validate a umig-lir-v1 module and emit target source code directly from LIR."""
     if target not in EMITTERS:
         raise ValueError(f"Unsupported target language: {target}")
-    validate_lir_module(lir_mod)
-    structured = lir_to_structured(lir_mod)
+    structured = lir_to_structured(lir_mod)   # validates the module first
     if target != "python":   # Python's names belong to the whole function
         shared = {c.name for c in structured.constants}
         checked = structured.source_lang in ("java", "csharp", "rust", "javascript", "typescript")
