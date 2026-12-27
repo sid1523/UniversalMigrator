@@ -803,6 +803,12 @@ static class CSharpJavaTranslator
             else if (part is InterpolationSyntax i)
             {
                 fmt.Append("{").Append(idx++);
+                if (i.AlignmentClause != null)
+                {
+                    var width = _model.GetConstantValue(i.AlignmentClause.Value);
+                    if (!width.HasValue) throw new NotSupportedException("interpolation alignment is not a constant: " + i);
+                    fmt.Append(",").Append(width.Value);
+                }
                 if (i.FormatClause != null) fmt.Append(":").Append(i.FormatClause.FormatStringToken.ValueText);
                 fmt.Append("}");
                 args.Add(EmitExpr(i.Expression));

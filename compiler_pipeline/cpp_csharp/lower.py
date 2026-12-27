@@ -1079,7 +1079,12 @@ class Translator(Expressions, Library):
         self.line("}")
 
     def statement(self, node):
-        return getattr(self, "do_" + node.kind)(node)
+        try:
+            return getattr(self, "do_" + node.kind)(node)
+        except Unsupported as exc:
+            if str(exc).startswith("no C# type"):   # raised where the source is no longer known
+                reject(node, str(exc).replace("no C# type for riter", "keeping a reverse iterator is not supported"))
+            raise
 
     def do_block(self, node):
         if node.items:

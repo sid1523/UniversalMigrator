@@ -45,6 +45,7 @@ STD_TYPES = {
     "bad_optional_access", "bad_function_call", "size_t", "ptrdiff_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t",
     "uint32_t", "uint64_t", "intptr_t", "uintptr_t", "initializer_list", "numeric_limits", "greater", "less", "string_view", "variant",
     "nullptr_t", "bad_variant_access", "equal_to", "plus", "multiplies", "any", "hash", "bitset", "byte", "mt19937", "thread", "mutex",
+    "ifstream", "ofstream", "fstream", "regex", "complex", "future", "atomic", "filesystem",
 }
 STD_FUNCTION_TEMPLATES = {"make_unique", "make_shared", "make_pair", "get", "max", "min", "static_pointer_cast", "dynamic_pointer_cast",
                           "accumulate", "move", "forward", "swap", "clamp", "holds_alternative", "get_if", "is_same_v", "is_integral_v"}

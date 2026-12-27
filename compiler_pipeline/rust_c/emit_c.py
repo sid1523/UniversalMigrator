@@ -279,6 +279,8 @@ class CEmitter:
                     if f.name == d["name"]:
                         return self.prog.resolve_ty(f.ty)
             return TY_UNKNOWN
+        if k == "array_repeat":
+            return Ty("vec", args=(self._infer(d["value"]),))
         if k == "array":
             return Ty("vec", args=(self._infer(d["elems"][0]) if d["elems"] else TY_I64,))
         if k == "index":
@@ -303,6 +305,8 @@ class CEmitter:
                 return TY_BOOL
             if mn == "vec":
                 return Ty("vec", args=(self._infer(d["args"][0]) if d["args"] else TY_I64,))
+            if mn == "vec_repeat":
+                return Ty("vec", args=(self._infer(d["args"][0]),))
             return TY_UNIT
         if k == "call":
             c = d["callee"]

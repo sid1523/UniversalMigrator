@@ -34,6 +34,8 @@ REFUSED = {  # program -> words of the reason
     "struct A{int v;}; int main(){A a,b; return &a<&b;}": "addresses is not defined",
     "int main(){int x=1; auto p=reinterpret_cast<char*>(&x); return *p;}": "reinterpret_cast",
     "union U{int a; float b;}; int main(){U u; u.a=1; return u.a;}": "unions",
+    "int main(){ std::vector<int> v{1}; for(auto i=v.rbegin();i!=v.rend();++i) std::cout<<*i; }": "reverse iterator",
+    "int main(){ std::ifstream f(\"a\"); int x; f>>x; }": "ifstream is not supported",
     "int main(){ goto end; end: return 0; }": "goto",
     "int main(){ long double x=1; return (int)x; }": "long double",
     "int main(){ std::weak_ptr<int> w; return w.expired(); }": "weak_ptr is not supported",
