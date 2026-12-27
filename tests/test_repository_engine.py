@@ -17,6 +17,35 @@ from repository_engine.handoff import native_flow_manifest
 from repository_engine.corpus import benchmark, extract_snapshot
 
 
+class FastMaskTests(unittest.TestCase):
+    """The quick scanner must read a file as Pygments does, or leave it to Pygments."""
+
+    def test_same_as_pygments(self):
+        from repository_engine import sources
+        samples = {
+            'java': ['class A { char q = \'"\'; String s = "a\\"//b"; /* class X */ int i = 6 / 2; // class Y\n}\n',
+                     'String t = """\n  "class" \\""" import x;\n  """;\nimport java.util.*;\n'],
+            'c': ['#include <a.h> // x\n  # define F(x) \\\n  (x / 2) /* y\n z */ + 1\nint main(void) { return L\'"\'; }\n',
+                  '// one \\\n int main(\nchar *s = u8"\\"#if" "/*";\n/* #include "b.h" */\n#if X\n#endif\n'],
+        }
+        for lang, texts in samples.items():
+            for text in texts:
+                with self.subTest(text=text):
+                    fast = sources._fast_mask(lang, text)
+                    self.assertIsNotNone(fast)
+                    clean, directives = sources._pygments_mask(lang, text)
+                    self.assertEqual(fast[0], clean)
+                    self.assertLessEqual(set(fast[1]), {*directives, *(i for i, ch in enumerate(text) if ch == ' ')})
+
+    def test_unusual_text_is_left_to_pygments(self):
+        from repository_engine import sources
+        for lang, text in (('java', 'class // A\nB {}\n'), ('java', 'String s = "open;\n'), ('java', '/* open'), ('java', "'ab'"),
+                           ('c', '#if 0\nint main(\n#endif\n'), ('c', 'char *s = "open\n";\n'), ('c', "int i = 1'000;\n"),
+                           ('c', '#define A \\\n#include <b.h>\n'), ('c', 'x // no line end')):
+            with self.subTest(text=text):
+                self.assertIsNone(sources._fast_mask(lang, text))
+
+
 class RepositoryTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
