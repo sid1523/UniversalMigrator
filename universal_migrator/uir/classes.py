@@ -204,6 +204,20 @@ def settle_errors(mod: N.UIRModule, target: str) -> None:
         _finally(t)
     throws = [n for n in nodes if isinstance(n, N.Throw)]
     thrown = {t.exc_type for t in throws}
+    if lang == "python" and target == "java":
+        dict_names = {
+            p.name for f in mod.functions for p in f.params if p.ty.kind == "dict"
+        } | {
+            d.name for d in nodes if isinstance(d, N.Decl) and d.ty.kind == "dict"
+        }
+        if any((isinstance(n, N.Index) and (n.receiver.ty.kind == "dict" or (isinstance(n.receiver, N.Var) and n.receiver.name in dict_names)))
+               or (isinstance(n, N.Intrinsic) and n.name == "dict_get") for n in nodes):
+            thrown.add("KeyError")
+        if any(isinstance(n, N.Intrinsic) and n.name == "str_to_int" for n in nodes):
+            thrown.add("ValueError")
+        if any((isinstance(n, N.Binary) and n.op in ("//", "%"))
+               or (isinstance(n, N.Intrinsic) and n.name in ("fdiv", "fmod_py")) for n in nodes):
+            thrown.add("ZeroDivisionError")
     if not new and lang == "python":
         if not tries or not thrown & own.keys():
             return

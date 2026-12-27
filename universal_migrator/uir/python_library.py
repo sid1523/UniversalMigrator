@@ -253,6 +253,25 @@ def _um_text_fill(text: str, width: int, fill: str, before: int) -> str:
         i += 1
     return out
 ''',
+    "_um_int_fmt": '''
+def _um_int_fmt(value: int, sign: str, comma: bool) -> str:
+    neg: bool = value < 0
+    n: int = -value if neg else value
+    raw: str = str(n)
+    if comma:
+        grouped: str = ""
+        size: int = len(raw)
+        i: int = 0
+        while i < size:
+            if i > 0 and (size - i) % 3 == 0:
+                grouped = grouped + ","
+            grouped = grouped + raw[i:i + 1]
+            i += 1
+        raw = grouped
+    if neg:
+        return "-" + raw
+    return sign + raw
+''',
     "_um_int_fill": '''
 def _um_int_fill(value: int, width: int) -> str:
     out: str = str(value)
@@ -301,7 +320,7 @@ def _um_c_pad_str(text: str, width: int, left: bool) -> str:
     return out
 ''',
 }
-_SPEC = re.compile(r"(?:(?P<fill>.)?(?P<side>[<>^]))?(?P<zero>0)?(?P<width>\d+)?(?P<kind>[dxXbos])?\Z")
+_SPEC = re.compile(r"(?:(?P<fill>.)?(?P<side>[<>^]))?(?P<sign>[+ -])?(?P<zero>0)?(?P<width>\d+)?(?P<comma>,)?(?P<kind>[dxXbos])?\Z")
 FIXED = re.compile(r"(?:(?P<fill>.)?(?P<side>[<>^]))?(?P<width>[1-9]\d*)?\.(?P<digits>\d{1,2})f\Z")
 
 
@@ -339,7 +358,15 @@ class _Python:
 
     def _map(self, what: str, of: Any, args: list, ty: N.UIRType | None = None):
         kinds = [p.kind for p in of.ty.params]
-        if len(kinds) != 2 or not all(k in _NAMES for k in kinds) or args[0].ty != of.ty.params[0] or (len(args) > 1 and args[1].ty != of.ty.params[1]):
+        if len(kinds) != 2 or not all(k in _NAMES for k in kinds):
+            return None
+        if what == "copy":
+            if args:
+                return None
+        elif what == "update":
+            if len(args) != 1 or args[0].ty != of.ty:
+                return None
+        elif args[0].ty != of.ty.params[0] or (len(args) > 1 and args[1].ty != of.ty.params[1]):
             return None
         return self._call(f"_um_map_{what}_{kinds[0]}_{kinds[1]}", _MAP[what].format(kinds[0], _NAMES[kinds[0]], kinds[1], _NAMES[kinds[1]]), [of, *args], ty or of.ty.params[1])
 
@@ -393,7 +420,7 @@ class _Python:
             return self._text("_um_text_fill", [text, N.Lit(N.T_I64, int(found["width"])), N.Lit(N.T_STR, found["fill"] or " "), N.Lit(N.T_I64, before)],
                               N.T_STR) if found["width"] else text
         found = _SPEC.match(spec)
-        if found is None or value.ty not in (N.T_I64, N.T_STR) or (value.ty == N.T_STR and (found["zero"] or found["kind"] in ("d", "x", "X", "b", "o"))) or (value.ty == N.T_I64 and found["kind"] == "s") or (found["zero"] and found["side"]):
+        if found is None or value.ty not in (N.T_I64, N.T_STR) or (value.ty == N.T_STR and (found["zero"] or found["sign"] or found["comma"] or found["kind"] in ("d", "x", "X", "b", "o"))) or (value.ty == N.T_I64 and found["kind"] == "s") or (found["zero"] and found["side"]) or ((found["sign"] or found["comma"]) and found["kind"] not in (None, "d")) or (found["zero"] and found["comma"]):
             raise ValueError(f"unsupported Python format specifier {spec!r} of a {value.ty}")
         width = N.Lit(N.T_I64, int(found["width"] or 0))
         self.changed = True
@@ -402,6 +429,15 @@ class _Python:
             upper = found["kind"] == "X"
             text = self._text("_um_int_base", [value, N.Lit(N.T_I64, base), N.Lit(N.T_BOOL, upper), width, N.Lit(N.T_BOOL, bool(found["zero"]))], N.T_STR)
             if not found["width"] or found["zero"]:
+                return text
+            before = {"<": 0, ">": 2, "^": 1}[found["side"] or ">"]
+            return self._text("_um_text_fill", [text, width, N.Lit(N.T_STR, found["fill"] or " "), N.Lit(N.T_I64, before)], N.T_STR)
+        if value.ty == N.T_I64 and (found["sign"] or found["comma"]):
+            if found["zero"]:
+                raise ValueError(f"unsupported Python format specifier {spec!r} of a {value.ty}")
+            sign_str = "+" if found["sign"] == "+" else " " if found["sign"] == " " else ""
+            text = self._text("_um_int_fmt", [value, N.Lit(N.T_STR, sign_str), N.Lit(N.T_BOOL, bool(found["comma"]))], N.T_STR)
+            if not found["width"]:
                 return text
             before = {"<": 0, ">": 2, "^": 1}[found["side"] or ">"]
             return self._text("_um_text_fill", [text, width, N.Lit(N.T_STR, found["fill"] or " "), N.Lit(N.T_I64, before)], N.T_STR)
@@ -450,6 +486,15 @@ class _Python:
         if isinstance(e, N.Binary) and e.op in ("==", "!=") and e.left.ty == e.right.ty and e.left.ty.kind == "list":
             same = self._list("same", e.left, [e.right], N.T_BOOL)
             return N.Unary("!", same, N.T_BOOL) if same is not None and e.op == "!=" else same
+        if (isinstance(e, N.Binary) and e.op in ("==", "!=") and e.left.ty == e.right.ty and e.left.ty.kind == "struct"
+                and not any(isinstance(x, N.Lit) and x.value is None for x in (e.left, e.right))):
+            st = next((s for s in self.mod.structs if s.name == e.left.ty.name), None)
+            if st is not None and any(m.name == "__eq__" for m in st.methods):
+                eq = N.MethodCall(e.left, "__eq__", [e.right], N.T_BOOL)
+                self.changed = True
+                return N.Unary("!", eq, N.T_BOOL) if e.op == "!=" else eq
+        if isinstance(e, N.Intrinsic) and e.name == "list_copy" and len(e.args) == 1 and e.args[0].ty.kind == "dict":
+            return self._map("copy", e.args[0], [], e.args[0].ty)
         if not isinstance(e, N.MethodCall):
             return None
         kind, args = e.receiver.ty.kind, e.args
@@ -536,7 +581,7 @@ class _Python:
                     if put and all(t == put[0] for t in put) and put[0].kind != "any" and not any(p.kind == "any" for p in put[0].params):
                         empty.elem_ty, empty.ty = put[0], N.t_list(put[0])
                         d.ty, self.changed = empty.ty, True
-                elif isinstance(d, N.Decl) and d.init is None and d.ty.kind == "any":   # row = [] inside a loop is declared before it
+                elif isinstance(d, N.Decl) and d.init is None and d.ty.kind == "any":   # row = [] or seen = {} inside a loop is declared before it
                     set_to = [n for n in nodes if isinstance(n, N.Assign) and isinstance(n.target, N.Var) and n.target.name == d.name]
                     fresh = [n.value for n in set_to if isinstance(n.value, N.ListLit) and not n.value.items and n.value.elem_ty == N.T_ANY]
                     put = [n.args[1].ty for n in nodes if isinstance(n, N.Intrinsic) and n.name == "list_push" and isinstance(n.args[0], N.Var) and n.args[0].name == d.name]
@@ -545,6 +590,16 @@ class _Python:
                         d.ty, self.changed = N.t_list(put[0]), True
                         for made in fresh:
                             made.elem_ty, made.ty = put[0], d.ty
+                    else:
+                        fresh_d = [n.value for n in set_to if isinstance(n.value, N.DictLit) and not n.value.pairs and N.T_ANY in (n.value.key_ty, n.value.val_ty)]
+                        put_d = [(n.target.index.ty, n.value.ty) for n in nodes if isinstance(n, N.Assign) and isinstance(n.target, N.Index) and isinstance(n.target.receiver, N.Var) and n.target.receiver.name == d.name]
+                        if fresh_d and put_d and all(t == put_d[0] for t in put_d) and not any(p.kind == "any" for p in put_d[0]) and all(
+                                n.value in fresh_d or n.value.ty == N.t_dict(*put_d[0]) for n in set_to):
+                            d.ty, self.changed = N.t_dict(*put_d[0]), True
+                            for made in fresh_d:
+                                (made.key_ty, made.val_ty), made.ty = put_d[0], d.ty
+                elif isinstance(d, N.Decl) and isinstance(d.init, N.DictLit) and not d.init.pairs and N.T_ANY in (d.init.key_ty, d.init.val_ty) and d.ty.kind == "dict" and len(d.ty.params) == 2 and N.T_ANY not in d.ty.params:
+                    (d.init.key_ty, d.init.val_ty), d.init.ty, self.changed = d.ty.params, d.ty, True
                 elif isinstance(empty, N.DictLit) and not empty.pairs and N.T_ANY in (empty.key_ty, empty.val_ty):
                     put = [(n.target.index.ty, n.value.ty) for n in nodes if isinstance(n, N.Assign) and isinstance(n.target, N.Index) and isinstance(n.target.receiver, N.Var) and n.target.receiver.name == d.name]
                     if put and all(t == put[0] for t in put) and not any(p.kind == "any" for p in put[0]):
