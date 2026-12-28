@@ -27,7 +27,16 @@ from compiler_pipeline.routes.javac_toolchain import (
 from compiler_pipeline.routes.javac_toolchain import (
     publish_cache as _publish,
 )
-from compiler_pipeline.routes.roslyn_toolchain import find_csc
+from compiler_pipeline.routes.contract import RouteError
+from compiler_pipeline.routes.roslyn_toolchain import (
+    dotnet_reference_dlls,
+    find_csc,
+    find_dotnet_roslyn,
+    find_framework_csc,
+    resolve_tfm,
+    run_managed_cmd,
+    write_runtimeconfig,
+)
 from universal_migrator.io import is_linked
 
 HERE = Path(__file__).resolve().parent
@@ -38,12 +47,13 @@ _LOCALE_EXPORTS = ["--add-exports", "java.base/sun.util.locale.provider=ALL-UNNA
 _AGENT_EXPORTS = ["--add-exports", "java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED"]
 _JVM = list(DEFAULT_JVM_FLAGS)
 _CSC_FLAGS = ["-nologo", "-langversion:latest", "-platform:x64", "-optimize+", "-debug-", "-warn:0", "-nullable:disable"]
+_DOTNET_CSC_FLAGS = ["-nologo", "-langversion:latest", "-optimize+", "-debug-", "-warn:0", "-nullable:disable"]
 
 
 _PROJECT = """<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>{kind}</OutputType>
-    <TargetFramework>net48</TargetFramework>
+    <TargetFramework>{tfm}</TargetFramework>
     <LangVersion>latest</LangVersion>
     <PlatformTarget>x64</PlatformTarget>
     <Nullable>disable</Nullable>
@@ -70,6 +80,7 @@ class Migration:
     files: list[Path] = field(default_factory=list)
     resources: dict[str, Path] = field(default_factory=dict)   # what getResourceAsStream finds
     data: dict[str, Path] = field(default_factory=dict)   # tables of the translated runtime itself
+    tfm: str = "net48"
 
 
 def cache_root() -> Path:
@@ -146,8 +157,25 @@ def toolchain() -> tuple[Path, Path, Path]:
 
 
 def csc() -> list[str] | None:
-    """Locate a Roslyn compiler that targets the installed .NET Framework."""
+    """Locate a Roslyn compiler (Visual Studio ``csc.exe`` on Windows, or ``dotnet csc.dll``)."""
     return find_csc()
+
+
+def run_command(program: Path) -> list[str]:
+    """Return argv to execute a compiled ``.exe`` or cross-platform ``.NET`` ``.dll``."""
+    try:
+        return run_managed_cmd(program)
+    except RouteError as error:
+        raise JavaCSharpError(str(error)) from error
+
+
+def _resolve_project_tfm(requested: str = "auto") -> str:
+    try:
+        return resolve_tfm(requested)
+    except RouteError as error:
+        if requested == "auto":
+            return "net48" if os.name == "nt" else "net8.0"
+        raise JavaCSharpError(str(error)) from error
 
 
 _reserved = getattr(os.path, "isreserved", lambda part: Path(part).is_reserved())
@@ -203,13 +231,15 @@ def _compile_java(home, destination, sources, classpath, resources, timeout, *, 
     return path
 
 
-def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep=(), accept=(), resources=None, trace=False, idiomatic=False, idiomatic_bounded=False, timeout=300) -> Migration:
+def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep=(), accept=(), resources=None, trace=False, idiomatic=False, idiomatic_bounded=False, tfm="auto", timeout=300) -> Migration:
     """Translate Java ``sources`` and their reachable runtime into C# under ``destination``.
 
     ``accept`` names runtime members (``pkg.Class#member(params)``) whose loss the
     caller agrees to; each becomes a loud trap and is listed in the report.
+    ``tfm`` selects the target framework (``auto|net8.0|net10.0|net48``).
     """
     _validate_resources(resources)
+    effective_tfm = _resolve_project_tfm(tfm)
     home, tool, jdk = toolchain()
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
@@ -217,6 +247,8 @@ def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep
     lines += [f"override {p}" for p in sorted((HERE / "runtime").glob("*.txt"))]
     lines += [f"source {Path(p).resolve()}" for p in sources] + [f"library {Path(p).resolve()}" for p in libraries]
     lines += [f"accept {a}" for a in accept] + [f"keep {k}" for k in keep] + ([f"main {main}"] if main else []) + ([f"trace {destination / 'methods.txt'}"] if trace else [])
+    if idiomatic or idiomatic_bounded:
+        lines.append("idiomatic true")
     lines += [f"trail {t}" for t in os.environ.get("UMIG_TRAIL", "").split()]
     if any("\n" in line or "\r" in line for line in lines):
         raise JavaCSharpError("line breaks are invalid in translator arguments")
@@ -241,12 +273,14 @@ def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep
         raise JavaCSharpError("migration rejected", report["errors"])
     shutil.copyfile(HERE / "runtime" / "JRT.cs", destination / "JRT.cs")
     if idiomatic or idiomatic_bounded:
-        from .idiomatic import rewrite_files
-        report["idiomatic_rewrites"] = rewrite_files(
+        from .idiomatic import merge_ast_counts, rewrite_files
+        ast_counts = report.pop("idiomatic_counts", {})
+        text_summary = rewrite_files(
             destination,
             report["files"],
             include_bounded=idiomatic_bounded,
         )
+        report["idiomatic_rewrites"] = merge_ast_counts(text_summary, ast_counts)
         report_path.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
     files = [destination / "JRT.cs"] + [destination / f for f in report["files"]]
     tables = {}
@@ -259,19 +293,46 @@ def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep
             tables["umig/" + name] = destination / "jdk" / name
     embedded = _copy_resources(resources, destination / "resources")
     items = "".join(f"    <EmbeddedResource Include={quoteattr(str(path.relative_to(destination)))} LogicalName={quoteattr(name)} />\n" for name, path in {**embedded, **tables}.items())
-    (destination / "Migrated.csproj").write_text(_PROJECT.format(kind="Exe" if main else "Library", items=f"  <ItemGroup>\n{items}  </ItemGroup>\n" if items else ""), encoding="utf-8")
-    return Migration(destination, report, files, embedded, tables)
+    (destination / "Migrated.csproj").write_text(_PROJECT.format(kind="Exe" if main else "Library", tfm=effective_tfm, items=f"  <ItemGroup>\n{items}  </ItemGroup>\n" if items else ""), encoding="utf-8")
+    return Migration(destination, report, files, embedded, tables, effective_tfm)
 
 
-def build(migration: Migration, *, output=None, library=False, timeout=300) -> Path:
+def build(migration: Migration, *, output=None, library=False, tfm=None, timeout=300) -> Path:
     """Compile the generated C#; any compiler error is raised, never ignored."""
-    compiler = csc()
-    if compiler is None:
-        raise JavaCSharpError("no C# compiler found; set UMIG_CSC to a Roslyn csc")
-    output = Path(output or migration.directory / ("migrated.dll" if library else "migrated.exe"))
-    _copy_resources(migration.resources, output.parent / "resources")
+    try:
+        effective_tfm = resolve_tfm(tfm or migration.tfm)
+    except RouteError as error:
+        raise JavaCSharpError(str(error)) from error
+    _copy_resources(migration.resources, (Path(output).parent if output else migration.directory) / "resources")
     response = migration.directory / "build.rsp"
-    response.write_text("\n".join([*_CSC_FLAGS, f'-out:"{output}"', "-target:" + ("library" if library else "exe"), *(f'-resource:"{path}","{name}"' for name, path in {**migration.resources, **migration.data}.items()), *(f'"{f}"' for f in migration.files)]), encoding="utf-8")
+    resources = [f'-resource:"{path}","{name}"' for name, path in {**migration.resources, **migration.data}.items()]
+    sources = [f'"{f}"' for f in migration.files]
+
+    if effective_tfm != "net48":
+        dn = find_dotnet_roslyn(preferred_tfm=effective_tfm)
+        if dn is None:
+            raise JavaCSharpError(f"no .NET SDK supporting {effective_tfm} found; install .NET SDK or pass --tfm net48")
+        dotnet_exe, roslyn_dir, resolved_tfm, ref_dir = dn
+        output = Path(output or migration.directory / "migrated.dll")
+        major = resolved_tfm.removeprefix("net").split(".")[0]
+        refs = [f'-r:"{dll}"' for dll in dotnet_reference_dlls(ref_dir)]
+        response.write_text(
+            "\n".join([*_DOTNET_CSC_FLAGS, f"-define:NET;NET{major}_0", *refs, f'-out:"{output}"', "-target:" + ("library" if library else "exe"), *resources, *sources]),
+            encoding="utf-8",
+        )
+        done = subprocess.run([dotnet_exe, str(roslyn_dir / "csc.dll"), f"@{response}"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        if done.returncode:
+            errors = [l.replace(str(migration.directory) + os.sep, "") for l in (done.stdout + "\n" + done.stderr).splitlines() if ": error " in l]
+            raise JavaCSharpError(f"generated C# does not compile ({len(errors)} errors)", errors[:60] or [(done.stderr or done.stdout)[-2000:]])
+        if not library:
+            write_runtimeconfig(output.with_suffix(".runtimeconfig.json"), resolved_tfm)
+        return output
+
+    compiler = find_framework_csc()
+    if compiler is None:
+        raise JavaCSharpError("no .NET Framework C# compiler found; set UMIG_CSC to a Roslyn csc.exe or use --tfm net8.0")
+    output = Path(output or migration.directory / ("migrated.dll" if library else "migrated.exe"))
+    response.write_text("\n".join([*_CSC_FLAGS, "-define:NETFRAMEWORK;NET48", f'-out:"{output}"', "-target:" + ("library" if library else "exe"), *resources, *sources]), encoding="utf-8")
     done = subprocess.run([*compiler, "-noconfig", "-r:System.dll", "-r:System.Core.dll", f"@{response}"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     if done.returncode:
         errors = [l.replace(str(migration.directory) + os.sep, "") for l in done.stdout.splitlines() if ": error " in l]
@@ -287,7 +348,7 @@ def _rows(path: Path) -> dict[str, tuple[int, str, str, list[list[str]]]]:
     return rows
 
 
-def compare(sources, destination, *, main, runs=({},), classpath=(), libraries=(), keep=(), accept=(), resources=None, timeout=300) -> dict:
+def compare(sources, destination, *, main, runs=({},), classpath=(), libraries=(), keep=(), accept=(), resources=None, idiomatic=False, idiomatic_bounded=False, tfm="auto", timeout=300) -> dict:
     """Run a program on the JVM and as C#, and compare output and every user method call.
 
     ``runs`` holds ``{"args": [...], "stdin": bytes}`` items. Each user method gets the
@@ -297,8 +358,8 @@ def compare(sources, destination, *, main, runs=({},), classpath=(), libraries=(
     """
     home, tool, _ = toolchain()
     destination = Path(destination)
-    migration = migrate(sources, destination, main=main, libraries=libraries, classpath=classpath, keep=keep, accept=accept, resources=resources, trace=True, timeout=timeout)
-    program = build(migration, timeout=timeout)
+    migration = migrate(sources, destination, main=main, libraries=libraries, classpath=classpath, keep=keep, accept=accept, resources=resources, trace=True, idiomatic=idiomatic, idiomatic_bounded=idiomatic_bounded, tfm=tfm, timeout=timeout)
+    program = build(migration, tfm=migration.tfm, timeout=timeout)
     path = _compile_java(home, destination, [*sources, *libraries], classpath, resources, timeout)
     methods = destination / "methods.txt"
     names = [line[2:] for line in methods.read_text(encoding="utf-8").splitlines() if line.startswith("M ")]
@@ -314,7 +375,7 @@ def compare(sources, destination, *, main, runs=({},), classpath=(), libraries=(
             return subprocess.run([str(home / "bin" / "java"), "-Dfile.encoding=UTF-8", "-Duser.language=en", "-Duser.country=US", "-Xss16m", "-XX:+UseSerialGC", *_AGENT_EXPORTS, f"-javaagent:{tool / 'translator.jar'}={methods}|{trace}", "-cp", path, main, *extra], input=run.get("stdin", b""), capture_output=True, timeout=timeout)
 
         java = on_jvm(java_trace)
-        csharp = subprocess.run([str(program), *extra], input=run.get("stdin", b""), capture_output=True, timeout=timeout, env={**os.environ, "UMIG_TRACE_OUT": str(cs_trace)})
+        csharp = subprocess.run([*run_command(program), *extra], input=run.get("stdin", b""), capture_output=True, timeout=timeout, env={**os.environ, "UMIG_TRACE_OUT": str(cs_trace)})
         same = java.returncode == csharp.returncode and java.stdout.replace(b"\r\n", b"\n") == csharp.stdout.replace(b"\r\n", b"\n")
         outcome["runs"].append({"output": "match" if same else "mismatch", "java_exit": java.returncode, "csharp_exit": csharp.returncode, "csharp_stderr": csharp.stderr.decode("utf-8", "replace")[-2000:]})
         if not same:

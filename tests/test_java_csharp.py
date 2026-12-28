@@ -7,9 +7,6 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-if sys.platform != 'win32':
-    raise unittest.SkipTest('this language pair is checked on Windows only')
-
 from compiler_pipeline import java_csharp
 from compiler_pipeline.java_csharp import JavaCSharpError
 from compiler_pipeline.java_csharp.cli import differential, main as cli
@@ -56,7 +53,7 @@ class JavaCSharp(unittest.TestCase):
 
     def test_an_object_stream_of_a_class_written_by_hand_stops_by_name(self):
         source = self.write('Held.java', 'import java.io.*; public class Held { public static void main(String[] a) throws IOException { try { new ObjectOutputStream(new ByteArrayOutputStream()).writeObject(new IllegalStateException("x")); } catch (Throwable t) { } System.out.println("went on"); } }')
-        done = subprocess.run([str(java_csharp.build(java_csharp.migrate([source], self.root / 'out', main='Held')))], capture_output=True, text=True, timeout=60)
+        done = subprocess.run(java_csharp.run_command(java_csharp.build(java_csharp.migrate([source], self.root / 'out', main='Held'))), capture_output=True, text=True, timeout=60)
         self.assertEqual((done.returncode, done.stdout), (70, ''))   # Java writes it, so a NotSerializableException would be wrong
         self.assertIn('an object stream with java.lang.IllegalStateException', done.stderr)
 
@@ -66,7 +63,7 @@ class JavaCSharp(unittest.TestCase):
         for spelling, code, output in ((None, 70, 'ints 2\n'), ('[Ljava.lang.String;', 0, 'ints 2\narray 1\n'), ('java.lang.String[]', 0, 'ints 2\narray 1\n')):
             with self.subTest(spelling):
                 keep = [f'Shelf$Bean#<init>({spelling})'] if spelling else []
-                done = subprocess.run([str(java_csharp.build(java_csharp.migrate([source], self.root / 'out', main='Kept', libraries=[library], keep=keep))), 'Bean'], capture_output=True, text=True, timeout=60)
+                done = subprocess.run([*java_csharp.run_command(java_csharp.build(java_csharp.migrate([source], self.root / 'out', main='Kept', libraries=[library], keep=keep))), 'Bean'], capture_output=True, text=True, timeout=60)
                 self.assertEqual((done.returncode, done.stdout), (code, output), done.stderr)
                 if not spelling:
                     self.assertIn('Shelf$Bean#<init>([Ljava.lang.String;)', done.stderr)
@@ -120,7 +117,7 @@ class JavaCSharp(unittest.TestCase):
         with self.assertRaises(JavaCSharpError):
             java_csharp.migrate([source], self.root / 'out', main='Gap')
         migration = java_csharp.migrate([source], self.root / 'out', main='Gap', accept=['java.lang.Class#getProtectionDomain()'])
-        done = subprocess.run([str(java_csharp.build(migration))], capture_output=True, text=True, timeout=60)
+        done = subprocess.run(java_csharp.run_command(java_csharp.build(migration)), capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 70)
         self.assertIn('getProtectionDomain', done.stderr)
 
@@ -128,7 +125,9 @@ class JavaCSharp(unittest.TestCase):
         shutil.copyfile(CONFORMANCE / 'Basics.java', self.root / 'Basics.java')
         self.assertEqual(cli([str(self.root / 'Basics.java'), '--out', str(self.root / 'lib')]), 0)
         self.assertTrue((self.root / 'lib' / 'migrated.dll').is_file())
-        self.assertIn('<OutputType>Library', (self.root / 'lib' / 'Migrated.csproj').read_text(encoding='utf-8'))
+        csproj = (self.root / 'lib' / 'Migrated.csproj').read_text(encoding='utf-8')
+        self.assertIn('<OutputType>Library', csproj)
+        self.assertRegex(csproj, r'<TargetFramework>(net8\.0|net10\.0|net48)</TargetFramework>')
 
     def test_a_projects_own_tests_gate_the_migration(self):
         greeting = '''package app;
@@ -181,38 +180,31 @@ public class GreetingTest {
         self.assertNotEqual(program(7), program(8))
 
     def test_idiomatic_rewrites_preserve_behavior(self):
-        from compiler_pipeline.java_csharp.idiomatic import apply_rewrites
+        from compiler_pipeline.java_csharp.idiomatic import AST_REWRITES, apply_rewrites
 
         sample = (
-            'int a = java.lang.Integer.valueOf(1).intValue();\n'
-            'double d = java.lang.Double.valueOf(2.5).doubleValue();\n'
-            'float f = java.lang.Float.valueOf(1.5f).floatValue();\n'
-            "char ch = java.lang.Character.valueOf('x').charValue();\n"
-            'string s = name == null ? "none" : name;\n'
             'string t = "if (x is string) { string y = (string)x; }";\n'
-            'if (obj is string) { string v = (string)obj; return v.Length; }\n'
-            'string dc = (string)(string)obj;\n'
-            'if (flag) { return true; } else { return false; }\n'
-            'if (ok) { return false; } return true;\n'
             'for (int i = 0; i < arr.Length; i++) { int item = arr[i]; sum += item; }\n'
             'switch (code) { case 1: return "one"; case 2: return "two"; default: return "other"; }\n'
         )
         rewritten, counts = apply_rewrites(sample)
-        self.assertEqual(counts['redundant_boxing_unboxing'], 4)
-        self.assertEqual(counts['null_coalescing_ternary'], 1)
-        self.assertEqual(counts['pattern_match_is_cast'], 1)
-        self.assertEqual(counts['redundant_double_cast'], 1)
-        self.assertEqual(counts['redundant_boolean_return'], 2)
         self.assertEqual(counts['indexed_array_foreach'], 1)
         self.assertEqual(counts['constant_switch_expression'], 1)
         self.assertIn('string t = "if (x is string) { string y = (string)x; }";', rewritten)
-        self.assertIn('(name ?? ("none"))', rewritten)
-        self.assertIn('if (obj is string v) {', rewritten)
-        self.assertIn('string dc = (string)obj;', rewritten)
-        self.assertIn('return flag;', rewritten)
-        self.assertIn('return !(ok);', rewritten)
         self.assertIn('foreach (int item in arr) {', rewritten)
         self.assertIn('return code switch { 1 => "one", 2 => "two", _ => "other" };', rewritten)
+
+        # AST-moved rewrites must not be handled by regexes in idiomatic.py.
+        ast_only_text = (
+            'int a = java.lang.Integer.valueOf(1).intValue();\n'
+            'string s = name == null ? "none" : name;\n'
+            'if (obj is string) { string v = (string)obj; return v.Length; }\n'
+            'string dc = (string)(string)obj;\n'
+            'if (flag) { return true; } else { return false; }\n'
+        )
+        self.assertEqual(apply_rewrites(ast_only_text)[0], ast_only_text)
+        for name in AST_REWRITES:
+            self.assertNotIn(name, counts)
 
         bounded_sample = (
             'int idx = JavaString.indexOf(s, "ab");\n'
@@ -268,12 +260,6 @@ public class GreetingTest {
             self.assertEqual(apply_rewrites(unsafe_bounded, include_bounded=True)[0], unsafe_bounded, unsafe_bounded)
 
         for unsafe in (
-            'return x == null ? d : x + y;',
-            'r = s + x == null ? d : x;',
-            'v = java.lang.Long.valueOf(i).longValue() * i;',
-            'v = java.lang.Integer.valueOf(s).intValue();',
-            'v = java.lang.Double.valueOf(1).doubleValue();',
-            'if (x is T) { T s = (T)x; f(s); } else { T s = null; }',
             'for (int i = 0; i < arr.Length; i++) { int item = arr[i]; sum += i; }',
             'for (int i = 0; i < arr.Length; i++) { int item = arr[i]; arr[i] = item + 1; }',
             'for (int i = 0; i < arr.Length; i++) { int item = arr[i]; item = 2; }',
@@ -281,18 +267,24 @@ public class GreetingTest {
             'switch (code) { case 1: case 2: return "small"; default: return "other"; }',
         ):
             self.assertEqual(apply_rewrites(unsafe)[0], unsafe, f'must not rewrite: {unsafe}')
-        self.assertEqual(apply_rewrites('return x != null ? x : d + y;')[0], 'return (x ?? (d + y));')
 
         src = self.write('Idiom.java', (
             'public class Idiom {\n'
             '  static int check(Object o, String s, boolean b) {\n'
             '    int n = Integer.valueOf(5).intValue();\n'
             '    String v = s == null ? "d" : s;\n'
+            '    String w = s != null ? s : "e";\n'
+            '    String dc = (String)(String)o;\n'
             '    if (o instanceof String) { String t = (String) o; n += t.length(); }\n'
-            '    return (b ? 1 : 0) + n + v.length();\n'
+            '    return (b ? 1 : 0) + n + v.length() + w.length() + (dc == null ? 0 : dc.length());\n'
+            '  }\n'
+            '  static int withElse(Object o) {\n'
+            '    if (o instanceof String) { String s = (String) o; return s.length(); } else { String s = "x"; return s.length(); }\n'
             '  }\n'
             '  static boolean pos(int x) { if (x > 0) { return true; } else { return false; } }\n'
             '  static boolean neg(int x) { if (x < 0) { return true; } return false; }\n'
+            '  static boolean inv(int x) { if (x == 0) return false; else return true; }\n'
+            '  static Boolean boxedPos(int x) { if (x > 0) { return true; } else { return false; } }\n'
             '  static int sumArr(int[] arr) {\n'
             '    int s = 0;\n'
             '    for (int i = 0; i < arr.length; i++) { int item = arr[i]; s += item; }\n'
@@ -305,22 +297,99 @@ public class GreetingTest {
             '  static long square(int i) { return Long.valueOf(i).longValue() * i; }\n'
             '  public static void main(String[] a) {\n'
             '    System.out.println(tail(null, "z") + "," + tail("q", "z") + "," + square(100000));\n'
-            '    System.out.println(check("hi", null, true) + "," + check(3, "abc", false) + "," + pos(2) + "," + pos(-1) + "," + neg(-3));\n'
+            '    System.out.println(check("hi", null, true) + "," + check("a", "abc", false) + "," + withElse("hey") + "," + withElse(1));\n'
+            '    System.out.println(pos(2) + "," + pos(-1) + "," + neg(-3) + "," + inv(0) + "," + inv(1) + "," + boxedPos(2));\n'
             '    System.out.println(sumArr(new int[]{1, 2, 3, 4}) + "," + label(1) + "," + label(9));\n'
             '  }\n'
             '}\n'
         ))
+        plain_out = self.root / 'plain-out'
+        plain_migration = java_csharp.migrate([src], plain_out, main='Idiom', idiomatic=False)
+        plain_cs = (plain_out / 'src' / 'Idiom.cs').read_text(encoding='utf-8')
+        self.assertNotIn('idiomatic_rewrites', plain_migration.report)
+        self.assertIn('Integer.valueOf(5).intValue()', plain_cs)
+        self.assertNotIn('??', plain_cs)
+
         out = self.root / 'idiom-out'
         migration = java_csharp.migrate([src], out, main='Idiom', idiomatic=True)
         self.assertIn('idiomatic_rewrites', migration.report)
-        self.assertTrue(migration.report['idiomatic_rewrites']['enabled'])
+        info = migration.report['idiomatic_rewrites']
+        self.assertTrue(info['enabled'])
+        rw = info['rewrites']
+        for name in AST_REWRITES:
+            self.assertEqual(rw[name]['source'], 'ast')
+            self.assertGreaterEqual(rw[name]['count'], 1, name)
+        cs_text = (out / 'src' / 'Idiom.cs').read_text(encoding='utf-8')
+        self.assertNotIn('Integer.valueOf(5).intValue()', cs_text)
+        self.assertIn('if (o is string t)', cs_text)
+        self.assertIn('(s ?? ("d"))', cs_text)
+        self.assertIn('(s ?? ("e"))', cs_text)
+        self.assertNotIn('(string)(string)', cs_text)
+        self.assertIn('return x > 0;', cs_text)
+        self.assertIn('return x < 0;', cs_text)
+        self.assertIn('return !(x == 0);', cs_text)
+        # Unsafe cases must stay unrewritten by Emitter.java.
+        self.assertIn('Long.valueOf((long)i).longValue()', cs_text)
+        self.assertIn('x == null ? "none" : JRT.str(x) + JRT.str(y)', cs_text)
+        self.assertNotIn('Boolean.valueOf(x > 0)', cs_text)
+        self.assertIn('if (o is string) {', cs_text)
+
         exe = java_csharp.build(migration)
         home, _, _ = java_csharp.toolchain()
         cls_dir = java_csharp._compile_java(home, self.root, [src], (), None, 60, folder='idiom-java')
         jvm = subprocess.run([str(home / 'bin' / 'java'), '-cp', str(cls_dir), 'Idiom'], capture_output=True, text=True, check=True, timeout=30)
-        cs = subprocess.run([str(exe)], capture_output=True, text=True, check=True, timeout=30)
+        cs = subprocess.run(java_csharp.run_command(exe), capture_output=True, text=True, check=True, timeout=30)
         self.assertEqual(cs.stdout, jvm.stdout)
         self.assertEqual(cs.stderr, '')
+
+    def test_cross_platform_roslyn_toolchain_helpers(self):
+        from unittest import mock
+        from compiler_pipeline.routes.contract import RouteError
+        from compiler_pipeline.routes import roslyn_toolchain as rt
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'dotnet'
+            dotnet_exe = root / 'dotnet'
+            dotnet_exe.parent.mkdir(parents=True)
+            dotnet_exe.write_text('', encoding='utf-8')
+            for ver, tfm in (('8.0.404', 'net8.0'), ('10.0.100', 'net10.0')):
+                bincore = root / 'sdk' / ver / 'Roslyn' / 'bincore'
+                bincore.mkdir(parents=True)
+                for dll in ('csc.dll', 'Microsoft.CodeAnalysis.dll', 'Microsoft.CodeAnalysis.CSharp.dll'):
+                    (bincore / dll).write_text('', encoding='utf-8')
+                ref_dir = root / 'packs' / 'Microsoft.NETCore.App.Ref' / ver / 'ref' / tfm
+                ref_dir.mkdir(parents=True)
+                (ref_dir / 'System.Runtime.dll').write_text('', encoding='utf-8')
+                (ref_dir / 'System.Console.dll').write_text('', encoding='utf-8')
+
+            fake_out = f'8.0.404 [{root / "sdk"}]\n10.0.100 [{root / "sdk"}]\n'
+            fake_run = subprocess.CompletedProcess([str(dotnet_exe), '--list-sdks'], 0, fake_out, '')
+            with mock.patch.object(rt, 'find_dotnet', return_value=str(dotnet_exe)), \
+                 mock.patch.object(rt.subprocess, 'run', return_value=fake_run), \
+                 mock.patch.object(rt, 'find_framework_csc', return_value=['C:/VS/csc.exe']):
+                sdks = rt.list_dotnet_sdks()
+                self.assertEqual([v for v, _ in sdks], ['10.0.100', '8.0.404'])
+                self.assertEqual(rt.highest_dotnet_tfm(), 'net10.0')
+                self.assertEqual(rt.resolve_tfm('auto'), 'net10.0')
+                self.assertEqual(rt.resolve_tfm('net8.0'), 'net8.0')
+                self.assertEqual(rt.resolve_tfm('net48'), 'net48')
+                dn = rt.find_dotnet_roslyn(preferred_tfm='net8.0')
+                self.assertIsNotNone(dn)
+                self.assertEqual(dn[2], 'net8.0')
+                self.assertEqual([p.name for p in rt.dotnet_reference_dlls(dn[3])], ['System.Console.dll', 'System.Runtime.dll'])
+                rc = rt.write_runtimeconfig(Path(tmp) / 'app.runtimeconfig.json', 'net8.0')
+                data = json.loads(rc.read_text(encoding='utf-8'))
+                self.assertEqual(data['runtimeOptions']['tfm'], 'net8.0')
+                self.assertEqual(data['runtimeOptions']['framework']['version'], '8.0.0')
+                self.assertEqual(rt.run_managed_cmd(Path(tmp) / 'app.dll'), [str(dotnet_exe), str(Path(tmp) / 'app.dll')])
+                self.assertEqual(rt.run_managed_cmd(Path(tmp) / 'app.exe'), [str(Path(tmp) / 'app.exe')])
+
+            with mock.patch.object(rt, 'find_dotnet_roslyn', return_value=None), \
+                 mock.patch.object(rt, 'find_framework_csc', return_value=['C:/VS/csc.exe']):
+                self.assertEqual(rt.resolve_tfm('auto'), 'net48')
+
+            with self.assertRaises(RouteError):
+                rt.resolve_tfm('net6.0')
 
     def test_long_rem_by_zero_and_idiomatic_bounded(self):
         src = self.write('LongAndBounded.java', (
@@ -346,10 +415,26 @@ public class GreetingTest {
         home, _, _ = java_csharp.toolchain()
         cls_dir = java_csharp._compile_java(home, self.root, [src], (), None, 60, folder='lb-java')
         jvm = subprocess.run([str(home / 'bin' / 'java'), '-cp', str(cls_dir), 'LongAndBounded'], capture_output=True, text=True, check=True, timeout=30)
-        cs = subprocess.run([str(exe)], capture_output=True, text=True, check=True, timeout=30)
+        cs = subprocess.run(java_csharp.run_command(exe), capture_output=True, text=True, check=True, timeout=30)
         self.assertEqual(cs.stdout, jvm.stdout)
         self.assertIn('DIV_ZERO', cs.stdout)
         self.assertEqual(cs.stderr, '')
+
+    def test_conformance_programs_agree_idiomatic(self):
+        names = sorted(p.stem for p in CONFORMANCE.glob('*.java') if p.stem != 'Runner')
+        self.assertEqual(len(names), 38)
+        result = java_csharp.compare(
+            sorted(CONFORMANCE.glob('*.java')),
+            self.root / 'idiom-conf',
+            main='Runner',
+            runs=[{'args': [n]} for n in names],
+            idiomatic=True,
+            idiomatic_bounded=True,
+        )
+        self.assertEqual({n: r['output'] for n, r in zip(names, result['runs'])}, dict.fromkeys(names, 'match'), [r for r in result['runs'] if r['output'] != 'match'])
+        self.assertEqual({r['java_exit'] for r in result['runs']}, {0})
+        self.assertEqual([k for k, f in result['functions'].items() if f['status'] == 'mismatch'], [])
+        self.assertIn('idiomatic_rewrites', result['migration'])
 
 
 if __name__ == '__main__':

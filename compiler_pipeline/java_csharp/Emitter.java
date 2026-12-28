@@ -29,6 +29,115 @@ final class Emitter {
 
     Emitter(World w) { this.w = w; types = w.types; syms = w.syms; w.emitter = this; }
 
+    boolean idiomatic;
+    final Map<String, Integer> idiomaticCounts = new LinkedHashMap<>();
+    void countIdiomatic(String name) { if (w.frozen && idiomatic && !dependency()) idiomaticCounts.merge(name, 1, Integer::sum); }
+
+    Code simplifyBoxUnbox(JCMethodInvocation t, MethodSymbol m, JCExpression recv, boolean stat) {
+        if (stat || recv == null || !t.args.isEmpty()) return null;
+        JCTree raw = TreeInfo.skipParens(recv);
+        if (!(raw instanceof JCMethodInvocation inner) || inner.args.size() != 1) return null;
+        JCTree innerMeth = TreeInfo.skipParens(inner.meth);
+        if (innerMeth instanceof JCFieldAccess fa && !pure(fa.selected)) return null;
+        Symbol s = TreeInfo.symbol(innerMeth);
+        if (!(s instanceof MethodSymbol v) || (v.flags() & Flags.STATIC) == 0 || !v.name.contentEquals("valueOf")) return null;
+        if (v.owner != m.owner) return null;
+        Type prim = types.unboxedType(m.owner.type);
+        if (!prim.isPrimitive()) return null;
+        String expected = (prim.hasTag(TypeTag.BOOLEAN) ? "boolean" : prim.toString()) + "Value";
+        if (!m.name.contentEquals(expected)) return null;
+        JCExpression arg = inner.args.head;
+        if (arg.type == null || !arg.type.isPrimitive() || !arg.type.hasTag(prim.getTag())) return null;
+        countIdiomatic("redundant_boxing_unboxing");
+        Code innerCode = gen(arg);
+        return new Code("(" + innerCode.s + ")", PRIMARY, prim.baseType());
+    }
+
+    Code nullCoalesce(JCConditional c) {
+        Type r = w.er(c.type);
+        if (!ref(r) || r.hasTag(TypeTag.BOT)) return null;
+        JCTree q = TreeInfo.skipParens(c.cond);
+        if (!(q instanceof JCBinary b) || (b.getTag() != JCTree.Tag.EQ && b.getTag() != JCTree.Tag.NE)) return null;
+        boolean isEq = b.getTag() == JCTree.Tag.EQ;
+        JCTree lhs = TreeInfo.skipParens(b.lhs), rhs = TreeInfo.skipParens(b.rhs);
+        JCIdent ident = null;
+        if (rhs.type != null && rhs.type.hasTag(TypeTag.BOT) && lhs instanceof JCIdent id) ident = id;
+        else if (lhs.type != null && lhs.type.hasTag(TypeTag.BOT) && rhs instanceof JCIdent id) ident = id;
+        if (ident == null || !(ident.sym instanceof VarSymbol v) || v.owner.kind == Kinds.Kind.TYP || isVolatile(ident)) return null;
+        JCTree kept = TreeInfo.skipParens(isEq ? c.falsepart : c.truepart);
+        if (!(kept instanceof JCIdent id2) || id2.sym != v) return null;
+        JCExpression fallback = isEq ? c.truepart : c.falsepart;
+        Code x = gen(ident);
+        if (!ref(x.t) || !cs(x.t).equals(cs(r))) return null;
+        Code fb = expr(fallback, c.type);
+        if (!cs(fb.t).equals(cs(r)) || fb.t.hasTag(TypeTag.BOT)) fb = cast(fb, r);
+        countIdiomatic("null_coalescing_ternary");
+        return new Code("(" + x.s + " ?? (" + fb.s + "))", PRIMARY, r);
+    }
+
+    Boolean boolReturnValue(JCStatement s) {
+        if (s instanceof JCBlock b) return b.stats.size() == 1 ? boolReturnValue(b.stats.head) : null;
+        if (!(s instanceof JCReturn r) || r.expr == null) return null;
+        JCTree e = TreeInfo.skipParens(r.expr);
+        if (e instanceof JCLiteral lit && lit.type != null && lit.type.hasTag(TypeTag.BOOLEAN) && lit.value != null) {
+            return ((Number) (lit.value instanceof Boolean b ? (b ? 1 : 0) : lit.value)).intValue() != 0;
+        }
+        return null;
+    }
+
+    boolean strictBoolReturn() {
+        return ctx.ret != null && ctx.ret.hasTag(TypeTag.BOOLEAN)
+            && (ctxRaw == null || ctxRaw.hasTag(TypeTag.BOOLEAN))
+            && (lambdaRet.isEmpty() || lambdaRet.peek().hasTag(TypeTag.BOOLEAN));
+    }
+
+    boolean tryPatternMatchIf(JCIf i, StringBuilder o) {
+        if (i.elsepart != null) return false;
+        JCTree q = TreeInfo.skipParens(i.cond);
+        if (!(q instanceof JCInstanceOf inst) || inst.pattern instanceof JCBindingPattern || !(inst.pattern instanceof JCExpression)) return false;
+        Type e = w.er(inst.pattern.type);
+        if (w.isObject(e) || objectLike(e) || (e.hasTag(TypeTag.CLASS) && w.isMapped(e.tsym))) return false;
+        JCTree exprTree = TreeInfo.skipParens(inst.expr);
+        if (!(exprTree instanceof JCIdent id) || !(id.sym instanceof VarSymbol xVar) || xVar.owner.kind == Kinds.Kind.TYP || isVolatile(id)) return false;
+        if (!(i.thenpart instanceof JCBlock b) || b.stats.isEmpty()) return false;
+        if (!(b.stats.head instanceof JCVariableDecl vd) || vd.init == null) return false;
+        JCTree initTree = TreeInfo.skipParens(vd.init);
+        if (!(initTree instanceof JCTypeCast tc)) return false;
+        JCTree castExpr = TreeInfo.skipParens(tc.expr);
+        if (!(castExpr instanceof JCIdent id2) || id2.sym != xVar) return false;
+        if (!cs(tc.type).equals(cs(e)) || !cs(vd.sym.type).equals(cs(e))) return false;
+        if (vd.sym.name == xVar.name) return false;
+        String rawName = id(vd.sym.name.toString());
+        for (Scope s : ctx.scopes) if (s.open.contains(rawName) || s.closed.contains(rawName)) return false;
+        Code x = gen(inst.expr);
+        String n = declare(vd.sym);
+        countIdiomatic("pattern_match_is_cast");
+        line(o, "if (" + par(x, REL) + " is " + cs(e) + " " + n + ") {");
+        ctx.indent++; push();
+        emitStatements(b.stats.tail, o);
+        pop(); ctx.indent--;
+        line(o, "}");
+        return true;
+    }
+
+    void emitStatements(List<JCStatement> stats, StringBuilder o) {
+        for (int idx = 0; idx < stats.size(); idx++) {
+            JCStatement s = stats.get(idx);
+            if (idiomatic && !dependency() && strictBoolReturn() && s instanceof JCIf i && i.elsepart == null && idx + 1 < stats.size()) {
+                Boolean a = boolReturnValue(i.thenpart);
+                Boolean b = boolReturnValue(stats.get(idx + 1));
+                if (a != null && b != null && !a.equals(b) && i.cond.type != null && i.cond.type.hasTag(TypeTag.BOOLEAN)) {
+                    Code cond = expr(i.cond, syms.booleanType);
+                    countIdiomatic("redundant_boolean_return");
+                    jump(null, a ? cond.s : "!" + par(cond, UNARY), "return;", o);
+                    idx++;
+                    continue;
+                }
+            }
+            stmt(s, o);
+        }
+    }
+
     RuntimeException no(JCTree at, String m) { return new World.Unsupported(at, m); }
 
     // ================================================================ names and types
@@ -360,7 +469,12 @@ final class Emitter {
                 yield written(a.lhs, new Code(l.s + " = " + coerce(coerce(gen(a.rhs), a.rhs.type, a.lhs.type), a.lhs.type, l.t).s, ASSIGN, l.t)); }
             case TYPECAST -> typeCast((JCTypeCast) t);
             case TYPETEST -> instanceOf((JCInstanceOf) t);
-            case CONDEXPR -> { JCConditional c = (JCConditional) t; Type r = w.er(c.type);
+            case CONDEXPR -> {
+                if (idiomatic && !dependency()) {
+                    Code coalesced = nullCoalesce((JCConditional) t);
+                    if (coalesced != null) yield coalesced;
+                }
+                JCConditional c = (JCConditional) t; Type r = w.er(c.type);
                 Code q = expr(c.cond, syms.booleanType), a = expr(c.truepart, c.type), b = expr(c.falsepart, c.type);   // condition first: it may declare pattern variables
                 if (ref(r) || !a.t.hasTag(r.getTag())) { if (!cs(a.t).equals(cs(r)) || a.t.hasTag(TypeTag.BOT)) a = cast(a, r); }
                 if (r.hasTag(TypeTag.BYTE) || r.hasTag(TypeTag.SHORT) || r.hasTag(TypeTag.CHAR)) {   // C# would widen a constant branch to int
@@ -513,6 +627,13 @@ final class Emitter {
 
     Code typeCast(JCTypeCast c) {
         Type to = c.type, from = c.expr.type;
+        if (idiomatic && !dependency()) {
+            JCTree innerTree = TreeInfo.skipParens(c.expr);
+            if (innerTree instanceof JCTypeCast innerCast && to.isPrimitive() == innerCast.type.isPrimitive() && cs(to).equals(cs(innerCast.type))) {
+                countIdiomatic("redundant_double_cast");
+                return gen(innerCast);
+            }
+        }
         Code x = gen(c.expr);
         if (to.isPrimitive()) {
             if (from.isPrimitive() && !widens(from, to)) return narrow(x, from, to);
@@ -639,6 +760,10 @@ final class Emitter {
             return new Code("(" + cs(recv.type) + ")" + par(r, PRIMARY) + ".Clone()", UNARY, w.er(recv.type));
         }
         boolean stat = (m.flags() & Flags.STATIC) != 0;
+        if (idiomatic && !dependency()) {
+            Code unboxedLit = simplifyBoxUnbox(t, m, recv, stat);
+            if (unboxedLit != null) return unboxedLit;
+        }
         if (!stat) {
             Code special = objectCall(t, m, recv, sup);
             if (special != null) return special;
@@ -783,7 +908,7 @@ final class Emitter {
             else { ctx.indent++; Code c = isVoid ? gen(l.body) : lambdaResult(l.body, declaredRet, rawRet); ctx.indent--; body = "{\n" + pre + pad + (isVoid ? voidExpr(l.body, c) : "return " + c.s) + ";\n" + "    ".repeat(ctx.indent) + "}"; }
         } else {
             StringBuilder b = new StringBuilder("{\n").append(pre); ctx.indent++;
-            for (JCStatement s : ((JCBlock) l.body).stats) stmt(s, b);
+            emitStatements(((JCBlock) l.body).stats, b);
             ctx.indent--; body = b.append("    ".repeat(ctx.indent)).append("}").toString();
         }
         lambdaRet.pop(); pop(); ctx.ret = oldRet; ctx.yieldReturns = oldYield;
@@ -979,7 +1104,7 @@ final class Emitter {
     void line(StringBuilder o, String s) { o.append("    ".repeat(Math.max(0, ctx.indent))).append(s).append('\n'); }
     void block(JCStatement s, StringBuilder o) {   // statements of a braced body, braces emitted by the caller
         ctx.indent++; push();
-        if (s instanceof JCBlock b) for (JCStatement x : b.stats) stmt(x, o); else if (s != null) stmt(s, o);
+        if (s instanceof JCBlock b) emitStatements(b.stats, o); else if (s != null) stmt(s, o);
         pop(); ctx.indent--;
     }
     String loopLabel(JCTree target, String kind) {
@@ -1040,6 +1165,18 @@ final class Emitter {
             case IF -> {
                 JCIf i = (JCIf) s; Boolean k = dependency() ? constant(i.cond) : null;
                 if (k != null) { JCStatement live = k ? i.thenpart : i.elsepart; if (live != null) stmt(live instanceof JCBlock ? live : live, o); return; }
+                if (idiomatic && !dependency()) {
+                    if (tryPatternMatchIf(i, o)) return;
+                    if (strictBoolReturn() && i.elsepart != null) {
+                        Boolean a = boolReturnValue(i.thenpart), b = boolReturnValue(i.elsepart);
+                        if (a != null && b != null && !a.equals(b) && i.cond.type != null && i.cond.type.hasTag(TypeTag.BOOLEAN)) {
+                            Code cond = expr(i.cond, syms.booleanType);
+                            countIdiomatic("redundant_boolean_return");
+                            jump(null, a ? cond.s : "!" + par(cond, UNARY), "return;", o);
+                            return;
+                        }
+                    }
+                }
                 StringBuilder head = new StringBuilder("if (" + expr(i.cond, syms.booleanType).s + ") {");
                 while (true) {
                     line(o, head.toString()); block(i.thenpart, o);
@@ -1313,7 +1450,7 @@ final class Emitter {
         }
         line(o, head + " {");
         if (sync) { line(o, "    lock (" + (stat ? "typeof(" + name(c, false) + ")" : ctx.self) + ") {"); ctx.indent++; }
-        ctx.indent++; for (JCStatement s : d.body.stats) stmt(s, o); ctx.indent--;
+        ctx.indent++; emitStatements(d.body.stats, o); ctx.indent--;
         if (sync) { ctx.indent--; line(o, "    }"); }
         line(o, "}"); ctx = old; ctxRaw = oldRaw;
     }

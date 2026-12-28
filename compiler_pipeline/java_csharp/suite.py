@@ -344,14 +344,14 @@ def _watched(command, directory, stall) -> tuple[int | None, str, str, float]:
     return code, output, errors, longest
 
 
-def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept=(), keep=(), resources=None, directory=None, timeout=1200, stall=180, java_options=()) -> dict:
+def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept=(), keep=(), resources=None, directory=None, timeout=1200, stall=180, java_options=(), tfm="auto") -> dict:
     """Run JUnit tests on the JVM and, migrated together with the code they test, as C#.
 
     ``resources`` maps names to files for ``getResource``; tests run in ``directory``.
     ``java_options`` go to the JVM that runs the tests, such as the ``--add-opens`` of the library's own build.
     A test is ``same`` when both sides report the same result for the same number of cases.
     """
-    from . import JavaCSharpError, _compile_java, build, migrate, toolchain
+    from . import JavaCSharpError, _compile_java, build, migrate, run_command, toolchain
 
     home, _, _ = toolchain()
     destination = Path(destination)
@@ -362,7 +362,8 @@ def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept
         raise JavaCSharpError("no JUnit tests found")
     extra = [*libraries, *tests, *sorted(JUNIT.rglob("*.java")), *runner]
     path = _compile_java(home, destination, [*sources, *extra], classpath, resources, timeout)
-    program = build(migration := migrate(sources, destination / "csharp", main="UmigTests", libraries=extra, classpath=classpath, accept=accept, keep=keep, resources=resources, timeout=timeout), timeout=timeout)
+    migration = migrate(sources, destination / "csharp", main="UmigTests", libraries=extra, classpath=classpath, accept=accept, keep=keep, resources=resources, tfm=tfm, timeout=timeout)
+    program = build(migration, tfm=migration.tfm, timeout=timeout)
 
     def results(command, limit, order=()) -> tuple[dict[str, str], float]:
         """One line per test, and the longest wait for one. With ``order``, a test that ends the program is recorded and the rest still run."""
@@ -386,7 +387,7 @@ def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept
             start += 1
 
     java, slowest = results([str(home / "bin" / "java"), *java_options, "-Xmx600m", "-XX:+UseSerialGC", "-Dfile.encoding=UTF-8", "-Duser.language=en", "-Duser.country=US", "-cp", path, "UmigTests"], timeout)
-    csharp, _ = results([str(program.resolve())], max(stall, 4 * slowest), list(java))   # some tests take minutes on either side
+    csharp, _ = results(run_command(program.resolve()), max(stall, 4 * slowest), list(java))   # some tests take minutes on either side
     different = {name: {"java": line, "csharp": csharp.get(name, "did not run")} for name, line in java.items() if csharp.get(name) != line}
     if not java:
         raise JavaCSharpError("the tests did not run on the JVM")

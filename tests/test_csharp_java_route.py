@@ -7,19 +7,15 @@ import unittest
 import subprocess
 
 from compiler_pipeline.csharp_java import migrate
-from compiler_pipeline.java_csharp import csc
 from compiler_pipeline.routes.contract import TRAP_EXIT_CODE, RouteError
 from compiler_pipeline.routes.javac_toolchain import find_jdk17, run_java
+from compiler_pipeline.routes.roslyn_toolchain import find_roslyn_dir
 from universal_migrator.schemas import validate_against_schema
 
 
 def _ready() -> bool:
-    c = csc()
-    if not c:
-        return False
-    if not (Path(c[0]).resolve().parent / "Microsoft.CodeAnalysis.CSharp.dll").is_file():
-        return False
     try:
+        find_roslyn_dir(require_analysis_dlls=True)
         find_jdk17()
         return True
     except RouteError:
