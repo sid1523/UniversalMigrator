@@ -248,7 +248,22 @@ def collect_report() -> dict[str, object]:
         },
         "uir_experimental": {
             "ready": True,
+            "tier": "frozen-deprecated",
             "requires": ["python>=3.12"],
+            "note": (
+                "Frozen/deprecated UIR engine. Prefer compiler-backed routes: "
+                "java-csharp, c-rust, java-python, ts-python, csharp-java, "
+                "cpp-csharp, rust-c, rust-cpp, or opt-in --chained."
+            ),
+        },
+        "legacy_portable": {
+            "ready": True,
+            "tier": "frozen-deprecated",
+            "requires": ["python>=3.12"],
+            "note": (
+                "Frozen/deprecated --legacy-portable compatibility tier; "
+                "source equivalence is not established."
+            ),
         },
         "unified_lir_verification": {
             "ready": True,
@@ -293,9 +308,14 @@ def format_text(report: dict[str, object]) -> str:
     lines.append("")
     lines.append("Capabilities:")
     for cap, info in report["capabilities"].items():
-        mark = "[ready]  " if info["ready"] else "[blocked]"
+        tier = info.get("tier")
+        if tier == "frozen-deprecated":
+            mark = "[frozen] "
+        else:
+            mark = "[ready]  " if info["ready"] else "[blocked]"
         req = ", ".join(info["requires"])
-        lines.append(f"  {mark} {cap} (requires: {req})")
+        suffix = f" -- {info['note']}" if info.get("note") else ""
+        lines.append(f"  {mark} {cap} (requires: {req}){suffix}")
     if report["warnings"]:
         lines.append("")
         lines.append("Warnings:")

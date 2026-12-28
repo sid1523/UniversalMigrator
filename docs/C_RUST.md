@@ -105,4 +105,15 @@ Windows 11, `rustc 1.97.1` (`x86_64-pc-windows-msvc`), `gcc 12.1.0` (MSYS2):
 - Real repositories, 36 library and tool files from 9 C projects (2026-12-27). With `--memory typed` **5 compile**. With `--memory flat` **25 compile**; the other 11 need SIMD, zlib, sockets, threads, curl or `drand48`.
 - Of those 25, the output was compared with gcc's for **23**, by the project's own tests where it has some and otherwise by a small driver, and is the same for 21: smaz, map, vec, inih, genann (460,000 checks), 3 files of yyjson (JSON Patch, pointers, 300 random doubles), 10 of klib and 3 of fastbase64. The header-only optparse matches with its own test too. The other two are tinyexpr and its test program: 1 of 10,125 checks differs, because mingw's `pow` is a digit off there and Rust's is not. The two command line tools `repl.c` and `jsoninfo.c` were only compiled.
 - A loop over 2 million numbers takes 0.17 s with `gcc -O2`, 0.15 s with `typed` and 0.23 s with `flat`.
-- `test_c_rust.py`: covers Base64 encode/decode, CRC32, struct/enum INI scanner, floating-point stats kernel with `<math.h>` and `malloc`/`calloc`/`free`, recursive quicksort + binary search on `int*` slices, C-ABI strangler linking, seeded differential batches, and negative refusal gates.
+- `test_c_rust.py`: covers Base64 encode/decode, CRC32, struct/enum INI scanner, floating-point stats kernel with `<math.h>` and `malloc`/`calloc`/`free`, recursive quicksort + binary search on `int*` slices, C-ABI strangler linking, seeded differential batches, braced string array initializers, read-only `Copy` field slice snapshots, and negative refusal gates.
+- **Phase 3 upstream library verification (`#![forbid(unsafe_code)]`, Ed25519 `source_kind: "upstream-repo"` certificates verified):**
+  - `antirez/smaz`: **93 / 93** pinned vectors matched (`tested-only`, 3 functions) + `--c-abi` strangler crate (`ffi/src/lib.rs`, `include/migrated.h`).
+  - `b-con/crypto-algorithms`: **5 / 5** matched (`tested-only`) — `sha256` (6 funcs), `md5` (6 funcs), `sha1` (6 funcs), and `rot-13` (3 funcs) against their **unmodified upstream `*_test.c` drivers**; `arcfour` (3 funcs) against a KAT driver (upstream `arcfour_test.c` omits `#include <string.h>`).
+  - Honest fail-closed refusals on external C libraries (without weakening `#![forbid(unsafe_code)]`):
+    - `md2.c`: `md2.c:101:2: two arguments point into the same value and one of them is written`
+    - `cJSON` (1.7.18): multi-type `void*` (`char *` and `struct cJSON *`)
+    - `xxHash` (0.8.2): `unsupported system header <stdalign.h>`
+    - `parson`: multi-type `void*`
+    - `tiny-AES-c`: `aes.c:244:9: pointer has no known buffer origin`
+    - `tiny-regex-c`: `re.h:46:25: unknown struct regex_t`
+    - `inih` (r58): multi-type `void*` (`struct __um_file *` and `struct ini_parse_string_ctx *`)

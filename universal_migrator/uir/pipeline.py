@@ -756,7 +756,11 @@ def migrate_repository(
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         prog="umig universal",
-        description="Universal IR migrator (experimental; equivalence not verified)",
+        description=(
+            "[FROZEN / DEPRECATED] Unified IR (UIR) migration pipeline (equivalence not verified). "
+            "Prefer compiler-backed flagship routes: java-csharp, c-rust, java-python, "
+            "ts-python, csharp-java, cpp-csharp, rust-c, rust-cpp (or opt-in --chained pivots)."
+        ),
     )
     p.add_argument("source", type=pathlib.Path, nargs="+", help="Source file(s) or repository directory")
     p.add_argument("-o", "--output", type=pathlib.Path, required=True, help="Output file or directory")

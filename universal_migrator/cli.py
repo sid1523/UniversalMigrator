@@ -7,7 +7,7 @@ from pathlib import Path
 from universal_migrator.io import read_bounded_bytes, write_new_file
 from universal_migrator.legacy.frontend import Unsupported
 
-__version__ = '0.16.0'
+__version__ = '0.17.0'
 LANGS = ('python', 'c', 'cpp', 'java', 'rust', 'csharp')
 UNIVERSAL_LANGS = (*LANGS, 'javascript', 'typescript')
 _COMMAND_MODULES = {
@@ -48,6 +48,7 @@ _COMMAND_MODULES = {
     'schema': 'universal_migrator.schemas',
     'strangle-plan': 'universal_migrator.strangle_plan',
     'strangle-run': 'universal_migrator.strangle_exec',
+    'polish': 'compiler_pipeline.routes.polish',
 }
 _SUBCOMMANDS = sorted({*_COMMAND_MODULES, 'sign-cert', 'verify-cert', 'strangle', 'prove', 'verify-proof'})
 _COMPAT_EXPORTS = {
@@ -230,11 +231,21 @@ def main(argv=None):
         return _import_module(module).main(argv[1:])
     p = argparse.ArgumentParser(
         prog='umig',
-        description=__doc__,
+        description=(
+            'Universal Migrator (`umig`) — compiler-backed source-to-source migration.\n'
+            'Recommended flagship routes:\n'
+            '  java-csharp, c-rust, java-python, ts-python, csharp-java,\n'
+            '  cpp-csharp, rust-c, rust-cpp (and opt-in --chained pivots via umig strangle).\n'
+            'Frozen / deprecated tiers:\n'
+            '  "umig universal" (UIR) and --legacy-portable are frozen and retained for compatibility only.'
+        ),
         epilog=(
             'Subcommands (run "umig <command> --help"):\n  '
             + ', '.join(_SUBCOMMANDS)
-            + '\nUse "umig native --help" for compiler-backed systems migration.'
+            + '\nPrefer compiler-backed routes (e.g. "umig java-csharp --help", "umig c-rust --help",\n'
+            '  "umig java-python --help", "umig ts-python --help", "umig csharp-java --help",\n'
+            '  "umig cpp-csharp --help", "umig rust-c --help", "umig rust-cpp --help").\n'
+            'Use "umig polish --help" for test-gated Stage-2 idiomatic cleanup.'
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -257,9 +268,9 @@ def main(argv=None):
     modes.add_argument('--cython-script', action='store_true', help='compile a Python script to C/C++ using the CPython runtime')
     modes.add_argument('--csharp-tasks', action='store_true', help='lower sequential C# console Tasks to Python')
     p.add_argument('--universal', action='store_true',
-                   help='use the Unified IR (UIR) engine, including javascript and typescript')
+                   help='(frozen/deprecated) Unified IR (UIR) engine; prefer compiler-backed routes (java-csharp, c-rust, java-python, ts-python, csharp-java, cpp-csharp, rust-c, rust-cpp)')
     p.add_argument('--legacy-portable', action='store_true',
-                   help='(deprecated) explicitly opt into unverified legacy translation semantics')
+                   help='(frozen/deprecated) explicitly opt into unverified legacy translation semantics; prefer compiler-backed routes')
     p.add_argument('--no-opt', action='store_true', help='disable scalar IR optimization')
     p.add_argument('--entry', help='entry module or relative source path for --discover')
     p.add_argument('--unit', action='append', default=[], help='project-relative source file in the discovered build target')

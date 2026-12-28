@@ -51,3 +51,8 @@ Windows 11, Node.js v22.16.0, TypeScript compiler API, Python 3.13.14 (`tests/te
   - Warm (`use_daemon=True`): **9.18 s** (**918 ms/call**)
   - Speedup: **2.29×**
 - **Flagship evidence labeling:** `benchmarks/real_codebases/flagship_verify.py --suite ts-codec-lib` records `source_kind: "multi-file-library"` (distinguished from `"cleanroom-core"` and `"upstream-repo"`), signs an Ed25519 certificate, and replays `umig verify-cert` (`verify_cert_ok: true`).
+- **Real unmodified upstream npm packages (differentially checked vs. Node.js v22.16.0):**
+  - `visionmedia/bytes.js` 3.1.2 (`index.js`): `status: "compiled"`, `traps: {}`, **94 / 94** cases matched Node.js.
+  - `vercel/ms` 2.1.3 (`index.js`): `status: "compiled"`, `traps: {}`, **55 / 55** cases matched Node.js.
+  - `npm/node-semver` 7.6.3 (`classes/semver.js`): `status: "compiled"` with honest exit-70 traps for CommonJS `require("../internal/...")`.
+  - General compiler/runtime fixes added: parenthesized `(lambda _x: math.isnan/isfinite(...))` precedence, JS replacement pattern expansion (`$$`, `$&`, `` $` ``, `$'`, `$1`–`$99`, callable replacers), hoisted `function` declarations, hoisted multi-statement inline arrows/function expressions, CommonJS `module = JSObj({'exports': JSObj()})` prelude when `module` is referenced unbound, and polymorphic `js_slice`/`js_includes`/`js_index_of`/`js_at` dispatch for untyped JS.
