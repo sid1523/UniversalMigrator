@@ -2,7 +2,7 @@
 
 `umig rust-c` and `umig rust-cpp` translate safe Rust 2021 programs and libraries into standalone ISO C11 or C++17 projects with compact header-only runtime libraries that preserve Rust's exact bit-width, overflow, formatting, and control-flow semantics.
 
-Both commands share the `compiler_pipeline/rust_c/` package and follow the `compiler_pipeline/routes/` contract:
+Both commands share the `compiler_pipeline/rust_c/` package (with shared type inference, signature generation, operator/checked/wrapping/saturating/bitwise lowering, pattern matching, format parsing, and call/method dispatch consolidated in `emit_common.py`, and target-specific hooks in `emit_c.py` and `emit_cpp.py`) and follow the `compiler_pipeline/routes/` contract:
 
 - Real `rustc --edition=2021 --emit=metadata` source validation gate (compiler errors produce `status: "source_error"`).
 - Fail-closed parser rejections with `file:line: unsupported Rust construct: ...` (`status: "rejected"`).

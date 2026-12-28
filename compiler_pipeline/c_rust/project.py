@@ -504,6 +504,7 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
         "c_abi": bool(c_abi),
         "frontend": active_frontend,
         "opaque_pointers": opaque,
+        "unset_variables": [v for key in program.order for v in getattr(program.done[key], "unset_variables", ())],
         "proof": False,
     }
     result = {"src/main.rs" if binary else "src/lib.rs": "\n\n".join(parts) + "\n"}
