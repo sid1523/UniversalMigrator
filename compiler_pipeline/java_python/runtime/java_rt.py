@@ -2201,15 +2201,31 @@ class _JBase64Encoder(JObject):
 
 
 class _JBase64Decoder(JObject):
+    _STD_RE = re.compile(r"^[A-Za-z0-9+/]*={0,2}$")
+    _URL_RE = re.compile(r"^[A-Za-z0-9_-]*={0,2}$")
+
     def __init__(self, url: bool = False):
         self._url = url
 
     def decode(self, src: Any) -> JArray:
-        s = src if isinstance(src, str) else bytes((int(b) & 0xFF) for b in src).decode("ascii")
+        import binascii
+
+        try:
+            s = src if isinstance(src, str) else bytes((int(b) & 0xFF) for b in src).decode("ascii")
+        except UnicodeDecodeError as exc:
+            raise JIllegalArgumentException(f"Illegal base64 character: {exc}") from exc
+        pattern = self._URL_RE if self._url else self._STD_RE
+        if not pattern.match(s):
+            raise JIllegalArgumentException("Illegal base64 character")
+        if len(s) % 4 == 1:
+            raise JIllegalArgumentException("Last unit does not have enough valid bits")
         pad = (-len(s)) % 4
         if pad:
             s += "=" * pad
-        raw = base64.urlsafe_b64decode(s) if self._url else base64.b64decode(s)
+        try:
+            raw = base64.urlsafe_b64decode(s) if self._url else base64.b64decode(s, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise JIllegalArgumentException(str(exc)) from exc
         return JArray([_i8(b) for b in raw], "byte")
 
 

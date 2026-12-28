@@ -45,8 +45,30 @@ class FlagshipCertTests(unittest.TestCase):
             m1 = manifest_from_gate_report(
                 "commons-codec", codec_rep, root, ["codec.py", "expected.json"], toolchains={"python": "3.13"}
             )
+            self.assertEqual(m1["source_kind"], "cleanroom-core")
             self.assertEqual(m1["evidence"]["functions"]["commons-codec"]["status"], "tested-only")
             self.assertEqual(m1["artifacts"], ["codec.py", "expected.json"])
+
+            m1_up = manifest_from_gate_report(
+                "commons-codec",
+                codec_rep,
+                root,
+                ["codec.py", "expected.json"],
+                toolchains={"python": "3.13"},
+                source_kind="upstream-repo",
+            )
+            self.assertEqual(m1_up["source_kind"], "upstream-repo")
+            self.assertNotEqual(m1["evidence"]["provenance_digest"], m1_up["evidence"]["provenance_digest"])
+
+            with self.assertRaisesRegex(ValueError, "invalid source_kind"):
+                build_flagship_manifest(
+                    "bad-kind",
+                    functions={"f": {"status": "tested-only", "evidence": "ok"}},
+                    artifact_root=root,
+                    artifact_names=["codec.py"],
+                    toolchains={"python": "3.13"},
+                    source_kind="synthetic",
+                )
 
             semver_rep = {
                 "cases": 255,
@@ -87,6 +109,7 @@ class FlagshipCertTests(unittest.TestCase):
                 "traps": {},
             }
             m3 = manifest_from_route_report("demo-jp", route_rep, root, toolchains={"javac": "17"})
+            self.assertEqual(m3["source_kind"], "multi-file-library")
             self.assertEqual(m3["evidence"]["functions"]["demo-jp"]["status"], "tested-only")
             self.assertEqual(m3["artifacts"], ["migrated.py", "report.json"])
 
@@ -178,6 +201,38 @@ class FlagshipCertTests(unittest.TestCase):
             lib_rs = crate / "src" / "lib.rs"
             lib_rs.write_text(lib_rs.read_text(encoding="utf-8") + "\n// tampered\n", encoding="utf-8")
             self.assertEqual(umig_main(["verify-cert", str(cert_path), str(crate), "--key", str(pub_pem)]), 2)
+
+    @unittest.skipUnless(Ed25519PrivateKey and shutil.which("javac") and shutil.which("node"), "cryptography, javac, and node required")
+    def test_flagship_verify_multi_file_libraries_with_ed25519_replay(self):
+        from benchmarks.real_codebases.flagship_verify import run_flagships
+
+        with TemporaryDirectory(prefix="umig-fverify-") as td:
+            root = Path(td)
+            key = Ed25519PrivateKey.generate()
+            priv_pem = root / "private.pem"
+            priv_pem.write_bytes(key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            ))
+            out_dir = root / "out"
+            summary = run_flagships(
+                out_dir,
+                suites=("java-codec-oop", "ts-codec-lib"),
+                sign_key=priv_pem,
+                verify_replay=True,
+            )
+            self.assertFalse(summary["proof"])
+            by_name = {entry["name"]: entry for entry in summary["results"]}
+            self.assertEqual(set(by_name), {"java-codec-oop", "ts-codec-lib"})
+            for name in ("java-codec-oop", "ts-codec-lib"):
+                entry = by_name[name]
+                self.assertEqual(entry["source_kind"], "multi-file-library")
+                self.assertTrue(entry["verify_cert_ok"])
+                self.assertEqual(entry["traps"], 0)
+                manifest = json.loads(Path(entry["manifest"]).read_text(encoding="utf-8"))
+                self.assertEqual(manifest["source_kind"], "multi-file-library")
+            self.assertTrue((out_dir / "flagship-summary.json").is_file())
 
 
 if __name__ == "__main__":

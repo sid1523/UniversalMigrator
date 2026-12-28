@@ -21,6 +21,8 @@ from compiler_pipeline.routes.javac_toolchain import (
     JAVAC_EXPORTS,
     compile_helper_jar,
     find_jdk17,
+    java_binary,
+    java_worker_request,
     javac_binary,
     route_cache_root,
     run_java,
@@ -76,6 +78,7 @@ def migrate(
     compare_runs=(),
     trusted: bool = False,
     timeout: int = 180,
+    use_daemon: bool = True,
 ) -> dict[str, object]:
     """Translate Java sources to Python 3.12+ using ``javac 17``'s attributed AST."""
     if isinstance(sources, (str, Path)):
@@ -113,14 +116,30 @@ def migrate(
             lines.append(f"library {p}")
         cfg.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-        proc = run_java(
-            jdk_home,
-            jar,
-            "JavaPythonTranslator",
-            [str(cfg)],
-            timeout=timeout,
-            extra_jvm_flags=(*DEFAULT_JVM_FLAGS, *JAVAC_EXPORTS),
-        )
+        if use_daemon:
+            server_cmd = [
+                str(java_binary(jdk_home)),
+                "-Dfile.encoding=UTF-8",
+                *DEFAULT_JVM_FLAGS,
+                *JAVAC_EXPORTS,
+                "-cp",
+                str(jar),
+                "JavaPythonTranslator",
+                "--server",
+            ]
+            resp = java_worker_request(server_cmd, {"config": str(cfg)}, timeout=timeout)
+            rc = int(resp.get("rc", 0 if resp.get("ok") else 1))
+            err = str(resp.get("error") or "")
+            proc = subprocess.CompletedProcess(server_cmd, rc, stdout=b"", stderr=err.encode("utf-8"))
+        else:
+            proc = run_java(
+                jdk_home,
+                jar,
+                "JavaPythonTranslator",
+                [str(cfg)],
+                timeout=timeout,
+                extra_jvm_flags=(*DEFAULT_JVM_FLAGS, *JAVAC_EXPORTS),
+            )
         raw, files = read_translation(gen_dir, proc, route="java-python", tool="JavaPythonTranslator")
         outputs = {"java_rt.py": RUNTIME_PY.read_bytes(), **files}
 

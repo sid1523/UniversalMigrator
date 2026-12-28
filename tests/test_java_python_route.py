@@ -348,6 +348,87 @@ class JavaPythonRouteTests(unittest.TestCase):
                 self.assertIn(name, probes)
                 self._diff({"Main.java": probes[name].read_text(encoding="utf-8")}, main="Main")
 
+    def test_multi_file_oop_codec_library_matches_jvm(self):
+        fixture_dir = Path(__file__).resolve().parents[1] / "compiler_pipeline" / "java_python" / "fixtures" / "codec_oop"
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            rep = migrate(
+                [fixture_dir],
+                out,
+                main="codec.CodecSuiteDriver",
+                compare_runs=[{"args": []}],
+                trusted=True,
+            )
+            self.assertEqual(validate_against_schema(rep, "java-python-v1"), [])
+            self.assertEqual(rep["status"], "tested-only")
+            self.assertEqual(rep["traps"], {})
+            self.assertGreaterEqual(rep["counts"].get("classes", 0), 7)
+            self.assertFalse(rep["proof"])
+
+    def test_warm_java_worker_reuse_and_shutdown(self):
+        from compiler_pipeline.routes.javac_toolchain import (
+            active_java_worker_pids,
+            shutdown_java_workers,
+        )
+
+        shutdown_java_workers()
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "Hi.java"
+            src.write_text('public class Hi { public static void main(String[] a) { System.out.println("ok"); } }\n', encoding="utf-8")
+            migrate([src], root / "out1", main="Hi", use_daemon=True)
+            pids1 = active_java_worker_pids()
+            self.assertEqual(len(pids1), 1)
+            migrate([src], root / "out2", main="Hi", use_daemon=True)
+            pids2 = active_java_worker_pids()
+            self.assertEqual(pids1, pids2)
+        shutdown_java_workers()
+        self.assertEqual(active_java_worker_pids(), [])
+
+    def test_java_worker_timeout_eviction_and_crash_recovery(self):
+        from compiler_pipeline.routes.javac_toolchain import (
+            JavaWorkerError,
+            JavaWorkerTimeoutError,
+            active_java_worker_pids,
+            java_worker_request,
+            shutdown_java_workers,
+        )
+
+        shutdown_java_workers()
+        script = (
+            "import json, os, sys, time\n"
+            "for line in sys.stdin:\n"
+            "    req = json.loads(line)\n"
+            "    op = req.get('op')\n"
+            "    if op == 'sleep':\n"
+            "        time.sleep(req.get('sec', 5))\n"
+            "    elif op == 'crash':\n"
+            "        os._exit(3)\n"
+            "    print(json.dumps({'ok': True, 'pid': os.getpid()}), flush=True)\n"
+        )
+        cmd = [sys.executable, "-u", "-c", script]
+        try:
+            first = java_worker_request(cmd, {"op": "ping"}, timeout=5.0)
+            self.assertTrue(first["ok"])
+            pid1 = first["pid"]
+            with self.assertRaises(JavaWorkerTimeoutError):
+                java_worker_request(cmd, {"op": "sleep", "sec": 5}, timeout=0.2)
+            # Hung worker must be evicted before the next call recovers cleanly.
+            self.assertNotIn(pid1, active_java_worker_pids())
+            recovered = java_worker_request(cmd, {"op": "ping"}, timeout=5.0)
+            self.assertTrue(recovered["ok"])
+            pid2 = recovered["pid"]
+            self.assertNotEqual(pid1, pid2)
+            with self.assertRaises(JavaWorkerError):
+                java_worker_request(cmd, {"op": "crash"}, timeout=5.0)
+            self.assertNotIn(pid2, active_java_worker_pids())
+            recovered2 = java_worker_request(cmd, {"op": "ping"}, timeout=5.0)
+            self.assertTrue(recovered2["ok"])
+            self.assertNotEqual(pid2, recovered2["pid"])
+        finally:
+            shutdown_java_workers()
+        self.assertEqual(active_java_worker_pids(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

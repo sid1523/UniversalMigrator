@@ -30,6 +30,16 @@ def _detect_toolchains(*names: str) -> dict[str, str]:
     return found
 
 
+VALID_SOURCE_KINDS = frozenset({"upstream-repo", "multi-file-library", "cleanroom-core"})
+
+
+def _validate_source_kind(source_kind: str) -> str:
+    if source_kind not in VALID_SOURCE_KINDS:
+        allowed = ", ".join(sorted(VALID_SOURCE_KINDS))
+        raise ValueError(f"invalid source_kind {source_kind!r}; expected one of: {allowed}")
+    return source_kind
+
+
 def build_flagship_manifest(
     name: str,
     *,
@@ -38,23 +48,28 @@ def build_flagship_manifest(
     artifact_names: list[str],
     toolchains: dict[str, str],
     provenance_inputs: dict | None = None,
+    source_kind: str = "cleanroom-core",
 ) -> dict:
     """Build a canonical evidence manifest suitable for ``umig sign-cert``."""
+    kind = _validate_source_kind(source_kind)
     root = Path(artifact_root)
     names = sorted(set(artifact_names))
     artifact_hashes = _artifact_hashes(root, names)
+    inputs = dict(provenance_inputs or {})
+    inputs["source_kind"] = kind
     evidence = {
         "semantic_digest": _digest_obj({"flagship": name, "functions": functions}),
         "provenance_digest": _digest_obj({
             "flagship": name,
+            "source_kind": kind,
             "artifacts": artifact_hashes,
-            "inputs": provenance_inputs or {},
+            "inputs": inputs,
         }),
         "functions": dict(functions),
         "toolchains": dict(toolchains),
     }
     _validate_evidence(evidence)
-    return {"evidence": evidence, "artifacts": names}
+    return {"source_kind": kind, "evidence": evidence, "artifacts": names}
 
 
 def manifest_from_c_rust_report(
@@ -62,6 +77,7 @@ def manifest_from_c_rust_report(
     crate_dir: Path,
     *,
     toolchains: dict[str, str] | None = None,
+    source_kind: str = "upstream-repo",
 ) -> dict:
     """Build a certificate manifest from a ``umig c-rust`` crate and ``report.json``."""
     root = Path(crate_dir)
@@ -92,6 +108,7 @@ def manifest_from_c_rust_report(
         artifact_names=candidates,
         toolchains=tools,
         provenance_inputs={"schema": report.get("schema", "c-rust-v1"), "status": status},
+        source_kind=source_kind,
     )
 
 
@@ -101,12 +118,13 @@ def manifest_from_route_report(
     out_dir: Path,
     *,
     toolchains: dict[str, str] | None = None,
+    source_kind: str = "multi-file-library",
 ) -> dict:
     """Build a certificate manifest from any compiler-backed route ``report.json``."""
     root = Path(out_dir)
     schema = str(report.get("schema") or "route-v1")
     if schema == "c-rust-v1":
-        return manifest_from_c_rust_report(report, root, toolchains=toolchains)
+        return manifest_from_c_rust_report(report, root, toolchains=toolchains, source_kind=source_kind)
     status = str(report.get("status") or "unverified")
     fn_status = "tested-only" if status == "tested-only" else "unverified"
     candidates = ["report.json"]
@@ -147,6 +165,7 @@ def manifest_from_route_report(
             "frontend": report.get("frontend", ""),
             "status": status,
         },
+        source_kind=source_kind,
     )
 
 
@@ -157,6 +176,7 @@ def manifest_from_gate_report(
     artifact_names: list[str],
     *,
     toolchains: dict[str, str],
+    source_kind: str = "cleanroom-core",
 ) -> dict:
     """Build a certificate manifest from a flagship differential gate report."""
     total = int(report.get("cases", 0))
@@ -186,6 +206,7 @@ def manifest_from_gate_report(
         artifact_names=artifact_names,
         toolchains=toolchains,
         provenance_inputs={"cases": total},
+        source_kind=source_kind,
     )
 
 
