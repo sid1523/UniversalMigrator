@@ -2,223 +2,56 @@
 
 Always resolves ``<jdk_home>/bin/java`` from ``javac`` so systems whose PATH
 resolves ``java`` to an older runtime (e.g., JRE 1.8) still execute JDK 17 bytecode.
-Includes a thread-safe persistent JVM JSON-line RPC worker pool with strict
-per-request timeouts, hung-process eviction, crash recovery, and ``atexit`` cleanup.
+Uses :mod:`compiler_pipeline.routes.json_worker` for the persistent JVM JSON-line
+RPC worker pool with timeouts, hung-process eviction, crash recovery, and cleanup.
 """
 from __future__ import annotations
 
-import atexit
-from collections import deque
 import hashlib
-import json
 import os
-import queue
 import shutil
 import subprocess
 import tempfile
-import threading
 import zipfile
 from pathlib import Path
 
 from .contract import RouteError
+from .json_worker import (
+    MAX_WORKER_RESPONSE_BYTES,
+    JsonWorkerError,
+    JsonWorkerPool,
+    JsonWorkerTimeoutError,
+    PersistentJsonWorker,
+)
 
-MAX_WORKER_RESPONSE_BYTES = 4 * 1024 * 1024
-_JAVA_POOL_LOCK = threading.Lock()
-_JAVA_WORKERS: dict[tuple[str, ...], "PersistentJavaWorker"] = {}
 
-
-class JavaWorkerError(RouteError):
+class JavaWorkerError(JsonWorkerError):
     """Raised when a persistent JVM worker crashes or violates the RPC contract."""
 
 
-class JavaWorkerTimeoutError(JavaWorkerError, TimeoutError):
+class JavaWorkerTimeoutError(JavaWorkerError, JsonWorkerTimeoutError):
     """Raised when a persistent JVM worker exceeds its per-request timeout."""
 
 
-class PersistentJavaWorker:
+class PersistentJavaWorker(PersistentJsonWorker):
     """Thread-safe newline-delimited JSON RPC worker backed by one warm JVM process."""
 
-    def __init__(self, cmd: tuple[str, ...], *, cwd: Path | None = None, max_response_bytes: int = MAX_WORKER_RESPONSE_BYTES):
-        self.cmd = tuple(cmd)
-        self.cwd = cwd
-        self.max_response_bytes = max_response_bytes
-        self._lock = threading.Lock()
-        self._proc: subprocess.Popen[str] | None = None
-        self._stderr_tail: deque[str] = deque(maxlen=64)
-        self._stderr_thread: threading.Thread | None = None
-
-    @property
-    def pid(self) -> int | None:
-        proc = self._proc
-        return proc.pid if proc is not None and proc.poll() is None else None
-
-    def is_alive(self) -> bool:
-        proc = self._proc
-        return proc is not None and proc.poll() is None
-
-    def _drain_stderr(self, stream) -> None:
-        try:
-            for line in stream:
-                self._stderr_tail.append(line.rstrip("\r\n"))
-        except Exception:
-            pass
-
-    def _start_locked(self) -> subprocess.Popen[str]:
-        self._stderr_tail.clear()
-        proc = subprocess.Popen(
-            list(self.cmd),
-            cwd=str(self.cwd) if self.cwd is not None else None,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-        )
-        self._proc = proc
-        if proc.stderr is not None:
-            t = threading.Thread(target=self._drain_stderr, args=(proc.stderr,), daemon=True)
-            t.start()
-            self._stderr_thread = t
-        return proc
-
-    def _kill_and_clear_locked(self) -> None:
-        proc = self._proc
-        self._proc = None
-        if proc is None:
-            return
-        for stream in (proc.stdin, proc.stdout, proc.stderr):
-            if stream is not None:
-                try:
-                    stream.close()
-                except Exception:
-                    pass
-        if proc.poll() is None:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-            try:
-                proc.wait(timeout=2)
-            except Exception:
-                pass
-
-    def _stderr_summary(self) -> str:
-        return "\n".join(self._stderr_tail)[-2000:]
+    label = "JVM"
+    error_cls = JavaWorkerError
+    timeout_error_cls = JavaWorkerTimeoutError
 
     def request(self, payload: dict[str, object], *, timeout: float = 180.0) -> dict[str, object]:
-        """Send one JSON request line and wait for one JSON response line with timeout."""
-        line_out = json.dumps(payload, separators=(",", ":")) + "\n"
-        bounded_timeout = max(0.05, float(timeout))
-        with self._lock:
-            proc = self._proc
-            if proc is None or proc.poll() is not None:
-                self._kill_and_clear_locked()
-                proc = self._start_locked()
+        return super().request(payload, timeout=timeout)
 
-            out_q: queue.Queue[tuple[str, object]] = queue.Queue(maxsize=1)
 
-            def _exchange() -> None:
-                try:
-                    assert proc.stdin is not None and proc.stdout is not None
-                    proc.stdin.write(line_out)
-                    proc.stdin.flush()
-                    raw = proc.stdout.readline(self.max_response_bytes + 1)
-                    if not raw:
-                        out_q.put(("EOF", None))
-                        return
-                    if len(raw) > self.max_response_bytes:
-                        out_q.put(("OVERSIZE", len(raw)))
-                        return
-                    if not raw.endswith("\n") and proc.poll() is not None:
-                        out_q.put(("EOF", raw))
-                        return
-                    out_q.put(("LINE", raw))
-                except Exception as exc:
-                    out_q.put(("ERR", exc))
-
-            worker = threading.Thread(target=_exchange, daemon=True)
-            worker.start()
-            try:
-                kind, value = out_q.get(timeout=bounded_timeout)
-            except queue.Empty as exc:
-                diag = self._stderr_summary()
-                self._kill_and_clear_locked()
-                raise JavaWorkerTimeoutError(
-                    f"JVM worker timed out after {bounded_timeout:.2f}s",
-                    [diag] if diag else (),
-                ) from exc
-
-            if kind == "LINE":
-                try:
-                    resp = json.loads(str(value))
-                except json.JSONDecodeError as exc:
-                    diag = self._stderr_summary()
-                    self._kill_and_clear_locked()
-                    raise JavaWorkerError(
-                        "JVM worker returned invalid JSON",
-                        [str(value)[:400], *([diag] if diag else ())],
-                    ) from exc
-                if not isinstance(resp, dict):
-                    diag = self._stderr_summary()
-                    self._kill_and_clear_locked()
-                    raise JavaWorkerError(
-                        "JVM worker returned non-object JSON response",
-                        [str(value)[:400], *([diag] if diag else ())],
-                    )
-                return resp
-
-            diag = self._stderr_summary()
-            self._kill_and_clear_locked()
-            if kind == "OVERSIZE":
-                raise JavaWorkerError(f"JVM worker response exceeded {self.max_response_bytes} bytes")
-            if kind == "EOF":
-                raise JavaWorkerError("JVM worker closed unexpectedly", [diag] if diag else ())
-            raise JavaWorkerError(f"JVM worker RPC failed: {value}", [diag] if diag else ())
-
-    def close(self) -> None:
-        """Gracefully close stdin and stop the JVM process without leaving orphans."""
-        with self._lock:
-            proc = self._proc
-            self._proc = None
-            if proc is None:
-                return
-            if proc.stdin is not None:
-                try:
-                    proc.stdin.close()
-                except Exception:
-                    pass
-            if proc.poll() is None:
-                try:
-                    proc.wait(timeout=0.5)
-                except Exception:
-                    try:
-                        proc.terminate()
-                        proc.wait(timeout=2)
-                    except Exception:
-                        try:
-                            proc.kill()
-                            proc.wait(timeout=1)
-                        except Exception:
-                            pass
-            for stream in (proc.stdout, proc.stderr):
-                if stream is not None:
-                    try:
-                        stream.close()
-                    except Exception:
-                        pass
+_JAVA_POOL = JsonWorkerPool(PersistentJavaWorker, default_timeout=180.0)
 
 
 def get_java_worker(cmd: list[str] | tuple[str, ...], *, cwd: Path | None = None) -> PersistentJavaWorker:
     """Return the cached persistent JVM worker for ``cmd`` (creating it lazily)."""
-    key = (str(cwd.resolve()) if cwd is not None else "", *map(str, cmd))
-    with _JAVA_POOL_LOCK:
-        worker = _JAVA_WORKERS.get(key)
-        if worker is None:
-            worker = PersistentJavaWorker(tuple(map(str, cmd)), cwd=cwd)
-            _JAVA_WORKERS[key] = worker
-        return worker
+    worker = _JAVA_POOL.get(cmd, cwd=cwd)
+    assert isinstance(worker, PersistentJavaWorker)
+    return worker
 
 
 def java_worker_request(
@@ -229,49 +62,23 @@ def java_worker_request(
     cwd: Path | None = None,
 ) -> dict[str, object]:
     """Send a JSON-line request to the warm JVM worker for ``cmd``; evict on failure."""
-    key = (str(cwd.resolve()) if cwd is not None else "", *map(str, cmd))
-    worker = get_java_worker(cmd, cwd=cwd)
-    try:
-        return worker.request(payload, timeout=timeout)
-    except Exception:
-        with _JAVA_POOL_LOCK:
-            if _JAVA_WORKERS.get(key) is worker:
-                _JAVA_WORKERS.pop(key, None)
-        worker.close()
-        raise
+    return _JAVA_POOL.request(cmd, payload, timeout=timeout, cwd=cwd)
 
 
 def evict_java_worker(cmd: list[str] | tuple[str, ...], *, cwd: Path | None = None) -> None:
     """Evict and terminate a specific cached JVM worker if present."""
-    key = (str(cwd.resolve()) if cwd is not None else "", *map(str, cmd))
-    with _JAVA_POOL_LOCK:
-        worker = _JAVA_WORKERS.pop(key, None)
-    if worker is not None:
-        worker.close()
+    _JAVA_POOL.evict(cmd, cwd=cwd)
 
 
 def active_java_worker_pids() -> list[int]:
     """Return PIDs of currently alive JVM workers in the pool."""
-    with _JAVA_POOL_LOCK:
-        workers = list(_JAVA_WORKERS.values())
-    pids = []
-    for w in workers:
-        pid = w.pid
-        if pid is not None:
-            pids.append(pid)
-    return pids
+    return _JAVA_POOL.active_pids()
 
 
 def shutdown_java_workers() -> None:
     """Terminate all persistent JVM workers (registered with ``atexit``)."""
-    with _JAVA_POOL_LOCK:
-        workers = list(_JAVA_WORKERS.values())
-        _JAVA_WORKERS.clear()
-    for worker in workers:
-        worker.close()
+    _JAVA_POOL.shutdown()
 
-
-atexit.register(shutdown_java_workers)
 
 _JAVAC_PACKAGES = ("api", "code", "comp", "file", "main", "parser", "tree", "util")
 JAVAC_EXPORTS: tuple[str, ...] = tuple(
@@ -416,3 +223,25 @@ def run_java(
         *args,
     ]
     return subprocess.run(cmd, cwd=cwd, input=stdin, capture_output=True, timeout=timeout, check=False)
+
+
+__all__ = [
+    "DEFAULT_JVM_FLAGS",
+    "JAVAC_EXPORTS",
+    "JavaWorkerError",
+    "JavaWorkerTimeoutError",
+    "MAX_WORKER_RESPONSE_BYTES",
+    "PersistentJavaWorker",
+    "active_java_worker_pids",
+    "compile_helper_jar",
+    "evict_java_worker",
+    "find_jdk17",
+    "get_java_worker",
+    "java_binary",
+    "java_worker_request",
+    "javac_binary",
+    "publish_cache",
+    "route_cache_root",
+    "run_java",
+    "shutdown_java_workers",
+]

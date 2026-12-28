@@ -103,3 +103,49 @@
 - **Expected (exit 0):** `'sip0=726fdb47dd0e0e31 sip15=a129ca6149be45e5\n'`
 - **Actual (exit 0):** `'sip0=1088776009278692853 sip15=1088776009278692853\n'`
 
+
+---
+
+## Post-Fix Run (v0.17)
+
+- **Timestamp (UTC):** 2026-12-28T16:15:34.800943+00:00
+- **Command:** `python benchmarks/holdout/runner.py --fail-on-silent` (exit 0)
+- **Holdout Programs:** 20 (47 runs)
+- **Elapsed:** 82.785s
+- **Toolchains:** python=True, c=True, cpp=True, java=True, rust=True, csharp=True, javascript=True, typescript=True
+
+### Before vs. After Aggregate Comparison
+
+| Metric | Cold Baseline | Post-Fix (v0.17) | Delta |
+| --- | ---: | ---: | ---: |
+| `matched` | 9 (19.1% of all, 45.0% of accepted) | **18** (38.3% of all, **90.0%** of accepted) | **+9** |
+| `clean_refusal` | 27 (57.4%) | 27 (57.4%) | 0 |
+| `trap` (exit 70) | 3 (6.4%) | 2 (4.3%) | -1 |
+| `build_error` | 5 (10.6%) | **0** (0.0%) | **-5** |
+| **`silent_mismatch` (P0)** | **2** (4.3%) | **0** (0.0%) | **-2** |
+| `migrator_crash` | 1 (2.1%) | **0** (0.0%) | **-1** |
+| `timeout` | 0 (0.0%) | 0 (0.0%) | 0 |
+| `source_error` | 0 (0.0%) | 0 (0.0%) | 0 |
+
+### Per-Route Breakdown (v0.17)
+
+| Route | matched | clean_refusal | trap | build_error | silent_mismatch | migrator_crash | timeout | source_error |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `c-python` | 1 (+1) | 2 | 0 | 0 | 0 (-1) | 0 | 0 | 0 |
+| `c-rust` | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `cpp-csharp` | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `csharp-java` | 3 (+1) | 0 | 0 (-1) | 0 | 0 | 0 | 0 | 0 |
+| `java-python` | 3 (+2) | 0 | 0 (-2) | 0 | 0 | 0 | 0 | 0 |
+| `py-migrate` | 0 | 21 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `rust-c` | 1 (+1) | 0 | 2 (+2) | 0 (-3) | 0 | 0 | 0 | 0 |
+| `rust-cpp` | 3 (+3) | 0 | 0 | 0 (-2) | 0 (-1) | 0 | 0 | 0 |
+| `rust-java` | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `ts-python` | 2 (+1) | 1 | 0 | 0 | 0 | 0 (-1) | 0 | 0 |
+
+### Remaining Traps / Refusals
+
+- `rust/huffman.rs` via `rust-c` -> `c`: clean exit-70 trap (`unmapped method .sort_by_key()`).
+- `rust/json_tokenizer.rs` via `rust-c` -> `c`: clean exit-70 trap (`unmapped slice indexing`).
+- `c-python`: `sizeof` expressions on arrays/types still cleanly refused.
+- `ts-python`: multi-statement inline arrow/function expressions cleanly refused.
+- `py-migrate` / `rust-java`: unmodeled Python/Rust stdlib calls cleanly refused.

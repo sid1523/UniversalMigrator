@@ -322,6 +322,90 @@ fn main() {
             with self.subTest(target=target):
                 self._run_diff(code, target)
 
+    def test_mut_ref_params_padded_hex_vec_mutation_and_for_ref_pat(self):
+        code = """
+#[derive(Clone)]
+struct Item { val: u64, tag: i32 }
+
+fn bump(a: &mut u64, b: &mut u64) {
+    *a = a.wrapping_add(*b);
+    *b = b.rotate_left(13) ^ *a;
+}
+
+fn fill_slice(out: &mut [u64], n: usize) {
+    for i in 0..n {
+        out[i] = (i as u64) * 3u64;
+    }
+}
+
+fn main() {
+    let mut x: u64 = 0x0001u64;
+    let mut y: u64 = 0x002au64;
+    bump(&mut x, &mut y);
+    println!("x={:016x} y={:016X} d={:05}", x, y, 42);
+
+    let mut buf = [0u8; 4];
+    for i in 0..4 {
+        buf[i] = (i as u8) + 10u8;
+    }
+    let mut sum: u64 = 0;
+    for &b in &buf {
+        sum += b as u64;
+    }
+    println!("sum={}", sum);
+
+    let mut out = [0u64; 4];
+    fill_slice(&mut out, 4);
+    println!("out={} {}", out[1], out[3]);
+
+    let mut items: Vec<Item> = Vec::new();
+    items.push(Item { val: 7, tag: 1 });
+    items.push(Item { val: 9, tag: 2 });
+    println!("items={} {}", items.len(), items[1].val);
+}
+"""
+        for target in _both_targets():
+            with self.subTest(target=target):
+                self._run_diff(code, target)
+
+    def test_cpp_as_bytes_slice_sort_by_key_and_result_vec(self):
+        code = """
+#[derive(Clone)]
+struct Pair { key: i32, weight: u64 }
+
+fn scan_digits(s: &str) -> Result<Vec<i64>, String> {
+    let bytes = s.as_bytes();
+    let mut i: usize = 0;
+    let mut out = Vec::new();
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let text = std::str::from_utf8(&bytes[start..i]).unwrap();
+            let n: i64 = text.parse().map_err(|_| "bad int".to_string())?;
+            out.push(n);
+        } else {
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
+fn main() {
+    let nums = scan_digits("a12 b345 c6").unwrap();
+    println!("n={} sum={}", nums.len(), nums[0] + nums[1] + nums[2]);
+    let mut ps = Vec::new();
+    ps.push(Pair { key: 2, weight: 30 });
+    ps.push(Pair { key: 1, weight: 10 });
+    ps.push(Pair { key: 3, weight: 10 });
+    ps.sort_by_key(|p| (p.weight, p.key));
+    println!("first={} second={}", ps[0].key, ps[1].key);
+}
+"""
+        self._run_diff(code, "cpp")
+
 
 if __name__ == "__main__":
     unittest.main()

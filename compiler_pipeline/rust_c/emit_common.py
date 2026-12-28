@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from .parser import EnumDef, Expr, FnDef, Pattern
+from .parser import Block, EnumDef, Expr, FnDef, Param, Pattern
 from .types import (
     INT_TYPES,
     TY_BOOL,
@@ -20,6 +20,7 @@ from .types import (
     TY_I64,
     TY_STR,
     TY_STRING,
+    TY_U8,
     TY_U32,
     TY_UNIT,
     TY_UNKNOWN,
@@ -29,6 +30,36 @@ from .types import (
 )
 
 _FMT_RE = re.compile(r"\{\{|\}\}|\{([^}:]*)(?::([^}]*))?\}")
+_FMT_SPEC_RE = re.compile(r"^(?:(.)?([<^>]))?([+\- ])?(#)?(0)?(\d+)?(?:\.(\d+))?([xXobdeEfFp?])?$")
+
+
+def _parse_fmt_spec(spec: str) -> tuple[str, str, bool, int, int | None, str]:
+    """Parse a Rust format specifier into ``(fill, align, zero_pad, width, prec, kind)``."""
+    m = _FMT_SPEC_RE.match(spec)
+    if not m:
+        return (" ", ">", False, 0, None, spec)
+    fill = m.group(1) or " "
+    align = m.group(2) or ">"
+    zero_pad = bool(m.group(5))
+    width = int(m.group(6)) if m.group(6) else 0
+    prec = int(m.group(7)) if m.group(7) else None
+    kind = m.group(8) or ""
+    return (fill, align, zero_pad, width, prec, kind)
+
+
+def _unwrap_pat_ident(pat: Pattern) -> str | None:
+    """Unwrap ``&`` / ``&mut`` reference patterns to obtain the bound identifier name."""
+    while pat.kind == "ref" and pat.sub:
+        pat = pat.sub[0]
+    return pat.name if pat.kind == "ident" and pat.name != "_" else None
+
+
+def _is_mut_ref_param(p: Param) -> bool:
+    """True for ``&mut T`` parameters (excluding ``&mut str``)."""
+    if p.ty is None or p.ty.kind != "ref" or not p.ty.mutable or not p.ty.args:
+        return False
+    inner = p.ty.args[0]
+    return not (inner.kind == "path" and inner.name == "str")
 _BIT_METHODS = frozenset({
     "leading_zeros", "trailing_zeros", "count_ones", "count_zeros",
     "leading_ones", "trailing_ones", "rotate_left", "rotate_right",
@@ -175,7 +206,7 @@ class Emitter:
 
     def _emit_fn_sig(self, fn: FnDef) -> str:
         rty = self.prog.resolve_ty(fn.ret_ty) if fn.ret_ty else TY_UNIT
-        params = [f"{self._target_ty(self.prog.resolve_ty(p.ty))} {self._ident(p.pattern.name or 'arg')}" for p in fn.params]
+        params = [self._param_decl(p, self._ident(p.pattern.name or "arg"), self.prog.resolve_ty(p.ty)) for p in fn.params]
         return f"{self._target_ty(rty)} {self._ident(fn.name)}({', '.join(params) or self.EMPTY_PARAMS})"
 
     def _emit_method_sig(self, tname: str, fn: FnDef) -> str:
@@ -185,7 +216,7 @@ class Emitter:
             if p.is_self:
                 params.append(self._self_param_decl(tname, p.self_mut, "self_arg"))
             else:
-                params.append(f"{self._target_ty(self.prog.resolve_ty(p.ty))} {self._ident(p.pattern.name or 'arg')}")
+                params.append(self._param_decl(p, self._ident(p.pattern.name or "arg"), self.prog.resolve_ty(p.ty)))
         return f"{self._target_ty(rty)} {self._ident(tname)}__M__{self._ident(fn.name)}({', '.join(params) or self.EMPTY_PARAMS})"
 
     def _emit_fn_def(self, fn: FnDef) -> list[str]:
@@ -203,7 +234,7 @@ class Emitter:
             for p in fn.params:
                 pty = self.prog.resolve_ty(p.ty)
                 pn = self._bind(p.pattern.name or "arg", pty)
-                pstrs.append(f"{self._target_ty(pty)} {pn}")
+                pstrs.append(self._param_decl(p, pn, pty))
             hdr = f"{self._target_ty(rty)} {self._ident(fn.name)}({', '.join(pstrs) or self.EMPTY_PARAMS})"
         lines = [f"{hdr} {{"]
         assert fn.body is not None
@@ -230,7 +261,7 @@ class Emitter:
             else:
                 pty = self.prog.resolve_ty(p.ty)
                 pn = self._bind(p.pattern.name or "arg", pty)
-                pstrs.append(f"{self._target_ty(pty)} {pn}")
+                pstrs.append(self._param_decl(p, pn, pty))
         hdr = f"{self._target_ty(rty)} {self._ident(tname)}__M__{self._ident(fn.name)}({', '.join(pstrs) or self.EMPTY_PARAMS})"
         lines = [f"{hdr} {{"]
         assert fn.body is not None
@@ -238,6 +269,70 @@ class Emitter:
         lines.append("}")
         self._pop_scope()
         return lines
+
+    def _infer_local_vec_elem(self, blk: Block, var_name: str) -> Ty | None:
+        """Infer element type for an unannotated ``let mut v = Vec::new();`` from return type or ``.push()``."""
+        def _walk_expr(e: Expr | None) -> Ty | None:
+            if e is None:
+                return None
+            if e.kind == "method" and e.data["name"] == "push":
+                obj = e.data["obj"]
+                if obj.kind == "path" and obj.data["name"] == var_name and e.data["args"]:
+                    t = self._infer(e.data["args"][0])
+                    if t.kind != "unknown":
+                        return t
+            for key in ("expr", "lhs", "rhs", "obj", "cond", "scrut", "iter", "index", "value"):
+                v = e.data.get(key)
+                if isinstance(v, Expr):
+                    if found := _walk_expr(v):
+                        return found
+            for key in ("args", "elems"):
+                for item in e.data.get(key) or ():
+                    if isinstance(item, Expr):
+                        if found := _walk_expr(item):
+                            return found
+            for key in ("then", "body"):
+                sub = e.data.get(key)
+                if isinstance(sub, Block):
+                    if found := _walk_block(sub):
+                        return found
+            el = e.data.get("else")
+            if isinstance(el, Expr):
+                if found := _walk_expr(el):
+                    return found
+            elif isinstance(el, Block):
+                if found := _walk_block(el):
+                    return found
+            for arm in e.data.get("arms") or ():
+                if found := _walk_expr(arm.body):
+                    return found
+            return None
+
+        def _walk_block(b: Block) -> Ty | None:
+            for st in b.stmts:
+                for key in ("expr", "init"):
+                    v = st.data.get(key)
+                    if isinstance(v, Expr):
+                        if found := _walk_expr(v):
+                            return found
+            if b.tail is not None:
+                if b.tail.kind == "path" and b.tail.data["name"] == var_name:
+                    if self._cur_fn_ret.kind == "vec" and self._cur_fn_ret.args:
+                        return self._cur_fn_ret.args[0]
+                if b.tail.kind == "call" and b.tail.data["callee"].kind == "path" and b.tail.data["callee"].data["name"] == "Ok":
+                    args = b.tail.data["args"]
+                    if args and args[0].kind == "path" and args[0].data["name"] == var_name:
+                        if (
+                            self._cur_fn_ret.kind == "result"
+                            and self._cur_fn_ret.args
+                            and self._cur_fn_ret.args[0].kind == "vec"
+                            and self._cur_fn_ret.args[0].args
+                        ):
+                            return self._cur_fn_ret.args[0].args[0]
+                return _walk_expr(b.tail)
+            return None
+
+        return _walk_block(blk)
 
     # ---- Type inference ----
 
@@ -255,8 +350,10 @@ class Emitter:
             return TY_BOOL
         if k == "char":
             return TY_CHAR
-        if k in ("str", "bytes"):
+        if k == "str":
             return TY_STR
+        if k == "bytes":
+            return Ty("vec", args=(TY_U8,))
         if k == "unit":
             return TY_UNIT
         if k == "path":
@@ -309,6 +406,8 @@ class Emitter:
             return Ty("vec", args=(self._infer(d["elems"][0]) if d["elems"] else TY_I64,))
         if k == "index":
             ot = self._infer(d["obj"])
+            if d["index"].kind == "range":
+                return ot
             if ot.kind in self.INDEXED and ot.args:
                 return ot.args[0]
             if ot.kind == "map" and len(ot.args) > 1:
@@ -344,6 +443,8 @@ class Emitter:
                     return Ty("result", args=(TY_I64, self._infer(d["args"][0]) if d["args"] else TY_STRING))
                 if nm in ("String::from", "String::new"):
                     return TY_STRING
+                if nm in ("str::from_utf8", "std::str::from_utf8", "core::str::from_utf8"):
+                    return Ty("result", args=(TY_STR, TY_STRING))
                 if nm == "Vec::new":
                     return Ty("vec", args=(TY_I64,))
                 if nm in ("HashMap::new", "BTreeMap::new", "std::collections::HashMap::new", "std::collections::BTreeMap::new"):
@@ -413,6 +514,13 @@ class Emitter:
             return ot
         if mn == "as_str":
             return TY_STR
+        if mn == "as_bytes":
+            return Ty("vec", args=(TY_U8,))
+        if mn in ("is_ascii_digit", "is_ascii_alphabetic", "is_ascii_alphanumeric", "is_ascii_whitespace"):
+            return TY_BOOL
+        if mn == "map_err" and ot.kind == "result":
+            ok = ot.args[0] if ot.args else TY_I64
+            return Ty("result", args=(ok, TY_STRING))
         if mn == "clone":
             return ot
         if mn == "parse":
@@ -738,6 +846,9 @@ class Emitter:
 
     def _emit_assign_expr(self, d: dict, pre: list[str]) -> str:
         op = d["op"]
+        if d["lhs"].kind == "index":
+            if handled := self._emit_index_assign(d, pre):
+                return handled
         lt = self._infer(d["lhs"])
         ls = self._emit_expr(d["lhs"], None, pre)
         if op == "=":
@@ -797,6 +908,10 @@ class Emitter:
     # ---- Hooks implemented by CEmitter and CppEmitter ----
 
     def _on_enter_fn(self, *, is_method: bool, fn: FnDef) -> None: ...
+    def _param_decl(self, p: Param, name: str, pty: Ty) -> str:
+        return f"{self._target_ty(pty)} {name}"
+    def _emit_index_assign(self, d: dict, pre: list[str]) -> str | None:
+        return None
     def _target_ty(self, ty: Ty) -> str: raise NotImplementedError
     def _self_param_decl(self, tname: str, is_mut: bool, name: str) -> str: raise NotImplementedError
     def _emit_fn_body(self, blk, lines: list[str], *, return_tail: bool) -> None: raise NotImplementedError

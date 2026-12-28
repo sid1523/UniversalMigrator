@@ -1166,8 +1166,10 @@ static class CSharpJavaTranslator
         }
         if (owner == "int" && mn == "Parse") return "CsRuntime.parseInt(" + args[0] + ")";
         if (owner == "int" && mn == "TryParse") return "CsRuntime.tryParseInt(" + args[0] + ", " + args[1] + ")";
+        if (owner == "int" && mn == "ToString" && args.Count == 1 && recvExpr != null) return "CsRuntime.formatInt(" + recvExpr + ", " + args[0] + ")";
         if (owner == "long" && mn == "Parse") return "CsRuntime.parseLong(" + args[0] + ")";
         if (owner == "long" && mn == "TryParse") return "CsRuntime.tryParseLong(" + args[0] + ", " + args[1] + ")";
+        if (owner == "long" && mn == "ToString" && args.Count == 1 && recvExpr != null) return "CsRuntime.formatLong(" + recvExpr + ", " + args[0] + ")";
         if (owner == "double" && mn == "Parse") return "CsRuntime.parseDouble(" + args[0] + ")";
         if (owner == "double" && mn == "TryParse") return "CsRuntime.tryParseDouble(" + args[0] + ", " + args[1] + ")";
         if (owner == "bool" && mn == "TryParse") return "CsRuntime.tryParseBool(" + args[0] + ", " + args[1] + ")";

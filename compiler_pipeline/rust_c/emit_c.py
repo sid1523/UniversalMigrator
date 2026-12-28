@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 from .emit_common import (
+    _ARITH_OP_NAMES,
     _CTRL_KINDS,
     _INT_LIMIT_NAMES,
     _PANIC_MACROS,
     Emitter,
     _escape_str,
     _is_c_enum,
+    _is_mut_ref_param,
+    _parse_fmt_spec,
+    _unwrap_pat_ident,
 )
-from .parser import Block, EnumDef, Expr, FnDef, Pattern, StructDef
+from .parser import Block, EnumDef, Expr, FnDef, Param, Pattern, StructDef
 from .types import (
     TY_BOOL,
     TY_I64,
@@ -63,10 +67,88 @@ class CEmitter(Emitter):
     def __init__(self, prog: Program):
         super().__init__(prog)
         self._cur_self_is_ptr = False
+        self._mut_ref_params: set[str] = set()
+        self._extra_vecs: dict[str, str] = {}
+        self._extra_results: dict[str, str] = {}
 
     # ---- Target hooks ----
     def _on_enter_fn(self, *, is_method: bool, fn: FnDef) -> None:
         self._cur_self_is_ptr = is_method and any(p.is_self and p.self_mut for p in fn.params)
+        self._mut_ref_params = {
+            p.pattern.name
+            for p in fn.params
+            if not p.is_self and p.pattern.name and _is_mut_ref_param(p)
+        }
+
+    def _param_decl(self, p: Param, name: str, pty: Ty) -> str:
+        base = self._target_ty(pty)
+        return f"{base}* {name}" if _is_mut_ref_param(p) else f"{base} {name}"
+
+    def _recv_ptr(self, obj_e: Expr, os_s: str) -> str:
+        if obj_e.kind == "path" and obj_e.data["name"] in self._mut_ref_params:
+            return os_s
+        return f"&{os_s}"
+
+    def _recv_val(self, obj_e: Expr, os_s: str) -> str:
+        if obj_e.kind == "path" and obj_e.data["name"] in self._mut_ref_params:
+            return f"(*{os_s})"
+        return os_s
+
+    def _emit_index_assign(self, d: dict, pre: list[str]) -> str | None:
+        lhs = d["lhs"]
+        obj_e, idx_e = lhs.data["obj"], lhs.data["index"]
+        ot = self._infer(obj_e)
+        if ot.kind not in ("vec", "map"):
+            return None
+        op = d["op"]
+        et = ot.args[0] if ot.args else TY_I64
+        raw_obj = self._emit_expr(obj_e, None, pre)
+        # Strip outer (*name) if it's a mut ref param so we pass the pointer cleanly.
+        if obj_e.kind == "path" and obj_e.data["name"] in self._mut_ref_params:
+            ptr_name = self._lookup(obj_e.data["name"])[0]
+            val_expr = f"(*{ptr_name})"
+        else:
+            ptr_name = f"&{raw_obj}"
+            val_expr = raw_obj
+        idx_s = self._emit_expr(idx_e, None, pre)
+        if ot.kind == "map":
+            vt = ot.args[1] if len(ot.args) > 1 else TY_I64
+            rs = self._emit_expr(d["rhs"], vt, pre)
+            return f"{self._c_ty(ot)}_insert({ptr_name}, {idx_s}, {rs})"
+        vty = self._c_ty(ot)
+        if op == "=":
+            rs = self._emit_expr(d["rhs"], et, pre)
+            return f"{vty}_set({ptr_name}, (size_t)({idx_s}), {rs})"
+        idx_tmp = self._fresh_tmp("_idx")
+        pre.append(f"size_t {idx_tmp} = (size_t)({idx_s});")
+        cur = f"{vty}_get({val_expr}, {idx_tmp})"
+        base_op = op[:-1]
+        rs = self._emit_expr(d["rhs"], et if et.is_int() else None, pre)
+        if base_op in _ARITH_OP_NAMES and et.is_int():
+            new_val = self._checked_arith(_ARITH_OP_NAMES[base_op], et, cur, rs)
+        elif base_op in ("<<", ">>") and et.is_int():
+            new_val = self._checked_shift("shl" if base_op == "<<" else "shr", et, cur, rs)
+        else:
+            new_val = f"(({cur}) {base_op} ({rs}))"
+        return f"{vty}_set({ptr_name}, {idx_tmp}, {new_val})"
+
+    def _vec_name_for(self, elem_ty: Ty) -> str:
+        if elem_ty.kind in _C_VEC_MAP:
+            return _C_VEC_MAP[elem_ty.kind]
+        if elem_ty.kind in ("struct", "enum") and elem_ty.name:
+            name = f"UmigVec_{self._ident(elem_ty.name)}"
+            self._extra_vecs[name] = self._ident(elem_ty.name)
+            return name
+        return "UmigVecI64"
+
+    def _res_name_for(self, ok_ty: Ty) -> str:
+        if ok_ty.kind in _C_RES_MAP:
+            return _C_RES_MAP[ok_ty.kind]
+        c_ok = self._target_ty(ok_ty)
+        safe = c_ok.replace("*", "Ptr").replace(" ", "_")
+        name = f"UmigRes_{safe}"
+        self._extra_results[name] = c_ok
+        return name
 
     def _target_ty(self, ty: Ty) -> str:
         if ty.kind in _C_INT_MAP:
@@ -76,11 +158,11 @@ class CEmitter(Emitter):
         if ty.kind in ("str", "string"):
             return "UmigStr"
         if ty.kind == "vec":
-            return _C_VEC_MAP.get(ty.args[0].kind if ty.args else "i64", "UmigVecI64")
+            return self._vec_name_for(ty.args[0] if ty.args else TY_I64)
         if ty.kind == "option":
             return _C_OPT_MAP.get(ty.args[0].kind if ty.args else "i64", "UmigOptI64")
         if ty.kind == "result":
-            return _C_RES_MAP.get(ty.args[0].kind if ty.args else "i64", "UmigResI64")
+            return self._res_name_for(ty.args[0] if ty.args else TY_I64)
         if ty.kind == "map":
             k = ty.args[0].kind if ty.args else "str"
             v = ty.args[1].kind if len(ty.args) > 1 else "i64"
@@ -200,8 +282,13 @@ class CEmitter(Emitter):
     def _str_concat_expr(self, ls: str, rs: str) -> str:
         return f"umig_str_concat({ls}, {rs})"
 
-    def _emit_trap_expr(self, label: str, pre: list[str]) -> str:
+    def _emit_trap_expr(self, label: str, pre: list[str], ty: Ty | None = None) -> str:
         pre.append(f"umig_trap({_escape_str(label)});")
+        if ty is not None and ty.kind not in ("unknown", "unit", "never"):
+            cty = self._target_ty(ty)
+            tmp = self._fresh_tmp("_trv")
+            pre.append(f"{cty} {tmp}; memset(&{tmp}, 0, sizeof({tmp}));")
+            return tmp
         return "0"
 
     def _make_enum_call(self, en: str, vn: str, cargs: list[str]) -> str:
@@ -216,6 +303,7 @@ class CEmitter(Emitter):
 
     # ---- Top-level emission ----
     def emit(self) -> tuple[str, str]:
+        # Pre-pass headers & bodies so dynamically registered UmigVec_*/UmigRes_* macros are declared before prototypes.
         hdr = ["#ifndef UMIG_MIGRATED_H", "#define UMIG_MIGRATED_H", '#include "umig_rust_rt.h"', ""]
         src = ['#include "migrated.h"', ""]
         for sdef in self.prog.structs.values():
@@ -230,13 +318,13 @@ class CEmitter(Emitter):
                 hdr.append(f"static const {cty} {self._ident(c.name)} = {val};")
         if self.prog.consts:
             hdr.append("")
+        protos: list[str] = []
         for fname, fn in self.prog.functions.items():
             if "::" not in fname and fn.body is not None and fname != "main":
-                hdr.append(self._emit_fn_sig(fn) + ";")
+                protos.append(self._emit_fn_sig(fn) + ";")
         for (tname, _), fn in self.prog.methods.items():
             if fn.body is not None:
-                hdr.append(self._emit_method_sig(tname, fn) + ";")
-        hdr.extend(["", "#endif /* UMIG_MIGRATED_H */", ""])
+                protos.append(self._emit_method_sig(tname, fn) + ";")
         for (tname, _), fn in self.prog.methods.items():
             if fn.body is not None:
                 src.extend(self._emit_method_def(tname, fn))
@@ -245,6 +333,14 @@ class CEmitter(Emitter):
             if "::" not in fname and fn.body is not None:
                 src.extend(self._emit_fn_def(fn))
                 src.append("")
+        for vname, elem_c in self._extra_vecs.items():
+            hdr.append(f"UMIG_VEC_DECL({vname}, {elem_c})")
+        for rname, ok_c in self._extra_results.items():
+            hdr.append(f"UMIG_RES_DECL({rname}, {ok_c}, UmigStr)")
+        if self._extra_vecs or self._extra_results:
+            hdr.append("")
+        hdr.extend(protos)
+        hdr.extend(["", "#endif /* UMIG_MIGRATED_H */", ""])
         return "\n".join(hdr), "\n".join(src)
 
     def _emit_struct_def(self, sdef: StructDef) -> list[str]:
@@ -306,7 +402,7 @@ class CEmitter(Emitter):
         self._push_scope()
         for stmt in blk.stmts:
             if stmt.kind == "let":
-                self._emit_let(stmt.data, out, indent)
+                self._emit_let(stmt.data, out, indent, blk=blk)
             elif stmt.kind in ("semi", "expr"):
                 e: Expr = stmt.data["expr"]
                 if e.kind in _CTRL_KINDS:
@@ -362,10 +458,21 @@ class CEmitter(Emitter):
                     out.append(f"{indent}{ex};")
         self._pop_scope()
 
-    def _emit_let(self, data: dict, out: list[str], indent: str) -> None:
+    def _emit_let(self, data: dict, out: list[str], indent: str, *, blk: Block | None = None) -> None:
         pat: Pattern = data["pattern"]
         tref, init = data["ty"], data["init"]
         ann_ty = self.prog.resolve_ty(tref) if tref is not None else TY_UNKNOWN
+        if (
+            ann_ty.kind == "unknown"
+            and blk is not None
+            and pat.kind == "ident"
+            and init is not None
+            and init.kind == "call"
+            and init.data["callee"].kind == "path"
+            and init.data["callee"].data["name"] == "Vec::new"
+        ):
+            if elem_ty := self._infer_local_vec_elem(blk, pat.name):
+                ann_ty = Ty("vec", args=(elem_ty,))
         inf_ty = self._infer(init) if init is not None else TY_UNKNOWN
         eff_ty = ann_ty if ann_ty.kind != "unknown" else inf_ty
         if pat.kind == "wild" or (pat.kind == "ident" and pat.name == "_"):
@@ -613,7 +720,8 @@ class CEmitter(Emitter):
                 iv = self._emit_expr(it, None, pre)
                 self._flush_pre(pre, out, indent)
                 tmp, idx_t = self._fresh_tmp("_vec"), self._fresh_tmp("_idx")
-                vn = self._bind(pat.name, et) if pat.kind == "ident" else self._fresh_tmp("_el")
+                raw_name = _unwrap_pat_ident(pat)
+                vn = self._bind(raw_name, et) if raw_name is not None else self._fresh_tmp("_el")
                 out.append(f"{indent}{{ {self._c_ty(it_ty)} {tmp} = {iv};")
                 out.append(f"{indent}for (size_t {idx_t} = 0; {idx_t} < {tmp}.len; ++{idx_t}) {{")
                 out.append(f"{indent}    {self._c_ty(et)} {vn} = {tmp}.data[{idx_t}];")
@@ -657,7 +765,7 @@ class CEmitter(Emitter):
                 ot = self._c_ty(expected) if (expected and expected.kind == "option") else "UmigOptI64"
                 return f"{ot}_none()"
             if found := self._lookup(nm):
-                return found[0]
+                return f"(*{found[0]})" if nm in self._mut_ref_params else found[0]
             if "::" in nm:
                 en, vn = nm.split("::")[-2], nm.split("::")[-1]
                 if en in self.prog.enums:
@@ -685,6 +793,9 @@ class CEmitter(Emitter):
             return f"{self._emit_expr(d['obj'], None, pre)}._{d['index']}"
         if k == "index":
             ot = self._infer(d["obj"])
+            if d["index"].kind == "range":
+                self.prog.traps["op:slice"] = "unmapped slice indexing"
+                return self._emit_trap_expr("unmapped slice indexing", pre, ot)
             os_s, idx_s = self._emit_expr(d["obj"], None, pre), self._emit_expr(d["index"], None, pre)
             if ot.kind == "map":
                 return f"{self._c_ty(ot)}_get_or({os_s}, {idx_s}, 0)"
@@ -699,7 +810,7 @@ class CEmitter(Emitter):
             return self._emit_method(d, expected, pre)
         if k == "array":
             et = expected.args[0] if (expected and expected.args) else (self._infer(d["elems"][0]) if d["elems"] else TY_I64)
-            vty = _C_VEC_MAP.get(et.kind, "UmigVecI64")
+            vty = self._vec_name_for(et)
             tmp = self._fresh_tmp("_vec")
             pre.append(f"{vty} {tmp} = {vty}_new();")
             for x in d["elems"]:
@@ -728,7 +839,7 @@ class CEmitter(Emitter):
         return "0"
 
     def _emit_vec_repeat(self, val_e: Expr, cnt_e: Expr, et: Ty, pre: list[str]) -> str:
-        vty = _C_VEC_MAP.get(et.kind, "UmigVecI64")
+        vty = self._vec_name_for(et)
         tmp = self._fresh_tmp("_vec")
         val_s, cnt_s = self._emit_expr(val_e, et, pre), self._emit_expr(cnt_e, TY_USIZE, pre)
         ri, rn = self._fresh_tmp("_ri"), self._fresh_tmp("_rn")
@@ -769,22 +880,41 @@ class CEmitter(Emitter):
             return f"{_C_OPT_MAP.get(et.kind, 'UmigOptI64')}_some({self._emit_expr(args[0], et, pre)})"
         if nm == "Ok":
             ot = expected.args[0] if (expected and expected.kind == "result" and expected.args) else (self._infer(args[0]) if args else TY_I64)
-            return f"{_C_RES_MAP.get(ot.kind, 'UmigResI64')}_ok({self._emit_expr(args[0], ot, pre)})"
+            return f"{self._res_name_for(ot)}_ok({self._emit_expr(args[0], ot, pre)})"
         if nm == "Err":
             ot = expected.args[0] if (expected and expected.kind == "result" and expected.args) else TY_I64
-            return f"{_C_RES_MAP.get(ot.kind, 'UmigResI64')}_err({self._emit_expr(args[0], TY_STRING, pre)})"
+            return f"{self._res_name_for(ot)}_err({self._emit_expr(args[0], TY_STRING, pre)})"
         if nm == "String::from":
             return f"umig_str_clone({self._emit_expr(args[0], None, pre)})" if args else "umig_str_empty()"
         if nm == "String::new":
             return "umig_str_empty()"
+        if nm in ("str::from_utf8", "std::str::from_utf8", "core::str::from_utf8"):
+            self.prog.traps[nm] = f"unmapped call {nm}"
+            return f"UmigResStr_err(umig_str_new({_escape_str(nm)}))"
         if nm == "Vec::new":
             et = expected.args[0] if (expected and expected.kind == "vec" and expected.args) else TY_I64
-            return f"{_C_VEC_MAP.get(et.kind, 'UmigVecI64')}_new()"
+            return f"{self._vec_name_for(et)}_new()"
         if nm in ("HashMap::new", "BTreeMap::new", "std::collections::HashMap::new", "std::collections::BTreeMap::new"):
             return f"{self._c_ty(expected) if (expected and expected.kind == 'map') else 'UmigMapStrI64'}_new()"
         short = nm.split("::")[-1]
         sig = self._fn_sigs.get(nm, self._fn_sigs.get(short, ([], TY_UNIT)))[0]
-        cargs = [self._emit_expr(a, sig[i] if i < len(sig) else None, pre) for i, a in enumerate(args)]
+        fn_def = self.prog.functions.get(nm) or self.prog.functions.get(short)
+        cargs = []
+        for i, a in enumerate(args):
+            pty = sig[i] if i < len(sig) else None
+            if fn_def and i < len(fn_def.params) and _is_mut_ref_param(fn_def.params[i]):
+                if a.kind == "ref":
+                    inner = a.data["expr"]
+                    if inner.kind == "path" and inner.data["name"] in self._mut_ref_params:
+                        cargs.append(self._lookup(inner.data["name"])[0])
+                    else:
+                        cargs.append(f"&({self._emit_expr(inner, pty, pre)})")
+                elif a.kind == "path" and a.data["name"] in self._mut_ref_params:
+                    cargs.append(self._lookup(a.data["name"])[0])
+                else:
+                    cargs.append(f"&({self._emit_expr(a, pty, pre)})")
+            else:
+                cargs.append(self._emit_expr(a, pty, pre))
         return f"{self._ident(short)}({', '.join(cargs)})"
 
     def _emit_method(self, d: dict, expected: Ty | None, pre: list[str]) -> str:
@@ -797,6 +927,10 @@ class CEmitter(Emitter):
             return self._fmt_single_arg(obj_e, "", pre)
         if mn in ("as_str", "clone", "copied", "cloned", "collect"):
             return os_s
+        if mn == "as_bytes":
+            return f"umig_str_as_bytes({os_s})"
+        if mn in ("is_ascii_digit", "is_ascii_alphabetic", "is_ascii_alphanumeric", "is_ascii_whitespace"):
+            return f"umig_u8_{mn}((uint8_t)({os_s}))"
         if mn in ("trim", "trim_start", "trim_end", "to_uppercase", "to_lowercase"):
             return f"umig_str_{mn}({os_s})"
         if mn in ("strip_prefix", "strip_suffix", "starts_with", "ends_with", "split"):
@@ -836,7 +970,10 @@ class CEmitter(Emitter):
         if mn == "is_empty":
             return f"(({os_s}).len == 0)"
         if mn == "push":
-            return f"{self._c_ty(ot)}_push(&{os_s}, {self._emit_expr(args[0], ot.args[0] if ot.args else None, pre)})"
+            if ot.is_str_like():
+                return f"umig_str_push_char({self._recv_ptr(obj_e, os_s)}, (uint32_t)({self._emit_expr(args[0], None, pre)}))"
+            ptr_expr = self._lookup(obj_e.data["name"])[0] if (obj_e.kind == "path" and obj_e.data["name"] in self._mut_ref_params) else f"&{os_s}"
+            return f"{self._c_ty(ot)}_push({ptr_expr}, {self._emit_expr(args[0], ot.args[0] if ot.args else None, pre)})"
         if mn == "insert" and ot.kind == "map":
             return f"{self._c_ty(ot)}_insert(&{os_s}, {self._emit_expr(args[0], ot.args[0] if ot.args else None, pre)}, {self._emit_expr(args[1], ot.args[1] if len(ot.args) > 1 else None, pre)})"
         if mn == "get" and ot.kind == "map":
@@ -865,35 +1002,45 @@ class CEmitter(Emitter):
             sig = [self.prog.resolve_ty(p.ty) for p in mfn.params if not p.is_self]
             cargs = [self._emit_expr(a, sig[i] if i < len(sig) else None, pre) for i, a in enumerate(args)]
             return f"{self._ident(ot.name)}__M__{self._ident(mn)}({', '.join([recv, *cargs])})"
+        if mn == "map_err":
+            self.prog.traps["method:map_err"] = "unmapped method .map_err()"
+            return self._emit_trap_expr("unmapped method .map_err()", pre, ot)
         self.prog.traps[f"method:{mn}"] = f"unmapped method .{mn}()"
-        return self._emit_trap_expr(f"unmapped method .{mn}()", pre)
+        return self._emit_trap_expr(f"unmapped method .{mn}()", pre, expected)
 
     # ---- Format & Macros ----
     def _fmt_single_arg(self, expr: Expr, spec: str, pre: list[str]) -> str:
         val, ty = self._emit_expr(expr, None, pre), self._infer(expr)
-        if spec == "x":
-            return f"umig_fmt_hex((uint64_t)({val}))"
-        if spec == "X":
-            return f"umig_fmt_HEX((uint64_t)({val}))"
-        if spec == "o":
-            return f"umig_fmt_oct((uint64_t)({val}))"
-        if spec == "b":
-            return f"umig_fmt_bin((uint64_t)({val}))"
-        if spec.startswith(".") and spec.endswith("f") and spec[1:-1].isdigit():
-            return f"umig_fmt_f64_prec((double)({val}), {int(spec[1:-1])})"
-        if spec == "?" and ty.is_str_like():
+        fill, align, zero_pad, width, prec, kind = _parse_fmt_spec(spec)
+        if kind == "x":
+            return f"umig_fmt_hex_padded((uint64_t)({val}), {width}, false, {'true' if zero_pad else 'false'})"
+        if kind == "X":
+            return f"umig_fmt_hex_padded((uint64_t)({val}), {width}, true, {'true' if zero_pad else 'false'})"
+        if kind == "o":
+            return f"umig_fmt_oct_padded((uint64_t)({val}), {width}, {'true' if zero_pad else 'false'})"
+        if kind == "b":
+            raw = f"umig_fmt_bin((uint64_t)({val}))"
+            return f"umig_fmt_pad({raw}, {width}, '{'0' if zero_pad else fill}', '{align}')" if width > 0 else raw
+        if kind == "f" and prec is not None:
+            raw = f"umig_fmt_f64_prec((double)({val}), {prec})"
+            return f"umig_fmt_pad({raw}, {width}, '{fill}', '{align}')" if width > 0 else raw
+        if kind == "?" and ty.is_str_like():
             return f"umig_fmt_debug_str({val})"
         if ty.kind == "bool":
-            return f"umig_fmt_bool({val})"
+            raw = f"umig_fmt_bool({val})"
+            return f"umig_fmt_pad({raw}, {width}, '{fill}', '{align}')" if width > 0 else raw
         if ty.kind == "char":
-            return f"umig_fmt_char((uint32_t)({val}))"
+            raw = f"umig_fmt_char((uint32_t)({val}))"
+            return f"umig_fmt_pad({raw}, {width}, '{fill}', '{align}')" if width > 0 else raw
         if ty.is_str_like():
-            return f"umig_fmt_str({val})"
+            raw = f"umig_fmt_str({val})"
+            return f"umig_fmt_pad({raw}, {width}, '{fill}', '{align}')" if width > 0 else raw
         if ty.is_float():
-            return f"umig_fmt_f64((double)({val}))"
+            raw = f"umig_fmt_f64((double)({val}))"
+            return f"umig_fmt_pad({raw}, {width}, '{fill}', '{align}')" if width > 0 else raw
         if ty.is_unsigned():
-            return f"umig_fmt_u64((uint64_t)({val}))"
-        return f"umig_fmt_i64((int64_t)({val}))"
+            return f"umig_fmt_u64_padded((uint64_t)({val}), {width}, {'true' if zero_pad else 'false'})"
+        return f"umig_fmt_i64_padded((int64_t)({val}), {width}, {'true' if zero_pad else 'false'})"
 
     def _emit_fmt(self, args: list[Expr], pre: list[str]) -> str:
         parts = self._format_parts(args, pre)

@@ -14,6 +14,7 @@ absent from ``PATH``.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -102,7 +103,11 @@ def load_compile_commands(path: Path) -> dict[Path, list[str]]:
         if "arguments" in entry and isinstance(entry["arguments"], list):
             tokens = [str(t) for t in entry["arguments"]]
         elif "command" in entry and isinstance(entry["command"], str):
-            tokens = shlex.split(entry["command"], posix=True)
+            raw_tokens = shlex.split(entry["command"], posix=(os.name != "nt"))
+            tokens = [
+                t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in ('"', "'") else t
+                for t in raw_tokens
+            ]
         else:
             continue
         flags: list[str] = []
@@ -110,7 +115,9 @@ def load_compile_commands(path: Path) -> dict[Path, list[str]]:
         while i < len(tokens):
             tok = tokens[i]
             if tok in ("-I", "-isystem", "-D", "-U") and i + 1 < len(tokens):
-                arg = tokens[i + 1]
+                arg = tokens[i + 1].strip()
+                if len(arg) >= 2 and arg[0] == arg[-1] and arg[0] in ('"', "'"):
+                    arg = arg[1:-1]
                 if tok in ("-I", "-isystem"):
                     p = Path(arg)
                     flags.append(f"-I{(p if p.is_absolute() else directory / p).resolve()}")
@@ -119,7 +126,10 @@ def load_compile_commands(path: Path) -> dict[Path, list[str]]:
                 i += 2
                 continue
             if tok.startswith("-I") and len(tok) > 2:
-                p = Path(tok[2:])
+                arg = tok[2:].strip()
+                if len(arg) >= 2 and arg[0] == arg[-1] and arg[0] in ('"', "'"):
+                    arg = arg[1:-1]
+                p = Path(arg)
                 flags.append(f"-I{(p if p.is_absolute() else directory / p).resolve()}")
             elif tok.startswith(("-D", "-U")) and len(tok) > 2:
                 flags.append(tok)

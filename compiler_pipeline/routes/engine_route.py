@@ -80,6 +80,7 @@ _TSCONFIG = json.dumps(
             "moduleResolution": "bundler",
             "strict": True,
             "skipLibCheck": True,
+            "types": [],
         },
         "include": ["migrated.ts"],
     },
@@ -294,7 +295,7 @@ def build_target(work: Path, target: str, main_rel: str, *, library: bool) -> tu
         node = find_node()
         ts_path = find_typescript()
         tsc = str(ts_path.with_name("tsc.js"))
-        res = run([node, tsc, "--strict", "--target", "es2022", "--module", "esnext", "--skipLibCheck", "--outDir", str(work / "dist"), str(src)], cwd=work, timeout=60)
+        res = run([node, tsc, "--strict", "--target", "es2022", "--module", "esnext", "--typeRoots", "./empty", "--skipLibCheck", "--outDir", str(work / "dist"), str(src)], cwd=work, timeout=60)
         if res.returncode:
             raise RouteError("tsc failed", [(res.stderr or res.stdout).decode(errors="replace")[:4000]])
         js_out = work / "dist" / "migrated.js"

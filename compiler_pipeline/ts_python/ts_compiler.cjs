@@ -844,21 +844,40 @@ function translateConfig(cfg, ts) {
       return `(${emitExpr(node.whenTrue)} if js_truthy(${emitExpr(node.condition)}) else ${emitExpr(node.whenFalse)})`;
     }
     if (ts.isPrefixUnaryExpression(node)) {
+      const op = node.operator;
+      if (op === ts.SyntaxKind.PlusPlusToken || op === ts.SyntaxKind.MinusMinusToken) {
+        const delta = op === ts.SyntaxKind.PlusPlusToken ? "1" : "-1";
+        if (ts.isPropertyAccessExpression(node.operand)) {
+          return `js_update_prop(${emitExpr(node.operand.expression)}, ${pyStr(node.operand.name.text)}, ${delta}, False)`;
+        }
+        if (ts.isElementAccessExpression(node.operand)) {
+          return `js_update_prop(${emitExpr(node.operand.expression)}, ${emitExpr(node.operand.argumentExpression)}, ${delta}, False)`;
+        }
+        const a = emitExpr(node.operand);
+        return `(${a} := js_num(${a}) + (${delta}))`;
+      }
       const a = emitExpr(node.operand);
-      switch (node.operator) {
+      switch (op) {
         case ts.SyntaxKind.PlusToken: return `js_num(${a})`;
         case ts.SyntaxKind.MinusToken: return `(-js_num(${a}))`;
         case ts.SyntaxKind.TildeToken: return `js_i32(~js_i32(${a}))`;
         case ts.SyntaxKind.ExclamationToken: return `(not js_truthy(${a}))`;
-        case ts.SyntaxKind.PlusPlusToken: return `(${a} := js_num(${a}) + 1)`;
-        case ts.SyntaxKind.MinusMinusToken: return `(${a} := js_num(${a}) - 1)`;
         default: break;
       }
     }
     if (ts.isPostfixUnaryExpression(node)) {
-      const a = emitExpr(node.operand);
-      if (node.operator === ts.SyntaxKind.PlusPlusToken) return `[_o := ${a}, ${a} := js_num(_o) + 1][0]`;
-      if (node.operator === ts.SyntaxKind.MinusMinusToken) return `[_o := ${a}, ${a} := js_num(_o) - 1][0]`;
+      const op = node.operator;
+      if (op === ts.SyntaxKind.PlusPlusToken || op === ts.SyntaxKind.MinusMinusToken) {
+        const delta = op === ts.SyntaxKind.PlusPlusToken ? "1" : "-1";
+        if (ts.isPropertyAccessExpression(node.operand)) {
+          return `js_update_prop(${emitExpr(node.operand.expression)}, ${pyStr(node.operand.name.text)}, ${delta}, True)`;
+        }
+        if (ts.isElementAccessExpression(node.operand)) {
+          return `js_update_prop(${emitExpr(node.operand.expression)}, ${emitExpr(node.operand.argumentExpression)}, ${delta}, True)`;
+        }
+        const a = emitExpr(node.operand);
+        return `[_o := ${a}, ${a} := js_num(_o) + (${delta})][0]`;
+      }
     }
     if (ts.isTypeOfExpression(node)) return `js_typeof(${emitExpr(node.expression)})`;
     if (ts.isVoidExpression(node)) return `([${emitExpr(node.expression)}], UNDEFINED)[1]`;
@@ -908,7 +927,15 @@ function translateConfig(cfg, ts) {
       }
       case ts.SyntaxKind.InKeyword: return `(${l} in ${r})`;
       case ts.SyntaxKind.InstanceOfKeyword: return `isinstance(${l}, ${r})`;
-      case ts.SyntaxKind.EqualsToken: return `(${l} := ${r})`;
+      case ts.SyntaxKind.EqualsToken: {
+        if (ts.isPropertyAccessExpression(node.left)) {
+          return `js_set(${emitExpr(node.left.expression)}, ${pyStr(node.left.name.text)}, ${r})`;
+        }
+        if (ts.isElementAccessExpression(node.left)) {
+          return `js_set(${emitExpr(node.left.expression)}, ${emitExpr(node.left.argumentExpression)}, ${r})`;
+        }
+        return `(${l} := ${r})`;
+      }
       default:
         errors.push(`${loc(curSf, node)}: unsupported binary op ${ts.SyntaxKind[k]}`);
         return "UNDEFINED";
@@ -1040,7 +1067,7 @@ function translateConfig(cfg, ts) {
     "    JSMath, JSObject, JSNumber, JSJSON, JSPromise,",
     "    js_i32, js_u32, js_num, js_str, js_console_log, js_console_error,",
     "    js_truthy, js_typeof, js_strict_eq, js_eq, js_add, js_div, js_mod,",
-    "    js_to_fixed, js_parse_int, js_parse_float, js_get, js_set,",
+    "    js_to_fixed, js_parse_int, js_parse_float, js_get, js_set, js_update_prop,",
     "    js_str_split, js_str_replace, js_str_replace_all, js_str_slice,",
     "    js_str_substring, js_str_match, js_str_char_code_at, js_promise_then,",
     "    JSDate, JSURL, JSURLSearchParams, JSBuffer, JSTextEncoder, JSTextDecoder,",

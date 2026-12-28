@@ -220,6 +220,37 @@ class CPythonRouteTests(unittest.TestCase):
             rc_rand = cli.main(["--random", "0:5", "--trusted"])
             self.assertEqual(rc_rand, 0)
 
+    def test_struct_fixed_size_array_field_with_unsigned_suffix_matches_gcc(self):
+        code = """
+#include <stdint.h>
+#include <stdio.h>
+#define BUF_CAP 6u
+typedef struct {
+    int32_t items[BUF_CAP];
+    uint32_t len;
+} FixedBuf;
+int main(void) {
+    FixedBuf fb;
+    fb.len = BUF_CAP;
+    for (uint32_t i = 0; i < fb.len; i++) {
+        fb.items[i] = (int32_t)(i * 10u + 3u);
+    }
+    int32_t total = 0;
+    for (uint32_t i = 0; i < fb.len; i++) {
+        total += fb.items[i];
+    }
+    printf("len=%u total=%d\\n", fb.len, total);
+    return 0;
+}
+"""
+        with TemporaryDirectory(prefix="umig-cpy-arr-") as tmp:
+            root = Path(tmp)
+            src = root / "fixed.c"
+            src.write_text(code, encoding="utf-8")
+            rep = migrate([src], root / "out", build=True, compare=True, trusted=True)
+            self.assertEqual(rep["status"], "tested-only")
+            self.assertTrue(rep["comparison"]["matched"])
+
 
 if __name__ == "__main__":
     unittest.main()

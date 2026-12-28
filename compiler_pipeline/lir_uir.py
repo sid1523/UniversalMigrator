@@ -82,6 +82,7 @@ def from_uir(uir_mod, *, source_contract: dict[str, str] | None = None) -> dict[
                     'name': f.name,
                     'type': _uir_type_to_lir(f.ty, contract),
                     **({'default': _lir_const_value(f.default)[1]} if f.default is not None and _lir_const_value(f.default)[0] else {}),
+                    **({'length': f.length} if isinstance(getattr(f, 'length', None), int) and f.length > 0 else {}),
                 }
                 for f in st.fields
             ],

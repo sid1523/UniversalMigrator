@@ -329,6 +329,33 @@ class TsPythonRouteTests(unittest.TestCase):
             shutdown_node_workers()
         self.assertEqual(active_node_worker_pids(), [])
 
+    def test_property_and_index_update_expressions_match_node(self):
+        code = """
+class Counter {
+  next: number = 1;
+  vals: number[] = [10, 20];
+  take(): number {
+    return this.next++;
+  }
+  bumpPre(): number {
+    return ++this.next;
+  }
+  bumpAt(i: number): number {
+    return this.vals[i]++;
+  }
+  assignAt(i: number, v: number): number {
+    return (this.vals[i] = v);
+  }
+}
+const c = new Counter();
+const a = c.take();
+const b = c.bumpPre();
+const d = c.bumpAt(0);
+const e = c.assignAt(1, 99);
+console.log(`${a},${b},${c.next},${d},${c.vals[0]},${e},${c.vals[1]}`);
+"""
+        self._diff({"updates.ts": code}, entry="updates.ts")
+
 
 if __name__ == "__main__":
     unittest.main()

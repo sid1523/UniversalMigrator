@@ -48,6 +48,7 @@ from universal_migrator.uir.nodes import (
     TryCatch,
     TupleLit,
     UIRExpr,
+    UIRField,
     UIRFunc,
     UIRModule,
     UIRStmt,
@@ -305,7 +306,7 @@ class PythonEmitter(BaseUIREmitter):
                 while pname in seen_f:
                     pname = f"{pname}_"
                 seen_f.add(pname)
-                dv = self.expr(f.default) if f.default is not None else self.default_for(f.ty)
+                dv = self.expr(f.default) if f.default is not None else self.default_for_field(f)
                 if self._is_mutable_default(f.ty, f.default):
                     params.append(f"{pname}=None")
                     assigns.append(f"        self.{fid} = {dv} if {pname} is None else {pname}")
@@ -325,6 +326,20 @@ class PythonEmitter(BaseUIREmitter):
         if len(lines) == 1:
             lines.append("    pass")
         return lines
+
+    def default_for_field(self, f: UIRField) -> str:
+        length = getattr(f, "length", None)
+        if isinstance(length, int) and length > 0:
+            if f.ty == T_BYTES:
+                return f"bytearray({length})"
+            if f.ty.kind == "list":
+                elem = f.ty.params[0] if f.ty.params else None
+                if elem is None:
+                    return f"[0] * {length}"
+                if elem.kind in ("list", "dict", "struct") or elem == T_BYTES:
+                    return f"[{self.default_for(elem)} for _ in range({length})]"
+                return f"[{self.default_for(elem)}] * {length}"
+        return self.default_for(f.ty)
 
     def default_for(self, ty: UIRType) -> str:
         if ty.is_int:

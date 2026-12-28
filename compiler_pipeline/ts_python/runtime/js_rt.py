@@ -379,6 +379,13 @@ def js_set(obj: Any, key: Any, val: Any) -> Any:
     return val
 
 
+def js_update_prop(obj: Any, key: Any, delta: int | float, post: bool = True) -> Any:
+    old = js_num(js_get(obj, key))
+    new = old + delta
+    js_set(obj, key, new)
+    return old if post else new
+
+
 def _call_cb(fn: Callable, *args: Any) -> Any:
     import inspect
     try:

@@ -263,6 +263,14 @@ public final class CsRuntime {
         return out.toString();
     }
 
+    public static String formatInt(int value, String spec) {
+        return spec == null || spec.isEmpty() ? Integer.toString(value) : format("{0:" + spec + "}", value);
+    }
+
+    public static String formatLong(long value, String spec) {
+        return spec == null || spec.isEmpty() ? Long.toString(value) : format("{0:" + spec + "}", value);
+    }
+
     public static final class CsConsole {
         public static void writeLine() { System.out.println(); }
         public static void writeLine(Object x) { System.out.println(str(x)); }

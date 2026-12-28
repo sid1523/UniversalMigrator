@@ -283,7 +283,7 @@ public final class JavaPythonTranslator {
         py.append("    _jstr_get_bytes, _jstr_from_bytes, _jstr_from_chars, _nvl_check,\n");
         py.append("    JObject, JEnum, JArray, JStringBuilder, JList, JDeque, JMap, JMapEntry, JSet,\n");
         py.append("    JOptional, JMath, JCharacter, JInteger, JLong, JDouble, JArrays, JCollections,\n");
-        py.append("    JObjects, JPattern, JMatcher, JByteArrayOutputStream, JByteArrayInputStream,\n");
+        py.append("    JObjects, JComparator, JPattern, JMatcher, JByteArrayOutputStream, JByteArrayInputStream,\n");
         py.append("    JBigInteger, JSystem, JStream, JIntStream, JCollectors, JByteOrder, JByteBuffer,\n");
         py.append("    JMessageDigest, JBase64, JCRC32, JAdler32, JLocalDate, JInstant, JDuration,\n");
         py.append("    JRoundingMode, JBigDecimal, JDataOutputStream, JDataInputStream,\n");
@@ -1551,8 +1551,9 @@ public final class JavaPythonTranslator {
                 default -> null;
             };
         }
-        // StringBuilder / StringBuffer
-        if (owner.equals("java.lang.StringBuilder") || owner.equals("java.lang.StringBuffer")) {
+        // StringBuilder / StringBuffer (and javac-attributed superclass AbstractStringBuilder)
+        if (owner.equals("java.lang.StringBuilder") || owner.equals("java.lang.StringBuffer")
+                || owner.equals("java.lang.AbstractStringBuilder")) {
             if (mn.equals("append") && args.size() == 1 && isChar(args.get(0).type)) {
                 return r + ".append(_chr(" + ea.get(0) + "))";
             }
@@ -1642,6 +1643,15 @@ public final class JavaPythonTranslator {
         }
         if (owner.equals("java.util.Objects") && Set.of("equals", "hashCode", "hash", "requireNonNull", "toString", "isNull", "nonNull").contains(mn)) {
             return "JObjects." + mn + "(" + String.join(", ", ea) + ")";
+        }
+        // Comparator
+        if (owner.equals("java.util.Comparator")) {
+            if (Set.of("comparingInt", "comparingLong", "comparing", "naturalOrder", "reverseOrder").contains(mn)) {
+                return "JComparator." + mn + "(" + String.join(", ", ea) + ")";
+            }
+            if (Set.of("thenComparingInt", "thenComparingLong", "thenComparing", "reversed", "compare").contains(mn)) {
+                return r + "." + mn + "(" + String.join(", ", ea) + ")";
+            }
         }
         // List / ArrayList / LinkedList / ArrayDeque / Stack / Queue / Deque / Collection
         if (Set.of("java.util.List", "java.util.ArrayList", "java.util.LinkedList", "java.util.ArrayDeque",

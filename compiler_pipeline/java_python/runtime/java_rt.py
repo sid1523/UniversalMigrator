@@ -956,6 +956,57 @@ class JDeque(JList):
         return list.__getitem__(self, 0) if self else None
 
 
+class JComparator(JObject):
+    """Composable ``java.util.Comparator`` callable compatible with ``functools.cmp_to_key``."""
+
+    def __init__(self, cmp_fn: Callable[[Any, Any], int]):
+        self._cmp = cmp_fn
+
+    def __call__(self, a: Any, b: Any) -> int:
+        return self._cmp(a, b)
+
+    def compare(self, a: Any, b: Any) -> int:
+        return self._cmp(a, b)
+
+    def thenComparing(self, other: Callable[[Any, Any], int]) -> JComparator:
+        first = self._cmp
+        return JComparator(lambda a, b: first(a, b) or other(a, b))
+
+    def thenComparingInt(self, key_fn: Callable[[Any], int]) -> JComparator:
+        first = self._cmp
+        return JComparator(lambda a, b: first(a, b) or _jcmp(_i32(key_fn(a)), _i32(key_fn(b))))
+
+    def thenComparingLong(self, key_fn: Callable[[Any], int]) -> JComparator:
+        first = self._cmp
+        return JComparator(lambda a, b: first(a, b) or _jcmp(_i64(key_fn(a)), _i64(key_fn(b))))
+
+    def reversed(self) -> JComparator:
+        first = self._cmp
+        return JComparator(lambda a, b: -first(a, b))
+
+    @staticmethod
+    def comparingInt(key_fn: Callable[[Any], int]) -> JComparator:
+        return JComparator(lambda a, b: _jcmp(_i32(key_fn(a)), _i32(key_fn(b))))
+
+    @staticmethod
+    def comparingLong(key_fn: Callable[[Any], int]) -> JComparator:
+        return JComparator(lambda a, b: _jcmp(_i64(key_fn(a)), _i64(key_fn(b))))
+
+    @staticmethod
+    def comparing(key_fn: Callable[[Any], Any], cmp_fn: Callable[[Any, Any], int] | None = None) -> JComparator:
+        if cmp_fn is not None:
+            return JComparator(lambda a, b: cmp_fn(key_fn(a), key_fn(b)))
+        return JComparator(lambda a, b: _jcmp(key_fn(a), key_fn(b)))
+
+    @staticmethod
+    def naturalOrder() -> JComparator:
+        return JComparator(_jcmp)
+
+    @staticmethod
+    def reverseOrder() -> JComparator:
+        return JComparator(lambda a, b: -_jcmp(a, b))
+
+
 class JMapEntry(JObject):
     def __init__(self, key: Any, value: Any):
         self._key = key

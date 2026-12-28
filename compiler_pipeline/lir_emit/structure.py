@@ -1033,14 +1033,16 @@ def lir_to_structured(lir_mod: dict[str, Any]) -> ir.UIRModule:
     changing = {name: {i for i, p in enumerate(spec['parameters']) if p.get('is_ref')} for name, spec in funcs.items()}   # what a function writes for its caller
     struct_methods_owned: set[str] = set()
     for sname, sspec in lir_mod.get('structs', {}).items():
-        fields = [
-            ir.UIRField(
+        fields = []
+        for f in sspec.get('fields', ()):
+            uf = ir.UIRField(
                 name=f['name'],
                 ty=_lir_type_to_uir(f['type']),
                 default=(ir.Lit(_lir_type_to_uir(f['type']), f['default']) if 'default' in f else None),
             )
-            for f in sspec.get('fields', ())
-        ]
+            if isinstance(f.get('length'), int) and f['length'] > 0:
+                uf.length = f['length']
+            fields.append(uf)
         s_consts = [
             ir.UIRConst(
                 name=c['name'],

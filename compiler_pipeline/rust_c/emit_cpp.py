@@ -8,8 +8,11 @@ from .emit_common import (
     Emitter,
     _escape_str,
     _is_c_enum,
+    _is_mut_ref_param,
+    _parse_fmt_spec,
+    _unwrap_pat_ident,
 )
-from .parser import Block, EnumDef, Expr, MatchArm, Pattern, StructDef
+from .parser import Block, EnumDef, Expr, MatchArm, Param, Pattern, StructDef
 from .types import (
     TY_BOOL,
     TY_I64,
@@ -80,6 +83,10 @@ class CppEmitter(Emitter):
 
     def _self_param_decl(self, tname: str, is_mut: bool, name: str) -> str:
         return f"{'' if is_mut else 'const '}{self._ident(tname)}& {name}"
+
+    def _param_decl(self, p: Param, name: str, pty: Ty) -> str:
+        base = self._target_ty(pty)
+        return f"{base}& {name}" if _is_mut_ref_param(p) else f"{base} {name}"
 
     def _emit_fn_body(self, blk: Block, lines: list[str], *, return_tail: bool) -> None:
         self._emit_block_body(blk, lines, indent="    ", return_tail=return_tail)
@@ -305,7 +312,7 @@ class CppEmitter(Emitter):
         self._push_scope()
         for stmt in blk.stmts:
             if stmt.kind == "let":
-                self._emit_let(stmt.data, out, indent)
+                self._emit_let(stmt.data, out, indent, blk=blk)
             elif stmt.kind in ("semi", "expr"):
                 e: Expr = stmt.data["expr"]
                 if e.kind in _CTRL_KINDS:
@@ -332,10 +339,21 @@ class CppEmitter(Emitter):
                 out.append(f"{indent}{self._emit_expr(t)};")
         self._pop_scope()
 
-    def _emit_let(self, data: dict, out: list[str], indent: str) -> None:
+    def _emit_let(self, data: dict, out: list[str], indent: str, *, blk: Block | None = None) -> None:
         pat: Pattern = data["pattern"]
         tref, init = data["ty"], data["init"]
         ann_ty = self.prog.resolve_ty(tref) if tref is not None else TY_UNKNOWN
+        if (
+            ann_ty.kind == "unknown"
+            and blk is not None
+            and pat.kind == "ident"
+            and init is not None
+            and init.kind == "call"
+            and init.data["callee"].kind == "path"
+            and init.data["callee"].data["name"] == "Vec::new"
+        ):
+            if elem_ty := self._infer_local_vec_elem(blk, pat.name):
+                ann_ty = Ty("vec", args=(elem_ty,))
         inf_ty = self._infer(init) if init is not None else TY_UNKNOWN
         eff_ty = ann_ty if ann_ty.kind != "unknown" else inf_ty
         if pat.kind == "wild" or (pat.kind == "ident" and pat.name == "_"):
@@ -366,7 +384,10 @@ class CppEmitter(Emitter):
                     out.append(f"{indent}auto {vname} = {tmp}.ok_val;")
             else:
                 val = self._emit_expr(init, ann_ty if ann_ty.kind != "unknown" else None)
-                if ann_ty.kind != "unknown":
+                if val.startswith("umig_rs::trap("):
+                    out.append(f"{indent}{val};")
+                    out.append(f"{indent}{self._cpp_ty(eff_ty) if eff_ty.kind not in ('unknown', 'unit', 'never') else 'std::int64_t'} {vname}{{}};")
+                elif ann_ty.kind != "unknown":
                     out.append(f"{indent}{self._cpp_ty(ann_ty)} {vname} = {val};")
                 elif inf_ty.kind not in ("unknown", "unit", "never"):
                     out.append(f"{indent}{self._cpp_ty(inf_ty)} {vname} = {val};")
@@ -462,7 +483,8 @@ class CppEmitter(Emitter):
             else:
                 it_expr, it_ty = self._emit_expr(it), self._infer(it)
                 elem_ty = it_ty.args[0] if it_ty.args else TY_UNKNOWN
-                vn = self._bind(pat.name, elem_ty) if pat.kind == "ident" else self._fresh_tmp("_el")
+                raw_name = _unwrap_pat_ident(pat)
+                vn = self._bind(raw_name, elem_ty) if raw_name is not None else self._fresh_tmp("_el")
                 out.append(f"{indent}for (auto {vn} : {it_expr}) {{")
                 self._emit_block_body(d["body"], out, indent + "    ", return_tail=False)
                 out.append(f"{indent}}}")
@@ -551,7 +573,26 @@ class CppEmitter(Emitter):
             et = expected.args[0] if (expected and expected.args) else self._infer(d["value"])
             return f"std::vector<{self._cpp_ty(et)}>(static_cast<std::size_t>({self._emit_expr(d['count'])}), {self._emit_expr(d['value'], et)})"
         if k == "index":
-            ot, os_s, idx_s = self._infer(d["obj"]), self._emit_expr(d["obj"]), self._emit_expr(d["index"])
+            ot = self._infer(d["obj"])
+            os_s = self._emit_expr(d["obj"])
+            idx_e = d["index"]
+            if idx_e.kind == "range":
+                lo_e, hi_e = idx_e.data.get("start"), idx_e.data.get("end")
+                pfx = "str_slice" if ot.is_str_like() else "vec_slice"
+                if lo_e is not None and hi_e is not None:
+                    hi_s = self._emit_expr(hi_e)
+                    if idx_e.data.get("inclusive"):
+                        hi_s = f"(static_cast<std::size_t>({hi_s}) + 1u)"
+                    return f"umig_rs::{pfx}({os_s}, static_cast<std::size_t>({self._emit_expr(lo_e)}), static_cast<std::size_t>({hi_s}))"
+                if lo_e is not None:
+                    return f"umig_rs::{pfx}_from({os_s}, static_cast<std::size_t>({self._emit_expr(lo_e)}))"
+                if hi_e is not None:
+                    hi_s = self._emit_expr(hi_e)
+                    if idx_e.data.get("inclusive"):
+                        hi_s = f"(static_cast<std::size_t>({hi_s}) + 1u)"
+                    return f"umig_rs::{pfx}_to({os_s}, static_cast<std::size_t>({hi_s}))"
+                return os_s
+            idx_s = self._emit_expr(idx_e)
             return f"({os_s}.at({idx_s}))" if ot.kind == "map" else f"umig_rs::vec_at({os_s}, static_cast<std::size_t>({idx_s}))"
         if k == "struct_lit":
             return self._emit_struct_lit(d)
@@ -569,7 +610,11 @@ class CppEmitter(Emitter):
             return f"([&]() {{ auto {tmp} = {self._emit_expr(inner_e)}; if ({tmp}.is_err()) umig_rs::panic({tmp}.err_val); return {tmp}.ok_val; }}())"
         if k == "closure":
             self._push_scope()
-            pstrs = [f"{self._cpp_ty(pty) if (pty := self.prog.resolve_ty(p.ty)).kind != 'unknown' else 'auto'} {self._bind(p.pattern.name or 'arg', pty)}" for p in d["params"]]
+            pstrs = []
+            for p in d["params"]:
+                pty = self.prog.resolve_ty(p.ty)
+                pname = _unwrap_pat_ident(p.pattern) or self._fresh_tmp("_arg")
+                pstrs.append(f"{self._cpp_ty(pty) if pty.kind != 'unknown' else 'auto'} {self._bind(pname, pty)}")
             body_s = self._emit_expr(d["body"])
             self._pop_scope()
             return f"[&]({', '.join(pstrs)}) {{ return {body_s}; }}"
@@ -656,6 +701,8 @@ class CppEmitter(Emitter):
             return f"std::string({self._emit_expr(args[0])})" if args else 'std::string("")'
         if nm == "String::new":
             return 'std::string("")'
+        if nm in ("str::from_utf8", "std::str::from_utf8", "core::str::from_utf8"):
+            return f"umig_rs::str_from_utf8({self._emit_expr(args[0])})"
         if nm == "Vec::new":
             return f"std::vector<{self._cpp_ty(expected.args[0] if (expected and expected.args) else TY_I64)}>{{}}"
         if nm in ("HashMap::new", "BTreeMap::new", "std::collections::HashMap::new", "std::collections::BTreeMap::new"):
@@ -686,6 +733,14 @@ class CppEmitter(Emitter):
             return f"umig_rs::fmt_display({os_s})"
         if mn in ("as_str", "clone", "copied", "cloned", "iter", "into_iter", "collect"):
             return os_s
+        if mn == "as_bytes":
+            return f"umig_rs::str_as_bytes({os_s})"
+        if mn in ("is_ascii_digit", "is_ascii_alphabetic", "is_ascii_alphanumeric", "is_ascii_whitespace"):
+            return f"umig_rs::{mn}(static_cast<std::uint8_t>({os_s}))"
+        if mn == "sort_by_key":
+            return f"umig_rs::vec_sort_by_key({os_s}, {self._emit_expr(args[0])})"
+        if mn == "map_err":
+            return f"umig_rs::map_err({os_s}, {self._emit_expr(args[0])})"
         if mn in ("trim", "trim_start", "trim_end", "to_uppercase", "to_lowercase"):
             short = {"to_uppercase": "str_to_upper", "to_lowercase": "str_to_lower"}.get(mn, f"str_{mn}")
             return f"umig_rs::{short}({os_s})"
@@ -779,21 +834,27 @@ class CppEmitter(Emitter):
 
     def _fmt_single_arg(self, expr: Expr, spec: str, pre: list[str]) -> str:
         val, ty = self._emit_expr(expr), self._infer(expr)
-        if spec == "?":
+        fill, align, zero_pad, width, prec, kind = _parse_fmt_spec(spec)
+        if kind == "?":
             return f"umig_rs::fmt_debug({val})"
-        if spec == "x":
-            return f"umig_rs::fmt_hex({val}, false)"
-        if spec == "X":
-            return f"umig_rs::fmt_hex({val}, true)"
-        if spec == "o":
-            return f"umig_rs::fmt_oct({val})"
-        if spec == "b":
-            return f"umig_rs::fmt_bin({val})"
-        if spec.startswith(".") and spec.endswith("f") and spec[1:-1].isdigit():
-            return f"umig_rs::fmt_prec(static_cast<double>({val}), {int(spec[1:-1])})"
+        if kind == "x":
+            return f"umig_rs::fmt_hex({val}, false, {width}, {'true' if zero_pad else 'false'})"
+        if kind == "X":
+            return f"umig_rs::fmt_hex({val}, true, {width}, {'true' if zero_pad else 'false'})"
+        if kind == "o":
+            return f"umig_rs::fmt_oct({val}, {width}, {'true' if zero_pad else 'false'})"
+        if kind == "b":
+            return f"umig_rs::fmt_bin({val}, {width}, {'true' if zero_pad else 'false'})"
+        if kind == "f" and prec is not None:
+            raw = f"umig_rs::fmt_prec(static_cast<double>({val}), {prec})"
+            return f"umig_rs::fmt_pad({raw}, {width}, '{fill}', '{align}')" if width > 0 else raw
         if ty.kind == "char":
-            return f"umig_rs::fmt_char_u32(static_cast<std::uint32_t>({val}))"
-        return f"umig_rs::fmt_display({val})"
+            raw = f"umig_rs::fmt_char_u32(static_cast<std::uint32_t>({val}))"
+            return f"umig_rs::fmt_pad({raw}, {width}, '{fill}', '{align}')" if width > 0 else raw
+        if width > 0 and (ty.is_int() or zero_pad):
+            return f"umig_rs::fmt_int_spec({val}, {width}, {'true' if zero_pad else 'false'}, '{fill}', '{align}')"
+        raw = f"umig_rs::fmt_display({val})"
+        return f"umig_rs::fmt_pad({raw}, {width}, '{fill}', '{align}')" if width > 0 else raw
 
     def _emit_macro(self, d: dict) -> str:
         mn, args = d["name"], d.get("args") or []

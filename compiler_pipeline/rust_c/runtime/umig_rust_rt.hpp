@@ -842,29 +842,89 @@ inline std::string fmt_char_u32(std::uint32_t ch) {
     }
     return out;
 }
+inline std::string fmt_pad(std::string s, int width, char fill = ' ', char align = '>') {
+    if (width <= 0 || static_cast<int>(s.size()) >= width) return s;
+    std::size_t pad = static_cast<std::size_t>(width) - s.size();
+    std::size_t left = 0, right = 0;
+    if (align == '<') right = pad;
+    else if (align == '^') { left = pad / 2; right = pad - left; }
+    else left = pad;
+    return std::string(left, fill) + s + std::string(right, fill);
+}
 template <typename T>
-inline std::string fmt_hex(T x, bool upper = false) {
+inline std::string fmt_hex(T x, bool upper = false, int width = 0, bool zero_pad = false) {
     std::uint64_t v = static_cast<std::uint64_t>(static_cast<std::make_unsigned_t<T>>(x));
     char buf[32];
     std::snprintf(buf, sizeof(buf), upper ? "%llX" : "%llx", static_cast<unsigned long long>(v));
-    return std::string(buf);
+    std::string raw(buf);
+    return width > 0 ? fmt_pad(std::move(raw), width, zero_pad ? '0' : ' ', '>') : raw;
 }
 template <typename T>
-inline std::string fmt_oct(T x) {
+inline std::string fmt_oct(T x, int width = 0, bool zero_pad = false) {
     std::uint64_t v = static_cast<std::uint64_t>(static_cast<std::make_unsigned_t<T>>(x));
     char buf[32];
     std::snprintf(buf, sizeof(buf), "%llo", static_cast<unsigned long long>(v));
-    return std::string(buf);
+    std::string raw(buf);
+    return width > 0 ? fmt_pad(std::move(raw), width, zero_pad ? '0' : ' ', '>') : raw;
 }
 template <typename T>
-inline std::string fmt_bin(T x) {
+inline std::string fmt_bin(T x, int width = 0, bool zero_pad = false) {
     std::uint64_t v = static_cast<std::uint64_t>(static_cast<std::make_unsigned_t<T>>(x));
-    if (v == 0) return "0";
     std::string s;
-    while (v > 0) { s.push_back(static_cast<char>('0' + (v & 1u))); v >>= 1; }
-    std::reverse(s.begin(), s.end());
-    return s;
+    if (v == 0) s = "0";
+    else {
+        while (v > 0) { s.push_back(static_cast<char>('0' + (v & 1u))); v >>= 1; }
+        std::reverse(s.begin(), s.end());
+    }
+    return width > 0 ? fmt_pad(std::move(s), width, zero_pad ? '0' : ' ', '>') : s;
 }
+template <typename T>
+inline std::string fmt_int_spec(T x, int width, bool zero_pad, char fill = ' ', char align = '>') {
+    std::string raw = fmt_display(x);
+    if (width <= 0 || static_cast<int>(raw.size()) >= width) return raw;
+    if (zero_pad && align == '>' && !raw.empty() && raw[0] == '-') {
+        return "-" + fmt_pad(raw.substr(1), width - 1, '0', '>');
+    }
+    return fmt_pad(std::move(raw), width, zero_pad ? '0' : fill, align);
+}
+inline std::vector<std::uint8_t> str_as_bytes(const std::string &s) {
+    return std::vector<std::uint8_t>(s.begin(), s.end());
+}
+inline Result<std::string, std::string> str_from_utf8(const std::vector<std::uint8_t> &b) {
+    return Result<std::string, std::string>::Ok(std::string(b.begin(), b.end()));
+}
+inline std::string str_slice_from(const std::string &s, std::size_t lo) {
+    if (lo > s.size()) panic("string slice index out of bounds");
+    return s.substr(lo);
+}
+inline std::string str_slice_to(const std::string &s, std::size_t hi) {
+    if (hi > s.size()) panic("string slice index out of bounds");
+    return s.substr(0, hi);
+}
+template <typename T>
+inline std::vector<T> vec_slice_from(const std::vector<T> &v, std::size_t lo) {
+    if (lo > v.size()) panic("slice index out of bounds");
+    return std::vector<T>(v.begin() + static_cast<std::ptrdiff_t>(lo), v.end());
+}
+template <typename T>
+inline std::vector<T> vec_slice_to(const std::vector<T> &v, std::size_t hi) {
+    if (hi > v.size()) panic("slice index out of bounds");
+    return std::vector<T>(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(hi));
+}
+template <typename T, typename KeyFn>
+inline void vec_sort_by_key(std::vector<T> &v, KeyFn fn) {
+    std::stable_sort(v.begin(), v.end(), [&](const T &a, const T &b) { return fn(a) < fn(b); });
+}
+template <typename T, typename E, typename Fn>
+inline auto map_err(const Result<T, E> &r, Fn fn) -> Result<T, decltype(fn(r.err_val))> {
+    using E2 = decltype(fn(r.err_val));
+    if (r.is_ok()) return Result<T, E2>::Ok(r.ok_val);
+    return Result<T, E2>::Err(fn(r.err_val));
+}
+inline bool is_ascii_digit(std::uint8_t b) { return b >= '0' && b <= '9'; }
+inline bool is_ascii_alphabetic(std::uint8_t b) { return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z'); }
+inline bool is_ascii_alphanumeric(std::uint8_t b) { return is_ascii_alphabetic(b) || is_ascii_digit(b); }
+inline bool is_ascii_whitespace(std::uint8_t b) { return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f'; }
 inline std::string fmt_prec(double x, int prec) {
     if (std::isnan(x)) return "NaN";
     if (std::isinf(x)) return x > 0 ? "inf" : "-inf";

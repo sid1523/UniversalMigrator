@@ -559,8 +559,14 @@ class CCppFrontend(BraceBaseParser):
                 base, length, from_ = ty, None, self.i
                 while True:
                     if self.take("["):
-                        if self.peek_kind() in ("INT", "NUMBER") and self.peek(1) == "]" and self.peek().isdigit():
-                            length = int(self.peek())
+                        if self.peek_kind() in ("INT", "NUMBER") and self.peek(1) == "]":
+                            raw_len = self.peek().rstrip("uUlL")
+                            try:
+                                parsed_len = int(raw_len, 0)
+                                if parsed_len >= 0:
+                                    length = parsed_len
+                            except ValueError:
+                                pass
                         elif self.peek(1) == "]" and self.peek() in getattr(self, "enumerators", {}):
                             length = self.enumerators[self.peek()]
                         while self.peek() != "]" and self.peek_kind() != "EOF":

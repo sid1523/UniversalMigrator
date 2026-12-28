@@ -712,6 +712,49 @@ static inline UmigStr umig_fmt_HEX(uint64_t x) {
     int n = snprintf(buf, sizeof(buf), "%" PRIX64, x);
     return umig_str_from_len(buf, n > 0 ? (size_t)n : 0);
 }
+static inline UmigStr umig_fmt_pad(UmigStr s, int width, char fill, char align) {
+    if (width <= 0 || s.len >= (size_t)width) return s;
+    size_t pad = (size_t)width - s.len;
+    size_t left = 0, right = 0;
+    if (align == '<') { right = pad; }
+    else if (align == '^') { left = pad / 2; right = pad - left; }
+    else { left = pad; }
+    UmigStr out = umig_str_empty();
+    for (size_t i = 0; i < left; ++i) umig_str_push_char(&out, (uint32_t)(unsigned char)fill);
+    umig_str_push_str(&out, s);
+    for (size_t i = 0; i < right; ++i) umig_str_push_char(&out, (uint32_t)(unsigned char)fill);
+    return out;
+}
+static inline UmigStr umig_fmt_hex_padded(uint64_t x, int width, bool upper, bool zero_pad) {
+    UmigStr raw = upper ? umig_fmt_HEX(x) : umig_fmt_hex(x);
+    return width > 0 ? umig_fmt_pad(raw, width, zero_pad ? '0' : ' ', '>') : raw;
+}
+static inline UmigStr umig_fmt_oct_padded(uint64_t x, int width, bool zero_pad) {
+    char buf[64];
+    int n = snprintf(buf, sizeof(buf), "%" PRIo64, x);
+    UmigStr raw = umig_str_from_len(buf, n > 0 ? (size_t)n : 0);
+    return width > 0 ? umig_fmt_pad(raw, width, zero_pad ? '0' : ' ', '>') : raw;
+}
+static inline UmigStr umig_fmt_i64_padded(int64_t x, int width, bool zero_pad) {
+    UmigStr raw = umig_fmt_i64(x);
+    if (width <= 0 || raw.len >= (size_t)width) return raw;
+    if (zero_pad && x < 0 && raw.data[0] == '-') {
+        UmigStr mag = umig_str_from_len(raw.data + 1, raw.len - 1);
+        UmigStr padded = umig_fmt_pad(mag, width - 1, '0', '>');
+        UmigStr out = umig_str_new("-");
+        umig_str_push_str(&out, padded);
+        return out;
+    }
+    return umig_fmt_pad(raw, width, zero_pad ? '0' : ' ', '>');
+}
+static inline UmigStr umig_fmt_u64_padded(uint64_t x, int width, bool zero_pad) {
+    UmigStr raw = umig_fmt_u64(x);
+    return width > 0 ? umig_fmt_pad(raw, width, zero_pad ? '0' : ' ', '>') : raw;
+}
+static inline bool umig_u8_is_ascii_digit(uint8_t b) { return b >= '0' && b <= '9'; }
+static inline bool umig_u8_is_ascii_alphabetic(uint8_t b) { return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z'); }
+static inline bool umig_u8_is_ascii_alphanumeric(uint8_t b) { return umig_u8_is_ascii_alphabetic(b) || umig_u8_is_ascii_digit(b); }
+static inline bool umig_u8_is_ascii_whitespace(uint8_t b) { return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f'; }
 static inline UmigStr umig_fmt_oct(uint64_t x) {
     char buf[64];
     int n = snprintf(buf, sizeof(buf), "%" PRIo64, x);
@@ -889,6 +932,12 @@ UMIG_VEC_DECL(UmigVecF64, double)
 UMIG_VEC_DECL(UmigVecBool, bool)
 UMIG_VEC_DECL(UmigVecChar, uint32_t)
 UMIG_VEC_DECL(UmigVecStr, UmigStr)
+
+static inline UmigVecU8 umig_str_as_bytes(UmigStr s) {
+    UmigVecU8 v = UmigVecU8_new();
+    for (size_t i = 0; i < s.len; ++i) UmigVecU8_push(&v, (uint8_t)s.data[i]);
+    return v;
+}
 
 /* ---- Checked arithmetic returning Option ---- */
 #define UMIG_DEF_CHECKED_SIGNED(Name, T, U, TMIN, TMAX, OptT) \

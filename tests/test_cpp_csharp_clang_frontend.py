@@ -506,6 +506,34 @@ int main() {
             self.assertEqual(rep["frontend"], CLANG_FRONTEND_LABEL)
             self.assertTrue(rep["comparison"]["matched"])
 
+    def test_compile_commands_preserves_windows_backslashes_and_strips_quotes(self):
+        from compiler_pipeline.cpp_csharp.clang_frontend import load_compile_commands
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src" / "main.cpp"
+            src.parent.mkdir(parents=True)
+            src.write_text("int main() { return 0; }\n", encoding="utf-8")
+            inc_dir = root / "third_party" / "include"
+            inc_dir.mkdir(parents=True)
+            inc_spaced = root / "dir with spaces" / "inc"
+            inc_spaced.mkdir(parents=True)
+            cdb = root / "compile_commands.json"
+            cdb.write_text(
+                json.dumps([{
+                    "directory": str(root),
+                    "file": str(src),
+                    "command": f'clang++ -std=c++17 -I"{inc_dir}" -I "{inc_spaced}" -DFOO="bar" -c "{src}"',
+                }]),
+                encoding="utf-8",
+            )
+            with patch("compiler_pipeline.cpp_csharp.clang_frontend.os.name", "nt"):
+                mapping = load_compile_commands(cdb)
+            flags = mapping[src.resolve()]
+            self.assertIn(f"-I{inc_dir.resolve()}", flags)
+            self.assertIn(f"-I{inc_spaced.resolve()}", flags)
+            self.assertTrue(any(f.startswith("-DFOO=") for f in flags))
+
 
 if __name__ == "__main__":
     unittest.main()
