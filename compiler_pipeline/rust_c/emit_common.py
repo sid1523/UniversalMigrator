@@ -1,9 +1,15 @@
-"""What the C11 and C++17 emitters have in common: names, scopes and types of Rust expressions."""
+"""Shared lowering base for the ISO C11 and C++17 emitters (`umig rust-c` / `umig rust-cpp`).
+
+Target-specific syntax lives in small hooks on ``CEmitter`` and ``CppEmitter``;
+name/scope tracking, type inference, constant/literal mapping, operator dispatch,
+checked/wrapping/saturating/bitwise intrinsics, pattern matching, format parsing,
+call/method dispatch, and signature emission live here once.
+"""
 from __future__ import annotations
 
 import re
 
-from .parser import EnumDef, Expr
+from .parser import EnumDef, Expr, FnDef, Pattern
 from .types import (
     INT_TYPES,
     TY_BOOL,
@@ -28,11 +34,22 @@ _BIT_METHODS = frozenset({
     "leading_ones", "trailing_ones", "rotate_left", "rotate_right",
     "swap_bytes", "reverse_bits",
 })
+_WRAPPING_METHODS = frozenset({
+    "wrapping_add", "wrapping_sub", "wrapping_mul", "wrapping_neg",
+    "wrapping_shl", "wrapping_shr", "wrapping_pow",
+    "wrapping_div", "wrapping_rem", "wrapping_abs",
+})
+_SATURATING_METHODS = frozenset({
+    "saturating_add", "saturating_sub", "saturating_mul",
+    "saturating_pow", "saturating_neg",
+})
+_CHECKED_METHODS = frozenset({
+    "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem",
+})
 # The result has the type of the receiver.
 _SAME_TYPE_METHODS = frozenset({
-    "wrapping_add", "wrapping_sub", "wrapping_mul", "wrapping_neg", "wrapping_shl", "wrapping_shr",
-    "wrapping_pow", "wrapping_div", "wrapping_rem", "wrapping_abs",
-    "saturating_add", "saturating_sub", "saturating_mul", "saturating_pow", "saturating_neg",
+    *_WRAPPING_METHODS,
+    *_SATURATING_METHODS,
     "abs", "min", "max", "clamp", "pow", "div_euclid", "rem_euclid", "signum", "next_power_of_two",
     "to_le", "to_be", "from_le", "from_be",
 })
@@ -40,7 +57,22 @@ _KNOWN_UNMAPPED_STD = (
     "std::fs::", "std::io::", "std::env::", "std::net::", "std::thread::",
     "std::process::", "std::sync::", "std::time::", "std::path::",
 )
-
+_ARITH_OP_NAMES = {"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "rem"}
+_FLOAT_UNARY = frozenset({"floor", "ceil", "round", "sqrt", "trunc", "sin", "cos", "tan", "exp", "log2", "log10"})
+_INT_LIMIT_NAMES = {
+    "i8": ("INT8_MIN", "INT8_MAX", "std::int8_t"),
+    "i16": ("INT16_MIN", "INT16_MAX", "std::int16_t"),
+    "i32": ("INT32_MIN", "INT32_MAX", "std::int32_t"),
+    "i64": ("INT64_MIN", "INT64_MAX", "std::int64_t"),
+    "isize": ("PTRDIFF_MIN", "PTRDIFF_MAX", "std::ptrdiff_t"),
+    "u8": ("0", "UINT8_MAX", "std::uint8_t"),
+    "u16": ("0", "UINT16_MAX", "std::uint16_t"),
+    "u32": ("0", "UINT32_MAX", "std::uint32_t"),
+    "u64": ("0", "UINT64_MAX", "std::uint64_t"),
+    "usize": ("0", "SIZE_MAX", "std::size_t"),
+}
+_PANIC_MACROS = frozenset({"panic", "unreachable", "todo", "unimplemented"})
+_CTRL_KINDS = frozenset({"if", "if_let", "while", "while_let", "loop", "for", "match"})
 
 
 def _escape_str(s: str) -> str:
@@ -74,10 +106,13 @@ def _is_c_enum(edef: EnumDef) -> bool:
 
 class Emitter:
     KEYWORDS: frozenset[str] = frozenset()
-    CHECKED: frozenset[str] = frozenset()
+    CHECKED: frozenset[str] = _CHECKED_METHODS
     FLOAT_METHODS: frozenset[str] = frozenset()
     NONE_OF: Ty = TY_UNKNOWN   # what a bare ``None`` holds
     INDEXED: tuple[str, ...] = ("vec",)
+    EMPTY_PARAMS: str = ""
+    MATH_PREFIX: str = ""
+    BOOL_NOT_SIGNBIT: bool = False
 
     def __init__(self, prog: Program):
         self.prog = prog
@@ -88,6 +123,8 @@ class Emitter:
         self._cur_self_ty: str | None = None
         self._fn_sigs: dict[str, tuple[list[Ty], Ty]] = {}
         self._build_sigs()
+
+    # ---- Names, scopes, signatures ----
 
     @classmethod
     def _ident(cls, name: str) -> str:
@@ -133,6 +170,76 @@ class Emitter:
             if rs_name in sc:
                 return sc[rs_name]
         return None
+
+    # ---- Shared signature builders ----
+
+    def _emit_fn_sig(self, fn: FnDef) -> str:
+        rty = self.prog.resolve_ty(fn.ret_ty) if fn.ret_ty else TY_UNIT
+        params = [f"{self._target_ty(self.prog.resolve_ty(p.ty))} {self._ident(p.pattern.name or 'arg')}" for p in fn.params]
+        return f"{self._target_ty(rty)} {self._ident(fn.name)}({', '.join(params) or self.EMPTY_PARAMS})"
+
+    def _emit_method_sig(self, tname: str, fn: FnDef) -> str:
+        rty = self.prog.resolve_ty(fn.ret_ty) if fn.ret_ty else TY_UNIT
+        params: list[str] = []
+        for p in fn.params:
+            if p.is_self:
+                params.append(self._self_param_decl(tname, p.self_mut, "self_arg"))
+            else:
+                params.append(f"{self._target_ty(self.prog.resolve_ty(p.ty))} {self._ident(p.pattern.name or 'arg')}")
+        return f"{self._target_ty(rty)} {self._ident(tname)}__M__{self._ident(fn.name)}({', '.join(params) or self.EMPTY_PARAMS})"
+
+    def _emit_fn_def(self, fn: FnDef) -> list[str]:
+        self._used_names = set()
+        self._push_scope()
+        is_main = fn.name == "main"
+        rty = TY_UNIT if is_main else (self.prog.resolve_ty(fn.ret_ty) if fn.ret_ty else TY_UNIT)
+        self._cur_fn_ret = rty
+        self._cur_self_ty = None
+        self._on_enter_fn(is_method=False, fn=fn)
+        if is_main:
+            hdr = f"int main({self.EMPTY_PARAMS})"
+        else:
+            pstrs = []
+            for p in fn.params:
+                pty = self.prog.resolve_ty(p.ty)
+                pn = self._bind(p.pattern.name or "arg", pty)
+                pstrs.append(f"{self._target_ty(pty)} {pn}")
+            hdr = f"{self._target_ty(rty)} {self._ident(fn.name)}({', '.join(pstrs) or self.EMPTY_PARAMS})"
+        lines = [f"{hdr} {{"]
+        assert fn.body is not None
+        self._emit_fn_body(fn.body, lines, return_tail=not is_main and rty.kind not in ("unit", "never"))
+        if is_main:
+            lines.append("    return 0;")
+        lines.append("}")
+        self._pop_scope()
+        return lines
+
+    def _emit_method_def(self, tname: str, fn: FnDef) -> list[str]:
+        self._used_names = set()
+        self._push_scope()
+        rty = self.prog.resolve_ty(fn.ret_ty) if fn.ret_ty else TY_UNIT
+        self._cur_fn_ret = rty
+        self._cur_self_ty = tname
+        self._on_enter_fn(is_method=True, fn=fn)
+        self_ty = Ty("enum" if tname in self.prog.enums else "struct", name=tname)
+        pstrs = []
+        for p in fn.params:
+            if p.is_self:
+                sn = self._bind("self", self_ty)
+                pstrs.append(self._self_param_decl(tname, p.self_mut, sn))
+            else:
+                pty = self.prog.resolve_ty(p.ty)
+                pn = self._bind(p.pattern.name or "arg", pty)
+                pstrs.append(f"{self._target_ty(pty)} {pn}")
+        hdr = f"{self._target_ty(rty)} {self._ident(tname)}__M__{self._ident(fn.name)}({', '.join(pstrs) or self.EMPTY_PARAMS})"
+        lines = [f"{hdr} {{"]
+        assert fn.body is not None
+        self._emit_fn_body(fn.body, lines, return_tail=rty.kind not in ("unit", "never"))
+        lines.append("}")
+        self._pop_scope()
+        return lines
+
+    # ---- Type inference ----
 
     def _infer(self, e: Expr) -> Ty:
         k, d = e.kind, e.data
@@ -304,14 +411,428 @@ class Emitter:
             return Ty("option", args=(ot.args[0],))
         if mn in ("copied", "cloned"):
             return ot
+        if mn == "as_str":
+            return TY_STR
+        if mn == "clone":
+            return ot
         if mn == "parse":
             targs = d.get("targs") or []
             dst = self.prog.resolve_ty(targs[0]) if targs else TY_I64
             return Ty("result", args=(dst, TY_STRING))
         if mn == "get" and ot.kind == "map" and len(ot.args) > 1:
             return Ty("option", args=(ot.args[1],))
+        if mn in ("unwrap", "unwrap_or", "expect") and ot.kind in ("option", "result") and ot.args:
+            return ot.args[0]
         if mn in self.FLOAT_METHODS and ot.is_float():
             return ot
         if ot.kind in ("struct", "enum") and f"{ot.name}::{mn}" in self._fn_sigs:
             return self._fn_sigs[f"{ot.name}::{mn}"][1]
         return TY_UNKNOWN
+
+    # ---- Shared integer / binary / path helpers ----
+
+    def _fmt_int_lit(self, val: int, ty: Ty) -> str:
+        kind = ty.kind if ty.kind in INT_TYPES else "i32"
+        if kind == "i32" and val == -2147483648:
+            return "(-2147483647 - 1)"
+        if kind == "i64" and val == -9223372036854775808:
+            return "(-9223372036854775807LL - 1)"
+        if kind == "isize" and val == -9223372036854775808:
+            return self._cast_val(self._target_ty(Ty("isize")), "(-9223372036854775807LL - 1)")
+        raw = {
+            "i8": f"{val}",
+            "i16": f"{val}",
+            "i32": f"{val}",
+            "i64": f"{val}LL",
+            "isize": f"{val}LL",
+            "u8": f"{val}u",
+            "u16": f"{val}u",
+            "u32": f"{val}ULL",
+            "u64": f"{val}ULL",
+            "usize": f"{val}ULL",
+        }[kind]
+        return self._cast_val(self._target_ty(Ty(kind)), raw)
+
+    def _resolve_int_eff(self, lhs: Expr, rhs: Expr, expected: Ty | None) -> Ty:
+        lt, rt = self._infer(lhs), self._infer(rhs)
+        if lt.is_int() and rhs.kind == "int" and not rhs.data.get("suffix"):
+            return lt
+        if rt.is_int() and lhs.kind == "int" and not lhs.data.get("suffix"):
+            return rt
+        if expected and expected.is_int():
+            return expected
+        return lt if lt.kind != "unknown" else rt
+
+    def _const_path_expr(self, nm: str) -> str | None:
+        if nm in ("std::f64::consts::PI", "f64::consts::PI", "std::f32::consts::PI", "f32::consts::PI"):
+            return "3.14159265358979323846"
+        if nm in ("std::f64::consts::E", "f64::consts::E", "std::f32::consts::E", "f32::consts::E"):
+            return "2.7182818284590452354"
+        if nm in ("std::f64::INFINITY", "f64::INFINITY", "std::f32::INFINITY", "f32::INFINITY"):
+            return self._float_const("inf")
+        if nm in ("std::f64::NEG_INFINITY", "f64::NEG_INFINITY", "std::f32::NEG_INFINITY", "f32::NEG_INFINITY"):
+            return self._float_const("neg_inf")
+        if nm in ("std::f64::NAN", "f64::NAN", "std::f32::NAN", "f32::NAN"):
+            return self._float_const("nan")
+        parts = nm.split("::")
+        if len(parts) >= 2 and parts[-1] in ("MIN", "MAX") and parts[-2] in _INT_LIMIT_NAMES:
+            return self._int_limit(parts[-2], parts[-1])
+        return None
+
+    # ---- Shared format-string parser ----
+
+    def _format_parts(self, args: list[Expr], pre: list[str]) -> list[str] | None:
+        """Parse Rust format arguments into target-formatted pieces, or ``None`` if empty."""
+        if not args:
+            return None
+        fmt_e = args[0]
+        if fmt_e.kind != "str":
+            return [self._fmt_single_arg(fmt_e, "", pre)]
+        fmt_text: str = fmt_e.data["value"]
+        rest = args[1:]
+        pos = 0
+        arg_idx = 0
+        parts: list[str] = []
+        for m in _FMT_RE.finditer(fmt_text):
+            if m.start() > pos:
+                parts.append(self._str_lit_expr(fmt_text[pos:m.start()]))
+            tok = m.group(0)
+            if tok == "{{":
+                parts.append(self._str_lit_expr("{"))
+            elif tok == "}}":
+                parts.append(self._str_lit_expr("}"))
+            else:
+                name_part = (m.group(1) or "").strip()
+                spec = (m.group(2) or "").strip()
+                if not name_part:
+                    expr = rest[arg_idx]
+                    arg_idx += 1
+                elif name_part.isdigit():
+                    expr = rest[int(name_part)]
+                else:
+                    expr = Expr("path", fmt_e.line, {"name": name_part, "targs": []})
+                parts.append(self._fmt_single_arg(expr, spec, pre))
+            pos = m.end()
+        if pos < len(fmt_text):
+            parts.append(self._str_lit_expr(fmt_text[pos:]))
+        return parts
+
+    # ---- Shared pattern matcher ----
+
+    def _emit_pat_common(self, pat: Pattern, scrut: str, sty: Ty) -> tuple[str, list[tuple[str, str, Ty]]]:
+        binds: list[tuple[str, str, Ty]] = []
+        if pat.kind == "wild":
+            return "true", binds
+        if pat.kind == "ref":
+            return self._emit_pat_common(pat.sub[0], scrut, sty)
+        if pat.kind == "ident":
+            if sty.kind == "enum" and sty.name in self.prog.enums:
+                edef = self.prog.enums[sty.name]
+                for v in edef.variants:
+                    if v.name == pat.name and v.kind == "unit":
+                        return self._pat_enum_unit(sty.name, v.name, _is_c_enum(edef), scrut), binds
+            binds.append((pat.name, scrut, sty))
+            return "true", binds
+        if pat.kind == "lit":
+            v = pat.value
+            if isinstance(v, bool):
+                return f"({scrut} == {'true' if v else 'false'})", binds
+            if isinstance(v, str):
+                return self._pat_str_eq(scrut, _escape_str(v)), binds
+            if isinstance(v, float):
+                return f"({scrut} == {v!r})", binds
+            return f"({scrut} == {v})", binds
+        if pat.kind == "range":
+            op = "<=" if pat.inclusive else "<"
+            lo = f"'{pat.value}'" if isinstance(pat.value, str) else repr(pat.value)
+            hi = f"'{pat.end}'" if isinstance(pat.end, str) else repr(pat.end)
+            return f"(({scrut}) >= {lo} && ({scrut}) {op} {hi})", binds
+        if pat.kind == "or":
+            parts = []
+            for s in pat.sub:
+                sc, sb = self._emit_pat_common(s, scrut, sty)
+                parts.append(f"({sc})")
+                if not binds:
+                    binds.extend(sb)
+            return f"({' || '.join(parts)})", binds
+        if pat.kind == "tuple":
+            conds = []
+            for i, sub in enumerate(pat.sub):
+                sub_ty = sty.args[i] if (sty.kind == "tuple" and i < len(sty.args)) else TY_UNKNOWN
+                sc, sb = self._emit_pat_common(sub, self._pat_tuple_get(scrut, i), sub_ty)
+                conds.append(sc)
+                binds.extend(sb)
+            return f"({' && '.join(conds) or 'true'})", binds
+        if pat.kind == "tuple_struct":
+            short = pat.name.split("::")[-1]
+            if short == "Some":
+                sub_ty = sty.args[0] if sty.args else self.NONE_OF
+                check = self._pat_opt_has(scrut)
+                if pat.sub:
+                    sc, sb = self._emit_pat_common(pat.sub[0], self._pat_opt_val(scrut), sub_ty)
+                    binds.extend(sb)
+                    return f"({check} && ({sc}))", binds
+                return f"({check})", binds
+            if short == "None":
+                return f"(!({self._pat_opt_has(scrut)}))", binds
+            if short == "Ok":
+                sub_ty = sty.args[0] if sty.args else self.NONE_OF
+                check = self._pat_res_ok_check(scrut)
+                if pat.sub:
+                    sc, sb = self._emit_pat_common(pat.sub[0], self._pat_res_ok_val(scrut), sub_ty)
+                    binds.extend(sb)
+                    return f"({check} && ({sc}))", binds
+                return f"({check})", binds
+            if short == "Err":
+                sub_ty = sty.args[1] if len(sty.args) > 1 else TY_STRING
+                check = self._pat_res_err_check(scrut)
+                if pat.sub:
+                    sc, sb = self._emit_pat_common(pat.sub[0], self._pat_res_err_val(scrut), sub_ty)
+                    binds.extend(sb)
+                    return f"({check} && ({sc}))", binds
+                return f"({check})", binds
+            en = pat.name.split("::")[0] if "::" in pat.name else sty.name
+            if en in self.prog.enums:
+                edef = self.prog.enums[en]
+                if _is_c_enum(edef):
+                    return self._pat_enum_unit(en, short, True, scrut), binds
+                vdef = next((v for v in edef.variants if v.name == short), None)
+                conds = [self._pat_enum_unit(en, short, False, scrut)]
+                if vdef and vdef.kind == "tuple":
+                    for i, sub in enumerate(pat.sub):
+                        ft = self.prog.resolve_ty(vdef.tuple_types[i]) if i < len(vdef.tuple_types) else self.NONE_OF
+                        sc, sb = self._emit_pat_common(sub, f"{scrut}.{self._ident(short)}_{i}", ft)
+                        conds.append(sc)
+                        binds.extend(sb)
+                return f"({' && '.join(conds)})", binds
+        if pat.kind == "struct":
+            short = pat.name.split("::")[-1]
+            if "::" in pat.name and pat.name.split("::")[0] in self.prog.enums:
+                en = pat.name.split("::")[0]
+                vdef = next((v for v in self.prog.enums[en].variants if v.name == short), None)
+                conds = [self._pat_enum_unit(en, short, False, scrut)]
+                for fn, fp in pat.fields:
+                    ft = self.NONE_OF
+                    if vdef:
+                        for sf in vdef.struct_fields:
+                            if sf.name == fn:
+                                ft = self.prog.resolve_ty(sf.ty)
+                    sc, sb = self._emit_pat_common(fp, f"{scrut}.{self._ident(short)}_{self._ident(fn)}", ft)
+                    conds.append(sc)
+                    binds.extend(sb)
+                return f"({' && '.join(conds)})", binds
+            conds = []
+            for fn, fp in pat.fields:
+                ft = self.NONE_OF
+                if short in self.prog.structs:
+                    for sf in self.prog.structs[short].fields:
+                        if sf.name == fn:
+                            ft = self.prog.resolve_ty(sf.ty)
+                sc, sb = self._emit_pat_common(fp, f"{scrut}.{self._ident(fn)}", ft)
+                conds.append(sc)
+                binds.extend(sb)
+            return f"({' && '.join(conds) or 'true'})", binds
+        return "true", binds
+
+    # ---- Shared numeric / float / string method lowering ----
+
+    def _emit_numeric_method(self, mn: str, ot: Ty, os_s: str, args: list[Expr], pre: list[str]) -> str | None:
+        if mn in _BIT_METHODS:
+            if mn in ("rotate_left", "rotate_right"):
+                return self._call_int_shift(mn, ot, os_s, self._emit_expr(args[0], None, pre))
+            return self._call_int_unary(mn, ot, os_s)
+        if mn in _WRAPPING_METHODS:
+            if mn in ("wrapping_neg", "wrapping_abs"):
+                return self._call_int_unary(mn, ot, os_s)
+            if mn in ("wrapping_shl", "wrapping_shr", "wrapping_pow"):
+                return self._call_int_shift(mn, ot, os_s, self._emit_expr(args[0], None, pre))
+            return self._call_int_bin(mn, ot, os_s, self._emit_expr(args[0], ot, pre))
+        if mn in _SATURATING_METHODS:
+            if mn == "saturating_neg":
+                return self._call_int_unary(mn, ot, os_s)
+            if mn == "saturating_pow":
+                return self._call_int_shift(mn, ot, os_s, self._emit_expr(args[0], None, pre))
+            return self._call_int_bin(mn, ot, os_s, self._emit_expr(args[0], ot, pre))
+        if mn in _CHECKED_METHODS:
+            return self._call_int_bin(mn, ot, os_s, self._emit_expr(args[0], ot, pre))
+        if mn in ("div_euclid", "rem_euclid", "abs_diff"):
+            return self._call_int_bin(mn, ot, os_s, self._emit_expr(args[0], ot, pre))
+        if mn in ("signum", "ilog2", "is_power_of_two", "next_power_of_two"):
+            return self._call_int_unary(mn, ot, os_s)
+        if mn in ("to_le_bytes", "to_be_bytes"):
+            return self._call_to_endian_bytes(mn, ot, os_s)
+        if mn in ("to_le", "from_le"):
+            return f"({self._host_is_le()} ? ({os_s}) : {self._call_int_unary('swap_bytes', ot, os_s)})"
+        if mn in ("to_be", "from_be"):
+            return f"({self._host_is_le()} ? {self._call_int_unary('swap_bytes', ot, os_s)} : ({os_s}))"
+        if mn == "to_bits" and ot.is_float():
+            return self._call_float_bits(ot.kind, os_s)
+        if mn == "abs":
+            return f"{self.MATH_PREFIX}fabs({os_s})" if ot.is_float() else self._call_abs_int(ot, os_s)
+        if mn == "pow" and ot.is_int():
+            return self._call_pow_int(ot, os_s, self._emit_expr(args[0], None, pre))
+        if mn in _FLOAT_UNARY and ot.is_float():
+            return f"{self.MATH_PREFIX}{mn}({os_s})"
+        if mn == "ln" and ot.is_float():
+            return f"{self.MATH_PREFIX}log({os_s})"
+        if mn == "fract" and ot.is_float():
+            return f"(({os_s}) - {self.MATH_PREFIX}trunc({os_s}))"
+        if mn == "recip" and ot.is_float():
+            return f"(1.0 / ({os_s}))"
+        if mn in ("hypot", "atan2") and ot.is_float():
+            return f"{self.MATH_PREFIX}{mn}({os_s}, {self._emit_expr(args[0], ot, pre)})"
+        if mn == "powf" and ot.is_float():
+            return f"{self.MATH_PREFIX}pow({os_s}, {self._emit_expr(args[0], ot, pre)})"
+        if mn == "powi" and ot.is_float():
+            return f"{self.MATH_PREFIX}pow({os_s}, {self._cast_val('double', self._emit_expr(args[0], None, pre))})"
+        if mn == "to_radians" and ot.is_float():
+            return f"(({os_s}) * 0.017453292519943295769)"
+        if mn == "to_degrees" and ot.is_float():
+            return f"(({os_s}) * 57.295779513082320877)"
+        if mn == "is_nan" and ot.is_float():
+            return f"{self.MATH_PREFIX}isnan({os_s})"
+        if mn == "is_infinite" and ot.is_float():
+            return f"{self.MATH_PREFIX}isinf({os_s})"
+        if mn == "is_finite" and ot.is_float():
+            return f"{self.MATH_PREFIX}isfinite({os_s})"
+        if mn == "is_sign_negative" and ot.is_float():
+            expr = f"{self.MATH_PREFIX}signbit({os_s})"
+            return f"((bool){expr})" if self.BOOL_NOT_SIGNBIT else expr
+        if mn == "is_sign_positive" and ot.is_float():
+            return f"(!{self.MATH_PREFIX}signbit({os_s}))"
+        if mn == "min":
+            a0 = self._emit_expr(args[0], ot, pre)
+            return f"{self.MATH_PREFIX}fmin({os_s}, {a0})" if ot.is_float() else self._call_minmax_int("min", ot, os_s, a0)
+        if mn == "max":
+            a0 = self._emit_expr(args[0], ot, pre)
+            return f"{self.MATH_PREFIX}fmax({os_s}, {a0})" if ot.is_float() else self._call_minmax_int("max", ot, os_s, a0)
+        if mn == "clamp" and (ot.is_int() or ot.is_float()):
+            return self._call_clamp(ot, os_s, self._emit_expr(args[0], ot, pre), self._emit_expr(args[1], ot, pre))
+        return None
+
+    # ---- Shared call / binop / unop / assign helpers ----
+
+    def _emit_binop_expr(self, d: dict, expected: Ty | None, pre: list[str]) -> str:
+        op = d["op"]
+        lt, rt = self._infer(d["lhs"]), self._infer(d["rhs"])
+        eff = self._resolve_int_eff(d["lhs"], d["rhs"], expected)
+        if op in _ARITH_OP_NAMES and eff.is_int():
+            ls = self._emit_expr(d["lhs"], eff, pre)
+            rs = self._emit_expr(d["rhs"], eff, pre)
+            return self._checked_arith(_ARITH_OP_NAMES[op], eff, ls, rs)
+        if op in ("<<", ">>"):
+            ls = self._emit_expr(d["lhs"], eff if eff.is_int() else None, pre)
+            rs = self._emit_expr(d["rhs"], None, pre)
+            return self._checked_shift("shl" if op == "<<" else "shr", eff, ls, rs)
+        arg_ty = eff if (eff.is_int() and op in ("==", "!=", "<", "<=", ">", ">=", "&", "|", "^")) else None
+        ls = self._emit_expr(d["lhs"], arg_ty, pre)
+        rs = self._emit_expr(d["rhs"], arg_ty, pre)
+        if lt.is_str_like() or rt.is_str_like():
+            if op == "==":
+                return self._str_eq_expr(ls, rs)
+            if op == "!=":
+                return self._str_ne_expr(ls, rs)
+            if op == "+":
+                return self._str_concat_expr(ls, rs)
+        return f"(({ls}) {op} ({rs}))"
+
+    def _emit_assign_expr(self, d: dict, pre: list[str]) -> str:
+        op = d["op"]
+        lt = self._infer(d["lhs"])
+        ls = self._emit_expr(d["lhs"], None, pre)
+        if op == "=":
+            rs = self._emit_expr(d["rhs"], lt if lt.kind != "unknown" else None, pre)
+            return f"({ls} = {rs})"
+        base_op = op[:-1]
+        rs = self._emit_expr(d["rhs"], lt if lt.is_int() else None, pre)
+        if base_op in _ARITH_OP_NAMES and lt.is_int():
+            return f"({ls} = {self._checked_arith(_ARITH_OP_NAMES[base_op], lt, ls, rs)})"
+        if base_op in ("<<", ">>"):
+            return f"({ls} = {self._checked_shift('shl' if base_op == '<<' else 'shr', lt, ls, rs)})"
+        return f"({ls} {op} {rs})"
+
+    def _emit_unop_expr(self, d: dict, expected: Ty | None, pre: list[str]) -> str:
+        op = d["op"]
+        t = self._infer(d["expr"])
+        eff = expected if (op == "-" and expected and expected.is_int()) else t
+        inner = self._emit_expr(d["expr"], eff if op == "-" else expected, pre)
+        if op == "-" and eff.is_int():
+            return self._checked_neg(eff, inner)
+        if op == "!":
+            return f"(!({inner}))" if t.kind == "bool" else self._cast_val(self._target_ty(t), f"~({inner})")
+        return f"({op}({inner}))"
+
+    def _emit_cast_expr(self, d: dict, pre: list[str]) -> str:
+        dst = self.prog.resolve_ty(d["ty"])
+        src = self._infer(d["expr"])
+        inner = self._emit_expr(d["expr"], dst if d["expr"].kind == "int" else None, pre)
+        if src.is_float() and dst.is_int():
+            return self._float_to_int(dst, inner)
+        return self._cast_val(self._target_ty(dst), inner)
+
+    def _emit_call_shared(self, nm: str, args: list[Expr], expected: Ty | None, pre: list[str]) -> str | None:
+        if any(nm.startswith(p) for p in _KNOWN_UNMAPPED_STD):
+            self.prog.traps[nm] = f"unmapped stdlib call {nm}"
+            return self._emit_trap_expr(nm, pre)
+        if "::" in nm:
+            head, tail = nm.split("::")[-2], nm.split("::")[-1]
+            if head == "Self" and self._cur_self_ty:
+                head = self._cur_self_ty
+            if tail in ("from_le_bytes", "from_be_bytes") and head in INT_TYPES:
+                return self._call_from_endian_bytes(tail, head, self._emit_expr(args[0], Ty("vec", args=(Ty("u8"),)), pre))
+            if tail == "from_bits" and head in ("f32", "f64"):
+                bt = TY_U32 if head == "f32" else Ty("u64")
+                return self._call_float_from_bits(head, self._emit_expr(args[0], bt, pre))
+            if head in self.prog.enums:
+                vdef = next((v for v in self.prog.enums[head].variants if v.name == tail), None)
+                cargs = [self._emit_expr(a, self.prog.resolve_ty(vdef.tuple_types[i]) if (vdef and i < len(vdef.tuple_types)) else None, pre)
+                         for i, a in enumerate(args)]
+                return self._make_enum_call(head, tail, cargs)
+            if (head, tail) in self.prog.methods:
+                sig = self._fn_sigs.get(f"{head}::{tail}", ([], TY_UNIT))[0]
+                cargs = [self._emit_expr(a, sig[i] if i < len(sig) else None, pre) for i, a in enumerate(args)]
+                return f"{self._ident(head)}__M__{self._ident(tail)}({', '.join(cargs)})"
+        return None
+
+    # ---- Hooks implemented by CEmitter and CppEmitter ----
+
+    def _on_enter_fn(self, *, is_method: bool, fn: FnDef) -> None: ...
+    def _target_ty(self, ty: Ty) -> str: raise NotImplementedError
+    def _self_param_decl(self, tname: str, is_mut: bool, name: str) -> str: raise NotImplementedError
+    def _emit_fn_body(self, blk, lines: list[str], *, return_tail: bool) -> None: raise NotImplementedError
+    def _emit_expr(self, e: Expr, expected: Ty | None = None, pre: list[str] | None = None) -> str: raise NotImplementedError
+    def _cast_val(self, ty_s: str, val_s: str) -> str: raise NotImplementedError
+    def _float_const(self, which: str) -> str: raise NotImplementedError
+    def _int_limit(self, kind: str, bound: str) -> str: raise NotImplementedError
+    def _str_lit_expr(self, text: str) -> str: raise NotImplementedError
+    def _fmt_single_arg(self, expr: Expr, spec: str, pre: list[str]) -> str: raise NotImplementedError
+    def _pat_enum_unit(self, en: str, vn: str, is_c_enum: bool, scrut: str) -> str: raise NotImplementedError
+    def _pat_str_eq(self, scrut: str, escaped: str) -> str: raise NotImplementedError
+    def _pat_tuple_get(self, scrut: str, idx: int) -> str: return f"{scrut}._{idx}"
+    def _pat_opt_has(self, scrut: str) -> str: raise NotImplementedError
+    def _pat_opt_val(self, scrut: str) -> str: raise NotImplementedError
+    def _pat_res_ok_check(self, scrut: str) -> str: raise NotImplementedError
+    def _pat_res_err_check(self, scrut: str) -> str: raise NotImplementedError
+    def _pat_res_ok_val(self, scrut: str) -> str: raise NotImplementedError
+    def _pat_res_err_val(self, scrut: str) -> str: raise NotImplementedError
+    def _call_int_unary(self, mn: str, ot: Ty, os_s: str) -> str: raise NotImplementedError
+    def _call_int_bin(self, mn: str, ot: Ty, os_s: str, arg_s: str) -> str: raise NotImplementedError
+    def _call_int_shift(self, mn: str, ot: Ty, os_s: str, arg_s: str) -> str: raise NotImplementedError
+    def _call_to_endian_bytes(self, mn: str, ot: Ty, os_s: str) -> str: raise NotImplementedError
+    def _call_from_endian_bytes(self, mn: str, int_kind: str, arg_s: str) -> str: raise NotImplementedError
+    def _call_float_bits(self, flt_kind: str, os_s: str) -> str: raise NotImplementedError
+    def _call_float_from_bits(self, flt_kind: str, arg_s: str) -> str: raise NotImplementedError
+    def _call_abs_int(self, ot: Ty, os_s: str) -> str: raise NotImplementedError
+    def _call_pow_int(self, ot: Ty, os_s: str, arg_s: str) -> str: raise NotImplementedError
+    def _call_minmax_int(self, mn: str, ot: Ty, os_s: str, arg_s: str) -> str: raise NotImplementedError
+    def _call_clamp(self, ot: Ty, os_s: str, lo_s: str, hi_s: str) -> str: raise NotImplementedError
+    def _host_is_le(self) -> str: raise NotImplementedError
+    def _checked_arith(self, op_name: str, ty: Ty, ls: str, rs: str) -> str: raise NotImplementedError
+    def _checked_shift(self, op_name: str, ty: Ty, ls: str, rs: str) -> str: raise NotImplementedError
+    def _checked_neg(self, ty: Ty, inner: str) -> str: raise NotImplementedError
+    def _float_to_int(self, dst: Ty, inner: str) -> str: raise NotImplementedError
+    def _str_eq_expr(self, ls: str, rs: str) -> str: return f"(({ls}) == ({rs}))"
+    def _str_ne_expr(self, ls: str, rs: str) -> str: return f"(({ls}) != ({rs}))"
+    def _str_concat_expr(self, ls: str, rs: str) -> str: return f"({ls} + {rs})"
+    def _emit_trap_expr(self, label: str, pre: list[str]) -> str: raise NotImplementedError
+    def _make_enum_call(self, en: str, vn: str, cargs: list[str]) -> str: raise NotImplementedError

@@ -26,6 +26,270 @@ from .types import (
 _ANY_NULL = "\x02"  # a returned NULL, written before the kind of pointer is known
 
 
+def _may_be_read_uninitialized(body):
+    """Forward definite-assignment analysis over a C function body.
+
+    Returns the set of ``id(c.Decl)`` nodes for uninitialized local variables
+    that may be read (or leave a branch uninitialized across ``rustc``'s control
+    flow rules) before guaranteed initialization. Runs before lowering so
+    ``c-rust`` emits deterministic initializers on the first pass with zero
+    ``[E0381]`` compile retries.
+    """
+    may_uninit = set()
+    scopes = [{}]
+    label_in = {}
+    break_stack = []
+    continue_stack = []
+
+    def join(a, b):
+        if a is None:
+            return b
+        if b is None:
+            return a
+        return a & b
+
+    def lookup(name):
+        for scope in reversed(scopes):
+            if name in scope:
+                return scope[name]
+        return None
+
+    def mark_read(name, state):
+        if state is None:
+            return
+        did = lookup(name)
+        if did is not None and did not in state:
+            may_uninit.add(did)
+
+    def mark_write(name, state):
+        if state is None:
+            return None
+        did = lookup(name)
+        if did is not None:
+            return state | {did}
+        return state
+
+    def is_truthy_const(node):
+        return isinstance(node, c.Constant) and node.type == "int" and not is_null(node)
+
+    def visit_expr(node, state):
+        if node is None or state is None:
+            return state
+        if isinstance(node, c.ID):
+            mark_read(node.name, state)
+            return state
+        if isinstance(node, c.Assignment):
+            state = visit_expr(node.rvalue, state)
+            if isinstance(node.lvalue, c.ID):
+                if node.op != "=":
+                    mark_read(node.lvalue.name, state)
+                return mark_write(node.lvalue.name, state)
+            return visit_expr(node.lvalue, state)
+        if isinstance(node, c.UnaryOp):
+            if node.op == "&" and isinstance(node.expr, c.ID):
+                mark_read(node.expr.name, state)
+                return mark_write(node.expr.name, state)
+            state = visit_expr(node.expr, state)
+            if node.op in ("++", "--", "p++", "p--") and isinstance(node.expr, c.ID):
+                return mark_write(node.expr.name, state)
+            return state
+        if isinstance(node, c.BinaryOp):
+            state = visit_expr(node.left, state)
+            if node.op in ("&&", "||"):
+                rhs = visit_expr(node.right, state)
+                return join(state, rhs)
+            return visit_expr(node.right, state)
+        if isinstance(node, c.TernaryOp):
+            state = visit_expr(node.cond, state)
+            t = visit_expr(node.iftrue, state)
+            f = visit_expr(node.iffalse, state)
+            return join(t, f)
+        if isinstance(node, c.ExprList):
+            for e in node.exprs or []:
+                state = visit_expr(e, state)
+            return state
+        if isinstance(node, c.FuncCall):
+            state = visit_expr(node.name, state)
+            for arg in call_args(node):
+                state = visit_expr(arg, state)
+            return state
+        if isinstance(node, c.ArrayRef):
+            state = visit_expr(node.name, state)
+            return visit_expr(node.subscript, state)
+        if isinstance(node, c.StructRef):
+            return visit_expr(node.name, state)
+        if isinstance(node, c.Cast):
+            return visit_expr(node.expr, state)
+        if isinstance(node, c.InitList):
+            for e in node.exprs or []:
+                state = visit_expr(e, state)
+            return state
+        if isinstance(node, c.NamedInitializer):
+            return visit_expr(node.expr, state)
+        if isinstance(node, c.CompoundLiteral):
+            return visit_expr(node.init, state)
+        return state
+
+    def collect_switch_sections(stmts):
+        sections = []
+
+        def _walk_cases(items):
+            for item in items:
+                if isinstance(item, (c.Case, c.Default)):
+                    is_def = isinstance(item, c.Default)
+                    inner = list(item.stmts or [])
+                    body = []
+                    tail_idx = len(inner)
+                    for k, sub in enumerate(inner):
+                        if isinstance(sub, (c.Case, c.Default)):
+                            tail_idx = k
+                            break
+                        body.append(sub)
+                    sections.append((is_def, body))
+                    if tail_idx < len(inner):
+                        _walk_cases(inner[tail_idx:])
+                elif sections:
+                    sections[-1][1].append(item)
+
+        _walk_cases(stmts)
+        return sections
+
+    def visit_stmt(node, state):
+        if node is None:
+            return state
+        if isinstance(node, c.EmptyStatement):
+            return state
+        if isinstance(node, c.Decl):
+            if node.init is not None:
+                state = visit_expr(node.init, state)
+                if node.name:
+                    scopes[-1][node.name] = id(node)
+                    if state is not None:
+                        state = state | {id(node)}
+            else:
+                if node.name:
+                    scopes[-1][node.name] = id(node)
+            return state
+        if isinstance(node, c.DeclList):
+            for d in node.decls or []:
+                state = visit_stmt(d, state)
+            return state
+        if isinstance(node, c.Compound):
+            scopes.append({})
+            for s in node.block_items or []:
+                state = visit_stmt(s, state)
+            scopes.pop()
+            return state
+        if isinstance(node, c.Label):
+            if node.name in label_in:
+                state = join(state, label_in[node.name])
+            return visit_stmt(node.stmt, state)
+        if isinstance(node, c.Goto):
+            if state is not None:
+                label_in[node.name] = join(label_in.get(node.name), state)
+            return None
+        if isinstance(node, c.Return):
+            visit_expr(node.expr, state)
+            return None
+        if isinstance(node, c.Break):
+            if break_stack and state is not None:
+                break_stack[-1].append(state)
+            return None
+        if isinstance(node, c.Continue):
+            if continue_stack and state is not None:
+                continue_stack[-1].append(state)
+            return None
+        if isinstance(node, c.If):
+            after_c = visit_expr(node.cond, state)
+            s_then = visit_stmt(node.iftrue, after_c)
+            s_else = visit_stmt(node.iffalse, after_c) if node.iffalse is not None else after_c
+            return join(s_then, s_else)
+        if isinstance(node, c.While):
+            after_c = visit_expr(node.cond, state)
+            breaks, conts = [], []
+            break_stack.append(breaks)
+            continue_stack.append(conts)
+            visit_stmt(node.stmt, after_c)
+            break_stack.pop()
+            continue_stack.pop()
+            out = None
+            for b in breaks:
+                out = join(out, b)
+            return out if is_truthy_const(node.cond) else join(after_c, out)
+        if isinstance(node, c.DoWhile):
+            breaks, conts = [], []
+            break_stack.append(breaks)
+            continue_stack.append(conts)
+            s_body = visit_stmt(node.stmt, state)
+            break_stack.pop()
+            continue_stack.pop()
+            loop_end = s_body
+            for ct in conts:
+                loop_end = join(loop_end, ct)
+            after_c = visit_expr(node.cond, loop_end)
+            out = after_c
+            for b in breaks:
+                out = join(out, b)
+            return out
+        if isinstance(node, c.For):
+            scopes.append({})
+            s_init = visit_stmt(node.init, state) if node.init is not None else state
+            after_c = visit_expr(node.cond, s_init) if node.cond is not None else s_init
+            breaks, conts = [], []
+            break_stack.append(breaks)
+            continue_stack.append(conts)
+            s_body = visit_stmt(node.stmt, after_c)
+            break_stack.pop()
+            continue_stack.pop()
+            step_in = s_body
+            for ct in conts:
+                step_in = join(step_in, ct)
+            if node.next is not None:
+                visit_expr(node.next, step_in)
+            scopes.pop()
+            out = None
+            for b in breaks:
+                out = join(out, b)
+            endless = node.cond is None or is_truthy_const(node.cond)
+            return out if endless else join(after_c, out)
+        if isinstance(node, c.Switch):
+            after_c = visit_expr(node.cond, state)
+            if not isinstance(node.stmt, c.Compound):
+                return after_c
+            sections = collect_switch_sections(node.stmt.block_items or [])
+            has_default = any(is_def for is_def, _ in sections)
+            simple = (
+                (not has_default or sections[-1][0])
+                and all(body and isinstance(body[-1], (c.Break, c.Return))
+                        and not any(isinstance(n, c.Break) for s in body[:-1] for n in walk(s))
+                        for _, body in sections)
+            )
+            breaks = []
+            break_stack.append(breaks)
+            fall = None
+            for _, body in sections:
+                sec_in = after_c if fall is None else join(fall, after_c)
+                scopes.append({})
+                cur = sec_in
+                for s in body:
+                    cur = visit_stmt(s, cur)
+                scopes.pop()
+                fall = cur
+            break_stack.pop()
+            if simple and has_default:
+                out = None
+                for b in breaks:
+                    out = join(out, b)
+                return join(out, fall)
+            # Non-simple switches lower to state-dispatch `if` blocks where rustc cannot
+            # prove exhaustiveness across cases; stay conservative at `after_c`.
+            return after_c
+        return visit_expr(node, state)
+
+    visit_stmt(body, frozenset())
+    return may_uninit
+
+
 class NeedsView(Exception):
     def __init__(self, name):
         super().__init__(name)
@@ -46,6 +310,8 @@ class Function(Expressions):
         self._switch_id = self._temporaries = self._tags = 0
         self.local_bytes = 0
         self.pointer_declarations = {}
+        self._may_uninit = set()
+        self.unset_variables = []
         self._seq_mutated = None
         self._hoist = False
         self.calls, self.used, self.mode, self.bases = set(), set(), None, {}
@@ -272,14 +538,25 @@ class Function(Expressions):
         elif ty.endswith("*"):
             self.env[name] = Pointer("", var, ty[:-1], dims=row_dims(node.type, self.enums, self.consts))
             self.pointer_declarations[name] = len(self.output), self.indent
-            self.line(f"let mut {var}: isize;")
+            needs_default = node.init is None and (id(node) in self._may_uninit or name in self.addressed)
+            if needs_default:
+                self.unset_variables.append(name)
+                self.line(f"let mut {var}: isize = -1isize;")
+            else:
+                self.line(f"let mut {var}: isize;")
             if node.init is not None:
                 self.set_pointer(name, self.expr(node.init), node)
         elif is_struct(ty) and struct_name(ty) in self.structs.handles and name in self.addressed:
             self._declare_nodes(node, var, ty, None)
         else:
             self.env[name] = Value(var, ty)
-            init = f" = {self._initial(node.init, ty)}" if node.init is not None or is_struct(ty) or name in self.addressed else ""
+            if node.init is not None or is_struct(ty) or name in self.addressed:
+                init = f" = {self._initial(node.init, ty)}"
+            elif id(node) in self._may_uninit:
+                self.unset_variables.append(name)
+                init = f" = {default_expr(ty)}"
+            else:
+                init = ""
             self.line(f"let mut {var}: {rust_type(ty)}{init};")
             if "const" not in node.quals or is_handle(ty):
                 self.writable.add(var)
@@ -318,7 +595,7 @@ class Function(Expressions):
                 reject(node, "pointer reassigned across unrelated buffers")
             if not old.base:
                 index, depth = self.pointer_declarations[name]
-                self.output[index] += "\n" + "    " * depth + f"let mut {view}: &'static [{old.elem_rust()}];"
+                self.output[index] += "\n" + "    " * depth + f"let mut {view}: &'static [{old.elem_rust()}] = &[];"
             self.line(f"{view} = &{value.base}[..];")
             base = view
         if old.base and base != old.base:
@@ -354,7 +631,7 @@ class Function(Expressions):
             if (name, pin) not in self.replaced:
                 self.replaced.add((name, pin))
                 position, depth = self.pointer_declarations[name]
-                self.output[position] += "\n" + "    " * depth + f"let mut {pin}: isize;"
+                self.output[position] += "\n" + "    " * depth + f"let mut {pin}: isize = -1isize;"
             self.line(f"{pin} = {inner};")
             out += f"[({pin} as usize)]" if wrapped else f"[{pin}]"
         value = replace(value, base=out + base[at:]) if count else value
@@ -732,6 +1009,7 @@ class Function(Expressions):
         for index, (arg, ty) in enumerate(zip(params, types)):
             signature += self._parameter(index, arg, ty)
         self.owners = self._owners()
+        self._may_uninit = _may_be_read_uninitialized(body)
         self.sequence(body.block_items or [])
         if decl.name == "main":
             self.line("0")

@@ -1,18 +1,23 @@
 # C++17 to C# (`umig cpp-csharp`)
 
 ```powershell
-umig cpp-csharp main.cpp --out out                        # translate and build
+umig cpp-csharp main.cpp --out out                        # translate and build (--frontend auto)
 umig cpp-csharp main.cpp shape.cpp --out out              # several files, entry first
 umig cpp-csharp main.cpp --out out --compare --trusted    # also run both programs and compare them
 umig cpp-csharp shape.cpp --out out --library             # no main function
+umig cpp-csharp main.cpp --out out --frontend clang --compile-commands build/compile_commands.json
 ```
 
 Needs `g++` or `clang++`, and Roslyn `csc` (Visual Studio, or `UMIG_CSC`).
 
 ## How it works
 
-1. `g++ -std=c++17 -fsyntax-only` has to accept the source.
-2. The route's own parser reads it. **There is no compiler syntax tree behind this route**, unlike the Java, C# and TypeScript ones; the report says so in `frontend`.
+1. `g++ -std=c++17 -fsyntax-only` (or `clang++`) has to accept the source.
+2. `--frontend auto|clang|builtin` selects how the C++17 AST is obtained:
+   - `clang` runs `clang++ -std=c++17 -Xclang -ast-dump=json -fsyntax-only` (with optional `--compile-commands` and `-I`/`--include-dir` flags) and converts Clang's resolved C++17 AST (namespaces, `using` type aliases, overloads, templates, structs/classes, methods, constructors/destructors, enums, macro-expanded expressions) into the lowering nodes (`compiler_pipeline/cpp_csharp/clang_frontend.py`).
+   - `builtin` uses the route's own parser (`compiler_pipeline/cpp_csharp/parser.py`).
+   - `auto` (the default) prefers Clang JSON AST when `clang++` is on `PATH`, and falls back to `builtin` **only** when `clang++` is absent. Semantic refusals and Clang errors never fall back silently.
+   - `report.json["frontend"]` records accurately which frontend ran.
 3. A typed lowering writes C#. Templates become one class or function per use. Anything it does not know is refused with `file:line:column`; there is no fallback that guesses.
 4. `csc` builds the result. With `--compare`, exit code, stdout and stderr rules of the shared route contract decide.
 

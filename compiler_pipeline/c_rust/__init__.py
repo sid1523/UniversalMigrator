@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -47,37 +46,6 @@ def _compile(command, root, *, env=None):
         error = CRustError(f"{Path(command[0]).stem} compilation failed:\n{message[:4000]}")
         error.message = message
         raise error
-
-
-_LINE = re.compile(r"^\s*(\d+)\s*\|", re.M)
-
-
-def _give_values(root, outputs, message):
-    """Give a start value to the variables that Rust cannot prove to be set before they are read.
-
-    A C program that is well defined never reads that value. A pointer starts as null, so reading through it stops.
-    """
-    given = []
-    for block in message.split("\nerror")[0 if message.startswith("error") else 1:]:
-        where = re.search(r"--> (\S+?):\d+", block)
-        if "[E0381]" not in block.split("\n", 1)[0] or not where:
-            continue
-        name = where.group(1).replace("\\", "/")
-        if name not in outputs:
-            continue
-        lines = outputs[name].split("\n")
-        variable = re.search(r"binding `(\w+)`", block)
-        variable = variable.group(1) if variable else ""
-        for line in dict.fromkeys(_LINE.findall(block)):
-            found = re.search(rf"let mut {variable}: ([^;=]+);", lines[int(line) - 1])
-            if found:
-                old, ty = found.group(0), found.group(1)
-                value = "-1" if ty == "isize" else "false" if ty == "bool" else f"0.0{ty}" if ty[0] == "f" else f"0{ty}" if re.fullmatch(r"[iu]\d+", ty) else "Default::default()"
-                lines[int(line) - 1] = lines[int(line) - 1].replace(old, f"let mut {variable}: {ty} = {value};")
-                given.append(variable.removeprefix("v_"))
-        outputs[name] = "\n".join(lines)
-        (root / name).write_bytes(outputs[name].encode())
-    return given
 
 
 def _rust(root, outputs, *flags):
@@ -156,17 +124,8 @@ def migrate(sources, destination, *, tests=(), compare=False, trusted=False, bui
                 for name, text in outputs.items():
                     (root / name).parent.mkdir(parents=True, exist_ok=True)
                     (root / name).write_bytes(text.encode())
-                unset = []
-                while True:
-                    try:
-                        binary = _rust(root, outputs, *(["-O"] if memory == "flat" and execute else []))
-                        break
-                    except CRustError as error:
-                        given = _give_values(root, outputs, getattr(error, "message", ""))
-                        if not given or len(unset) > 256:
-                            raise
-                        unset += given
-                report["unset_variables"] = unset
+                binary = _rust(root, outputs, *(["-O"] if memory == "flat" and execute else []))
+                report["rustc_e0381_retries"] = 0
                 report["status"] = "compiled"
                 if execute:
                     flags = {}

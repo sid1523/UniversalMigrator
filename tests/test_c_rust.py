@@ -681,3 +681,49 @@ def test_stringify_and_line_of_a_macro_call_over_several_lines():
     pre.keep_lines = True
     out = pre.process('#define S(x) #x __LINE__\nS(a   +\n  "b\\n" - c)\nend\n')
     assert out.split("\n")[1:4] == ['"a + \\"b\\\\n\\" - c" __LINE__', "", "end"]
+
+
+@LIVE
+def test_definite_assignment_compiles_with_zero_e0381_retries(tmp_path):
+    """Conditional/loop/switch-assigned locals and borrowed pointers compile on the first rustc pass."""
+    import compiler_pipeline.c_rust as c_rust_mod
+    assert not hasattr(c_rust_mod, "_give_values")
+    code = """
+#include <stdio.h>
+static int cond_init(int flag, int k, const int *arr, int n) {
+    int x;
+    if (flag) {
+        x = 10;
+    }
+    int s;
+    switch (k) {
+        case 0: s = 1;
+        case 1: s = 2; break;
+        default: s = 3; break;
+    }
+    int found;
+    const int *p;
+    for (int i = 0; i < n; i++) {
+        if (arr[i] == k) {
+            found = i;
+            p = &arr[i];
+            break;
+        }
+    }
+    int out = s;
+    if (flag) out += x;
+    if (k == 2 && n > 0) out += found + *p;
+    return out;
+}
+int main(void) {
+    int a[4] = {5, 9, 2, 7};
+    printf("%d %d\\n", cond_init(1, 2, a, 4), cond_init(0, 0, a, 4));
+    return 0;
+}
+"""
+    report = migrate(source(tmp_path, code), tmp_path / "out", compare=True, trusted=True)
+    assert report["status"] == "tested-only"
+    assert report["rustc_e0381_retries"] == 0
+    assert set(report["unset_variables"]) >= {"x", "s", "found", "p"}
+    rs = (tmp_path / "out" / "src" / "main.rs").read_text(encoding="utf-8")
+    assert "#![forbid(unsafe_code)]" in rs
