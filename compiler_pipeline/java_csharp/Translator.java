@@ -59,12 +59,13 @@ public final class Translator {
     static String strings(Collection<String> xs) { StringJoiner j = new StringJoiner(",", "[", "]"); for (String x : xs) j.add(json(x)); return j.toString(); }
 
     static int run(List<String> lines) throws Exception {
-        String jdk = null, trace = null, main = null, out = null, cp = ""; List<Path> overrides = new ArrayList<>(); List<String> sources = new ArrayList<>(), libraries = new ArrayList<>(), keep = new ArrayList<>(), trail = new ArrayList<>(), accepted = new ArrayList<>();
+        String jdk = null, trace = null, main = null, out = null, cp = ""; boolean idiomatic = false; List<Path> overrides = new ArrayList<>(); List<String> sources = new ArrayList<>(), libraries = new ArrayList<>(), keep = new ArrayList<>(), trail = new ArrayList<>(), accepted = new ArrayList<>();
         for (String l : lines) {
             int k = l.indexOf(' '); if (k < 0) continue; String v = l.substring(k + 1);
             switch (l.substring(0, k)) {
                 case "jdk" -> jdk = v; case "main" -> main = v; case "trace" -> trace = v; case "out" -> out = v; case "classpath" -> cp = v; case "keep" -> keep.add(v); case "trail" -> trail.add(v); case "accept" -> accepted.add(v);
                 case "override" -> overrides.add(Path.of(v)); case "source" -> sources.add(v); case "library" -> libraries.add(v);
+                case "idiomatic" -> idiomatic = Boolean.parseBoolean(v);
                 default -> throw new IllegalArgumentException(l);
             }
         }
@@ -82,7 +83,7 @@ public final class Translator {
         Context context = task.getContext(); JavaCompiler compiler = JavaCompiler.instance(context); compiler.keepComments = true;
         List<JCCompilationUnit> units = new ArrayList<>(); for (var u : task.parse()) units.add((JCCompilationUnit) u);
         task.enter();
-        World w = new World(context, Overrides.load(overrides)); Emitter e = new Emitter(w); w.accepted.addAll(accepted); w.serialIds = new SerialIds(all, cp);
+        World w = new World(context, Overrides.load(overrides)); Emitter e = new Emitter(w); e.idiomatic = idiomatic; w.accepted.addAll(accepted); w.serialIds = new SerialIds(all, cp);
         // Class.forName may say "not found" only for names that neither the JDK nor this program has
         TreeSet<String> compiled = new TreeSet<>(); for (JCCompilationUnit u : units) for (var d : u.defs) if (d instanceof JCClassDecl c && c.sym != null) named(c, compiled);
         Overrides.Section reflect = w.overrides.natives.get("java.lang.Class"); String known = reflect.text.toString().replace("$CLASSES$", cp.isBlank() ? String.join(" ", compiled) : "*"); reflect.text.setLength(0); reflect.text.append(known);
@@ -118,6 +119,7 @@ public final class Translator {
             files.put((user ? "src/" : lib ? "lib/" : "jdk/") + World.flat(c).replace('.', '/') + ".cs", e.file(c));
         }
         // private members reached across nested classes are only known after emission, so emit twice
+        e.idiomaticCounts.clear();
         for (ClassSymbol c : emitted) if (c.owner.kind == Kinds.Kind.PCK) {
             boolean user = w.isUser(c), lib = !user && w.units.get(c) != null && libraries.contains(w.units.get(c).sourcefile.getName());
             files.put((user ? "src/" : lib ? "lib/" : "jdk/") + World.flat(c).replace('.', '/') + ".cs", e.file(c));
@@ -131,7 +133,13 @@ public final class Translator {
         report.append("\"status\":").append(json(w.errors.isEmpty() ? "translated" : "rejected")).append(",\n\"errors\":").append(strings(w.errors))
             .append(",\n\"traps\":{"); boolean first = true;
         for (var t : w.traps.entrySet()) { report.append(first ? "\n" : ",\n").append(json(t.getKey())).append(":").append(json(t.getValue())); first = false; }
-        report.append("},\n\"files\":").append(strings(files.keySet())).append(",\n\"counts\":{\"user_types\":").append(userTypes).append(",\"user_methods\":").append(um).append(",\"user_lines\":").append(lines1)
+        report.append("}");
+        if (idiomatic) {
+            report.append(",\n\"idiomatic_counts\":{"); boolean f2 = true;
+            for (var ic : e.idiomaticCounts.entrySet()) { report.append(f2 ? "" : ",").append(json(ic.getKey())).append(":").append(ic.getValue()); f2 = false; }
+            report.append("}");
+        }
+        report.append(",\n\"files\":").append(strings(files.keySet())).append(",\n\"counts\":{\"user_types\":").append(userTypes).append(",\"user_methods\":").append(um).append(",\"user_lines\":").append(lines1)
             .append(",\"runtime_types\":").append(jdkTypes).append(",\"runtime_methods\":").append(jm).append(",\"runtime_lines\":").append(lines2).append("},\n\"ms\":{\"scan\":").append((scanned - start) / 1_000_000).append(",\"total\":").append((System.nanoTime() - start) / 1_000_000).append("}\n}\n");
         Files.writeString(dir.resolve("report.json"), report);
         return w.errors.isEmpty() ? 0 : 1;

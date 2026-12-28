@@ -10,7 +10,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from . import JavaCSharpError, _compile_java, build, compare, csc, migrate, toolchain
+from . import JavaCSharpError, _compile_java, build, compare, csc, migrate, run_command, toolchain
 from .generate import batch
 from .suite import run_suite
 
@@ -48,7 +48,7 @@ def in_utf8(files, encoding, directory) -> list[Path]:
     return result
 
 
-def differential(seeds, directory, *, timeout=300) -> dict:
+def differential(seeds, directory, *, tfm="auto", timeout=300) -> dict:
     """Run seeded random programs on the JVM and as C#; list the seeds whose logs differ."""
     seeds, directory = list(seeds), Path(directory)
     home, _, _ = toolchain()
@@ -61,8 +61,9 @@ def differential(seeds, directory, *, timeout=300) -> dict:
     files = [source / n for n in texts]
     path = _compile_java(home, directory, files, (), None, timeout, folder="random-classes")
     java = subprocess.run([str(home / "bin" / "java"), "-Dfile.encoding=UTF-8", "-cp", path, "Batch"], capture_output=True, timeout=timeout)
-    program = build(migrate(files, directory / "csharp", main="Batch", timeout=timeout), timeout=timeout)
-    csharp = subprocess.run([str(program)], capture_output=True, timeout=timeout)
+    migration = migrate(files, directory / "csharp", main="Batch", tfm=tfm, timeout=timeout)
+    program = build(migration, tfm=migration.tfm, timeout=timeout)
+    csharp = subprocess.run(run_command(program), capture_output=True, timeout=timeout)
     left, right = (r.stdout.decode("utf-8", "replace").replace("\r\n", "\n").splitlines() for r in (java, csharp))
     if java.returncode or len(left) != len(seeds):
         raise JavaCSharpError("the random programs did not finish on the JVM", [java.stderr.decode("utf-8", "replace")[-2000:]])
@@ -82,6 +83,7 @@ def main(argv=None) -> int:
     parser.add_argument("--keep", action="append", default=[], metavar="CLASS#MEMBER", help="Java runtime member to translate although only reflection reaches it, such as java.util.Date#<init>()")
     parser.add_argument("--encoding", default="UTF-8", help="text encoding of the Java files, as javac's -encoding (default UTF-8)")
     parser.add_argument("--no-build", action="store_true", help="write C# without compiling it")
+    parser.add_argument("--tfm", choices=("auto", "net8.0", "net10.0", "net48"), default="auto", help="target framework moniker (default auto: highest installed .NET SDK, fallback net48 on Windows)")
     parser.add_argument("--idiomatic", action="store_true", help="apply checked ABI-preserving proved idiomatic C# rewrites to user code")
     parser.add_argument("--idiomatic-bounded", action="store_true", help="also apply bounded idiomatic C# rewrites (#20-#23) to user code")
     parser.add_argument("--compare", action="append", metavar="ARGS", help="run on the JVM and as C# with these space-separated arguments and compare every method call; repeatable")
@@ -94,7 +96,7 @@ def main(argv=None) -> int:
     try:
         if options.random:
             first, _, last = options.random.partition(":")
-            result = differential(range(int(first), int(last)), options.out)
+            result = differential(range(int(first), int(last)), options.out, tfm=options.tfm)
             print(f"{result['matched']} of {result['programs']} random programs behave the same")
             for item in result["different"][:20]:
                 print(f"seed {item['seed']}\n  java   {item['java'][:300]}\n  c#     {item['csharp'][:300]}")
@@ -105,9 +107,9 @@ def main(argv=None) -> int:
         shutil.rmtree(copies, ignore_errors=True)
         sources, libraries, tests = (in_utf8(java_files(paths), options.encoding, copies / name) for name, paths in (("sources", options.sources), ("libraries", options.library), ("tests", options.tests)))
         resources = {f.relative_to(d).as_posix(): f for d in options.resources for f in sorted(d.rglob("*")) if f.is_file() and f.suffix != ".java"}
-        shared = dict(main=options.main, libraries=libraries, classpath=options.classpath, accept=options.accept, keep=options.keep, resources=resources)
+        shared = dict(main=options.main, libraries=libraries, classpath=options.classpath, accept=options.accept, keep=options.keep, resources=resources, tfm=options.tfm)
         if options.tests:
-            result = run_suite(sources, tests, options.out, libraries=libraries, classpath=options.classpath, accept=options.accept, keep=options.keep, resources=resources, java_options=options.java_option)
+            result = run_suite(sources, tests, options.out, libraries=libraries, classpath=options.classpath, accept=options.accept, keep=options.keep, resources=resources, java_options=options.java_option, tfm=options.tfm)
             (options.out / "tests.json").write_text(json.dumps({k: v for k, v in result.items() if k != "migration"}, indent=1, sort_keys=True), encoding="utf-8")
             print(f"{result['same']} of {result['tests']} tests give the same result ({result['passed_on_jvm']} pass on the JVM)")
             for name, item in list(result["different"].items())[:20]:
@@ -117,7 +119,7 @@ def main(argv=None) -> int:
             if not options.main:
                 parser.error("--compare needs --main")
             data = options.stdin.read_bytes() if options.stdin else b""
-            result = compare(sources, options.out, runs=[{"args": a.split(), "stdin": data} for a in options.compare], **shared)
+            result = compare(sources, options.out, runs=[{"args": a.split(), "stdin": data} for a in options.compare], idiomatic=options.idiomatic, idiomatic_bounded=options.idiomatic_bounded, **shared)
             report = result.pop("migration")
             (options.out / "evidence.json").write_text(json.dumps(result, indent=1, sort_keys=True), encoding="utf-8")
             counts = Counter(f["status"] for f in result["functions"].values())
@@ -128,7 +130,7 @@ def main(argv=None) -> int:
             migration = migrate(sources, options.out, idiomatic=options.idiomatic, idiomatic_bounded=options.idiomatic_bounded, **shared)
             report = migration.report
             if not options.no_build and csc():
-                print("built", build(migration, library=not options.main))
+                print("built", build(migration, library=not options.main, tfm=migration.tfm))
         print("migrated {user_types} types, {user_methods} methods; {runtime_types} Java runtime types translated".format(**report["counts"]))
         if report["traps"]:
             print(f"{len(report['traps'])} runtime members were not translated; reaching one stops the program (report.json lists them)")

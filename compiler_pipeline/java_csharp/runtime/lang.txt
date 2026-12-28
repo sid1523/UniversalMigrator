@@ -115,21 +115,55 @@ public static class JavaSystem {
     public static string getenv(string n) => global::System.Environment.GetEnvironmentVariable(JRT.nonNull(n));
     [global::System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = global::System.Runtime.InteropServices.CharSet.Unicode)] static extern int GetTempPathW(int size, global::System.Text.StringBuilder path);
     /// <summary>Windows' own answer, as Java takes it: Path.GetTempPath would spell out a short name such as RUNNER~1.</summary>
-    internal static string temp() { var b = new global::System.Text.StringBuilder(261); GetTempPathW(261, b); return b.ToString(); }
+    internal static string temp() {
+#if !NETFRAMEWORK
+        if (!global::System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(global::System.Runtime.InteropServices.OSPlatform.Windows)) return global::System.IO.Path.GetTempPath();
+#endif
+        var b = new global::System.Text.StringBuilder(261); GetTempPathW(261, b); return b.ToString();
+    }
     static global::System.Collections.Generic.Dictionary<string, string> props;
     /// <summary>What Java sets before main: Java itself as it was when this program was translated, and this machine and run as they are now.</summary>
     static global::System.Collections.Generic.Dictionary<string, string> Props() {
         if (props != null) return props; var r = new global::System.Collections.Generic.Dictionary<string, string>();
         foreach (var x in "$PROPERTIES$".Split('\n')) if (x.Length > 0) r[x.Substring(0, x.IndexOf('='))] = x.Substring(x.IndexOf('=') + 1);
-        string home = global::System.AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'), windows = global::System.Environment.GetFolderPath(global::System.Environment.SpecialFolder.Windows); bool wide = global::System.IntPtr.Size == 8; int page = global::System.Globalization.CultureInfo.CurrentCulture.TextInfo.ANSICodePage;
+        bool isWin =
+#if NETFRAMEWORK
+            true;
+#else
+            global::System.OperatingSystem.IsWindows();
+#endif
+        string home = global::System.AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/'); bool wide = global::System.IntPtr.Size == 8; int page = global::System.Globalization.CultureInfo.CurrentCulture.TextInfo.ANSICodePage;
         r["line.separator"] = global::System.Environment.NewLine; r["file.separator"] = global::System.IO.Path.DirectorySeparatorChar.ToString(); r["path.separator"] = global::System.IO.Path.PathSeparator.ToString();
         r["user.dir"] = global::System.Environment.CurrentDirectory; r["user.name"] = global::System.Environment.UserName; r["user.home"] = global::System.Environment.GetFolderPath(global::System.Environment.SpecialFolder.UserProfile); r["user.language"] = "en"; r["user.country"] = "US"; r["user.script"] = r["user.variant"] = "";
         r["java.io.tmpdir"] = temp(); r["file.encoding"] = "UTF-8"; r["native.encoding"] = r["sun.jnu.encoding"] = page == 65001 ? "UTF-8" : "Cp" + page;
-        r["os.arch"] = wide ? "amd64" : "x86"; r["sun.cpu.isalist"] = wide ? "amd64" : "pentium_pro+mmx pentium_pro pentium+mmx pentium i486 i386 i86"; r["sun.arch.data.model"] = wide ? "64" : "32"; r["sun.cpu.endian"] = "little"; r["sun.os.patch.level"] = "";
-        r["java.home"] = home; r["java.class.path"] = global::System.Reflection.Assembly.GetExecutingAssembly().Location; r["java.library.path"] = home + ";" + windows + "\\Sun\\Java\\bin;" + windows + "\\system32;" + windows + ";" + global::System.Environment.GetEnvironmentVariable("PATH") + ";.";
-        using (var k = global::Microsoft.Win32.RegistryKey.OpenBaseKey(global::Microsoft.Win32.RegistryHive.LocalMachine, wide ? global::Microsoft.Win32.RegistryView.Registry64 : global::Microsoft.Win32.RegistryView.Registry32).OpenSubKey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")) {
-            int build = int.Parse((string)k.GetValue("CurrentBuildNumber")); object major = k.GetValue("CurrentMajorVersionNumber"); if (major == null) { r["os.version"] = (string)k.GetValue("CurrentVersion"); r["os.name"] = r["os.version"] == "6.1" ? "Windows 7" : r["os.version"] == "6.2" ? "Windows 8" : "Windows 8.1"; }
-            else { r["os.version"] = major + "." + k.GetValue("CurrentMinorVersionNumber"); r["os.name"] = (string)k.GetValue("InstallationType") == "Client" ? build >= 22000 ? "Windows 11" : "Windows 10" : build > 26039 ? "Windows Server 2025" : build > 20347 ? "Windows Server 2022" : build > 17676 ? "Windows Server 2019" : "Windows Server 2016"; }
+        r["os.arch"] = wide ? "amd64" : "x86"; r["sun.cpu.isalist"] = isWin ? (wide ? "amd64" : "pentium_pro+mmx pentium_pro pentium+mmx pentium i486 i386 i86") : ""; r["sun.arch.data.model"] = wide ? "64" : "32"; r["sun.cpu.endian"] = global::System.BitConverter.IsLittleEndian ? "little" : "big"; r["sun.os.patch.level"] = "";
+        r["java.home"] = home; r["java.class.path"] = global::System.Reflection.Assembly.GetExecutingAssembly().Location;
+        if (isWin) {
+            string windows = global::System.Environment.GetFolderPath(global::System.Environment.SpecialFolder.Windows);
+            r["java.library.path"] = home + ";" + windows + "\\Sun\\Java\\bin;" + windows + "\\system32;" + windows + ";" + global::System.Environment.GetEnvironmentVariable("PATH") + ";.";
+#if NETFRAMEWORK
+            using (var k = global::Microsoft.Win32.RegistryKey.OpenBaseKey(global::Microsoft.Win32.RegistryHive.LocalMachine, wide ? global::Microsoft.Win32.RegistryView.Registry64 : global::Microsoft.Win32.RegistryView.Registry32).OpenSubKey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")) {
+                int build = int.Parse((string)k.GetValue("CurrentBuildNumber")); object major = k.GetValue("CurrentMajorVersionNumber"); if (major == null) { r["os.version"] = (string)k.GetValue("CurrentVersion"); r["os.name"] = r["os.version"] == "6.1" ? "Windows 7" : r["os.version"] == "6.2" ? "Windows 8" : "Windows 8.1"; }
+                else { r["os.version"] = major + "." + k.GetValue("CurrentMinorVersionNumber"); r["os.name"] = (string)k.GetValue("InstallationType") == "Client" ? build >= 22000 ? "Windows 11" : "Windows 10" : build > 26039 ? "Windows Server 2025" : build > 20347 ? "Windows Server 2022" : build > 17676 ? "Windows Server 2019" : "Windows Server 2016"; }
+            }
+#else
+            if (global::System.OperatingSystem.IsWindows()) {
+                using (var k = global::Microsoft.Win32.RegistryKey.OpenBaseKey(global::Microsoft.Win32.RegistryHive.LocalMachine, wide ? global::Microsoft.Win32.RegistryView.Registry64 : global::Microsoft.Win32.RegistryView.Registry32).OpenSubKey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")) {
+                    int build = int.Parse((string)k.GetValue("CurrentBuildNumber")); object major = k.GetValue("CurrentMajorVersionNumber"); if (major == null) { r["os.version"] = (string)k.GetValue("CurrentVersion"); r["os.name"] = r["os.version"] == "6.1" ? "Windows 7" : r["os.version"] == "6.2" ? "Windows 8" : "Windows 8.1"; }
+                    else { r["os.version"] = major + "." + k.GetValue("CurrentMinorVersionNumber"); r["os.name"] = (string)k.GetValue("InstallationType") == "Client" ? build >= 22000 ? "Windows 11" : "Windows 10" : build > 26039 ? "Windows Server 2025" : build > 20347 ? "Windows Server 2022" : build > 17676 ? "Windows Server 2019" : "Windows Server 2016"; }
+                }
+            }
+#endif
+        } else {
+            r["java.library.path"] = home + ":" + (global::System.Environment.GetEnvironmentVariable("LD_LIBRARY_PATH") ?? "") + ":.";
+            r["os.name"] = global::System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(global::System.Runtime.InteropServices.OSPlatform.OSX) ? "Mac OS X" : "Linux";
+            r["os.version"] = global::System.Environment.OSVersion.Version.ToString();
+            r["os.arch"] = global::System.Runtime.InteropServices.RuntimeInformation.OSArchitecture switch {
+                global::System.Runtime.InteropServices.Architecture.Arm64 => "aarch64",
+                global::System.Runtime.InteropServices.Architecture.Arm => "arm",
+                global::System.Runtime.InteropServices.Architecture.X86 => "x86",
+                _ => "amd64",
+            };
         }
         return props = r;
     }
@@ -1422,7 +1456,7 @@ public class ClassLoader : JavaObject {
     // a file beside the program, so that code may also open it by path
     static string resourcePath(string n) {
         while (JRT.nonNull(n).StartsWith("./")) n = n.Substring(2);
-        string p = System.IO.Path.Combine(System.AppDomain.CurrentDomain.BaseDirectory, "resources", n.Replace('/', '\\')); if (System.IO.File.Exists(p)) return p;
+        string p = System.IO.Path.Combine(System.AppDomain.CurrentDomain.BaseDirectory, "resources", n.Replace('/', System.IO.Path.DirectorySeparatorChar)); if (System.IO.File.Exists(p)) return p;
         foreach (var x in typeof(JRT).Assembly.GetManifestResourceNames()) if (x == n) throw JRT.Trap("ClassLoader.getResource without the resources directory"); return null;
     }
 /*if java.lang.ClassLoader#getResource(java.lang.String)*/    public java.net.URL getResource(string n) { string p = resourcePath(n); return p == null ? null : new java.io.File(p).toURI().toURL(); }

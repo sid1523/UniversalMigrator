@@ -10,7 +10,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 /// <summary>
 /// Compiler-backed C# -> Java 17 translator using Roslyn CSharpCompilation + SemanticModel.
-/// Runs on .NET Framework 4.8 alongside Visual Studio's Roslyn assemblies (no dotnet CLI needed).
+/// Runs on both cross-platform .NET 8/10 and .NET Framework 4.8 alongside Roslyn assemblies.
 /// </summary>
 static class CSharpJavaTranslator
 {
@@ -107,18 +107,40 @@ static class CSharpJavaTranslator
         var parseOpts = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest);
         var trees = sources.Select(s => CSharpSyntaxTree.ParseText(File.ReadAllText(s, Encoding.UTF8), parseOpts, s)).ToArray();
 
+        var refs = new List<MetadataReference>();
+#if NETFRAMEWORK
         var fxDir = Path.GetDirectoryName(typeof(object).Assembly.Location);
-        var refs = new List<MetadataReference>
-        {
-            MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
-            MetadataReference.CreateFromFile(typeof(System.Linq.Enumerable).Assembly.Location),
-            MetadataReference.CreateFromFile(typeof(Uri).Assembly.Location),
-        };
+        refs.Add(MetadataReference.CreateFromFile(typeof(object).Assembly.Location));
+        refs.Add(MetadataReference.CreateFromFile(typeof(System.Linq.Enumerable).Assembly.Location));
+        refs.Add(MetadataReference.CreateFromFile(typeof(Uri).Assembly.Location));
         foreach (var extra in new[] { "System.Numerics.dll", "Microsoft.CSharp.dll", "netstandard.dll" })
         {
             var p = Path.Combine(fxDir, extra);
             if (File.Exists(p)) refs.Add(MetadataReference.CreateFromFile(p));
         }
+#else
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var tpa = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string;
+        if (!string.IsNullOrEmpty(tpa))
+        {
+            foreach (var p in tpa.Split(Path.PathSeparator))
+            {
+                var file = Path.GetFileName(p);
+                if (file.StartsWith("Microsoft.CodeAnalysis", StringComparison.OrdinalIgnoreCase)) continue;
+                if (File.Exists(p) && seen.Add(file)) refs.Add(MetadataReference.CreateFromFile(p));
+            }
+        }
+        else
+        {
+            var fxDir = Path.GetDirectoryName(typeof(object).Assembly.Location);
+            foreach (var p in Directory.GetFiles(fxDir, "*.dll"))
+            {
+                var file = Path.GetFileName(p);
+                if ((file.StartsWith("System.", StringComparison.Ordinal) || file == "netstandard.dll" || file == "Microsoft.CSharp.dll") && seen.Add(file))
+                    refs.Add(MetadataReference.CreateFromFile(p));
+            }
+        }
+#endif
 
         var hasMain = mainArg != null || trees.Any(t =>
             t.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().Any(m => m.Identifier.Text == "Main"));

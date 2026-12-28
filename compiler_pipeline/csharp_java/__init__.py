@@ -1,7 +1,8 @@
 """Compiler-backed C# -> Java 17 migration route using Roslyn SemanticModel.
 
-Compiles and executes the Roslyn translator directly via Visual Studio's
-``csc.exe`` + ``Microsoft.CodeAnalysis.CSharp.dll`` — no ``dotnet`` CLI needed.
+Compiles and executes the Roslyn translator via cross-platform ``dotnet`` SDK
+(``Roslyn/bincore/csc.dll`` on Linux, macOS, and Windows) or Visual Studio's
+``csc.exe`` targeting .NET Framework 4.8 on Windows.
 """
 from __future__ import annotations
 
@@ -26,7 +27,12 @@ from compiler_pipeline.routes.javac_toolchain import (
     route_cache_root,
     run_java,
 )
-from compiler_pipeline.routes.roslyn_toolchain import compile_roslyn_exe
+from compiler_pipeline.routes.roslyn_toolchain import (
+    compile_roslyn_tool,
+    dotnet_reference_dlls,
+    find_dotnet_roslyn,
+    write_runtimeconfig,
+)
 
 HERE = Path(__file__).resolve().parent
 TRANSLATOR_CS = HERE / "CSharpJavaTranslator.cs"
@@ -35,13 +41,13 @@ SCHEMA = "csharp-java-v1"
 FRONTEND = "Roslyn CSharpCompilation + SemanticModel"
 
 
-def _roslyn_toolchain() -> tuple[str, Path, Path]:
-    """Return ``(csc_exe, roslyn_dir, cached_translator_exe)``."""
-    return compile_roslyn_exe(
+def _roslyn_toolchain() -> tuple[list[str], Path, list[str], str]:
+    """Return ``(compile_prefix, roslyn_dir, run_prefix, tfm)``."""
+    return compile_roslyn_tool(
         TRANSLATOR_CS,
         route_cache_root("csharp-java"),
         exe_name="CSharpJavaTranslator.exe",
-        cache_tag="umig-csj-v2",
+        cache_tag="umig-csj-v3",
     )
 
 
@@ -61,13 +67,26 @@ def _compile_java_outputs(jdk_home: Path, java_dir: Path, java_files: list[str],
     return classes
 
 
-def _compile_csharp_baseline(csc_exe: str, cs_files: list[Path], out_dir: Path, timeout: int) -> Path:
+def _compile_csharp_baseline(compile_prefix: list[str], tfm: str, cs_files: list[Path], out_dir: Path, timeout: int) -> list[str]:
+    if tfm != "net48":
+        dn = find_dotnet_roslyn(preferred_tfm=tfm)
+        if dn is None:
+            raise RouteError(f"no .NET SDK supporting {tfm} found for baseline compilation")
+        dotnet_exe, roslyn_dir, resolved_tfm, ref_dir = dn
+        dll = out_dir / "original.dll"
+        refs = [f"-r:{r}" for r in dotnet_reference_dlls(ref_dir)]
+        cmd = [dotnet_exe, str(roslyn_dir / "csc.dll"), "-nologo", "-langversion:latest", "-target:exe", *refs, f"-out:{dll}", *map(str, cs_files)]
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        if done.returncode:
+            raise RouteError("csc compilation of original C# failed", [(done.stderr or done.stdout)[-4000:]])
+        write_runtimeconfig(dll.with_suffix(".runtimeconfig.json"), resolved_tfm)
+        return [dotnet_exe, str(dll)]
     exe = out_dir / "original.exe"
-    cmd = [csc_exe, "-nologo", "-langversion:latest", "-platform:x64", "-r:System.Numerics.dll", f"-out:{exe}", *map(str, cs_files)]
+    cmd = [*compile_prefix, "-nologo", "-langversion:latest", "-platform:x64", "-r:System.Numerics.dll", f"-out:{exe}", *map(str, cs_files)]
     done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
     if done.returncode:
         raise RouteError("csc compilation of original C# failed", [(done.stderr or done.stdout)[-4000:]])
-    return exe
+    return [str(exe)]
 
 
 def migrate(
@@ -92,7 +111,7 @@ def migrate(
     if not src_files:
         raise RouteError("no C# source files found")
 
-    csc_exe, roslyn_dir, translator_exe = _roslyn_toolchain()
+    compile_prefix, roslyn_dir, run_prefix, tfm = _roslyn_toolchain()
     jdk_home, _ = find_jdk17() if (build or compare_runs) else (None, "")
 
     with TemporaryDirectory(prefix="umig-csj-") as tmp:
@@ -110,7 +129,7 @@ def migrate(
         env = os.environ.copy()
         env["UMIG_ROSLYN_DIR"] = str(roslyn_dir)
         proc = subprocess.run(
-            [str(translator_exe), str(cfg)],
+            [*run_prefix, str(cfg)],
             env=env,
             capture_output=True,
             text=True,
@@ -135,10 +154,10 @@ def migrate(
                 entry_class = raw.get("entry_class")
                 if not entry_class:
                     raise RouteError("--compare requires a C# entry point (Main)")
-                cs_exe = _compile_csharp_baseline(csc_exe, src_files, work, timeout)
+                cs_cmd = _compile_csharp_baseline(compile_prefix, tfm, src_files, work, timeout)
                 comparison = compare_all(
                     compare_runs,
-                    lambda args, stdin: subprocess.run([str(cs_exe), *args], input=stdin, capture_output=True, timeout=timeout, check=False),
+                    lambda args, stdin: subprocess.run([*cs_cmd, *args], input=stdin, capture_output=True, timeout=timeout, check=False),
                     lambda args, stdin: run_java(jdk_home, classes, entry_class, args, stdin=stdin, timeout=timeout),
                     label="C# and Java",
                 )

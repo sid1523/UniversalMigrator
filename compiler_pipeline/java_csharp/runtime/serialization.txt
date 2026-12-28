@@ -196,7 +196,12 @@ public static class JRT_Serialization {
         if (maker == "-") throw new java.io.InvalidClassException(name, "no valid constructor");
         if (maker == "?" || t.IsAbstract) throw JRT.Trap("reading " + name + " from an object stream");
         System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(t.TypeHandle);
-        object made = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t); if (maker == "") return made;
+#if NETFRAMEWORK
+        object made = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
+#else
+        object made = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(t);
+#endif
+        if (maker == "") return made;
         var from = t; while (JRT.javaName(from) != maker) from = from.BaseType;
         var ctor = from.GetConstructor(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic, null, System.Type.EmptyTypes, null) ?? throw JRT.Trap("the constructor of " + maker + " called by an object stream");
         try { ctor.Invoke(made, null); } catch (System.Reflection.TargetInvocationException e) { System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(JRT_Exceptions.Map(e.InnerException)).Throw(); }

@@ -51,6 +51,9 @@ public static class JRT_Dates {
     [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] static extern int GetGeoInfoW(int id, int what, System.Text.StringBuilder text, int size, ushort language);
     /// <summary>The Java name of the time zone Windows is set to, from the JDK's own mapping.</summary>
     public static string SystemZone() {
+#if !NETFRAMEWORK
+        if (!System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows)) return System.TimeZoneInfo.Local.Id;
+#endif
         string windows = System.TimeZoneInfo.Local.Id, world = null; var region = new System.Text.StringBuilder(8); GetGeoInfoW(GetUserGeoID(16), 4, region, 8, 0);
         foreach (string l in System.Text.Encoding.ASCII.GetString(file("tzmappings")).Split('\n')) {
             var f = l.Trim().Split(':'); if (f.Length < 3 || f[0] != windows) continue; if (f[1] == region.ToString()) return f[2]; if (f[1] == "001") world = f[2];

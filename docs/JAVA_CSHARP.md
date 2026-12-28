@@ -18,7 +18,14 @@ umig java-csharp src/main/java --main com.example.App --out out --compare "first
 umig java-csharp src/main/java --tests src/test/java --resources src/main/resources --out out
 ```
 
-Needs Windows, JDK 17 with `lib/src.zip`, and a Roslyn `csc` (Visual Studio or its build tools; set `UMIG_CSC` to choose one). The generated code targets .NET Framework 4.8.
+Needs JDK 17 with `lib/src.zip` and either a cross-platform .NET 8/10 SDK (`dotnet`, override with `UMIG_DOTNET`) or, on Windows, a Roslyn `csc.exe` (Visual Studio or its build tools; override with `UMIG_CSC`). By default `--tfm auto` targets the highest installed `.NET` SDK (`net10.0` or `net8.0`) and falls back cleanly to `net48` when only Windows Framework/VS `csc.exe` is present.
+
+```sh
+# target a specific framework
+umig java-csharp src/main/java --main com.example.App --out out --tfm net8.0
+umig java-csharp src/main/java --main com.example.App --out out --tfm net10.0
+umig java-csharp src/main/java --main com.example.App --out out --tfm net48
+```
 
 Use a dedicated output directory. These commands replace generated subdirectories.
 `--compare` and `--tests` run code directly on the host and require trusted inputs.
@@ -33,8 +40,9 @@ files with relative, slash-separated names.
 | `--accept CLASS#MEMBER` | a Java runtime member you agree to lose; reaching it stops the program |
 | `--keep CLASS#MEMBER` | a Java runtime member to translate although only reflection reaches it, such as `java.util.Date#<init>()` |
 | `--encoding NAME` | encoding of the Java files, as for `javac` |
-| `--idiomatic` | apply 7 checked ABI-preserving `proved` rewrites (`#6`, `#8`, `#10`, `#11`, `#13`, `#14`, `#15`) to generated user C# |
-| `--idiomatic-bounded` | also apply 4 opt-in `bounded` rewrites (`#20`–`#23`) for literal string/format calls |
+| `--tfm TFM` | target framework: `auto` (default: highest installed `.NET` SDK, else `net48` on Windows), `net8.0`, `net10.0`, or `net48` |
+| `--idiomatic` | apply 7 checked ABI-preserving `proved` rewrites: `#8`, `#11`, `#13`, `#14`, `#15` in `Emitter.java` AST emission, plus `#6` and `#10` in post-emission `idiomatic.py` |
+| `--idiomatic-bounded` | also apply opt-in literal-only `bounded` rewrites (`#12`, `#20`–`#25`) to generated user C# |
 | `--compare ARGS` | writes `evidence.json` with a level for every method |
 | `--tests DIR` | writes `tests.json` with both results for every test |
 | `--java-option OPTION` | an option for the JVM that runs the tests, such as the `--add-opens` of the library's own build |

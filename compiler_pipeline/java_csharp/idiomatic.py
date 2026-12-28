@@ -1,23 +1,24 @@
-"""Checked ABI-preserving ``proved`` idiomatic C# rewrites for ``umig java-csharp``.
+"""Post-emission idiomatic C# rewrites for ``umig java-csharp``.
 
-Implements strictly semantics-preserving rewrites specified in
-``docs/design/IDIOMATIC_CSHARP.md``:
-- ``#6``  indexed array loop ``for (int i = 0; i < arr.Length; i++) { T x = arr[i]; ... }`` -> ``foreach (T x in arr)``
-- ``#8``  ``if (x is T) { T s = (T)x; ... }`` -> ``if (x is T s) { ... }``
-- ``#10`` constant-returning ``switch`` with explicit ``default:`` -> ``switch`` expression
-- ``#11`` redundant ``Box.valueOf(literal).<prim>Value()`` elimination
-- ``#13`` pure local null-ternary ``x == null ? def : x`` -> ``(x ?? (def))``
-- ``#14`` redundant identical double cast ``(T)(T)expr`` -> ``(T)expr``
-- ``#15`` redundant ``if (cond) return true; else return false;`` (and fall-through) -> ``return cond;``
+Proved expression/statement rewrites whose soundness depends on exact ``javac``
+types, purity, and scope now run directly in ``Emitter.java`` when
+``--idiomatic`` is enabled:
+- ``#8``  ``pattern_match_is_cast`` (``if (x is T s) { ... }``)
+- ``#11`` ``redundant_boxing_unboxing`` (``Box.valueOf(prim).<prim>Value()``)
+- ``#13`` ``null_coalescing_ternary`` (``(x ?? (def))``)
+- ``#14`` ``redundant_double_cast`` (``(T)(T)expr`` -> ``(T)expr``)
+- ``#15`` ``redundant_boolean_return`` (``return cond;`` / ``return !(cond);``)
 
-Optional ``bounded`` rewrites (enabled only with ``include_bounded=True`` / ``--idiomatic-bounded``):
-- ``#12`` ``new StringBuilder().append("a").append("b")...toString()`` (2+ literal args) -> ``string.Concat("a", "b", ...)``
+This module keeps only the remaining structural ``proved`` rewrites (``#6``
+indexed array ``foreach``, ``#10`` constant-returning ``switch`` expression)
+and the opt-in literal-only ``bounded`` rewrites (``--idiomatic-bounded``):
+- ``#12`` ``new StringBuilder().append("a").append("b")...toString()`` -> ``string.Concat(...)``
 - ``#20`` ``JavaString.{indexOf,startsWith,endsWith}(s, "lit")`` -> ``Ordinal`` .NET calls
 - ``#21`` ``JavaString.replace(s, "nonempty", "rep")`` -> ``s.Replace("nonempty", "rep")``
 - ``#22`` ``JavaString.join("sep", new string[] { "a", ... })`` -> ``string.Join(...)``
 - ``#23`` ``JavaString.format(Locale.ROOT, "%0Nd", <nonneg_int>)`` -> ``(<lit>).ToString("DN", CultureInfo.InvariantCulture)``
-- ``#24`` ``JavaMath.{abs,ceil,floor,sqrt}(<safe_literal>)`` -> ``System.Math.*`` (guarded against ``int.MinValue``, ``long.MinValue``, ``ceil(-0.x)``)
-- ``#25`` ``JavaString.{compareTo,equalsIgnoreCase}(s, "lit")`` -> ``Ordinal`` / ASCII-guarded ``OrdinalIgnoreCase`` (informed by ``NightOwl888/J2N``, Apache-2.0)
+- ``#24`` ``JavaMath.{abs,ceil,floor,sqrt}(<safe_literal>)`` -> ``System.Math.*``
+- ``#25`` ``JavaString.{compareTo,equalsIgnoreCase}(s, "lit")`` -> ``Ordinal`` / ASCII-guarded ``OrdinalIgnoreCase``
 
 Every rewrite skips string literals, character literals, and comments.
 """
@@ -26,38 +27,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-_BOX_PAIRS = {
-    "Integer": "int",
-    "Long": "long",
-    "Double": "double",
-    "Float": "float",
-    "Short": "short",
-    "Byte": "byte",
-    "Character": "char",
-    "Boolean": "boolean",
-}
-_LITERALS = {
-    "Integer": re.compile(r"[0-9]+"),
-    "Long": re.compile(r"[0-9]+L"),
-    "Double": re.compile(r"[0-9]+\.[0-9]+(?:[eE][+-]?[0-9]+)?[dD]?"),
-    "Float": re.compile(r"[0-9]+(?:\.[0-9]+)?[fF]"),
-    "Boolean": re.compile(r"true|false"),
-    "Character": re.compile(r"'[^'\\]'"),
-    "Short": re.compile(r"\(short\)\s*-?[0-9]+"),
-    "Byte": re.compile(r"\(sbyte\)\s*-?[0-9]+"),
-}
 _TYPE_PAT = r"(?:global::)?[A-Za-z_][A-Za-z_0-9.]*"
 _IDENT_PAT = r"[A-Za-z_][A-Za-z_0-9]*"
 
-_IS_CAST_RE = re.compile(
-    rf"\bif\s*\(\s*({_IDENT_PAT})\s+is\s+({_TYPE_PAT})\s*\)\s*\{{\s*\2\s+({_IDENT_PAT})\s*=\s*\(\s*\2\s*\)\s*\1\s*;"
-)
-_BOOL_RET_RE = re.compile(
-    r"\bif\s*\(([^;{}]+?)\)\s*(?:\{\s*return\s+(true|false)\s*;\s*\}|return\s+(true|false)\s*;)\s*else\s*(?:\{\s*return\s+(true|false)\s*;\s*\}|return\s+(true|false)\s*;)"
-)
-_BOOL_RET_FALLTHROUGH_RE = re.compile(
-    r"\bif\s*\(([^;{}]+?)\)\s*(?:\{\s*return\s+(true|false)\s*;\s*\}|return\s+(true|false)\s*;)\s*return\s+(true|false)\s*;"
-)
 _FOR_ARRAY_HEAD_RE = re.compile(
     rf"\bfor\s*\(\s*int\s+({_IDENT_PAT})\s*=\s*0\s*;\s*\1\s*<\s*({_IDENT_PAT})\.Length\s*;\s*(?:\1\+\+|\+\+\1|\1\s*\+=\s*1)\s*\)\s*\{{"
 )
@@ -66,22 +38,7 @@ _SWITCH_ARM_RE = re.compile(
     r"^(?:case\s+([^:;{}]+?)|default)\s*:\s*return\s+([^;{}]+?)\s*;\s*$"
 )
 _CONST_CASE_RE = re.compile(r"^(?:-?[0-9]+[lLfFdD]?|'(?:\\.|[^'\\])'|__umig_lit_\d+__|true|false|null)$")
-# The ternary must be a whole expression: ``s + x == null ? d : x`` and
-# ``x == null ? d : x + y`` bind differently and are left alone.
-_EXPR_START = r"((?:(?<![=!<>])=|=>|\(|,|\breturn\b)\s*)"
-_NULL_TERN_EQ_RE = re.compile(
-    rf"{_EXPR_START}({_IDENT_PAT})\s*==\s*null\s*\?\s*([^;?:,(){{}}]+?)\s*:\s*\2(?=\s*[;),])"
-)
-_NULL_TERN_NE_RE = re.compile(
-    rf"{_EXPR_START}({_IDENT_PAT})\s*!=\s*null\s*\?\s*\2\s*:\s*([^;?:,(){{}}]+?)(?=\s*[;),])"
-)
-_VALUE_OF_START_RE = re.compile(
-    r"(?:(?:global::)?java\.lang\.|global::)?(Integer|Long|Double|Float|Short|Byte|Character|Boolean)\.valueOf\("
-)
 
-_DOUBLE_CAST_RE = re.compile(
-    rf"\(\s*({_TYPE_PAT})\s*\)\s*\(\s*\1\s*\)(?=\s*(?:\(|[A-Za-z_0-9'\"]))"
-)
 _LIT_TOKEN_RE = re.compile(r"__umig_lit[x]*_\d+__")
 _STR_ORDINAL_RE = re.compile(
     rf"\b(?:(?:global::)?java\.lang\.)?JavaString\.(indexOf|startsWith|endsWith)\s*\(\s*({_IDENT_PAT})\s*,\s*({_LIT_TOKEN_RE.pattern})\s*\)"
@@ -116,7 +73,27 @@ _MATH_FLOAT_LIT_RE = re.compile(
 )
 _MATH_DOTNET_MAP = {"ceil": "Ceiling", "floor": "Floor", "sqrt": "Sqrt"}
 
-REWRITE_LEVELS = {
+AST_REWRITES: tuple[str, ...] = (
+    "pattern_match_is_cast",
+    "redundant_boxing_unboxing",
+    "null_coalescing_ternary",
+    "redundant_double_cast",
+    "redundant_boolean_return",
+)
+
+TEXT_REWRITE_LEVELS: dict[str, str] = {
+    "indexed_array_foreach": "proved",
+    "constant_switch_expression": "proved",
+    "local_stringbuilder_concat": "bounded",
+    "ordinal_string_calls": "bounded",
+    "nonempty_string_replace": "bounded",
+    "nonnull_string_join": "bounded",
+    "nonneg_zero_pad_format": "bounded",
+    "safe_math_calls": "bounded",
+    "j2n_ordinal_string_compare": "bounded",
+}
+
+REWRITE_LEVELS: dict[str, str] = {
     "indexed_array_foreach": "proved",
     "pattern_match_is_cast": "proved",
     "constant_switch_expression": "proved",
@@ -205,52 +182,6 @@ def _balanced_parens(text: str, open_idx: int) -> int:
             if depth == 0:
                 return i + 1
     return -1
-
-
-def _has_else(text: str, open_idx: int) -> bool:
-    """Whether the block at ``open_idx`` has an ``else`` (or its end is not visible).
-
-    C# keeps a pattern variable in scope there, where the name may be declared again.
-    """
-    depth = 0
-    for i in range(open_idx, len(text)):
-        if text[i] == "{":
-            depth += 1
-        elif text[i] == "}":
-            depth -= 1
-            if depth == 0:
-                return re.match(r"\s*else\b", text[i + 1:i + 80]) is not None
-    return True
-
-
-def _strip_boxing(chunk: str, literals: dict[str, str] | None = None) -> tuple[str, int]:
-    count = 0
-    out: list[str] = []
-    pos = 0
-    while True:
-        m = _VALUE_OF_START_RE.search(chunk, pos)
-        if not m:
-            out.append(chunk[pos:])
-            break
-        box = m.group(1)
-        prim = _BOX_PAIRS[box]
-        open_idx = m.end() - 1
-        close_idx = _balanced_parens(chunk, open_idx)
-        suffix = f".{prim}Value()"
-        if close_idx > 0 and chunk.startswith(suffix, close_idx):
-            inner = chunk[open_idx + 1:close_idx - 1].strip()
-            resolved = literals.get(inner, inner) if literals else inner
-            # Only a literal of exactly the primitive type: ``valueOf(text)`` parses, and
-            # ``Long.valueOf(i)`` widens, so removing either changes the program.
-            if _LITERALS.get(box) and _LITERALS[box].fullmatch(resolved):
-                out.append(chunk[pos:m.start()])
-                out.append(f"({inner})")
-                pos = close_idx + len(suffix)
-                count += 1
-                continue
-        out.append(chunk[pos:m.end()])
-        pos = m.end()
-    return "".join(out), count
 
 
 def _balanced_braces(text: str, open_idx: int) -> int:
@@ -349,7 +280,6 @@ def _rewrite_switch_expressions(chunk: str) -> tuple[str, int]:
             pos = m.end()
             continue
         body = chunk[ws + 1:brace_close - 1]
-        # Split into top-level arms starting with `case ` or `default`.
         raw_arms = [a.strip() for a in re.split(r"(?=\b(?:case\s+|default\s*:))", body) if a.strip()]
         arms: list[tuple[str | None, str]] = []
         seen_labels: set[str] = set()
@@ -405,8 +335,7 @@ def _is_nonempty_str_literal(token: str, literals: dict[str, str] | None) -> boo
 def _is_str_literal(token: str, literals: dict[str, str] | None) -> bool:
     if not literals or token not in literals:
         return False
-    raw = literals[token]
-    return raw.startswith(('"', '@"'))
+    return literals[token].startswith(('"', '@"'))
 
 
 def _rewrite_bounded_chunk(
@@ -538,31 +467,6 @@ def _rewrite_code_chunk(
     *,
     include_bounded: bool = False,
 ) -> str:
-    # 11. Redundant boxing/unboxing round-trip
-    chunk, n = _strip_boxing(chunk, literals)
-    counts["redundant_boxing_unboxing"] += n
-
-    # 14. Redundant identical consecutive cast: (T)(T)expr -> (T)expr
-    def repl_dcast(m: re.Match[str]) -> str:
-        counts["redundant_double_cast"] += 1
-        return f"({m.group(1)})"
-
-    while True:
-        updated = _DOUBLE_CAST_RE.sub(repl_dcast, chunk)
-        if updated == chunk:
-            break
-        chunk = updated
-
-    # 8. if (x is T) { T s = (T)x; -> if (x is T s) {
-    def repl_is(m: re.Match[str]) -> str:
-        ident, ty, var = m.groups()
-        if ident == var or _has_else(chunk, chunk.index("{", m.start())):
-            return m.group(0)
-        counts["pattern_match_is_cast"] += 1
-        return f"if ({ident} is {ty} {var}) {{"
-
-    chunk = _IS_CAST_RE.sub(repl_is, chunk)
-
     # 6. for (int i = 0; i < arr.Length; i++) { T x = arr[i]; ... } -> foreach (T x in arr) { ... }
     chunk, n = _rewrite_indexed_foreach(chunk)
     counts["indexed_array_foreach"] += n
@@ -571,71 +475,27 @@ def _rewrite_code_chunk(
     chunk, n = _rewrite_switch_expressions(chunk)
     counts["constant_switch_expression"] += n
 
-    # 15. if (cond) { return true; } else { return false; } -> return cond;
-    def repl_bool(m: re.Match[str]) -> str:
-        cond = m.group(1)
-        first = m.group(2) or m.group(3)
-        second = m.group(4) or m.group(5)
-        if first == second or not _balanced_cond(cond):
-            return m.group(0)
-        counts["redundant_boolean_return"] += 1
-        expr = cond.strip()
-        return f"return {expr};" if first == "true" else f"return !({expr});"
-
-    def repl_bool_fallthrough(m: re.Match[str]) -> str:
-        cond = m.group(1)
-        first = m.group(2) or m.group(3)
-        second = m.group(4)
-        if first == second or not _balanced_cond(cond):
-            return m.group(0)
-        counts["redundant_boolean_return"] += 1
-        expr = cond.strip()
-        return f"return {expr};" if first == "true" else f"return !({expr});"
-
-    chunk = _BOOL_RET_RE.sub(repl_bool, chunk)
-    chunk = _BOOL_RET_FALLTHROUGH_RE.sub(repl_bool_fallthrough, chunk)
-
-    # 13. x == null ? def : x  and  x != null ? x : def  ->  (x ?? (def))
-    def repl_eq(m: re.Match[str]) -> str:
-        lead, ident, fallback = m.groups()
-        counts["null_coalescing_ternary"] += 1
-        return f"{lead}({ident} ?? ({fallback.strip()}))"
-
-    def repl_ne(m: re.Match[str]) -> str:
-        lead, ident, fallback = m.groups()
-        counts["null_coalescing_ternary"] += 1
-        return f"{lead}({ident} ?? ({fallback.strip()}))"
-
-    chunk = _NULL_TERN_EQ_RE.sub(repl_eq, chunk)
-    chunk = _NULL_TERN_NE_RE.sub(repl_ne, chunk)
-
     if include_bounded:
         chunk = _rewrite_bounded_chunk(chunk, counts, literals)
     return chunk
 
 
 def apply_rewrites(source: str, *, include_bounded: bool = False) -> tuple[str, dict[str, int]]:
-    """Apply ``proved`` (and optionally ``bounded``) ABI-preserving rewrites to one C# source string."""
-    counts = {name: 0 for name in REWRITE_LEVELS}
+    """Apply remaining text-level ``proved`` (and optionally ``bounded``) rewrites."""
+    counts = {name: 0 for name in TEXT_REWRITE_LEVELS}
     prefix = "__umig_lit_"
     while prefix in source:
         prefix += "x"
     literals: dict[str, str] = {}
     masked_parts: list[str] = []
-    # Split on comments only at the outer boundary, and mask string/char literals
-    # inside code spans so patterns like ``x == null ? "none" : x`` stay intact
-    # while never modifying literal contents or comments.
     for is_code, chunk in _code_segments(source):
-        if is_code:
-            masked_parts.append(chunk)
-        elif chunk.startswith(("//", "/*")):
+        if is_code or chunk.startswith(("//", "/*")):
             masked_parts.append(chunk)
         else:
             token = f"{prefix}{len(literals)}__"
             literals[token] = chunk
             masked_parts.append(token)
 
-    # Re-group contiguous non-comment text so string placeholders participate in code patterns.
     out_parts: list[str] = []
     buf: list[str] = []
     for part in masked_parts:
@@ -657,7 +517,7 @@ def apply_rewrites(source: str, *, include_bounded: bool = False) -> tuple[str, 
 
 def rewrite_files(root: Path, relative_files: list[str], *, include_bounded: bool = False) -> dict[str, object]:
     """Rewrite generated user C# files under ``root`` and return an honest summary."""
-    totals = {name: 0 for name in REWRITE_LEVELS}
+    totals = {name: 0 for name in TEXT_REWRITE_LEVELS}
     files_changed = 0
     for rel in relative_files:
         if not rel.startswith("src/"):
@@ -677,8 +537,30 @@ def rewrite_files(root: Path, relative_files: list[str], *, include_bounded: boo
         "include_bounded": include_bounded,
         "files_changed": files_changed,
         "rewrites": {
-            name: {"count": totals[name], "level": level}
-            for name, level in REWRITE_LEVELS.items()
+            name: {"count": totals[name], "level": level, "source": "text"}
+            for name, level in TEXT_REWRITE_LEVELS.items()
         },
         "total_rewrites": sum(totals.values()),
+    }
+
+
+def merge_ast_counts(text_summary: dict[str, object], ast_counts: dict[str, int]) -> dict[str, object]:
+    """Merge AST-level counts from ``Emitter.java`` with post-emission text counts."""
+    raw_rewrites = dict(text_summary["rewrites"])
+    merged: dict[str, dict[str, object]] = {}
+    for name, level in REWRITE_LEVELS.items():
+        if name in AST_REWRITES:
+            merged[name] = {
+                "count": int(ast_counts.get(name, 0)),
+                "level": level,
+                "source": "ast",
+            }
+        else:
+            merged[name] = dict(raw_rewrites[name])
+    return {
+        "enabled": True,
+        "include_bounded": bool(text_summary["include_bounded"]),
+        "files_changed": int(text_summary["files_changed"]),
+        "rewrites": merged,
+        "total_rewrites": sum(int(item["count"]) for item in merged.values()),
     }

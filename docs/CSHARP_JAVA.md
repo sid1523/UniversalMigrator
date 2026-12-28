@@ -1,6 +1,6 @@
 # C# to Java (`umig csharp-java`)
 
-`umig csharp-java` is a compiler-backed migration route from C# to Java 17 driven by Roslyn (`CSharpCompilation` + `SemanticModel`) compiled and executed via Visual Studio's `csc.exe` and bundled `Microsoft.CodeAnalysis.CSharp.dll` (no `dotnet` CLI required).
+`umig csharp-java` is a compiler-backed migration route from C# to Java 17 driven by Roslyn (`CSharpCompilation` + `SemanticModel`), supporting both cross-platform .NET 8/10 SDKs (`dotnet` + `Roslyn/bincore/csc.dll`) and Visual Studio's `csc.exe` targeting .NET Framework 4.8 on Windows.
 
 ## Use it
 
@@ -16,7 +16,7 @@ umig csharp-java src/ --out out --no-build
 ```
 
 Requirements:
-- Windows with Visual Studio Build Tools (`csc.exe` alongside `Microsoft.CodeAnalysis.dll` and `Microsoft.CodeAnalysis.CSharp.dll`; override with `UMIG_CSC`).
+- Either a cross-platform .NET 8/10 SDK (`dotnet` with `Roslyn/bincore/csc.dll` and `Microsoft.CodeAnalysis.CSharp.dll`; override host with `UMIG_DOTNET`) or, on Windows, Visual Studio Build Tools (`csc.exe` alongside `Microsoft.CodeAnalysis.dll` and `Microsoft.CodeAnalysis.CSharp.dll`; override with `UMIG_CSC`).
 - JDK 17+ (`javac` on `PATH`; `umig` resolves `<jdk_home>/bin/java` directly).
 
 `--compare` executes both the original C# binary and generated Java directly on the host and requires `--trusted`. Output directories must be new and empty.
