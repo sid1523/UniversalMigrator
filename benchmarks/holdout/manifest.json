@@ -1,0 +1,19 @@
+{
+  "schema": "umig-holdout-manifest-v1",
+  "cases": {
+    "javascript/url_query_parser.mjs": [
+      {
+        "label": "default",
+        "args": []
+      },
+      {
+        "label": "empty",
+        "args": ["?"]
+      },
+      {
+        "label": "unicode_and_dup",
+        "args": ["?k=1&k=2&city=S%C3%A3o+Paulo&flag"]
+      }
+    ]
+  }
+}

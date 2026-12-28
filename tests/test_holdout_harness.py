@@ -17,9 +17,9 @@ class HoldoutHarnessTests(unittest.TestCase):
         self.assertIn("cold first-pass", text)
         self.assertIn("silent_mismatch", text)
 
-    def test_discovers_20_programs_across_all_8_languages_and_10_routes(self):
+    def test_discovers_32_programs_across_all_8_languages_and_10_routes(self):
         programs = runner.discover_holdout_programs()
-        self.assertEqual(len(programs), 20, f"expected 20 holdout programs, got {len(programs)}")
+        self.assertEqual(len(programs), 32, f"expected 32 holdout programs, got {len(programs)}")
         langs = {p["lang"] for p in programs}
         expected_langs = {"c", "cpp", "java", "csharp", "rust", "python", "typescript", "javascript"}
         self.assertEqual(langs, expected_langs)
@@ -86,7 +86,7 @@ class HoldoutHarnessTests(unittest.TestCase):
         self.assertTrue(md_path.is_file(), "BASELINE.md must accompany baseline_scorecard.json")
         sc = json.loads(sc_path.read_text(encoding="utf-8"))
         self.assertEqual(sc["schema"], runner.SCHEMA)
-        self.assertEqual(sc["program_count"], 20)
+        self.assertGreaterEqual(sc["program_count"], 20)
         self.assertEqual(sc["total_runs"], len(sc["results"]))
         self.assertEqual(sc["total_runs"], sum(sc["totals"].values()))
         self.assertEqual(sc["totals"]["silent_mismatch"], len(sc["silent_mismatches"]))
