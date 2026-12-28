@@ -159,6 +159,136 @@ class OracleFuzzingTests(unittest.TestCase):
             rc, _, err = oracle.observe_program(oracle_data.render(prog), "python", timeout=10)
             self.assertEqual(rc, 0, f"seed {seed} failed: {err}")
 
+    def test_adversarial_generator_injects_boundaries_and_is_deterministic(self):
+        a1 = oracle.generate_program(17, "rust", complexity=3, adversarial=True)
+        a2 = oracle.generate_program(17, "rust", complexity=3, adversarial=True)
+        safe = oracle.generate_program(17, "rust", complexity=3, adversarial=False)
+        self.assertEqual(oracle.render_program(a1, "rust"), oracle.render_program(a2, "rust"))
+        self.assertNotEqual(oracle.render_program(a1, "rust"), oracle.render_program(safe, "rust"))
+
+        saw_boundary_int = False
+        saw_wide_shift = False
+        for seed in range(40):
+            rendered = oracle.render_program(
+                oracle.generate_program(seed, "java", complexity=3, adversarial=True),
+                "java",
+            )
+            if any(tok in rendered for tok in ("Long.MIN_VALUE", "Long.MAX_VALUE", "2147483647", "-2147483648")):
+                saw_boundary_int = True
+            if any(tok in rendered for tok in ("<< 31", "<< 32", ">> 63", "<< 63", ">> 32")):
+                saw_wide_shift = True
+            if saw_boundary_int and saw_wide_shift:
+                break
+        self.assertTrue(saw_boundary_int, "expected adversarial generator to inject i32/i64 boundary integers")
+        self.assertTrue(saw_wide_shift, "expected adversarial generator to inject shift-by-width operators")
+
+    def test_adversarial_data_generator_injects_unicode_and_duplicate_keys(self):
+        from compiler_pipeline import oracle_data
+
+        saw_unicode = False
+        saw_dup_map = False
+        saw_boundary_int = False
+        for seed in range(60):
+            prog = oracle_data.generate(seed, "python", size=6, adversarial=True)
+            text = oracle_data.render(prog)
+            if any(ch in text for ch in ("ß", "é", "²", "\\u00a0", "😀", "\\0")):
+                saw_unicode = True
+            if "table[" in text and "] = 1" in text and "] = 2" in text:
+                saw_dup_map = True
+            if any(str(v) in text for v in ("9223372036854775807", "-9223372036854775808", "2147483647")):
+                saw_boundary_int = True
+            if saw_unicode and saw_dup_map and saw_boundary_int:
+                break
+        self.assertTrue(saw_unicode, "expected non-ASCII / embedded NUL strings in adversarial data mode")
+        self.assertTrue(saw_dup_map, "expected explicit duplicate map key overwrites in adversarial data mode")
+        self.assertTrue(saw_boundary_int, "expected boundary integers in adversarial data mode")
+
+    def test_generate_adversarial_probes_cover_all_five_categories(self):
+        required = {"boundary_int", "float_edge", "unicode", "scoping_aliasing", "trap_boundary"}
+        for lang in oracle.ALL_LANGS:
+            with self.subTest(lang=lang):
+                probes = oracle.generate_adversarial_probes(lang, seed=3)
+                cats = {p.category for p in probes}
+                self.assertEqual(cats, required, f"{lang} missing categories: {required - cats}")
+                self.assertTrue(any(p.expects_trap for p in probes), f"{lang} should include trap probes")
+                self.assertTrue(all(p.code.strip() for p in probes))
+
+    def test_resolve_route_covers_all_compiler_backed_routes(self):
+        expected_routes = {
+            "java-python", "ts-python", "csharp-java", "c-rust", "rust-c",
+            "rust-cpp", "cpp-csharp", "c-python", "py-migrate", "rust-java",
+        }
+        self.assertEqual(set(oracle.COMPILER_BACKED_ROUTES.values()), expected_routes)
+        self.assertEqual(oracle.resolve_route("java", "python"), "java-python")
+        self.assertEqual(oracle.resolve_route("javascript", "python"), "ts-python")
+        self.assertEqual(oracle.resolve_route("python", "rust"), "py-migrate")
+        self.assertIsNone(oracle.resolve_route("java", "rust"))
+
+    def test_run_route_once_classifies_all_outcomes(self):
+        from unittest.mock import patch
+        from compiler_pipeline.routes.contract import RouteError
+
+        with patch.object(oracle, "observe_program", return_value=(0, "42\n", "")):
+            with patch.object(oracle, "_invoke_compiler_route", return_value=({"traps": {}}, "migrated.py")):
+                with patch.object(oracle, "observe_directory", return_value=("ok", 0, "42\n", "")):
+                    r = oracle.run_route_once("print(42)\n", "python", "java")
+                    self.assertEqual(r["status"], "matched")
+                with patch.object(oracle, "observe_directory", return_value=("ok", 70, "", "trap!")):
+                    r = oracle.run_route_once("print(42)\n", "python", "java")
+                    self.assertEqual(r["status"], "runtime_trap")
+                with patch.object(oracle, "observe_directory", return_value=("build_failed", 1, "", "err")):
+                    r = oracle.run_route_once("print(42)\n", "python", "java")
+                    self.assertEqual(r["status"], "build_failed")
+                with patch.object(oracle, "observe_directory", return_value=("ok", 0, "99\n", "")):
+                    r = oracle.run_route_once("print(42)\n", "python", "java")
+                    self.assertEqual(r["status"], "silent_wrong_output")
+            with patch.object(oracle, "_invoke_compiler_route", side_effect=RouteError("unsupported construct")):
+                r = oracle.run_route_once("print(42)\n", "python", "java")
+                self.assertEqual(r["status"], "clean_refusal")
+
+        # Trap boundary: source fails, target succeeding silently is P0 silent_wrong_output.
+        with patch.object(oracle, "observe_program", return_value=(1, "", "ZeroDivisionError")):
+            with patch.object(oracle, "_invoke_compiler_route", return_value=({"traps": {}}, "migrated.py")):
+                with patch.object(oracle, "observe_directory", return_value=("ok", 0, "0\n", "")):
+                    r = oracle.run_route_once("print(1 // 0)\n", "python", "java", expects_trap=True)
+                    self.assertEqual(r["status"], "silent_wrong_output")
+                with patch.object(oracle, "observe_directory", return_value=("ok", 70, "", "trap")):
+                    r = oracle.run_route_once("print(1 // 0)\n", "python", "java", expects_trap=True)
+                    self.assertEqual(r["status"], "matched")
+                    self.assertTrue(r.get("trap_matched"))
+
+    def test_oracle_nightly_supports_engine_routes_and_adversarial(self):
+        from unittest.mock import patch
+        from ci import oracle_nightly
+
+        fake_res = {"status": "clean_refusal", "route": "java-python", "detail": "unsupported"}
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "nightly.json"
+            md_out = Path(td) / "nightly.md"
+            with patch.object(oracle, "run_route_once", return_value=fake_res):
+                rc = oracle_nightly.main([
+                    "--directions", "java-python",
+                    "--engine", "routes",
+                    "--adversarial",
+                    "--mode", "exec",
+                    "--exec-per-direction", "1",
+                    "--per-direction", "1",
+                    "--workers", "1",
+                    "-o", str(out),
+                    "--summary-md", str(md_out),
+                ])
+            self.assertEqual(rc, 0)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(report["engine"], "routes")
+            self.assertTrue(report["adversarial"])
+            self.assertIn("clean_refusal", report["totals"])
+            self.assertIn("runtime_trap", report["totals"])
+            self.assertIn("silent_wrong_output", report["totals"])
+            self.assertGreater(report["totals"]["clean_refusal"], 0)
+            md = md_out.read_text(encoding="utf-8")
+            self.assertIn("SilentP0", md)
+            self.assertIn("java-python", md)
+
 
 if __name__ == "__main__":
     unittest.main()
