@@ -60,7 +60,7 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
         source="c",
         target="python",
         command="umig c-python",
-        frontend="gcc -std=c11 -fsyntax-only + UIR + umig-lir-v1 (assumed sizeof(long)=8, LP64)",
+        frontend="gcc -std=c11 -fsyntax-only + UIR + umig-lir-v1 (data_model=host: LLP64 on Windows x64, LP64 on Linux/macOS)",
         status="compiler-backed",
         schema="c-python-v1",
         module="compiler_pipeline.c_python",
@@ -169,7 +169,6 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
         for t, label in (
             ("c", "ISO C11"),
             ("cpp", "C++17"),
-            ("java", "Java 17"),
             ("rust", "Rust 2021"),
             ("csharp", "C#"),
             ("javascript", "JavaScript (ES modules)"),
@@ -189,9 +188,21 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
     ),
 )
 
-_BY_PAIR: dict[tuple[str, str], CompilerRoute] = {
-    (route.source, route.target): route for route in COMPILER_ROUTES
-}
+
+def _index_routes(routes: tuple[CompilerRoute, ...]) -> dict[tuple[str, str], CompilerRoute]:
+    by_pair: dict[tuple[str, str], CompilerRoute] = {}
+    for route in routes:
+        key = (route.source.lower(), route.target.lower())
+        if key in by_pair:
+            raise ValueError(
+                f"duplicate compiler route registration for {key!r}: "
+                f"{by_pair[key].name!r} vs {route.name!r}"
+            )
+        by_pair[key] = route
+    return by_pair
+
+
+_BY_PAIR: dict[tuple[str, str], CompilerRoute] = _index_routes(COMPILER_ROUTES)
 
 
 def get_route(source: str, target: str) -> CompilerRoute | None:
@@ -204,22 +215,119 @@ def list_routes() -> tuple[CompilerRoute, ...]:
     return COMPILER_ROUTES
 
 
+FROZEN_LANGUAGES: tuple[str, ...] = (
+    "python",
+    "c",
+    "cpp",
+    "java",
+    "rust",
+    "csharp",
+    "javascript",
+    "typescript",
+)
+
+
 def prefer_compiler_route(source: str, target: str) -> str | None:
     """Return the preferred CLI command for ``(source, target)`` when a compiler-backed route exists."""
     route = get_route(source, target)
     return route.command if route is not None else None
 
 
+def find_pivot_candidates(source: str, target: str) -> list[str]:
+    """Return valid registered 2-hop pivot languages for ``source -> pivot -> target``.
+
+    Results are ranked deterministically: flagship routes first, then
+    ``python`` as a universal hub pivot, then lexicographically.
+    """
+    src = source.strip().lower()
+    dst = target.strip().lower()
+    if not src or not dst or src == dst:
+        return []
+    candidates: list[tuple[int, int, str]] = []
+    for pivot in FROZEN_LANGUAGES:
+        if pivot in (src, dst):
+            continue
+        r1 = get_route(src, pivot)
+        r2 = get_route(pivot, dst)
+        if r1 is None or r2 is None:
+            continue
+        flagship_score = -sum(1 for r in (r1, r2) if r.status == "flagship")
+        hub_score = 0 if pivot == "python" else 1
+        candidates.append((flagship_score, hub_score, pivot))
+    candidates.sort()
+    return [pivot for _fs, _hs, pivot in candidates]
+
+
+def describe_route(source: str, target: str) -> dict[str, object]:
+    """Return structured routing info: direct route (if any) and ranked 2-hop pivots."""
+    src = source.strip().lower()
+    dst = target.strip().lower()
+    direct = get_route(src, dst)
+    pivots = find_pivot_candidates(src, dst)
+    return {
+        "source": src,
+        "target": dst,
+        "direct_available": direct is not None,
+        "direct": (
+            {
+                "name": direct.name,
+                "command": direct.command,
+                "status": direct.status,
+                "schema": direct.schema,
+                "frontend": direct.frontend,
+            }
+            if direct is not None
+            else None
+        ),
+        "pivot_candidates": pivots,
+    }
+
+
+def route_matrix(languages: tuple[str, ...] = FROZEN_LANGUAGES) -> dict[str, object]:
+    """Summarize direct and 2-hop chained coverage across all ordered ``(source, target)`` pairs."""
+    direct_pairs: list[str] = []
+    chained_pairs: dict[str, list[str]] = {}
+    unreachable_pairs: list[str] = []
+    for src in languages:
+        for dst in languages:
+            if src == dst:
+                continue
+            label = f"{src}->{dst}"
+            if get_route(src, dst) is not None:
+                direct_pairs.append(label)
+            else:
+                pivots = find_pivot_candidates(src, dst)
+                if pivots:
+                    chained_pairs[label] = pivots
+                else:
+                    unreachable_pairs.append(label)
+    total = len(direct_pairs) + len(chained_pairs) + len(unreachable_pairs)
+    return {
+        "languages": list(languages),
+        "total_directed_pairs": total,
+        "direct_count": len(direct_pairs),
+        "chained_count": len(chained_pairs),
+        "unreachable_count": len(unreachable_pairs),
+        "direct": direct_pairs,
+        "chained_only": chained_pairs,
+        "unreachable": unreachable_pairs,
+    }
+
+
 __all__ = [
     "COMPILER_ROUTES",
     "CompilerRoute",
+    "FROZEN_LANGUAGES",
     "RouteError",
     "TRAP_EXIT_CODE",
     "build_report",
+    "describe_route",
+    "find_pivot_candidates",
     "get_route",
     "list_routes",
     "prefer_compiler_route",
     "publish_outputs",
+    "route_matrix",
     "sha256_bytes",
     "sha256_file",
 ]

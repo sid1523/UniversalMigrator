@@ -199,6 +199,11 @@ def _handle_java_python(ctx: dict) -> dict:
 
 
 def _handle_python_rust(ctx: dict) -> dict:
+    """Strangle-run bridge for Python -> Rust: emits a PyO3 extension crate (`umig pyo3`).
+
+    For standalone Python -> Rust migration (Cargo binary/library without CPython),
+    use ``umig py-migrate --to rust`` (registered as ``py-rust`` in ``COMPILER_ROUTES``).
+    """
     from universal_migrator.bridges import pyo3_backend
 
     py_files = [p for p in ctx["main_srcs"] if p.suffix.lower() == ".py"]
@@ -517,7 +522,7 @@ _ROUTE_HANDLERS = {
     ("rust", "cpp"): _handle_rust_cpp,
     ("java", "csharp"): _handle_java_csharp,
     ("java", "python"): _handle_java_python,
-    ("python", "rust"): _handle_python_rust,
+    ("python", "rust"): _handle_python_rust,  # incremental PyO3 bridge; standalone uses `umig py-migrate --to rust`
     ("python", "c"): _handle_python_target,
     ("python", "cpp"): _handle_python_target,
     ("python", "java"): _handle_python_java,
@@ -533,6 +538,22 @@ _ROUTE_HANDLERS = {
     ("javascript", "python"): _handle_ts_python,
     ("csharp", "python"): _handle_csharp_python,
 }
+
+
+def list_reachable_targets() -> tuple[str, ...]:
+    """Return sorted unique target languages wired in ``_ROUTE_HANDLERS``."""
+    return tuple(sorted({target for (_src, target) in _ROUTE_HANDLERS}))
+
+
+def _suggest_pivot_hint(langs: list[str], target_language: str) -> str | None:
+    from compiler_pipeline.routes import find_pivot_candidates
+
+    for lang in langs:
+        pivots = find_pivot_candidates(lang, target_language)
+        if pivots:
+            best = pivots[0]
+            return f"opt-in 2-hop pivot available via {best} ({lang} -> {best} -> {target_language}); not executed automatically"
+    return None
 
 
 def _select_handler(langs: list[str], target_language: str):
@@ -625,7 +646,10 @@ def execute_strangle_plan(
 
         if not step["route_available"]:
             entry["status"] = "skipped"
-            entry["reason"] = step["suggested_route"]
+            hint = _suggest_pivot_hint(langs, target_language)
+            entry["reason"] = f"{step['suggested_route']} ({hint})" if hint else step["suggested_route"]
+            if hint:
+                entry["suggested_pivot"] = hint
             step_status[num] = "skipped"
             step_results.append(entry)
             continue
@@ -653,7 +677,11 @@ def execute_strangle_plan(
         handler = _select_handler(langs, target_language)
         if handler is None:
             entry["status"] = "skipped"
-            entry["reason"] = f"automated execution not wired for {langs} -> {target_language}"
+            hint = _suggest_pivot_hint(langs, target_language)
+            base_reason = f"automated execution not wired for {langs} -> {target_language}"
+            entry["reason"] = f"{base_reason} ({hint})" if hint else base_reason
+            if hint:
+                entry["suggested_pivot"] = hint
             step_status[num] = "skipped"
             step_results.append(entry)
             continue
@@ -715,7 +743,12 @@ def execute_strangle_plan(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="umig strangle-run", description=__doc__)
     parser.add_argument("root", type=Path, help="Repository root directory")
-    parser.add_argument("--to", default="rust", choices=("python", "c", "cpp", "java", "rust", "csharp"))
+    parser.add_argument(
+        "--to",
+        default="rust",
+        choices=list_reachable_targets(),
+        help="Target language (note: python -> rust uses the PyO3 strangler bridge; standalone uses `umig py-migrate --to rust`)",
+    )
     parser.add_argument("-o", "--output", type=Path, required=True, help="Output directory for migrated components")
     parser.add_argument("--step", type=int, action="append", help="Execute only specific plan step number(s)")
     parser.add_argument("--dry-run", action="store_true", help="Plan and resolve component sources without compiling")

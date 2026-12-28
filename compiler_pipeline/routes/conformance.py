@@ -1,6 +1,7 @@
 """Zero-waste loaders for existing differential probes and cross-language library mappings."""
 from __future__ import annotations
 
+from collections import Counter
 import json
 import shutil
 from pathlib import Path
@@ -8,7 +9,7 @@ from typing import Mapping
 
 from repository_engine.trusted_tools import run
 
-from .contract import RouteError
+from .contract import RouteError, TRAP_EXIT_CODE, sha256_file
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PROBES_DIR = REPO_ROOT / "validation" / "probes" / "cases"
@@ -24,6 +25,75 @@ _LANG_EXTS: dict[str, tuple[str, ...]] = {
     "javascript": (".js", ".mjs"),
     "typescript": (".ts",),
 }
+
+PROBE_LANGUAGE_BY_SUFFIX: dict[str, str] = {
+    ext: lang for lang, exts in _LANG_EXTS.items() for ext in exts
+}
+
+
+def load_probe_metadata(language: str | None = None) -> list[dict[str, object]]:
+    """Return structured metadata (path, stem, language, bytes, sha256) for probe cases."""
+    items: list[dict[str, object]] = []
+    for path in load_probe_cases(language=language):
+        items.append({
+            "stem": path.stem,
+            "name": path.name,
+            "path": path,
+            "language": PROBE_LANGUAGE_BY_SUFFIX.get(path.suffix.lower()),
+            "bytes": path.stat().st_size,
+            "sha256": sha256_file(path),
+        })
+    return items
+
+
+def classify_probe_outcome(
+    src_rc: int,
+    expected: str,
+    got_rc: int,
+    got_out: str,
+    *,
+    may_trap: bool = False,
+) -> str:
+    """Classify a live probe execution against its source baseline.
+
+    Verdicts:
+    - ``"matched"``: same failure-bit and identical normalized stdout
+    - ``"both_failed"``: both source and target exited non-zero without divergent stdout
+    - ``"trap"``: target exited with ``TRAP_EXIT_CODE`` (70) before diverging stdout
+    - ``"documented_stop"``: target exited non-zero on a known fixed-width/Unicode stop case
+    - ``"divergent_trap"``: target trapped or failed only *after* emitting divergent stdout
+    - ``"silent_mismatch"``: target exited cleanly (or differed in failure bit) with wrong stdout
+    """
+    norm_exp = normalize_output(expected)
+    norm_got = normalize_output(got_out)
+    if got_rc == TRAP_EXIT_CODE:
+        return "trap" if norm_exp.startswith(norm_got) else "divergent_trap"
+    if got_rc != 0 and src_rc != 0:
+        return "both_failed" if norm_exp.startswith(norm_got) else "divergent_trap"
+    if got_rc != 0 and may_trap:
+        return "documented_stop" if norm_exp.startswith(norm_got) else "divergent_trap"
+    if (bool(got_rc), norm_got) == (bool(src_rc), norm_exp):
+        return "matched"
+    return "silent_mismatch"
+
+
+def probe_matrix_summary(records: list[Mapping[str, object]]) -> dict[str, object]:
+    """Aggregate probe verdict counts overall and per ``source->target`` pair."""
+    overall = Counter(str(r.get("verdict", "unknown")) for r in records)
+    by_pair: dict[str, dict[str, int]] = {}
+    for rec in records:
+        pair = f"{rec.get('source', '?')}->{rec.get('target', '?')}"
+        bucket = by_pair.setdefault(pair, {})
+        verdict = str(rec.get("verdict", "unknown"))
+        bucket[verdict] = bucket.get(verdict, 0) + 1
+    silent = overall.get("silent_mismatch", 0) + overall.get("divergent_trap", 0)
+    return {
+        "total_runs": len(records),
+        "counts": dict(sorted(overall.items())),
+        "silent_failures": silent,
+        "zero_silent_mismatch": silent == 0,
+        "by_pair": {k: dict(sorted(v.items())) for k, v in sorted(by_pair.items())},
+    }
 
 
 def load_probe_cases(language: str | None = None) -> list[Path]:
