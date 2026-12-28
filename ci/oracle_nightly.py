@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from compiler_pipeline.oracle import (
     ALL_LANGS,
+    COMPILER_BACKED_ROUTES,
     append_stability_cases,
     available_toolchains,
     run_direction_oracle,
@@ -48,12 +49,19 @@ def _build_summary_md(report: dict[str, Any], prev_report: dict[str, Any] | None
     lines = [
         "## Differential Oracle Nightly Report",
         "",
+        f"- **Engine:** {report.get('engine', 'uir')} (adversarial={report.get('adversarial', False)})",
         f"- **Generated:** {agg['generated']}",
         f"- **Accepted:** {agg['accepted']} ({_fmt_pct(agg['acceptance_rate'])})",
-        f"- **Matched (opt=False & opt=True):** {agg['matched']}",
+        f"- **Clean Refusal:** {agg.get('clean_refusal', agg['rejected'])}",
+        f"- **Matched:** {agg['matched']}",
         f"- **Reliability (`matched / accepted`):** {_fmt_pct(agg['reliability'])}",
         f"- **Mismatch Rate:** {_fmt_pct(agg['mismatch_rate'])}",
-        f"- **Mismatches / Failures:** runtime={agg['runtime_mismatch']}, opt_div={agg['opt_divergence']}, build={agg['build_failed']}, timeout={agg['timeout']}",
+        (
+            f"- **Outcomes:** silent_wrong_output={agg.get('silent_wrong_output', agg['runtime_mismatch'])}, "
+            f"runtime_trap={agg.get('runtime_trap', 0)}, opt_div={agg['opt_divergence']}, "
+            f"build_failed={agg['build_failed']}, migrator_crash={agg.get('migrator_crash', 0)}, "
+            f"timeout={agg['timeout']}"
+        ),
         f"- **Throughput:** {agg['programs_per_sec']} programs/s ({agg['elapsed_s']}s)",
     ]
     if prev_report and "totals" in prev_report:
@@ -64,25 +72,31 @@ def _build_summary_md(report: dict[str, Any], prev_report: dict[str, Any] | None
             lines.append(f"- **Reliability Delta vs Previous:** {delta:+.2f} pp")
     lines.extend([
         "",
-        "| Direction | Mode | Gen | Acc | Matched | Reliability | Mismatch Rate | Opt Div | Build Fail |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+        "| Direction | Route | Mode | Gen | Acc | CleanRef | Matched | Trap | SilentP0 | BuildFail | Reliability |",
+        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ])
     for row in report["directions"]:
         lines.append(
-            f"| {row['direction']} | {row['mode']} | {row['generated']} | {row['accepted']} | "
-            f"{row['matched']} | {_fmt_pct(row['reliability'])} | {_fmt_pct(row['mismatch_rate'])} | "
-            f"{row['opt_divergence']} | {row['build_failed']} |"
+            f"| {row['direction']} | {row.get('route') or 'uir'} | {row['mode']} | "
+            f"{row['generated']} | {row['accepted']} | {row.get('clean_refusal', row['rejected'])} | "
+            f"{row['matched']} | {row.get('runtime_trap', 0)} | "
+            f"{row.get('silent_wrong_output', row['runtime_mismatch'])} | "
+            f"{row['build_failed']} | {_fmt_pct(row['reliability'])} |"
         )
     return "\n".join(lines) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--directions", default=None, help="Comma-separated src-dst list (default: all 56)")
+    parser.add_argument("--directions", default=None, help="Comma-separated src-dst list (default: all 56 for uir, registered routes for routes)")
     parser.add_argument("--per-direction", type=int, default=10000)
     parser.add_argument("--exec-per-direction", type=int, default=50)
     parser.add_argument("--data-per-direction", type=int, default=0, help="Programs over text, lists, maps and objects to compile and run")
     parser.add_argument("--mode", choices=("lir", "exec", "hybrid"), default="hybrid")
+    parser.add_argument("--engine", choices=("uir", "routes", "both"), default="uir",
+                        help="Oracle engine: uir (migrate_source/LIR), routes (compiler-backed routes), or both")
+    parser.add_argument("--adversarial", action="store_true",
+                        help="Inject adversarial edge cases (boundary ints, floats, Unicode, shadowing/aliasing, trap boundaries)")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--complexity", type=int, default=2)
     parser.add_argument("--workers", type=int, default=4)
@@ -96,7 +110,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     t0 = time.monotonic()
-    pairs = _parse_directions(args.directions)
+    if args.directions:
+        pairs = _parse_directions(args.directions)
+    elif args.engine == "routes":
+        pairs = list(COMPILER_BACKED_ROUTES.keys())
+    else:
+        pairs = _parse_directions(None)
     toolchains = available_toolchains()
 
     run_pairs: list[tuple[str, str]] = []
@@ -122,6 +141,8 @@ def main(argv: list[str] | None = None) -> int:
             count=count_n,
             exec_count=exec_n,
             mode=dir_mode,
+            engine=args.engine,
+            adversarial=args.adversarial,
             base_seed=args.seed,
             complexity=args.complexity,
             data_count=args.data_per_direction if dir_mode != "lir" else 0,
@@ -133,18 +154,22 @@ def main(argv: list[str] | None = None) -> int:
 
     elapsed = max(1e-6, time.monotonic() - t0)
     totals = {
-        k: sum(r[k] for r in rows)
+        k: sum(r.get(k, 0) for r in rows)
         for k in (
             "generated",
             "baseline_ok",
             "accepted",
             "rejected",
+            "clean_refusal",
             "matched_opt_off",
             "matched_opt_on",
             "matched",
+            "runtime_trap",
             "build_failed",
             "timeout",
             "runtime_mismatch",
+            "silent_wrong_output",
+            "migrator_crash",
             "opt_divergence",
         )
     }
@@ -171,6 +196,8 @@ def main(argv: list[str] | None = None) -> int:
         "schema": SCHEMA,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "mode": args.mode,
+        "engine": args.engine,
+        "adversarial": args.adversarial,
         "per_direction": args.per_direction,
         "exec_per_direction": args.exec_per_direction,
         "data_per_direction": args.data_per_direction,

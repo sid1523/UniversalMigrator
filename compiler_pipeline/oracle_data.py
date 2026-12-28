@@ -12,6 +12,31 @@ from typing import Any, Callable, Iterator
 
 SOURCES = ("python", "cpp", "java", "rust", "csharp", "javascript", "typescript")
 WORDS = ("", "a", "b", "ab", "ba", "Abc", "x y", "zz", "m", "level", " pad ", "a,b", "Z")
+ADVERSARIAL_WORDS = (
+    "",
+    "a",
+    "ß",
+    "é",
+    "²",
+    "\u00a0",
+    "a\u00a0b",
+    "😀",
+    "a\x00b",
+    "straße",
+    "café",
+    "x,y,z",
+    " pad\u00a0",
+)
+ADVERSARIAL_INTS = (
+    0,
+    -1,
+    1,
+    2147483647,
+    -2147483648,
+    9223372036854775807,
+    -9223372036854775808,
+    16777216,
+)
 
 # operation: (result type, argument types, {language: spelling}); a language that is missing does not get the operation.
 
@@ -94,31 +119,44 @@ class DataProgram:
     funcs: tuple[tuple, ...]     # (name, ((parameter, type), ...), result type, body, result)
     body: tuple[tuple, ...]
     box: int = 0                 # how Box.add changes its number
+    adversarial: bool = False
 
 
-def generate(seed: int, lang: str, *, size: int = 5) -> DataProgram:
-    """A deterministic random program of ``lang`` that runs without an error."""
-    rng = random.Random(f"{lang}:{seed}")
+def generate(seed: int, lang: str, *, size: int = 5, adversarial: bool = False) -> DataProgram:
+    """A deterministic random program of ``lang``.
+
+    When ``adversarial=False`` (default), generates a UB-free, exception-free program.
+    When ``adversarial=True``, injects real semantic traps: non-ASCII Unicode (including
+    ``ß``, ``é``, ``²``, NBSP ``\\u00a0``, emoji ``😀``, embedded NUL ``\\0``), duplicate
+    map keys, boundary integers, block shadowing, and mutation during iteration.
+    """
+    rng = random.Random(f"{lang}:{seed}:adv" if adversarial else f"{lang}:{seed}")
+    word_pool = (*WORDS, *ADVERSARIAL_WORDS) if adversarial else WORDS
     ops = {name: op for name, op in OPS.items() if lang in op[2]}
-    families = rng.sample(("strs", "ints", "map", "obj"), rng.choice((0, 1, 1, 2)))
+    families = rng.sample(("strs", "ints", "map", "obj"), rng.choice((1, 2, 3) if adversarial else (0, 1, 1, 2)))
     names = iter(f"v{i}" for i in range(10**6))
     funcs: list[tuple] = []
 
     def usable(name: str, scope: dict) -> bool:
         return all(t not in ("ints", "strs", "map", "obj") or t in scope.values() for t in ops[name][1])
 
+    def _pick_int() -> int:
+        if adversarial and rng.random() < 0.45:
+            return rng.choice(ADVERSARIAL_INTS)
+        return rng.randrange(-9, 30)
+
     def expr(ty: str, scope: dict, depth: int) -> tuple:
         if ty == "small":
             return ("lit", ty, rng.randrange(4))
         if ty == "word":
-            return ("lit", "str", rng.choice(WORDS[1:]))
+            return ("lit", "str", rng.choice(word_pool[1:]))
         known = [n for n, t in scope.items() if t == ty]
         if ty in ("ints", "strs", "map", "obj"):
             return ("var", ty, rng.choice(known))
         if depth <= 0 or rng.random() < 0.25:
             if known and rng.random() < 0.7:
                 return ("var", ty, rng.choice(known))
-            return ("lit", ty, {"int": rng.randrange(-9, 30), "str": rng.choice(WORDS), "bool": rng.random() < 0.5}[ty])
+            return ("lit", ty, {"int": _pick_int(), "str": rng.choice(word_pool), "bool": rng.random() < 0.5}[ty])
         choices = [n for n, op in ops.items() if op[0] == ty and usable(n, scope)]
         calls = [f for f in funcs if f[2] == ty and all(t not in ("ints", "strs", "map", "obj") or t in scope.values() for _, t in f[1])]
         if calls and rng.random() < 0.3:
@@ -129,7 +167,9 @@ def generate(seed: int, lang: str, *, size: int = 5) -> DataProgram:
 
     def bounded(ty: str, scope: dict) -> tuple:
         value = expr(ty, scope, 2)
-        return ("mod", "int", value) if ty == "int" else value
+        if ty == "int" and not adversarial:
+            return ("mod", "int", value)
+        return value
 
     def statement(scope: dict, depth: int, loop: bool, readonly: frozenset = frozenset()) -> tuple:
         types = set(scope.values())
@@ -169,7 +209,8 @@ def generate(seed: int, lang: str, *, size: int = 5) -> DataProgram:
             source = {"each": "ints", "seach": "strs", "chars": "str"}[kind]
             name = "e" + next(names)
             over = expr(source, scope, 1)
-            inner = {n: t for n, t in scope.items() if t != source or kind == "chars"}   # the list must not change while it is read
+            # In adversarial mode, allow list mutation during iteration (in Python/JS) to expose snapshot bugs.
+            inner = scope if (adversarial and kind != "chars" and lang in ("python", "javascript", "typescript")) else {n: t for n, t in scope.items() if t != source or kind == "chars"}
             return ("each", {"each": "int", "seach": "str", "chars": "str"}[kind], name, over, block({**inner, name: "int" if kind == "each" else "str"}, depth - 1, True, readonly))
         if kind == "map_sum":
             acc = rng.choice([n for n, t in scope.items() if t == "int" and n[0] == "v"])
@@ -205,8 +246,18 @@ def generate(seed: int, lang: str, *, size: int = 5) -> DataProgram:
     body = []
     for ty in families:
         name = {"strs": "ss", "ints": "xs", "map": "table", "obj": "thing"}[ty]
-        body.append(("make", ty, name, tuple(rng.choice(WORDS) if ty == "strs" else rng.randrange(-9, 30) for _ in range(rng.randrange(1, 4)))))
+        body.append(("make", ty, name, tuple(rng.choice(word_pool) if ty == "strs" else _pick_int() for _ in range(rng.randrange(1, 4)))))
         scope[name] = ty
+    if adversarial and "map" in scope.values():
+        # Explicit duplicate key insertion: last value must win (catches std::map init-list & C# Dict.Add).
+        dup_key = ("lit", "str", rng.choice(("dup", "ß", "é")))
+        body.append(("put", "table", dup_key, ("lit", "int", 1)))
+        body.append(("put", "table", dup_key, ("lit", "int", 2)))
+        body.append(("print", (("op", "int", "get", (("var", "map", "table"), dup_key)),)))
+    if adversarial and "strs" in scope.values():
+        probe_word = rng.choice(("ß", "é", "²", "\u00a0", "a\u00a0b", "😀", "a\x00b"))
+        body.append(("spush", "ss", ("lit", "str", probe_word)))
+        body.append(("print", (("lit", "str", probe_word), ("op", "int", "len", (("lit", "str", probe_word),)))))
     for _ in range(size):
         body.append(statement(scope, 2, False))
     body.append(("print", tuple(("var", t, n) for n, t in scope.items() if t in ("int", "str", "bool")) or (("lit", "int", 0),)))
@@ -214,11 +265,21 @@ def generate(seed: int, lang: str, *, size: int = 5) -> DataProgram:
         probe = {"strs": "join" if "join" in ops else "ssize", "ints": "last", "map": "keys", "obj": "total"}.get(ty)
         if probe:
             body.append(("print", (("op", ops[probe][0], probe, (("var", ty, name),)),)))
-    return DataProgram(seed, lang, tuple(funcs), tuple(body), rng.randrange(3))
+    return DataProgram(seed, lang, tuple(funcs), tuple(body), rng.randrange(3), adversarial=adversarial)
 
 
-def _quote(text: str) -> str:
-    return '"' + text + '"'
+def _quote(text: str, lang: str = "python") -> str:
+    escaped = (
+        text.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\x00", "\\0" if lang not in ("rust", "java", "csharp") else "\\u{0}" if lang == "rust" else "\\u0000")
+        .replace("\u00a0", "\\u{00a0}" if lang == "rust" else "\\u00a0")
+    )
+    if lang == "cpp" and "\x00" in text:
+        # Preserve embedded NUL length in C++ std::string literal construction.
+        parts = text.replace("\\", "\\\\").replace('"', '\\"').replace("\x00", "\\000").replace("\u00a0", "\\u00a0")
+        return f'"{parts}", {len(text.encode("utf-8"))}'
+    return '"' + escaped + '"'
 
 
 def _expr(e: tuple, lang: str) -> str:
@@ -227,10 +288,13 @@ def _expr(e: tuple, lang: str) -> str:
         return f"{e[2]}.clone()" if lang == "rust" and ty in ("str", "ints", "strs") else e[2]
     if kind == "lit":
         if ty == "str":
-            return {"rust": f"String::from({_quote(e[2])})", "cpp": f"std::string({_quote(e[2])})"}.get(lang, _quote(e[2]))
+            q = _quote(e[2], lang)
+            return {"rust": f"String::from({q})", "cpp": f"std::string({q})"}.get(lang, q)
         if ty == "bool":
             return str(e[2]) if lang == "python" else str(e[2]).lower()
         text = f"({e[2]})" if e[2] < 0 else str(e[2])
+        if e[2] == -9223372036854775808:
+            return {"java": "Long.MIN_VALUE", "rust": "i64::MIN", "cpp": "INT64_MIN", "csharp": "long.MinValue"}.get(lang, text)
         return text if ty == "small" else {"java": f"{e[2]}L", "rust": f"{e[2]}i64", "cpp": f"INT64_C({e[2]})"}.get(lang, text) if e[2] >= 0 else {"java": f"({e[2]}L)", "rust": f"({e[2]}i64)", "cpp": f"(-INT64_C({-e[2]}))"}.get(lang, text)
     if kind == "mod":
         return f"({_expr(e[2], lang)} % 1000)"
