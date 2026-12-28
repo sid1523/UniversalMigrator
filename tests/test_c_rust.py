@@ -727,3 +727,36 @@ int main(void) {
     assert set(report["unset_variables"]) >= {"x", "s", "found", "p"}
     rs = (tmp_path / "out" / "src" / "main.rs").read_text(encoding="utf-8")
     assert "#![forbid(unsafe_code)]" in rs
+
+
+@LIVE
+def test_braced_string_array_init_and_readonly_field_slice_snapshot(tmp_path):
+    code = """
+#include <stdio.h>
+#include <string.h>
+#include <memory.h>
+typedef struct {
+    unsigned char data[8];
+    unsigned int acc;
+} Ctx;
+static void fold(Ctx *ctx, const unsigned char block[]) {
+    for (int i = 0; i < 4; i++) ctx->acc += block[i];
+}
+static void step(Ctx *ctx) {
+    fold(ctx, ctx->data);
+}
+int main(void) {
+    char msg[] = {"abc"};
+    unsigned char table[2][8] = {{"Key"}, {"Wiki"}};
+    Ctx ctx;
+    memset(ctx.data, 0, sizeof(ctx.data));
+    memcpy(ctx.data, msg, strlen(msg));
+    ctx.acc = 0;
+    step(&ctx);
+    printf("%u %zu %zu\\n", ctx.acc, strlen((const char *)table[0]), strlen((const char *)table[1]));
+    return 0;
+}
+"""
+    report = migrate(source(tmp_path, code), tmp_path / "out", compare=True, trusted=True)
+    assert report["status"] == "tested-only"
+    assert "#![forbid(unsafe_code)]" in (tmp_path / "out" / "src" / "main.rs").read_text(encoding="utf-8")

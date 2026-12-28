@@ -47,7 +47,7 @@ public final class JavaPythonTranslator {
         "java.lang.ArithmeticException", "java.lang.IndexOutOfBoundsException",
         "java.lang.ArrayIndexOutOfBoundsException", "java.lang.StringIndexOutOfBoundsException",
         "java.lang.UnsupportedOperationException", "java.util.NoSuchElementException",
-        "java.lang.ClassCastException", "java.lang.AssertionError", "java.io.IOException"
+        "java.lang.ClassCastException", "java.lang.AssertionError", "java.lang.OutOfMemoryError", "java.io.IOException"
     );
 
     final Types types;
@@ -279,29 +279,33 @@ public final class JavaPythonTranslator {
         py.append("    _idiv, _irem, _ldiv, _lrem, _ishl, _ishr, _iushr, _lshl, _lshr, _lushr,\n");
         py.append("    _jdiv_f, _jrem_f, _chr, _jstr, _jeq, _jhash, _jcmp, _new_array,\n");
         py.append("    _jstr_len, _jstr_char_at, _jstr_substring, _jstr_index_of, _jstr_last_index_of,\n");
-        py.append("    _jstr_trim, _jstr_replace, _jstr_split, _jstr_cmp, _jstr_cmp_ic, _jstr_format,\n");
+        py.append("    _jstr_trim, _jstr_strip, _jstr_strip_leading, _jstr_strip_trailing, _jstr_is_blank,\n");
+        py.append("    _jstr_code_point_count, _jcs_len, _jcs_char_at, _jstr_region_matches, _jstr_replace, _jstr_split, _jstr_cmp, _jstr_cmp_ic, _jstr_format,\n");
         py.append("    _jstr_get_bytes, _jstr_from_bytes, _jstr_from_chars, _nvl_check,\n");
+        py.append("    _jset_attr, _jset_idx, _jupd_attr, _jupd_idx,\n");
         py.append("    JObject, JEnum, JArray, JStringBuilder, JList, JDeque, JMap, JMapEntry, JSet,\n");
         py.append("    JOptional, JMath, JCharacter, JInteger, JLong, JDouble, JArrays, JCollections,\n");
         py.append("    JObjects, JComparator, JPattern, JMatcher, JByteArrayOutputStream, JByteArrayInputStream,\n");
-        py.append("    JBigInteger, JSystem, JStream, JIntStream, JCollectors, JByteOrder, JByteBuffer,\n");
+        py.append("    JBigInteger, JSystem, JStream, JIntStream, JCollectors, JByteOrder, JByteBuffer, JCharset,\n");
         py.append("    JMessageDigest, JBase64, JCRC32, JAdler32, JLocalDate, JInstant, JDuration,\n");
         py.append("    JRoundingMode, JBigDecimal, JDataOutputStream, JDataInputStream,\n");
         py.append("    JThrowable, JException, JRuntimeException, JIllegalArgumentException,\n");
         py.append("    JIllegalStateException, JNumberFormatException, JNullPointerException,\n");
         py.append("    JArithmeticException, JIndexOutOfBoundsException, JArrayIndexOutOfBoundsException,\n");
         py.append("    JStringIndexOutOfBoundsException, JUnsupportedOperationException,\n");
-        py.append("    JNoSuchElementException, JClassCastException, JAssertionError, JIOException,\n");
+        py.append("    JNoSuchElementException, JClassCastException, JAssertionError, JOutOfMemoryError, JIOException,\n");
         py.append(")\n\n");
 
         List<ClassSymbol> ordered = tr.topologicalOrder();
+        List<String> enumClinitCalls = new ArrayList<>();
         List<String> clinitCalls = new ArrayList<>();
         int methodCount = 0;
         for (ClassSymbol cls : ordered) {
             JCClassDecl decl = tr.decls.get(cls);
             if (decl == null) continue;
             try {
-                String code = tr.emitClass(cls, decl, clinitCalls);
+                List<String> targetClinit = (cls.flags() & Flags.ENUM) != 0 ? enumClinitCalls : clinitCalls;
+                String code = tr.emitClass(cls, decl, targetClinit);
                 py.append(code).append("\n");
                 for (JCTree def : decl.defs) if (def instanceof JCMethodDecl) methodCount++;
             } catch (Unsupported u) {
@@ -311,7 +315,10 @@ public final class JavaPythonTranslator {
         for (String extra : tr.deferredClasses) {
             py.append(extra).append("\n");
         }
-        // Emit static initializers after all classes are defined (matches Java late binding).
+        // Emit enum static initializers before class static initializers (matches Java enum availability).
+        for (String init : enumClinitCalls) {
+            py.append(init).append("\n");
+        }
         for (String init : clinitCalls) {
             py.append(init).append("\n");
         }
@@ -401,6 +408,7 @@ public final class JavaPythonTranslator {
             case "java.util.NoSuchElementException" -> "JNoSuchElementException";
             case "java.lang.ClassCastException" -> "JClassCastException";
             case "java.lang.AssertionError" -> "JAssertionError";
+            case "java.lang.OutOfMemoryError" -> "JOutOfMemoryError";
             case "java.io.IOException" -> "JIOException";
             default -> {
                 String s = qn.replace('.', '_').replace('$', '_');
@@ -466,7 +474,19 @@ public final class JavaPythonTranslator {
 
     String typeTag(Type t) {
         Type e = types.erasure(t);
-        if (e.isPrimitive()) return e.toString().substring(0, 1).toUpperCase();
+        if (e.isPrimitive()) {
+            return switch (e.getTag()) {
+                case BOOLEAN -> "Z";
+                case BYTE -> "B";
+                case SHORT -> "S";
+                case CHAR -> "C";
+                case INT -> "I";
+                case LONG -> "J";
+                case FLOAT -> "F";
+                case DOUBLE -> "D";
+                default -> e.toString().toUpperCase(Locale.ROOT);
+            };
+        }
         if (e.getTag() == TypeTag.ARRAY) return "A" + typeTag(((Type.ArrayType) e).elemtype);
         return e.tsym.flatName().toString().replace('.', '_').replace('$', '_');
     }
@@ -1139,6 +1159,8 @@ public final class JavaPythonTranslator {
     boolean isByte(Type t) { return t != null && t.getTag() == TypeTag.BYTE; }
     boolean isShort(Type t) { return t != null && t.getTag() == TypeTag.SHORT; }
     boolean isChar(Type t) { return t != null && t.getTag() == TypeTag.CHAR; }
+    boolean isBoxedChar(Type t) { return t != null && types.erasure(t).tsym instanceof ClassSymbol cs && cs.flatname.toString().equals("java.lang.Character"); }
+    boolean isCharLike(Type t) { return isChar(t) || isBoxedChar(t); }
     boolean isFloat(Type t) { return t != null && t.getTag() == TypeTag.FLOAT; }
     boolean isDouble(Type t) { return t != null && t.getTag() == TypeTag.DOUBLE; }
     boolean isString(Type t) { return t != null && types.erasure(t).tsym == syms.stringType.tsym; }
@@ -1161,7 +1183,7 @@ public final class JavaPythonTranslator {
     String coerceExpr(JCExpression expr, Type target) {
         String s = emitExpr(expr);
         if (target == null || expr.type == null) return s;
-        if (isChar(expr.type) && target.getTag() == TypeTag.CLASS && isString(target)) return "_chr(" + s + ")";
+        if (isCharLike(expr.type) && target.getTag() == TypeTag.CLASS && isString(target)) return "_chr(" + s + ")";
         if (target.isPrimitive() && !expr.type.isPrimitive()) return narrow(s, target);
         if (isFloat(target) && !isFloat(expr.type)) return "_f32(" + s + ")";
         if (isDouble(target) && isIntegral(expr.type)) return "float(" + s + ")";
@@ -1228,14 +1250,47 @@ public final class JavaPythonTranslator {
         if (e instanceof JCFieldAccess fa) return emitFieldAccess(fa);
         if (e instanceof JCArrayAccess aa) return emitExpr(aa.indexed) + "[" + emitExpr(aa.index) + "]";
         if (e instanceof JCAssign a) {
-            String lv = emitLValue(a.lhs);
             String rv = coerceExpr(a.rhs, a.lhs.type);
-            return "(" + lv + " := " + rv + ")" ;
+            if (a.lhs instanceof JCArrayAccess aa) {
+                return "_jset_idx(" + emitExpr(aa.indexed) + ", " + emitExpr(aa.index) + ", " + rv + ")";
+            }
+            if (a.lhs instanceof JCFieldAccess fa) {
+                if (fa.sym instanceof VarSymbol vs && (vs.flags() & Flags.STATIC) != 0) {
+                    return "_jset_attr(" + clsName(vs.enclClass()) + ", " + json(safeId(vs.name.toString())) + ", " + rv + ")";
+                }
+                return "_jset_attr(" + emitExpr(fa.selected) + ", " + json(safeId(fa.name.toString())) + ", " + rv + ")";
+            }
+            if (a.lhs instanceof JCIdent id && id.sym instanceof VarSymbol vs && vs.owner instanceof ClassSymbol owner) {
+                String target = (vs.flags() & Flags.STATIC) != 0 ? clsName(owner) : curSelf;
+                String field = ((vs.flags() & Flags.STATIC) == 0 && (owner.flags() & Flags.RECORD) != 0 ? "_rec_" : "") + safeId(vs.name.toString());
+                return "_jset_attr(" + target + ", " + json(field) + ", " + rv + ")";
+            }
+            String lv = emitLValue(a.lhs);
+            return "(" + lv + " := " + rv + ")";
         }
         if (e instanceof JCAssignOp ao) {
+            String rhs = emitExpr(ao.rhs);
+            if (ao.lhs instanceof JCArrayAccess aa) {
+                String stmt = emitCompoundAssign("_old", ao.lhs.type, ao.getTag(), rhs, ao.rhs.type);
+                int eq = stmt.indexOf(" = ");
+                return "_jupd_idx(" + emitExpr(aa.indexed) + ", " + emitExpr(aa.index) + ", lambda _old: " + stmt.substring(eq + 3) + ", False)";
+            }
+            if (ao.lhs instanceof JCFieldAccess fa) {
+                String stmt = emitCompoundAssign("_old", ao.lhs.type, ao.getTag(), rhs, ao.rhs.type);
+                int eq = stmt.indexOf(" = ");
+                String obj = (fa.sym instanceof VarSymbol vs && (vs.flags() & Flags.STATIC) != 0) ? clsName(vs.enclClass()) : emitExpr(fa.selected);
+                String field = safeId(fa.name.toString());
+                return "_jupd_attr(" + obj + ", " + json(field) + ", lambda _old: " + stmt.substring(eq + 3) + ", False)";
+            }
+            if (ao.lhs instanceof JCIdent id && id.sym instanceof VarSymbol vs && vs.owner instanceof ClassSymbol owner) {
+                String stmt = emitCompoundAssign("_old", ao.lhs.type, ao.getTag(), rhs, ao.rhs.type);
+                int eq = stmt.indexOf(" = ");
+                String target = (vs.flags() & Flags.STATIC) != 0 ? clsName(owner) : curSelf;
+                String field = ((vs.flags() & Flags.STATIC) == 0 && (owner.flags() & Flags.RECORD) != 0 ? "_rec_" : "") + safeId(vs.name.toString());
+                return "_jupd_attr(" + target + ", " + json(field) + ", lambda _old: " + stmt.substring(eq + 3) + ", False)";
+            }
             String lv = emitLValue(ao.lhs);
-            String stmt = emitCompoundAssign(lv, ao.lhs.type, ao.getTag(), emitExpr(ao.rhs), ao.rhs.type);
-            // Inside expression context, use helper lambda? Walrus handles simple ident only; emit directly for simple ident.
+            String stmt = emitCompoundAssign(lv, ao.lhs.type, ao.getTag(), rhs, ao.rhs.type);
             int eq = stmt.indexOf(" = ");
             return "(" + lv + " := " + stmt.substring(eq + 3) + ")";
         }
@@ -1343,16 +1398,23 @@ public final class JavaPythonTranslator {
             case "java.lang.Math#E" -> "JMath.E";
             case "java.lang.Integer#MAX_VALUE" -> "JInteger.MAX_VALUE";
             case "java.lang.Integer#MIN_VALUE" -> "JInteger.MIN_VALUE";
+            case "java.lang.Integer#BYTES" -> "4";
             case "java.lang.Long#MAX_VALUE" -> "JLong.MAX_VALUE";
             case "java.lang.Long#MIN_VALUE" -> "JLong.MIN_VALUE";
+            case "java.lang.Long#BYTES" -> "8";
             case "java.lang.Byte#MAX_VALUE" -> "127";
             case "java.lang.Byte#MIN_VALUE" -> "-128";
+            case "java.lang.Byte#BYTES" -> "1";
             case "java.lang.Short#MAX_VALUE" -> "32767";
             case "java.lang.Short#MIN_VALUE" -> "-32768";
+            case "java.lang.Short#BYTES" -> "2";
             case "java.lang.Character#MAX_VALUE" -> "65535";
             case "java.lang.Character#MIN_VALUE" -> "0";
+            case "java.lang.Character#BYTES" -> "2";
+            case "java.lang.Float#BYTES" -> "4";
             case "java.lang.Double#MAX_VALUE" -> "JDouble.MAX_VALUE";
             case "java.lang.Double#MIN_VALUE" -> "JDouble.MIN_VALUE";
+            case "java.lang.Double#BYTES" -> "8";
             case "java.lang.Double#NaN" -> "JDouble.NaN";
             case "java.lang.Double#POSITIVE_INFINITY" -> "JDouble.POSITIVE_INFINITY";
             case "java.lang.Double#NEGATIVE_INFINITY" -> "JDouble.NEGATIVE_INFINITY";
@@ -1385,15 +1447,25 @@ public final class JavaPythonTranslator {
             case NEG -> narrow("-(" + a + ")", u.type);
             case COMPL -> narrow("~(" + a + ")", u.type);
             case NOT -> "(not (" + a + "))";
-            case PREINC -> "(" + emitLValue(u.arg) + " := " + narrow(emitLValue(u.arg) + " + 1", u.arg.type) + ")";
-            case PREDEC -> "(" + emitLValue(u.arg) + " := " + narrow(emitLValue(u.arg) + " - 1", u.arg.type) + ")";
-            case POSTINC -> {
+            case PREINC, PREDEC, POSTINC, POSTDEC -> {
+                String delta = (u.getTag() == Tag.PREINC || u.getTag() == Tag.POSTINC) ? " + 1" : " - 1";
+                boolean post = (u.getTag() == Tag.POSTINC || u.getTag() == Tag.POSTDEC);
+                if (u.arg instanceof JCArrayAccess aa) {
+                    yield "_jupd_idx(" + emitExpr(aa.indexed) + ", " + emitExpr(aa.index) + ", lambda _o: " + narrow("_o" + delta, u.arg.type) + ", " + (post ? "True" : "False") + ")";
+                }
+                if (u.arg instanceof JCFieldAccess fa) {
+                    String obj = (fa.sym instanceof VarSymbol vs && (vs.flags() & Flags.STATIC) != 0) ? clsName(vs.enclClass()) : emitExpr(fa.selected);
+                    yield "_jupd_attr(" + obj + ", " + json(safeId(fa.name.toString())) + ", lambda _o: " + narrow("_o" + delta, u.arg.type) + ", " + (post ? "True" : "False") + ")";
+                }
+                if (u.arg instanceof JCIdent id && id.sym instanceof VarSymbol vs && vs.owner instanceof ClassSymbol owner) {
+                    String target = (vs.flags() & Flags.STATIC) != 0 ? clsName(owner) : curSelf;
+                    String field = ((vs.flags() & Flags.STATIC) == 0 && (owner.flags() & Flags.RECORD) != 0 ? "_rec_" : "") + safeId(vs.name.toString());
+                    yield "_jupd_attr(" + target + ", " + json(field) + ", lambda _o: " + narrow("_o" + delta, u.arg.type) + ", " + (post ? "True" : "False") + ")";
+                }
                 String lv = emitLValue(u.arg);
-                yield "[_o := " + lv + ", " + lv + " := " + narrow("_o + 1", u.arg.type) + "][0]";
-            }
-            case POSTDEC -> {
-                String lv = emitLValue(u.arg);
-                yield "[_o := " + lv + ", " + lv + " := " + narrow("_o - 1", u.arg.type) + "][0]";
+                yield post
+                    ? "[_o := " + lv + ", " + lv + " := " + narrow("_o" + delta, u.arg.type) + "][0]"
+                    : "(" + lv + " := " + narrow(lv + delta, u.arg.type) + ")";
             }
             default -> throw new Unsupported(u, "unsupported unary: " + u.getTag());
         };
@@ -1403,8 +1475,8 @@ public final class JavaPythonTranslator {
         String l = emitExpr(b.lhs), r = emitExpr(b.rhs);
         Tag tag = b.getTag();
         if (tag == Tag.PLUS && isString(b.type)) {
-            String ls = isChar(b.lhs.type) ? "_chr(" + l + ")" : "_jstr(" + l + ")";
-            String rs = isChar(b.rhs.type) ? "_chr(" + r + ")" : "_jstr(" + r + ")";
+            String ls = isCharLike(b.lhs.type) ? "_chr(" + l + ")" : "_jstr(" + l + ")";
+            String rs = isCharLike(b.rhs.type) ? "_chr(" + r + ")" : "_jstr(" + r + ")";
             return "(" + ls + " + " + rs + ")";
         }
         if (tag == Tag.DIV) {
@@ -1502,10 +1574,10 @@ public final class JavaPythonTranslator {
 
         // PrintStream (System.out / System.err)
         if (owner.equals("java.io.PrintStream") && (mn.equals("println") || mn.equals("print") || mn.equals("printf"))) {
-            if (mn.equals("println") && args.size() == 1 && isChar(args.get(0).type)) {
+            if (mn.equals("println") && args.size() == 1 && isCharLike(args.get(0).type)) {
                 return r + ".println(_chr(" + ea.get(0) + "))";
             }
-            if (mn.equals("print") && args.size() == 1 && isChar(args.get(0).type)) {
+            if (mn.equals("print") && args.size() == 1 && isCharLike(args.get(0).type)) {
                 return r + ".print(_chr(" + ea.get(0) + "))";
             }
             return r + "." + mn + "(" + String.join(", ", ea) + ")";
@@ -1533,7 +1605,11 @@ public final class JavaPythonTranslator {
                 case "compareTo" -> "_jstr_cmp(" + r + ", " + ea.get(0) + ")";
                 case "compareToIgnoreCase" -> "_jstr_cmp_ic(" + r + ", " + ea.get(0) + ")";
                 case "trim" -> "_jstr_trim(" + r + ")";
-                case "strip" -> r + ".strip()";
+                case "strip" -> "_jstr_strip(" + r + ")";
+                case "stripLeading" -> "_jstr_strip_leading(" + r + ")";
+                case "stripTrailing" -> "_jstr_strip_trailing(" + r + ")";
+                case "codePointCount" -> "_jstr_code_point_count(" + r + ", " + ea.get(0) + ", " + ea.get(1) + ")";
+                case "regionMatches" -> "_jstr_region_matches(" + r + ", " + String.join(", ", ea) + ")";
                 case "toUpperCase" -> r + ".upper()";
                 case "toLowerCase" -> r + ".lower()";
                 case "replace" -> "_jstr_replace(" + r + ", " + ea.get(0) + ", " + ea.get(1) + ")";
@@ -1543,9 +1619,9 @@ public final class JavaPythonTranslator {
                 case "toCharArray" -> "JArray([ord(_c) for _c in " + r + "], 'char')";
                 case "getBytes" -> "_jstr_get_bytes(" + r + (ea.isEmpty() ? "" : ", " + ea.get(0)) + ")";
                 case "isEmpty" -> "(len(" + r + ") == 0)";
-                case "isBlank" -> "(len(" + r + ".strip()) == 0)";
+                case "isBlank" -> "_jstr_is_blank(" + r + ")";
                 case "repeat" -> "(" + r + " * _i32(" + ea.get(0) + "))";
-                case "valueOf" -> (args.size() == 1 && isChar(args.get(0).type) ? "_chr(" + ea.get(0) + ")" : (args.size() == 1 && args.get(0).type.getTag() == TypeTag.ARRAY ? "_jstr_from_chars(" + ea.get(0) + ")" : "_jstr(" + ea.get(0) + ")"));
+                case "valueOf" -> (args.size() == 1 && isCharLike(args.get(0).type) ? "_chr(" + ea.get(0) + ")" : (args.size() == 1 && args.get(0).type.getTag() == TypeTag.ARRAY ? "_jstr_from_chars(" + ea.get(0) + ")" : "_jstr(" + ea.get(0) + ")"));
                 case "format" -> "_jstr_format(" + String.join(", ", ea) + ")";
                 case "join" -> ea.get(0) + ".join(_jstr(_x) for _x in " + (ea.size() == 2 ? ea.get(1) : "[" + String.join(", ", ea.subList(1, ea.size())) + "]") + ")";
                 default -> null;
@@ -1554,7 +1630,7 @@ public final class JavaPythonTranslator {
         // StringBuilder / StringBuffer (and javac-attributed superclass AbstractStringBuilder)
         if (owner.equals("java.lang.StringBuilder") || owner.equals("java.lang.StringBuffer")
                 || owner.equals("java.lang.AbstractStringBuilder")) {
-            if (mn.equals("append") && args.size() == 1 && isChar(args.get(0).type)) {
+            if (mn.equals("append") && args.size() == 1 && isCharLike(args.get(0).type)) {
                 return r + ".append(_chr(" + ea.get(0) + "))";
             }
             if (Set.of("append", "appendCodePoint", "insert", "deleteCharAt", "delete", "replace", "reverse",
@@ -1576,7 +1652,7 @@ public final class JavaPythonTranslator {
             if (mn.equals("addExact") && isInt(args.get(0).type)) return "JMath.addExact_i(" + String.join(", ", ea) + ")";
             if (mn.equals("subtractExact") && isInt(args.get(0).type)) return "JMath.subtractExact_i(" + String.join(", ", ea) + ")";
             if (mn.equals("multiplyExact") && isInt(args.get(0).type)) return "JMath.multiplyExact_i(" + String.join(", ", ea) + ")";
-            if (Set.of("min", "max", "floor", "ceil", "sqrt", "pow", "sin", "cos", "tan", "exp", "log", "log10", "floorDiv", "floorMod").contains(mn)) {
+            if (Set.of("min", "max", "floor", "ceil", "rint", "sqrt", "pow", "sin", "cos", "tan", "exp", "log", "log10", "floorDiv", "floorMod").contains(mn)) {
                 return "JMath." + mn + "(" + String.join(", ", ea) + ")";
             }
             return null;
@@ -1589,13 +1665,25 @@ public final class JavaPythonTranslator {
             }
             return null;
         }
+        // CharSequence / Comparable / Class
+        if (owner.equals("java.lang.CharSequence")) {
+            if (mn.equals("length")) return "_jcs_len(" + r + ")";
+            if (mn.equals("charAt")) return "_jcs_char_at(" + r + ", " + ea.get(0) + ")";
+            return null;
+        }
+        if (owner.equals("java.lang.Comparable") && mn.equals("compareTo") && args.size() == 1 && r != null) {
+            return "_jcmp(" + r + ", " + ea.get(0) + ")";
+        }
+        if (owner.equals("java.lang.Class") && (mn.equals("getSimpleName") || mn.equals("getName")) && args.isEmpty() && r != null) {
+            return r + "." + mn + "()";
+        }
         // Integer / Long / Double / Float / Short / Byte / Boolean
         if (owner.equals("java.lang.Integer")) {
             return switch (mn) {
                 case "valueOf", "intValue" -> (r != null ? r : "_i32(" + ea.get(0) + ")");
-                case "parseInt", "toString", "toHexString", "toBinaryString", "bitCount",
+                case "parseInt", "toString", "toUnsignedString", "toHexString", "toBinaryString", "bitCount",
                      "numberOfLeadingZeros", "numberOfTrailingZeros", "highestOneBit",
-                     "rotateLeft", "rotateRight", "compare" -> "JInteger." + mn + "(" + String.join(", ", ea) + ")";
+                     "rotateLeft", "rotateRight", "reverseBytes", "compare", "compareUnsigned" -> "JInteger." + mn + "(" + String.join(", ", ea) + ")";
                 default -> null;
             };
         }
@@ -1603,7 +1691,7 @@ public final class JavaPythonTranslator {
             return switch (mn) {
                 case "valueOf", "longValue" -> (r != null ? r : "_i64(" + ea.get(0) + ")");
                 case "parseLong", "toString", "toHexString", "toBinaryString", "bitCount",
-                     "numberOfLeadingZeros", "compare" -> "JLong." + mn + "(" + String.join(", ", ea) + ")";
+                     "numberOfLeadingZeros", "reverseBytes", "rotateLeft", "rotateRight", "compare" -> "JLong." + mn + "(" + String.join(", ", ea) + ")";
                 default -> null;
             };
         }
@@ -1682,7 +1770,8 @@ public final class JavaPythonTranslator {
                 return r + "." + mn + "(" + String.join(", ", ea) + ")";
             }
         }
-        if (owner.equals("java.util.Map.Entry") && Set.of("getKey", "getValue", "setValue", "toString").contains(mn)) {
+        if ((owner.equals("java.util.Map.Entry") || owner.equals("java.util.Map$Entry"))
+                && Set.of("getKey", "getValue", "setValue", "toString").contains(mn)) {
             return r + "." + mn + "(" + String.join(", ", ea) + ")";
         }
         // Set / HashSet / LinkedHashSet / TreeSet
@@ -1715,7 +1804,7 @@ public final class JavaPythonTranslator {
         if (owner.equals("java.math.BigInteger")) {
             if (mn.equals("valueOf")) return "JBigInteger.valueOf(" + ea.get(0) + ")";
             if (Set.of("add", "subtract", "multiply", "divide", "remainder", "mod", "pow", "negate", "abs",
-                    "intValue", "longValue", "compareTo", "equals", "toString").contains(mn)) {
+                    "bitLength", "toByteArray", "intValue", "longValue", "compareTo", "equals", "toString").contains(mn)) {
                 return r + "." + mn + "(" + String.join(", ", ea) + ")";
             }
         }
@@ -1738,17 +1827,25 @@ public final class JavaPythonTranslator {
         if (owner.equals("java.util.stream.Collectors") && Set.of("toList", "toSet", "joining", "counting", "summingInt", "groupingBy").contains(mn)) {
             return "JCollectors." + mn + "(" + String.join(", ", ea) + ")";
         }
-        // ByteBuffer
-        if (owner.equals("java.nio.ByteBuffer")) {
-            if (ms.isStatic() && Set.of("allocate", "wrap").contains(mn)) return "JByteBuffer." + mn + "(" + String.join(", ", ea) + ")";
+        // ByteBuffer / Buffer / Charset
+        if (owner.equals("java.nio.ByteBuffer") || owner.equals("java.nio.Buffer")) {
+            if (owner.equals("java.nio.ByteBuffer") && ms.isStatic() && Set.of("allocate", "wrap").contains(mn)) return "JByteBuffer." + mn + "(" + String.join(", ", ea) + ")";
             if (mn.equals("put")) {
                 return (args.get(0).type.getTag() == TypeTag.ARRAY ? r + ".put_bytes(" : r + ".put_byte(") + String.join(", ", ea) + ")";
             }
             if (mn.equals("get")) return r + ".get_byte(" + String.join(", ", ea) + ")";
             if (Set.of("order", "position", "limit", "remaining", "hasRemaining", "flip", "rewind", "clear",
-                    "array", "putShort", "getShort", "putInt", "getInt", "putLong", "getLong",
+                    "array", "hasArray", "putShort", "getShort", "putInt", "getInt", "putLong", "getLong",
                     "putFloat", "getFloat", "putDouble", "getDouble").contains(mn)) {
                 return r + "." + mn + "(" + String.join(", ", ea) + ")";
+            }
+        }
+        if (owner.equals("java.nio.charset.Charset")) {
+            if (ms.isStatic() && Set.of("defaultCharset", "forName").contains(mn)) {
+                return "JCharset." + mn + "(" + String.join(", ", ea) + ")";
+            }
+            if (mn.equals("name") && args.isEmpty() && r != null) {
+                return "_jstr(" + r + ")";
             }
         }
         // MessageDigest, Base64, CRC32, Adler32

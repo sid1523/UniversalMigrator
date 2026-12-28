@@ -406,6 +406,64 @@ fn main() {
 """
         self._run_diff(code, "cpp")
 
+    def test_cpp_unmapped_method_traps_compile_and_exit_70(self):
+        if not HAS_RUST_CPP:
+            self.skipTest("requires g++")
+        code = """
+fn main() {
+    let s = "\\u{00a0}ab\\u{00a0}";
+    println!("{} {}", s.len(), (2.5_f64).round_ties_even());
+}
+"""
+        with TemporaryDirectory(prefix="umig-rust-cpp-trap-") as tmp:
+            root = Path(tmp)
+            src = root / "main.rs"
+            src.write_text(code, encoding="utf-8")
+            out = root / "out"
+            rep = migrate([src], out, target="cpp", build=True, compare=False)
+            self.assertIn("method:round_ties_even", rep["traps"])
+            exe = out / "build" / ("migrated.exe" if (out / "build" / "migrated.exe").is_file() else "migrated")
+            if not exe.is_file():
+                # Build with g++ directly if cmake/ninja wasn't invoked by migrate(build=True).
+                cxx = shutil.which("g++") or shutil.which("clang++")
+                exe = root / "prog.exe"
+                subprocess.run([cxx, "-std=c++17", f"-I{out / 'include'}", str(out / "src" / "migrated.cpp"), "-o", str(exe)], check=True)
+            res = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+            self.assertEqual(res.returncode, 70)
+            self.assertIn("umig trap", res.stderr)
+
+    def test_self_return_user_insert_and_early_return_in_loop(self):
+        code = """
+struct Bag {
+    items: Vec<i64>,
+}
+impl Bag {
+    fn new() -> Self {
+        Bag { items: Vec::new() }
+    }
+    fn insert(&mut self, v: i64) {
+        self.items.push(v);
+    }
+    fn has(&self, target: i64) -> bool {
+        for &x in &self.items {
+            if x == target {
+                return true;
+            }
+        }
+        false
+    }
+}
+fn main() {
+    let mut b = Bag::new();
+    b.insert(10);
+    b.insert(20);
+    println!("{} {}", b.has(10), b.has(99));
+}
+"""
+        for target in _both_targets():
+            with self.subTest(target=target):
+                self._run_diff(code, target)
+
 
 if __name__ == "__main__":
     unittest.main()

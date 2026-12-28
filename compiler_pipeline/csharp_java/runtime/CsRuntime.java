@@ -29,6 +29,10 @@ public final class CsRuntime {
         return target == null ? null : fn.apply(target);
     }
 
+    public enum CsMidpointRounding {
+        ToEven, AwayFromZero, ToZero, ToNegativeInfinity, ToPositiveInfinity
+    }
+
     public static final class CsStringSplitOptions {
         public static final int NONE = 0;
         public static final int REMOVE_EMPTY_ENTRIES = 1;
@@ -108,8 +112,31 @@ public final class CsRuntime {
             if (Double.isNaN(x) || Double.isInfinite(x)) return x;
             return BigDecimal.valueOf(x).setScale(digits, RoundingMode.HALF_EVEN).doubleValue();
         }
+        private static RoundingMode toRoundingMode(CsMidpointRounding mode) {
+            return switch (mode) {
+                case ToEven -> RoundingMode.HALF_EVEN;
+                case AwayFromZero -> RoundingMode.HALF_UP;
+                case ToZero -> RoundingMode.DOWN;
+                case ToNegativeInfinity -> RoundingMode.FLOOR;
+                case ToPositiveInfinity -> RoundingMode.CEILING;
+            };
+        }
+        public static double round(double x, CsMidpointRounding mode) {
+            if (Double.isNaN(x) || Double.isInfinite(x) || x == 0.0) return x;
+            double r = BigDecimal.valueOf(x).setScale(0, toRoundingMode(mode)).doubleValue();
+            if (r == 0.0 && Math.copySign(1.0, x) < 0) return -0.0;
+            return r;
+        }
+        public static double round(double x, int digits, CsMidpointRounding mode) {
+            if (Double.isNaN(x) || Double.isInfinite(x) || x == 0.0) return x;
+            double r = BigDecimal.valueOf(x).setScale(digits, toRoundingMode(mode)).doubleValue();
+            if (r == 0.0 && Math.copySign(1.0, x) < 0) return -0.0;
+            return r;
+        }
         public static BigDecimal round(BigDecimal x) { return x.setScale(0, RoundingMode.HALF_EVEN); }
         public static BigDecimal round(BigDecimal x, int digits) { return x.setScale(digits, RoundingMode.HALF_EVEN); }
+        public static BigDecimal round(BigDecimal x, CsMidpointRounding mode) { return x.setScale(0, toRoundingMode(mode)); }
+        public static BigDecimal round(BigDecimal x, int digits, CsMidpointRounding mode) { return x.setScale(digits, toRoundingMode(mode)); }
         public static double floor(double x) { return Math.floor(x); }
         public static BigDecimal floor(BigDecimal x) { return x.setScale(0, RoundingMode.FLOOR); }
         public static double ceiling(double x) { return Math.ceil(x); }
@@ -366,6 +393,28 @@ public final class CsRuntime {
     }
     public static boolean strIsNullOrEmpty(String s) { return s == null || s.isEmpty(); }
     public static boolean strIsNullOrWhiteSpace(String s) { return s == null || s.isBlank(); }
+    public static String strToUpperInvariant(String s) {
+        if (s == null) return null;
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); ) {
+            int cp = s.codePointAt(i);
+            // .NET ToUpperInvariant applies simple 1-to-1 casing (Character.toUpperCase),
+            // not full SpecialCasing expansion (so 'ß' stays 'ß' instead of "SS").
+            sb.appendCodePoint(Character.toUpperCase(cp));
+            i += Character.charCount(cp);
+        }
+        return sb.toString();
+    }
+    public static String strToLowerInvariant(String s) {
+        if (s == null) return null;
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); ) {
+            int cp = s.codePointAt(i);
+            sb.appendCodePoint(Character.toLowerCase(cp));
+            i += Character.charCount(cp);
+        }
+        return sb.toString();
+    }
 
     public static final class CsEnum {
         // Adapted from twiglet/cs2j EnumSupport.java (Apache-2.0)

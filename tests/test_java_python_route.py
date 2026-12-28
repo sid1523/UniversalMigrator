@@ -429,6 +429,81 @@ class JavaPythonRouteTests(unittest.TestCase):
             shutdown_java_workers()
         self.assertEqual(active_java_worker_pids(), [])
 
+    def test_strip_nbsp_float_sci_unsigned_rint_codepoints_and_map_entry(self):
+        self._diff(
+            {
+                "EdgeFixes.java": """
+                import java.util.*;
+                public class EdgeFixes {
+                    public static void main(String[] args) {
+                        String nbsp = "\\u00a0hi\\u00a0";
+                        System.out.println(nbsp.trim().length() + " " + nbsp.strip().length() + " " + "\\u00a0".isBlank());
+                        float f = 16777216.0f;
+                        System.out.println((f + 1.0f) + " " + Math.rint(2.5) + " " + Math.rint(-1.5));
+                        System.out.println(Double.compare(-0.0, 0.0) < 0);
+                        System.out.println(Integer.toUnsignedString(-1) + " " + Integer.toUnsignedString(-1, 16));
+                        String u = "ßé²\\u00a0😀";
+                        System.out.println(u.length() + " " + u.codePointCount(0, u.length()));
+                        Map<String, Integer> map = new LinkedHashMap<>();
+                        map.put("k", 7);
+                        for (Map.Entry<String, Integer> e : map.entrySet()) {
+                            System.out.println(e.getKey() + "=" + e.getValue());
+                        }
+                        Map<Character, Integer> cmap = new LinkedHashMap<>();
+                        cmap.put('a', 1);
+                        cmap.put('b', 2);
+                        StringBuilder sb = new StringBuilder();
+                        for (Map.Entry<Character, Integer> e : cmap.entrySet()) {
+                            sb.append(e.getKey());
+                        }
+                        System.out.println(sb.toString());
+                    }
+                }
+                """,
+            },
+            main="EdgeFixes",
+        )
+
+    def test_bool_byte_overload_enum_clinit_and_jdk_helpers(self):
+        self._diff(
+            {
+                "Policy.java": """
+                public enum Policy { STRICT, LENIENT }
+                """,
+                "OverloadAndJdk.java": """
+                import java.math.BigInteger;
+                import java.nio.ByteBuffer;
+                import java.nio.charset.Charset;
+                import java.util.Arrays;
+                public class OverloadAndJdk {
+                    static final Policy DEFAULT_POLICY = Policy.LENIENT;
+                    final String tag;
+                    final int[] buf = new int[2];
+                    int pos = 0;
+                    OverloadAndJdk(boolean flag) { this.tag = "bool:" + flag; }
+                    OverloadAndJdk(byte b) { this.tag = "byte:" + b; }
+                    int push(int v) { return (buf[pos++] = v); }
+                    public static void main(String[] args) {
+                        OverloadAndJdk a = new OverloadAndJdk(true);
+                        OverloadAndJdk b = new OverloadAndJdk((byte) 61);
+                        System.out.println(DEFAULT_POLICY.name() + " " + a.tag + " " + b.tag + " " + a.push(9) + " " + a.buf[0]);
+                        System.out.println(Integer.BYTES + ":" + Long.BYTES + ":" + Short.BYTES + ":" + Integer.compareUnsigned(-1, 1));
+                        System.out.println(Integer.reverseBytes(0x12345678) + ":" + Long.reverseBytes(0x0102030405060708L) + ":" + Long.rotateLeft(1L, 62));
+                        System.out.println("HelloWorld".regionMatches(true, 5, "world", 0, 5) + ":" + "HelloWorld".regionMatches(5, "world", 0, 5));
+                        BigInteger bi = BigInteger.valueOf(128);
+                        BigInteger neg = BigInteger.valueOf(-129);
+                        System.out.println(bi.bitLength() + ":" + Arrays.toString(bi.toByteArray()) + ":" + neg.bitLength() + ":" + Arrays.toString(neg.toByteArray()));
+                        ByteBuffer bb = ByteBuffer.allocate(4);
+                        System.out.println(bb.hasArray() + ":" + bb.remaining() + ":" + Charset.forName("UTF-8").name());
+                        CharSequence cs = "abc";
+                        System.out.println(cs.length() + ":" + cs.charAt(1));
+                    }
+                }
+                """,
+            },
+            main="OverloadAndJdk",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

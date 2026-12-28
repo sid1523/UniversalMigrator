@@ -45,6 +45,11 @@ namespace umig_rs {
     std::exit(70);
 }
 
+template <typename T = std::int64_t>
+[[noreturn]] inline T trap_val(const std::string &msg = "unsupported") {
+    trap(msg);
+}
+
 // ---- Checked / wrapping / saturating arithmetic ----
 template <typename T>
 inline T add_checked(T a, T b) {

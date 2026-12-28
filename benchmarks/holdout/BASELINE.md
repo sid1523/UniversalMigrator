@@ -149,3 +149,129 @@
 - `c-python`: `sizeof` expressions on arrays/types still cleanly refused.
 - `ts-python`: multi-statement inline arrow/function expressions cleanly refused.
 - `py-migrate` / `rust-java`: unmodeled Python/Rust stdlib calls cleanly refused.
+
+---
+
+## Cold 32-Program Expansion Scorecard (Pre-Fix for 12 New Unseen Programs)
+
+- **Timestamp (UTC):** 2026-12-28T19:35:33.916109+00:00
+- **Command:** `python benchmarks/holdout/runner.py --fail-on-silent --json-out build/holdout_32_scorecard.json --md-out build/holdout_32_scorecard.md` (exit 1 due to 1 new P0 `silent_mismatch`)
+- **Holdout Programs:** 32 (original 20 + 12 newly salvaged unseen programs)
+- **Total (program, route, target) Runs:** 68
+- **Elapsed:** 105.835s
+- **Toolchains:** python=True, c=True, cpp=True, java=True, rust=True, csharp=True, javascript=True, typescript=True
+
+### Aggregate Outcomes (All 32 Programs vs. 12 New Unseen Programs)
+
+| Metric | All 32 Programs (68 runs) | 12 New Unseen Only (21 runs) |
+| --- | ---: | ---: |
+| `matched` | **30** (44.1% of all, 81.1% of accepted) | **12** (57.1% of all, 70.6% of accepted) |
+| `clean_refusal` | 31 (45.6%) | 4 (19.0%) |
+| `trap` (exit 70) | 4 (5.9%) | 2 (9.5%) |
+| `build_error` | 1 (1.5%) | 1 (4.8%) |
+| **`silent_mismatch` (P0)** | **1** (1.5%) | **1** (4.8%) |
+| `migrator_crash` | 1 (1.5%) | 1 (4.8%) |
+| `timeout` | 0 (0.0%) | 0 (0.0%) |
+| `source_error` | 0 (0.0%) | 0 (0.0%) |
+
+### Cold Per-Route Breakdown (All 32 Programs)
+
+| Route | matched | clean_refusal | trap | build_error | silent_mismatch | migrator_crash | timeout | source_error |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `c-python` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `c-rust` | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `cpp-csharp` | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `csharp-java` | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `java-python` | 3 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
+| `py-migrate` | 4 | 24 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `rust-c` | 1 | 0 | 2 | 1 | 0 | 0 | 0 | 0 |
+| `rust-cpp` | 3 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
+| `rust-java` | 1 | 3 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `ts-python` | 4 | 2 | 1 | 0 | 1 | 0 | 0 | 0 |
+
+### Cold Results for the 12 Newly Salvaged Unseen Programs
+
+| Program | Route | Target | Outcome | Notes |
+| --- | --- | --- | --- | --- |
+| `c/varint_codec.c` | `c-rust` | `rust` | `matched` |  |
+| `c/varint_codec.c` | `c-python` | `python` | `matched` |  |
+| `cpp/fenwick_tree.cpp` | `cpp-csharp` | `csharp` | `matched` |  |
+| `cpp/rpn_calc.cpp` | `cpp-csharp` | `csharp` | `matched` |  |
+| `csharp/GlobMatcher.cs` | `csharp-java` | `java` | `matched` |  |
+| `java/TriePrefix.java` | `java-python` | `python` | `trap` | `java.util.Map$Entry#getKey(0)` (javac flatname uses `$`) |
+| `javascript/lru_ttl.mjs` | `ts-python` | `python` | `silent_mismatch` | `AttributeError: 'JSArray' object has no attribute 'next'` (`Map.keys().next()`) |
+| `javascript/markdown_table.mjs` | `ts-python` | `python` | `clean_refusal` | multi-statement inline arrow/function expression |
+| `javascript/url_query_parser.mjs` | `ts-python` | `python` | `trap` | `process.argv` |
+| `python/diff_lcs.py` | `py-migrate` | `java`/`csharp`/`javascript`/`typescript` | `matched` | 4/7 matched; `c`/`cpp`/`rust` cleanly refused (aliasing mutation) |
+| `rust/bloom_filter.rs` | `rust-c` | `c` | `build_error` | `Self` return type in `impl` lowered as `int64_t` + early `return` in loop lowered as `0;` |
+| `rust/bloom_filter.rs` | `rust-cpp` | `cpp` | `migrator_crash` | `IndexError` in `_emit_method` (stdlib `insert` checked before user method dispatch) |
+| `rust/bloom_filter.rs` | `rust-java` | `java` | `matched` |  |
+| `typescript/cron_parser.ts` | `ts-python` | `python` | `matched` |  |
+| `typescript/union_find.ts` | `ts-python` | `python` | `matched` |  |
+
+---
+
+## Post-Fix 32-Program Scorecard
+
+- **Timestamp (UTC):** 2026-12-28T19:43:35.367250+00:00
+- **Command:** `python benchmarks/holdout/runner.py --fail-on-silent --json-out build/holdout_32_postfix.json --md-out build/holdout_32_postfix.md` (exit 0)
+- **Holdout Programs:** 32 (68 runs)
+- **Elapsed:** 108.338s
+- **Toolchains:** python=True, c=True, cpp=True, java=True, rust=True, csharp=True, javascript=True, typescript=True
+
+### Before vs. After Aggregate Comparison (32 Programs)
+
+| Metric | Cold 32-Program | Post-Fix 32-Program | Delta |
+| --- | ---: | ---: | ---: |
+| `matched` | 30 (44.1% of all, 81.1% of accepted) | **34** (50.0% of all, **91.9%** of accepted) | **+4** |
+| `clean_refusal` | 31 (45.6%) | 31 (45.6%) | 0 |
+| `trap` (exit 70) | 4 (5.9%) | 3 (4.4%) | -1 |
+| `build_error` | 1 (1.5%) | **0** (0.0%) | **-1** |
+| **`silent_mismatch` (P0)** | **1** (1.5%) | **0** (0.0%) | **-1** |
+| `migrator_crash` | 1 (1.5%) | **0** (0.0%) | **-1** |
+| `timeout` | 0 (0.0%) | 0 (0.0%) | 0 |
+| `source_error` | 0 (0.0%) | 0 (0.0%) | 0 |
+
+### Per-Route Breakdown (Post-Fix, 32 Programs)
+
+| Route | matched | clean_refusal | trap | build_error | silent_mismatch | migrator_crash | timeout | source_error |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `c-python` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `c-rust` | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `cpp-csharp` | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `csharp-java` | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `java-python` | 4 (+1) | 0 | 0 (-1) | 0 | 0 | 0 | 0 | 0 |
+| `py-migrate` | 4 | 24 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `rust-c` | 2 (+1) | 0 | 2 | 0 (-1) | 0 | 0 | 0 | 0 |
+| `rust-cpp` | 4 (+1) | 0 | 0 | 0 | 0 | 0 (-1) | 0 | 0 |
+| `rust-java` | 1 | 3 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `ts-python` | 5 (+1) | 2 | 1 | 0 | 0 (-1) | 0 | 0 | 0 |
+
+### General Fixes Applied Between Cold & Post-Fix 32-Program Runs
+
+- `ts-python`: added `JSIterator(JSArray)` with `.next()` returning `{ value, done }` for `Map.keys()`/`values()`/`entries()` and `Set.values()`.
+- `java-python`: matched `java.util.Map$Entry` alongside `java.util.Map.Entry`, and wrapped boxed `java.lang.Character` with `_chr(...)` in `StringBuilder.append`, `String +`, `String.valueOf`, `PrintStream.print/println`, and `String` coercions.
+- `rust-c` / `rust-cpp`: substituted `Self` in `impl` method signatures, dispatched user-defined struct/enum methods before container helpers, and handled early `return`/`break`/`continue` in `emit_c.py`'s `_emit_block`.
+
+---
+
+## Phase 3 Re-Verification Scorecard (32 Programs)
+
+- **Timestamp (UTC):** 2026-12-28T20:12:00.957158+00:00
+- **Command:** `python benchmarks/holdout/runner.py --fail-on-silent --json-out build/holdout_32_phase3_final.json --md-out build/holdout_32_phase3_final.md` (exit 0)
+- **Holdout Programs:** 32 (68 runs)
+- **Elapsed:** 114.271s
+- **Toolchains:** python=True, c=True, cpp=True, java=True, rust=True, csharp=True, javascript=True, typescript=True
+
+| Metric | Post-Fix 32-Program | Phase 3 Final | Delta |
+| --- | ---: | ---: | ---: |
+| `matched` | 34 (50.0% of all, 91.9% of accepted) | **36** (52.9% of all, **92.3%** of accepted) | **+2** |
+| `clean_refusal` | 31 (45.6%) | **29** (42.6%) | **-2** |
+| `trap` (exit 70) | 3 (4.4%) | 3 (4.4%) | 0 |
+| `build_error` | 0 (0.0%) | **0** (0.0%) | 0 |
+| **`silent_mismatch` (P0)** | **0** (0.0%) | **0** (0.0%) | 0 |
+| `migrator_crash` | 0 (0.0%) | **0** (0.0%) | 0 |
+| `timeout` | 0 (0.0%) | 0 (0.0%) | 0 |
+| `source_error` | 0 (0.0%) | 0 (0.0%) | 0 |
+
+Both `javascript/template_engine.mjs` and `javascript/markdown_table.mjs` moved from `clean_refusal` to `matched` on `ts-python` (now **7 matched, 1 clean `process.argv` exit-70 trap, 0 refusals**) after adding general hoisted multi-statement inline arrow/function expressions and polymorphic `js_slice`/`js_includes`/`js_index_of`/`js_at` dispatch for untyped JS. All other routes held steady with **0** `build_error`, **0** `silent_mismatch`, and **0** `migrator_crash`.

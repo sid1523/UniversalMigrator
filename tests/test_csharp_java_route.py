@@ -319,6 +319,31 @@ class CSharpJavaRouteTests(unittest.TestCase):
             }
         )
 
+    def test_struct_initializer_toupperinvariant_midpointrounding_and_isnan(self):
+        self._diff(
+            {
+                "EdgeFixes.cs": """
+                using System;
+                struct Pt { public int X; }
+                class Box { public int X; }
+                class EdgeFixes {
+                    static void Main() {
+                        Pt p1 = new Pt { X = 1 };
+                        Pt p2 = p1;
+                        p2.X = 9;
+                        Box b1 = new Box { X = 1 };
+                        Box b2 = b1;
+                        b2.X = 9;
+                        Console.WriteLine(p1.X + " " + p2.X + " " + b1.X);
+                        Console.WriteLine("ß".ToUpperInvariant() + " " + "café".ToUpperInvariant());
+                        Console.WriteLine(Math.Round(2.5, MidpointRounding.AwayFromZero) + " " + Math.Round(2.5, MidpointRounding.ToEven) + " " + Math.Round(-2.5, MidpointRounding.ToEven));
+                        Console.WriteLine(double.IsNaN(0.0 / 0.0) + " " + double.IsInfinity(1.0 / 0.0));
+                    }
+                }
+                """,
+            }
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -184,8 +184,9 @@ class CppEmitter(Emitter):
     def _float_to_int(self, dst: Ty, inner: str) -> str:
         return f"umig_rs::float_to_int<{self._cpp_ty(dst)}>({inner})"
 
-    def _emit_trap_expr(self, label: str, pre: list[str]) -> str:
-        return f"umig_rs::trap({_escape_str(label)})"
+    def _emit_trap_expr(self, label: str, pre: list[str], ty: Ty | None = None) -> str:
+        cpp_ty = self._cpp_ty(ty) if (ty is not None and ty.kind not in ("unknown", "unit", "never")) else "std::int64_t"
+        return f"umig_rs::trap_val<{cpp_ty}>({_escape_str(label)})"
 
     def _make_enum_call(self, en: str, vn: str, cargs: list[str]) -> str:
         return f"{self._ident(en)}::make_{self._ident(vn)}({', '.join(cargs)})"
@@ -359,7 +360,7 @@ class CppEmitter(Emitter):
         if pat.kind == "wild" or (pat.kind == "ident" and pat.name == "_"):
             if init is not None:
                 val = self._emit_expr(init)
-                out.append(f"{indent}{val};" if (inf_ty.kind in ("unit", "never") or "umig_rs::trap(" in val) else f"{indent}(void)({val});")
+                out.append(f"{indent}{val};" if (inf_ty.kind in ("unit", "never") or "umig_rs::trap(" in val or "umig_rs::trap_val<" in val) else f"{indent}(void)({val});")
             return
         if pat.kind == "ident":
             vname = self._bind(pat.name, eff_ty)
@@ -384,7 +385,7 @@ class CppEmitter(Emitter):
                     out.append(f"{indent}auto {vname} = {tmp}.ok_val;")
             else:
                 val = self._emit_expr(init, ann_ty if ann_ty.kind != "unknown" else None)
-                if val.startswith("umig_rs::trap("):
+                if val.startswith("umig_rs::trap(") or val.startswith("umig_rs::trap_val<"):
                     out.append(f"{indent}{val};")
                     out.append(f"{indent}{self._cpp_ty(eff_ty) if eff_ty.kind not in ('unknown', 'unit', 'never') else 'std::int64_t'} {vname}{{}};")
                 elif ann_ty.kind != "unknown":
@@ -729,6 +730,12 @@ class CppEmitter(Emitter):
         os_s = self._emit_expr(obj_e)
         if num := self._emit_numeric_method(mn, ot, os_s, args, pre):
             return num
+        # Resolve user-defined struct/enum methods before container helpers so names like
+        # .insert() / .get() / .remove() on user types never dispatch to Vec/Map helpers.
+        if ot.kind in ("struct", "enum") and (ot.name, mn) in self.prog.methods:
+            mfn = self.prog.methods[(ot.name, mn)]
+            sig = [self.prog.resolve_ty(p.ty) for p in mfn.params if not p.is_self]
+            return f"{self._ident(ot.name)}__M__{self._ident(mn)}({', '.join([os_s, *(self._emit_expr(a, sig[i] if i < len(sig) else None) for i, a in enumerate(args))])})"
         if mn in ("to_string", "to_owned"):
             return f"umig_rs::fmt_display({os_s})"
         if mn in ("as_str", "clone", "copied", "cloned", "iter", "into_iter", "collect"):
@@ -820,12 +827,8 @@ class CppEmitter(Emitter):
             targs = d.get("targs") or []
             rt = self._cpp_ty(self.prog.resolve_ty(targs[0])) if targs else "std::int64_t"
             return f"std::accumulate({os_s}.begin(), {os_s}.end(), {rt}{{0}})"
-        if ot.kind in ("struct", "enum") and (ot.name, mn) in self.prog.methods:
-            mfn = self.prog.methods[(ot.name, mn)]
-            sig = [self.prog.resolve_ty(p.ty) for p in mfn.params if not p.is_self]
-            return f"{self._ident(ot.name)}__M__{self._ident(mn)}({', '.join([os_s, *(self._emit_expr(a, sig[i] if i < len(sig) else None) for i, a in enumerate(args))])})"
         self.prog.traps[f"method:{mn}"] = f"unmapped method .{mn}()"
-        return f"umig_rs::trap({_escape_str(f'unmapped method .{mn}()')})"
+        return self._emit_trap_expr(f"unmapped method .{mn}()", pre, expected)
 
     # ---- Macros ----
     def _emit_format_str(self, args: list[Expr]) -> str:
@@ -890,4 +893,4 @@ class CppEmitter(Emitter):
             cond, _ = self._emit_pat_common(d["pattern"], tmp, self._infer(target))
             return f"([&]() {{ auto {tmp} = {self._emit_expr(target)}; return ({cond}); }}())"
         self.prog.traps[f"macro:{mn}!"] = f"unmapped macro {mn}!"
-        return f"umig_rs::trap({_escape_str(f'unmapped macro {mn}!')})"
+        return self._emit_trap_expr(f"unmapped macro {mn}!", [])

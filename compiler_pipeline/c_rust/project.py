@@ -43,7 +43,7 @@ _PRELUDE = (
 _HEADERS = {
     "assert.h", "ctype.h", "limits.h", "math.h", "stdbool.h",
     "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "string.h",
-    "errno.h", "fcntl.h", "float.h", "inttypes.h", "locale.h", "signal.h", "stdarg.h", "strings.h", "time.h", "unistd.h",
+    "errno.h", "fcntl.h", "float.h", "inttypes.h", "locale.h", "memory.h", "signal.h", "stdarg.h", "strings.h", "time.h", "unistd.h",
     "sys/stat.h", "sys/time.h", "sys/types.h",
 }
 _HEADER_MACROS = {

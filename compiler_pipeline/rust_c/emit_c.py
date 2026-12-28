@@ -407,6 +407,14 @@ class CEmitter(Emitter):
                 e: Expr = stmt.data["expr"]
                 if e.kind in _CTRL_KINDS:
                     self._emit_ctrl(e, out, indent)
+                elif e.kind == "return":
+                    pre = []
+                    rv = e.data["value"]
+                    ex = self._emit_expr(rv, self._cur_fn_ret, pre) if rv else ""
+                    self._flush_pre(pre, out, indent)
+                    out.append(f"{indent}return {ex};" if rv else f"{indent}return;")
+                elif e.kind in ("break", "continue"):
+                    out.append(f"{indent}{e.kind};")
                 elif e.kind == "block":
                     out.append(f"{indent}{{")
                     self._emit_block(e.data["block"], out, indent + "    ", False)
@@ -450,6 +458,14 @@ class CEmitter(Emitter):
                     out.append(f"{indent}return {ex};")
             elif t.kind in _CTRL_KINDS:
                 self._emit_ctrl(t, out, indent)
+            elif t.kind == "return":
+                pre = []
+                rv = t.data["value"]
+                ex = self._emit_expr(rv, self._cur_fn_ret, pre) if rv else ""
+                self._flush_pre(pre, out, indent)
+                out.append(f"{indent}return {ex};" if rv else f"{indent}return;")
+            elif t.kind in ("break", "continue"):
+                out.append(f"{indent}{t.kind};")
             else:
                 pre = []
                 ex = self._emit_expr(t, None, pre)
@@ -923,6 +939,14 @@ class CEmitter(Emitter):
         os_s = self._emit_expr(obj_e, None, pre)
         if num := self._emit_numeric_method(mn, ot, os_s, args, pre):
             return num
+        # Resolve user-defined struct/enum methods before container helpers so names like
+        # .insert() / .get() / .remove() on user types never dispatch to Vec/Map helpers.
+        if ot.kind in ("struct", "enum") and (ot.name, mn) in self.prog.methods:
+            mfn = self.prog.methods[(ot.name, mn)]
+            recv = f"&{os_s}" if any(p.is_self and p.self_mut for p in mfn.params) else os_s
+            sig = [self.prog.resolve_ty(p.ty) for p in mfn.params if not p.is_self]
+            cargs = [self._emit_expr(a, sig[i] if i < len(sig) else None, pre) for i, a in enumerate(args)]
+            return f"{self._ident(ot.name)}__M__{self._ident(mn)}({', '.join([recv, *cargs])})"
         if mn in ("to_string", "to_owned"):
             return self._fmt_single_arg(obj_e, "", pre)
         if mn in ("as_str", "clone", "copied", "cloned", "collect"):
@@ -996,12 +1020,6 @@ class CEmitter(Emitter):
             return f"{self._c_ty(ot)}_{mn}(&{os_s})"
         if mn in ("extend", "copy_from_slice") and ot.kind == "vec":
             return f"{self._c_ty(ot)}_{mn}(&{os_s}, {self._emit_expr(args[0], None, pre)})"
-        if ot.kind in ("struct", "enum") and (ot.name, mn) in self.prog.methods:
-            mfn = self.prog.methods[(ot.name, mn)]
-            recv = f"&{os_s}" if any(p.is_self and p.self_mut for p in mfn.params) else os_s
-            sig = [self.prog.resolve_ty(p.ty) for p in mfn.params if not p.is_self]
-            cargs = [self._emit_expr(a, sig[i] if i < len(sig) else None, pre) for i, a in enumerate(args)]
-            return f"{self._ident(ot.name)}__M__{self._ident(mn)}({', '.join([recv, *cargs])})"
         if mn == "map_err":
             self.prog.traps["method:map_err"] = "unmapped method .map_err()"
             return self._emit_trap_expr("unmapped method .map_err()", pre, ot)

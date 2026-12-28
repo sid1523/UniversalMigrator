@@ -1,7 +1,7 @@
 """Semantic model, multi-file module resolution, and lightweight type inference for Rust -> C/C++."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .parser import (
@@ -206,7 +206,23 @@ def _flatten_items(crate: CrateFile, base_dir: Path | None, seen: set[Path], pro
             if item.trait_name:
                 prog.trait_impls.setdefault(tname, []).append(item.trait_name.split("::")[-1])
             for m in item.methods:
-                prog.methods[(tname, m.name)] = m
+                m_resolved = _subst_self_in_fn(m, tname)
+                prog.methods[(tname, m_resolved.name)] = m_resolved
+
+
+def _subst_self_ty(tref: TypeRef | None, tname: str) -> TypeRef | None:
+    if tref is None:
+        return None
+    if tref.kind == "path" and tref.name == "Self":
+        return replace(tref, name=tname, args=[_subst_self_ty(a, tname) for a in tref.args])
+    if tref.args:
+        return replace(tref, args=[_subst_self_ty(a, tname) for a in tref.args])
+    return tref
+
+
+def _subst_self_in_fn(fn: FnDef, tname: str) -> FnDef:
+    new_params = [replace(p, ty=_subst_self_ty(p.ty, tname)) for p in fn.params]
+    return replace(fn, params=new_params, ret_ty=_subst_self_ty(fn.ret_ty, tname))
 
 
 def load_program(sources: list[Path]) -> Program:

@@ -264,6 +264,42 @@ def js_mod(a: Any, b: Any) -> float:
     return math.fmod(af, bf)
 
 
+def js_bigint_div(a: Any, b: Any) -> int:
+    ai, bi = int(a), int(b)
+    if bi == 0:
+        raise JSRangeError("Division by zero")
+    q = abs(ai) // abs(bi)
+    return -q if (ai < 0) ^ (bi < 0) else q
+
+
+def js_bigint_mod(a: Any, b: Any) -> int:
+    ai, bi = int(a), int(b)
+    if bi == 0:
+        raise JSRangeError("Division by zero")
+    r = abs(ai) % abs(bi)
+    return -r if ai < 0 else r
+
+
+def js_bigint_shl(a: Any, b: Any) -> int:
+    ai, bi = int(a), int(b)
+    return ai << bi if bi >= 0 else ai >> (-bi)
+
+
+def js_bigint_shr(a: Any, b: Any) -> int:
+    ai, bi = int(a), int(b)
+    return ai >> bi if bi >= 0 else ai << (-bi)
+
+
+def js_fround(x: Any) -> float:
+    xf = js_num(x)
+    if math.isnan(xf) or math.isinf(xf) or xf == 0.0:
+        return xf
+    try:
+        return struct.unpack("f", struct.pack("f", xf))[0]
+    except OverflowError:
+        return math.copysign(math.inf, xf)
+
+
 def js_round(x: Any) -> float:
     # ECMAScript Math.round: half toward +infinity
     xf = js_num(x)
@@ -612,6 +648,21 @@ class JSArray(list):
         return acc
 
 
+class JSIterator(JSArray):
+    """ECMAScript iterable iterator returned by Map/Set keys(), values(), entries()."""
+
+    def __init__(self, items=()):
+        super().__init__(items)
+        self._iter_pos = 0
+
+    def next(self) -> JSObj:
+        if self._iter_pos < len(self):
+            val = list.__getitem__(self, self._iter_pos)
+            self._iter_pos += 1
+            return JSObj({"value": val, "done": False})
+        return JSObj({"value": UNDEFINED, "done": True})
+
+
 class JSMap:
     def __init__(self, entries=()):
         self._data: dict[Any, Any] = {}
@@ -638,14 +689,14 @@ class JSMap:
     def clear(self) -> None:
         self._data.clear()
 
-    def keys(self) -> JSArray:
-        return JSArray(self._data.keys())
+    def keys(self) -> JSIterator:
+        return JSIterator(self._data.keys())
 
-    def values(self) -> JSArray:
-        return JSArray(self._data.values())
+    def values(self) -> JSIterator:
+        return JSIterator(self._data.values())
 
-    def entries(self) -> JSArray:
-        return JSArray([JSArray([k, v]) for k, v in self._data.items()])
+    def entries(self) -> JSIterator:
+        return JSIterator([JSArray([k, v]) for k, v in self._data.items()])
 
     def forEach(self, fn: Callable) -> None:
         for k, v in self._data.items():
@@ -681,8 +732,8 @@ class JSSet:
     def clear(self) -> None:
         self._data.clear()
 
-    def values(self) -> JSArray:
-        return JSArray(self._data.keys())
+    def values(self) -> JSIterator:
+        return JSIterator(self._data.keys())
 
     def forEach(self, fn: Callable) -> None:
         for x in list(self._data.keys()):
@@ -732,19 +783,62 @@ def js_str_split(s: str, sep: Any, limit: Any = UNDEFINED) -> JSArray:
     return JSArray(parts)
 
 
+_JS_REPL_RE = re.compile(r"\$(\$|&|`|\'|\d{1,2})")
+
+
+def _js_re_sub(pat: re.Pattern[str], repl: Any, text: str, count: int = 0) -> str:
+    if callable(repl):
+        def _cb(m: re.Match[str]) -> str:
+            return js_str(_call_cb(repl, m.group(0), *m.groups(), m.start(), text))
+        return pat.sub(_cb, text, count=count)
+    repl_s = js_str(repl)
+
+    def _expand(m: re.Match[str]) -> str:
+        def _token(tm: re.Match[str]) -> str:
+            tok = tm.group(1)
+            if tok == "$":
+                return "$"
+            if tok == "&":
+                return m.group(0)
+            if tok == "`":
+                return text[:m.start()]
+            if tok == "'":
+                return text[m.end():]
+            idx = int(tok)
+            if 1 <= idx <= (pat.groups or 0):
+                grp = m.group(idx)
+                return "" if grp is None else grp
+            if idx >= 10 and 1 <= (idx // 10) <= (pat.groups or 0):
+                grp = m.group(idx // 10)
+                return ("" if grp is None else grp) + str(idx % 10)
+            return tm.group(0)
+        return _JS_REPL_RE.sub(_token, repl_s)
+
+    return pat.sub(_expand, text, count=count)
+
+
 def js_str_replace(s: str, search: Any, repl: Any) -> str:
     text = js_str(s)
     if isinstance(search, JSRegExp):
         count = 0 if search.global_ else 1
-        return search._pat.sub(js_str(repl), text, count=count)
-    return text.replace(js_str(search), js_str(repl), 1)
+        return _js_re_sub(search._pat, repl, text, count=count)
+    needle = js_str(search)
+    if callable(repl):
+        idx = text.find(needle)
+        if idx < 0:
+            return text
+        return text[:idx] + js_str(_call_cb(repl, needle, idx, text)) + text[idx + len(needle):]
+    return text.replace(needle, js_str(repl), 1)
 
 
 def js_str_replace_all(s: str, search: Any, repl: Any) -> str:
     text = js_str(s)
     if isinstance(search, JSRegExp):
-        return search._pat.sub(js_str(repl), text)
-    return text.replace(js_str(search), js_str(repl))
+        return _js_re_sub(search._pat, repl, text, count=0)
+    needle = js_str(search)
+    if callable(repl):
+        return _js_re_sub(re.compile(re.escape(needle)), repl, text, count=0)
+    return text.replace(needle, js_str(repl))
 
 
 def js_str_slice(s: str, start: Any = 0, end: Any = UNDEFINED) -> str:
@@ -757,6 +851,31 @@ def js_str_slice(s: str, start: Any = 0, end: Any = UNDEFINED) -> str:
     if b < 0:
         b = max(0, n + b)
     return text[a:b]
+
+
+def js_slice(obj: Any, start: Any = 0, end: Any = UNDEFINED) -> Any:
+    if isinstance(obj, str):
+        return js_str_slice(obj, start, end)
+    return obj.slice(start, end)
+
+
+def js_includes(obj: Any, val: Any) -> bool:
+    if isinstance(obj, str):
+        return js_str(val) in obj
+    return obj.includes(val)
+
+
+def js_index_of(obj: Any, val: Any, start: int = 0) -> int:
+    if isinstance(obj, str):
+        st = max(0, int(start))
+        return obj.find(js_str(val), st)
+    return obj.indexOf(val, start)
+
+
+def js_at(obj: Any, idx: int) -> Any:
+    if isinstance(obj, str):
+        return js_str_at(obj, idx)
+    return obj.at(idx)
 
 
 def js_str_substring(s: str, start: Any = 0, end: Any = UNDEFINED) -> str:
@@ -793,6 +912,7 @@ class JSMath:
     ceil = staticmethod(lambda x: float(math.ceil(js_num(x))))
     trunc = staticmethod(lambda x: float(math.trunc(js_num(x))))
     round = staticmethod(js_round)
+    fround = staticmethod(js_fround)
     abs = staticmethod(lambda x: abs(js_num(x)))
     sqrt = staticmethod(lambda x: math.nan if js_num(x) < 0 else math.sqrt(js_num(x)))
     pow = staticmethod(lambda a, b: math.pow(js_num(a), js_num(b)))
@@ -858,6 +978,22 @@ class JSObject:
     @staticmethod
     def freeze(obj: Any) -> Any:
         return obj
+
+    @staticmethod
+    def is_(a: Any, b: Any) -> bool:
+        if a is UNDEFINED or b is UNDEFINED or a is None or b is None:
+            return a is b
+        if isinstance(a, bool) or isinstance(b, bool):
+            return type(a) is type(b) and a == b
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            if math.isnan(a) and math.isnan(b):
+                return True
+            if a == 0 and b == 0:
+                return math.copysign(1.0, float(a)) == math.copysign(1.0, float(b))
+            return a == b
+        if isinstance(a, str) and isinstance(b, str):
+            return a == b
+        return a is b
 
 
 class JSNumber:
@@ -1001,9 +1137,10 @@ def js_str_locale_compare(a: str, b: str) -> int:
 
 def js_num_to_radix(n: Any, radix: Any = 10) -> str:
     r = 10 if (radix is UNDEFINED or radix is None) else int(radix)
+    is_exact_int = isinstance(n, int) and not isinstance(n, bool)
     if r == 10:
-        return js_num_str(js_num(n))
-    iv = int(math.trunc(js_num(n)))
+        return str(n) if is_exact_int else js_num_str(js_num(n))
+    iv = n if is_exact_int else int(math.trunc(js_num(n)))
     neg = iv < 0
     iv = abs(iv)
     digits = "0123456789abcdefghijklmnopqrstuvwxyz"

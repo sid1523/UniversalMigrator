@@ -951,6 +951,15 @@ static class CSharpJavaTranslator
             if (ty != null && ty.ToDisplayString().StartsWith("System.Collections.Generic.List<"))
                 return EmitExpr(ea.Expression) + ".set(" + EmitExpr(ea.ArgumentList.Arguments[0].Expression) + ", " + rhs + ")";
         }
+        var lhsTy = _model.GetTypeInfo(asg.Left).Type;
+        if (lhsTy != null && _structs.Contains(lhsTy) &&
+            !(asg.Right is ObjectCreationExpressionSyntax) &&
+            !(asg.Right is ImplicitObjectCreationExpressionSyntax) &&
+            !(asg.Right is DefaultExpressionSyntax) &&
+            !(asg.Right is InvocationExpressionSyntax))
+        {
+            rhs = rhs + ".copy()";
+        }
         return EmitExpr(asg.Left) + " " + asg.OperatorToken.Text + " " + rhs;
     }
 
@@ -966,6 +975,8 @@ static class CSharpJavaTranslator
         {
             if (fs.ContainingType.ToDisplayString() == "System.StringSplitOptions")
                 return nm == "RemoveEmptyEntries" ? "CsRuntime.CsStringSplitOptions.REMOVE_EMPTY_ENTRIES" : "CsRuntime.CsStringSplitOptions.NONE";
+            if (fs.ContainingType.ToDisplayString() == "System.MidpointRounding")
+                return "CsRuntime.CsMidpointRounding." + SafeId(nm);
             return SafeId(fs.ContainingType.Name) + "." + SafeId(nm);
         }
         if (ownerName == "System.Math" && nm == "PI") return "CsRuntime.CsMath.PI";
@@ -1041,8 +1052,19 @@ static class CSharpJavaTranslator
                     if (rs is IParameterSymbol rps && (rps.RefKind == RefKind.Ref || rps.RefKind == RefKind.Out))
                         return SafeId(rid.Identifier.Text);
                 }
+                return EmitExpr(a.Expression);
             }
-            return EmitExpr(a.Expression);
+            var emitted = EmitExpr(a.Expression);
+            var aty = _model.GetTypeInfo(a.Expression).Type;
+            if (aty != null && _structs.Contains(aty) &&
+                !(a.Expression is ObjectCreationExpressionSyntax) &&
+                !(a.Expression is ImplicitObjectCreationExpressionSyntax) &&
+                !(a.Expression is DefaultExpressionSyntax) &&
+                !(a.Expression is InvocationExpressionSyntax))
+            {
+                return emitted + ".copy()";
+            }
+            return emitted;
         }).ToList();
 
         if (sym == null)
@@ -1113,8 +1135,8 @@ static class CSharpJavaTranslator
             switch (mn)
             {
                 case "Substring": return args.Count == 1 ? recvExpr + ".substring(" + args[0] + ")" : "CsRuntime.strSubstring(" + recvExpr + ", " + args[0] + ", " + args[1] + ")";
-                case "ToUpper": case "ToUpperInvariant": return recvExpr + ".toUpperCase()";
-                case "ToLower": case "ToLowerInvariant": return recvExpr + ".toLowerCase()";
+                case "ToUpper": case "ToUpperInvariant": return "CsRuntime.strToUpperInvariant(" + recvExpr + ")";
+                case "ToLower": case "ToLowerInvariant": return "CsRuntime.strToLowerInvariant(" + recvExpr + ")";
                 case "Trim": return "CsRuntime.strTrim(" + recvExpr + (args.Count > 0 ? ", " + string.Join(", ", args) : "") + ")";
                 case "TrimStart": return "CsRuntime.strTrimStart(" + recvExpr + (args.Count > 0 ? ", " + string.Join(", ", args) : "") + ")";
                 case "TrimEnd": return "CsRuntime.strTrimEnd(" + recvExpr + (args.Count > 0 ? ", " + string.Join(", ", args) : "") + ")";
@@ -1172,6 +1194,16 @@ static class CSharpJavaTranslator
         if (owner == "long" && mn == "ToString" && args.Count == 1 && recvExpr != null) return "CsRuntime.formatLong(" + recvExpr + ", " + args[0] + ")";
         if (owner == "double" && mn == "Parse") return "CsRuntime.parseDouble(" + args[0] + ")";
         if (owner == "double" && mn == "TryParse") return "CsRuntime.tryParseDouble(" + args[0] + ", " + args[1] + ")";
+        if (owner == "double" && mn == "IsNaN") return "Double.isNaN(" + args[0] + ")";
+        if (owner == "double" && mn == "IsInfinity") return "Double.isInfinite(" + args[0] + ")";
+        if (owner == "double" && mn == "IsPositiveInfinity") return "(Double.isInfinite(" + args[0] + ") && (" + args[0] + ") > 0)";
+        if (owner == "double" && mn == "IsNegativeInfinity") return "(Double.isInfinite(" + args[0] + ") && (" + args[0] + ") < 0)";
+        if (owner == "double" && mn == "IsFinite") return "Double.isFinite(" + args[0] + ")";
+        if (owner == "float" && mn == "IsNaN") return "Float.isNaN(" + args[0] + ")";
+        if (owner == "float" && mn == "IsInfinity") return "Float.isInfinite(" + args[0] + ")";
+        if (owner == "float" && mn == "IsPositiveInfinity") return "(Float.isInfinite(" + args[0] + ") && (" + args[0] + ") > 0)";
+        if (owner == "float" && mn == "IsNegativeInfinity") return "(Float.isInfinite(" + args[0] + ") && (" + args[0] + ") < 0)";
+        if (owner == "float" && mn == "IsFinite") return "Float.isFinite(" + args[0] + ")";
         if (owner == "bool" && mn == "TryParse") return "CsRuntime.tryParseBool(" + args[0] + ", " + args[1] + ")";
         if (owner == "decimal" && mn == "Parse") return "CsRuntime.CsDecimal.parse(" + args[0] + ")";
         if (mn == "ToString" && args.Count == 0 && recvExpr != null) return "CsRuntime.str(" + recvExpr + ")";
@@ -1309,28 +1341,60 @@ static class CSharpJavaTranslator
         else if (full == "System.Collections.Generic.Stack<T>") ctor = "new ArrayDeque<>(" + args + ")";
         else ctor = "new " + JavaType(ty) + "(" + args + ")";
 
-        if (oc.Initializer != null && oc.Initializer.Expressions.Count > 0)
+        return ApplyInitializer(ctor, ty, full, oc.Initializer);
+    }
+
+    static string ApplyInitializer(string ctor, INamedTypeSymbol ty, string full, InitializerExpressionSyntax initializer)
+    {
+        if (initializer == null || initializer.Expressions.Count == 0) return ctor;
+        if (full == "System.Collections.Generic.List<T>")
+            return "new ArrayList<>(Arrays.asList(" + string.Join(", ", initializer.Expressions.Select(EmitExpr)) + "))";
+        if (full == "System.Collections.Generic.HashSet<T>")
+            return "new LinkedHashSet<>(Arrays.asList(" + string.Join(", ", initializer.Expressions.Select(EmitExpr)) + "))";
+        if (full == "System.Collections.Generic.Dictionary<TKey, TValue>" || full == "System.Collections.Generic.SortedDictionary<TKey, TValue>")
         {
-            if (full == "System.Collections.Generic.List<T>")
-                return "new ArrayList<>(Arrays.asList(" + string.Join(", ", oc.Initializer.Expressions.Select(EmitExpr)) + "))";
-            if (full == "System.Collections.Generic.HashSet<T>")
-                return "new LinkedHashSet<>(Arrays.asList(" + string.Join(", ", oc.Initializer.Expressions.Select(EmitExpr)) + "))";
-            if (full == "System.Collections.Generic.Dictionary<TKey, TValue>" || full == "System.Collections.Generic.SortedDictionary<TKey, TValue>")
+            var mv = "_m" + (++_tmp);
+            var mType = JavaType(ty);
+            var impl = full.Contains("Sorted") ? "TreeMap" : "LinkedHashMap";
+            var puts = new List<string>();
+            foreach (var item in initializer.Expressions)
             {
-                var mv = "_m" + (++_tmp);
-                var mType = JavaType(ty);
-                var impl = full.Contains("Sorted") ? "TreeMap" : "LinkedHashMap";
-                var puts = new List<string>();
-                foreach (var item in oc.Initializer.Expressions)
-                {
-                    if (item is InitializerExpressionSyntax pair && pair.Expressions.Count == 2)
-                        puts.Add("CsRuntime.dictAdd(" + mv + ", " + EmitExpr(pair.Expressions[0]) + ", " + EmitExpr(pair.Expressions[1]) + ");");
-                    else if (item is AssignmentExpressionSyntax kv && kv.Left is ImplicitElementAccessSyntax iea && iea.ArgumentList.Arguments.Count == 1)
-                        puts.Add(mv + ".put(" + EmitExpr(iea.ArgumentList.Arguments[0].Expression) + ", " + EmitExpr(kv.Right) + ");");
-                }
-                if (puts.Count > 0)
-                    return "((Supplier<" + mType + ">)(() -> { " + mType + " " + mv + " = new " + impl + "<>(); " + string.Join(" ", puts) + " return " + mv + "; })).get()";
+                if (item is InitializerExpressionSyntax pair && pair.Expressions.Count == 2)
+                    puts.Add("CsRuntime.dictAdd(" + mv + ", " + EmitExpr(pair.Expressions[0]) + ", " + EmitExpr(pair.Expressions[1]) + ");");
+                else if (item is AssignmentExpressionSyntax kv && kv.Left is ImplicitElementAccessSyntax iea && iea.ArgumentList.Arguments.Count == 1)
+                    puts.Add(mv + ".put(" + EmitExpr(iea.ArgumentList.Arguments[0].Expression) + ", " + EmitExpr(kv.Right) + ");");
             }
+            if (puts.Count > 0)
+                return "((Supplier<" + mType + ">)(() -> { " + mType + " " + mv + " = new " + impl + "<>(); " + string.Join(" ", puts) + " return " + mv + "; })).get()";
+        }
+        if (initializer.IsKind(SyntaxKind.ObjectInitializerExpression) && ty != null)
+        {
+            var ov = "_obj" + (++_tmp);
+            var oType = JavaType(ty);
+            var assigns = new List<string>();
+            foreach (var item in initializer.Expressions)
+            {
+                if (item is AssignmentExpressionSyntax kv && kv.Left is IdentifierNameSyntax fid)
+                {
+                    var fsym = _model.GetSymbolInfo(fid).Symbol;
+                    var rv = EmitExpr(kv.Right);
+                    var rty = _model.GetTypeInfo(kv.Right).Type;
+                    if (rty != null && _structs.Contains(rty) &&
+                        !(kv.Right is ObjectCreationExpressionSyntax) &&
+                        !(kv.Right is ImplicitObjectCreationExpressionSyntax) &&
+                        !(kv.Right is DefaultExpressionSyntax) &&
+                        !(kv.Right is InvocationExpressionSyntax))
+                    {
+                        rv += ".copy()";
+                    }
+                    if (fsym is IPropertySymbol)
+                        assigns.Add(ov + ".set_" + SafeId(fid.Identifier.Text) + "(" + rv + ");");
+                    else
+                        assigns.Add(ov + "." + SafeId(fid.Identifier.Text) + " = " + rv + ";");
+                }
+            }
+            if (assigns.Count > 0)
+                return "((Supplier<" + oType + ">)(() -> { " + oType + " " + ov + " = " + ctor + "; " + string.Join(" ", assigns) + " return " + ov + "; })).get()";
         }
         return ctor;
     }
@@ -1339,7 +1403,9 @@ static class CSharpJavaTranslator
     {
         var ty = _model.GetTypeInfo(ioc).Type as INamedTypeSymbol;
         var args = ioc.ArgumentList != null ? string.Join(", ", ioc.ArgumentList.Arguments.Select(a => EmitExpr(a.Expression))) : "";
-        return "new " + JavaType(ty) + "(" + args + ")";
+        var full = ty?.ConstructedFrom.ToDisplayString() ?? "";
+        var ctor = "new " + JavaType(ty) + "(" + args + ")";
+        return ApplyInitializer(ctor, ty, full, ioc.Initializer);
     }
 
     static string EmitArrayCreation(ArrayCreationExpressionSyntax ac)

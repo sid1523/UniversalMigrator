@@ -139,6 +139,14 @@ def initializer(node, ty, array_len, dims, structs, scalar, *, constant=False, o
 
     def place(node, at, dims):
         """Put a row's values at their positions."""
+        if (
+            isinstance(node, c.InitList)
+            and len(node.exprs) == 1
+            and isinstance(node.exprs[0], c.Constant)
+            and node.exprs[0].type == "string"
+            and ty in ("i8", "u8")
+        ):
+            node = node.exprs[0]
         if isinstance(node, c.Constant) and node.type == "string" and ty in ("i8", "u8"):
             raw = literal(node)
             if len(raw) > prod(dims):
@@ -269,6 +277,14 @@ class Program:
                 count = const_int(decl.type.dim, self.enums, self.consts)
             elif isinstance(init, c.Constant) and init.type == "string":
                 count = len(literal(init)) + 1
+            elif (
+                isinstance(init, c.InitList)
+                and len(init.exprs) == 1
+                and isinstance(init.exprs[0], c.Constant)
+                and init.exprs[0].type == "string"
+                and item in ("i8", "u8")
+            ):
+                count = len(literal(init.exprs[0])) + 1
             elif isinstance(init, c.InitList) and not any(isinstance(e, c.NamedInitializer) for e in init.exprs):
                 count = len(init.exprs)
             else:

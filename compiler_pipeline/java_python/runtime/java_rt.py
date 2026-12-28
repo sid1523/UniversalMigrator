@@ -13,6 +13,7 @@ import re
 import struct
 import sys
 import time
+import unicodedata
 import zlib
 from typing import Any, Callable
 
@@ -123,6 +124,10 @@ class JClassCastException(JRuntimeException):
 
 
 class JAssertionError(JThrowable):
+    pass
+
+
+class JOutOfMemoryError(JThrowable):
     pass
 
 
@@ -276,16 +281,23 @@ def _jfloat_str(x: float) -> str:
         return "-Infinity" if x < 0 else "Infinity"
     if x == 0.0:
         return "-0.0" if math.copysign(1.0, x) < 0 else "0.0"
-    s = repr(float(x))
-    if "e" in s:
-        mant, exp = s.split("e", 1)
-        if "." not in mant:
-            mant += ".0"
-        exp_i = int(exp)
-        if -3 <= exp_i < 7:
-            return format(decimal.Decimal(s), "f")
-        return f"{mant}E{exp_i}"
-    return s
+    d = decimal.Decimal(repr(float(x)))
+    sign = "-" if d < 0 else ""
+    ad = abs(d)
+    exp = ad.adjusted()
+    if -3 <= exp < 7:
+        s = format(ad, "f")
+        if "." in s:
+            s = s.rstrip("0")
+            if s.endswith("."):
+                s += "0"
+        else:
+            s += ".0"
+        return sign + s
+    tup = ad.as_tuple()
+    digits = "".join(str(dg) for dg in tup.digits).rstrip("0") or "0"
+    mant = digits[0] + "." + (digits[1:] if len(digits) > 1 else "0")
+    return f"{sign}{mant}E{exp}"
 
 
 def _jstr(x: Any) -> str:
@@ -316,6 +328,30 @@ def _nvl_check(x: Any) -> Any:
     if x is None:
         raise JNullPointerException()
     return x
+
+
+def _jset_attr(obj: Any, name: str, val: Any) -> Any:
+    setattr(obj, name, val)
+    return val
+
+
+def _jset_idx(arr: Any, idx: int, val: Any) -> Any:
+    arr[idx] = val
+    return val
+
+
+def _jupd_attr(obj: Any, name: str, fn: Callable[[Any], Any], post: bool = False) -> Any:
+    old = getattr(obj, name)
+    new = fn(old)
+    setattr(obj, name, new)
+    return old if post else new
+
+
+def _jupd_idx(arr: Any, idx: int, fn: Callable[[Any], Any], post: bool = False) -> Any:
+    old = arr[idx]
+    new = fn(old)
+    arr[idx] = new
+    return old if post else new
 
 
 def _jeq(a: Any, b: Any) -> bool:
@@ -532,6 +568,111 @@ def _jstr_last_index_of(s: str, needle: Any, start: int | None = None) -> int:
     if st < 0:
         return -1
     return s.rfind(needle, 0, min(len(s), st + len(needle)))
+
+
+def _is_java_whitespace(ch: str) -> bool:
+    cp = ord(ch)
+    if cp in (0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x1C, 0x1D, 0x1E, 0x1F):
+        return True
+    if cp in (0x00A0, 0x2007, 0x202F):
+        return False
+    return unicodedata.category(ch) in ("Zs", "Zl", "Zp")
+
+
+def _jstr_strip(s: str) -> str:
+    if s is None:
+        raise JNullPointerException()
+    lo, hi = 0, len(s)
+    while lo < hi and _is_java_whitespace(s[lo]):
+        lo += 1
+    while hi > lo and _is_java_whitespace(s[hi - 1]):
+        hi -= 1
+    return s[lo:hi]
+
+
+def _jstr_strip_leading(s: str) -> str:
+    if s is None:
+        raise JNullPointerException()
+    lo, hi = 0, len(s)
+    while lo < hi and _is_java_whitespace(s[lo]):
+        lo += 1
+    return s[lo:hi]
+
+
+def _jstr_strip_trailing(s: str) -> str:
+    if s is None:
+        raise JNullPointerException()
+    hi = len(s)
+    while hi > 0 and _is_java_whitespace(s[hi - 1]):
+        hi -= 1
+    return s[:hi]
+
+
+def _jstr_is_blank(s: str) -> bool:
+    if s is None:
+        raise JNullPointerException()
+    return all(_is_java_whitespace(ch) for ch in s)
+
+
+def _jstr_code_point_count(s: str, begin_index: int, end_index: int) -> int:
+    sub = _jstr_substring(s, begin_index, end_index)
+    raw = _u16_units(sub)
+    units = [int.from_bytes(raw[i:i + 2], "little") for i in range(0, len(raw), 2)]
+    count = 0
+    i = 0
+    n = len(units)
+    while i < n:
+        if 0xD800 <= units[i] <= 0xDBFF and i + 1 < n and 0xDC00 <= units[i + 1] <= 0xDFFF:
+            i += 2
+        else:
+            i += 1
+        count += 1
+    return count
+
+
+def _jcs_len(cs: Any) -> int:
+    if cs is None:
+        raise JNullPointerException()
+    if isinstance(cs, str):
+        return _jstr_len(cs)
+    return cs.length()
+
+
+def _jcs_char_at(cs: Any, idx: int) -> int:
+    if cs is None:
+        raise JNullPointerException()
+    if isinstance(cs, str):
+        return _jstr_char_at(cs, idx)
+    return cs.charAt(idx)
+
+
+def _jstr_region_matches(s: str, *args: Any) -> bool:
+    if s is None:
+        raise JNullPointerException()
+    if len(args) == 4:
+        ignore_case = False
+        toffset, other, ooffset, length = args
+    else:
+        ignore_case, toffset, other, ooffset, length = args
+    if other is None:
+        raise JNullPointerException()
+    to, oo, ln = _i32(toffset), _i32(ooffset), _i32(length)
+    a_raw = _u16_units(s)
+    b_raw = _u16_units(str(other))
+    a_len = len(a_raw) // 2
+    b_len = len(b_raw) // 2
+    if to < 0 or oo < 0 or to > a_len - ln or oo > b_len - ln:
+        return False
+    if ln <= 0:
+        return True
+    sub_a = a_raw[to * 2:(to + ln) * 2].decode("utf-16-le", errors="surrogatepass")
+    sub_b = b_raw[oo * 2:(oo + ln) * 2].decode("utf-16-le", errors="surrogatepass")
+    if not ignore_case:
+        return sub_a == sub_b
+    for ca, cb in zip(sub_a, sub_b):
+        if ca != cb and ca.upper() != cb.upper() and ca.lower() != cb.lower():
+            return False
+    return True
 
 
 def _jstr_trim(s: str) -> str:
@@ -1274,6 +1415,16 @@ class JMath:
         return _f2i(math.floor(xf + 0.5))
 
     @staticmethod
+    def rint(x: float) -> float:
+        xf = float(x)
+        if math.isnan(xf) or math.isinf(xf) or xf == 0.0:
+            return xf
+        r = float(round(xf))
+        if r == 0.0 and xf < 0.0:
+            return -0.0
+        return r
+
+    @staticmethod
     def floor(x: float) -> float:
         return float(math.floor(float(x)))
 
@@ -1373,7 +1524,7 @@ class JCharacter:
 
     @staticmethod
     def isWhitespace(c: int | str) -> bool:
-        return _chr(c).isspace()
+        return _is_java_whitespace(_chr(c))
 
     @staticmethod
     def isUpperCase(c: int | str) -> bool:
@@ -1447,6 +1598,23 @@ class JInteger:
         return ("-" if neg else "") + "".join(reversed(out))
 
     @staticmethod
+    def toUnsignedString(v: int, radix: int = 10) -> str:
+        u = _i32(v) & 0xFFFFFFFF
+        r = _i32(radix)
+        if r < 2 or r > 36:
+            r = 10
+        if r == 10:
+            return str(u)
+        digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+        if u == 0:
+            return "0"
+        out = []
+        while u:
+            out.append(digits[u % r])
+            u //= r
+        return "".join(reversed(out))
+
+    @staticmethod
     def toHexString(v: int) -> str:
         return format(_i32(v) & 0xFFFFFFFF, "x")
 
@@ -1491,6 +1659,15 @@ class JInteger:
     def compare(a: int, b: int) -> int:
         a, b = _i32(a), _i32(b)
         return -1 if a < b else (1 if a > b else 0)
+
+    @staticmethod
+    def compareUnsigned(a: int, b: int) -> int:
+        ua, ub = _i32(a) & 0xFFFFFFFF, _i32(b) & 0xFFFFFFFF
+        return -1 if ua < ub else (1 if ua > ub else 0)
+
+    @staticmethod
+    def reverseBytes(v: int) -> int:
+        return int.from_bytes((_i32(v) & 0xFFFFFFFF).to_bytes(4, "big"), "little", signed=True)
 
 
 class JLong:
@@ -1546,6 +1723,22 @@ class JLong:
         a, b = _i64(a), _i64(b)
         return -1 if a < b else (1 if a > b else 0)
 
+    @staticmethod
+    def reverseBytes(v: int) -> int:
+        return int.from_bytes((_i64(v) & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "big"), "little", signed=True)
+
+    @staticmethod
+    def rotateLeft(v: int, dist: int) -> int:
+        u = _i64(v) & 0xFFFFFFFFFFFFFFFF
+        d = _i32(dist) & 63
+        return _i64(((u << d) | (u >> ((64 - d) & 63))) & 0xFFFFFFFFFFFFFFFF)
+
+    @staticmethod
+    def rotateRight(v: int, dist: int) -> int:
+        u = _i64(v) & 0xFFFFFFFFFFFFFFFF
+        d = _i32(dist) & 63
+        return _i64(((u >> d) | (u << ((64 - d) & 63))) & 0xFFFFFFFFFFFFFFFF)
+
 
 class JDouble:
     MAX_VALUE = sys.float_info.max
@@ -1571,11 +1764,20 @@ class JDouble:
 
     @staticmethod
     def compare(a: float, b: float) -> int:
-        if math.isnan(a):
-            return 0 if math.isnan(b) else 1
-        if math.isnan(b):
+        af, bf = float(a), float(b)
+        if math.isnan(af):
+            return 0 if math.isnan(bf) else 1
+        if math.isnan(bf):
             return -1
-        return -1 if a < b else (1 if a > b else 0)
+        if af < bf:
+            return -1
+        if af > bf:
+            return 1
+        if af == 0.0 and bf == 0.0:
+            sa = 1 if math.copysign(1.0, af) < 0 else 0
+            sb = 1 if math.copysign(1.0, bf) < 0 else 0
+            return -1 if sa > sb else (1 if sa < sb else 0)
+        return 0
 
     @staticmethod
     def toString(x: float) -> str:
@@ -1878,6 +2080,16 @@ class JBigInteger(JObject):
     def equals(self, o: Any) -> bool:
         return isinstance(o, JBigInteger) and self._v == o._v
 
+    def bitLength(self) -> int:
+        return self._v.bit_length() if self._v >= 0 else (-self._v - 1).bit_length()
+
+    def toByteArray(self) -> JArray:
+        if self._v == 0:
+            return JArray([0], "byte")
+        nbytes = (self.bitLength() + 8) // 8
+        raw = self._v.to_bytes(nbytes, "big", signed=True)
+        return JArray([_i8(b) for b in raw], "byte")
+
     def toString(self, radix: int = 10) -> str:
         if radix == 10:
             return str(self._v)
@@ -2141,6 +2353,9 @@ class JByteBuffer(JObject):
     def array(self) -> JArray:
         return JArray([_i8(b) for b in self._buf], "byte")
 
+    def hasArray(self) -> bool:
+        return True
+
     def _put_raw(self, data: bytes) -> JByteBuffer:
         end = self._pos + len(data)
         self._buf[self._pos:end] = data
@@ -2195,6 +2410,33 @@ class JByteBuffer(JObject):
 
     def getDouble(self) -> float:
         return struct.unpack(self._endian + "d", self._get_raw(8))[0]
+
+
+class JCharset(JObject):
+    def __init__(self, name: str):
+        self._name = str(name)
+
+    @staticmethod
+    def defaultCharset() -> JCharset:
+        return JCharset("UTF-8")
+
+    @staticmethod
+    def forName(name: str) -> JCharset:
+        if name is None:
+            raise JIllegalArgumentException("Null charset name")
+        return JCharset(name)
+
+    def name(self) -> str:
+        return self._name
+
+    def toString(self) -> str:
+        return self._name
+
+    def __str__(self) -> str:
+        return self._name
+
+    def equals(self, other: Any) -> bool:
+        return isinstance(other, JCharset) and self._name.upper() == other._name.upper()
 
 
 # ---- MessageDigest, Base64, CRC32, Adler32 ------------------------------------------------

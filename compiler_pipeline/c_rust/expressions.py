@@ -801,7 +801,7 @@ class Expressions:
                     root = self._root_name(entry.base)
                     if "." in entry.base and any(self._root_name(p.base) == root for p in pointers.values()) or root.startswith("g_"):
                         reject(node, f"{name} may point into a block that {callee} replaces")
-        shared = {}
+        shared, copied = {}, {}
         by_global = {g.name: source for source, g in program.globals.items()}
         for index, p in pointers.items():
             root = self._root_name(p.base)
@@ -817,6 +817,10 @@ class Expressions:
                     continue
                 if p.base == q.base and not p.single and not q.single and not kinds[index].endswith("**") and not kinds[other].endswith("**"):
                     shared[index] = shared.get(other, other)
+                elif self._can_snapshot_field_slice(callee, index, p, other, q, writes):
+                    copied[index] = p
+                elif self._can_snapshot_field_slice(callee, other, q, index, p, writes):
+                    copied[other] = q
                 elif self._overlap(p.base, q.base):
                     reject(node, "two arguments point into the same value and one of them is written")
         if shared and callee not in program.definitions:
@@ -826,7 +830,13 @@ class Expressions:
             if index in values:
                 continue
             ref = "&mut " if index in writes else "&"
-            if isinstance(shared.get(index), str) and p.single:
+            if index in copied:
+                self._temporaries += 1
+                tmp = f"arg_{self._temporaries}"
+                first.append(f"let {tmp} = {p.base};")
+                start = p.index()
+                values[index] = [f"&{tmp}[{'' if start == '0' else start}..]"]
+            elif isinstance(shared.get(index), str) and p.single:
                 values[index] = []
             elif index in shared:
                 values[index] = [p.offset]
@@ -848,9 +858,53 @@ class Expressions:
         arg = self.program.parameters[callee][index]
         return prod(row_dims(arg.type, self.enums, self.consts)) if isinstance(arg.type, (c.ArrayDecl, c.PtrDecl)) else 1
 
+    def _can_snapshot_field_slice(self, callee, slice_idx, slice_ptr, struct_idx, struct_ptr, writes):
+        """True when ``slice_ptr`` is a read-only Copy array field of ``struct_ptr`` untouched by ``callee``."""
+        if slice_idx in writes or slice_ptr.single or not struct_ptr.single:
+            return False
+        field = None
+        for prefix in (struct_ptr.base + ".", f"(*{struct_ptr.base})."):
+            if slice_ptr.base.startswith(prefix):
+                field = slice_ptr.base[len(prefix):]
+                break
+        if field is None or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", field):
+            return False
+        defn = self.program.definitions.get(callee)
+        params = self.program.parameters.get(callee)
+        if defn is None or not params or struct_idx >= len(params):
+            return False
+        if not self.program.structs.copies(slice_ptr.item):
+            return False
+        owner_param = params[struct_idx].name
+        # Confirm owner_param only ever appears as owner_param->other_field (never raw, never ->field).
+        ok = True
+
+        def walk(n, parent=None):
+            nonlocal ok
+            if not ok or n is None:
+                return
+            if isinstance(n, c.StructRef) and isinstance(n.name, c.ID) and n.name.name == owner_param:
+                if n.type != "->" or n.field.name == field:
+                    ok = False
+                return
+            if isinstance(n, c.ID) and n.name == owner_param:
+                ok = False
+                return
+            for _, child in n.children():
+                walk(child, n)
+
+        walk(defn.body)
+        return ok
+
     @staticmethod
     def _overlap(a, b):
-        a, b = a.strip("(*)"), b.strip("(*)")
+        def norm(s):
+            s = s.strip()
+            while s.startswith("(*") and ")" in s:
+                idx = s.find(")")
+                s = s[2:idx] + s[idx + 1:]
+            return s.lstrip("*").strip()
+        a, b = norm(a), norm(b)
         if a.startswith("heap_") and b.startswith("heap_") and a.split("[")[0] == b.split("[")[0]:
             return True
         short, long = sorted((a, b), key=len)

@@ -126,7 +126,8 @@ def _escape_str(s: str) -> str:
             out.append(ch)
         else:
             for b in ch.encode("utf-8"):
-                out.append(f"\\x{b:02x}")
+                # Use 3-digit octal escapes (never greedy like \xNN before hex letters a-f/A-F).
+                out.append(f"\\{b:03o}")
     out.append('"')
     return "".join(out)
 
@@ -949,5 +950,5 @@ class Emitter:
     def _str_eq_expr(self, ls: str, rs: str) -> str: return f"(({ls}) == ({rs}))"
     def _str_ne_expr(self, ls: str, rs: str) -> str: return f"(({ls}) != ({rs}))"
     def _str_concat_expr(self, ls: str, rs: str) -> str: return f"({ls} + {rs})"
-    def _emit_trap_expr(self, label: str, pre: list[str]) -> str: raise NotImplementedError
+    def _emit_trap_expr(self, label: str, pre: list[str], ty: Ty | None = None) -> str: raise NotImplementedError
     def _make_enum_call(self, en: str, vn: str, cargs: list[str]) -> str: raise NotImplementedError

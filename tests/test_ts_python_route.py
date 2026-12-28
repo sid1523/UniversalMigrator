@@ -356,6 +356,46 @@ console.log(`${a},${b},${c.next},${d},${c.vals[0]},${e},${c.vals[1]}`);
 """
         self._diff({"updates.ts": code}, entry="updates.ts")
 
+    def test_block_shadowing_bigint_object_is_fround_and_map_iterator(self):
+        code = """
+let x: number = 1;
+{
+  let x: number = 2;
+  console.log(x);
+}
+console.log(x);
+console.log((1n << 65n).toString(), (9007199254740993n - 1n).toString(), (-7n / 2n).toString());
+const nz: number = -0.0;
+console.log(Object.is(nz, -0), Object.is(nz, 0), -1 / 0, Math.fround(16777216) + Math.fround(1));
+const m = new Map<string, number>();
+m.set("a", 10);
+m.set("b", 20);
+console.log(m.keys().next().value, m.values().next().value);
+"""
+        self._diff({"edge_fixes.ts": code}, entry="edge_fixes.ts")
+
+    def test_isnan_precedence_regex_dollar_backref_and_hoisted_arrows(self):
+        code = """
+const cleanNum = (s: string) => s.replace(/(?:\\.0*|(\\.[^0]+)0+)$/, "$1");
+const fmt = function (v: any) {
+  if (typeof v === "number" && !isNaN(v) && isFinite(v)) {
+    return cleanNum(v.toFixed(2));
+  }
+  return "bad";
+};
+const pick = hoisted(3);
+function hoisted(n: number): number {
+  const fn = (k: number) => {
+    let acc = 0;
+    for (let i = 0; i < k; i++) acc += i;
+    return acc;
+  };
+  return fn(n);
+}
+console.log(fmt(1.5), fmt(1.2), fmt(NaN), fmt(Infinity), "a-b".replace(/([a-z])-([a-z])/g, "$$:$&:$2-$1"), pick);
+"""
+        self._diff({"phase3_js.ts": code}, entry="phase3_js.ts")
+
 
 if __name__ == "__main__":
     unittest.main()
