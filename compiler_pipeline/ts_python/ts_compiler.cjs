@@ -18,10 +18,7 @@ function pyStr(s) {
   return JSON.stringify(String(s));
 }
 
-function run() {
-  const cfgPath = process.argv[2];
-  const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-  const ts = require(cfg.typescript);
+function translateConfig(cfg, ts) {
   const outDir = cfg.outDir;
   fs.mkdirSync(outDir, { recursive: true });
 
@@ -52,14 +49,15 @@ function run() {
     }
   }
   if (srcErrors.length > 0) {
-    fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify({
+    const report = {
       status: "source_error",
       errors: srcErrors,
       traps: {},
       files: [],
       counts: { files: 0, functions: 0, classes: 0 },
-    }, null, 2));
-    process.exit(2);
+    };
+    fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify(report, null, 2));
+    return { ok: true, rc: 2, status: "source_error", errors: srcErrors };
   }
 
   // Order user source files topologically by relative imports.
@@ -559,16 +557,20 @@ function run() {
     if (ctorNode && ctorNode.body) {
       let wroteFields = false;
       const bodyStmts = ctorNode.body.statements;
+      const hasSuperCall = bodyStmts.some((st) =>
+        ts.isExpressionStatement(st) && ts.isCallExpression(st.expression) && st.expression.expression.kind === ts.SyntaxKind.SuperKeyword
+      );
       if (ctorPrelude.length) lines.push(...ctorPrelude.map((l) => `${ind}        ${l}\n`));
+      if (!hasSuperCall) {
+        for (const fi of [...fieldInits, ...paramPropInits]) lines.push(`${ind}        ${fi}\n`);
+        wroteFields = true;
+      }
       for (const st of bodyStmts) {
         lines.push(emitStmt(st, ind + "        "));
         if (!wroteFields && ts.isExpressionStatement(st) && ts.isCallExpression(st.expression) && st.expression.expression.kind === ts.SyntaxKind.SuperKeyword) {
           for (const fi of [...fieldInits, ...paramPropInits]) lines.push(`${ind}        ${fi}\n`);
           wroteFields = true;
         }
-      }
-      if (!wroteFields) {
-        for (const fi of [...fieldInits, ...paramPropInits]) lines.push(`${ind}        ${fi}\n`);
       }
       if (!bodyStmts.length && !fieldInits.length && !paramPropInits.length) lines.push(`${ind}        pass\n`);
     } else {
@@ -670,6 +672,10 @@ function run() {
     if (ts.isElementAccessExpression(left)) {
       return `${ind}js_set(${emitExpr(left.expression)}, ${emitExpr(left.argumentExpression)}, ${rhs})\n`;
     }
+    if (ts.isPropertyAccessExpression(left)) {
+      const prop = ts.isPrivateIdentifier(left.name) ? "_priv_" + left.name.text.slice(1) : left.name.text;
+      return `${ind}js_set(${emitExpr(left.expression)}, ${pyStr(prop)}, ${rhs})\n`;
+    }
     return `${ind}${lv} = ${rhs}\n`;
   }
 
@@ -677,6 +683,10 @@ function run() {
     const lv = emitExpr(operand);
     if (ts.isElementAccessExpression(operand)) {
       return `${ind}js_set(${emitExpr(operand.expression)}, ${emitExpr(operand.argumentExpression)}, (js_num(${lv})${delta}))\n`;
+    }
+    if (ts.isPropertyAccessExpression(operand)) {
+      const prop = ts.isPrivateIdentifier(operand.name) ? "_priv_" + operand.name.text.slice(1) : operand.name.text;
+      return `${ind}js_set(${emitExpr(operand.expression)}, ${pyStr(prop)}, (js_num(${lv})${delta}))\n`;
     }
     return `${ind}${lv} = (js_num(${lv})${delta})\n`;
   }
@@ -907,6 +917,18 @@ function run() {
 
   function emitCall(node) {
     const args = node.arguments.map((a) => ts.isSpreadElement(a) ? "*" + emitExpr(a.expression) : emitExpr(a));
+    if (node.expression.kind === ts.SyntaxKind.SuperKeyword) {
+      return `super().__init__(${args.join(", ")})`;
+    }
+    if (ts.isIdentifier(node.expression) && node.expression.text === "String") {
+      return args.length ? `js_str(${args[0]})` : '""';
+    }
+    if (ts.isIdentifier(node.expression) && node.expression.text === "Number") {
+      return args.length ? `js_num(${args[0]})` : "0";
+    }
+    if (ts.isIdentifier(node.expression) && node.expression.text === "Boolean") {
+      return args.length ? `js_truthy(${args[0]})` : "False";
+    }
     if (ts.isPropertyAccessExpression(node.expression)) {
       const objNode = node.expression.expression;
       const mn = node.expression.name.text;
@@ -1031,24 +1053,84 @@ function run() {
   ].join("\n");
 
   if (errors.length > 0) {
-    fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify({
+    const report = {
       status: "rejected",
       errors,
       traps,
       files: [],
       counts: { files: ordered.length, functions: fnCount, classes: clsCount },
-    }, null, 2));
-    process.exit(1);
+    };
+    fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify(report, null, 2));
+    return { ok: true, rc: 1, status: "rejected", errors };
   }
 
   fs.writeFileSync(path.join(outDir, "migrated.py"), header + body, "utf8");
-  fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify({
+  const report = {
     status: "translated",
     errors: [],
     traps,
     files: ["migrated.py"],
     counts: { files: ordered.length, functions: fnCount, classes: clsCount },
-  }, null, 2));
+  };
+  fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify(report, null, 2));
+  return { ok: true, rc: 0, status: "translated", errors: [] };
+}
+
+function runServer(tsPath) {
+  const readline = require("readline");
+  const ts = require(tsPath);
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on("line", (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let resp;
+    try {
+      const req = JSON.parse(trimmed);
+      if (req && req.op === "ping") {
+        resp = { ok: true, pid: process.pid };
+      } else if (req && req.op === "shutdown") {
+        process.stdout.write(JSON.stringify({ ok: true }) + "\n");
+        rl.close();
+        return;
+      } else if (req && req.config) {
+        const cfg = JSON.parse(fs.readFileSync(req.config, "utf8"));
+        const activeTs = cfg.typescript && path.resolve(cfg.typescript) !== path.resolve(tsPath)
+          ? require(cfg.typescript)
+          : ts;
+        resp = translateConfig(cfg, activeTs);
+      } else if (req && req.outDir && Array.isArray(req.sources)) {
+        const activeTs = req.typescript && path.resolve(req.typescript) !== path.resolve(tsPath)
+          ? require(req.typescript)
+          : ts;
+        resp = translateConfig(req, activeTs);
+      } else {
+        resp = { ok: false, rc: 1, error: "invalid ts_compiler server request" };
+      }
+    } catch (err) {
+      resp = { ok: false, rc: 1, error: String(err && err.stack ? err.stack : err) };
+    }
+    process.stdout.write(JSON.stringify(resp) + "\n");
+  });
+  rl.on("close", () => {
+    process.exit(0);
+  });
+}
+
+function run() {
+  if (process.argv[2] === "--server") {
+    const tsPath = process.argv[3];
+    if (!tsPath) {
+      process.stderr.write("ts_compiler.cjs --server requires <typescript.js>\n");
+      process.exit(2);
+    }
+    runServer(tsPath);
+    return;
+  }
+  const cfgPath = process.argv[2];
+  const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+  const ts = require(cfg.typescript);
+  const res = translateConfig(cfg, ts);
+  process.exit(res.rc);
 }
 
 run();

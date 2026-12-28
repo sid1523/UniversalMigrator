@@ -248,6 +248,87 @@ class TsPythonRouteTests(unittest.TestCase):
                 self.assertIn(name, probes)
                 self._diff({name: probes[name].read_text(encoding="utf-8")}, entry=name)
 
+    def test_multi_file_oop_codec_library_matches_node(self):
+        fixture_dir = Path(__file__).resolve().parents[1] / "compiler_pipeline" / "ts_python" / "fixtures" / "codec_lib"
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            rep = migrate(
+                [fixture_dir],
+                out,
+                entry=fixture_dir / "driver.ts",
+                compare=True,
+                trusted=True,
+            )
+            self.assertEqual(validate_against_schema(rep, "ts-python-v1"), [])
+            self.assertEqual(rep["status"], "tested-only")
+            self.assertEqual(rep["traps"], {})
+            self.assertEqual(rep["counts"].get("files"), 6)
+            self.assertFalse(rep["proof"])
+
+    def test_warm_node_worker_reuse_and_shutdown(self):
+        from compiler_pipeline.routes.node_toolchain import (
+            active_node_worker_pids,
+            shutdown_node_workers,
+        )
+
+        shutdown_node_workers()
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "hi.ts"
+            src.write_text('console.log("ok");\n', encoding="utf-8")
+            migrate([src], root / "out1", use_daemon=True)
+            pids1 = active_node_worker_pids()
+            self.assertEqual(len(pids1), 1)
+            migrate([src], root / "out2", use_daemon=True)
+            pids2 = active_node_worker_pids()
+            self.assertEqual(pids1, pids2)
+        shutdown_node_workers()
+        self.assertEqual(active_node_worker_pids(), [])
+
+    def test_node_worker_timeout_eviction_and_crash_recovery(self):
+        from compiler_pipeline.routes.node_toolchain import (
+            NodeWorkerError,
+            NodeWorkerTimeoutError,
+            active_node_worker_pids,
+            find_node,
+            node_worker_request,
+            shutdown_node_workers,
+        )
+
+        node = find_node()
+        self.assertIsNotNone(node)
+        shutdown_node_workers()
+        script = (
+            "const rl = require('readline').createInterface({input: process.stdin});"
+            "rl.on('line', (l) => {"
+            "  const req = JSON.parse(l);"
+            "  if (req.op === 'sleep') { setTimeout(() => process.stdout.write(JSON.stringify({ok:true})+'\\n'), req.ms || 5000); return; }"
+            "  if (req.op === 'crash') { process.exit(3); }"
+            "  process.stdout.write(JSON.stringify({ok: true, pid: process.pid}) + '\\n');"
+            "});"
+        )
+        cmd = [node, "-e", script]
+        try:
+            first = node_worker_request(cmd, {"op": "ping"}, timeout=5.0)
+            self.assertTrue(first["ok"])
+            pid1 = first["pid"]
+            with self.assertRaises(NodeWorkerTimeoutError):
+                node_worker_request(cmd, {"op": "sleep", "ms": 5000}, timeout=0.2)
+            self.assertNotIn(pid1, active_node_worker_pids())
+            recovered = node_worker_request(cmd, {"op": "ping"}, timeout=5.0)
+            self.assertTrue(recovered["ok"])
+            pid2 = recovered["pid"]
+            self.assertNotEqual(pid1, pid2)
+            with self.assertRaises(NodeWorkerError):
+                node_worker_request(cmd, {"op": "crash"}, timeout=5.0)
+            self.assertNotIn(pid2, active_node_worker_pids())
+            recovered2 = node_worker_request(cmd, {"op": "ping"}, timeout=5.0)
+            self.assertTrue(recovered2["ok"])
+            self.assertNotEqual(pid2, recovered2["pid"])
+        finally:
+            shutdown_node_workers()
+        self.assertEqual(active_node_worker_pids(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,6 +20,7 @@ def main(argv=None) -> int:
     parser.add_argument("--entry", type=Path, help="Entry TS/JS module")
     parser.add_argument("--compare", action="store_true", help="Compare Node.js vs generated Python output")
     parser.add_argument("--trusted", action="store_true", help="Required when executing Node and Python with --compare")
+    parser.add_argument("--no-daemon", action="store_true", help="Spawn a fresh Node.js process per invocation instead of using the warm worker")
     args = parser.parse_args(argv)
     try:
         report = migrate(
@@ -28,6 +29,7 @@ def main(argv=None) -> int:
             entry=args.entry,
             compare=args.compare,
             trusted=args.trusted,
+            use_daemon=not args.no_daemon,
         )
         print(f"ts-python ({report['status']}): {len(report['files'])} files -> {args.out}")
         if report["traps"]:

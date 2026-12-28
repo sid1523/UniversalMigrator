@@ -5,8 +5,11 @@
 ## Use it
 
 ```sh
-# Translate TypeScript or JavaScript ES modules to Python 3.12+
+# Translate TypeScript or JavaScript ES modules to Python 3.12+ (warm Node worker enabled by default)
 umig ts-python src/ --entry src/app.ts --out out
+
+# Disable persistent Node.js worker for one-shot debugging
+umig ts-python src/ --entry src/app.ts --out out --no-daemon
 
 # Translate and differentially compare Node.js vs generated Python output
 umig ts-python src/app.ts --out out --compare --trusted
@@ -19,13 +22,19 @@ Requirements:
 
 `--compare` executes both Node.js and generated Python directly on the host and requires `--trusted`. Output directories must be new and empty.
 
+## Persistent Node.js Worker Daemon
+
+`compiler_pipeline/routes/node_toolchain.py` provides a thread-safe persistent worker pool (`PersistentNodeWorker`, `node_worker_request`, `shutdown_node_workers`) running `ts_compiler.cjs --server <typescript.js>` over newline-delimited JSON:
+- Loads `typescript.js` once per warm Node.js process and reuses it across sequential migrations (opt out with `use_daemon=False` or `--no-daemon`).
+- Enforces per-request timeouts, bounded response sizes (4 MiB), stderr ring-buffer capture, hung-process kill + eviction, crash recovery on the next request, and `atexit` shutdown so no orphan `node` processes remain.
+
 ## What it handles
 
 - **Real `ts.createProgram` + `TypeChecker`:** resolves relative ES module imports/exports, erases interfaces/type aliases/generics/type assertions, and uses inferred types to distinguish numeric `+` from string concatenation.
 - **Full IEEE-754 numeric model:** real floats and integers (no integer-only restriction), `NaN`/`Infinity`/`-0`, `Math.round` (ties toward +∞), `toFixed`, `parseInt`/`parseFloat`, 32-bit bitwise ops (`|`, `&`, `^`, `<<`, `>>`, `>>>`).
-- **Modern TS/JS language features:** classes, constructors with parameter properties (`public`/`private`/`protected`/`readonly`), inheritance, getters/setters, static members, `#private` fields, numeric/string enums, destructuring (object/array, defaults, rest), spread, optional chaining (`?.`), nullish coalescing (`??`), logical assignment (`??=`), template literals, `switch` with fallthrough, `try`/`catch`/`finally`, and labeled `break`/`continue`.
+- **Modern TS/JS language features:** classes, constructors with parameter properties (`public`/`private`/`protected`/`readonly`), inheritance with `super(...)` → `super().__init__(...)`, field declarations initialized before constructor bodies, compound/update assignments on object properties via `js_set`, getters/setters, static members, `#private` fields, numeric/string enums, `String(...)`/`Number(...)`/`Boolean(...)` coercions, destructuring (object/array, defaults, rest), spread, optional chaining (`?.`), nullish coalescing (`??`), logical assignment (`??=`), template literals, `switch` with fallthrough, `try`/`catch`/`finally`, and labeled `break`/`continue`.
 - **Async/await & Promises:** `async`/`await`, `Promise.resolve`, `Promise.reject`, `Promise.all`, and `.then(...)` executed deterministically via a pure-Python coroutine driver (`_drive_coro`) without requiring OS socketpairs.
-- **Core JS & Node.js runtime (`js_rt.py`):** `UNDEFINED` sentinel, `JSObj`, `JSArray` (including ES2022 `at`, `findLast`, `findLastIndex`, `toSorted`, `toReversed`, `reduceRight`), `JSMap`, `JSSet`, `JSRegExp`, `JSJSON`, `JSMath`, `JSObject`, `JSNumber` (`toString(radix)`, `toPrecision`, `toExponential`), `Date`/`Date.UTC`/`toISOString`, `URL`/`URLSearchParams`, `TextEncoder`/`TextDecoder`, `Buffer`/`Uint8Array` (hex/base64/BE/LE), `node:crypto` (`createHash`, `createHmac`), `node:path` (`path.posix.*`), `String.fromCharCode`/`fromCodePoint`/`codePointAt`/`normalize`/`at`, and `JSError` hierarchy. Mapping table stored in `validation/library_mappings/typescript_to_python.json` (26 rows).
+- **Core JS & Node.js runtime (`js_rt.py`):** `UNDEFINED` sentinel, `JSObj`, `JSArray` (including ES2022 `at`, `findLast`, `findLastIndex`, `toSorted`, `toReversed`, `reduceRight`), `JSMap`, `JSSet`, `JSRegExp`, `JSJSON`, `JSMath`, `JSObject`, `JSNumber` (`toString(radix)`, `toPrecision`, `toExponential`), `Date`/`Date.UTC`/`toISOString`, `URL`/`URLSearchParams`, `TextEncoder`/`TextDecoder`, `Buffer`/`Uint8Array` (hex/base64/base64url/BE/LE), `node:crypto` (`createHash`, `createHmac`), `node:path` (`path.posix.*`), `String.fromCharCode`/`fromCodePoint`/`codePointAt`/`normalize`/`at`, and `JSError` hierarchy. Mapping table stored in `validation/library_mappings/typescript_to_python.json` (26 rows).
 
 ## Contracts & Traps
 
@@ -35,5 +44,10 @@ Requirements:
 
 ## Measured results
 
-Windows 11, Node.js v22.16.0, TypeScript compiler API, Python 3.13.14 (`test_ts_python_route.py`):
-- **9 / 9 passed live** (`tested-only` differential Node vs Python): floats/`Math.round`/`toFixed`/`parseInt`/`parseFloat`, multi-file TS modules/classes/enums/generics/`?.`/`??`/destructuring/`JSON.stringify`, `async`/`await` + `Promise.all` + `.then()`, `Map`/`Set`/`RegExp`/`switch` fallthrough/`try`-`catch`-`finally`, `Date` + `URL` + `URLSearchParams`, `TextEncoder`/`TextDecoder` + `Buffer` + `node:crypto` + `node:path`, ES2022 `Array`/`String`/`Number`, exit-70 trap on `process.version`, and `source_error` refusal.
+Windows 11, Node.js v22.16.0, TypeScript compiler API, Python 3.13.14 (`tests/test_ts_python_route.py`):
+- **13 / 13 passed live** (`tested-only` differential Node vs Python, plus worker reuse/timeout/crash recovery): floats/`Math.round`/`toFixed`/`parseInt`/`parseFloat`, multi-file TS modules/classes/enums/generics/`?.`/`??`/destructuring/`JSON.stringify`, `async`/`await` + `Promise.all` + `.then()`, `Map`/`Set`/`RegExp`/`switch` fallthrough/`try`-`catch`-`finally`, `Date` + `URL` + `URLSearchParams`, `TextEncoder`/`TextDecoder` + `Buffer` + `node:crypto` + `node:path`, ES2022 `Array`/`String`/`Number`, multi-file OOP library (`codec_lib`, 6 files / 7 classes, 0 traps), exit-70 trap on `process.version`, `source_error` refusal, warm worker PID reuse + shutdown, and hung/crashed worker eviction & recovery.
+- **Warm daemon benchmark** (10 sequential migrations of `compiler_pipeline/ts_python/fixtures/codec_lib`, 6 files / 7 classes):
+  - Cold (`use_daemon=False`): **21.07 s** (**2,107 ms/call**)
+  - Warm (`use_daemon=True`): **9.18 s** (**918 ms/call**)
+  - Speedup: **2.29×**
+- **Flagship evidence labeling:** `benchmarks/real_codebases/flagship_verify.py --suite ts-codec-lib` records `source_kind: "multi-file-library"` (distinguished from `"cleanroom-core"` and `"upstream-repo"`), signs an Ed25519 certificate, and replays `umig verify-cert` (`verify_cert_ok: true`).

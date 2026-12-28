@@ -22,7 +22,7 @@ from compiler_pipeline.routes.contract import (
     read_translation,
     source_files,
 )
-from compiler_pipeline.routes.node_toolchain import find_node_and_typescript
+from compiler_pipeline.routes.node_toolchain import find_node_and_typescript, node_worker_request
 
 HERE = Path(__file__).resolve().parent
 COMPILER_CJS = HERE / "ts_compiler.cjs"
@@ -67,6 +67,7 @@ def migrate(
     compare: bool = False,
     trusted: bool = False,
     timeout: int = 120,
+    use_daemon: bool = True,
 ) -> dict[str, object]:
     """Translate TypeScript/JavaScript sources to Python 3.12+ using ``ts.createProgram``."""
     if isinstance(sources, (str, Path)):
@@ -97,13 +98,20 @@ def migrate(
             }),
             encoding="utf-8",
         )
-        proc = subprocess.run(
-            [node, str(COMPILER_CJS), str(cfg)],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
+        if use_daemon:
+            server_cmd = [node, str(COMPILER_CJS), "--server", ts_js]
+            resp = node_worker_request(server_cmd, {"config": str(cfg)}, timeout=timeout)
+            rc = int(resp.get("rc", 0 if resp.get("ok") else 1))
+            err = str(resp.get("error") or "")
+            proc = subprocess.CompletedProcess(server_cmd, rc, stdout="", stderr=err)
+        else:
+            proc = subprocess.run(
+                [node, str(COMPILER_CJS), str(cfg)],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
         raw, files = read_translation(gen_dir, proc, route="ts-python", tool="ts_compiler.cjs")
         outputs = {"js_rt.py": RUNTIME_PY.read_bytes(), **files}
         for rel, data in outputs.items():

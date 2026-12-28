@@ -32,6 +32,14 @@ public final class JavaPythonTranslator {
         "return", "try", "while", "with", "yield", "match", "case", "type", "self"
     );
 
+    static final Set<String> PY_BUILTINS = Set.of(
+        "len", "str", "int", "float", "bool", "bytes", "bytearray", "list", "dict", "set",
+        "tuple", "object", "range", "min", "max", "abs", "sum", "pow", "round", "ord",
+        "chr", "hex", "bin", "oct", "id", "hash", "next", "iter", "zip", "map", "filter",
+        "sorted", "reversed", "enumerate", "isinstance", "issubclass", "getattr", "setattr",
+        "hasattr", "super", "print", "input", "open", "format", "repr", "all", "any"
+    );
+
     static final Set<String> STD_EXCEPTIONS = Set.of(
         "java.lang.Throwable", "java.lang.Exception", "java.lang.RuntimeException",
         "java.lang.IllegalArgumentException", "java.lang.IllegalStateException",
@@ -84,8 +92,115 @@ public final class JavaPythonTranslator {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length > 0 && "--server".equals(args[0])) {
+            runServer();
+            return;
+        }
         int rc = run(Files.readAllLines(Path.of(args[0]), StandardCharsets.UTF_8));
         System.exit(rc);
+    }
+
+    static String jsonStringField(String obj, String field) {
+        int n = obj.length();
+        int i = 0;
+        while (i < n && Character.isWhitespace(obj.charAt(i))) i++;
+        if (i >= n || obj.charAt(i) != '{') return null;
+        i++;
+        while (i < n) {
+            while (i < n && (Character.isWhitespace(obj.charAt(i)) || obj.charAt(i) == ',')) i++;
+            if (i >= n || obj.charAt(i) == '}') return null;
+            if (obj.charAt(i) != '"') return null;
+            int[] pos = {i};
+            String key = readJsonString(obj, pos);
+            if (key == null) return null;
+            i = pos[0];
+            while (i < n && Character.isWhitespace(obj.charAt(i))) i++;
+            if (i >= n || obj.charAt(i) != ':') return null;
+            i++;
+            while (i < n && Character.isWhitespace(obj.charAt(i))) i++;
+            if (i >= n) return null;
+            if (obj.charAt(i) == '"') {
+                pos[0] = i;
+                String val = readJsonString(obj, pos);
+                if (field.equals(key)) return val;
+                i = pos[0];
+            } else {
+                // Skip non-string primitive values safely.
+                while (i < n && obj.charAt(i) != ',' && obj.charAt(i) != '}') i++;
+            }
+        }
+        return null;
+    }
+
+    static String readJsonString(String s, int[] pos) {
+        int i = pos[0];
+        if (i >= s.length() || s.charAt(i) != '"') return null;
+        i++;
+        StringBuilder sb = new StringBuilder();
+        while (i < s.length()) {
+            char c = s.charAt(i++);
+            if (c == '"') {
+                pos[0] = i;
+                return sb.toString();
+            }
+            if (c != '\\') {
+                sb.append(c);
+                continue;
+            }
+            if (i >= s.length()) return null;
+            char esc = s.charAt(i++);
+            switch (esc) {
+                case '"' -> sb.append('"');
+                case '\\' -> sb.append('\\');
+                case '/' -> sb.append('/');
+                case 'b' -> sb.append('\b');
+                case 'f' -> sb.append('\f');
+                case 'n' -> sb.append('\n');
+                case 'r' -> sb.append('\r');
+                case 't' -> sb.append('\t');
+                case 'u' -> {
+                    if (i + 4 > s.length()) return null;
+                    sb.append((char) Integer.parseInt(s.substring(i, i + 4), 16));
+                    i += 4;
+                }
+                default -> sb.append(esc);
+            }
+        }
+        return null;
+    }
+
+    static void runServer() throws IOException {
+        BufferedReader reader = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+        PrintStream out = new PrintStream(System.out, true, StandardCharsets.UTF_8);
+        String line;
+        while ((line = reader.readLine()) != null) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) continue;
+            String resp;
+            try {
+                String op = jsonStringField(trimmed, "op");
+                if ("ping".equals(op)) {
+                    resp = "{\"ok\":true,\"pid\":" + ProcessHandle.current().pid() + "}";
+                } else if ("shutdown".equals(op)) {
+                    out.print("{\"ok\":true}\n");
+                    out.flush();
+                    break;
+                } else {
+                    String cfgPath = jsonStringField(trimmed, "config");
+                    if (cfgPath == null || cfgPath.isBlank()) {
+                        resp = "{\"ok\":false,\"rc\":1,\"error\":\"missing config field\"}";
+                    } else {
+                        int rc = run(Files.readAllLines(Path.of(cfgPath), StandardCharsets.UTF_8));
+                        resp = "{\"ok\":true,\"rc\":" + rc + "}";
+                    }
+                }
+            } catch (Throwable t) {
+                String msg = t.getClass().getName() + ": " + (t.getMessage() == null ? "" : t.getMessage());
+                resp = "{\"ok\":false,\"rc\":1,\"error\":" + json(msg) + "}";
+            }
+            out.print(resp + "\n");
+            out.flush();
+        }
     }
 
     static int run(List<String> lines) throws Exception {
@@ -108,7 +223,7 @@ public final class JavaPythonTranslator {
         Files.createDirectories(outDir);
 
         JavacTool tool = JavacTool.create();
-        StandardJavaFileManager fm = tool.getStandardFileManager(null, Locale.ROOT, StandardCharsets.UTF_8);
+        try (StandardJavaFileManager fm = tool.getStandardFileManager(null, Locale.ROOT, StandardCharsets.UTF_8)) {
         List<String> diagnostics = new ArrayList<>();
         boolean[] hasErrors = {false};
         DiagnosticListener<JavaFileObject> listener = d -> {
@@ -223,6 +338,7 @@ public final class JavaPythonTranslator {
         Files.writeString(outDir.resolve("migrated.py"), py.toString(), StandardCharsets.UTF_8);
         writeReport(outDir, "translated", List.of(), tr.traps, List.of("migrated.py"), ordered.size(), methodCount);
         return 0;
+        }
     }
 
     static void writeReport(Path outDir, String status, List<String> errors, Map<String, String> traps,
@@ -506,6 +622,8 @@ public final class JavaPythonTranslator {
         curSelf = "self";
         boolean hasSuper = decl.extending != null && decl.extending.type != null
             && userClasses.contains((ClassSymbol) types.erasure(decl.extending.type).tsym);
+        boolean isStdExcSuper = decl.extending != null && decl.extending.type != null
+            && STD_EXCEPTIONS.contains(types.erasure(decl.extending.type).tsym.flatName().toString());
         if (hasSuper) {
             sb.append("        super()._init_fields()\n");
         }
@@ -530,10 +648,11 @@ public final class JavaPythonTranslator {
         if (ctors.isEmpty() && !isRecord && !isInterface) {
             sb.append("    def _ctor(self):\n");
             if (hasSuper) sb.append("        super()._ctor()\n");
+            else if (isStdExcSuper) sb.append("        super().__init__()\n");
             else sb.append("        pass\n");
         }
         for (JCMethodDecl m : ctors) {
-            sb.append(emitCtor(cls, m, instanceFields, isRecord, hasSuper));
+            sb.append(emitCtor(cls, m, instanceFields, isRecord, hasSuper, isStdExcSuper));
         }
         // Methods
         for (JCMethodDecl m : methods) {
@@ -578,14 +697,14 @@ public final class JavaPythonTranslator {
                 String pList = String.join(", ", ps);
                 String factory = "_new" + (cn.equals("_ctor") ? "" : cn.substring("_ctor".length()));
                 sb.append("    @classmethod\n    def ").append(factory).append("(cls").append(ps.isEmpty() ? "" : ", " + pList).append("):\n");
-                sb.append("        _obj = object.__new__(cls)\n");
+                sb.append("        _obj = cls.__new__(cls)\n");
                 sb.append("        _obj._init_fields()\n");
                 sb.append("        _obj.").append(cn).append("(").append(pList).append(")\n");
                 sb.append("        return _obj\n");
             }
             if (ctors.isEmpty()) {
                 sb.append("    @classmethod\n    def _new(cls):\n");
-                sb.append("        _obj = object.__new__(cls)\n");
+                sb.append("        _obj = cls.__new__(cls)\n");
                 sb.append("        _obj._init_fields()\n");
                 sb.append("        _obj._ctor()\n");
                 sb.append("        return _obj\n");
@@ -596,7 +715,7 @@ public final class JavaPythonTranslator {
         return sb.toString();
     }
 
-    String emitCtor(ClassSymbol cls, JCMethodDecl m, List<JCVariableDecl> instanceFields, boolean isRecord, boolean hasSuper) {
+    String emitCtor(ClassSymbol cls, JCMethodDecl m, List<JCVariableDecl> instanceFields, boolean isRecord, boolean hasSuper, boolean isStdExcSuper) {
         localNames.clear();
         curStatic = false;
         curSelf = "self";
@@ -632,11 +751,15 @@ public final class JavaPythonTranslator {
                 MethodSymbol target = (MethodSymbol) id.sym;
                 if (hasSuper) {
                     sb.append("        super().").append(methodName(target)).append(emitArgs(inv.args, target)).append("\n");
+                } else if (isStdExcSuper) {
+                    sb.append("        super().__init__").append(emitArgs(inv.args, target)).append("\n");
                 }
                 stats = stats.subList(1, stats.size());
             }
         } else if (hasSuper) {
             sb.append("        super()._ctor()\n");
+        } else if (isStdExcSuper) {
+            sb.append("        super().__init__()\n");
         }
         String body = emitBlockBody(stats, "        ");
         sb.append(body);
@@ -991,6 +1114,9 @@ public final class JavaPythonTranslator {
 
     String allocLocal(VarSymbol sym) {
         String base = safeId(sym.name.toString());
+        if (PY_BUILTINS.contains(base)) {
+            base = base + "_";
+        }
         if (localNames.containsValue(base) && !base.equals(localNames.get(sym))) {
             base = base + "_" + (++tmpCounter);
         }

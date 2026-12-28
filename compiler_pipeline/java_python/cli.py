@@ -23,6 +23,7 @@ def main(argv=None) -> int:
     parser.add_argument("--compare", action="append", metavar="ARGS", help="Compare JVM vs Python output (space-separated args)")
     parser.add_argument("--stdin", type=Path, help="Standard input file for --compare runs")
     parser.add_argument("--trusted", action="store_true", help="Required when executing JVM and generated Python with --compare")
+    parser.add_argument("--no-daemon", action="store_true", help="Spawn a fresh JVM per invocation instead of using the warm worker")
     args = parser.parse_args(argv)
     try:
         stdin_bytes = args.stdin.read_bytes() if args.stdin else b""
@@ -39,6 +40,7 @@ def main(argv=None) -> int:
             classpath=args.classpath,
             compare_runs=compare_runs,
             trusted=args.trusted,
+            use_daemon=not args.no_daemon,
         )
         print(f"java-python ({report['status']}): {len(report['files'])} files -> {args.out}")
         if report["traps"]:
