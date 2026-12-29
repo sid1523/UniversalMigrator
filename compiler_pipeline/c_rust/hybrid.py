@@ -16,6 +16,11 @@ from .program import Program, walk
 from .types import _TYPE, Structs, kind, reject
 
 _NUMBERS = {"i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64"}
+_CTYPE_PURE = frozenset({
+    "isdigit", "isalpha", "isalnum", "isspace", "isxdigit",
+    "isupper", "islower", "isprint", "ispunct", "iscntrl", "isgraph",
+    "tolower", "toupper",
+})
 
 
 class _Names:
@@ -77,7 +82,9 @@ class _Names:
         """Refuse what the typed version could not share with the flat program: memory, output and text."""
         called = {id(n.name) for n in walk(node.body) if isinstance(n, c.FuncCall)}
         for n in walk(node.body):
-            if isinstance(n, c.FuncCall) and not (isinstance(n.name, c.ID) and n.name.name in typed):
+            if isinstance(n, c.FuncCall) and not (
+                isinstance(n.name, c.ID) and (n.name.name in typed or n.name.name in _CTYPE_PURE)
+            ):
                 reject(n, f"calls {n.name.name if isinstance(n.name, c.ID) else 'a function pointer'}, which is not typed")
             if isinstance(n, c.ID) and id(n) not in called and n.name in self.variables | functions:
                 reject(n, f"uses {n.name}, which lives in flat memory")
@@ -111,10 +118,10 @@ def _typed_functions(unit: c.FileAST, wanted: set[str], functions: set[str]) -> 
         return [program.fill(program.done[key].text) for key in program.order]
 
     def callees(name: str, seen: set[str]) -> set[str]:
-        if name not in seen:
+        if name not in seen and name in defs:
             seen.add(name)
             for n in walk(defs[name].body):
-                if isinstance(n, c.FuncCall):
+                if isinstance(n, c.FuncCall) and isinstance(n.name, c.ID):
                     callees(n.name.name, seen)
         return seen
 

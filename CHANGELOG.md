@@ -2,6 +2,33 @@
 
 Release history from v0.6 on. See [docs/HISTORY.md](docs/HISTORY.md) for the v0.15 Phases A–E milestone ledger.
 
+## v1.0.0 (30 December 2026)
+
+Phases 7–12 completed on branch `feat/v1.0-complete` across all eight frozen languages (Python, C, C++, Java, Rust, C#, JavaScript, TypeScript).
+
+**Major Additions**
+
+- **`py-migrate` v2 (`compiler_pipeline/py_direct/`):** Direct compiler-backed Python route emitting standalone Rust 2021 (`#![forbid(unsafe_code)]`), C++17, JavaScript, and TypeScript (UIR relegated to `--fallback uir`). Added deterministic backtracking `re` engine (`re.VERBOSE`, named capture groups), strict `json.loads`, `pathlib.Path`/`PurePosixPath`, `SyntaxError`, optional `pyright` hint extractor, and `stdlib_bridge` pre-trap hook.
+  - **255/255** `python-semver` cases (`validation/corpus/python_semver/expected.json`) pass byte-for-byte on Rust 2021, C++17, and JavaScript.
+  - **Holdout v1 Python:** **4/4 (100%)** match CPython across Rust 2021, C++17, and JavaScript (plus 36 complex fuzz runs).
+  - Byte-identical determinism verified on `py-rust`, `py-cpp`, `py-javascript`, and `py-typescript`.
+- **`c-rust` hybrid & `_Alignas`:** Pure `<ctype.h>` helpers stay in safe `typed` Rust; C11 variable-level `_Alignas(...)` supported in `flat`; `<stdalign.h>` added. All 4 upstream C libraries present locally (`tiny-regex-c`, `cJSON`, `parson`, `xxHash`) pass `#![forbid(unsafe_code)]` hybrid Rust (`stb` and `miniz` not checked out locally).
+- **Offline `rustc + syn` frontend (`compiler_pipeline/rust_c/rust_ast_tool/`):** Zero-network Cargo AST tool behind `--frontend {auto,rustc-syn,builtin}` expanding `#[derive(...)]`, `vec![]`, `matches!()`, and stripping `#[cfg(test)]`.
+- **Universal `--tests` differential gates:** Added `--tests` gates for `ts-python` (Node `assert`/Jest/Vitest/`tap` -> `pytest`) and `csharp-java` (xUnit/NUnit -> JUnit 5) alongside `java-python`.
+- **`java-csharp --native-bcl` (opt-in):** Added 10 safe CLR BCL override modules under `compiler_pipeline/java_csharp/runtime/native_bcl/` while forbidding `java.util.HashMap` and `java.util.Locale`. Verified JVM/CLR parity (`compare: match`) with `HashMap.cs` kept translated. **Honest measurement:** LOC dropped **37.0% with `HashMap`** (`10,658 -> 6,710`) and **39.8% without `HashMap`** (`9,932 -> 5,983`), short of the 60% stretch goal because `CharacterData00.cs` (1,492 lines) and `HashMap`/`TreeMap` remain translated for strict parity.
+- **Ecosystem adapter packs & framework bootstrap:** 5 validated built-in packs under `adapter_catalogs/packs/` (`logging`, `json`, `http-client`, `web-api`, `testing`) wired into `java-python`, `ts-python`, and `strangle-run`. `frameworks_bridge.emit_framework_bootstrap` emits FastAPI, ASP.NET Core, and Spring Boot bootstraps.
+- **Persistent `DiskIncrementalCache` (`UMIG_CACHE/incremental-v1`):** BLAKE2b-256 keys, SHA-256 integrity envelopes, atomic `os.replace` writes, 256 MiB LRU eviction, and `UMIG_NO_CACHE=1` bypass wired across `java-csharp`, `java-python`, `ts-python`, `c-rust`, and `csharp-java`.
+- **`umig assess --heatmap report.html`:** Self-contained zero-CDN HTML migration-readiness heatmap integrating `frameworks_bridge` and `c_rust.analysis_bridge`.
+- **P5 100-item stratified offline corpus (`ci/p5_corpus_runner.py`):** Executed offline across 100 SHA-256-pinned items (**18 real `upstream-repo`** + **82 in-repo `benchmark-module`**) -> **86/100 (86.0%) reached, 14 fail-closed refusals, 0 missing, 0 silent mismatches**, signed with Ed25519 certificate (`validation/p5_matrix_100.cert.json`).
+- **3 Enterprise Strangler Showcases:** Runnable offline under `examples/strangler_showcases/{c_to_rust,java_to_csharp,ts_to_python}/` (3/3 pass including Ed25519 cert verification on `java_to_csharp`).
+- **Holdout v3 (50 fresh MIT-licensed programs):** Cold single-pass run published untouched in `benchmarks/holdout_v3/COLD_BASELINE.md` -> **44/50 `tested-only` (100% on Python, C, C++, C#, Rust, JS, TS; 6/6 Java compiled via `dispatch.invoke_route`), 0 refused, 0 silent mismatches**.
+- **3-Tier CLI Help & `umig lab <cmd>`:** Organized `umig --help` into *Core*, *Direct Routes*, and *Lab / Deprecated* while keeping all existing top-level aliases working.
+- **Legacy Audit (`docs/LEGACY_AUDIT.md`):** Audited all 16 `universal_migrator/legacy/*.py` modules; all 16 retain active callers, so 0 were removed and `LEGACY_PORTABLE_MAX_LINES` remains frozen.
+
+**Host Toolchain Caveats**
+
+- `clang`/`clang++`, `.NET 8 SDK` (`dotnet`), and `pyright` CLI are not installed on the local Windows dev host; C++/`csc` ran via `gcc`/`g++` and .NET Framework 4.8 `csc.exe`, and `py_direct` used its deterministic local bidirectional type inferencer.
+
 ## v0.18.0 (29 December 2026)
 
 A release about correctness: an audit and 1,950 random programs on seven routes looked for output that is wrong without a warning. What they found is fixed, and what could not be translated faithfully is now refused.

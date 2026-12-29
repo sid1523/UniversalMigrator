@@ -874,15 +874,69 @@ def bridge_summary(
     }
 
 
+PACKS_DIR = Path(__file__).resolve().parents[2] / "adapter_catalogs" / "packs"
+
+
+def list_adapter_packs() -> tuple[str, ...]:
+    """Return sorted names of built-in ecosystem adapter packs."""
+    if not PACKS_DIR.is_dir():
+        return ()
+    return tuple(sorted(p.stem for p in PACKS_DIR.glob("*.json") if p.is_file()))
+
+
+def load_adapter_pack(name: str) -> AdapterRuleSet:
+    """Load and validate a built-in ecosystem adapter pack by name."""
+    clean = name.strip()
+    if not clean or "/" in clean or "\\" in clean or ".." in clean:
+        raise AdapterValidationError(f"invalid adapter pack name: {name!r}")
+    path = PACKS_DIR / f"{clean}.json"
+    if not path.is_file():
+        available = ", ".join(list_adapter_packs()) or "(none)"
+        raise AdapterValidationError(f"unknown adapter pack {name!r}; available packs: {available}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    raw_rules = data.get("rules")
+    if not isinstance(raw_rules, list):
+        raise AdapterValidationError(f"adapter pack {name!r}: 'rules' must be a list")
+    rules = [_parse_single_rule(entry, idx) for idx, entry in enumerate(raw_rules)]
+    return AdapterRuleSet(rules, schema=1, source_path=path)
+
+
+def merge_adapter_rules(
+    adapters_path: Path | None = None,
+    adapter_packs: Sequence[str] = (),
+) -> AdapterRuleSet:
+    """Merge zero or more built-in adapter packs with an optional user adapters JSON file."""
+    merged: list[AdapterRule] = []
+    seen_ids: set[str] = set()
+    for pack_name in adapter_packs:
+        pack = load_adapter_pack(pack_name)
+        for rule in pack.rules:
+            if rule.rule_id not in seen_ids:
+                seen_ids.add(rule.rule_id)
+                merged.append(rule)
+    if adapters_path is not None:
+        user_set = AdapterRuleSet.from_file(Path(adapters_path))
+        for rule in user_set.rules:
+            if rule.rule_id in seen_ids:
+                merged = [r for r in merged if r.rule_id != rule.rule_id]
+            seen_ids.add(rule.rule_id)
+            merged.append(rule)
+    return AdapterRuleSet(merged, schema=1, source_path=Path(adapters_path) if adapters_path else None)
+
+
 __all__ = [
     "AdapterRule",
     "AdapterRuleSet",
     "AdapterValidationError",
     "DEFAULT_LIBRARY_RULES_PATH",
     "FROZEN_LANGUAGES",
+    "PACKS_DIR",
     "bridge_summary",
     "library_rules_for_symbol",
+    "list_adapter_packs",
+    "load_adapter_pack",
     "lookup_stdlib_op",
+    "merge_adapter_rules",
     "normalize_language",
     "render_stdlib_call",
 ]

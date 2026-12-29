@@ -1,0 +1,67 @@
+{
+  "pack_name": "logging",
+  "version": "1.0.0",
+  "description": "Structured logging bridges across SLF4J, java.util.logging, Python logging, .NET ILogger, Rust log, and JS console.",
+  "rules": [
+    {
+      "id": "log-java-slf4j-info-py",
+      "source_lang": "java",
+      "target_lang": "python",
+      "source_symbol": "org.slf4j.Logger.info",
+      "target_template": "logging.info({0})",
+      "imports": ["import logging"],
+      "review_required": false,
+      "notes": "Maps SLF4J info() to Python logging.info()"
+    },
+    {
+      "id": "log-java-slf4j-warn-py",
+      "source_lang": "java",
+      "target_lang": "python",
+      "source_symbol": "org.slf4j.Logger.warn",
+      "target_template": "logging.warning({0})",
+      "imports": ["import logging"],
+      "review_required": false,
+      "notes": "Maps SLF4J warn() to Python logging.warning()"
+    },
+    {
+      "id": "log-java-slf4j-error-py",
+      "source_lang": "java",
+      "target_lang": "python",
+      "source_symbol": "org.slf4j.Logger.error",
+      "target_template": "logging.error({0})",
+      "imports": ["import logging"],
+      "review_required": false,
+      "notes": "Maps SLF4J error() to Python logging.error()"
+    },
+    {
+      "id": "log-java-jul-info-cs",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "source_symbol": "java.util.logging.Logger.info",
+      "target_template": "logger.LogInformation({0})",
+      "imports": ["using Microsoft.Extensions.Logging;"],
+      "review_required": false,
+      "notes": "Maps JUL info() to .NET ILogger.LogInformation()"
+    },
+    {
+      "id": "log-py-info-rust",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "source_symbol": "logging.info",
+      "target_template": "log::info!(\"{{}}\", {0})",
+      "imports": [],
+      "review_required": false,
+      "notes": "Maps Python logging.info() to Rust log::info!()"
+    },
+    {
+      "id": "log-js-console-log-py",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "source_symbol": "console.log",
+      "target_template": "logging.info({0})",
+      "imports": ["import logging"],
+      "review_required": false,
+      "notes": "Maps console.log() to Python logging.info()"
+    }
+  ]
+}

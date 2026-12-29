@@ -42,8 +42,9 @@ class Ecma(Emitter):
             return f"({', '.join(f'p{i}: {self.type(p)}' for i, p in enumerate(t.a[:-1]))}) => {self.type(t.a[-1])}"
         if t.k == "class":
             return self.class_name(t.n)
-        name = {"int": "bigint", "float": "number", "num": "bigint | number", "bool": "boolean", "str": "string", "none": "void",
-                "dict": "PyDict", "counter": "PyDict", "set": "PySet", "deque": "PyDeque", "tuple": "PyTuple", "vtuple": "PyTuple", "bytes": "PyBytes", "bytearray": "bigint[]"}.get(t.k, "any")
+        name = {"int": "bigint", "float": "number", "num": "bigint | number", "bool": "boolean", "str": "string", "path": "string", "none": "void",
+                "dict": "PyDict", "counter": "PyDict", "set": "PySet", "deque": "PyDeque", "tuple": "PyTuple", "vtuple": "PyTuple", "bytes": "PyBytes", "bytearray": "bigint[]",
+                "pattern": "PyPattern", "match": "PyMatch"}.get(t.k, "any")
         if name.startswith("Py"):
             self.used.add(name)
         return name
@@ -160,6 +161,15 @@ class Ecma(Emitter):
             return f"{self.x(e.a[0])}.push({bare(self.x(e.a[1]))})"
         if name == "len" and kinds[0] in ("list", "bytearray"):
             return f"BigInt({self.x(e.a[0])}.length)"
+        if name in ("pattern_match", "pattern_search", "pattern_fullmatch", "pattern_findall", "pattern_sub", "pattern_split"):
+            m = name.split("_", 1)[1]
+            return f"{self.x(e.a[0])}.{m}({', '.join(bare(self.x(a)) for a in e.a[1:])})"
+        if name in ("match_group", "match_group_opt", "match_groups", "match_groupdict", "match_start", "match_end", "match_span"):
+            m = name.split("_", 1)[1]
+            return f"{self.x(e.a[0])}.{m}({', '.join(bare(self.x(a)) for a in e.a[1:])})"
+        if name in ("match_group_name", "match_group_name_opt"):
+            m = "group" if name == "match_group_name" else "group_opt"
+            return f"{self.x(e.a[0])}.{m}({', '.join(bare(self.x(a)) for a in e.a[1:])})"
         return self.call_rt(name, [bare(self.source(a)) for a in e.a], e)
 
     def source(self, e: E) -> str:

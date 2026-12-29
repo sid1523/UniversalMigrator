@@ -148,3 +148,92 @@ int main(void) {
     assert report["hybrid_partition"]["mode"] == "mixed"
     assert "clamp_nonneg" in report["hybrid_partition"]["typed"]
     assert "read_union_bits" in report["hybrid_partition"]["flat"]
+
+
+@LIVE
+def test_hybrid_ctype_helper_stays_typed(tmp_path: Path) -> None:
+    lib_c = tmp_path / "ctype_hyb.c"
+    lib_c.write_text(
+        r"""
+#include <ctype.h>
+#include <stdint.h>
+
+typedef union {
+    uint32_t u;
+    int32_t i;
+} Bits;
+
+int32_t is_ident_char(int32_t ch) {
+    return (isdigit(ch) || isalpha(ch) || ch == '_') ? 1 : 0;
+}
+
+uint32_t bits_u32(int32_t v) {
+    Bits b;
+    b.i = v;
+    return b.u;
+}
+""",
+        encoding="utf-8",
+    )
+    driver_c = tmp_path / "driver.c"
+    driver_c.write_text(
+        r"""
+#include <stdint.h>
+#include <stdio.h>
+int32_t is_ident_char(int32_t ch);
+uint32_t bits_u32(int32_t v);
+int main(void) {
+    printf("%d %d %d %u\n", is_ident_char('A'), is_ident_char('7'), is_ident_char('-'), bits_u32(-1));
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out_ctype"
+    report = migrate(lib_c, out, tests=[driver_c], memory="hybrid", compare=True, trusted=True)
+    assert report["status"] == "tested-only"
+    assert "is_ident_char" in report["hybrid_partition"]["typed"]
+    assert "bits_u32" in report["hybrid_partition"]["flat"]
+
+
+@LIVE
+def test_flat_variable_level_alignas_matches_c(tmp_path: Path) -> None:
+    lib_c = tmp_path / "var_align.c"
+    lib_c.write_text(
+        r"""
+#include <stdint.h>
+
+_Alignas(16) static uint8_t g_buf[32];
+
+int32_t check_align(void) {
+    _Alignas(16) uint8_t local_buf[16];
+    for (int i = 0; i < 16; i++) {
+        local_buf[i] = (uint8_t)(i + 1);
+        g_buf[i] = (uint8_t)(i * 2);
+    }
+    int32_t local_ok = (((uintptr_t)local_buf) % 16u) == 0u;
+    int32_t global_ok = (((uintptr_t)g_buf) % 16u) == 0u;
+    int32_t sum = 0;
+    for (int i = 0; i < 16; i++) sum += local_buf[i] + g_buf[i];
+    return local_ok * 10000 + global_ok * 1000 + sum;
+}
+""",
+        encoding="utf-8",
+    )
+    driver_c = tmp_path / "driver.c"
+    driver_c.write_text(
+        r"""
+#include <stdint.h>
+#include <stdio.h>
+int32_t check_align(void);
+int main(void) {
+    printf("%d\n", check_align());
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out_var_align"
+    report = migrate(lib_c, out, tests=[driver_c], memory="flat", compare=True, trusted=True)
+    assert report["status"] == "tested-only"
+    assert (out / "src/lib.rs").read_text(encoding="utf-8").startswith("#![forbid(unsafe_code)]")

@@ -31,7 +31,11 @@ NEW_DRIVERS = {"parson": "parson.c", "xxHash": "xxhash.c", "stb": "stb_sprintf.c
 @pytest.mark.parametrize("library", LIBRARIES)
 def test_library_behaves_as_in_c(library: str, tmp_path: Path) -> None:
     compiled, needed, own, typed = LIBRARIES[library]
-    found = {name: next(iter(sorted((UPSTREAM / library).glob(f"**/{name}"))), None) for name in needed}
+    lib_dir = UPSTREAM / library
+    if not lib_dir.is_dir():
+        matches = sorted(p for p in UPSTREAM.glob(f"*__{library}") if p.is_dir())
+        lib_dir = matches[0] if matches else lib_dir
+    found = {name: next(iter(sorted(lib_dir.glob(f"**/{name}"))), None) for name in needed}
     if None in found.values():
         pytest.skip(f"{library} is not in build/upstream")
     for name, path in found.items():

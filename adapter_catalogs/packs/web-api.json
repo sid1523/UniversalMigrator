@@ -1,0 +1,47 @@
+{
+  "pack_name": "web-api",
+  "version": "1.0.0",
+  "description": "Web API boundary bridges across Express, FastAPI, Spring Web, and ASP.NET Core Minimal APIs.",
+  "rules": [
+    {
+      "id": "web-js-express-get-py",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "source_symbol": "express.Router.get",
+      "target_template": "@app.get({0})",
+      "imports": ["from fastapi import FastAPI"],
+      "review_required": true,
+      "notes": "Maps Express GET route registration to FastAPI decorator"
+    },
+    {
+      "id": "web-ts-express-get-py",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "source_symbol": "express.Router.get",
+      "target_template": "@app.get({0})",
+      "imports": ["from fastapi import FastAPI"],
+      "review_required": true,
+      "notes": "Maps Express GET route registration to FastAPI decorator"
+    },
+    {
+      "id": "web-js-express-post-py",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "source_symbol": "express.Router.post",
+      "target_template": "@app.post({0})",
+      "imports": ["from fastapi import FastAPI"],
+      "review_required": true,
+      "notes": "Maps Express POST route registration to FastAPI decorator"
+    },
+    {
+      "id": "web-java-spring-get-cs",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "source_symbol": "org.springframework.web.bind.annotation.GetMapping",
+      "target_template": "app.MapGet({0}, handler)",
+      "imports": ["using Microsoft.AspNetCore.Builder;"],
+      "review_required": true,
+      "notes": "Maps Spring @GetMapping to ASP.NET Core Minimal API"
+    }
+  ]
+}

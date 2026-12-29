@@ -213,6 +213,23 @@ class Flat:
 
     # -- memory of the program ---------------------------------------------------------------------------------------
 
+    def decl_align(self, decl, ty, unit, scope):
+        """Return effective alignment for a field or variable declaration, honoring C11 ``_Alignas``."""
+        align = max(ty.align, 1)
+        if getattr(decl, "align", None):
+            for al in decl.align:
+                spec = getattr(al, "alignment", al)
+                if isinstance(spec, c.Typename):
+                    req = self.type(spec.type, unit, scope).align
+                else:
+                    req = self.constant(spec, unit, scope)[0]
+                if req == 0:
+                    continue
+                if req < 0 or (req & (req - 1)) != 0:
+                    reject(decl, f"invalid _Alignas alignment {req}")
+                align = max(align, req)
+        return align
+
     def reserve(self, size, align):
         at = -(-(self.first + len(self.image)) // align) * align
         self.image.extend(bytes(at + size - self.first - len(self.image)))
@@ -678,8 +695,9 @@ class Body:
         self.temps += 1
         return f"t{self.temps}"
 
-    def slot(self, ty):
-        self.frame = -(-self.frame // max(1, ty.align)) * max(1, ty.align)
+    def slot(self, ty, align=None):
+        a = max(1, ty.align if align is None else align)
+        self.frame = -(-self.frame // a) * a
         at, self.frame = self.frame, self.frame + ty.size
         return f"(fp + {at})"
 
@@ -1270,13 +1288,14 @@ class Body:
             ty = Arr(ty.of, self.count(ty, node.init))
         if isinstance(ty, Void) or isinstance(ty, Rec) and not ty.complete:
             reject(node, "variable of an incomplete type")
+        var_align = flat.decl_align(node, ty, self.unit, self.scopes)
         if "static" in node.storage:
-            at = flat.reserve(ty.size, max(ty.align, 1))
+            at = flat.reserve(ty.size, var_align)
             self.scopes[-1][node.name] = Thing("global", ty, at)
             self.static(at, ty, node.init)
             return
         if isinstance(ty, (Arr, Rec)) or node.name in self.addressed:
-            at = self.slot(ty)
+            at = self.slot(ty, align=var_align)
             self.scopes[-1][node.name] = Thing("frame", ty, at)
             if node.init is not None:
                 self.line(self.fill(at, ty, node.init))
@@ -1701,7 +1720,7 @@ def _declare(flat, unit, tree, bodies, public):
         if isinstance(ty, Rec) and not ty.complete or isinstance(ty, (Void, Arr)) and not getattr(ty, "count", 1):
             reject(decl, "variable of an incomplete type")
         if thing.at is None:
-            thing.at = flat.reserve(ty.size, ty.align)
+            thing.at = flat.reserve(ty.size, flat.decl_align(decl, ty, unit, [{}]))
         if decl.init is not None:
             later.append((unit, thing, decl))
     return later

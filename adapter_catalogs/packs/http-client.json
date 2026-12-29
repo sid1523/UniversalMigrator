@@ -1,0 +1,47 @@
+{
+  "pack_name": "http-client",
+  "version": "1.0.0",
+  "description": "HTTP client bridges across OkHttp, java.net.http, .NET HttpClient, Python httpx, and JS fetch.",
+  "rules": [
+    {
+      "id": "http-java-httpclient-send-py",
+      "source_lang": "java",
+      "target_lang": "python",
+      "source_symbol": "java.net.http.HttpClient.send",
+      "target_template": "httpx.get({0})",
+      "imports": ["import httpx"],
+      "review_required": true,
+      "notes": "Review HTTP method, headers, and timeout mapping"
+    },
+    {
+      "id": "http-java-okhttp-execute-cs",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "source_symbol": "okhttp3.Call.execute",
+      "target_template": "httpClient.Send({0})",
+      "imports": ["using System.Net.Http;"],
+      "review_required": true,
+      "notes": "Review request/response lifecycle and disposal"
+    },
+    {
+      "id": "http-js-fetch-py",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "source_symbol": "fetch",
+      "target_template": "httpx.get({0})",
+      "imports": ["import httpx"],
+      "review_required": true,
+      "notes": "Review async/await and options object mapping"
+    },
+    {
+      "id": "http-ts-fetch-py",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "source_symbol": "fetch",
+      "target_template": "httpx.get({0})",
+      "imports": ["import httpx"],
+      "review_required": true,
+      "notes": "Review async/await and options object mapping"
+    }
+  ]
+}

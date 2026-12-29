@@ -72,6 +72,7 @@ def main(argv: list[str] | None = None, *, default_target: str = "c") -> int:
     parser.add_argument("--compare", action="store_true", help="Run differential check against rustc")
     parser.add_argument("--trusted", action="store_true", help="Authorize executing compiled binaries")
     parser.add_argument("--elide-proved-checks", action="store_true", help="Elide overflow checks proven safe by interval analysis")
+    parser.add_argument("--frontend", choices=("auto", "rustc-syn", "builtin"), default="auto", help="Rust frontend parser (default auto)")
     parser.add_argument("--verify-functions", action="store_true", help="Run formal per-function equivalence verification sidecar")
     parser.add_argument("--sign-cert", action="store_true", help="Emit a signed Ed25519 certificate (certificate.json)")
     parser.add_argument("--cert-key", type=Path, help="Ed25519 private PEM key for --sign-cert (generates keypair in --out if omitted)")
@@ -123,6 +124,7 @@ def main(argv: list[str] | None = None, *, default_target: str = "c") -> int:
             compare=args.compare,
             trusted=args.trusted,
             elide_proved_checks=args.elide_proved_checks,
+            frontend=args.frontend,
         )
         cert_info = maybe_verify_and_sign(
             args.out,

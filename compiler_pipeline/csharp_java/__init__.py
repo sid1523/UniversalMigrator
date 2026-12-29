@@ -43,6 +43,7 @@ from compiler_pipeline.routes.roslyn_toolchain import (
     find_dotnet_roslyn,
     write_runtimeconfig,
 )
+from universal_migrator.cache import INCREMENTAL_CACHE, hash_source_files
 
 HERE = Path(__file__).resolve().parent
 TRANSLATOR_CS = HERE / "CSharpJavaTranslator.cs"
@@ -272,11 +273,12 @@ def migrate(
     trusted: bool = False,
     timeout: int = 180,
     use_daemon: bool = True,
+    tests: tuple[Path | str, ...] | list[Path | str] = (),
 ) -> dict[str, object]:
     """Translate C# sources to Java 17 using Roslyn's SemanticModel."""
     if isinstance(sources, (str, Path)):
         sources = [sources]
-    if compare_runs and not trusted:
+    if (compare_runs or tests) and not trusted:
         raise RouteError("running original C# and generated Java requires --trusted for trusted inputs")
 
     dest = new_destination(destination)
@@ -284,6 +286,21 @@ def migrate(
     src_files = source_files(sources, frozenset({".cs"}))
     if not src_files:
         raise RouteError("no C# source files found")
+
+    cache_key: str | None = None
+    if not compare_runs and not tests:
+        tool_fp = f"{TRANSLATOR_CS.stat().st_size}:{RUNTIME_JAVA.stat().st_size}"
+        cache_key = INCREMENTAL_CACHE.key_for(
+            "csharp-java",
+            tool_fp,
+            {"main": main, "build": bool(build)},
+            hash_source_files(src_files),
+        )
+        hit = INCREMENTAL_CACHE.get_artifacts(cache_key)
+        if hit is not None:
+            cached_files, cached_report = hit
+            publish_outputs(dest, cached_files, cached_report)
+            return cached_report
 
     compile_prefix, roslyn_dir, run_prefix, tfm = _roslyn_toolchain()
     jdk_home, _ = _cached_jdk17() if (build or compare_runs) else (None, "")
@@ -362,6 +379,30 @@ def migrate(
                 _compile_java_outputs(jdk_home, gen_dir, java_files, timeout, runtime_jar=rt_jar)
                 status = "compiled"
 
+        extra_meta: dict[str, object] = {"entry_class": raw.get("entry_class")}
+        if tests:
+            from .tests_gate import run_csharp_java_tests_gate
+
+            test_files = source_files(tests, frozenset({".cs"}))
+            if not test_files:
+                raise RouteError("no C# test files found for --tests")
+            for rel, data in outputs.items():
+                target_path = gen_dir / rel
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                target_path.write_bytes(data)
+            gate_res = run_csharp_java_tests_gate(src_files, test_files, gen_dir)
+            extra_meta["tests_gate"] = gate_res
+            for rel_test in gate_res.get("generated_tests", ()):
+                tp = gen_dir / str(rel_test)
+                if tp.is_file():
+                    outputs[str(rel_test)] = tp.read_bytes()
+            if gate_res.get("different"):
+                raise RouteError(
+                    "C# and Java test outcomes differ",
+                    [f"different={gate_res['different']}"],
+                )
+            status = "tested-only"
+
         report = build_report(
             SCHEMA,
             status=status,
@@ -373,7 +414,9 @@ def migrate(
             errors=raw.get("errors", []),
             counts=raw.get("counts", {}),
             comparison=comparison,
-            extra={"entry_class": raw.get("entry_class")},
+            extra=extra_meta,
         )
         publish_outputs(dest, outputs, report)
+        if cache_key is not None:
+            INCREMENTAL_CACHE.put_artifacts(cache_key, outputs, report)
         return report

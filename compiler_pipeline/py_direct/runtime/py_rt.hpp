@@ -131,6 +131,7 @@ PY_DEFINE_EXC(NameError, Exception)
 PY_DEFINE_EXC(UnboundLocalError, NameError)
 PY_DEFINE_EXC(OSError, Exception)
 PY_DEFINE_EXC(EOFError, Exception)
+PY_DEFINE_EXC(SyntaxError, Exception)
 
 inline std::shared_ptr<BaseException> py_caught(const std::shared_ptr<BaseException>& e) { return e; }
 inline void py_set_message(const std::shared_ptr<BaseException>& e, const std::string& text) { e->msg = text; }
@@ -3600,6 +3601,662 @@ inline int py_run(Fn&& main_fn) {
     }
     py_flush();
     return code;
+}
+
+// ---- re (deterministic backtracking engine) & json.loads ----
+
+struct PyMatch {
+    std::vector<std::optional<std::string>> groups_;
+    std::vector<int64_t> starts_;
+    std::vector<int64_t> ends_;
+    std::vector<std::pair<std::string, size_t>> names_;
+
+    size_t find_name(const std::string& name) const {
+        for (const auto& kv : names_) if (kv.first == name) return kv.second;
+        throw std::static_pointer_cast<BaseException>(IndexError::create("no such group"));
+    }
+    std::string group(int64_t idx = 0) const {
+        if (idx < 0 || static_cast<size_t>(idx) >= groups_.size())
+            throw std::static_pointer_cast<BaseException>(IndexError::create("no such group"));
+        return groups_[static_cast<size_t>(idx)].value_or("");
+    }
+    std::optional<std::string> group_opt(int64_t idx = 0) const {
+        if (idx < 0 || static_cast<size_t>(idx) >= groups_.size())
+            throw std::static_pointer_cast<BaseException>(IndexError::create("no such group"));
+        return groups_[static_cast<size_t>(idx)];
+    }
+    std::string group_name(const std::string& name) const { return group(static_cast<int64_t>(find_name(name))); }
+    std::optional<std::string> group_name_opt(const std::string& name) const { return group_opt(static_cast<int64_t>(find_name(name))); }
+    PyVTuple<std::string> groups(const std::string& def = "") const {
+        PyVTuple<std::string> out;
+        auto vec = std::make_shared<std::vector<std::string>>();
+        for (size_t i = 1; i < groups_.size(); ++i) vec->push_back(groups_[i].value_or(def));
+        out.items = vec;
+        return out;
+    }
+    PyDict<std::string, std::string> groupdict(const std::string& def = "") const {
+        auto d = py_dict_empty<std::string, std::string>();
+        for (const auto& kv : names_) {
+            std::string val = kv.second < groups_.size() ? groups_[kv.second].value_or(def) : def;
+            py_dict_set(d, kv.first, val);
+        }
+        return d;
+    }
+    int64_t start(int64_t idx = 0) const {
+        if (idx < 0 || static_cast<size_t>(idx) >= starts_.size())
+            throw std::static_pointer_cast<BaseException>(IndexError::create("no such group"));
+        return starts_[static_cast<size_t>(idx)];
+    }
+    int64_t end(int64_t idx = 0) const {
+        if (idx < 0 || static_cast<size_t>(idx) >= ends_.size())
+            throw std::static_pointer_cast<BaseException>(IndexError::create("no such group"));
+        return ends_[static_cast<size_t>(idx)];
+    }
+    std::tuple<int64_t, int64_t> span(int64_t idx = 0) const { return {start(idx), end(idx)}; }
+};
+
+struct PyReClassItem {
+    enum Kind { Single, Range, Digit, NonDigit, Word, NonWord, Space, NonSpace } kind = Single;
+    uint32_t a = 0, b = 0;
+};
+
+struct PyReNode {
+    enum Kind { Lit, Dot, Start, End, StrStart, StrEnd, WordBound, Class, Group } kind = Lit;
+    uint32_t ch = 0;
+    bool negated = false;
+    std::vector<PyReClassItem> items;
+    size_t group_idx = std::numeric_limits<size_t>::max();
+    std::vector<std::vector<PyReNode>> alts;
+    size_t min_r = 1;
+    bool has_max = true;
+    size_t max_r = 1;
+    bool lazy = false;
+};
+
+inline bool py_re_is_word(uint32_t c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+inline uint32_t py_re_lower(uint32_t c) { return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
+inline bool py_re_is_space(uint32_t c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; }
+inline bool py_re_is_digit(uint32_t c) { return c >= '0' && c <= '9'; }
+
+inline std::vector<uint32_t> py_re_utf8_to_cps(const std::string& s) {
+    std::vector<uint32_t> cps;
+    size_t i = 0;
+    while (i < s.size()) {
+        uint8_t b = static_cast<uint8_t>(s[i]);
+        if (b < 0x80) { cps.push_back(b); ++i; }
+        else if ((b & 0xE0) == 0xC0 && i + 1 < s.size()) {
+            cps.push_back(((b & 0x1F) << 6) | (static_cast<uint8_t>(s[i+1]) & 0x3F)); i += 2;
+        } else if ((b & 0xF0) == 0xE0 && i + 2 < s.size()) {
+            cps.push_back(((b & 0x0F) << 12) | ((static_cast<uint8_t>(s[i+1]) & 0x3F) << 6) | (static_cast<uint8_t>(s[i+2]) & 0x3F)); i += 3;
+        } else if ((b & 0xF8) == 0xF0 && i + 3 < s.size()) {
+            cps.push_back(((b & 0x07) << 18) | ((static_cast<uint8_t>(s[i+1]) & 0x3F) << 12) | ((static_cast<uint8_t>(s[i+2]) & 0x3F) << 6) | (static_cast<uint8_t>(s[i+3]) & 0x3F)); i += 4;
+        } else { cps.push_back(b); ++i; }
+    }
+    return cps;
+}
+inline std::string py_re_cps_to_utf8(const std::vector<uint32_t>& cps, size_t a, size_t b) {
+    std::string out;
+    for (size_t i = a; i < b; ++i) {
+        uint32_t cp = cps[i];
+        if (cp < 0x80) out.push_back(static_cast<char>(cp));
+        else if (cp < 0x800) {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x10000) {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+    return out;
+}
+
+struct PyReParser {
+    std::vector<uint32_t> cps;
+    size_t pos = 0;
+    size_t groups = 0;
+    std::vector<std::pair<std::string, size_t>> names;
+
+    bool has() const { return pos < cps.size(); }
+    uint32_t peek() const { return cps[pos]; }
+    uint32_t next() { return cps[pos++]; }
+
+    std::vector<std::vector<PyReNode>> parse_alts(bool stop_paren) {
+        std::vector<std::vector<PyReNode>> alts;
+        for (;;) {
+            alts.push_back(parse_seq(stop_paren));
+            if (has() && peek() == '|') { ++pos; } else break;
+        }
+        if (stop_paren) {
+            if (!has() || next() != ')') throw std::static_pointer_cast<BaseException>(ValueError::create("missing ')'"));
+        } else if (has()) {
+            throw std::static_pointer_cast<BaseException>(ValueError::create("unbalanced ')'"));
+        }
+        return alts;
+    }
+    std::vector<PyReNode> parse_seq(bool stop_paren) {
+        std::vector<PyReNode> seq;
+        while (has() && peek() != '|' && peek() != ')') {
+            PyReNode node = parse_atom();
+            parse_quant(node);
+            seq.push_back(std::move(node));
+        }
+        (void)stop_paren;
+        return seq;
+    }
+    PyReNode parse_atom() {
+        uint32_t c = next();
+        PyReNode n;
+        if (c == '.') { n.kind = PyReNode::Dot; return n; }
+        if (c == '^') { n.kind = PyReNode::Start; return n; }
+        if (c == '$') { n.kind = PyReNode::End; return n; }
+        if (c == '\\') {
+            if (!has()) throw std::static_pointer_cast<BaseException>(ValueError::create("bad escape"));
+            uint32_t e = next();
+            if (e == 'd' || e == 'D' || e == 'w' || e == 'W' || e == 's' || e == 'S') {
+                n.kind = PyReNode::Class;
+                PyReClassItem it;
+                it.kind = e == 'd' ? PyReClassItem::Digit : e == 'D' ? PyReClassItem::NonDigit
+                        : e == 'w' ? PyReClassItem::Word : e == 'W' ? PyReClassItem::NonWord
+                        : e == 's' ? PyReClassItem::Space : PyReClassItem::NonSpace;
+                n.items.push_back(it);
+                return n;
+            }
+            if (e == 'A') { n.kind = PyReNode::StrStart; return n; }
+            if (e == 'Z') { n.kind = PyReNode::StrEnd; return n; }
+            if (e == 'b' || e == 'B') { n.kind = PyReNode::WordBound; n.negated = (e == 'B'); return n; }
+            n.kind = PyReNode::Lit;
+            n.ch = e == 'n' ? '\n' : e == 'r' ? '\r' : e == 't' ? '\t' : e == 'f' ? '\f' : e == 'v' ? '\v' : e;
+            return n;
+        }
+        if (c == '[') {
+            n.kind = PyReNode::Class;
+            if (has() && peek() == '^') { n.negated = true; ++pos; }
+            bool first = true;
+            while (has()) {
+                if (peek() == ']' && !first) { ++pos; return n; }
+                first = false;
+                auto item = parse_class_item();
+                if (item.kind == PyReClassItem::Single && has() && peek() == '-' && pos + 1 < cps.size() && cps[pos + 1] != ']') {
+                    ++pos;
+                    auto hi = parse_class_item();
+                    if (hi.kind == PyReClassItem::Single) {
+                        n.items.push_back({PyReClassItem::Range, item.a, hi.a});
+                    } else {
+                        n.items.push_back(item);
+                        n.items.push_back({PyReClassItem::Single, '-', 0});
+                        n.items.push_back(hi);
+                    }
+                } else {
+                    n.items.push_back(item);
+                }
+            }
+            throw std::static_pointer_cast<BaseException>(ValueError::create("unterminated character set"));
+        }
+        if (c == '(') {
+            n.kind = PyReNode::Group;
+            if (has() && peek() == '?') {
+                ++pos;
+                if (!has()) throw std::static_pointer_cast<BaseException>(ValueError::create("unexpected end"));
+                uint32_t q = next();
+                if (q == ':') {
+                    n.group_idx = std::numeric_limits<size_t>::max();
+                    n.alts = parse_alts(true);
+                    return n;
+                }
+                if (q == 'P' && has() && next() == '<') {
+                    std::string gname;
+                    while (has()) {
+                        uint32_t gc = next();
+                        if (gc == '>') break;
+                        gname.push_back(static_cast<char>(gc));
+                    }
+                    if (gname.empty()) throw std::static_pointer_cast<BaseException>(ValueError::create("missing group name"));
+                    ++groups;
+                    n.group_idx = groups;
+                    names.emplace_back(gname, groups);
+                    n.alts = parse_alts(true);
+                    return n;
+                }
+                throw std::static_pointer_cast<BaseException>(ValueError::create("unsupported group syntax"));
+            }
+            ++groups;
+            n.group_idx = groups;
+            n.alts = parse_alts(true);
+            return n;
+        }
+        if (c == '*' || c == '+' || c == '?') throw std::static_pointer_cast<BaseException>(ValueError::create("nothing to repeat"));
+        n.kind = PyReNode::Lit;
+        n.ch = c;
+        return n;
+    }
+    PyReClassItem parse_class_item() {
+        uint32_t c = next();
+        if (c == '\\') {
+            if (!has()) throw std::static_pointer_cast<BaseException>(ValueError::create("bad escape"));
+            uint32_t e = next();
+            if (e == 'd') return {PyReClassItem::Digit, 0, 0};
+            if (e == 'D') return {PyReClassItem::NonDigit, 0, 0};
+            if (e == 'w') return {PyReClassItem::Word, 0, 0};
+            if (e == 'W') return {PyReClassItem::NonWord, 0, 0};
+            if (e == 's') return {PyReClassItem::Space, 0, 0};
+            if (e == 'S') return {PyReClassItem::NonSpace, 0, 0};
+            if (e == 'n') return {PyReClassItem::Single, '\n', 0};
+            if (e == 'r') return {PyReClassItem::Single, '\r', 0};
+            if (e == 't') return {PyReClassItem::Single, '\t', 0};
+            return {PyReClassItem::Single, e, 0};
+        }
+        return {PyReClassItem::Single, c, 0};
+    }
+    void parse_quant(PyReNode& n) {
+        if (!has()) return;
+        uint32_t c = peek();
+        if (c == '*') { ++pos; n.min_r = 0; n.has_max = false; }
+        else if (c == '+') { ++pos; n.min_r = 1; n.has_max = false; }
+        else if (c == '?') { ++pos; n.min_r = 0; n.has_max = true; n.max_r = 1; }
+        else if (c == '{') {
+            size_t save = pos++;
+            std::string lo_s;
+            while (has() && py_re_is_digit(peek())) lo_s.push_back(static_cast<char>(next()));
+            if (lo_s.empty()) { pos = save; return; }
+            size_t lo = static_cast<size_t>(std::stoul(lo_s));
+            if (has() && peek() == '}') { ++pos; n.min_r = lo; n.has_max = true; n.max_r = lo; }
+            else if (has() && peek() == ',') {
+                ++pos;
+                std::string hi_s;
+                while (has() && py_re_is_digit(peek())) hi_s.push_back(static_cast<char>(next()));
+                if (has() && peek() == '}') {
+                    ++pos; n.min_r = lo;
+                    if (hi_s.empty()) { n.has_max = false; }
+                    else { n.has_max = true; n.max_r = static_cast<size_t>(std::stoul(hi_s)); }
+                } else { pos = save; return; }
+            } else { pos = save; return; }
+        } else return;
+        if (has() && peek() == '?') { ++pos; n.lazy = true; }
+    }
+};
+
+struct PyReState {
+    std::vector<int64_t> starts;
+    std::vector<int64_t> ends;
+};
+
+struct PyReEngine {
+    const std::vector<uint32_t>& cps;
+    int64_t flags;
+    size_t steps = 0;
+    size_t limit = 200000;
+
+    bool icase() const { return (flags & 2) != 0; }
+    bool multiline() const { return (flags & 8) != 0; }
+    bool dotall() const { return (flags & 16) != 0; }
+
+    void tick() {
+        if (++steps > limit) throw std::static_pointer_cast<BaseException>(RuntimeError::create("regex step limit exceeded"));
+    }
+    bool class_hit(const PyReClassItem& it, uint32_t c) const {
+        switch (it.kind) {
+            case PyReClassItem::Single: return icase() ? py_re_lower(it.a) == py_re_lower(c) : it.a == c;
+            case PyReClassItem::Range:
+                if (icase()) {
+                    uint32_t lc = py_re_lower(c);
+                    return (py_re_lower(it.a) <= lc && lc <= py_re_lower(it.b)) || (it.a <= c && c <= it.b);
+                }
+                return it.a <= c && c <= it.b;
+            case PyReClassItem::Digit: return py_re_is_digit(c);
+            case PyReClassItem::NonDigit: return !py_re_is_digit(c);
+            case PyReClassItem::Word: return py_re_is_word(c);
+            case PyReClassItem::NonWord: return !py_re_is_word(c);
+            case PyReClassItem::Space: return py_re_is_space(c);
+            case PyReClassItem::NonSpace: return !py_re_is_space(c);
+        }
+        return false;
+    }
+    std::vector<std::pair<size_t, PyReState>> match_atom(const PyReNode& n, size_t pos, const PyReState& st) {
+        tick();
+        if (n.kind == PyReNode::Lit) {
+            if (pos < cps.size()) {
+                uint32_t c = cps[pos];
+                bool ok = icase() ? py_re_lower(n.ch) == py_re_lower(c) : n.ch == c;
+                if (ok) return {{pos + 1, st}};
+            }
+            return {};
+        }
+        if (n.kind == PyReNode::Dot) {
+            if (pos < cps.size() && (dotall() || cps[pos] != '\n')) return {{pos + 1, st}};
+            return {};
+        }
+        if (n.kind == PyReNode::Start) {
+            bool ok = pos == 0 || (multiline() && pos > 0 && cps[pos - 1] == '\n');
+            return ok ? std::vector<std::pair<size_t, PyReState>>{{pos, st}} : std::vector<std::pair<size_t, PyReState>>{};
+        }
+        if (n.kind == PyReNode::End) {
+            bool ok = pos == cps.size() || (multiline() && pos < cps.size() && cps[pos] == '\n');
+            return ok ? std::vector<std::pair<size_t, PyReState>>{{pos, st}} : std::vector<std::pair<size_t, PyReState>>{};
+        }
+        if (n.kind == PyReNode::StrStart) return pos == 0 ? std::vector<std::pair<size_t, PyReState>>{{pos, st}} : std::vector<std::pair<size_t, PyReState>>{};
+        if (n.kind == PyReNode::StrEnd) return pos == cps.size() ? std::vector<std::pair<size_t, PyReState>>{{pos, st}} : std::vector<std::pair<size_t, PyReState>>{};
+        if (n.kind == PyReNode::WordBound) {
+            bool prev = pos > 0 && py_re_is_word(cps[pos - 1]);
+            bool curr = pos < cps.size() && py_re_is_word(cps[pos]);
+            return ((prev != curr) != n.negated) ? std::vector<std::pair<size_t, PyReState>>{{pos, st}} : std::vector<std::pair<size_t, PyReState>>{};
+        }
+        if (n.kind == PyReNode::Class) {
+            if (pos < cps.size()) {
+                bool hit = false;
+                for (const auto& it : n.items) if (class_hit(it, cps[pos])) { hit = true; break; }
+                if (hit != n.negated) return {{pos + 1, st}};
+            }
+            return {};
+        }
+        std::vector<std::pair<size_t, PyReState>> out;
+        for (const auto& alt : n.alts) {
+            PyReState sub = st;
+            if (n.group_idx != std::numeric_limits<size_t>::max() && n.group_idx < sub.starts.size())
+                sub.starts[n.group_idx] = static_cast<int64_t>(pos);
+            for (auto& res : match_seq(alt, 0, pos, sub)) {
+                if (n.group_idx != std::numeric_limits<size_t>::max() && n.group_idx < res.second.ends.size())
+                    res.second.ends[n.group_idx] = static_cast<int64_t>(res.first);
+                out.push_back(std::move(res));
+            }
+        }
+        return out;
+    }
+    std::vector<std::pair<size_t, PyReState>> match_seq(const std::vector<PyReNode>& seq, size_t idx, size_t pos, const PyReState& st) {
+        tick();
+        if (idx >= seq.size()) return {{pos, st}};
+        const auto& n = seq[idx];
+        if (n.min_r == 1 && n.has_max && n.max_r == 1) {
+            std::vector<std::pair<size_t, PyReState>> out;
+            for (const auto& step : match_atom(n, pos, st)) {
+                auto tail = match_seq(seq, idx + 1, step.first, step.second);
+                out.insert(out.end(), tail.begin(), tail.end());
+            }
+            return out;
+        }
+        std::vector<std::pair<size_t, PyReState>> out;
+        match_rep(seq, idx, pos, 0, st, out);
+        return out;
+    }
+    void match_rep(const std::vector<PyReNode>& seq, size_t idx, size_t pos, size_t cnt, const PyReState& st, std::vector<std::pair<size_t, PyReState>>& out) {
+        const auto& n = seq[idx];
+        bool can_more = !n.has_max || cnt < n.max_r;
+        bool can_stop = cnt >= n.min_r;
+        if (n.lazy && can_stop) {
+            auto tail = match_seq(seq, idx + 1, pos, st);
+            out.insert(out.end(), tail.begin(), tail.end());
+        }
+        if (can_more) {
+            for (const auto& step : match_atom(n, pos, st)) {
+                if (step.first == pos && cnt >= n.min_r) continue;
+                match_rep(seq, idx, step.first, cnt + 1, step.second, out);
+            }
+        }
+        if (!n.lazy && can_stop) {
+            auto tail = match_seq(seq, idx + 1, pos, st);
+            out.insert(out.end(), tail.begin(), tail.end());
+        }
+    }
+};
+
+struct PyPattern {
+    std::string pattern;
+    int64_t flags = 0;
+    std::vector<std::vector<PyReNode>> alts;
+    size_t num_groups = 0;
+    std::vector<std::pair<std::string, size_t>> names;
+
+    std::optional<PyMatch> run_at(const std::vector<uint32_t>& cps, size_t start_pos, bool full) const {
+        PyReEngine eng{cps, flags};
+        PyReState init;
+        init.starts.assign(num_groups + 1, -1);
+        init.ends.assign(num_groups + 1, -1);
+        init.starts[0] = static_cast<int64_t>(start_pos);
+        for (const auto& alt : alts) {
+            for (auto& res : eng.match_seq(alt, 0, start_pos, init)) {
+                if (full && res.first != cps.size()) continue;
+                res.second.ends[0] = static_cast<int64_t>(res.first);
+                PyMatch m;
+                m.starts_ = res.second.starts;
+                m.ends_ = res.second.ends;
+                m.names_ = names;
+                m.groups_.resize(num_groups + 1);
+                for (size_t g = 0; g <= num_groups; ++g) {
+                    if (m.starts_[g] >= 0 && m.ends_[g] >= 0) {
+                        m.groups_[g] = py_re_cps_to_utf8(cps, static_cast<size_t>(m.starts_[g]), static_cast<size_t>(m.ends_[g]));
+                    }
+                }
+                return m;
+            }
+        }
+        return std::nullopt;
+    }
+    std::optional<PyMatch> match(const std::string& s) const { return run_at(py_re_utf8_to_cps(s), 0, false); }
+    std::optional<PyMatch> fullmatch(const std::string& s) const { return run_at(py_re_utf8_to_cps(s), 0, true); }
+    std::optional<PyMatch> search(const std::string& s) const {
+        auto cps = py_re_utf8_to_cps(s);
+        for (size_t i = 0; i <= cps.size(); ++i) {
+            auto m = run_at(cps, i, false);
+            if (m.has_value()) return m;
+        }
+        return std::nullopt;
+    }
+    PyList<std::string> findall(const std::string& s) const {
+        auto cps = py_re_utf8_to_cps(s);
+        auto out = py_list_make<std::string>({});
+        size_t pos = 0;
+        while (pos <= cps.size()) {
+            std::optional<PyMatch> found;
+            for (size_t i = pos; i <= cps.size(); ++i) {
+                found = run_at(cps, i, false);
+                if (found.has_value()) break;
+            }
+            if (!found.has_value()) break;
+            out->push_back(num_groups >= 1 ? found->groups_[1].value_or("") : found->groups_[0].value_or(""));
+            size_t s0 = static_cast<size_t>(found->starts_[0]), e0 = static_cast<size_t>(found->ends_[0]);
+            pos = (e0 == s0) ? e0 + 1 : e0;
+        }
+        return out;
+    }
+    std::string sub(const std::string& repl, const std::string& s, int64_t count = 0) const {
+        auto cps = py_re_utf8_to_cps(s);
+        std::string out;
+        size_t pos = 0;
+        int64_t done = 0;
+        while (pos <= cps.size() && (count <= 0 || done < count)) {
+            std::optional<PyMatch> found;
+            for (size_t i = pos; i <= cps.size(); ++i) {
+                found = run_at(cps, i, false);
+                if (found.has_value()) break;
+            }
+            if (!found.has_value()) break;
+            size_t s0 = static_cast<size_t>(found->starts_[0]), e0 = static_cast<size_t>(found->ends_[0]);
+            out += py_re_cps_to_utf8(cps, pos, s0);
+            out += repl;
+            ++done;
+            if (e0 == s0) {
+                if (e0 < cps.size()) out += py_re_cps_to_utf8(cps, e0, e0 + 1);
+                pos = e0 + 1;
+            } else pos = e0;
+        }
+        if (pos < cps.size()) out += py_re_cps_to_utf8(cps, pos, cps.size());
+        return out;
+    }
+    PyList<std::string> split(const std::string& s, int64_t maxsplit = 0) const {
+        auto cps = py_re_utf8_to_cps(s);
+        auto out = py_list_make<std::string>({});
+        size_t pos = 0;
+        int64_t done = 0;
+        while (pos <= cps.size() && (maxsplit <= 0 || done < maxsplit)) {
+            std::optional<PyMatch> found;
+            for (size_t i = pos; i <= cps.size(); ++i) {
+                found = run_at(cps, i, false);
+                if (found.has_value()) break;
+            }
+            if (!found.has_value()) break;
+            size_t s0 = static_cast<size_t>(found->starts_[0]), e0 = static_cast<size_t>(found->ends_[0]);
+            out->push_back(py_re_cps_to_utf8(cps, pos, s0));
+            ++done;
+            pos = (e0 == s0) ? e0 + 1 : e0;
+        }
+        out->push_back(pos < cps.size() ? py_re_cps_to_utf8(cps, pos, cps.size()) : "");
+        return out;
+    }
+};
+
+inline std::string py_re_strip_verbose(const std::string& p) {
+    std::string out;
+    bool in_class = false;
+    for (size_t i = 0; i < p.size(); ++i) {
+        char c = p[i];
+        if (c == '\\' && i + 1 < p.size()) { out.push_back(c); out.push_back(p[++i]); continue; }
+        if (c == '[' && !in_class) { in_class = true; out.push_back(c); continue; }
+        if (c == ']' && in_class) { in_class = false; out.push_back(c); continue; }
+        if (!in_class) {
+            if (c == '#') { while (i < p.size() && p[i] != '\n') ++i; continue; }
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v') continue;
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
+inline PyPattern py_re_compile(const std::string& pattern, int64_t flags = 0) {
+    std::string cleaned = (flags & 64) ? py_re_strip_verbose(pattern) : pattern;
+    PyReParser parser{py_re_utf8_to_cps(cleaned), 0, 0, {}};
+    auto alts = parser.parse_alts(false);
+    return PyPattern{pattern, flags, std::move(alts), parser.groups, std::move(parser.names)};
+}
+inline std::optional<PyMatch> py_re_match(const std::string& p, const std::string& s, int64_t f = 0) { return py_re_compile(p, f).match(s); }
+inline std::optional<PyMatch> py_re_search(const std::string& p, const std::string& s, int64_t f = 0) { return py_re_compile(p, f).search(s); }
+inline std::optional<PyMatch> py_re_fullmatch(const std::string& p, const std::string& s, int64_t f = 0) { return py_re_compile(p, f).fullmatch(s); }
+inline PyList<std::string> py_re_findall(const std::string& p, const std::string& s, int64_t f = 0) { return py_re_compile(p, f).findall(s); }
+inline std::string py_re_sub(const std::string& p, const std::string& r, const std::string& s, int64_t c = 0, int64_t f = 0) { return py_re_compile(p, f).sub(r, s, c); }
+inline PyList<std::string> py_re_split(const std::string& p, const std::string& s, int64_t ms = 0, int64_t f = 0) { return py_re_compile(p, f).split(s, ms); }
+
+struct PyJsonReader {
+    const std::string& s;
+    size_t pos = 0;
+    void skip_ws() { while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\n' || s[pos] == '\r')) ++pos; }
+    uint32_t read_hex4() {
+        uint32_t v = 0;
+        for (int i = 0; i < 4; ++i) {
+            if (pos >= s.size()) throw std::static_pointer_cast<BaseException>(ValueError::create("short unicode escape"));
+            char c = s[pos++];
+            uint32_t d = (c >= '0' && c <= '9') ? (c - '0') : (c >= 'a' && c <= 'f') ? (10 + c - 'a') : (c >= 'A' && c <= 'F') ? (10 + c - 'A') : 99;
+            if (d == 99) throw std::static_pointer_cast<BaseException>(ValueError::create("invalid hex digit"));
+            v = (v << 4) | d;
+        }
+        return v;
+    }
+    std::string parse_str() {
+        skip_ws();
+        if (pos >= s.size() || s[pos] != '"') throw std::static_pointer_cast<BaseException>(ValueError::create("expected JSON string"));
+        ++pos;
+        std::string out;
+        while (pos < s.size()) {
+            char c = s[pos++];
+            if (c == '"') return out;
+            if (c == '\\') {
+                if (pos >= s.size()) throw std::static_pointer_cast<BaseException>(ValueError::create("unterminated escape"));
+                char e = s[pos++];
+                if (e == '"' || e == '\\' || e == '/') out.push_back(e);
+                else if (e == 'b') out.push_back('\b');
+                else if (e == 'f') out.push_back('\f');
+                else if (e == 'n') out.push_back('\n');
+                else if (e == 'r') out.push_back('\r');
+                else if (e == 't') out.push_back('\t');
+                else if (e == 'u') {
+                    uint32_t code = read_hex4();
+                    if (code >= 0xD800 && code <= 0xDBFF) {
+                        if (pos + 2 > s.size() || s[pos] != '\\' || s[pos + 1] != 'u')
+                            throw std::static_pointer_cast<BaseException>(ValueError::create("unpaired surrogate"));
+                        pos += 2;
+                        uint32_t low = read_hex4();
+                        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                    }
+                    out += py_re_cps_to_utf8({code}, 0, 1);
+                } else throw std::static_pointer_cast<BaseException>(ValueError::create("invalid JSON escape"));
+            } else out.push_back(c);
+        }
+        throw std::static_pointer_cast<BaseException>(ValueError::create("unterminated JSON string"));
+    }
+    int64_t parse_int() {
+        skip_ws();
+        size_t start = pos;
+        if (pos < s.size() && s[pos] == '-') ++pos;
+        while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') ++pos;
+        if (pos == start) throw std::static_pointer_cast<BaseException>(ValueError::create("expected JSON integer"));
+        return std::stoll(s.substr(start, pos - start));
+    }
+    void finish() {
+        skip_ws();
+        if (pos != s.size()) throw std::static_pointer_cast<BaseException>(ValueError::create("extra data after JSON value"));
+    }
+};
+inline std::string py_json_loads_str(const std::string& s) { PyJsonReader r{s}; auto v = r.parse_str(); r.finish(); return v; }
+inline PyList<std::string> py_json_loads_list_str(const std::string& s) {
+    PyJsonReader r{s}; r.skip_ws();
+    if (r.pos >= s.size() || s[r.pos++] != '[') throw std::static_pointer_cast<BaseException>(ValueError::create("expected JSON array"));
+    auto out = py_list_make<std::string>({}); r.skip_ws();
+    if (r.pos < s.size() && s[r.pos] == ']') { ++r.pos; r.finish(); return out; }
+    for (;;) {
+        out->push_back(r.parse_str()); r.skip_ws();
+        if (r.pos < s.size() && s[r.pos] == ',') { ++r.pos; continue; }
+        if (r.pos < s.size() && s[r.pos] == ']') { ++r.pos; break; }
+        throw std::static_pointer_cast<BaseException>(ValueError::create("malformed JSON array"));
+    }
+    r.finish(); return out;
+}
+inline PyList<int64_t> py_json_loads_list_int(const std::string& s) {
+    PyJsonReader r{s}; r.skip_ws();
+    if (r.pos >= s.size() || s[r.pos++] != '[') throw std::static_pointer_cast<BaseException>(ValueError::create("expected JSON array"));
+    auto out = py_list_make<int64_t>({}); r.skip_ws();
+    if (r.pos < s.size() && s[r.pos] == ']') { ++r.pos; r.finish(); return out; }
+    for (;;) {
+        out->push_back(r.parse_int()); r.skip_ws();
+        if (r.pos < s.size() && s[r.pos] == ',') { ++r.pos; continue; }
+        if (r.pos < s.size() && s[r.pos] == ']') { ++r.pos; break; }
+        throw std::static_pointer_cast<BaseException>(ValueError::create("malformed JSON array"));
+    }
+    r.finish(); return out;
+}
+inline PyDict<std::string, std::string> py_json_loads_dict_str(const std::string& s) {
+    PyJsonReader r{s}; r.skip_ws();
+    if (r.pos >= s.size() || s[r.pos++] != '{') throw std::static_pointer_cast<BaseException>(ValueError::create("expected JSON object"));
+    auto out = py_dict_empty<std::string, std::string>(); r.skip_ws();
+    if (r.pos < s.size() && s[r.pos] == '}') { ++r.pos; r.finish(); return out; }
+    for (;;) {
+        auto k = r.parse_str(); r.skip_ws();
+        if (r.pos >= s.size() || s[r.pos++] != ':') throw std::static_pointer_cast<BaseException>(ValueError::create("expected ':'"));
+        auto v = r.parse_str(); py_dict_set(out, k, v); r.skip_ws();
+        if (r.pos < s.size() && s[r.pos] == ',') { ++r.pos; continue; }
+        if (r.pos < s.size() && s[r.pos] == '}') { ++r.pos; break; }
+        throw std::static_pointer_cast<BaseException>(ValueError::create("malformed JSON object"));
+    }
+    r.finish(); return out;
+}
+inline PyDict<std::string, int64_t> py_json_loads_dict_int(const std::string& s) {
+    PyJsonReader r{s}; r.skip_ws();
+    if (r.pos >= s.size() || s[r.pos++] != '{') throw std::static_pointer_cast<BaseException>(ValueError::create("expected JSON object"));
+    auto out = py_dict_empty<std::string, int64_t>(); r.skip_ws();
+    if (r.pos < s.size() && s[r.pos] == '}') { ++r.pos; r.finish(); return out; }
+    for (;;) {
+        auto k = r.parse_str(); r.skip_ws();
+        if (r.pos >= s.size() || s[r.pos++] != ':') throw std::static_pointer_cast<BaseException>(ValueError::create("expected ':'"));
+        auto v = r.parse_int(); py_dict_set(out, k, v); r.skip_ws();
+        if (r.pos < s.size() && s[r.pos] == ',') { ++r.pos; continue; }
+        if (r.pos < s.size() && s[r.pos] == '}') { ++r.pos; break; }
+        throw std::static_pointer_cast<BaseException>(ValueError::create("malformed JSON object"));
+    }
+    r.finish(); return out;
 }
 
 #endif // UMIG_PY_RT_HPP

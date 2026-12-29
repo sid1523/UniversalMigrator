@@ -318,12 +318,13 @@ _PRELUDE = (
     "typedef unsigned int mode_t; typedef int sig_atomic_t; typedef struct __um_file FILE; typedef struct __um_va_list va_list;\n"
 )
 _HEADERS = {
-    "assert.h", "ctype.h", "limits.h", "math.h", "stdbool.h",
+    "assert.h", "ctype.h", "limits.h", "math.h", "stdalign.h", "stdbool.h",
     "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "string.h",
     "errno.h", "fcntl.h", "float.h", "inttypes.h", "locale.h", "memory.h", "signal.h", "stdarg.h", "strings.h", "time.h", "unistd.h",
     "sys/stat.h", "sys/time.h", "sys/types.h",
 }
 _HEADER_MACROS = {
+    "stdalign.h": {"alignas": "_Alignas", "alignof": "_Alignof", "__alignas_is_defined": "1", "__alignof_is_defined": "1"},
     "stdbool.h": {"true": "1", "false": "0"},
     "stdio.h": {"EOF": "(-1)"},
     "limits.h": {

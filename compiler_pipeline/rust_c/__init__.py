@@ -220,10 +220,13 @@ def migrate(
     compare: bool = False,
     trusted: bool = False,
     elide_proved_checks: bool = False,
+    frontend: str = "auto",
 ) -> dict[str, object]:
     """Translate Rust 2021 source file(s) to standalone C11 or C++17."""
     if target not in ("c", "cpp"):
         raise RouteError(f"unsupported target language: {target!r} (expected 'c' or 'cpp')")
+    if frontend not in ("auto", "rustc-syn", "builtin"):
+        raise RouteError(f"unsupported frontend: {frontend!r} (expected 'auto', 'rustc-syn', or 'builtin')")
     if isinstance(sources, (str, Path)):
         src_list = [Path(sources).resolve()]
     else:
@@ -238,7 +241,29 @@ def migrate(
 
     schema = "rust-c-v1" if target == "c" else "rust-cpp-v1"
     entry = src_list[0]
-    frontend = "rustc --edition=2021 metadata + umig Rust 2021 AST"
+    active_frontend = "rustc --edition=2021 metadata + umig Rust 2021 AST"
+
+    syn_meta: dict[str, object] | None = None
+    if frontend in ("auto", "rustc-syn"):
+        from .syn_frontend import ensure_tool_binary, parse_rust_with_syn
+        if ensure_tool_binary() is not None:
+            try:
+                _, syn_meta = parse_rust_with_syn(entry.read_text(encoding="utf-8-sig"), filename=entry.name)
+                active_frontend = "rustc + syn 2 AST + umig Rust 2021 lowering"
+            except RustParseError as exc:
+                if frontend == "rustc-syn" or "unsupported Rust construct" in str(exc):
+                    report = build_report(
+                        schema,
+                        status="rejected",
+                        source_language="rust",
+                        target_language=target,
+                        frontend=active_frontend,
+                        errors=[str(exc)],
+                    )
+                    publish_outputs(Path(destination), {}, report)
+                    raise RouteError(str(exc)) from exc
+        elif frontend == "rustc-syn":
+            raise RouteError("rustc-syn frontend requested but umig-rust-ast-tool binary is unavailable")
 
     # Quick parse check for main() presence before invoking rustc crate-type heuristic
     try:
@@ -249,7 +274,7 @@ def migrate(
             status="rejected",
             source_language="rust",
             target_language=target,
-            frontend=frontend,
+            frontend=active_frontend,
             errors=[str(exc)],
         )
         publish_outputs(Path(destination), {}, report)
@@ -262,11 +287,12 @@ def migrate(
     if not (build or compare):
         ok_rs, rs_err = _check_rust_source(entry, is_lib=is_lib)
         if not ok_rs:
-            _publish_source_error(destination, schema, target, frontend, rs_err)
+            _publish_source_error(destination, schema, target, active_frontend, rs_err)
         outputs, emitter = _emit_outputs(
             prog, target, is_lib=is_lib, elide_proved_checks=elide_proved_checks
         )
     else:
+        frontend = active_frontend
         try:
             outputs, emitter = _emit_outputs(
                 prog, target, is_lib=is_lib, elide_proved_checks=elide_proved_checks

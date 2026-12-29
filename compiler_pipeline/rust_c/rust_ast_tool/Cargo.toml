@@ -1,0 +1,13 @@
+[package]
+name = "umig-rust-ast-tool"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+syn = { version = "2", features = ["full", "extra-traits", "visit"] }
+proc-macro2 = "1"
+quote = "1"
+
+[profile.release]
+opt-level = 2
+debug = false

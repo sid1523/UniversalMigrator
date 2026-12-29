@@ -30,8 +30,9 @@ BaseException Exception SystemExit KeyboardInterrupt ArithmeticError
 ZeroDivisionError OverflowError LookupError IndexError KeyError ValueError
 UnicodeError TypeError AttributeError RuntimeError NotImplementedError
 RecursionError AssertionError StopIteration NameError UnboundLocalError
-OSError EOFError PyObject PyTrap PyBytes PyCell PyNum PyIter PyVTuple PyList
+OSError EOFError SyntaxError PyObject PyTrap PyBytes PyCell PyNum PyIter PyVTuple PyList
 PyDeque PyDict PySet PyBigUint PyFormatSpec PyDictObj PySetObj PyIterState
+PyPattern PyMatch PyPath
 """
 
 _BUILTIN_EXC = frozenset(
@@ -40,7 +41,7 @@ BaseException Exception SystemExit KeyboardInterrupt ArithmeticError
 ZeroDivisionError OverflowError LookupError IndexError KeyError ValueError
 UnicodeError TypeError AttributeError RuntimeError NotImplementedError
 RecursionError AssertionError StopIteration NameError UnboundLocalError
-OSError EOFError
+OSError EOFError SyntaxError
 """.split()
 )
 
@@ -478,6 +479,12 @@ class Cpp(Emitter):
             return "bool"
         if t.k == "str":
             return "std::string"
+        if t.k == "path":
+            return "std::string"
+        if t.k == "pattern":
+            return "PyPattern"
+        if t.k == "match":
+            return "PyMatch"
         if t.k == "bytes":
             return "PyBytes"
         if t.k == "bytearray":
@@ -672,6 +679,9 @@ class Cpp(Emitter):
         return f"std::get<{e.v}>({self.x(e.a[0])})"
 
     def e_tuplecat(self, e: E) -> str:
+        t = final(e.t)
+        if t.k == "tuple":
+            return f"std::tuple_cat({', '.join(bare(self.x(a)) for a in e.a)})"
         return self.call_rt("vtuple_concat", [bare(self.x(a)) for a in e.a])
 
     def e_list(self, e: E) -> str:
@@ -876,6 +886,16 @@ class Cpp(Emitter):
             return f"py_sum_num({bare(self.x(e.a[0]))}, {bare(self.x(e.a[1]))})"
         if name in _RT_DIRECT_NAMES:
             return self.call_rt(name, [bare(self.x(a)) for a in e.a], e)
+        if name in ("re_compile", "re_match", "re_search", "re_fullmatch", "re_findall", "re_sub", "re_split",
+                    "json_loads_str", "json_loads_list_str", "json_loads_list_int", "json_loads_dict_str", "json_loads_dict_int"):
+            return self.call_rt(name, [bare(self.x(a)) for a in e.a], e)
+        if name in ("pattern_match", "pattern_search", "pattern_fullmatch", "pattern_findall", "pattern_sub", "pattern_split"):
+            m = name.split("_", 1)[1]
+            return f"({bare(self.x(e.a[0]))}).{m}({', '.join(bare(self.x(a)) for a in e.a[1:])})"
+        if name in ("match_group", "match_group_opt", "match_group_name", "match_group_name_opt",
+                    "match_groups", "match_groupdict", "match_start", "match_end", "match_span"):
+            m = name.split("_", 1)[1]
+            return f"({bare(self.x(e.a[0]))}).{m}({', '.join(bare(self.x(a)) for a in e.a[1:])})"
         raise Unsupported(self.fn.node, f"unsupported runtime op {name!r} in direct C++17 output")
 
     def e_pending(self, e: E) -> str:

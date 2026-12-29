@@ -21,7 +21,8 @@ def main(argv=None) -> int:
     parser.add_argument("--no-build", action="store_true", help="Emit Java without javac compilation")
     parser.add_argument("--compare", action="append", metavar="ARGS", help="Compare C# vs Java output (space-separated args)")
     parser.add_argument("--stdin", type=Path, help="Standard input file for --compare runs")
-    parser.add_argument("--trusted", action="store_true", help="Required when executing C# and Java with --compare")
+    parser.add_argument("--trusted", action="store_true", help="Required when executing C# and Java with --compare or --tests")
+    parser.add_argument("--tests", action="append", default=[], type=Path, help="xUnit/NUnit C# test files or directories to translate to JUnit 5 and compare with CLR (requires --trusted)")
     args = parser.parse_args(argv)
     try:
         stdin_bytes = args.stdin.read_bytes() if args.stdin else b""
@@ -36,11 +37,15 @@ def main(argv=None) -> int:
             main=args.main,
             build=not args.no_build,
             compare_runs=compare_runs,
+            tests=args.tests,
             trusted=args.trusted,
         )
         print(f"csharp-java ({report['status']}): {len(report['files'])} files -> {args.out}")
         if report["traps"]:
             print(f"  traps: {len(report['traps'])}")
+        if "tests_gate" in report:
+            tg = report["tests_gate"]
+            print(f"  tests-gate: {tg['same']}/{tg['tests']} matched (clr={tg['passed_on_clr']}, java={tg['passed_on_java']})")
         return 0
     except RouteError as exc:
         print(str(exc), file=sys.stderr)

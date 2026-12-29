@@ -86,6 +86,8 @@ def main(argv=None) -> int:
     parser.add_argument("--tfm", choices=("auto", "net8.0", "net10.0", "net48"), default="auto", help="target framework moniker (default auto: highest installed .NET SDK, fallback net48 on Windows)")
     parser.add_argument("--idiomatic", action="store_true", help="apply checked ABI-preserving proved idiomatic C# rewrites to user code")
     parser.add_argument("--idiomatic-bounded", action="store_true", help="also apply bounded idiomatic C# rewrites (#20-#23) to user code")
+    parser.add_argument("--native-bcl", action="store_true", help="opt in to compact CLR BCL overrides for safe JDK types (never replaces HashMap or Locale)")
+    parser.add_argument("--native-bcl-types", help="comma-separated subset of safe JDK types for --native-bcl")
     parser.add_argument("--compare", action="append", metavar="ARGS", help="run on the JVM and as C# with these space-separated arguments and compare every method call; repeatable")
     parser.add_argument("--stdin", type=Path, help="file given to every compared run as standard input")
     parser.add_argument("--resources", action="append", default=[], type=Path, metavar="DIR", help="directory whose non-Java files the program reads with getResource")
@@ -107,9 +109,10 @@ def main(argv=None) -> int:
         shutil.rmtree(copies, ignore_errors=True)
         sources, libraries, tests = (in_utf8(java_files(paths), options.encoding, copies / name) for name, paths in (("sources", options.sources), ("libraries", options.library), ("tests", options.tests)))
         resources = {f.relative_to(d).as_posix(): f for d in options.resources for f in sorted(d.rglob("*")) if f.is_file() and f.suffix != ".java"}
-        shared = dict(main=options.main, libraries=libraries, classpath=options.classpath, accept=options.accept, keep=options.keep, resources=resources, tfm=options.tfm)
+        native_bcl_types = tuple(t.strip() for t in options.native_bcl_types.split(",") if t.strip()) if options.native_bcl_types else None
+        shared = dict(main=options.main, libraries=libraries, classpath=options.classpath, accept=options.accept, keep=options.keep, resources=resources, tfm=options.tfm, native_bcl=options.native_bcl, native_bcl_types=native_bcl_types)
         if options.tests:
-            result = run_suite(sources, tests, options.out, libraries=libraries, classpath=options.classpath, accept=options.accept, keep=options.keep, resources=resources, java_options=options.java_option, tfm=options.tfm)
+            result = run_suite(sources, tests, options.out, libraries=libraries, classpath=options.classpath, accept=options.accept, keep=options.keep, resources=resources, java_options=options.java_option, tfm=options.tfm, native_bcl=options.native_bcl, native_bcl_types=native_bcl_types)
             (options.out / "tests.json").write_text(json.dumps({k: v for k, v in result.items() if k != "migration"}, indent=1, sort_keys=True), encoding="utf-8")
             print(f"{result['same']} of {result['tests']} tests give the same result ({result['passed_on_jvm']} pass on the JVM)")
             for name, item in list(result["different"].items())[:20]:

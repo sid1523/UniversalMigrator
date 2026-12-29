@@ -184,12 +184,20 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
             source="python",
             target=t,
             command=f"umig py-migrate --to {t}",
-            frontend="CPython ast + py_target desugar + UIR + umig-lir-v1",
+            frontend=(
+                "CPython ast + py_direct whole-program type inference"
+                if t in ("cpp", "rust", "javascript", "typescript")
+                else "CPython ast + py_target desugar + UIR + umig-lir-v1"
+            ),
             status="compiler-backed",
             schema="py-target-v1",
             module="compiler_pipeline.py_target",
-            description=f"Python 3 to {label} via shared UIR+LIR pipeline with modern Python desugaring and CPython differential gate.",
-            tier="uir-engine",
+            description=(
+                f"Python 3 to {label} via direct whole-program type inference (opt-in --fallback uir)."
+                if t in ("cpp", "rust", "javascript", "typescript")
+                else f"Python 3 to {label} via shared UIR+LIR pipeline with modern Python desugaring and CPython differential gate."
+            ),
+            tier="direct-compiler" if t in ("cpp", "rust", "javascript", "typescript") else "uir-engine",
         )
         for t, label in (
             ("c", "ISO C11"),

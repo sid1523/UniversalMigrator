@@ -1,19 +1,17 @@
-"""Compiler-backed Python 3 -> all 7 targets (`umig py-migrate`) built over UIR + LIR.
+"""Compiler-backed Python 3 -> all 7 targets (`umig py-migrate`).
 
-Reuses ``universal_migrator.uir`` (frontend, Python library helpers, multi-file
-linker) and ``compiler_pipeline.lir_emit`` (all 7 emitters), adding:
-- CPython ``ast.parse`` / ``compile`` source validation gate (``source_error``)
-- Modern Python AST desugaring (``match``/``case``, walrus ``:=``, ``set``,
-  ``try``/``finally``, nested ``def``/local ``lambda``, ``Enum.value``, tuple
-  returns on C/Java/C#, and pure-Python stdlib helpers)
-- Standalone project scaffolding + real compiler build gates
-- Optional live differential verification against CPython (``tested-only``)
+Dispatches ``rust``, ``cpp``, ``javascript``, and ``typescript`` to the direct
+whole-program type-inference route (``compiler_pipeline.py_direct``,
+``tier="direct-compiler"``) by default. Pass ``fallback="uir"`` (or
+``--fallback uir``) for multi-file Python linking or opt-in UIR fallback.
+Targets ``c``, ``csharp``, and ``java`` stay on the shared UIR + LIR engine.
 """
 from __future__ import annotations
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from compiler_pipeline import py_direct
 from compiler_pipeline.routes import engine_route
 from compiler_pipeline.routes.contract import RouteError
 from universal_migrator.uir.pipeline import _finish, _reader, migrate_source
@@ -22,6 +20,7 @@ from universal_migrator.uir.python_project import link_python
 from .desugar import desugar_python
 
 TARGETS: tuple[str, ...] = ("c", "cpp", "java", "rust", "csharp", "javascript", "typescript")
+DIRECT_TARGETS: tuple[str, ...] = py_direct.TARGETS
 
 
 def _lower(files: list[Path], target: str, library: bool, exports: list[str]) -> str:
@@ -48,11 +47,23 @@ ROUTE = engine_route.EngineRoute(
 )
 
 
-def migrate(sources, destination, *, target: str, **options) -> dict[str, object]:
-    """Translate Python 3 source file(s) to any of the 7 target languages via UIR + LIR."""
+def migrate(sources, destination, *, target: str, fallback: str = "none", **options) -> dict[str, object]:
+    """Translate Python 3 source file(s) to any of the 7 target languages."""
     if target not in TARGETS:
         raise RouteError(f"unsupported target language: {target!r} (expected one of {', '.join(TARGETS)})")
-    return engine_route.migrate(ROUTE, sources, destination, target=target, **options)
+    if fallback not in ("none", "uir"):
+        raise RouteError(f"unsupported fallback mode: {fallback!r} (expected 'none' or 'uir')")
+    src_list = list(sources)
+    if target in DIRECT_TARGETS and len(src_list) == 1 and fallback != "uir":
+        try:
+            return py_direct.migrate(src_list, destination, target=target, **options)
+        except RouteError:
+            raise
+    if target in DIRECT_TARGETS and fallback == "uir":
+        return engine_route.migrate(ROUTE, src_list, destination, target=target, **options)
+    if target in DIRECT_TARGETS and len(src_list) > 1:
+        return engine_route.migrate(ROUTE, src_list, destination, target=target, **options)
+    return engine_route.migrate(ROUTE, src_list, destination, target=target, **options)
 
 
-__all__ = ["ROUTE", "TARGETS", "RouteError", "desugar_python", "migrate"]
+__all__ = ["DIRECT_TARGETS", "ROUTE", "TARGETS", "RouteError", "desugar_python", "migrate"]

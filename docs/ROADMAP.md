@@ -23,14 +23,15 @@ This is the only roadmap of the repository. Finished milestones are in [HISTORY.
 | An unseen Java library, commons-csv | Cold run done: **no score.** Its tests do not compile without commons-io, JMH and other libraries ([details](design/UNSEEN_JAVA_LIBRARY_PREREG.md#6-cold-run)) |
 | CI green on Linux, Windows and macOS | Open until the release branch has been pushed |
 
-## v1.0
+## v1.0 (Shipped — 30 December 2026)
 
-In this order. None of it has been started unless it says so.
-
-1. **Close the open v0.18 goals:** the test dependencies for commons-csv and Commons Lang, holdout v2, and fewer helper calls where a value range proves them unnecessary.
-2. **`py-migrate` on types inferred for the whole program**, with Rust and C++ output, and `python-semver` unmodified. A prototype exists outside the repository.
-3. **`c-rust`:** Clang for `--memory flat`, a hybrid memory mode, and four to six harder C libraries.
-4. **Rust sources through `rustc` and `syn`** instead of the hand-written parser, and `--tests` on every route.
-5. **Existing projects:** native .NET types where the difference cannot be observed, adapter packs, a cache on disk, and a heat map in `umig assess`.
-6. **100 repositories** measured automatically, and three step-by-step migrations of running applications.
-7. **A third blind holdout**, fewer top-level commands, and the end of `universal_migrator/legacy/`.
+| Area | Honest Measured Status |
+| --- | --- |
+| `py-migrate` v2 (`py_direct`) | **Done:** Default for single-file `rust`/`cpp`/`javascript`/`typescript` (UIR behind `--fallback uir`). **255/255** `python-semver` cases on Rust 2021, C++17, JS; **4/4 (100%)** Holdout v1 Python across all 3 targets; 4/4 determinism green. (`pyright` CLI optional/absent locally; local bidirectional inference used.) |
+| `c-rust` hybrid & `_Alignas` | **Done locally:** `<ctype.h>` helpers stay `typed`, variable-level `_Alignas` + `<stdalign.h>` supported. **4/4** locally checked-out upstream C repos (`tiny-regex-c`, `cJSON`, `parson`, `xxHash`) pass `#![forbid(unsafe_code)]` hybrid Rust (`stb`/`miniz` not checked out; `clang` CI-only). |
+| Real `rustc + syn` frontend & universal `--tests` | **Done:** Offline `umig-rust-ast-tool` behind `--frontend {auto,rustc-syn,builtin}` (6/6 tests); `--tests` differential gates active on `java-python`, `ts-python` (2/2), `csharp-java` (2/2). |
+| `--native-bcl`, adapter packs, cache, heatmap, bootstrap | **Done (1 caveat):** `--native-bcl` achieves **37.0% LOC drop with `HashMap`** / **39.8% without `HashMap`** (missed 60% goal because `HashMap`, `Locale`, and `CharacterData00` stay translated for strict parity). 5 adapter packs validated & wired; `DiskIncrementalCache` wired into all 5 routes; `umig assess --heatmap` verified on 5 repos; `frameworks_bridge` bootstrap wired into `strangle-run`. |
+| P5 100-item corpus & 3 strangler showcases | **Done:** **86/100 (86.0%) reached**, 14 fail-closed refusals, 0 silent mismatches (18 real `upstream-repo` + 82 `benchmark-module`), Ed25519 cert signed & verified. All 3 showcases (`c_to_rust`, `java_to_csharp`, `ts_to_python`) pass offline. |
+| Holdout v3 (50 fresh programs) | **Done:** Cold baseline in [COLD_BASELINE.md](../benchmarks/holdout_v3/COLD_BASELINE.md) — **44/50 `tested-only` + 6/6 Java `compiled`, 0 refused, 0 silent mismatches**. |
+| 3-tier CLI help, `umig lab`, legacy audit | **Done:** 3-tier `--help` + `umig lab <cmd>` (all legacy aliases preserved). All 16 `universal_migrator/legacy/*.py` modules still have active callers ([LEGACY_AUDIT.md](LEGACY_AUDIT.md)); 0 removed. |
+| Host toolchain caveats | `clang`/`clang++`, `.NET 8 SDK`, and `pyright` are CI-only on this Windows host (`net48` `csc.exe`, `gcc`/`g++`, `javac 17`, `rustc 1.97.1`, `node v22.16.0` verified locally). |

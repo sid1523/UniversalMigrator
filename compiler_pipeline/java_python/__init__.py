@@ -28,7 +28,8 @@ from compiler_pipeline.routes.javac_toolchain import (
     route_cache_root,
     run_java,
 )
-from compiler_pipeline.routes.stdlib_bridge import AdapterRuleSet, AdapterValidationError
+from compiler_pipeline.routes.stdlib_bridge import AdapterRuleSet, AdapterValidationError, merge_adapter_rules
+from universal_migrator.cache import INCREMENTAL_CACHE, hash_source_files
 
 from .cleanup import cleanup_python, referenced_runtime_names, treeshake_runtime
 from .tests_gate import generate_pytest_files, run_and_compare_tests, summarize_unexecuted_tests
@@ -102,7 +103,21 @@ def _compile_jvm(jdk_home: Path, sources: list[Path], libraries: list[Path], cla
     return classes
 
 
-def _resolve_adapters(adapters: str | Path | AdapterRuleSet | None) -> AdapterRuleSet | None:
+def _resolve_adapters(
+    adapters: str | Path | AdapterRuleSet | None,
+    adapter_packs: tuple[str, ...] | list[str] = (),
+) -> AdapterRuleSet | None:
+    if adapter_packs:
+        if isinstance(adapters, AdapterRuleSet):
+            try:
+                pack_set = merge_adapter_rules(None, list(adapter_packs))
+            except AdapterValidationError as exc:
+                raise RouteError(f"invalid --adapter-pack: {exc}") from exc
+            return AdapterRuleSet(rules=(*adapters.rules, *pack_set.rules), metadata_map=dict(pack_set.metadata_map))
+        try:
+            return merge_adapter_rules(adapters, list(adapter_packs))
+        except AdapterValidationError as exc:
+            raise RouteError(f"invalid --adapters/--adapter-pack: {exc}") from exc
     if adapters is None:
         return None
     if isinstance(adapters, AdapterRuleSet):
@@ -153,6 +168,7 @@ def migrate(
     use_daemon: bool = True,
     clean: bool = True,
     adapters: str | Path | AdapterRuleSet | None = None,
+    adapter_packs: tuple[str, ...] | list[str] = (),
 ) -> dict[str, object]:
     """Translate Java sources to Python 3.12+ using ``javac 17``'s attributed AST."""
     if isinstance(sources, (str, Path)):
@@ -173,7 +189,29 @@ def migrate(
     if not src_files:
         raise RouteError("no Java source files found")
 
-    adapter_set = _resolve_adapters(adapters)
+    adapter_set = _resolve_adapters(adapters, adapter_packs)
+
+    cache_key: str | None = None
+    if not compare_runs and not test_inputs:
+        adapter_fp = [r.rule_id for r in adapter_set.rules_for_pair("java", "python")] if adapter_set else []
+        tool_fp = f"{RUNTIME_PY.stat().st_size}:{len(list(HERE.glob('*.java')))}"
+        cache_key = INCREMENTAL_CACHE.key_for(
+            "java-python",
+            tool_fp,
+            {
+                "main": main,
+                "clean": bool(clean),
+                "classpath": list(map(str, classpath)),
+                "adapters": adapter_fp,
+                "adapter_packs": list(adapter_packs),
+            },
+            hash_source_files([*src_files, *lib_files]),
+        )
+        hit = INCREMENTAL_CACHE.get_artifacts(cache_key)
+        if hit is not None:
+            cached_files, cached_report = hit
+            publish_outputs(dest, cached_files, cached_report)
+            return cached_report
 
     jdk_home, _ = find_jdk17()
     jar = _translator_jar(jdk_home)
@@ -347,5 +385,9 @@ def migrate(
                 **adapter_set.metadata("java", "python"),
                 "applied_rule_ids": raw.get("applied_adapters", []),
             }
+        if adapter_packs:
+            report["adapter_packs"] = list(adapter_packs)
         publish_outputs(dest, outputs, report)
+        if cache_key is not None:
+            INCREMENTAL_CACHE.put_artifacts(cache_key, outputs, report)
         return report

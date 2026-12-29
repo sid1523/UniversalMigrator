@@ -1,0 +1,9 @@
+//@native java.nio.charset.StandardCharsets uses java.nio.charset.Charset
+public static class StandardCharsets {
+    public static readonly Charset US_ASCII = Charset.ascii;
+    public static readonly Charset ISO_8859_1 = Charset.latin1;
+    public static readonly Charset UTF_8 = Charset.utf8;
+    public static readonly Charset UTF_16BE = Charset.be;
+    public static readonly Charset UTF_16LE = Charset.le;
+    public static readonly Charset UTF_16 = Charset.utf16;
+}

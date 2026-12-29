@@ -4070,3 +4070,834 @@ fn py_math_isfinite(x: f64) -> bool { x.is_finite() }
 fn py_math_isclose(a: f64, b: f64) -> bool {
     a == b || (a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-9 * a.abs().max(b.abs()))
 }
+
+// ---- re (deterministic backtracking engine, zero unsafe, zero crates) ----
+
+#[derive(Clone, Debug)]
+struct PyMatch {
+    groups: Vec<Option<String>>,
+    starts: Vec<i64>,
+    ends: Vec<i64>,
+    names: BTreeMap<String, usize>,
+}
+
+impl PyMatch {
+    fn group(&self, idx: i64) -> Result<String, PyErr> {
+        if idx < 0 || (idx as usize) >= self.groups.len() {
+            return Err(PyErr::new("IndexError", "no such group"));
+        }
+        Ok(self.groups[idx as usize].clone().unwrap_or_default())
+    }
+    fn group_opt(&self, idx: i64) -> Result<Option<String>, PyErr> {
+        if idx < 0 || (idx as usize) >= self.groups.len() {
+            return Err(PyErr::new("IndexError", "no such group"));
+        }
+        Ok(self.groups[idx as usize].clone())
+    }
+    fn group_name(&self, name: &str) -> Result<String, PyErr> {
+        let &idx = self.names.get(name).ok_or_else(|| PyErr::new("IndexError", "no such group"))?;
+        self.group(idx as i64)
+    }
+    fn group_name_opt(&self, name: &str) -> Result<Option<String>, PyErr> {
+        let &idx = self.names.get(name).ok_or_else(|| PyErr::new("IndexError", "no such group"))?;
+        self.group_opt(idx as i64)
+    }
+    fn groups(&self, def: &str) -> PyVTuple<String> {
+        let v: Vec<String> = self.groups.iter().skip(1).map(|g| g.clone().unwrap_or_else(|| def.to_string())).collect();
+        PyVTuple(Rc::new(v))
+    }
+    fn groupdict(&self, def: &str) -> PyDict<String, String> {
+        let d = PyDict::<String, String>::new();
+        for (k, &idx) in &self.names {
+            let val = self.groups.get(idx).and_then(|o| o.clone()).unwrap_or_else(|| def.to_string());
+            let _ = py_dict_set(&d, k.clone(), val);
+        }
+        d
+    }
+    fn start(&self, idx: i64) -> Result<i64, PyErr> {
+        if idx < 0 || (idx as usize) >= self.starts.len() {
+            return Err(PyErr::new("IndexError", "no such group"));
+        }
+        Ok(self.starts[idx as usize])
+    }
+    fn end(&self, idx: i64) -> Result<i64, PyErr> {
+        if idx < 0 || (idx as usize) >= self.ends.len() {
+            return Err(PyErr::new("IndexError", "no such group"));
+        }
+        Ok(self.ends[idx as usize])
+    }
+    fn span(&self, idx: i64) -> Result<(i64, i64), PyErr> {
+        Ok((self.start(idx)?, self.end(idx)?))
+    }
+}
+
+#[derive(Clone, Debug)]
+enum ReClassItem {
+    Single(char),
+    Range(char, char),
+    Digit,
+    NonDigit,
+    Word,
+    NonWord,
+    Space,
+    NonSpace,
+}
+
+#[derive(Clone, Debug)]
+enum ReAtom {
+    Lit(char),
+    Dot,
+    Start,
+    End,
+    StrStart,
+    StrEnd,
+    WordBound(bool),
+    Class { negated: bool, items: Vec<ReClassItem> },
+    Group { index: usize, alts: Vec<Vec<ReNode>> },
+}
+
+#[derive(Clone, Debug)]
+struct ReNode {
+    atom: ReAtom,
+    min: usize,
+    max: Option<usize>,
+    lazy: bool,
+}
+
+#[derive(Clone, Debug)]
+struct PyPattern {
+    pattern: String,
+    flags: i64,
+    alts: Vec<Vec<ReNode>>,
+    num_groups: usize,
+    names: BTreeMap<String, usize>,
+}
+
+fn re_is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn re_match_class_item(item: &ReClassItem, c: char, icase: bool) -> bool {
+    let eq = |a: char, b: char| if icase { a.to_ascii_lowercase() == b.to_ascii_lowercase() } else { a == b };
+    match *item {
+        ReClassItem::Single(x) => eq(x, c),
+        ReClassItem::Range(a, b) => {
+            if icase {
+                let lc = c.to_ascii_lowercase();
+                (a.to_ascii_lowercase() <= lc && lc <= b.to_ascii_lowercase())
+                    || (a <= c && c <= b)
+            } else {
+                a <= c && c <= b
+            }
+        }
+        ReClassItem::Digit => c.is_ascii_digit(),
+        ReClassItem::NonDigit => !c.is_ascii_digit(),
+        ReClassItem::Word => re_is_word(c),
+        ReClassItem::NonWord => !re_is_word(c),
+        ReClassItem::Space => c.is_ascii_whitespace(),
+        ReClassItem::NonSpace => !c.is_ascii_whitespace(),
+    }
+}
+
+struct ReParser {
+    chars: Vec<char>,
+    pos: usize,
+    flags: i64,
+    groups: usize,
+    names: BTreeMap<String, usize>,
+}
+
+impl ReParser {
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+    fn next_ch(&mut self) -> Option<char> {
+        let c = self.peek()?;
+        self.pos += 1;
+        Some(c)
+    }
+    fn parse_alts(&mut self, stop_paren: bool) -> Result<Vec<Vec<ReNode>>, PyErr> {
+        let mut alts = Vec::new();
+        loop {
+            let seq = self.parse_seq(stop_paren)?;
+            alts.push(seq);
+            if self.peek() == Some('|') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        if stop_paren {
+            if self.next_ch() != Some(')') {
+                return Err(PyErr::new("ValueError", "missing ')' in regex"));
+            }
+        } else if self.pos < self.chars.len() {
+            return Err(PyErr::new("ValueError", "unbalanced ')' in regex"));
+        }
+        Ok(alts)
+    }
+    fn parse_seq(&mut self, stop_paren: bool) -> Result<Vec<ReNode>, PyErr> {
+        let mut nodes = Vec::new();
+        while let Some(c) = self.peek() {
+            if c == '|' || (stop_paren && c == ')') {
+                break;
+            }
+            if !stop_paren && c == ')' {
+                break;
+            }
+            let atom = self.parse_atom()?;
+            let (min, max, lazy) = self.parse_quant()?;
+            nodes.push(ReNode { atom, min, max, lazy });
+        }
+        Ok(nodes)
+    }
+    fn parse_atom(&mut self) -> Result<ReAtom, PyErr> {
+        let c = self.next_ch().ok_or_else(|| PyErr::new("ValueError", "unexpected end of regex"))?;
+        match c {
+            '.' => Ok(ReAtom::Dot),
+            '^' => Ok(ReAtom::Start),
+            '$' => Ok(ReAtom::End),
+            '\\' => self.parse_escape(),
+            '[' => self.parse_class(),
+            '(' => self.parse_group(),
+            '*' | '+' | '?' => Err(PyErr::new("ValueError", "nothing to repeat")),
+            other => Ok(ReAtom::Lit(other)),
+        }
+    }
+    fn parse_escape(&mut self) -> Result<ReAtom, PyErr> {
+        let c = self.next_ch().ok_or_else(|| PyErr::new("ValueError", "bad escape at end of pattern"))?;
+        Ok(match c {
+            'd' => ReAtom::Class { negated: false, items: vec![ReClassItem::Digit] },
+            'D' => ReAtom::Class { negated: false, items: vec![ReClassItem::NonDigit] },
+            'w' => ReAtom::Class { negated: false, items: vec![ReClassItem::Word] },
+            'W' => ReAtom::Class { negated: false, items: vec![ReClassItem::NonWord] },
+            's' => ReAtom::Class { negated: false, items: vec![ReClassItem::Space] },
+            'S' => ReAtom::Class { negated: false, items: vec![ReClassItem::NonSpace] },
+            'A' => ReAtom::StrStart,
+            'Z' => ReAtom::StrEnd,
+            'b' => ReAtom::WordBound(false),
+            'B' => ReAtom::WordBound(true),
+            'n' => ReAtom::Lit('\n'),
+            'r' => ReAtom::Lit('\r'),
+            't' => ReAtom::Lit('\t'),
+            'f' => ReAtom::Lit('\x0c'),
+            'v' => ReAtom::Lit('\x0b'),
+            other => ReAtom::Lit(other),
+        })
+    }
+    fn parse_class_ch(&mut self) -> Result<ReClassItem, PyErr> {
+        let c = self.next_ch().ok_or_else(|| PyErr::new("ValueError", "unterminated character set"))?;
+        if c == '\\' {
+            let e = self.next_ch().ok_or_else(|| PyErr::new("ValueError", "bad escape"))?;
+            return Ok(match e {
+                'd' => ReClassItem::Digit,
+                'D' => ReClassItem::NonDigit,
+                'w' => ReClassItem::Word,
+                'W' => ReClassItem::NonWord,
+                's' => ReClassItem::Space,
+                'S' => ReClassItem::NonSpace,
+                'n' => ReClassItem::Single('\n'),
+                'r' => ReClassItem::Single('\r'),
+                't' => ReClassItem::Single('\t'),
+                other => ReClassItem::Single(other),
+            });
+        }
+        Ok(ReClassItem::Single(c))
+    }
+    fn parse_class(&mut self) -> Result<ReAtom, PyErr> {
+        let mut negated = false;
+        if self.peek() == Some('^') {
+            negated = true;
+            self.pos += 1;
+        }
+        let mut items = Vec::new();
+        let mut first = true;
+        while let Some(c) = self.peek() {
+            if c == ']' && !first {
+                self.pos += 1;
+                return Ok(ReAtom::Class { negated, items });
+            }
+            first = false;
+            let item = self.parse_class_ch()?;
+            if let ReClassItem::Single(lo) = item {
+                if self.peek() == Some('-') && self.chars.get(self.pos + 1).copied() != Some(']') {
+                    self.pos += 1;
+                    let hi_item = self.parse_class_ch()?;
+                    if let ReClassItem::Single(hi) = hi_item {
+                        items.push(ReClassItem::Range(lo, hi));
+                        continue;
+                    }
+                    items.push(item);
+                    items.push(ReClassItem::Single('-'));
+                    items.push(hi_item);
+                    continue;
+                }
+            }
+            items.push(item);
+        }
+        Err(PyErr::new("ValueError", "unterminated character set"))
+    }
+    fn parse_group(&mut self) -> Result<ReAtom, PyErr> {
+        if self.peek() == Some('?') {
+            self.pos += 1;
+            let q = self.next_ch().ok_or_else(|| PyErr::new("ValueError", "unexpected end of pattern"))?;
+            if q == ':' {
+                let alts = self.parse_alts(true)?;
+                return Ok(ReAtom::Group { index: usize::MAX, alts });
+            }
+            if q == 'P' && self.next_ch() == Some('<') {
+                let mut name = String::new();
+                while let Some(ch) = self.next_ch() {
+                    if ch == '>' {
+                        break;
+                    }
+                    name.push(ch);
+                }
+                if name.is_empty() {
+                    return Err(PyErr::new("ValueError", "missing group name"));
+                }
+                self.groups += 1;
+                let idx = self.groups;
+                self.names.insert(name, idx);
+                let alts = self.parse_alts(true)?;
+                return Ok(ReAtom::Group { index: idx, alts });
+            }
+            return Err(PyErr::new("ValueError", "unsupported regex group syntax"));
+        }
+        self.groups += 1;
+        let idx = self.groups;
+        let alts = self.parse_alts(true)?;
+        Ok(ReAtom::Group { index: idx, alts })
+    }
+    fn parse_quant(&mut self) -> Result<(usize, Option<usize>, bool), PyErr> {
+        let (min, max) = match self.peek() {
+            Some('*') => { self.pos += 1; (0, None) }
+            Some('+') => { self.pos += 1; (1, None) }
+            Some('?') => { self.pos += 1; (0, Some(1)) }
+            Some('{') => {
+                let save = self.pos;
+                self.pos += 1;
+                let mut lo_s = String::new();
+                while let Some(c) = self.peek() {
+                    if c.is_ascii_digit() { lo_s.push(c); self.pos += 1; } else { break; }
+                }
+                if lo_s.is_empty() { self.pos = save; (1, Some(1)) }
+                else {
+                    let lo: usize = lo_s.parse().unwrap_or(0);
+                    if self.peek() == Some('}') {
+                        self.pos += 1; (lo, Some(lo))
+                    } else if self.peek() == Some(',') {
+                        self.pos += 1;
+                        let mut hi_s = String::new();
+                        while let Some(c) = self.peek() {
+                            if c.is_ascii_digit() { hi_s.push(c); self.pos += 1; } else { break; }
+                        }
+                        if self.peek() == Some('}') {
+                            self.pos += 1;
+                            let hi = if hi_s.is_empty() { None } else { Some(hi_s.parse().unwrap_or(lo)) };
+                            (lo, hi)
+                        } else { self.pos = save; (1, Some(1)) }
+                    } else { self.pos = save; (1, Some(1)) }
+                }
+            }
+            _ => return Ok((1, Some(1), false)),
+        };
+        let lazy = if self.peek() == Some('?') { self.pos += 1; true } else { false };
+        Ok((min, max, lazy))
+    }
+}
+
+fn re_strip_verbose(pattern: &str) -> String {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    let mut in_class = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' && i + 1 < chars.len() {
+            out.push(c);
+            out.push(chars[i + 1]);
+            i += 2;
+            continue;
+        }
+        if c == '[' && !in_class { in_class = true; out.push(c); i += 1; continue; }
+        if c == ']' && in_class { in_class = false; out.push(c); i += 1; continue; }
+        if !in_class {
+            if c == '#' {
+                while i < chars.len() && chars[i] != '\n' { i += 1; }
+                continue;
+            }
+            if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\x0c' || c == '\x0b' {
+                i += 1;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+#[derive(Clone)]
+struct ReState {
+    starts: Vec<Option<usize>>,
+    ends: Vec<Option<usize>>,
+}
+
+struct ReEngine<'a> {
+    chars: &'a [char],
+    flags: i64,
+    steps: usize,
+    limit: usize,
+}
+
+impl<'a> ReEngine<'a> {
+    fn icase(&self) -> bool { (self.flags & 2) != 0 }
+    fn multiline(&self) -> bool { (self.flags & 8) != 0 }
+    fn dotall(&self) -> bool { (self.flags & 16) != 0 }
+
+    fn tick(&mut self) -> Result<(), PyErr> {
+        self.steps += 1;
+        if self.steps > self.limit {
+            return Err(PyErr::new("RuntimeError", "regex step limit exceeded"));
+        }
+        Ok(())
+    }
+
+    fn match_single_atom(&mut self, atom: &ReAtom, pos: usize, state: &ReState) -> Result<Vec<(usize, ReState)>, PyErr> {
+        self.tick()?;
+        match atom {
+            ReAtom::Lit(x) => {
+                if let Some(&c) = self.chars.get(pos) {
+                    let ok = if self.icase() { x.to_ascii_lowercase() == c.to_ascii_lowercase() } else { *x == c };
+                    if ok { return Ok(vec![(pos + 1, state.clone())]); }
+                }
+                Ok(vec![])
+            }
+            ReAtom::Dot => {
+                if let Some(&c) = self.chars.get(pos) {
+                    if self.dotall() || c != '\n' { return Ok(vec![(pos + 1, state.clone())]); }
+                }
+                Ok(vec![])
+            }
+            ReAtom::Start => {
+                let ok = pos == 0 || (self.multiline() && pos > 0 && self.chars[pos - 1] == '\n');
+                Ok(if ok { vec![(pos, state.clone())] } else { vec![] })
+            }
+            ReAtom::End => {
+                let ok = pos == self.chars.len() || (self.multiline() && self.chars.get(pos) == Some(&'\n'));
+                Ok(if ok { vec![(pos, state.clone())] } else { vec![] })
+            }
+            ReAtom::StrStart => Ok(if pos == 0 { vec![(pos, state.clone())] } else { vec![] }),
+            ReAtom::StrEnd => Ok(if pos == self.chars.len() { vec![(pos, state.clone())] } else { vec![] }),
+            ReAtom::WordBound(neg) => {
+                let prev = pos > 0 && re_is_word(self.chars[pos - 1]);
+                let curr = pos < self.chars.len() && re_is_word(self.chars[pos]);
+                let is_b = prev != curr;
+                Ok(if is_b != *neg { vec![(pos, state.clone())] } else { vec![] })
+            }
+            ReAtom::Class { negated, items } => {
+                if let Some(&c) = self.chars.get(pos) {
+                    let hit = items.iter().any(|it| re_match_class_item(it, c, self.icase()));
+                    if hit != *negated { return Ok(vec![(pos + 1, state.clone())]); }
+                }
+                Ok(vec![])
+            }
+            ReAtom::Group { index, alts } => {
+                let mut results = Vec::new();
+                for alt in alts {
+                    let mut sub = state.clone();
+                    if *index != usize::MAX && *index < sub.starts.len() {
+                        sub.starts[*index] = Some(pos);
+                    }
+                    let outs = self.match_seq(alt, 0, pos, &sub)?;
+                    for (end_pos, mut end_state) in outs {
+                        if *index != usize::MAX && *index < end_state.ends.len() {
+                            end_state.ends[*index] = Some(end_pos);
+                        }
+                        results.push((end_pos, end_state));
+                    }
+                }
+                Ok(results)
+            }
+        }
+    }
+
+    fn match_seq(&mut self, seq: &[ReNode], idx: usize, pos: usize, state: &ReState) -> Result<Vec<(usize, ReState)>, PyErr> {
+        self.tick()?;
+        if idx >= seq.len() {
+            return Ok(vec![(pos, state.clone())]);
+        }
+        let node = &seq[idx];
+        if node.min == 1 && node.max == Some(1) {
+            let mut results = Vec::new();
+            for (next_pos, next_st) in self.match_single_atom(&node.atom, pos, state)? {
+                results.extend(self.match_seq(seq, idx + 1, next_pos, &next_st)?);
+            }
+            return Ok(results);
+        }
+        let mut results = Vec::new();
+        self.match_rep(seq, idx, pos, 0, state, &mut results)?;
+        Ok(results)
+    }
+
+    fn match_rep(&mut self, seq: &[ReNode], idx: usize, pos: usize, count: usize, state: &ReState, out: &mut Vec<(usize, ReState)>) -> Result<(), PyErr> {
+        let node = &seq[idx];
+        let can_more = match node.max { Some(m) => count < m, None => true };
+        let can_stop = count >= node.min;
+        if node.lazy && can_stop {
+            out.extend(self.match_seq(seq, idx + 1, pos, state)?);
+        }
+        if can_more {
+            let steps = self.match_single_atom(&node.atom, pos, state)?;
+            for (next_pos, next_st) in steps {
+                if next_pos == pos && count >= node.min {
+                    continue;
+                }
+                self.match_rep(seq, idx, next_pos, count + 1, &next_st, out)?;
+            }
+        }
+        if !node.lazy && can_stop {
+            out.extend(self.match_seq(seq, idx + 1, pos, state)?);
+        }
+        Ok(())
+    }
+}
+
+impl PyPattern {
+    fn run_at(&self, chars: &[char], start_pos: usize, full: bool) -> Result<Option<PyMatch>, PyErr> {
+        let mut engine = ReEngine { chars, flags: self.flags, steps: 0, limit: 200_000 };
+        let mut init = ReState {
+            starts: vec![None; self.num_groups + 1],
+            ends: vec![None; self.num_groups + 1],
+        };
+        init.starts[0] = Some(start_pos);
+        for alt in &self.alts {
+            let outs = engine.match_seq(alt, 0, start_pos, &init)?;
+            for (end_pos, mut st) in outs {
+                if full && end_pos != chars.len() {
+                    continue;
+                }
+                st.ends[0] = Some(end_pos);
+                let mut groups = Vec::with_capacity(self.num_groups + 1);
+                let mut starts = Vec::with_capacity(self.num_groups + 1);
+                let mut ends = Vec::with_capacity(self.num_groups + 1);
+                for g in 0..=self.num_groups {
+                    if let (Some(a), Some(b)) = (st.starts[g], st.ends[g]) {
+                        let s: String = chars[a..b].iter().collect();
+                        groups.push(Some(s));
+                        starts.push(a as i64);
+                        ends.push(b as i64);
+                    } else {
+                        groups.push(None);
+                        starts.push(-1);
+                        ends.push(-1);
+                    }
+                }
+                return Ok(Some(PyMatch { groups, starts, ends, names: self.names.clone() }));
+            }
+        }
+        Ok(None)
+    }
+
+    fn match_str(&self, s: &str) -> Result<Option<PyMatch>, PyErr> {
+        let chars: Vec<char> = s.chars().collect();
+        self.run_at(&chars, 0, false)
+    }
+    fn fullmatch_str(&self, s: &str) -> Result<Option<PyMatch>, PyErr> {
+        let chars: Vec<char> = s.chars().collect();
+        self.run_at(&chars, 0, true)
+    }
+    fn search_str(&self, s: &str) -> Result<Option<PyMatch>, PyErr> {
+        let chars: Vec<char> = s.chars().collect();
+        for i in 0..=chars.len() {
+            if let Some(m) = self.run_at(&chars, i, false)? {
+                return Ok(Some(m));
+            }
+        }
+        Ok(None)
+    }
+    fn findall_str(&self, s: &str) -> Result<PyList<String>, PyErr> {
+        let chars: Vec<char> = s.chars().collect();
+        let mut out = Vec::new();
+        let mut pos = 0;
+        while pos <= chars.len() {
+            let mut found = None;
+            for i in pos..=chars.len() {
+                if let Some(m) = self.run_at(&chars, i, false)? {
+                    found = Some(m);
+                    break;
+                }
+            }
+            if let Some(m) = found {
+                let s0 = m.starts[0] as usize;
+                let e0 = m.ends[0] as usize;
+                if self.num_groups >= 1 {
+                    out.push(m.groups[1].clone().unwrap_or_default());
+                } else {
+                    out.push(m.groups[0].clone().unwrap_or_default());
+                }
+                pos = if e0 == s0 { e0 + 1 } else { e0 };
+            } else {
+                break;
+            }
+        }
+        Ok(PyList::from_vec(out))
+    }
+    fn sub_str(&self, repl: &str, s: &str, count: i64) -> Result<String, PyErr> {
+        let chars: Vec<char> = s.chars().collect();
+        let mut out = String::new();
+        let mut pos = 0;
+        let mut done = 0i64;
+        while pos <= chars.len() && (count <= 0 || done < count) {
+            let mut found = None;
+            for i in pos..=chars.len() {
+                if let Some(m) = self.run_at(&chars, i, false)? {
+                    found = Some(m);
+                    break;
+                }
+            }
+            if let Some(m) = found {
+                let s0 = m.starts[0] as usize;
+                let e0 = m.ends[0] as usize;
+                for &c in &chars[pos..s0] { out.push(c); }
+                out.push_str(repl);
+                done += 1;
+                if e0 == s0 {
+                    if let Some(&c) = chars.get(e0) { out.push(c); }
+                    pos = e0 + 1;
+                } else {
+                    pos = e0;
+                }
+            } else {
+                break;
+            }
+        }
+        if pos < chars.len() {
+            for &c in &chars[pos..] { out.push(c); }
+        }
+        Ok(out)
+    }
+    fn split_str(&self, s: &str, maxsplit: i64) -> Result<PyList<String>, PyErr> {
+        let chars: Vec<char> = s.chars().collect();
+        let mut out = Vec::new();
+        let mut pos = 0;
+        let mut done = 0i64;
+        while pos <= chars.len() && (maxsplit <= 0 || done < maxsplit) {
+            let mut found = None;
+            for i in pos..=chars.len() {
+                if let Some(m) = self.run_at(&chars, i, false)? {
+                    found = Some(m);
+                    break;
+                }
+            }
+            if let Some(m) = found {
+                let s0 = m.starts[0] as usize;
+                let e0 = m.ends[0] as usize;
+                out.push(chars[pos..s0].iter().collect());
+                done += 1;
+                pos = if e0 == s0 { e0 + 1 } else { e0 };
+            } else {
+                break;
+            }
+        }
+        out.push(if pos < chars.len() { chars[pos..].iter().collect() } else { String::new() });
+        Ok(PyList::from_vec(out))
+    }
+}
+
+fn py_re_compile(pattern: &str, flags: i64) -> Result<PyPattern, PyErr> {
+    let cleaned = if (flags & 64) != 0 { re_strip_verbose(pattern) } else { pattern.to_string() };
+    let mut parser = ReParser { chars: cleaned.chars().collect(), pos: 0, flags, groups: 0, names: BTreeMap::new() };
+    let alts = parser.parse_alts(false)?;
+    Ok(PyPattern { pattern: pattern.to_string(), flags, alts, num_groups: parser.groups, names: parser.names })
+}
+fn py_re_match(pattern: &str, s: &str, flags: i64) -> Result<Option<PyMatch>, PyErr> { py_re_compile(pattern, flags)?.match_str(s) }
+fn py_re_search(pattern: &str, s: &str, flags: i64) -> Result<Option<PyMatch>, PyErr> { py_re_compile(pattern, flags)?.search_str(s) }
+fn py_re_fullmatch(pattern: &str, s: &str, flags: i64) -> Result<Option<PyMatch>, PyErr> { py_re_compile(pattern, flags)?.fullmatch_str(s) }
+fn py_re_findall(pattern: &str, s: &str, flags: i64) -> Result<PyList<String>, PyErr> { py_re_compile(pattern, flags)?.findall_str(s) }
+fn py_re_sub(pattern: &str, repl: &str, s: &str, count: i64, flags: i64) -> Result<String, PyErr> { py_re_compile(pattern, flags)?.sub_str(repl, s, count) }
+fn py_re_split(pattern: &str, s: &str, maxsplit: i64, flags: i64) -> Result<PyList<String>, PyErr> { py_re_compile(pattern, flags)?.split_str(s, maxsplit) }
+
+// ---- json.loads (strict recursive-descent parser) ----
+
+struct JsonReader {
+    chars: Vec<char>,
+    pos: usize,
+}
+
+impl JsonReader {
+    fn skip_ws(&mut self) {
+        while let Some(&c) = self.chars.get(self.pos) {
+            if c == ' ' || c == '\t' || c == '\n' || c == '\r' { self.pos += 1; } else { break; }
+        }
+    }
+    fn parse_str(&mut self) -> Result<String, PyErr> {
+        self.skip_ws();
+        if self.chars.get(self.pos) != Some(&'"') {
+            return Err(PyErr::new("ValueError", "expected JSON string"));
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while let Some(&c) = self.chars.get(self.pos) {
+            self.pos += 1;
+            if c == '"' { return Ok(out); }
+            if c == '\\' {
+                let esc = *self.chars.get(self.pos).ok_or_else(|| PyErr::new("ValueError", "unterminated escape"))?;
+                self.pos += 1;
+                match esc {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    '/' => out.push('/'),
+                    'b' => out.push('\x08'),
+                    'f' => out.push('\x0c'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    'u' => {
+                        let code = self.read_hex4()?;
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            if self.chars.get(self.pos) != Some(&'\\') || self.chars.get(self.pos + 1) != Some(&'u') {
+                                return Err(PyErr::new("ValueError", "unpaired high surrogate"));
+                            }
+                            self.pos += 2;
+                            let low = self.read_hex4()?;
+                            let full = 0x10000 + (((code as u32) - 0xD800) << 10) + ((low as u32) - 0xDC00);
+                            out.push(char::from_u32(full).ok_or_else(|| PyErr::new("ValueError", "bad unicode scalar"))?);
+                        } else {
+                            out.push(char::from_u32(code as u32).ok_or_else(|| PyErr::new("ValueError", "bad unicode escape"))?);
+                        }
+                    }
+                    _ => return Err(PyErr::new("ValueError", "invalid JSON escape")),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        Err(PyErr::new("ValueError", "unterminated JSON string"))
+    }
+    fn read_hex4(&mut self) -> Result<u16, PyErr> {
+        let mut val = 0u16;
+        for _ in 0..4 {
+            let c = *self.chars.get(self.pos).ok_or_else(|| PyErr::new("ValueError", "short unicode escape"))?;
+            self.pos += 1;
+            let d = c.to_digit(16).ok_or_else(|| PyErr::new("ValueError", "invalid hex digit"))? as u16;
+            val = (val << 4) | d;
+        }
+        Ok(val)
+    }
+    fn parse_int(&mut self) -> Result<i64, PyErr> {
+        self.skip_ws();
+        let start = self.pos;
+        if self.chars.get(self.pos) == Some(&'-') { self.pos += 1; }
+        while let Some(&c) = self.chars.get(self.pos) {
+            if c.is_ascii_digit() { self.pos += 1; } else { break; }
+        }
+        let s: String = self.chars[start..self.pos].iter().collect();
+        s.parse::<i64>().map_err(|_| PyErr::new("ValueError", "expected JSON integer"))
+    }
+    fn finish(&mut self) -> Result<(), PyErr> {
+        self.skip_ws();
+        if self.pos != self.chars.len() {
+            return Err(PyErr::new("ValueError", "extra data after JSON value"));
+        }
+        Ok(())
+    }
+}
+
+fn py_json_loads_str(s: &str) -> Result<String, PyErr> {
+    let mut r = JsonReader { chars: s.chars().collect(), pos: 0 };
+    let v = r.parse_str()?;
+    r.finish()?;
+    Ok(v)
+}
+fn py_json_loads_list_str(s: &str) -> Result<PyList<String>, PyErr> {
+    let mut r = JsonReader { chars: s.chars().collect(), pos: 0 };
+    r.skip_ws();
+    if r.chars.get(r.pos) != Some(&'[') { return Err(PyErr::new("ValueError", "expected JSON array")); }
+    r.pos += 1;
+    let mut out = Vec::new();
+    r.skip_ws();
+    if r.chars.get(r.pos) == Some(&']') { r.pos += 1; r.finish()?; return Ok(PyList::from_vec(out)); }
+    loop {
+        out.push(r.parse_str()?);
+        r.skip_ws();
+        match r.chars.get(r.pos) {
+            Some(&',') => r.pos += 1,
+            Some(&']') => { r.pos += 1; break; }
+            _ => return Err(PyErr::new("ValueError", "malformed JSON array")),
+        }
+    }
+    r.finish()?;
+    Ok(PyList::from_vec(out))
+}
+fn py_json_loads_list_int(s: &str) -> Result<PyList<i64>, PyErr> {
+    let mut r = JsonReader { chars: s.chars().collect(), pos: 0 };
+    r.skip_ws();
+    if r.chars.get(r.pos) != Some(&'[') { return Err(PyErr::new("ValueError", "expected JSON array")); }
+    r.pos += 1;
+    let mut out = Vec::new();
+    r.skip_ws();
+    if r.chars.get(r.pos) == Some(&']') { r.pos += 1; r.finish()?; return Ok(PyList::from_vec(out)); }
+    loop {
+        out.push(r.parse_int()?);
+        r.skip_ws();
+        match r.chars.get(r.pos) {
+            Some(&',') => r.pos += 1,
+            Some(&']') => { r.pos += 1; break; }
+            _ => return Err(PyErr::new("ValueError", "malformed JSON array")),
+        }
+    }
+    r.finish()?;
+    Ok(PyList::from_vec(out))
+}
+fn py_json_loads_dict_str(s: &str) -> Result<PyDict<String, String>, PyErr> {
+    let mut r = JsonReader { chars: s.chars().collect(), pos: 0 };
+    r.skip_ws();
+    if r.chars.get(r.pos) != Some(&'{') { return Err(PyErr::new("ValueError", "expected JSON object")); }
+    r.pos += 1;
+    let out = PyDict::<String, String>::new();
+    r.skip_ws();
+    if r.chars.get(r.pos) == Some(&'}') { r.pos += 1; r.finish()?; return Ok(out); }
+    loop {
+        let k = r.parse_str()?;
+        r.skip_ws();
+        if r.chars.get(r.pos) != Some(&':') { return Err(PyErr::new("ValueError", "expected ':' in JSON object")); }
+        r.pos += 1;
+        let v = r.parse_str()?;
+        let _ = py_dict_set(&out, k, v);
+        r.skip_ws();
+        match r.chars.get(r.pos) {
+            Some(&',') => r.pos += 1,
+            Some(&'}') => { r.pos += 1; break; }
+            _ => return Err(PyErr::new("ValueError", "malformed JSON object")),
+        }
+    }
+    r.finish()?;
+    Ok(out)
+}
+fn py_json_loads_dict_int(s: &str) -> Result<PyDict<String, i64>, PyErr> {
+    let mut r = JsonReader { chars: s.chars().collect(), pos: 0 };
+    r.skip_ws();
+    if r.chars.get(r.pos) != Some(&'{') { return Err(PyErr::new("ValueError", "expected JSON object")); }
+    r.pos += 1;
+    let out = PyDict::<String, i64>::new();
+    r.skip_ws();
+    if r.chars.get(r.pos) == Some(&'}') { r.pos += 1; r.finish()?; return Ok(out); }
+    loop {
+        let k = r.parse_str()?;
+        r.skip_ws();
+        if r.chars.get(r.pos) != Some(&':') { return Err(PyErr::new("ValueError", "expected ':' in JSON object")); }
+        r.pos += 1;
+        let v = r.parse_int()?;
+        let _ = py_dict_set(&out, k, v);
+        r.skip_ws();
+        match r.chars.get(r.pos) {
+            Some(&',') => r.pos += 1,
+            Some(&'}') => { r.pos += 1; break; }
+            _ => return Err(PyErr::new("ValueError", "malformed JSON object")),
+        }
+    }
+    r.finish()?;
+    Ok(out)
+}

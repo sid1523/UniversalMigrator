@@ -28,6 +28,7 @@ class StopIteration extends Exception {}
 class NameError extends Exception {}
 class UnboundLocalError extends NameError {}
 class OSError extends Exception {}
+class SyntaxError extends Exception {}
 class PyTrap {
   why: any;
   constructor(why: any) { this.why = why; }
@@ -1039,4 +1040,215 @@ function py_bytearray_set(xs: any, i: any, n: any): any { py_list_set(xs, i, py_
 function py_bytes_zero(n: any): any { return py_bytes(py_bytearray_zero(n).map(Number)); }
 function py_bytes_from(items: any): any {
   return py_bytes(Array.from(items, (n: any) => { if (n < 0n || n > 255n) throw ValueError.create("bytes must be in range(0, 256)"); return Number(n); }));
+}
+
+// ---- re (Python-compatible regex subset) & json.loads ----
+class PyMatch {
+  groups_: any;
+  starts_: any;
+  ends_: any;
+  names_: any;
+  constructor(groups: any, starts: any, ends: any, names: any) {
+    this.groups_ = groups; this.starts_ = starts; this.ends_ = ends; this.names_ = names;
+  }
+  group(idx: any = 0n): any {
+    const i = typeof idx === "string" ? this.names_[idx] : Number(idx);
+    if (i === undefined || i < 0 || i >= this.groups_.length) throw IndexError.create("no such group");
+    return this.groups_[i] === undefined ? "" : this.groups_[i];
+  }
+  group_opt(idx: any = 0n): any {
+    const i = typeof idx === "string" ? this.names_[idx] : Number(idx);
+    if (i === undefined || i < 0 || i >= this.groups_.length) throw IndexError.create("no such group");
+    return this.groups_[i] === undefined ? null : this.groups_[i];
+  }
+  groups(def: any = ""): any {
+    return py_tuple(this.groups_.slice(1).map((g: any) => g === undefined ? def : g));
+  }
+  groupdict(def: any = ""): any {
+    const d = new PyDict();
+    for (const [k, i] of Object.entries(this.names_)) d.put(k, this.groups_[Number(i)] === undefined ? def : this.groups_[Number(i)]);
+    return d;
+  }
+  start(idx: any = 0n): any {
+    const i = typeof idx === "string" ? this.names_[idx] : Number(idx);
+    if (i === undefined || i < 0 || i >= this.starts_.length) throw IndexError.create("no such group");
+    return BigInt(this.starts_[i]);
+  }
+  end(idx: any = 0n): any {
+    const i = typeof idx === "string" ? this.names_[idx] : Number(idx);
+    if (i === undefined || i < 0 || i >= this.ends_.length) throw IndexError.create("no such group");
+    return BigInt(this.ends_[i]);
+  }
+  span(idx: any = 0n): any { return py_tuple([this.start(idx), this.end(idx)]); }
+}
+function py_re_prep(pattern: any, flags: any): any {
+  const verbose = (flags & 64) !== 0;
+  let cleaned = "";
+  let inClass = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === "\\" && i + 1 < pattern.length) {
+      const nx = pattern[i + 1];
+      if (!inClass && nx === "A") { cleaned += "^"; i++; continue; }
+      if (!inClass && nx === "Z") { cleaned += "$"; i++; continue; }
+      cleaned += ch + nx; i++; continue;
+    }
+    if (ch === "[" && !inClass) { inClass = true; cleaned += ch; continue; }
+    if (ch === "]" && inClass) { inClass = false; cleaned += ch; continue; }
+    if (verbose && !inClass) {
+      if (ch === "#") { while (i < pattern.length && pattern[i] !== "\n") i++; continue; }
+      if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v") continue;
+    }
+    cleaned += ch;
+  }
+  const names: any = {};
+  let groupIdx = 0;
+  let src = "";
+  inClass = false;
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (ch === "\\" && i + 1 < cleaned.length) { src += ch + cleaned[i + 1]; i++; continue; }
+    if (ch === "[") { inClass = true; src += ch; continue; }
+    if (ch === "]") { inClass = false; src += ch; continue; }
+    if (!inClass && ch === "(") {
+      if (cleaned.startsWith("(?P<", i)) {
+        const end = cleaned.indexOf(">", i + 4);
+        if (end < 0) throw ValueError.create("unterminated group name");
+        const name = cleaned.slice(i + 4, end);
+        groupIdx++;
+        names[name] = groupIdx;
+        src += `(?<${name}>`;
+        i = end;
+        continue;
+      }
+      if (cleaned[i + 1] !== "?") groupIdx++;
+    }
+    src += ch;
+  }
+  let jsFlags = "d";
+  if (flags & 2) jsFlags += "i";
+  if (flags & 8) jsFlags += "m";
+  if (flags & 16) jsFlags += "s";
+  return { src, jsFlags, names };
+}
+function py_re_make_match(m: any, names: any): any {
+  const groups: any = [];
+  const starts: any = [];
+  const ends: any = [];
+  const indices = m.indices || [];
+  for (let i = 0; i < m.length; i++) {
+    groups.push(m[i]);
+    if (indices[i]) { starts.push(indices[i][0]); ends.push(indices[i][1]); }
+    else { starts.push(-1); ends.push(-1); }
+  }
+  return new PyMatch(groups, starts, ends, names);
+}
+class PyPattern {
+  pattern: any;
+  flags: any;
+  src: any;
+  jsFlags: any;
+  names: any;
+  constructor(pattern: any, flags: any) {
+    this.pattern = pattern;
+    this.flags = flags;
+    const p = py_re_prep(pattern, flags);
+    this.src = p.src; this.jsFlags = p.jsFlags; this.names = p.names;
+    try { new RegExp(this.src, this.jsFlags); } catch (e: any) { throw ValueError.create("bad regex: " + e.message); }
+  }
+  match(s: any): any {
+    const rx = new RegExp(this.src, this.jsFlags + "y");
+    const m = rx.exec(s);
+    return m ? py_re_make_match(m, this.names) : null;
+  }
+  search(s: any): any {
+    const rx = new RegExp(this.src, this.jsFlags);
+    const m = rx.exec(s);
+    return m ? py_re_make_match(m, this.names) : null;
+  }
+  fullmatch(s: any): any {
+    const rx = new RegExp(`(?:${this.src})$`, this.jsFlags + "y");
+    const m = rx.exec(s);
+    return m && m[0].length === s.length ? py_re_make_match(m, this.names) : null;
+  }
+  findall(s: any): any {
+    const rx = new RegExp(this.src, this.jsFlags + "g");
+    const out: any = [];
+    let m: any;
+    while ((m = rx.exec(s)) !== null) {
+      out.push(m.length > 1 ? (m[1] === undefined ? "" : m[1]) : m[0]);
+      if (m[0].length === 0) rx.lastIndex++;
+    }
+    return out;
+  }
+  sub(repl: any, s: any, count: any = 0n): any {
+    const limit = Number(count);
+    const rx = new RegExp(this.src, this.jsFlags + "g");
+    let done = 0;
+    return s.replace(rx, (match: any) => {
+      if (limit > 0 && done >= limit) return match;
+      done++;
+      return repl;
+    });
+  }
+  split(s: any, maxsplit: any = 0n): any {
+    const limit = Number(maxsplit);
+    if (limit <= 0) return s.split(new RegExp(this.src, this.jsFlags));
+    const rx = new RegExp(this.src, this.jsFlags + "g");
+    const out: any = [];
+    let last = 0, done = 0, m: any;
+    while (done < limit && (m = rx.exec(s)) !== null) {
+      out.push(s.slice(last, m.index));
+      last = m.index + m[0].length;
+      done++;
+      if (m[0].length === 0) rx.lastIndex++;
+    }
+    out.push(s.slice(last));
+    return out;
+  }
+}
+function py_re_compile(pattern: any, flags: any = 0n): any { return new PyPattern(String(pattern), Number(flags)); }
+function py_re_match(pattern: any, s: any, flags: any = 0n): any { return py_re_compile(pattern, flags).match(String(s)); }
+function py_re_search(pattern: any, s: any, flags: any = 0n): any { return py_re_compile(pattern, flags).search(String(s)); }
+function py_re_fullmatch(pattern: any, s: any, flags: any = 0n): any { return py_re_compile(pattern, flags).fullmatch(String(s)); }
+function py_re_findall(pattern: any, s: any, flags: any = 0n): any { return py_re_compile(pattern, flags).findall(String(s)); }
+function py_re_sub(pattern: any, repl: any, s: any, count: any = 0n, flags: any = 0n): any { return py_re_compile(pattern, flags).sub(String(repl), String(s), count); }
+function py_re_split(pattern: any, s: any, maxsplit: any = 0n, flags: any = 0n): any { return py_re_compile(pattern, flags).split(String(s), maxsplit); }
+function py_json_parse_strict(s: any): any {
+  try { return JSON.parse(s); } catch (e: any) { throw ValueError.create("invalid JSON: " + e.message); }
+}
+function py_json_loads_str(s: any): any {
+  const v = py_json_parse_strict(String(s));
+  if (typeof v !== "string") throw ValueError.create("expected JSON string");
+  return v;
+}
+function py_json_loads_list_str(s: any): any {
+  const v = py_json_parse_strict(String(s));
+  if (!Array.isArray(v) || !v.every((x: any) => typeof x === "string")) throw ValueError.create("expected JSON string array");
+  return v;
+}
+function py_json_loads_list_int(s: any): any {
+  const v = py_json_parse_strict(String(s));
+  if (!Array.isArray(v) || !v.every((x: any) => typeof x === "number" && Number.isInteger(x))) throw ValueError.create("expected JSON int array");
+  return v.map((x: any) => BigInt(x));
+}
+function py_json_loads_dict_str(s: any): any {
+  const v = py_json_parse_strict(String(s));
+  if (v === null || typeof v !== "object" || Array.isArray(v)) throw ValueError.create("expected JSON object");
+  const d = new PyDict();
+  for (const [k, val] of Object.entries(v)) {
+    if (typeof val !== "string") throw ValueError.create("expected string value in JSON object");
+    d.put(k, val);
+  }
+  return d;
+}
+function py_json_loads_dict_int(s: any): any {
+  const v = py_json_parse_strict(String(s));
+  if (v === null || typeof v !== "object" || Array.isArray(v)) throw ValueError.create("expected JSON object");
+  const d = new PyDict();
+  for (const [k, val] of Object.entries(v)) {
+    if (typeof val !== "number" || !Number.isInteger(val)) throw ValueError.create("expected int value in JSON object");
+    d.put(k, BigInt(val));
+  }
+  return d;
 }

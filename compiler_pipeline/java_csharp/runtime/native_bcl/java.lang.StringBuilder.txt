@@ -1,0 +1,55 @@
+//@native java.lang.StringBuilder uses java.lang.CharSequence java.lang.Comparable java.lang.Appendable#append(char) java.lang.Appendable#append(java.lang.CharSequence) java.lang.Appendable#append(java.lang.CharSequence,int,int)
+public sealed class StringBuilder : JavaObject, CharSequence, Comparable, Appendable {
+    readonly global::System.Text.StringBuilder sb;
+    public StringBuilder() { sb = new global::System.Text.StringBuilder(); }
+    public StringBuilder(int cap) { sb = new global::System.Text.StringBuilder(cap); }
+    public StringBuilder(string s) { sb = new global::System.Text.StringBuilder(s); }
+    public StringBuilder(object s) { sb = new global::System.Text.StringBuilder(JRT.nonNull(s).ToString()); }
+    public StringBuilder(object s, JRT.Tag t) { sb = new global::System.Text.StringBuilder(JRT.nonNull(s).ToString()); }
+    public int length() => sb.Length;
+    public bool isEmpty() => sb.Length == 0;
+    public int capacity() => sb.Capacity;
+    public void ensureCapacity(int min) => sb.EnsureCapacity(min);
+    public void setLength(int n) => sb.Length = n;
+    public char charAt(int i) => sb[i];
+    public void setCharAt(int i, char c) { sb[i] = c; }
+    public string substring(int a) => sb.ToString(a, sb.Length - a);
+    public string substring(int a, int b) => sb.ToString(a, b - a);
+    public object subSequence(int a, int b) => substring(a, b);
+    public int indexOf(string s) => sb.ToString().IndexOf(s, global::System.StringComparison.Ordinal);
+    public int indexOf(string s, int from) => sb.ToString().IndexOf(s, from, global::System.StringComparison.Ordinal);
+    public int lastIndexOf(string s) => sb.ToString().LastIndexOf(s, global::System.StringComparison.Ordinal);
+    public StringBuilder append(string s) { sb.Append(s ?? "null"); return this; }
+    public StringBuilder append(object s) { sb.Append(JRT.str(s)); return this; }
+    public StringBuilder append_Object(object s) { sb.Append(JRT.str(s)); return this; }
+    public StringBuilder append_CharSequence(object s) { sb.Append(JRT.str(s)); return this; }
+    public StringBuilder append(object s, int a, int b) { sb.Append(JRT.str(s).Substring(a, b - a)); return this; }
+    public StringBuilder append(char[] s) { sb.Append(s); return this; }
+    public StringBuilder append(char[] s, int off, int len) { sb.Append(s, off, len); return this; }
+    public StringBuilder append(bool b) { sb.Append(b ? "true" : "false"); return this; }
+    public StringBuilder append(char c) { sb.Append(c); return this; }
+    public StringBuilder append(int i) { sb.Append(JRT.str(i)); return this; }
+    public StringBuilder append(long i) { sb.Append(JRT.str(i)); return this; }
+    public StringBuilder append(float i) { sb.Append(JRT.str(i)); return this; }
+    public StringBuilder append(double i) { sb.Append(JRT.str(i)); return this; }
+    public StringBuilder appendCodePoint(int c) { sb.Append(c < 0x10000 ? ((char)c).ToString() : char.ConvertFromUtf32(c)); return this; }
+    public StringBuilder delete(int a, int b) { if (b > sb.Length) b = sb.Length; sb.Remove(a, b - a); return this; }
+    public StringBuilder deleteCharAt(int i) { sb.Remove(i, 1); return this; }
+    public StringBuilder replace(int a, int b, string s) { if (b > sb.Length) b = sb.Length; sb.Remove(a, b - a); sb.Insert(a, s); return this; }
+    public StringBuilder insert(int at, string s) { sb.Insert(at, s ?? "null"); return this; }
+    public StringBuilder insert(int at, object s) { sb.Insert(at, JRT.str(s)); return this; }
+    public StringBuilder insert_int_CharSequence(int at, object s) { sb.Insert(at, JRT.str(s)); return this; }
+    public StringBuilder insert(int at, char[] s) { sb.Insert(at, s); return this; }
+    public StringBuilder insert(int at, bool b) { sb.Insert(at, b ? "true" : "false"); return this; }
+    public StringBuilder insert(int at, char c) { sb.Insert(at, c); return this; }
+    public StringBuilder insert(int at, int i) { sb.Insert(at, JRT.str(i)); return this; }
+    public StringBuilder insert(int at, long i) { sb.Insert(at, JRT.str(i)); return this; }
+    public StringBuilder reverse() { int i = 0, j = sb.Length - 1; while (i < j) { char t = sb[i]; sb[i] = sb[j]; sb[j] = t; i++; j--; } return this; }
+    public override string ToString() => sb.ToString();
+    public int compareTo(StringBuilder o) => string.CompareOrdinal(ToString(), o.ToString());
+    public int compareTo(object o) => compareTo((StringBuilder)o);
+    Appendable Appendable.append(object s) => append(s);
+    Appendable Appendable.append(char c) => append(c);
+    Appendable Appendable.append(object s, int a, int b) => append(s, a, b);
+}
+//@like java.lang.StringBuffer java.lang.StringBuilder

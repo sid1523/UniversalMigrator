@@ -42,7 +42,7 @@ READY = _ready_targets()
 
 
 class PyTargetRouteTests(unittest.TestCase):
-    def _run_diff(self, source: str, targets: list[str] | None = None, extra_files: dict[str, str] | None = None) -> None:
+    def _run_diff(self, source: str, targets: list[str] | None = None, extra_files: dict[str, str] | None = None, fallback: str = "none") -> None:
         for target in (targets if targets is not None else READY):
             with self.subTest(target=target):
                 with TemporaryDirectory(prefix=f"umig-py-t-{target}-") as tmp:
@@ -56,7 +56,7 @@ class PyTargetRouteTests(unittest.TestCase):
                         p.write_text(content, encoding="utf-8")
                         paths.append(p)
                     out = root / "out"
-                    rep = migrate(paths, out, target=target, build=True, compare=True, trusted=True)
+                    rep = migrate(paths, out, target=target, build=True, compare=True, trusted=True, fallback=fallback)
                     self.assertEqual(validate_against_schema(rep, "py-target-v1"), [])
                     self.assertEqual(rep["status"], "tested-only")
                     self.assertFalse(rep["proof"])
@@ -98,7 +98,7 @@ def main() -> None:
 
 main()
 """
-        self._run_diff(code)
+        self._run_diff(code, fallback="uir")
 
     def test_enum_dataclass_inheritance_nested_lambda_and_try_finally(self):
         code = """
@@ -159,7 +159,7 @@ def main() -> None:
 
 main()
 """
-        self._run_diff(code)
+        self._run_diff(code, fallback="uir")
 
     def test_multifile_project_and_library_mode(self):
         app = """

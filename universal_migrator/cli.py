@@ -7,7 +7,7 @@ from pathlib import Path
 from universal_migrator.io import read_bounded_bytes, write_new_file
 from universal_migrator.errors import Unsupported
 
-__version__ = '0.18.0'
+__version__ = '1.0.0'
 LANGS = ('python', 'c', 'cpp', 'java', 'rust', 'csharp')
 UNIVERSAL_LANGS = (*LANGS, 'javascript', 'typescript')
 _COMMAND_MODULES = {
@@ -55,7 +55,23 @@ _COMMAND_MODULES = {
     'strangle-run': 'universal_migrator.strangle_exec',
     'polish': 'compiler_pipeline.routes.polish',
 }
-_SUBCOMMANDS = sorted({*_COMMAND_MODULES, 'sign-cert', 'verify-cert', 'strangle', 'prove', 'verify-proof'})
+_CORE_COMMANDS = (
+    'migrate', 'assess', 'doctor', 'explain', 'render-report',
+    'strangle-plan', 'strangle-run', 'repository', 'verify-cert', 'sign-cert',
+)
+_DIRECT_ROUTE_COMMANDS = (
+    'java-csharp', 'c-rust', 'c-cpp', 'java-python', 'ts-python',
+    'csharp-java', 'cpp-csharp', 'rust-c', 'rust-cpp', 'py-migrate',
+    'chained', 'polish', 'verify-functions',
+)
+_LAB_COMMANDS = (
+    'universal', 'framework', 'memory-compat', 'collect', 'corpus',
+    'thinlto', 'mixed', 'llvm-compare', 'synthesize-rules', 'wasm-compare',
+    'fuzz', 'cycle', 'pyo3', 'managed', 'c-python', 'rust-java',
+    'python-java', 'analyze', 'verify-ir', 'route-oracle', 'native',
+    'schema', 'strangle', 'prove', 'verify-proof',
+)
+_SUBCOMMANDS = sorted({*_COMMAND_MODULES, 'sign-cert', 'verify-cert', 'strangle', 'prove', 'verify-proof', 'lab'})
 _COMPAT_EXPORTS = {
     'Parser': 'universal_migrator.legacy.frontend',
     'IR': 'universal_migrator.legacy.semantic',
@@ -221,8 +237,32 @@ def translate(source, source_lang, target, *, optimize_ir=True, rich=False,
                       'opt into --universal or --legacy-portable')
 
 
+def _dispatch_lab(argv: list[str]) -> int:
+    """Dispatch experimental/frozen commands under ``umig lab <cmd>``."""
+    if not argv or argv[0] in ('-h', '--help'):
+        print(
+            'umig lab <command> [args...] — experimental, frozen, and compatibility commands\n\n'
+            'Available lab commands:\n  ' + ', '.join(sorted(_LAB_COMMANDS)) + '\n\n'
+            'Note: top-level aliases (e.g. `umig universal`, `umig fuzz`) remain supported.'
+        )
+        return 0
+    sub = argv[0]
+    rest = argv[1:]
+    if sub not in _LAB_COMMANDS:
+        print(f'unknown lab command: {sub}\nAvailable: {", ".join(sorted(_LAB_COMMANDS))}', file=sys.stderr)
+        return 2
+    if sub in ('prove', 'verify-proof'):
+        from compiler_pipeline.native import verify_program
+        return verify_program.main(['prove' if sub == 'prove' else 'verify', *rest])
+    if sub == 'strangle':
+        return _import_module('compiler_pipeline.mixed').main(rest, strangle=True)
+    return _import_module(_COMMAND_MODULES[sub]).main(rest)
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == 'lab':
+        return _dispatch_lab(argv[1:])
     if argv and argv[0] in ('sign-cert', 'verify-cert'):
         from compiler_pipeline.certificate import main as certificate_main
         return certificate_main(argv[1:], verify_only=argv[0] == 'verify-cert')
@@ -237,22 +277,20 @@ def main(argv=None):
     p = argparse.ArgumentParser(
         prog='umig',
         description=(
-            'Universal Migrator (`umig`) — compiler-backed source-to-source migration.\n'
-            'Unified front door:\n'
-            '  umig migrate <sources...> --from <lang> --to <lang> -o <out>\n'
-            'Recommended flagship & direct compiler routes:\n'
-            '  java-csharp, c-rust, c-cpp, java-python, ts-python, csharp-java,\n'
-            '  cpp-csharp, rust-c, rust-cpp (and opt-in --chained pivots via umig chained / umig migrate --chained).\n'
-            'Frozen / deprecated tiers:\n'
-            '  "umig universal" (UIR) and --legacy-portable are frozen and retained for compatibility only.'
+            'Universal Migrator (`umig`) — compiler-backed source-to-source migration.\n\n'
+            'Tier 1 — Core:\n'
+            '  ' + ', '.join(_CORE_COMMANDS) + '\n'
+            '  Quick start: umig migrate <sources...> --from <lang> --to <lang> -o <out>\n\n'
+            'Tier 2 — Direct Routes:\n'
+            '  ' + ', '.join(_DIRECT_ROUTE_COMMANDS) + '\n\n'
+            'Tier 3 — Lab / Deprecated (via `umig lab <cmd>`):\n'
+            '  ' + ', '.join(_LAB_COMMANDS) + '\n'
+            '  All legacy top-level aliases remain functional for backward compatibility.'
         ),
         epilog=(
-            'Subcommands (run "umig <command> --help"):\n  '
-            + ', '.join(_SUBCOMMANDS)
-            + '\nPrefer "umig migrate --help" or compiler-backed routes (e.g. "umig java-csharp --help",\n'
-            '  "umig c-rust --help", "umig c-cpp --help", "umig java-python --help", "umig ts-python --help",\n'
-            '  "umig csharp-java --help", "umig cpp-csharp --help", "umig rust-c --help", "umig rust-cpp --help").\n'
-            'Use "umig polish --help" for test-gated Stage-2 idiomatic cleanup.'
+            'Run "umig <command> --help" or "umig lab --help" for command-specific options.\n'
+            'Frozen / deprecated tiers: "umig universal" (UIR) and --legacy-portable are\n'
+            'retained for compatibility only; prefer Tier 2 compiler-backed routes.'
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

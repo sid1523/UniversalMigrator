@@ -195,6 +195,31 @@ _FALLIBLE_OPS = frozenset(
         "math_factorial",
         "math_perm",
         "math_comb",
+        "re_compile",
+        "re_match",
+        "re_search",
+        "re_fullmatch",
+        "re_findall",
+        "re_sub",
+        "re_split",
+        "pattern_match",
+        "pattern_search",
+        "pattern_fullmatch",
+        "pattern_findall",
+        "pattern_sub",
+        "pattern_split",
+        "match_group",
+        "match_group_opt",
+        "match_group_name",
+        "match_group_name_opt",
+        "match_start",
+        "match_end",
+        "match_span",
+        "json_loads_str",
+        "json_loads_list_str",
+        "json_loads_list_int",
+        "json_loads_dict_str",
+        "json_loads_dict_int",
     }
 )
 
@@ -353,6 +378,12 @@ class Rust(Emitter):
             return "bool"
         if t.k == "str":
             return "String"
+        if t.k == "path":
+            return "String"
+        if t.k == "pattern":
+            return "PyPattern"
+        if t.k == "match":
+            return "PyMatch"
         if t.k == "bytes":
             return "PyBytes"
         if t.k == "none":
@@ -464,7 +495,7 @@ class Rust(Emitter):
     def convert(self, e: E, s: T, d: T) -> str:
         if s.k == "none" and d.k == "opt":
             return self.nothing(d)
-        if same(s, d):
+        if same(s, d) or {s.k, d.k} == {"path", "str"}:
             return self.x(e)
         if s.k in ("func", "list", "dict", "set", "deque", "iter", "counter", "vtuple", "none", "cls") and d.k == s.k:
             return self.x(e)
@@ -1054,6 +1085,38 @@ class Rust(Emitter):
         if name == "enum_by_value":
             cls_name = final(e.t).n
             return f"py_enum_by_value({self._ref(a[0])}, |m: &{self.class_name(cls_name)}| m._get_value(), {self._ref(a[1])}, &({bare(self.x(a[2]))}))?"
+
+        # re & json.loads
+        if name == "re_compile":
+            return f"py_re_compile(&({bare(self.x(a[0]))}), {bare(self.x(a[1]))})?"
+        if name in ("re_match", "re_search", "re_fullmatch", "re_findall", "re_split"):
+            if name == "re_split":
+                return f"py_re_split(&({bare(self.x(a[0]))}), &({bare(self.x(a[1]))}), {bare(self.x(a[2]))}, {bare(self.x(a[3]))})?"
+            return f"py_{name}(&({bare(self.x(a[0]))}), &({bare(self.x(a[1]))}), {bare(self.x(a[2]))})?"
+        if name == "re_sub":
+            return f"py_re_sub(&({bare(self.x(a[0]))}), &({bare(self.x(a[1]))}), &({bare(self.x(a[2]))}), {bare(self.x(a[3]))}, {bare(self.x(a[4]))})?"
+        if name in ("pattern_match", "pattern_search", "pattern_fullmatch", "pattern_findall"):
+            m = name.split("_", 1)[1]
+            return f"({self._ref(a[0])}).{m}_str(&({bare(self.x(a[1]))}))?"
+        if name == "pattern_sub":
+            cnt = bare(self.x(a[3])) if len(a) > 3 else "0"
+            return f"({self._ref(a[0])}).sub_str(&({bare(self.x(a[1]))}), &({bare(self.x(a[2]))}), {cnt})?"
+        if name == "pattern_split":
+            ms = bare(self.x(a[2])) if len(a) > 2 else "0"
+            return f"({self._ref(a[0])}).split_str(&({bare(self.x(a[1]))}), {ms})?"
+        if name in ("match_group", "match_group_opt", "match_start", "match_end", "match_span"):
+            m = name.split("_", 1)[1]
+            idx = bare(self.x(a[1])) if len(a) > 1 else "0"
+            return f"({self._ref(a[0])}).{m}({idx})?"
+        if name in ("match_group_name", "match_group_name_opt"):
+            m = name.split("_", 1)[1]
+            return f"({self._ref(a[0])}).{m}(&({bare(self.x(a[1]))}))?"
+        if name in ("match_groups", "match_groupdict"):
+            m = name.split("_", 1)[1]
+            dv = f"&({bare(self.x(a[1]))})" if len(a) > 1 else '""'
+            return f"({self._ref(a[0])}).{m}({dv})"
+        if name in ("json_loads_str", "json_loads_list_str", "json_loads_list_int", "json_loads_dict_str", "json_loads_dict_int"):
+            return f"py_{name}(&({bare(self.x(a[0]))}))?"
 
         # Generic fallback: call py_<name>(args...)[?]
         args = [bare(self.x(x)) for x in a]

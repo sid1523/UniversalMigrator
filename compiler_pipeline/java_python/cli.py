@@ -27,6 +27,7 @@ def main(argv=None) -> int:
     parser.add_argument("--trusted", action="store_true", help="Required when executing JVM and generated Python with --compare")
     parser.add_argument("--no-daemon", action="store_true", help="Spawn a fresh JVM per invocation instead of using the warm worker")
     parser.add_argument("--adapters", type=Path, help="Optional JSON adapter override rule file (stdlib_bridge schema)")
+    parser.add_argument("--adapter-pack", action="append", default=[], dest="adapter_packs", help="Built-in ecosystem adapter pack (e.g. logging, json, http-client, web-api, testing)")
     parser.add_argument("--verify-functions", action="store_true", help="Run formal per-function equivalence verification sidecar")
     parser.add_argument("--sign-cert", action="store_true", help="Emit a signed Ed25519 certificate (certificate.json)")
     parser.add_argument("--cert-key", type=Path, help="Ed25519 private PEM key for --sign-cert (generates keypair in --out if omitted)")
@@ -49,6 +50,7 @@ def main(argv=None) -> int:
             trusted=args.trusted,
             use_daemon=not args.no_daemon,
             adapters=args.adapters,
+            adapter_packs=args.adapter_packs,
         )
         cert_info = maybe_verify_and_sign(
             args.out,

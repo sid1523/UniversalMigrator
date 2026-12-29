@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "universal-migrator"
-version = "0.18.0"
+version = "1.0.0"
 description = "Deterministic multi-language source-to-source migrator and compiler verification lab"
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -45,6 +45,7 @@ packages = [
     "compiler_pipeline.java_python",
     "compiler_pipeline.lir_emit",
     "compiler_pipeline.native",
+    "compiler_pipeline.py_direct",
     "compiler_pipeline.py_target",
     "compiler_pipeline.python_java",
     "compiler_pipeline.routes",
@@ -66,15 +67,16 @@ packages = [
 py-modules = ["migrator"]
 
 [tool.setuptools.package-data]
-adapter_catalogs = ["*.json"]
+adapter_catalogs = ["*.json", "packs/*.json"]
 compiler_pipeline = ["*.java", "*.cs"]
-"compiler_pipeline.java_csharp" = ["*.java", "runtime/*", "conformance/*.java", "junit/**/*.java"]
+"compiler_pipeline.java_csharp" = ["*.java", "runtime/*", "runtime/native_bcl/*.txt", "conformance/*.java", "junit/**/*.java"]
 "compiler_pipeline.java_python" = ["*.java", "runtime/*.py"]
 "compiler_pipeline.ts_python" = ["*.cjs", "runtime/*.py"]
 "compiler_pipeline.csharp_java" = ["*.cs", "runtime/*.java"]
-"compiler_pipeline.rust_c" = ["runtime/*"]
+"compiler_pipeline.rust_c" = ["runtime/*", "rust_ast_tool/Cargo.toml", "rust_ast_tool/src/*.rs"]
 "compiler_pipeline.c_rust" = ["runtime/*"]
 "compiler_pipeline.cpp_csharp" = ["runtime/*"]
+"compiler_pipeline.py_direct" = ["runtime/*"]
 repository_engine = ["*.java"]
 universal_migrator = ["data/*.json"]
 "universal_migrator.uir" = ["*.java"]

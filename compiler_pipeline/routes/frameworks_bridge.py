@@ -603,8 +603,145 @@ def detect_framework_boundaries(
     }
 
 
+_CATEGORY_TO_ADAPTER_PACK: dict[str, str] = {
+    "logging": "logging",
+    "json": "json",
+    "http": "http-client",
+    "web": "web-api",
+    "test": "testing",
+}
+
+
+def recommend_adapter_packs(boundaries: dict[str, object]) -> list[str]:
+    """Return sorted built-in adapter pack names matching detected framework boundaries."""
+    packs: set[str] = set()
+    for item in boundaries.get("detected_frameworks", ()):
+        if isinstance(item, dict):
+            cat = str(item.get("category", "")).lower()
+            pack = _CATEGORY_TO_ADAPTER_PACK.get(cat)
+            if pack:
+                packs.add(pack)
+    return sorted(packs)
+
+
+def emit_framework_bootstrap(
+    boundaries: dict[str, object],
+    target_language: str,
+    out_dir: Path,
+) -> dict[str, object]:
+    """Emit minimal offline-deterministic target framework bootstrap/manifests.
+
+    Supports ``python`` (FastAPI), ``csharp`` (ASP.NET Core), and ``java``
+    (Spring Boot) when web/API framework boundaries are detected.
+    """
+    dst = normalize_language(target_language)
+    out_path = Path(out_dir)
+    summary = boundaries.get("summary") or {}
+    web_frameworks = list(summary.get("web_frameworks") or ()) if isinstance(summary, dict) else []
+    detected = boundaries.get("detected_frameworks") or ()
+    has_web = bool(web_frameworks) or any(
+        isinstance(d, dict) and d.get("category") == "web" for d in detected
+    )
+    if not has_web or dst not in ("python", "csharp", "java"):
+        return {
+            "emitted": False,
+            "target_language": dst,
+            "framework": None,
+            "files": [],
+            "recommended_packs": recommend_adapter_packs(boundaries),
+        }
+
+    out_path.mkdir(parents=True, exist_ok=True)
+    written: list[str] = []
+    if dst == "python":
+        fw = "fastapi"
+        files = {
+            "app.py": (
+                '"""Generated FastAPI strangler boundary bootstrap."""\n'
+                "from __future__ import annotations\n\n"
+                "from fastapi import FastAPI\n\n"
+                'app = FastAPI(title="Migrated Service", version="1.0.0")\n\n\n'
+                '@app.get("/health")\n'
+                "def health() -> dict[str, str]:\n"
+                '    return {"status": "ok"}\n'
+            ),
+            "requirements.txt": "fastapi>=0.110\nuvicorn>=0.29\n",
+        }
+    elif dst == "csharp":
+        fw = "aspnet"
+        files = {
+            "Program.cs": (
+                "// Generated ASP.NET Core strangler boundary bootstrap.\n"
+                "using Microsoft.AspNetCore.Builder;\n"
+                "using Microsoft.AspNetCore.Http;\n\n"
+                "var builder = WebApplication.CreateBuilder(args);\n"
+                "var app = builder.Build();\n"
+                'app.MapGet("/health", () => Results.Ok(new { status = "ok" }));\n'
+                "app.Run();\n"
+            ),
+            "MigratedService.csproj": (
+                '<Project Sdk="Microsoft.NET.Sdk.Web">\n'
+                "  <PropertyGroup>\n"
+                "    <TargetFramework>net8.0</TargetFramework>\n"
+                "    <Nullable>enable</Nullable>\n"
+                "    <ImplicitUsings>enable</ImplicitUsings>\n"
+                "  </PropertyGroup>\n"
+                "</Project>\n"
+            ),
+        }
+    else:
+        fw = "spring"
+        files = {
+            "Application.java": (
+                "// Generated Spring Boot strangler boundary bootstrap.\n"
+                "import org.springframework.boot.SpringApplication;\n"
+                "import org.springframework.boot.autoconfigure.SpringBootApplication;\n"
+                "import org.springframework.web.bind.annotation.GetMapping;\n"
+                "import org.springframework.web.bind.annotation.RestController;\n"
+                "import java.util.Map;\n\n"
+                "@SpringBootApplication\n"
+                "@RestController\n"
+                "public class Application {\n"
+                '    @GetMapping("/health")\n'
+                "    public Map<String, String> health() {\n"
+                '        return Map.of("status", "ok");\n'
+                "    }\n"
+                "    public static void main(String[] args) {\n"
+                "        SpringApplication.run(Application.class, args);\n"
+                "    }\n"
+                "}\n"
+            ),
+            "pom.xml": (
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<project xmlns="http://maven.apache.org/POM/4.0.0">\n'
+                "  <modelVersion>4.0.0</modelVersion>\n"
+                "  <groupId>umig.migrated</groupId>\n"
+                "  <artifactId>migrated-service</artifactId>\n"
+                "  <version>1.0.0</version>\n"
+                "  <properties><java.version>17</java.version></properties>\n"
+                "</project>\n"
+            ),
+        }
+
+    for rel, text in sorted(files.items()):
+        target = out_path / rel
+        target.write_text(text, encoding="utf-8", newline="\n")
+        written.append(rel)
+
+    return {
+        "emitted": True,
+        "target_language": dst,
+        "framework": fw,
+        "out_dir": str(out_path),
+        "files": written,
+        "recommended_packs": recommend_adapter_packs(boundaries),
+    }
+
+
 __all__ = [
     "detect_framework_boundaries",
+    "emit_framework_bootstrap",
     "list_supported_framework_operations",
+    "recommend_adapter_packs",
     "suggest_target_framework",
 ]

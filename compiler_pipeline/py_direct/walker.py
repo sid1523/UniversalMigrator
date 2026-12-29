@@ -24,9 +24,10 @@ def _simple(e: E) -> bool:
 
 
 class Walker(Builder):
-    def __init__(self, tree, target: str, source_name: str = "__main__"):
+    def __init__(self, tree, target: str, source_name: str = "__main__", adapters=None):
         self.nested_functions: dict[str, Function] = {}
         self.lambdas: dict[int, ast.expr] = {}
+        self.adapters = adapters
         super().__init__(tree, target, source_name)
 
     # ---- names ---------------------------------------------------------------------------------------------------
@@ -429,7 +430,13 @@ class Walker(Builder):
                 self.fn.slots.setdefault(st.target.id, t)
         if st.value is None:
             return []
-        return self.store(st.target, self.expr(st.value), st)
+        old_hint = getattr(self, "_json_hint", None)
+        self._json_hint = note
+        try:
+            val = self.expr(st.value)
+        finally:
+            self._json_hint = old_hint
+        return self.store(st.target, val, st)
 
     def s_AugAssign(self, st):  # noqa: N802
         op = type(st.op)
@@ -895,6 +902,8 @@ class Walker(Builder):
     def show(self, e: E, how: str, node) -> E:
         """``str()`` or ``repr()`` of a value; the runtime knows how, except for objects without their own text."""
         self.showable(res(e.t), node)
+        if res(e.t).k == "path":
+            return e if how == "str" else E("rt", STR, [e], how)
         return e if how == "str" and res(e.t).k == "str" else E("rt", STR, [e], how)
 
     def showable(self, t: T, node, depth: int = 0) -> None:
@@ -1084,6 +1093,9 @@ class Walker(Builder):
             return self.arithmetic(op, a, b, node)
         if op == "add" and s.k == t.k == "str":
             return E("join", STR, [*(a.a if a.op == "join" else [a]), b])
+        if op == "truediv" and s.k == "path" and t.k in ("str", "path"):
+            fn = self.function("_py_path_join", self.prelude["_py_path_join"], node)
+            return E("call", T("path"), [E("coerce", STR, [a]), E("coerce", STR, [b])], fn)
         if op == "add" and s.k == t.k and s.k in ("list", "vtuple", "bytes"):
             if s.k != "bytes":
                 self.unify(s, t, node)
@@ -1591,6 +1603,12 @@ class Walker(Builder):
             if node.attr == "__name__":
                 self.no_subclass(self.classes[t.n], node)
             return self.of_class(self.classes[t.n], node)
+        if t.k == "path":
+            if node.attr in ("name", "parent", "suffix", "stem", "parts"):
+                fn = self.function(f"_py_path_{node.attr}", self.prelude[f"_py_path_{node.attr}"], node)
+                ret_t = T("list", STR) if node.attr == "parts" else T("path") if node.attr == "parent" else STR
+                return E("call", ret_t, [E("coerce", STR, [e])], fn)
+            raise Unsupported(node, f"attribute {node.attr} of Path is not supported")
         if t.k != "class":
             raise Unsupported(node, f"attribute {node.attr} of {t!r} is not supported")
         cls = self.classes[t.n]
@@ -1937,7 +1955,7 @@ class Walker(Builder):
                 raise Unsupported(node, f"keyword arguments of {f.attr} are not supported")
         if any(isinstance(a, ast.Starred) for a in node.args):
             raise Unsupported(node, "a * argument is not supported here")
-        if f"_py_{kind}_{f.attr}" in self.prelude and not node.args:
+        if kind != "path" and f"_py_{kind}_{f.attr}" in self.prelude and not node.args:
             fn = self.function(f"_py_{kind}_{f.attr}", self.prelude[f"_py_{kind}_{f.attr}"], node)
             return E("call", fn.ret, self.arguments(fn, node, [obj], [], 0), fn)
         old, self.any_order = self.any_order, any_set or self.any_order
@@ -1983,6 +2001,27 @@ class Walker(Builder):
                 return E("rt", NONE, [obj, it], "counter_update")
             if t.k == "counter" and name == "elements":
                 raise Unsupported(node, "Counter.elements is not supported")
+        if kind == "match" and name == "group":
+            if len(args) > 1:
+                raise Unsupported(node, "Match.group() supports at most one argument")
+            arg = args[0] if args else _const(0)
+            at = res(arg.t)
+            if at.k == "str":
+                return E("rt", STR, [obj, arg], "match_group_name")
+            if at.k in ("int", "bool"):
+                return E("rt", STR, [obj, self.whole(arg, node)], "match_group")
+            raise Unsupported(node, "Match.group() expects an int index or str name")
+        if kind == "path":
+            if name == "as_posix" and not args:
+                return obj
+            if name == "is_absolute" and not args:
+                fn = self.function("_py_path_is_absolute", self.prelude["_py_path_is_absolute"], node)
+                return E("call", BOOL, [E("coerce", STR, [obj])], fn)
+            if name in ("joinpath", "with_name", "with_suffix") and len(args) == 1:
+                pname = "_py_path_join" if name == "joinpath" else f"_py_path_{name}"
+                fn = self.function(pname, self.prelude[pname], node)
+                return E("call", T("path"), [E("coerce", STR, [obj]), self.to(args[0], STR, node)], fn)
+            raise Unsupported(node, f"Path.{name} is not supported")
         table = METHODS.get(kind, {})
         if name not in table:
             raise Unsupported(node, f"{kind}.{name} is not supported")
@@ -2584,8 +2623,18 @@ class Walker(Builder):
             arg = self.to(self.expr(node.args[0]), STR, node)
             fn = self.function("_py_re_escape", self.prelude["_py_re_escape"], node)
             return E("call", STR, [arg], fn)
+        if module == "re" and name in ("compile", "match", "search", "fullmatch", "findall", "sub", "split"):
+            return self._re_call(name, node)
+        if module == "pathlib" and name in ("Path", "PurePosixPath"):
+            if node.keywords or len(node.args) != 1:
+                raise Unsupported(node, "Path() currently supports one string argument")
+            arg = self.to(self.expr(node.args[0]), STR, node)
+            fn = self.function("_py_path_norm", self.prelude["_py_path_norm"], node)
+            return E("call", T("path"), [arg], fn)
         if module == "json" and name == "dumps":
             return self._json_dumps(node)
+        if module == "json" and name == "loads":
+            return self._json_loads(node)
         if module == "base64" and name in ("b64encode", "b64decode", "urlsafe_b64encode", "urlsafe_b64decode"):
             if node.keywords or len(node.args) != 1:
                 raise Unsupported(node, f"this use of base64.{name}() is not supported")
@@ -2598,7 +2647,64 @@ class Walker(Builder):
             return E("call", BYTES, [arg], fn)
         if module == "dataclasses":
             raise Unsupported(node, f"dataclasses.{name} is not supported")
+        if self.adapters is not None:
+            from compiler_pipeline.routes.stdlib_bridge import lookup_stdlib_op
+            hit = lookup_stdlib_op("python", self.target, f"{module}.{name}", adapters=self.adapters)
+            if hit is not None:
+                raise Unsupported(
+                    node,
+                    f"{module}.{name} matched adapter rule ({hit.get('target_template', '')}); "
+                    f"source-level adapter expansion is handled by the route driver",
+                )
         raise Unsupported(node, f"{module}.{name} is not supported")
+
+    def _re_call(self, name: str, node) -> E:
+        kw = {k.arg: k.value for k in node.keywords}
+        if None in kw:
+            raise Unsupported(node, f"**kwargs in re.{name}() is not supported")
+        if name == "compile":
+            pat = self.to(self.expr(node.args[0]), STR, node)
+            fl = self.whole(self.expr(node.args[1] if len(node.args) > 1 else kw["flags"]), node) if (len(node.args) > 1 or "flags" in kw) else _const(0)
+            return E("rt", T("pattern"), [pat, fl], "re_compile")
+        if name in ("match", "search", "fullmatch", "findall"):
+            pat = self.to(self.expr(node.args[0]), STR, node)
+            txt = self.to(self.expr(node.args[1]), STR, node)
+            fl = self.whole(self.expr(node.args[2] if len(node.args) > 2 else kw["flags"]), node) if (len(node.args) > 2 or "flags" in kw) else _const(0)
+            ret = T("list", STR) if name == "findall" else T("opt", T("match"))
+            return E("rt", ret, [pat, txt, fl], f"re_{name}")
+        if name == "sub":
+            pat = self.to(self.expr(node.args[0]), STR, node)
+            rep = self.to(self.expr(node.args[1]), STR, node)
+            txt = self.to(self.expr(node.args[2]), STR, node)
+            cnt = self.whole(self.expr(node.args[3] if len(node.args) > 3 else kw["count"]), node) if (len(node.args) > 3 or "count" in kw) else _const(0)
+            fl = self.whole(self.expr(node.args[4] if len(node.args) > 4 else kw["flags"]), node) if (len(node.args) > 4 or "flags" in kw) else _const(0)
+            return E("rt", STR, [pat, rep, txt, cnt, fl], "re_sub")
+        if name == "split":
+            pat = self.to(self.expr(node.args[0]), STR, node)
+            txt = self.to(self.expr(node.args[1]), STR, node)
+            ms = self.whole(self.expr(node.args[2] if len(node.args) > 2 else kw["maxsplit"]), node) if (len(node.args) > 2 or "maxsplit" in kw) else _const(0)
+            fl = self.whole(self.expr(node.args[3] if len(node.args) > 3 else kw["flags"]), node) if (len(node.args) > 3 or "flags" in kw) else _const(0)
+            return E("rt", T("list", STR), [pat, txt, ms, fl], "re_split")
+        raise Unsupported(node, f"re.{name} is not supported")
+
+    def _json_loads(self, node) -> E:
+        if node.keywords or len(node.args) != 1:
+            raise Unsupported(node, "json.loads() supports a single positional string argument")
+        arg = self.to(self.expr(node.args[0]), STR, node)
+        hint = getattr(self, "_json_hint", None)
+        if hint is not None:
+            ht = res(hint)
+            if ht.k == "str":
+                return E("rt", STR, [arg], "json_loads_str")
+            if ht.k == "list" and res(ht.a[0]).k == "str":
+                return E("rt", T("list", STR), [arg], "json_loads_list_str")
+            if ht.k == "list" and res(ht.a[0]).k == "int":
+                return E("rt", T("list", INT), [arg], "json_loads_list_int")
+            if ht.k == "dict" and res(ht.a[0]).k == "str" and res(ht.a[1]).k == "str":
+                return E("rt", T("dict", STR, STR), [arg], "json_loads_dict_str")
+            if ht.k == "dict" and res(ht.a[0]).k == "str" and res(ht.a[1]).k == "int":
+                return E("rt", T("dict", STR, INT), [arg], "json_loads_dict_int")
+        raise Unsupported(node, "json.loads() requires a type annotation (str, list[str], list[int], dict[str, str], or dict[str, int])")
 
     def _json_dumps(self, node) -> E:
         if node.keywords or len(node.args) != 1:

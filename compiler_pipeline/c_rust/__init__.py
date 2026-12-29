@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from compiler_pipeline.native_tools import msvc_rust_env
 from compiler_pipeline.routes.conformance import find_tool, observe
 from repository_engine.trusted_tools import run
+from universal_migrator.cache import INCREMENTAL_CACHE, hash_source_files
 from universal_migrator.io import json_bytes, write_new_directory
 from universal_migrator.uir.artifacts import check_path
 
@@ -140,6 +141,27 @@ def migrate(
             raise CRustError("install the C parser with python -m pip install '.[c-rust]'") from error
         raise
     try:
+        cache_key: str | None = None
+        if not execute and not analysis and not verify_abi_layout:
+            src_paths = [Path(s) for s in sources]
+            resolved_src = [
+                p for s in src_paths for p in ([s] if s.is_file() else sorted(s.rglob("*.c")) + sorted(s.rglob("*.h")))
+            ]
+            if resolved_src:
+                cache_key = INCREMENTAL_CACHE.key_for(
+                    "c-rust",
+                    f"m={memory}:abi={c_abi}:fe={frontend}:lb={long_bytes}",
+                    {"build": bool(build), "memory": memory, "c_abi": bool(c_abi), "frontend": frontend, "long_bytes": long_bytes},
+                    hash_source_files(resolved_src),
+                )
+                hit = INCREMENTAL_CACHE.get_artifacts(cache_key)
+                if hit is not None:
+                    cached_files, cached_report = hit
+                    artifacts = dict(cached_files)
+                    artifacts["report.json"] = json_bytes(cached_report)
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    write_new_directory(destination, artifacts)
+                    return cached_report
         outputs, report, files, drivers = translate(sources, tests, c_abi=c_abi, frontend=frontend, compile_commands=compile_commands, memory=memory, long_bytes=long_bytes)
         if compare and report["kind"] != "binary" and not drivers:
             raise CRustError("a library needs a C test driver with --tests")
@@ -198,6 +220,9 @@ def migrate(
         artifacts["report.json"] = json_bytes(report)
         destination.parent.mkdir(parents=True, exist_ok=True)
         write_new_directory(destination, artifacts)
+        if cache_key is not None:
+            cached_art = {k: v for k, v in artifacts.items() if k != "report.json"}
+            INCREMENTAL_CACHE.put_artifacts(cache_key, cached_art, report)
         return report
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
         if isinstance(exc, CRustError):

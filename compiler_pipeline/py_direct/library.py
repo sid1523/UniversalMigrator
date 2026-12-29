@@ -48,6 +48,21 @@ METHODS: dict[str, dict[str, tuple[str, str]]] = {
     "float": {"is_integer": ("", "bool")},
     "bytearray": {"append": ("int", "none"), "extend": ("iter[int]", "none"), "clear": ("", "none"), "pop": ("int?", "int"), "reverse": ("", "none")},
     "vtuple": {"index": ("E", "int"), "count": ("E", "int")},
+    "pattern": {
+        "match": ("str", "opt[match]"),
+        "search": ("str", "opt[match]"),
+        "fullmatch": ("str", "opt[match]"),
+        "findall": ("str", "list[str]"),
+        "sub": ("str str int?", "str"),
+        "split": ("str int?", "list[str]"),
+    },
+    "match": {
+        "groups": ("str?", "vtuple[str]"),
+        "groupdict": ("str?", "dict[str,str]"),
+        "start": ("int?", "int"),
+        "end": ("int?", "int"),
+        "span": ("int?", "tuple[int,int]"),
+    },
     "iter": {},
 }
 
@@ -72,6 +87,14 @@ CONSTANTS: dict[str, dict[str, object]] = {
         "hexdigits": "0123456789abcdefABCDEF", "octdigits": "01234567",
         "punctuation": "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", "whitespace": " \t\n\r\x0b\x0c",
     },
+    "re": {
+        "IGNORECASE": 2, "I": 2,
+        "MULTILINE": 8, "M": 8,
+        "DOTALL": 16, "S": 16,
+        "VERBOSE": 64, "X": 64,
+        "ASCII": 256, "A": 256,
+        "NOFLAG": 0,
+    },
 }
 from .re_pathlib_prelude import RE_PATHLIB_PRELUDE
 
@@ -84,6 +107,7 @@ EXCEPTIONS: dict[str, str] = {
     "UnicodeError": "ValueError", "TypeError": "Exception", "AttributeError": "Exception", "RuntimeError": "Exception",
     "NotImplementedError": "RuntimeError", "RecursionError": "RuntimeError", "AssertionError": "Exception",
     "StopIteration": "Exception", "NameError": "Exception", "UnboundLocalError": "NameError", "OSError": "Exception",
+    "SyntaxError": "Exception",
 }
 
 # Library functions written in Python. They go through the same pipeline as the program and only when it uses them.

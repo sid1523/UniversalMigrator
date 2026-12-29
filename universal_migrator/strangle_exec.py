@@ -167,6 +167,9 @@ def _handle_c_rust(ctx: dict) -> dict:
 
 def _handle_java_csharp(ctx: dict) -> dict:
     route = get_route("java", "csharp")
+    extra_kw: dict[str, object] = {}
+    if ctx.get("native_bcl"):
+        extra_kw["native_bcl"] = True
     rep = invoke_route(
         route,
         _step_sources(ctx, "java"),
@@ -175,6 +178,7 @@ def _handle_java_csharp(ctx: dict) -> dict:
         libraries=[p for p in ctx["dep_srcs"] if has_suffix(p, (".java",))],
         resources=_collect_java_resources(ctx["proj_roots"]) or None,
         idiomatic=ctx["idiomatic"],
+        **extra_kw,
     )
     manifest = manifest_from_route_report(ctx["slug"], rep, ctx["step_dir"], toolchains=_java_toolchains())
     return _migrated(ctx, manifest, "compiled", binary=rep["binary"])
@@ -182,7 +186,10 @@ def _handle_java_csharp(ctx: dict) -> dict:
 
 def _handle_java_python(ctx: dict) -> dict:
     libraries = [p for p in ctx["dep_srcs"] if has_suffix(p, (".java",))]
-    rep = invoke_route(get_route("java", "python"), _step_sources(ctx, "java"), ctx["step_dir"], libraries=libraries)
+    extra_kw: dict[str, object] = {}
+    if ctx.get("adapter_packs"):
+        extra_kw["adapter_packs"] = list(ctx["adapter_packs"])
+    rep = invoke_route(get_route("java", "python"), _step_sources(ctx, "java"), ctx["step_dir"], libraries=libraries, **extra_kw)
     manifest = manifest_from_route_report(ctx["slug"], rep, ctx["step_dir"], toolchains=_java_toolchains())
     return _migrated(ctx, manifest, str(rep["status"]))
 
@@ -289,7 +296,10 @@ def _handle_ts_python(ctx: dict) -> dict:
     sources = [p for p in ctx["main_srcs"] if has_suffix(p, SOURCE_SUFFIXES["typescript"] + SOURCE_SUFFIXES["javascript"])]
     if not sources:
         raise ValueError(f"no TypeScript/JavaScript source files found for step {ctx['num']}")
-    rep = invoke_route(get_route("typescript", "python"), sources, ctx["step_dir"])
+    extra_kw: dict[str, object] = {}
+    if ctx.get("adapter_packs"):
+        extra_kw["adapter_packs"] = list(ctx["adapter_packs"])
+    rep = invoke_route(get_route("typescript", "python"), sources, ctx["step_dir"], **extra_kw)
     manifest = manifest_from_route_report(ctx["slug"], rep, ctx["step_dir"], toolchains=_toolchains("node"))
     return _migrated(ctx, manifest, str(rep["status"]))
 
@@ -409,6 +419,8 @@ def execute_strangle_plan(
     dry_run: bool = False,
     c_abi: bool = True,
     idiomatic: bool = False,
+    native_bcl: bool = False,
+    adapter_packs: tuple[str, ...] | list[str] = (),
     trusted: bool = False,
     stop_on_failure: bool = True,
     jobs: int = 1,
@@ -520,6 +532,8 @@ def execute_strangle_plan(
             "dep_srcs": dep_srcs,
             "c_abi": c_abi,
             "idiomatic": idiomatic,
+            "native_bcl": native_bcl,
+            "adapter_packs": list(adapter_packs),
             "trusted": trusted,
         }
         return entry, (num, entry, handler, ctx)
@@ -614,6 +628,25 @@ def execute_strangle_plan(
     else:
         overall = "no_work"
 
+    framework_bootstraps: list[dict] = []
+    if not dry_run:
+        from compiler_pipeline.routes.frameworks_bridge import (
+            detect_framework_boundaries,
+            emit_framework_bootstrap,
+            recommend_adapter_packs,
+        )
+        seen_src_langs = sorted({lang for st in step_results for lang in st.get("source_languages", ())})
+        for slang in seen_src_langs:
+            try:
+                bounds = detect_framework_boundaries(root_path, slang, target_language)
+            except (OSError, ValueError):
+                continue
+            if bounds.get("summary", {}).get("has_framework_boundaries"):
+                boot = emit_framework_bootstrap(bounds, target_language, out_path / "framework_bootstrap")
+                boot["source_language"] = slang
+                boot["recommended_packs"] = recommend_adapter_packs(bounds)
+                framework_bootstraps.append(boot)
+
     doc = {
         "schema": "strangle-execution-v1",
         "root": str(root_path),
@@ -623,6 +656,8 @@ def execute_strangle_plan(
         "status": overall,
         "step_count": len(step_results),
         "steps": step_results,
+        "framework_bootstraps": framework_bootstraps,
+        "adapter_packs": list(adapter_packs),
         "proof": False,
     }
     if not dry_run:
@@ -644,6 +679,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="Plan and resolve component sources without compiling")
     parser.add_argument("--no-c-abi", action="store_true", help="Disable C-ABI staticlib bridge generation for C->Rust")
     parser.add_argument("--idiomatic", action="store_true", help="Apply checked --idiomatic rewrites for Java->C#")
+    parser.add_argument("--native-bcl", action="store_true", help="Opt into safe --native-bcl overrides for Java->C#")
+    parser.add_argument("--adapter-pack", action="append", default=[], dest="adapter_packs", help="Built-in ecosystem adapter pack (e.g. logging, json, http-client, web-api, testing)")
     parser.add_argument("--trusted", action="store_true", help="Allow running trusted test harnesses when enabled")
     parser.add_argument("--jobs", "-j", type=int, default=1, help="Number of parallel workers for independent DAG wave steps")
     parser.add_argument("--json", action="store_true", help="Emit execution report as JSON to stdout")
@@ -657,6 +694,8 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=args.dry_run,
             c_abi=not args.no_c_abi,
             idiomatic=args.idiomatic,
+            native_bcl=args.native_bcl,
+            adapter_packs=args.adapter_packs,
             trusted=args.trusted,
             jobs=args.jobs,
         )

@@ -1,0 +1,30 @@
+//@replace java.lang.Integer#parseInt(java.lang.String,int) uses java.lang.NumberFormatException#<init>(java.lang.String)
+    public static int parseInt(string s, int radix) {
+        if (s == null) throw new NumberFormatException("Cannot parse null string");
+        if (radix < 2 || radix > 36) throw new NumberFormatException("radix " + radix + " out of range");
+        int len = s.Length;
+        if (len == 0) throw new NumberFormatException("For input string: \"\"");
+        bool neg = false;
+        int i = 0;
+        int limit = -2147483647;
+        char first = s[0];
+        if (first < '0') {
+            if (first == '-') { neg = true; limit = int.MinValue; }
+            else if (first != '+') throw new NumberFormatException("For input string: \"" + s + "\"");
+            if (len == 1) throw new NumberFormatException("For input string: \"" + s + "\"");
+            i++;
+        }
+        int multmin = limit / radix;
+        int result = 0;
+        while (i < len) {
+            char c = s[i++];
+            int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'z' ? c - 'a' + 10 : c >= 'A' && c <= 'Z' ? c - 'A' + 10 : -1;
+            if (digit < 0 || digit >= radix || result < multmin) throw new NumberFormatException("For input string: \"" + s + "\"");
+            result *= radix;
+            if (result < limit + digit) throw new NumberFormatException("For input string: \"" + s + "\"");
+            result -= digit;
+        }
+        return neg ? result : -result;
+    }
+//@replace java.lang.Integer#parseInt(java.lang.String) uses java.lang.Integer#parseInt(java.lang.String,int)
+    public static int parseInt(string s) => parseInt(s, 10);

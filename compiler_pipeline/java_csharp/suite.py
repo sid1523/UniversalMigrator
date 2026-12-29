@@ -344,7 +344,7 @@ def _watched(command, directory, stall) -> tuple[int | None, str, str, float]:
     return code, output, errors, longest
 
 
-def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept=(), keep=(), resources=None, directory=None, timeout=1200, stall=180, java_options=(), tfm="auto") -> dict:
+def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept=(), keep=(), resources=None, directory=None, timeout=1200, stall=180, java_options=(), tfm="auto", native_bcl=False, native_bcl_types=None) -> dict:
     """Run JUnit tests on the JVM and, migrated together with the code they test, as C#.
 
     ``resources`` maps names to files for ``getResource``; tests run in ``directory``.
@@ -362,7 +362,7 @@ def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept
         raise JavaCSharpError("no JUnit tests found")
     extra = [*libraries, *tests, *sorted(JUNIT.rglob("*.java")), *runner]
     path = _compile_java(home, destination, [*sources, *extra], classpath, resources, timeout)
-    migration = migrate(sources, destination / "csharp", main="UmigTests", libraries=extra, classpath=classpath, accept=accept, keep=keep, resources=resources, tfm=tfm, timeout=timeout)
+    migration = migrate(sources, destination / "csharp", main="UmigTests", libraries=extra, classpath=classpath, accept=accept, keep=keep, resources=resources, tfm=tfm, native_bcl=native_bcl, native_bcl_types=native_bcl_types, timeout=timeout)
     program = build(migration, tfm=migration.tfm, timeout=timeout)
 
     def results(command, limit, order=()) -> tuple[dict[str, str], float]:

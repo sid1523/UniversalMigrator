@@ -1,0 +1,10 @@
+//@replace java.lang.Double#toString(double)
+    public static string toString(double d) {
+        if (double.IsNaN(d)) return "NaN";
+        if (double.IsPositiveInfinity(d)) return "Infinity";
+        if (double.IsNegativeInfinity(d)) return "-Infinity";
+        if (d == 0.0) return double.IsNegativeInfinity(1.0 / d) ? "-0.0" : "0.0";
+        string s = d.ToString("R", global::System.Globalization.CultureInfo.InvariantCulture);
+        if (s.IndexOf('.') < 0 && s.IndexOf('E') < 0 && s.IndexOf('e') < 0) s += ".0";
+        return s;
+    }

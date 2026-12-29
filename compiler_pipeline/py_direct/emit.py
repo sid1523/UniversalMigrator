@@ -146,7 +146,7 @@ class Emitter:
             return self.nothing(d)
         if e.op == "coerce" and not same(s, d):
             pass
-        if same(s, d) or s.k in ("func", "list", "dict", "set", "deque", "iter", "counter", "vtuple", "none", "cls") and d.k == s.k:
+        if same(s, d) or {s.k, d.k} == {"path", "str"} or s.k in ("func", "list", "dict", "set", "deque", "iter", "counter", "vtuple", "none", "cls") and d.k == s.k:
             return self.x(e)
         if d.k == "opt":
             if s.k == "opt":

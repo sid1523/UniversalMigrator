@@ -23,8 +23,10 @@ from compiler_pipeline.routes.contract import (
     source_files,
 )
 from compiler_pipeline.routes.node_toolchain import find_node_and_typescript, node_worker_request
-from compiler_pipeline.routes.stdlib_bridge import AdapterRuleSet, AdapterValidationError
+from compiler_pipeline.routes.stdlib_bridge import AdapterRuleSet, AdapterValidationError, merge_adapter_rules
+from universal_migrator.cache import INCREMENTAL_CACHE, hash_source_files
 from .cleanup import clean_python_layer2
+from .tests_gate import run_ts_python_tests_gate
 
 HERE = Path(__file__).resolve().parent
 COMPILER_CJS = HERE / "ts_compiler.cjs"
@@ -70,7 +72,22 @@ def _run_node_baseline(
     return subprocess.run([node, str(out_entry)], cwd=js_out, capture_output=True, timeout=timeout, check=False)
 
 
-def _resolve_adapter_set(adapters: AdapterRuleSet | str | Path | None) -> AdapterRuleSet | None:
+def _resolve_adapter_set(
+    adapters: AdapterRuleSet | str | Path | None,
+    adapter_packs: tuple[str, ...] | list[str] = (),
+) -> AdapterRuleSet | None:
+    if adapter_packs:
+        if isinstance(adapters, AdapterRuleSet):
+            base = adapters
+            try:
+                pack_set = merge_adapter_rules(None, list(adapter_packs))
+            except AdapterValidationError as exc:
+                raise RouteError(f"invalid adapter pack: {exc}") from exc
+            return AdapterRuleSet(rules=(*base.rules, *pack_set.rules), metadata_map=dict(pack_set.metadata_map))
+        try:
+            return merge_adapter_rules(adapters, list(adapter_packs))
+        except AdapterValidationError as exc:
+            raise RouteError(f"invalid adapter rules: {exc}") from exc
     if adapters is None:
         return None
     if isinstance(adapters, AdapterRuleSet):
@@ -112,15 +129,17 @@ def migrate(
     clean: bool = False,
     require_smt: bool = False,
     adapters: AdapterRuleSet | str | Path | None = None,
+    adapter_packs: tuple[str, ...] | list[str] = (),
+    tests: tuple[Path | str, ...] | list[Path | str] = (),
 ) -> dict[str, object]:
     """Translate TypeScript/JavaScript sources to Python 3.12+ using ``ts.createProgram``."""
     if isinstance(sources, (str, Path)):
         sources = [sources]
-    if compare and not trusted:
+    if (compare or tests) and not trusted:
         raise RouteError("running Node and generated Python requires --trusted for trusted inputs")
 
     dest = new_destination(destination)
-    adapter_set = _resolve_adapter_set(adapters)
+    adapter_set = _resolve_adapter_set(adapters, adapter_packs)
 
     src_files = source_files(sources, SUFFIXES, skip_dirs=("node_modules",))
     if not src_files:
@@ -128,6 +147,27 @@ def migrate(
     entry_file = Path(entry).resolve() if entry else src_files[0]
     src_lang = "javascript" if entry_file.suffix.lower() in (".js", ".mjs", ".cjs") else "typescript"
     adapter_rules = _serialize_adapter_rules(adapter_set, src_lang)
+
+    cache_key: str | None = None
+    if not compare and not tests:
+        tool_fp = f"{COMPILER_CJS.stat().st_size}:{RUNTIME_PY.stat().st_size}"
+        cache_key = INCREMENTAL_CACHE.key_for(
+            "ts-python",
+            tool_fp,
+            {
+                "entry": entry_file.name,
+                "clean": bool(clean),
+                "require_smt": bool(require_smt),
+                "adapters": adapter_rules,
+                "adapter_packs": list(adapter_packs),
+            },
+            hash_source_files(src_files),
+        )
+        hit = INCREMENTAL_CACHE.get_artifacts(cache_key)
+        if hit is not None:
+            cached_files, cached_report = hit
+            publish_outputs(dest, cached_files, cached_report)
+            return cached_report
 
     node, ts_js = find_node_and_typescript()
     with TemporaryDirectory(prefix="umig-tsp-") as tmp:
@@ -218,11 +258,33 @@ def migrate(
             status = "tested-only"
 
         extra: dict[str, object] = {}
+        if tests:
+            test_files = source_files(tests, SUFFIXES, skip_dirs=("node_modules",))
+            if not test_files:
+                raise RouteError("no JS/TS test files found for --tests")
+            for rel, data in outputs.items():
+                target_path = gen_dir / rel
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                target_path.write_bytes(data)
+            gate_res = run_ts_python_tests_gate(src_files, test_files, gen_dir)
+            extra["tests_gate"] = gate_res
+            for rel_test in gate_res.get("generated_tests", ()):
+                tp = gen_dir / str(rel_test)
+                if tp.is_file():
+                    outputs[str(rel_test)] = tp.read_bytes()
+            if gate_res.get("different"):
+                raise RouteError(
+                    "Node and Python test outcomes differ",
+                    [f"different={gate_res['different']}"],
+                )
+            status = "tested-only"
         if adapter_set is not None:
             extra["adapters"] = adapter_set.metadata(src_lang, "python")
             extra["adapters_applied"] = list(raw.get("adapters_applied", []))
         elif raw.get("adapters_applied"):
             extra["adapters_applied"] = list(raw.get("adapters_applied", []))
+        if adapter_packs:
+            extra["adapter_packs"] = list(adapter_packs)
 
         report = build_report(
             SCHEMA,
@@ -238,4 +300,6 @@ def migrate(
             extra=extra or None,
         )
         publish_outputs(dest, outputs, report)
+        if cache_key is not None:
+            INCREMENTAL_CACHE.put_artifacts(cache_key, outputs, report)
         return report

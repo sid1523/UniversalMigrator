@@ -41,6 +41,7 @@ from compiler_pipeline.routes.roslyn_toolchain import (
     run_managed_cmd,
     write_runtimeconfig,
 )
+from universal_migrator.cache import INCREMENTAL_CACHE, hash_source_files
 from universal_migrator.io import is_linked
 
 HERE = Path(__file__).resolve().parent
@@ -53,6 +54,49 @@ _JVM = list(DEFAULT_JVM_FLAGS)
 _SERVER_JVM = ["-Xss16m", "-Xshare:auto", "-XX:+UseSerialGC"]   # the default collector takes twice the memory and is no faster here
 _CSC_FLAGS = ["-nologo", "-deterministic", "-langversion:latest", "-platform:x64", "-optimize+", "-debug-", "-warn:0", "-nullable:disable"]
 _DOTNET_CSC_FLAGS = ["-nologo", "-deterministic", "-langversion:latest", "-optimize+", "-debug-", "-warn:0", "-nullable:disable"]
+NATIVE_BCL_SAFE_TYPES: tuple[str, ...] = (
+    "java.lang.Math",
+    "java.util.Objects",
+    "java.lang.StringBuilder",
+    "java.util.ArrayList",
+    "java.io.ByteArrayInputStream",
+    "java.io.ByteArrayOutputStream",
+    "java.nio.charset.StandardCharsets",
+    "java.lang.Integer",
+    "java.lang.Double",
+    "java.lang.Float",
+)
+NATIVE_BCL_FORBIDDEN_TYPES: frozenset[str] = frozenset({
+    "java.util.HashMap",
+    "java.util.Locale",
+})
+
+
+def _resolve_native_bcl_files(native_bcl: bool, native_bcl_types: tuple[str, ...] | list[str] | None) -> tuple[list[Path], list[str]]:
+    if not native_bcl and not native_bcl_types:
+        return [], []
+    requested = list(native_bcl_types) if native_bcl_types else list(NATIVE_BCL_SAFE_TYPES)
+    forbidden = [t for t in requested if t in NATIVE_BCL_FORBIDDEN_TYPES]
+    if forbidden:
+        raise JavaCSharpError(
+            "refusing unsafe --native-bcl replacement for types with observable JDK semantics",
+            forbidden,
+        )
+    unknown = [t for t in requested if t not in NATIVE_BCL_SAFE_TYPES]
+    if unknown:
+        raise JavaCSharpError(
+            f"unsupported --native-bcl type(s); allowed: {', '.join(NATIVE_BCL_SAFE_TYPES)}",
+            unknown,
+        )
+    bcl_dir = HERE / "runtime" / "native_bcl"
+    files: list[Path] = []
+    enabled: list[str] = []
+    for type_name in requested:
+        f = bcl_dir / f"{type_name}.txt"
+        if f.is_file():
+            files.append(f)
+            enabled.append(type_name)
+    return files, enabled
 
 
 _PROJECT = """<Project Sdk="Microsoft.NET.Sdk">
@@ -258,20 +302,54 @@ def _compile_java(home, destination, sources, classpath, resources, timeout, *, 
     return path
 
 
-def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep=(), accept=(), resources=None, trace=False, idiomatic=False, idiomatic_bounded=False, tfm="auto", timeout=300, use_daemon=True) -> Migration:
+def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep=(), accept=(), resources=None, trace=False, idiomatic=False, idiomatic_bounded=False, native_bcl=False, native_bcl_types=None, tfm="auto", timeout=300, use_daemon=True) -> Migration:
     """Translate Java ``sources`` and their reachable runtime into C# under ``destination``.
 
     ``accept`` names runtime members (``pkg.Class#member(params)``) whose loss the
     caller agrees to; each becomes a loud trap and is listed in the report.
     ``tfm`` selects the target framework (``auto|net8.0|net10.0|net48``).
+    ``native_bcl`` opts into compact CLR BCL overrides for safe JDK types only
+    (never ``java.util.HashMap`` or ``java.util.Locale``).
     """
     _validate_resources(resources)
+    bcl_files, bcl_enabled = _resolve_native_bcl_files(native_bcl, native_bcl_types)
     effective_tfm = _resolve_project_tfm(tfm)
-    home, tool, jdk = toolchain()
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
+    cache_key: str | None = None
+    if not trace and not os.environ.get("UMIG_TRAIL") and not os.environ.get("UMIG_BLAME") and not resources:
+        cache_key = INCREMENTAL_CACHE.key_for(
+            "java-csharp",
+            f"bcl={','.join(bcl_enabled)}:id={int(bool(idiomatic))}:{int(bool(idiomatic_bounded))}",
+            {
+                "main": main,
+                "classpath": list(map(str, classpath)),
+                "keep": list(keep),
+                "accept": list(accept),
+                "idiomatic": bool(idiomatic),
+                "idiomatic_bounded": bool(idiomatic_bounded),
+                "native_bcl": bcl_enabled,
+                "tfm": effective_tfm,
+            },
+            hash_source_files([Path(p) for p in (*sources, *libraries)]),
+        )
+        hit = INCREMENTAL_CACHE.get_artifacts(cache_key)
+        if hit is not None:
+            cached_files, cached_report = hit
+            for stale in ("src", "lib", "jdk"):
+                shutil.rmtree(destination / stale, ignore_errors=True)
+            for rel, data in cached_files.items():
+                tp = destination / rel
+                tp.parent.mkdir(parents=True, exist_ok=True)
+                tp.write_bytes(data)
+            (destination / "report.json").write_text(json.dumps(cached_report, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+            files = [destination / "JRT.cs"] + [destination / f for f in cached_report["files"]]
+            tables = {f"umig/{Path(rel).name}": destination / rel for rel in cached_files if rel.startswith("jdk/") and Path(rel).suffix in (".gz", ".dat") or rel.endswith("tzmappings")}
+            return Migration(destination, cached_report, files, {}, tables, effective_tfm)
+    home, tool, jdk = toolchain()
     lines = [f"jdk {jdk}", f"out {destination}", "classpath " + os.pathsep.join(map(str, classpath))]
     lines += [f"override {p}" for p in sorted((HERE / "runtime").glob("*.txt"))]
+    lines += [f"override {p}" for p in bcl_files]
     lines += [f"source {Path(p).resolve()}" for p in sources] + [f"library {Path(p).resolve()}" for p in libraries]
     lines += [f"accept {a}" for a in accept] + [f"keep {k}" for k in keep] + ([f"main {main}"] if main else []) + ([f"trace {destination / 'methods.txt'}"] if trace else [])
     if idiomatic or idiomatic_bounded:
@@ -325,6 +403,9 @@ def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep
     report = json.loads(report_path.read_text(encoding="utf-8"))
     if returncode or report["errors"]:
         raise JavaCSharpError("migration rejected", report["errors"])
+    if bcl_enabled:
+        report["native_bcl"] = {"enabled": True, "types": bcl_enabled}
+        report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     shutil.copyfile(HERE / "runtime" / "JRT.cs", destination / "JRT.cs")
     if idiomatic or idiomatic_bounded:
         from .idiomatic import merge_ast_counts, rewrite_files
@@ -351,6 +432,15 @@ def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep
         for name, path in sorted({**embedded, **tables}.items())
     )
     (destination / "Migrated.csproj").write_text(_PROJECT.format(kind="Exe" if main else "Library", tfm=effective_tfm, items=f"  <ItemGroup>\n{items}  </ItemGroup>\n" if items else ""), encoding="utf-8", newline="\n")
+    if cache_key is not None:
+        cached_map: dict[str, bytes] = {"JRT.cs": (destination / "JRT.cs").read_bytes(), "Migrated.csproj": (destination / "Migrated.csproj").read_bytes()}
+        for rel in report["files"]:
+            fp = destination / rel
+            if fp.is_file():
+                cached_map[rel] = fp.read_bytes()
+        for tpath in tables.values():
+            cached_map[tpath.relative_to(destination).as_posix()] = tpath.read_bytes()
+        INCREMENTAL_CACHE.put_artifacts(cache_key, cached_map, report)
     return Migration(destination, report, files, embedded, tables, effective_tfm)
 
 
@@ -422,7 +512,7 @@ def _rows(path: Path) -> dict[str, tuple[int, str, str, list[list[str]]]]:
     return rows
 
 
-def compare(sources, destination, *, main, runs=({},), classpath=(), libraries=(), keep=(), accept=(), resources=None, idiomatic=False, idiomatic_bounded=False, tfm="auto", timeout=300, use_daemon=True) -> dict:
+def compare(sources, destination, *, main, runs=({},), classpath=(), libraries=(), keep=(), accept=(), resources=None, idiomatic=False, idiomatic_bounded=False, native_bcl=False, native_bcl_types=None, tfm="auto", timeout=300, use_daemon=True) -> dict:
     """Run a program on the JVM and as C#, and compare output and every user method call.
 
     ``runs`` holds ``{"args": [...], "stdin": bytes}`` items. Each user method gets the
@@ -432,7 +522,7 @@ def compare(sources, destination, *, main, runs=({},), classpath=(), libraries=(
     """
     home, tool, _ = toolchain()
     destination = Path(destination)
-    migration = migrate(sources, destination, main=main, libraries=libraries, classpath=classpath, keep=keep, accept=accept, resources=resources, trace=True, idiomatic=idiomatic, idiomatic_bounded=idiomatic_bounded, tfm=tfm, timeout=timeout, use_daemon=use_daemon)
+    migration = migrate(sources, destination, main=main, libraries=libraries, classpath=classpath, keep=keep, accept=accept, resources=resources, trace=True, idiomatic=idiomatic, idiomatic_bounded=idiomatic_bounded, native_bcl=native_bcl, native_bcl_types=native_bcl_types, tfm=tfm, timeout=timeout, use_daemon=use_daemon)
     with ThreadPoolExecutor(max_workers=2) as pool:
         build_fut = pool.submit(build, migration, tfm=migration.tfm, timeout=timeout)
         java_fut = pool.submit(_compile_java, home, destination, [*sources, *libraries], classpath, resources, timeout)
