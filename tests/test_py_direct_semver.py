@@ -350,12 +350,12 @@ def test_py_direct_semver_255_cases(target: str) -> None:
             exe = root / ("semver_bin.exe" if sys.platform == "win32" else "semver_bin")
             if target == "rust":
                 build = subprocess.run(
-                    [shutil.which("rustc"), "--edition=2021", "-F", "unsafe-code", "-O", str(out / "src" / "main.rs"), "-o", str(exe)],
+                    [shutil.which("rustc"), "--edition=2021", "-F", "unsafe-code", "-C", "debuginfo=0", str(out / "src" / "main.rs"), "-o", str(exe)],
                     capture_output=True, text=True, encoding="utf-8", env=msvc_rust_env(), timeout=120, check=True,
                 )
             else:
                 build = subprocess.run(
-                    [shutil.which("g++"), "-std=c++17", "-O1", str(out / "src" / "migrated.cpp"), "-o", str(exe)],
+                    [shutil.which("g++"), "-std=c++17", "-O0", str(out / "src" / "migrated.cpp"), "-o", str(exe)],
                     capture_output=True, text=True, encoding="utf-8", timeout=120, check=True,
                 )
             assert build.returncode == 0

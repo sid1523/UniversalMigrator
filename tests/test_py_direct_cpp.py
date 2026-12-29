@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import shutil
 import subprocess
 import sys
@@ -23,38 +24,18 @@ def _translate_cpp(source: str) -> str:
 
 
 def _run_both(source: str) -> tuple[subprocess.CompletedProcess[str], subprocess.CompletedProcess[str]]:
-    py = subprocess.run(
-        [sys.executable, "-X", "utf8", "-c", source],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=15,
-        check=False,
-    )
-    cpp_code = _translate_cpp(source)
-    with tempfile.TemporaryDirectory() as tmp:
-        src_path = Path(tmp) / "prog.cpp"
-        exe_path = Path(tmp) / ("prog.exe" if sys.platform == "win32" else "prog")
-        src_path.write_text(cpp_code, encoding="utf-8")
-        comp = subprocess.run(
-            [GPP, "-std=c++17", "-O1", str(src_path), "-o", str(exe_path)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=60,
-            check=False,
-        )
-        if comp.returncode != 0:
-            raise AssertionError(f"g++ failed (rc={comp.returncode}):\n{comp.stderr}\n")
-        cpp = subprocess.run(
-            [str(exe_path)],
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        py_fut = pool.submit(
+            subprocess.run,
+            [sys.executable, "-X", "utf8", "-c", source],
             capture_output=True,
             text=True,
             encoding="utf-8",
             timeout=15,
             check=False,
         )
-    return py, cpp
+        cpp_fut = pool.submit(_compile_and_run_cpp, source)
+        return py_fut.result(), cpp_fut.result()
 
 
 def _compile_and_run_cpp(source: str) -> subprocess.CompletedProcess[str]:
@@ -64,7 +45,7 @@ def _compile_and_run_cpp(source: str) -> subprocess.CompletedProcess[str]:
         exe_path = Path(tmp) / ("prog.exe" if sys.platform == "win32" else "prog")
         src_path.write_text(cpp_code, encoding="utf-8")
         comp = subprocess.run(
-            [GPP, "-std=c++17", "-O1", str(src_path), "-o", str(exe_path)],
+            [GPP, "-std=c++17", "-O0", str(src_path), "-o", str(exe_path)],
             capture_output=True,
             text=True,
             encoding="utf-8",

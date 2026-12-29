@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 import subprocess
@@ -36,7 +37,7 @@ def _compile_and_run_rust(source: str) -> tuple[str, subprocess.CompletedProcess
         exe_path = Path(tmp) / ("prog.exe" if os.name == "nt" else "prog")
         rs_path.write_text(code, encoding="utf-8")
         comp = subprocess.run(
-            ["rustc", "--edition=2021", "-O", str(rs_path), "-o", str(exe_path)],
+            ["rustc", "--edition=2021", "-C", "debuginfo=0", str(rs_path), "-o", str(exe_path)],
             env=msvc_rust_env(),
             capture_output=True,
             text=True,
@@ -58,15 +59,19 @@ def _compile_and_run_rust(source: str) -> tuple[str, subprocess.CompletedProcess
 
 
 def _run_both(source: str) -> tuple[str, subprocess.CompletedProcess[str], subprocess.CompletedProcess[str]]:
-    py = subprocess.run(
-        [sys.executable, "-X", "utf8", "-c", source],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=20,
-        check=False,
-    )
-    code, rs = _compile_and_run_rust(source)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        py_fut = pool.submit(
+            subprocess.run,
+            [sys.executable, "-X", "utf8", "-c", source],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+            check=False,
+        )
+        rs_fut = pool.submit(_compile_and_run_rust, source)
+        py = py_fut.result()
+        code, rs = rs_fut.result()
     return code, py, rs
 
 

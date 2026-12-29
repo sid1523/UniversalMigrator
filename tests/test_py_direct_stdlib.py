@@ -1,6 +1,7 @@
 """Phase 7.4 tests: py_direct stdlib coverage across JavaScript, Rust 2021, and C++17."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import shutil
 import subprocess
 import sys
@@ -29,7 +30,7 @@ def _run_target(source: str, target: str) -> subprocess.CompletedProcess[str]:
             exe = d / ("prog.exe" if sys.platform == "win32" else "prog")
             src.write_text(code, encoding="utf-8")
             build = subprocess.run(
-                [RUSTC, "--edition=2021", "-O", str(src), "-o", str(exe)],
+                [RUSTC, "--edition=2021", "-C", "debuginfo=0", str(src), "-o", str(exe)],
                 capture_output=True, text=True, encoding="utf-8", timeout=60, env=msvc_rust_env(), check=False,
             )
             if build.returncode != 0:
@@ -40,7 +41,7 @@ def _run_target(source: str, target: str) -> subprocess.CompletedProcess[str]:
             exe = d / ("prog.exe" if sys.platform == "win32" else "prog")
             src.write_text(code, encoding="utf-8")
             build = subprocess.run(
-                [GPP, "-std=c++17", "-O1", str(src), "-o", str(exe)],
+                [GPP, "-std=c++17", "-O0", str(src), "-o", str(exe)],
                 capture_output=True, text=True, encoding="utf-8", timeout=60, check=False,
             )
             if build.returncode != 0:
@@ -62,18 +63,29 @@ def _enabled_targets() -> tuple[str, ...]:
 
 class TestPyDirectStdlib(unittest.TestCase):
     def assertAllTargetsMatch(self, source: str) -> None:  # noqa: N802
-        py = subprocess.run([sys.executable, "-X", "utf8", "-c", source], capture_output=True, text=True, encoding="utf-8", timeout=15, check=False)
-        self.assertEqual(py.returncode, 0, f"CPython failed:\n{py.stderr}")
         targets = _enabled_targets()
         self.assertTrue(targets, "at least one target runtime is required")
-        for target in targets:
-            with self.subTest(target=target):
-                got = _run_target(source, target)
-                self.assertEqual(
-                    (got.returncode, got.stdout, got.stderr),
-                    (py.returncode, py.stdout, py.stderr),
-                    f"target={target} mismatch\nCPython: {py.stdout!r}\n{target}: rc={got.returncode} out={got.stdout!r} err={got.stderr!r}",
-                )
+        with ThreadPoolExecutor(max_workers=len(targets) + 1) as pool:
+            py_fut = pool.submit(
+                subprocess.run,
+                [sys.executable, "-X", "utf8", "-c", source],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=15,
+                check=False,
+            )
+            tgt_futs = {t: pool.submit(_run_target, source, t) for t in targets}
+            py = py_fut.result()
+            self.assertEqual(py.returncode, 0, f"CPython failed:\n{py.stderr}")
+            for target in targets:
+                got = tgt_futs[target].result()
+                with self.subTest(target=target):
+                    self.assertEqual(
+                        (got.returncode, got.stdout, got.stderr),
+                        (py.returncode, py.stdout, py.stderr),
+                        f"target={target} mismatch\nCPython: {py.stdout!r}\n{target}: rc={got.returncode} out={got.stdout!r} err={got.stderr!r}",
+                    )
 
     def test_targets_registered(self) -> None:
         for t in ("javascript", "typescript", "rust", "cpp"):

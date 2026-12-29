@@ -6,8 +6,10 @@ Conforms to ``compiler_pipeline.routes.contract`` (schema ``py-target-v1``,
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
 import os
+import sys
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -20,6 +22,7 @@ from compiler_pipeline.routes.contract import (
     publish_outputs,
     sha256_bytes,
 )
+from compiler_pipeline.routes.node_toolchain import find_typescript
 from compiler_pipeline.routes.stdlib_bridge import AdapterRuleSet, merge_adapter_rules
 from repository_engine.trusted_tools import run
 
@@ -61,15 +64,25 @@ def _build_output(out_dir: Path, target: str, *, library: bool) -> tuple[str | N
             raise RouteError("missing Node.js runtime (node)")
         return "node", out_dir / "migrated.mjs"
     if target == "typescript":
-        tsc = find_tool("tsc")
         node = find_tool("node")
         if node is None:
             raise RouteError("missing Node.js runtime (node)")
-        if tsc is not None:
+        tsc_cmd: list[str] | None = None
+        try:
+            tsc_js = find_typescript().with_name("tsc.js")
+            if tsc_js.is_file():
+                tsc_cmd = [node, str(tsc_js)]
+        except ValueError:
+            pass
+        if tsc_cmd is None:
+            tsc = find_tool("tsc")
+            if tsc is not None:
+                tsc_cmd = [tsc]
+        if tsc_cmd is not None:
             empty_types = out_dir / "_empty_types"
             empty_types.mkdir(exist_ok=True)
             res = run(
-                [tsc, "--skipLibCheck", "--typeRoots", str(empty_types),
+                [*tsc_cmd, "--skipLibCheck", "--typeRoots", str(empty_types),
                  "--target", "ES2022", "--module", "ES2022", "--outDir", str(out_dir / "_js"),
                  str(out_dir / "migrated.ts")],
                 cwd=out_dir,
@@ -214,13 +227,21 @@ def migrate(
         compiler_used: str | None = None
         artifact: Path | None = None
         status = "generated"
-        if build:
+        comparison: dict[str, object] | None = None
+        if build and compare:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                build_fut = pool.submit(_build_output, stage, target, library=library)
+                base_fut = pool.submit(observe, [sys.executable, "-X", "utf8", str(entry)], entry.parent)
+                compiler_used, artifact = build_fut.result()
+                base_rc, base_out, _ = base_fut.result()
+            status = "compiled"
+        elif build:
             compiler_used, artifact = _build_output(stage, target, library=library)
             status = "compiled"
 
-        comparison: dict[str, object] | None = None
         if compare:
-            base_rc, base_out, _ = observe(["python", "-X", "utf8", str(entry)], cwd=entry.parent)
+            if not build:
+                base_rc, base_out, _ = observe([sys.executable, "-X", "utf8", str(entry)], cwd=entry.parent)
             if target in ("javascript", "typescript"):
                 node = find_tool("node")
                 assert node is not None and artifact is not None

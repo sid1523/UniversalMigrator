@@ -21,14 +21,15 @@ from __future__ import annotations
 
 import argparse
 import ast
-from collections.abc import Callable, Sequence
-from contextvars import ContextVar
-from dataclasses import dataclass
 import json
 import os
-from pathlib import Path
 import shutil
 import sys
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
+from dataclasses import dataclass
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from compiler_pipeline.native_tools import msvc_rust_env
@@ -39,7 +40,12 @@ from compiler_pipeline.routes.contract import (
     publish_outputs,
     sha256_bytes,
 )
-from compiler_pipeline.routes.javac_toolchain import JAVAC_JVM_FLAGS, find_jdk17, java_binary, javac_binary
+from compiler_pipeline.routes.javac_toolchain import (
+    JAVAC_JVM_FLAGS,
+    find_jdk17,
+    java_binary,
+    javac_binary,
+)
 from compiler_pipeline.routes.node_toolchain import find_node, find_typescript
 from compiler_pipeline.routes.roslyn_toolchain import (
     dotnet_reference_dlls,
@@ -48,10 +54,17 @@ from compiler_pipeline.routes.roslyn_toolchain import (
     run_managed_cmd,
     write_runtimeconfig,
 )
-from compiler_pipeline.routes.stdlib_bridge import AdapterRuleSet, AdapterValidationError
+from compiler_pipeline.routes.stdlib_bridge import (
+    AdapterRuleSet,
+    AdapterValidationError,
+)
 from repository_engine.trusted_tools import run
 from universal_migrator.uir.check import check_target
-from universal_migrator.uir.pipeline import OUT_FILE_BY_LANG, migrate_files, migrate_source
+from universal_migrator.uir.pipeline import (
+    OUT_FILE_BY_LANG,
+    migrate_files,
+    migrate_source,
+)
 
 _CMAKE_C = """cmake_minimum_required(VERSION 3.16)
 project(umig_migrated LANGUAGES C)
@@ -242,7 +255,7 @@ def check_rust(files: list[Path]) -> tuple[bool, str]:
 
 def run_rust_source(files: list[Path], work: Path) -> list[str]:
     exe = work / ("original.exe" if os.name == "nt" else "original")
-    proc = run([_tool("rustc"), "--edition=2021", "-C", "overflow-checks=yes", "--crate-name=source", str(files[0]),
+    proc = run([_tool("rustc"), "--edition=2021", "-C", "overflow-checks=yes", "-C", "debuginfo=0", "--crate-name=source", str(files[0]),
                 "-o", str(exe)], cwd=work, env=msvc_rust_env(), timeout=120)
     if proc.returncode:
         raise RouteError("original program does not build", [_decode(proc)])
@@ -293,7 +306,7 @@ def build_target(work: Path, target: str, main_rel: str, *, library: bool) -> tu
                 raise RouteError("rustc failed", [(res.stderr or res.stdout).decode(errors="replace")[:4000]])
             return "rustc", None
         exe = work / ("migrated.exe" if os.name == "nt" else "migrated")
-        res = run([rustc, "--edition=2021", str(src), "-o", str(exe)], cwd=work, env=msvc_rust_env(), timeout=120)
+        res = run([rustc, "--edition=2021", "-C", "debuginfo=0", str(src), "-o", str(exe)], cwd=work, env=msvc_rust_env(), timeout=120)
         if res.returncode:
             raise RouteError("rustc failed", [(res.stderr or res.stdout).decode(errors="replace")[:4000]])
         return "rustc", [str(exe)]
@@ -402,12 +415,17 @@ def lower_with_engine(route: EngineRoute, files: list[Path], target: str, librar
                              exports=exports or None)[1]
 
 
-def _compare(route: EngineRoute, files: list[Path], runner: list[str], compiler: str, target: str, work: Path) -> dict[str, object]:
+def _compare(route: EngineRoute, files: list[Path], runner: list[str], compiler: str, target: str, work: Path, *, source_cmd: list[str] | None = None) -> dict[str, object]:
     original, migrated, build = work / "cmp-source", work / "cmp-target", work / "build-source"
     for directory in (original, migrated, build):
-        directory.mkdir()
-    want = observe(route.run_source(files, build), original)
-    got = observe(runner, migrated)
+        directory.mkdir(exist_ok=True)
+    if source_cmd is None:
+        source_cmd = route.run_source(files, build)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        want_fut = pool.submit(observe, source_cmd, original)
+        got_fut = pool.submit(observe, runner, migrated)
+        want = want_fut.result()
+        got = got_fut.result()
     names = ("exit", "stdout", "stderr") if route.compare_stderr else ("exit", "stdout")
     diffs = [f"{name}: {route.source}={show(a)} {target}={show(b)}" for name, a, b in zip(names, want, got) if a != b]
     if diffs:
@@ -480,13 +498,22 @@ def migrate(
                 path = work / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content, encoding="utf-8")
-            compiler, runner = build_target(work, target, main_rel, library=library)
-            status = "compiled"
             if compare:
+                build_src = work / "build-source"
+                build_src.mkdir()
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    target_fut = pool.submit(build_target, work, target, main_rel, library=library)
+                    source_fut = pool.submit(route.run_source, files, build_src)
+                    compiler, runner = target_fut.result()
+                    source_cmd = source_fut.result()
+                status = "compiled"
                 if runner is None:
                     raise RouteError(f"cannot run the {target} output on this machine")
-                comparison = _compare(route, files, runner, compiler, target, work)
+                comparison = _compare(route, files, runner, compiler, target, work, source_cmd=source_cmd)
                 status = "tested-only"
+            else:
+                compiler, runner = build_target(work, target, main_rel, library=library)
+                status = "compiled"
     result = report(
         status, files=sorted(outputs), comparison=comparison,
         counts={"source_files": len(files), "target_lines": len(code.splitlines()),
