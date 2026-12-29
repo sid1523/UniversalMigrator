@@ -31,6 +31,7 @@ from compiler_pipeline.routes.javac_toolchain import (
 from compiler_pipeline.routes.stdlib_bridge import AdapterRuleSet, AdapterValidationError
 
 from .cleanup import cleanup_python, referenced_runtime_names, treeshake_runtime
+from .tests_gate import generate_pytest_files, run_and_compare_tests, summarize_unexecuted_tests
 
 HERE = Path(__file__).resolve().parent
 RUNTIME_PY = HERE / "runtime" / "java_rt.py"
@@ -146,6 +147,7 @@ def migrate(
     libraries=(),
     classpath=(),
     compare_runs=(),
+    tests=(),
     trusted: bool = False,
     timeout: int = 180,
     use_daemon: bool = True,
@@ -155,6 +157,10 @@ def migrate(
     """Translate Java sources to Python 3.12+ using ``javac 17``'s attributed AST."""
     if isinstance(sources, (str, Path)):
         sources = [sources]
+    if isinstance(tests, (str, Path)):
+        test_inputs = (tests,)
+    else:
+        test_inputs = tuple(tests or ())
     if compare_runs and not trusted:
         raise RouteError("running JVM and generated Python requires --trusted for trusted inputs")
     if compare_runs and not main:
@@ -187,6 +193,7 @@ def migrate(
             lines.append(f"classpath {cp_str}")
         if compare_runs and use_daemon:
             lines.append(f"emitClasses {classes_dir}")
+        adapters_jsonl: Path | None = None
         if adapter_set is not None:
             adapters_jsonl = work / "adapters.jsonl"
             _write_adapter_directives(adapter_set, adapters_jsonl)
@@ -223,20 +230,42 @@ def migrate(
             )
         raw, files = read_translation(gen_dir, proc, route="java-python", tool="JavaPythonTranslator")
         rt_source = RUNTIME_PY.read_text(encoding="utf-8")
+        used_rt_names: set[str] = set()
         if clean:
-            cleaned_files: dict[str, bytes] = {}
-            used_rt_names: set[str] = set()
+            prod_files: dict[str, bytes] = {}
             for rel, data in sorted(files.items()):
                 if rel.endswith(".py"):
                     cleaned_src, _ = cleanup_python(data.decode("utf-8"))
                     used_rt_names.update(referenced_runtime_names(cleaned_src))
-                    cleaned_files[rel] = cleaned_src.encode("utf-8")
+                    prod_files[rel] = cleaned_src.encode("utf-8")
                 else:
-                    cleaned_files[rel] = data
-            rt_out = treeshake_runtime(rt_source, used_rt_names).encode("utf-8")
-            outputs = {"java_rt.py": rt_out, **cleaned_files}
+                    prod_files[rel] = data
         else:
-            outputs = {"java_rt.py": rt_source.encode("utf-8"), **files}
+            prod_files = dict(files)
+
+        test_outputs: dict[str, bytes] = {}
+        parsed_tests = []
+        canonical_id_map: dict[str, list[str]] = {}
+        if test_inputs:
+            test_outputs, parsed_tests, canonical_id_map, test_rt_names = generate_pytest_files(
+                jdk_home,
+                jar,
+                src_files,
+                lib_files,
+                test_inputs,
+                prod_files["migrated.py"].decode("utf-8"),
+                list(classpath),
+                adapters_jsonl,
+                use_daemon=use_daemon,
+                timeout=timeout,
+            )
+            used_rt_names.update(test_rt_names)
+
+        if clean:
+            rt_out = treeshake_runtime(rt_source, used_rt_names).encode("utf-8")
+            outputs = {"java_rt.py": rt_out, **prod_files, **test_outputs}
+        else:
+            outputs = {"java_rt.py": rt_source.encode("utf-8"), **prod_files, **test_outputs}
 
         # Bytecode compile check for all emitted Python files.
         for rel, data in outputs.items():
@@ -245,11 +274,13 @@ def migrate(
 
         status = "compiled"
         comparison = None
-        if compare_runs:
+        tests_gate = None
+        if compare_runs or (test_inputs and trusted):
             for rel, data in outputs.items():
                 target = gen_dir / rel
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
+        if compare_runs:
             if raw.get("classes_emitted") and classes_dir.is_dir() and any(classes_dir.rglob("*.class")):
                 classes = classes_dir
             else:
@@ -279,6 +310,24 @@ def migrate(
             )
             status = "tested-only"
 
+        if test_inputs:
+            test_rel_files = sorted(test_outputs.keys())
+            if trusted:
+                tests_gate = run_and_compare_tests(
+                    jdk_home,
+                    src_files,
+                    lib_files,
+                    parsed_tests,
+                    list(classpath),
+                    gen_dir,
+                    canonical_id_map,
+                    test_rel_files,
+                    timeout=timeout,
+                )
+                status = "tested-only"
+            else:
+                tests_gate = summarize_unexecuted_tests(parsed_tests, test_rel_files)
+
         report = build_report(
             SCHEMA,
             status=status,
@@ -291,6 +340,8 @@ def migrate(
             counts=raw.get("counts", {}),
             comparison=comparison,
         )
+        if tests_gate is not None:
+            report["tests_gate"] = tests_gate
         if adapter_set is not None:
             report["adapters"] = {
                 **adapter_set.metadata("java", "python"),

@@ -22,6 +22,7 @@ def main(argv=None) -> int:
     parser.add_argument("--library", action="append", default=[], type=Path, help="Additional Java library sources")
     parser.add_argument("--classpath", action="append", default=[], help="Compile classpath JAR/dir")
     parser.add_argument("--compare", action="append", metavar="ARGS", help="Compare JVM vs Python output (space-separated args)")
+    parser.add_argument("--tests", action="append", default=[], type=Path, help="JUnit 5 test files or directories to translate to pytest (and cross-check on JVM with --trusted)")
     parser.add_argument("--stdin", type=Path, help="Standard input file for --compare runs")
     parser.add_argument("--trusted", action="store_true", help="Required when executing JVM and generated Python with --compare")
     parser.add_argument("--no-daemon", action="store_true", help="Spawn a fresh JVM per invocation instead of using the warm worker")
@@ -44,6 +45,7 @@ def main(argv=None) -> int:
             libraries=args.library,
             classpath=args.classpath,
             compare_runs=compare_runs,
+            tests=args.tests,
             trusted=args.trusted,
             use_daemon=not args.no_daemon,
             adapters=args.adapters,
@@ -61,6 +63,9 @@ def main(argv=None) -> int:
         print(f"java-python ({report['status']}): {len(report['files'])} files -> {args.out}")
         if report["traps"]:
             print(f"  traps: {len(report['traps'])}")
+        if "tests_gate" in report:
+            tg = report["tests_gate"]
+            print(f"  tests-gate: {tg['passed']}/{tg['total']} passed, {tg['skipped']} skipped, {tg['failed']} failed (jvm_matched={tg['jvm_matched']})")
         if "verify_functions" in cert_info:
             vf = cert_info["verify_functions"]
             print(f"  verify-functions: proved={vf['proved']} unverified={vf['unverified']} mismatch={vf['mismatch']}")
