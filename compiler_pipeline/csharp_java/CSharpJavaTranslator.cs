@@ -1156,11 +1156,12 @@ static class CSharpJavaTranslator
         }
         if (asg.Left is ElementAccessExpressionSyntax ea)
         {
-            var ty = _model.GetTypeInfo(ea.Expression).Type;
-            if (ty != null && ty.ToDisplayString().StartsWith("System.Collections.Generic.Dictionary<"))
-                return EmitExpr(ea.Expression) + ".put(" + EmitExpr(ea.ArgumentList.Arguments[0].Expression) + ", " + rhs + ")";
-            if (ty != null && ty.ToDisplayString().StartsWith("System.Collections.Generic.List<"))
-                return EmitExpr(ea.Expression) + ".set(" + EmitExpr(ea.ArgumentList.Arguments[0].Expression) + ", " + rhs + ")";
+            var ty = _model.GetTypeInfo(ea.Expression).Type as INamedTypeSymbol;
+            var full = ty?.ConstructedFrom.ToDisplayString() ?? "";
+            if (full == "System.Collections.Generic.Dictionary<TKey, TValue>" || full == "System.Collections.Generic.SortedDictionary<TKey, TValue>")
+                return EmitExpr(ea.Expression) + ".put(" + EmitExprForType(ea.ArgumentList.Arguments[0].Expression, ty.TypeArguments[0]) + ", " + EmitExprForType(asg.Right, ty.TypeArguments[1]) + ")";
+            if (full == "System.Collections.Generic.List<T>" || full == "System.Collections.Generic.IList<T>")
+                return EmitExpr(ea.Expression) + ".set(" + EmitExpr(ea.ArgumentList.Arguments[0].Expression) + ", " + EmitExprForType(asg.Right, ty.TypeArguments[0]) + ")";
         }
         var lhsTy = _model.GetTypeInfo(asg.Left).Type;
         if (lhsTy != null && _structs.Contains(lhsTy) &&
@@ -1480,29 +1481,37 @@ static class CSharpJavaTranslator
         }
         if (owner.StartsWith("System.Collections.Generic.SortedDictionary<"))
         {
-            if (mn == "Add") return "CsRuntime.dictAdd(" + recvExpr + ", " + args[0] + ", " + args[1] + ")";
-            if (mn == "ContainsKey") return recvExpr + ".containsKey(" + args[0] + ")";
-            if (mn == "Remove") return recvExpr + ".remove(" + args[0] + ")";
+            var keyTy = sym.ContainingType.TypeArguments.Length > 0 ? sym.ContainingType.TypeArguments[0] : null;
+            var valTy = sym.ContainingType.TypeArguments.Length > 1 ? sym.ContainingType.TypeArguments[1] : null;
+            var argExprs = inv.ArgumentList.Arguments;
+            if (mn == "Add") return "CsRuntime.dictAdd(" + recvExpr + ", " + EmitExprForType(argExprs[0].Expression, keyTy) + ", " + EmitExprForType(argExprs[1].Expression, valTy) + ")";
+            if (mn == "ContainsKey") return recvExpr + ".containsKey(" + EmitExprForType(argExprs[0].Expression, keyTy) + ")";
+            if (mn == "Remove") return recvExpr + ".remove(" + EmitExprForType(argExprs[0].Expression, keyTy) + ")";
         }
-        if (owner.StartsWith("System.Collections.Generic.List<"))
+        if (owner.StartsWith("System.Collections.Generic.List<") || owner.StartsWith("System.Collections.Generic.IList<"))
         {
-            if (mn == "Add") return recvExpr + ".add(" + args[0] + ")";
+            var elemTy = sym.ContainingType.TypeArguments.Length > 0 ? sym.ContainingType.TypeArguments[0] : null;
+            var argExprs = inv.ArgumentList.Arguments;
+            if (mn == "Add") return recvExpr + ".add(" + EmitExprForType(argExprs[0].Expression, elemTy) + ")";
             if (mn == "AddRange") return "CsRuntime.listAddRange(" + recvExpr + ", " + args[0] + ")";
-            if (mn == "Insert") return recvExpr + ".add(" + args[0] + ", " + args[1] + ")";
-            if (mn == "IndexOf") return recvExpr + ".indexOf(" + args[0] + ")";
-            if (mn == "Remove") return recvExpr + ".remove(" + args[0] + ")";
+            if (mn == "Insert") return recvExpr + ".add(" + args[0] + ", " + EmitExprForType(argExprs[1].Expression, elemTy) + ")";
+            if (mn == "IndexOf") return recvExpr + ".indexOf(" + EmitExprForType(argExprs[0].Expression, elemTy) + ")";
+            if (mn == "Remove") return recvExpr + ".remove((Object)(" + EmitExprForType(argExprs[0].Expression, elemTy) + "))";
             if (mn == "RemoveAt") return "CsRuntime.listRemoveAt(" + recvExpr + ", " + args[0] + ")";
-            if (mn == "Contains") return recvExpr + ".contains(" + args[0] + ")";
+            if (mn == "Contains") return recvExpr + ".contains(" + EmitExprForType(argExprs[0].Expression, elemTy) + ")";
             if (mn == "Clear") return recvExpr + ".clear()";
             if (mn == "Sort") return "Collections.sort(" + recvExpr + ")";
             if (mn == "Reverse") return "Collections.reverse(" + recvExpr + ")";
         }
         if (owner.StartsWith("System.Collections.Generic.Dictionary<"))
         {
-            if (mn == "Add") return "CsRuntime.dictAdd(" + recvExpr + ", " + args[0] + ", " + args[1] + ")";
-            if (mn == "TryGetValue") return "CsRuntime.dictTryGetValue(" + recvExpr + ", " + args[0] + ", " + args[1] + ")";
-            if (mn == "ContainsKey") return recvExpr + ".containsKey(" + args[0] + ")";
-            if (mn == "Remove") return recvExpr + ".remove(" + args[0] + ")";
+            var keyTy = sym.ContainingType.TypeArguments.Length > 0 ? sym.ContainingType.TypeArguments[0] : null;
+            var valTy = sym.ContainingType.TypeArguments.Length > 1 ? sym.ContainingType.TypeArguments[1] : null;
+            var argExprs = inv.ArgumentList.Arguments;
+            if (mn == "Add") return "CsRuntime.dictAdd(" + recvExpr + ", " + EmitExprForType(argExprs[0].Expression, keyTy) + ", " + EmitExprForType(argExprs[1].Expression, valTy) + ")";
+            if (mn == "TryGetValue") return "CsRuntime.dictTryGetValue(" + recvExpr + ", " + EmitExprForType(argExprs[0].Expression, keyTy) + ", " + args[1] + ")";
+            if (mn == "ContainsKey") return recvExpr + ".containsKey(" + EmitExprForType(argExprs[0].Expression, keyTy) + ")";
+            if (mn == "Remove") return recvExpr + ".remove(" + EmitExprForType(argExprs[0].Expression, keyTy) + ")";
             if (mn == "Clear") return recvExpr + ".clear()";
         }
         if (owner.StartsWith("System.Collections.Generic.HashSet<"))
@@ -1537,20 +1546,72 @@ static class CSharpJavaTranslator
         return "CsRuntime.trap(" + Json(trapKey) + ")";
     }
 
+    static bool IsNumericSpecial(SpecialType st)
+    {
+        switch (st)
+        {
+            case SpecialType.System_SByte:
+            case SpecialType.System_Byte:
+            case SpecialType.System_Int16:
+            case SpecialType.System_UInt16:
+            case SpecialType.System_Char:
+            case SpecialType.System_Int32:
+            case SpecialType.System_UInt32:
+            case SpecialType.System_Int64:
+            case SpecialType.System_UInt64:
+            case SpecialType.System_Single:
+            case SpecialType.System_Double:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    static string EmitExprForType(ExpressionSyntax expr, ITypeSymbol targetType)
+    {
+        var emitted = EmitExpr(expr);
+        if (targetType == null) return emitted;
+        var srcType = _model.GetTypeInfo(expr).Type;
+        if (srcType == null || SymbolEqualityComparer.Default.Equals(srcType, targetType)) return emitted;
+        if (expr is LiteralExpressionSyntax lit && lit.IsKind(SyntaxKind.NullLiteralExpression)) return emitted;
+        if (targetType is INamedTypeSymbol tnt && tnt.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
+            targetType = tnt.TypeArguments[0];
+        if (srcType is INamedTypeSymbol snt && snt.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
+            srcType = snt.TypeArguments[0];
+        if (srcType.SpecialType == targetType.SpecialType) return emitted;
+        // Java never widens and boxes in one step (e.g. int -> long -> Long).
+        if (IsNumericSpecial(srcType.SpecialType) && IsNumericSpecial(targetType.SpecialType))
+        {
+            var jPrim = JavaType(targetType, boxed: false);
+            return "((" + jPrim + ")(" + emitted + "))";
+        }
+        return emitted;
+    }
+
+    static string TypeArgList(INamedTypeSymbol ty)
+        => ty != null && ty.TypeArguments.Length > 0
+            ? "<" + string.Join(", ", ty.TypeArguments.Select(a => JavaType(a, boxed: true))) + ">"
+            : "<>";
+
+    static string CollectionCtor(INamedTypeSymbol ty, string full, string args)
+    {
+        var targs = TypeArgList(ty);
+        if (full == "System.Collections.Generic.List<T>") return "new ArrayList" + targs + "(" + args + ")";
+        if (full == "System.Collections.Generic.Dictionary<TKey, TValue>") return "new LinkedHashMap" + targs + "(" + args + ")";
+        if (full == "System.Collections.Generic.SortedDictionary<TKey, TValue>") return "new TreeMap" + targs + "(" + args + ")";
+        if (full == "System.Collections.Generic.SortedSet<T>") return "new TreeSet" + targs + "(" + args + ")";
+        if (full == "System.Collections.Generic.HashSet<T>") return "new LinkedHashSet" + targs + "(" + args + ")";
+        if (full == "System.Collections.Generic.Queue<T>") return "new ArrayDeque" + targs + "(" + args + ")";
+        if (full == "System.Collections.Generic.Stack<T>") return "new ArrayDeque" + targs + "(" + args + ")";
+        return "new " + JavaType(ty) + "(" + args + ")";
+    }
+
     static string EmitObjectCreation(ObjectCreationExpressionSyntax oc)
     {
         var ty = (_model.GetTypeInfo(oc).Type ?? _model.GetSymbolInfo(oc.Type).Symbol as ITypeSymbol) as INamedTypeSymbol;
         var args = oc.ArgumentList != null ? string.Join(", ", oc.ArgumentList.Arguments.Select(a => EmitExpr(a.Expression))) : "";
         var full = ty?.ConstructedFrom.ToDisplayString() ?? "";
-        string ctor;
-        if (full == "System.Collections.Generic.List<T>") ctor = "new ArrayList<>(" + args + ")";
-        else if (full == "System.Collections.Generic.Dictionary<TKey, TValue>") ctor = "new LinkedHashMap<>(" + args + ")";
-        else if (full == "System.Collections.Generic.SortedDictionary<TKey, TValue>") ctor = "new TreeMap<>(" + args + ")";
-        else if (full == "System.Collections.Generic.SortedSet<T>") ctor = "new TreeSet<>(" + args + ")";
-        else if (full == "System.Collections.Generic.HashSet<T>") ctor = "new LinkedHashSet<>(" + args + ")";
-        else if (full == "System.Collections.Generic.Queue<T>") ctor = "new ArrayDeque<>(" + args + ")";
-        else if (full == "System.Collections.Generic.Stack<T>") ctor = "new ArrayDeque<>(" + args + ")";
-        else ctor = "new " + JavaType(ty) + "(" + args + ")";
+        var ctor = CollectionCtor(ty, full, args);
 
         return ApplyInitializer(ctor, ty, full, oc.Initializer);
     }
@@ -1558,25 +1619,37 @@ static class CSharpJavaTranslator
     static string ApplyInitializer(string ctor, INamedTypeSymbol ty, string full, InitializerExpressionSyntax initializer)
     {
         if (initializer == null || initializer.Expressions.Count == 0) return ctor;
+        var targs = TypeArgList(ty);
         if (full == "System.Collections.Generic.List<T>")
-            return "new ArrayList<>(Arrays.asList(" + string.Join(", ", initializer.Expressions.Select(EmitExpr)) + "))";
-        if (full == "System.Collections.Generic.HashSet<T>")
-            return "new LinkedHashSet<>(Arrays.asList(" + string.Join(", ", initializer.Expressions.Select(EmitExpr)) + "))";
+        {
+            var elemTy = ty != null && ty.TypeArguments.Length > 0 ? ty.TypeArguments[0] : null;
+            var items = string.Join(", ", initializer.Expressions.Select(e => EmitExprForType(e, elemTy)));
+            return "new ArrayList" + targs + "(Arrays.asList(" + items + "))";
+        }
+        if (full == "System.Collections.Generic.HashSet<T>" || full == "System.Collections.Generic.SortedSet<T>")
+        {
+            var elemTy = ty != null && ty.TypeArguments.Length > 0 ? ty.TypeArguments[0] : null;
+            var impl = full.Contains("Sorted") ? "TreeSet" : "LinkedHashSet";
+            var items = string.Join(", ", initializer.Expressions.Select(e => EmitExprForType(e, elemTy)));
+            return "new " + impl + targs + "(Arrays.asList(" + items + "))";
+        }
         if (full == "System.Collections.Generic.Dictionary<TKey, TValue>" || full == "System.Collections.Generic.SortedDictionary<TKey, TValue>")
         {
             var mv = "_m" + (++_tmp);
             var mType = JavaType(ty);
             var impl = full.Contains("Sorted") ? "TreeMap" : "LinkedHashMap";
+            var keyTy = ty != null && ty.TypeArguments.Length > 0 ? ty.TypeArguments[0] : null;
+            var valTy = ty != null && ty.TypeArguments.Length > 1 ? ty.TypeArguments[1] : null;
             var puts = new List<string>();
             foreach (var item in initializer.Expressions)
             {
                 if (item is InitializerExpressionSyntax pair && pair.Expressions.Count == 2)
-                    puts.Add("CsRuntime.dictAdd(" + mv + ", " + EmitExpr(pair.Expressions[0]) + ", " + EmitExpr(pair.Expressions[1]) + ");");
+                    puts.Add("CsRuntime.dictAdd(" + mv + ", " + EmitExprForType(pair.Expressions[0], keyTy) + ", " + EmitExprForType(pair.Expressions[1], valTy) + ");");
                 else if (item is AssignmentExpressionSyntax kv && kv.Left is ImplicitElementAccessSyntax iea && iea.ArgumentList.Arguments.Count == 1)
-                    puts.Add(mv + ".put(" + EmitExpr(iea.ArgumentList.Arguments[0].Expression) + ", " + EmitExpr(kv.Right) + ");");
+                    puts.Add(mv + ".put(" + EmitExprForType(iea.ArgumentList.Arguments[0].Expression, keyTy) + ", " + EmitExprForType(kv.Right, valTy) + ");");
             }
             if (puts.Count > 0)
-                return "((Supplier<" + mType + ">)(() -> { " + mType + " " + mv + " = new " + impl + "<>(); " + string.Join(" ", puts) + " return " + mv + "; })).get()";
+                return "((Supplier<" + mType + ">)(() -> { " + mType + " " + mv + " = new " + impl + targs + "(); " + string.Join(" ", puts) + " return " + mv + "; })).get()";
         }
         if (initializer.IsKind(SyntaxKind.ObjectInitializerExpression) && ty != null)
         {
@@ -1615,7 +1688,7 @@ static class CSharpJavaTranslator
         var ty = _model.GetTypeInfo(ioc).Type as INamedTypeSymbol;
         var args = ioc.ArgumentList != null ? string.Join(", ", ioc.ArgumentList.Arguments.Select(a => EmitExpr(a.Expression))) : "";
         var full = ty?.ConstructedFrom.ToDisplayString() ?? "";
-        var ctor = "new " + JavaType(ty) + "(" + args + ")";
+        var ctor = CollectionCtor(ty, full, args);
         return ApplyInitializer(ctor, ty, full, ioc.Initializer);
     }
 

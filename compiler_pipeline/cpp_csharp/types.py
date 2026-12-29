@@ -14,7 +14,7 @@ INTS = {  # C# name, bits, signed, conversion rank
 }
 FLOATS = {"float": "float", "double": "double"}
 ALIASES = {"size_t": "ullong", "ptrdiff_t": "llong", "int8_t": "schar", "int16_t": "short", "int32_t": "int", "int64_t": "llong", "uint8_t": "uchar",
-           "uint16_t": "ushort", "uint32_t": "uint", "uint64_t": "ullong", "intptr_t": "llong", "uintptr_t": "ullong", "nullptr_t": "null",
+           "uint16_t": "ushort", "uint32_t": "uint", "uint64_t": "ullong", "intptr_t": "llong", "uintptr_t": "ullong", "intmax_t": "llong", "uintmax_t": "ullong", "nullptr_t": "null",
            "size_type": "ullong", "difference_type": "llong", "string_view": "string"}
 SEQUENCES = {"vector", "deque", "array", "carray", "stack", "queue"}
 TREES = {"map", "unordered_map", "set", "unordered_set", "multiset", "multimap"}

@@ -19,7 +19,7 @@ jobs:
       - name: Fetch checksum-pinned inputs
         run: |
           mkdir -p benchmark-cache ci-results
-          docker run --rm -v "$PWD:/engine:ro" -v "$PWD/benchmark-cache:/archives" \
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/engine:ro" -v "$PWD/benchmark-cache:/archives" \
             -e PYTHONPATH=/engine umig-ci python benchmarks/real_codebases/feedback.py \
             /archives /tmp/fetch.json --network --fetch-only --jobs 4
       - name: Recheck under isolation

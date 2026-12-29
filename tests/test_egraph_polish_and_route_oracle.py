@@ -436,6 +436,134 @@ class RouteOracleTests(unittest.TestCase):
             self.assertEqual(ro.run_source("// CRASH_MARKER\n")["status"], "migrator_crash")
             self.assertEqual(ro.run_source("// OK\n")["status"], "matched")
 
+    def test_route_oracle_classification_buckets_and_zero_silent_mismatch(self):
+        import subprocess
+        from compiler_pipeline.routes import route_oracle as ro_mod
+
+        self.assertEqual(
+            set(OUTCOMES),
+            {
+                "matched",
+                "clean_refusal",
+                "trap",
+                "build_error",
+                "wrong_stdout",
+                "wrong_exit_code",
+                "error_text_diff",
+                "harness_error",
+                "silent_mismatch",
+                "migrator_crash",
+            },
+        )
+
+        # Direct observation comparison buckets.
+        self.assertEqual(ro_mod._compare_observations(0, "a\r\n", "", 0, "a\n", "")[0], "matched")
+        self.assertEqual(ro_mod._compare_observations(1, "", "boom", 1, "", "boom")[0], "matched")
+        self.assertEqual(ro_mod._compare_observations(0, "42\n", "", 70, "", "trap")[0], "trap")
+        self.assertEqual(ro_mod._compare_observations(0, "42\n", "", 0, "43\n", "")[0], "wrong_stdout")
+        self.assertEqual(ro_mod._compare_observations(0, "42\n", "", 1, "42\n", "")[0], "wrong_exit_code")
+        self.assertEqual(ro_mod._compare_observations(1, "", "err", 0, "0\n", "")[0], "wrong_exit_code")
+        self.assertEqual(ro_mod._compare_observations(0, "42\n", "w1", 0, "42\n", "w2")[0], "error_text_diff")
+        self.assertEqual(ro_mod._compare_observations(1, "", "e1", 1, "", "e2")[0], "error_text_diff")
+        self.assertEqual(ro_mod._compare_observations(1, "", "e1", 2, "", "e2")[0], "error_text_diff")
+
+        # Exception classification buckets.
+        route = resolve_compiler_route("c-rust")
+        cls = ro_mod._classify_route_exception
+        self.assertEqual(cls(route, FileNotFoundError("javac missing")), "harness_error")
+        self.assertEqual(cls(route, subprocess.TimeoutExpired(["gcc"], 15)), "harness_error")
+        self.assertEqual(cls(route, RouteError("compilation of original java failed")), "harness_error")
+        self.assertEqual(cls(route, RouteError("missing compiler for c")), "harness_error")
+        self.assertEqual(
+            cls(route, RouteError("outputs differ", ["diffs=['stderr'] expected={'exit': 0} actual={'exit': 0}"])),
+            "error_text_diff",
+        )
+        self.assertEqual(
+            cls(route, RouteError("outputs differ", ["diffs=['exit'] expected={'exit': 0} actual={'exit': 1}"])),
+            "wrong_exit_code",
+        )
+        self.assertEqual(
+            cls(route, RouteError("outputs differ", ["actual={'exit': 70, 'stdout': ''}"])),
+            "trap",
+        )
+        self.assertEqual(
+            cls(route, RouteError("outputs differ", ["generic mismatch"])),
+            "silent_mismatch",
+        )
+        self.assertEqual(cls(route, RouteError("rustc compilation failed")), "build_error")
+        self.assertEqual(cls(route, RouteError("unsupported construct")), "clean_refusal")
+
+        # java-csharp trusted observation path distinguishes harness_error/wrong_stdout/wrong_exit_code/error_text_diff/trap.
+        ro_jc = RouteOracle("java-csharp", trusted=True, shrink=False)
+        with patch.object(ro_mod, "_invoke_route", return_value=({"status": "compiled"}, None)):
+            with patch.object(ro_mod, "observe_program", side_effect=RuntimeError("javac boom")):
+                self.assertEqual(ro_jc.run_source("class Main {}")["status"], "harness_error")
+            with patch.object(ro_mod, "observe_program", return_value=(0, "ok\n", "")):
+                with patch.object(ro_mod, "observe_directory", return_value=("timeout", -1, "", "timed out")):
+                    self.assertEqual(ro_jc.run_source("class Main {}")["status"], "harness_error")
+                with patch.object(ro_mod, "observe_directory", return_value=("build_failed", -1, "", "missing C# compiler (csc or dotnet)")):
+                    self.assertEqual(ro_jc.run_source("class Main {}")["status"], "harness_error")
+                with patch.object(ro_mod, "observe_directory", return_value=("ok", 0, "bad\n", "")):
+                    self.assertEqual(ro_jc.run_source("class Main {}")["status"], "wrong_stdout")
+                with patch.object(ro_mod, "observe_directory", return_value=("ok", 2, "ok\n", "")):
+                    self.assertEqual(ro_jc.run_source("class Main {}")["status"], "wrong_exit_code")
+                with patch.object(ro_mod, "observe_directory", return_value=("ok", 0, "ok\n", "note")):
+                    self.assertEqual(ro_jc.run_source("class Main {}")["status"], "error_text_diff")
+                with patch.object(ro_mod, "observe_directory", return_value=("ok", 70, "", "trap")):
+                    self.assertEqual(ro_jc.run_source("class Main {}")["status"], "trap")
+
+        # zero_silent_mismatch must be False for wrong_stdout and wrong_exit_code, True for error_text_diff/harness_error.
+        def fake_statuses(statuses):
+            it = iter(statuses)
+
+            def _run_seed(self_obj, seed, *, seed_dir=None):
+                return {"seed": seed, "route": self_obj.route.name, "status": next(it), "detail": ""}
+
+            return _run_seed
+
+        for bad_bucket in ("wrong_stdout", "wrong_exit_code", "silent_mismatch"):
+            with patch.object(RouteOracle, "run_seed", fake_statuses([bad_bucket])):
+                rep = fuzz_route("c-rust", [1], shrink=False)
+                self.assertFalse(rep["zero_silent_mismatch"], f"{bad_bucket} should fail zero_silent_mismatch")
+                self.assertEqual(len(rep["reproducers"]), 1)
+
+        with patch.object(RouteOracle, "run_seed", fake_statuses(["error_text_diff", "harness_error", "trap", "clean_refusal", "matched"])):
+            rep_ok = fuzz_route("c-rust", [1, 2, 3, 4, 5], shrink=False)
+            self.assertTrue(rep_ok["zero_silent_mismatch"])
+            self.assertEqual(rep_ok["reproducers"], [])
+
+        # CLI returns exit code 1 when wrong_stdout or wrong_exit_code occurs.
+        with TemporaryDirectory() as tmp:
+            out_json = Path(tmp) / "bad_stdout.json"
+            with patch.object(RouteOracle, "run_seed", fake_statuses(["wrong_stdout"])):
+                rc = route_oracle_main(["--route", "c-rust", "--seeds", "1", "--no-shrink", "--json-out", str(out_json)])
+            self.assertEqual(rc, 1)
+
+    def test_oracle_tools_utf8_everywhere(self):
+        from compiler_pipeline import oracle_tools
+
+        for lang in ("python", "java", "c"):
+            env = oracle_tools._clean_env(lang)
+            self.assertEqual(env.get("PYTHONUTF8"), "1")
+            self.assertEqual(env.get("PYTHONIOENCODING"), "utf-8")
+
+        self.assertEqual(oracle_tools._decode_text(b"ok\xff\r\nline2\r"), "ok\ufffd\nline2\n")
+
+        if oracle_tools.available_toolchains()["java"]:
+            with TemporaryDirectory() as tmp:
+                _, build, _, run_cmd = oracle_tools._commands(Path(tmp), "java", code="public class Main {}")
+                self.assertIn("-J-Dfile.encoding=UTF-8", build)
+                self.assertIn("-encoding", build)
+                self.assertIn("UTF-8", build)
+                self.assertIn("-Dfile.encoding=UTF-8", run_cmd)
+                self.assertIn("-Dstdout.encoding=UTF-8", run_cmd)
+                self.assertIn("-Dstderr.encoding=UTF-8", run_cmd)
+
+        rc, out, err = oracle_tools.observe_program("print('ßé²')\n", "python")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out, "ßé²\n")
+        self.assertEqual(err, "")
+
 
 if __name__ == "__main__":
     unittest.main()

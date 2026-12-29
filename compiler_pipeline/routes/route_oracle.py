@@ -5,16 +5,21 @@ Unifies ``compiler_pipeline.oracle``, ``compiler_pipeline.oracle_data``,
 behind a single ``RouteOracle`` interface covering every route registered in
 ``compiler_pipeline.routes.list_routes()``.
 
-Every seed is classified into one of six canonical outcomes:
+Every seed is classified into one of ten canonical outcomes:
 - ``matched``         — migrated & built cleanly (and matched source output when ``trusted=True``)
 - ``clean_refusal``   — fail-closed route rejection (no silent miscompilation)
-- ``trap``            — target exited with ``TRAP_EXIT_CODE`` (70)
+- ``trap``            — target exited with ``TRAP_EXIT_CODE`` (70) while source succeeded
 - ``build_error``     — emitted target code failed syntax check or compilation
-- ``silent_mismatch`` — P0 bug: target ran without trapping and disagreed with source
+- ``wrong_stdout``    — mismatch: exit codes matched (0) and normalized stdout differed
+- ``wrong_exit_code`` — mismatch: source and target exit codes differed (non-trap)
+- ``error_text_diff`` — exit codes agreed (both 0 or both non-zero) and only stderr/error text differed
+- ``harness_error``   — source baseline, tooling, env, timeout, or missing-tool failure
+- ``silent_mismatch`` — mismatch: route compare gate raised a generic mismatch/differ without separated rc/stdout breakdown
 - ``migrator_crash``  — unexpected internal exception inside route implementation
 
-On any ``silent_mismatch`` or ``build_error``, delta-shrinking automatically
-produces a minimal reproducer.
+``zero_silent_mismatch`` is ``True`` only when ``silent_mismatch``, ``wrong_stdout``,
+and ``wrong_exit_code`` are all zero. On any mismatch or ``build_error``, delta-shrinking
+automatically produces a minimal reproducer.
 """
 from __future__ import annotations
 
@@ -44,9 +49,27 @@ OUTCOMES: tuple[str, ...] = (
     "clean_refusal",
     "trap",
     "build_error",
+    "wrong_stdout",
+    "wrong_exit_code",
+    "error_text_diff",
+    "harness_error",
     "silent_mismatch",
     "migrator_crash",
 )
+
+_SILENT_MISMATCH_BUCKETS = frozenset({"silent_mismatch", "wrong_stdout", "wrong_exit_code"})
+_SHRINKABLE_BUCKETS = frozenset({"silent_mismatch", "wrong_stdout", "wrong_exit_code", "build_error"})
+_REPRODUCER_BUCKETS = frozenset({"silent_mismatch", "wrong_stdout", "wrong_exit_code", "build_error", "migrator_crash"})
+_MISSING_TOOL_TOKENS = (
+    "missing compiler",
+    "missing javac",
+    "missing java",
+    "missing node",
+    "missing rustc",
+    "missing c# compiler",
+)
+_DIFF_LIST_RE = re.compile(r"diffs=\[([^\]]*)\]")
+_QUOTED_TOKEN_RE = re.compile(r"['\"]([a-z_]+)['\"]")
 
 _NATIVE_LLVM_LANGS = frozenset({"c", "cpp", "rust"})
 _HELPER_FUNC_RE = re.compile(r"\b(?:int64_t|fn)\s+(fn\d+|f\d+)\s*\(")
@@ -116,26 +139,98 @@ def _source_filename(lang: str) -> str:
     }[lang]
 
 
+def _normalize_text(text: str | bytes) -> str:
+    """Decode bytes as UTF-8 (replacing invalid sequences) and normalize line endings to LF."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _compare_observations(
+    base_rc: int,
+    base_out: str | bytes,
+    base_err: str | bytes,
+    act_rc: int,
+    act_out: str | bytes,
+    act_err: str | bytes,
+) -> tuple[str, str]:
+    """Compare source and target execution results into honest canonical buckets.
+
+    Returns ``(status, detail)`` where ``status`` is one of ``matched``, ``trap``,
+    ``wrong_stdout``, ``wrong_exit_code``, or ``error_text_diff``.
+    """
+    exp_out = _normalize_text(base_out)
+    got_out = _normalize_text(act_out)
+    exp_err = _normalize_text(base_err)
+    got_err = _normalize_text(act_err)
+
+    if base_rc == 0 and act_rc == TRAP_EXIT_CODE:
+        return "trap", f"target trapped with exit {TRAP_EXIT_CODE}: {got_err[:400]}"
+    if base_rc != act_rc:
+        if base_rc != 0 and act_rc != 0:
+            if exp_out != got_out:
+                return (
+                    "wrong_stdout",
+                    f"rc {base_rc}->{act_rc} stdout expected={exp_out[:180]!r} actual={got_out[:180]!r}",
+                )
+            if exp_err != got_err:
+                return (
+                    "error_text_diff",
+                    f"both failed (rc {base_rc}->{act_rc}), stderr differs: expected={exp_err[:140]!r} actual={got_err[:140]!r}",
+                )
+        return (
+            "wrong_exit_code",
+            f"rc {base_rc}->{act_rc} stdout expected={exp_out[:180]!r} actual={got_out[:180]!r}",
+        )
+    if exp_out != got_out:
+        return (
+            "wrong_stdout",
+            f"rc {base_rc}->{act_rc} stdout expected={exp_out[:180]!r} actual={got_out[:180]!r}",
+        )
+    if exp_err != got_err:
+        prefix = "rc=0 stdout matched" if base_rc == 0 else f"both failed (rc={base_rc})"
+        return (
+            "error_text_diff",
+            f"{prefix}, stderr differs: expected={exp_err[:140]!r} actual={got_err[:140]!r}",
+        )
+    if base_rc != 0:
+        return "matched", f"both failed identically (rc={base_rc})"
+    return "matched", ""
+
+
+def _classify_diff_exception(full_low: str) -> str:
+    """Classify a differential comparison exception without hiding real mismatches."""
+    if (
+        "'exit': 70" in full_low
+        or '"exit": 70' in full_low
+        or "exit 70" in full_low
+        or "exit_code=70" in full_low
+        or f"status {TRAP_EXIT_CODE}" in full_low
+        or "trapped" in full_low
+    ):
+        return "trap"
+    m = _DIFF_LIST_RE.search(full_low)
+    if m:
+        tokens = set(_QUOTED_TOKEN_RE.findall(m.group(1)))
+        if tokens and tokens <= {"stderr", "error"}:
+            return "error_text_diff"
+        if "exit" in tokens and "stdout" not in tokens:
+            return "wrong_exit_code"
+    if ("stderr differ" in full_low or "only stderr" in full_low) and "stdout" not in full_low and "exit" not in full_low:
+        return "error_text_diff"
+    return "silent_mismatch"
+
+
 def _classify_route_exception(route: CompilerRoute, exc: Exception) -> str:
-    """Distinguish clean refusal vs target build error vs trap vs silent mismatch."""
+    """Distinguish harness error, clean refusal, target build error, trap, error-text diff, and mismatch."""
+    if isinstance(exc, (FileNotFoundError, subprocess.TimeoutExpired)):
+        return "harness_error"
+
     msg = str(exc)
     details = getattr(exc, "details", ()) or ()
     full_low = (msg + "\n" + "\n".join(str(d) for d in details)).lower()
 
-    # Differential comparison failure raised directly by a route's compare gate.
-    if any(tok in full_low for tok in ("differ", "mismatch", "output mismatch", "stdout differ")):
-        if (
-            "'exit': 70" in full_low
-            or '"exit": 70' in full_low
-            or "exit 70" in full_low
-            or "exit_code=70" in full_low
-            or f"status {TRAP_EXIT_CODE}" in full_low
-            or "trapped" in full_low
-        ):
-            return "trap"
-        return "silent_mismatch"
-
-    # Target compiler / syntax check failure (exclude source/original compiler errors).
+    # Source baseline, missing tool, or harness timeout failures.
     source_failed = any(
         tok in full_low
         for tok in (
@@ -147,8 +242,19 @@ def _classify_route_exception(route: CompilerRoute, exc: Exception) -> str:
             "source_error",
             "source compiler",
             "source syntax",
+            "timed out",
+            "timeout",
+            *_MISSING_TOOL_TOKENS,
         )
     )
+    if source_failed:
+        return "harness_error"
+
+    # Differential comparison failure raised directly by a route's compare gate.
+    if any(tok in full_low for tok in ("differ", "mismatch", "output mismatch", "stdout differ")):
+        return _classify_diff_exception(full_low)
+
+    # Target compiler / syntax check failure.
     target_build_failed = any(
         tok in full_low
         for tok in (
@@ -164,9 +270,9 @@ def _classify_route_exception(route: CompilerRoute, exc: Exception) -> str:
             "csc compilation failed",
         )
     )
-    if target_build_failed and not source_failed:
+    if target_build_failed:
         return "build_error"
-    if route.name == "c-rust" and "compilation failed" in full_low and not source_failed:
+    if route.name == "c-rust" and "compilation failed" in full_low:
         return "build_error"
 
     return "clean_refusal"
@@ -438,6 +544,13 @@ class RouteOracle:
                     trusted=self.trusted,
                     timeout=self.timeout,
                 )
+            except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+                return {
+                    "seed": seed,
+                    "route": self.route.name,
+                    "status": "harness_error",
+                    "detail": f"{type(exc).__name__}: {str(exc)[:500]}",
+                }
             except (RouteError, CRustError, JavaCSharpError, ValueError) as exc:
                 status = _classify_route_exception(self.route, exc)
                 # For c-rust differential failures, disambiguate exit-70 trap vs silent_mismatch.
@@ -467,22 +580,24 @@ class RouteOracle:
                     return {
                         "seed": seed,
                         "route": self.route.name,
-                        "status": "clean_refusal",
+                        "status": "harness_error",
                         "detail": f"source baseline failed: {str(exc)[:400]}",
                     }
                 stage, act_rc, act_out, act_err = observe_directory(out_dir, dst_lang, entry=entry_hint, timeout=self.timeout)
                 if stage == "build_failed":
+                    err_low = act_err.lower()
+                    if any(tok in err_low for tok in _MISSING_TOOL_TOKENS):
+                        return {"seed": seed, "route": self.route.name, "status": "harness_error", "detail": act_err[:600]}
                     return {"seed": seed, "route": self.route.name, "status": "build_error", "detail": act_err[:600]}
                 if stage == "timeout":
-                    return {"seed": seed, "route": self.route.name, "status": "clean_refusal", "detail": act_err[:400]}
-                if base_rc == 0 and act_rc == TRAP_EXIT_CODE:
-                    return {"seed": seed, "route": self.route.name, "status": "trap", "detail": act_err[:400]}
-                if (base_rc == 0) != (act_rc == 0) or (base_rc == 0 and act_out != base_out):
+                    return {"seed": seed, "route": self.route.name, "status": "harness_error", "detail": act_err[:400]}
+                cmp_status, cmp_detail = _compare_observations(base_rc, base_out, base_err, act_rc, act_out, act_err)
+                if cmp_status != "matched":
                     return {
                         "seed": seed,
                         "route": self.route.name,
-                        "status": "silent_mismatch",
-                        "detail": f"rc {base_rc}->{act_rc} stdout expected={base_out[:180]!r} actual={act_out[:180]!r}",
+                        "status": cmp_status,
+                        "detail": cmp_detail,
                     }
 
             result: dict[str, Any] = {
@@ -522,7 +637,7 @@ class RouteOracle:
         res["generator"] = case.generator
         res["source_lines"] = len(case.source.splitlines())
 
-        if self.shrink_enabled and res["status"] in ("silent_mismatch", "build_error"):
+        if self.shrink_enabled and res["status"] in _SHRINKABLE_BUCKETS:
             target_status = res["status"]
 
             def _still_fails(cand_src: str) -> bool:
@@ -574,7 +689,7 @@ class RouteOracle:
         for row in results:
             st = row["status"]
             counts[st] = counts.get(st, 0) + 1
-            if st in ("silent_mismatch", "build_error", "migrator_crash"):
+            if st in _REPRODUCER_BUCKETS:
                 reproducers.append({
                     "seed": row["seed"],
                     "status": st,
@@ -596,7 +711,7 @@ class RouteOracle:
             "compare_llvm": self.compare_llvm,
             "total_seeds": len(results),
             "counts": counts,
-            "zero_silent_mismatch": counts["silent_mismatch"] == 0,
+            "zero_silent_mismatch": all(counts[k] == 0 for k in _SILENT_MISMATCH_BUCKETS),
             "elapsed_s": elapsed,
             "reproducers": reproducers,
             "results": results,
@@ -681,7 +796,7 @@ def main(argv: list[str] | None = None) -> int:
         print(payload, end="")
 
     c = report["counts"]
-    return 0 if (c["silent_mismatch"] == 0 and c["migrator_crash"] == 0) else 1
+    return 0 if (report["zero_silent_mismatch"] and c["migrator_crash"] == 0) else 1
 
 
 __all__ = [

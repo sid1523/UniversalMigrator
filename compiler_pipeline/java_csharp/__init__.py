@@ -50,8 +50,8 @@ _LOCALE_EXPORTS = ["--add-exports", "java.base/sun.util.locale.provider=ALL-UNNA
 _AGENT_EXPORTS = ["--add-exports", "java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED"]
 _JVM = list(DEFAULT_JVM_FLAGS)
 _SERVER_JVM = ["-Xss16m", "-Xshare:auto"]
-_CSC_FLAGS = ["-nologo", "-langversion:latest", "-platform:x64", "-optimize+", "-debug-", "-warn:0", "-nullable:disable"]
-_DOTNET_CSC_FLAGS = ["-nologo", "-langversion:latest", "-optimize+", "-debug-", "-warn:0", "-nullable:disable"]
+_CSC_FLAGS = ["-nologo", "-deterministic", "-langversion:latest", "-platform:x64", "-optimize+", "-debug-", "-warn:0", "-nullable:disable"]
+_DOTNET_CSC_FLAGS = ["-nologo", "-deterministic", "-langversion:latest", "-optimize+", "-debug-", "-warn:0", "-nullable:disable"]
 
 
 _PROJECT = """<Project Sdk="Microsoft.NET.Sdk">
@@ -60,6 +60,7 @@ _PROJECT = """<Project Sdk="Microsoft.NET.Sdk">
     <TargetFramework>{tfm}</TargetFramework>
     <LangVersion>latest</LangVersion>
     <PlatformTarget>x64</PlatformTarget>
+    <Deterministic>true</Deterministic>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
@@ -279,6 +280,7 @@ def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep
         raise JavaCSharpError("line breaks are invalid in translator arguments")
     report_path = destination / "report.json"
     report_path.unlink(missing_ok=True)   # never read the report of an earlier run
+    (destination / "timings.json").unlink(missing_ok=True)
     for stale in ("src", "lib", "jdk"):
         shutil.rmtree(destination / stale, ignore_errors=True)
     request = destination / "request.txt"
@@ -332,7 +334,7 @@ def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep
             include_bounded=idiomatic_bounded,
         )
         report["idiomatic_rewrites"] = merge_ast_counts(text_summary, ast_counts)
-        report_path.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
+        report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     files = [destination / "JRT.cs"] + [destination / f for f in report["files"]]
     tables = {}
     table_root = None
@@ -343,9 +345,20 @@ def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep
             shutil.copyfile(table_root / name, destination / "jdk" / name)
             tables["umig/" + name] = destination / "jdk" / name
     embedded = _copy_resources(resources, destination / "resources")
-    items = "".join(f"    <EmbeddedResource Include={quoteattr(str(path.relative_to(destination)))} LogicalName={quoteattr(name)} />\n" for name, path in {**embedded, **tables}.items())
-    (destination / "Migrated.csproj").write_text(_PROJECT.format(kind="Exe" if main else "Library", tfm=effective_tfm, items=f"  <ItemGroup>\n{items}  </ItemGroup>\n" if items else ""), encoding="utf-8")
+    items = "".join(
+        f"    <EmbeddedResource Include={quoteattr(path.relative_to(destination).as_posix())} LogicalName={quoteattr(name)} />\n"
+        for name, path in sorted({**embedded, **tables}.items())
+    )
+    (destination / "Migrated.csproj").write_text(_PROJECT.format(kind="Exe" if main else "Library", tfm=effective_tfm, items=f"  <ItemGroup>\n{items}  </ItemGroup>\n" if items else ""), encoding="utf-8", newline="\n")
     return Migration(destination, report, files, embedded, tables, effective_tfm)
+
+
+def _rsp_path(path: Path, base: Path) -> str:
+    """Format a path relative to ``base`` as POSIX when contained, else absolute."""
+    try:
+        return path.resolve().relative_to(base.resolve()).as_posix()
+    except ValueError:
+        return str(path)
 
 
 def build(migration: Migration, *, output=None, library=False, tfm=None, timeout=300) -> Path:
@@ -356,8 +369,11 @@ def build(migration: Migration, *, output=None, library=False, tfm=None, timeout
         raise JavaCSharpError(str(error)) from error
     _copy_resources(migration.resources, (Path(output).parent if output else migration.directory) / "resources")
     response = migration.directory / "build.rsp"
-    resources = [f'-resource:"{path}","{name}"' for name, path in {**migration.resources, **migration.data}.items()]
-    sources = [f'"{f}"' for f in migration.files]
+    resources = [
+        f'-resource:"{_rsp_path(path, migration.directory)}","{name}"'
+        for name, path in sorted({**migration.resources, **migration.data}.items())
+    ]
+    sources = [f'"{_rsp_path(f, migration.directory)}"' for f in migration.files]
 
     if effective_tfm != "net48":
         dn = find_dotnet_roslyn(preferred_tfm=effective_tfm)
@@ -365,13 +381,15 @@ def build(migration: Migration, *, output=None, library=False, tfm=None, timeout
             raise JavaCSharpError(f"no .NET SDK supporting {effective_tfm} found; install .NET SDK or pass --tfm net48")
         dotnet_exe, roslyn_dir, resolved_tfm, ref_dir = dn
         output = Path(output or migration.directory / "migrated.dll")
+        out_arg = _rsp_path(output, migration.directory)
         major = resolved_tfm.removeprefix("net").split(".")[0]
         refs = [f'-r:"{dll}"' for dll in dotnet_reference_dlls(ref_dir)]
         response.write_text(
-            "\n".join([*_DOTNET_CSC_FLAGS, f"-define:NET;NET{major}_0", *refs, f'-out:"{output}"', "-target:" + ("library" if library else "exe"), *resources, *sources]),
+            "\n".join([*_DOTNET_CSC_FLAGS, f"-define:NET;NET{major}_0", *refs, f'-out:"{out_arg}"', "-target:" + ("library" if library else "exe"), *resources, *sources]),
             encoding="utf-8",
+            newline="\n",
         )
-        done = subprocess.run([dotnet_exe, str(roslyn_dir / "csc.dll"), f"@{response}"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        done = subprocess.run([dotnet_exe, str(roslyn_dir / "csc.dll"), f"@{response.name}"], cwd=str(migration.directory), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
         if done.returncode:
             errors = [l.replace(str(migration.directory) + os.sep, "") for l in (done.stdout + "\n" + done.stderr).splitlines() if ": error " in l]
             raise JavaCSharpError(f"generated C# does not compile ({len(errors)} errors)", errors[:60] or [(done.stderr or done.stdout)[-2000:]])
@@ -383,8 +401,9 @@ def build(migration: Migration, *, output=None, library=False, tfm=None, timeout
     if compiler is None:
         raise JavaCSharpError("no .NET Framework C# compiler found; set UMIG_CSC to a Roslyn csc.exe or use --tfm net8.0")
     output = Path(output or migration.directory / ("migrated.dll" if library else "migrated.exe"))
-    response.write_text("\n".join([*_CSC_FLAGS, "-define:NETFRAMEWORK;NET48", f'-out:"{output}"', "-target:" + ("library" if library else "exe"), *resources, *sources]), encoding="utf-8")
-    done = subprocess.run([*compiler, "-noconfig", "-r:System.dll", "-r:System.Core.dll", f"@{response}"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    out_arg = _rsp_path(output, migration.directory)
+    response.write_text("\n".join([*_CSC_FLAGS, "-define:NETFRAMEWORK;NET48", f'-out:"{out_arg}"', "-target:" + ("library" if library else "exe"), *resources, *sources]), encoding="utf-8", newline="\n")
+    done = subprocess.run([*compiler, "-noconfig", "-r:System.dll", "-r:System.Core.dll", f"@{response.name}"], cwd=str(migration.directory), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     if done.returncode:
         errors = [l.replace(str(migration.directory) + os.sep, "") for l in done.stdout.splitlines() if ": error " in l]
         raise JavaCSharpError(f"generated C# does not compile ({len(errors)} errors)", errors[:60])

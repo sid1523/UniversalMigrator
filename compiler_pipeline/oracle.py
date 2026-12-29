@@ -261,7 +261,14 @@ def generate_program(
         name_seq += 1
         return f"{prefix}{name_seq}"
 
-    def gen_int(vars_list: list[str], bounds: dict[str, int], funcs: list[OracleFunc], depth: int) -> OExpr:
+    def gen_int(
+        vars_list: list[str],
+        bounds: dict[str, int],
+        funcs: list[OracleFunc],
+        depth: int,
+        *,
+        in_loop: bool = False,
+    ) -> OExpr:
         if depth <= 0 or (vars_list and rng.random() < 0.25):
             if vars_list and rng.random() < 0.6:
                 return OVar(rng.choice(vars_list))
@@ -272,52 +279,60 @@ def generate_program(
         choice = rng.random()
         if funcs and choice < 0.14:
             fn = rng.choice(funcs)
-            args = tuple(gen_int(vars_list, bounds, funcs, depth - 1) for _ in fn.params)
+            args = tuple(gen_int(vars_list, bounds, funcs, depth - 1, in_loop=in_loop) for _ in fn.params)
             return OCall(fn.name, args)
         if choice < 0.24:
-            return OUnary("-", gen_int(vars_list, bounds, funcs, depth - 1))
+            return OUnary("-", gen_int(vars_list, bounds, funcs, depth - 1, in_loop=in_loop))
         if choice < 0.36:
-            c = gen_cond(vars_list, bounds, funcs, depth - 1)
-            t = gen_int(vars_list, bounds, funcs, depth - 1)
-            e = gen_int(vars_list, bounds, funcs, depth - 1)
+            c = gen_cond(vars_list, bounds, funcs, depth - 1, in_loop=in_loop)
+            t = gen_int(vars_list, bounds, funcs, depth - 1, in_loop=in_loop)
+            e = gen_int(vars_list, bounds, funcs, depth - 1, in_loop=in_loop)
             return OTernary(c, t, e)
         if choice < 0.48:
             # Guarded division in safe mode; includes -1 and 0 in adversarial mode.
-            lhs = gen_int(vars_list, bounds, funcs, depth - 1)
+            lhs = gen_int(vars_list, bounds, funcs, depth - 1, in_loop=in_loop)
             d = rng.choice(divisors)
             op = rng.choice(("/", "%"))
             return OBinary(op, lhs, OInt(d))
         if choice < 0.60:
             # Small shifts in safe mode; shift-by-width (31, 32, 63) in adversarial mode.
             if adversarial and rng.random() < 0.5:
-                lhs = gen_int(vars_list, bounds, funcs, depth - 1)
+                lhs = gen_int(vars_list, bounds, funcs, depth - 1, in_loop=in_loop)
                 return OBinary(rng.choice(("<<", ">>")), lhs, OInt(rng.choice(shifts)))
-            lhs = OBinary("&", gen_int(vars_list, bounds, funcs, depth - 1), OInt(rng.choice(_SAFE_MASKS)))
+            lhs = OBinary("&", gen_int(vars_list, bounds, funcs, depth - 1, in_loop=in_loop), OInt(rng.choice(_SAFE_MASKS)))
             if rng.random() < 0.4:
                 return OBinary(rng.choice(("<<", ">>")), lhs, OInt(rng.choice(shifts)))
-            rhs = OBinary("&", gen_int(vars_list, bounds, funcs, depth - 1), OInt(rng.choice(_SAFE_MASKS)))
+            rhs = OBinary("&", gen_int(vars_list, bounds, funcs, depth - 1, in_loop=in_loop), OInt(rng.choice(_SAFE_MASKS)))
             return OBinary(rng.choice(("&", "|", "^")), lhs, rhs)
 
-        lhs = gen_int(vars_list, bounds, funcs, depth - 1)
-        rhs = gen_int(vars_list, bounds, funcs, depth - 1)
+        lhs = gen_int(vars_list, bounds, funcs, depth - 1, in_loop=in_loop)
+        rhs = gen_int(vars_list, bounds, funcs, depth - 1, in_loop=in_loop)
         lb = _est_bound(lhs, bounds)
         rb = _est_bound(rhs, bounds)
-        if lb * rb < 200_000 and rng.random() < 0.35:
+        # Avoid repeated multiplication inside loops in safe mode (prevents i64 overflow UB).
+        if not (in_loop and not adversarial) and lb * rb < 200_000 and rng.random() < 0.35:
             return OBinary("*", lhs, rhs)
         if lb + rb < 10_000_000:
             return OBinary(rng.choice(("+", "-")), lhs, rhs)
         return OBinary("/", lhs, OInt(rng.choice(divisors)))
 
-    def gen_cond(vars_list: list[str], bounds: dict[str, int], funcs: list[OracleFunc], depth: int) -> OExpr:
+    def gen_cond(
+        vars_list: list[str],
+        bounds: dict[str, int],
+        funcs: list[OracleFunc],
+        depth: int,
+        *,
+        in_loop: bool = False,
+    ) -> OExpr:
         if depth <= 0 or rng.random() < 0.55:
-            lhs = gen_int(vars_list, bounds, funcs, max(0, depth - 1))
-            rhs = gen_int(vars_list, bounds, funcs, max(0, depth - 1))
+            lhs = gen_int(vars_list, bounds, funcs, max(0, depth - 1), in_loop=in_loop)
+            rhs = gen_int(vars_list, bounds, funcs, max(0, depth - 1), in_loop=in_loop)
             return OBinary(rng.choice(_CMP_OPS), lhs, rhs)
         r = rng.random()
         if r < 0.25:
-            return OUnary("!", gen_cond(vars_list, bounds, funcs, depth - 1))
-        lhs = gen_cond(vars_list, bounds, funcs, depth - 1)
-        rhs = gen_cond(vars_list, bounds, funcs, depth - 1)
+            return OUnary("!", gen_cond(vars_list, bounds, funcs, depth - 1, in_loop=in_loop))
+        lhs = gen_cond(vars_list, bounds, funcs, depth - 1, in_loop=in_loop)
+        rhs = gen_cond(vars_list, bounds, funcs, depth - 1, in_loop=in_loop)
         return OBinary(rng.choice(("&&", "||")), lhs, rhs)
 
     def gen_stmts(
@@ -330,27 +345,31 @@ def generate_program(
         allow_control: bool,
         allow_print: bool,
         depth: int,
+        immutable_vars: frozenset[str] = frozenset(),
     ) -> list[OStmt]:
         out: list[OStmt] = []
         for _ in range(count):
             roll = rng.random()
-            if vars_list and roll < 0.28:
-                target = rng.choice(vars_list)
+            mutable_vars = [v for v in vars_list if v not in immutable_vars]
+            if mutable_vars and roll < 0.28:
+                target = rng.choice(mutable_vars)
                 if rng.random() < 0.45 and bounds.get(target, 0) < 50_000:
                     val = OInt(rng.randint(-12, 12))
                     op = rng.choice(("+", "-"))
                     out.append(OAugAssign(target, op, val))
                     bounds[target] = bounds.get(target, 40) + 12
                 else:
-                    val = gen_int(vars_list, bounds, funcs, min(2, depth))
+                    val = gen_int(vars_list, bounds, funcs, min(2, depth), in_loop=in_loop)
                     out.append(OAssign(target, val))
                     bounds[target] = min(1_000_000, _est_bound(val, bounds))
             elif allow_control and depth > 0 and roll < 0.50:
-                cond = gen_cond(vars_list, bounds, funcs, 1 + complexity)  # deep enough for (a && b) || !(c && d)
+                cond = gen_cond(vars_list, bounds, funcs, 1 + complexity, in_loop=in_loop)  # deep enough for (a && b) || !(c && d)
                 tb = gen_stmts(rng.randint(1, 2), list(vars_list), dict(bounds), funcs,
-                               in_loop=in_loop, allow_control=depth > 1, allow_print=allow_print, depth=depth - 1)
+                               in_loop=in_loop, allow_control=depth > 1, allow_print=allow_print,
+                               depth=depth - 1, immutable_vars=immutable_vars)
                 eb = gen_stmts(rng.randint(0, 2), list(vars_list), dict(bounds), funcs,
-                               in_loop=in_loop, allow_control=depth > 1, allow_print=allow_print, depth=depth - 1)
+                               in_loop=in_loop, allow_control=depth > 1, allow_print=allow_print,
+                               depth=depth - 1, immutable_vars=immutable_vars)
                 out.append(OIf(cond, tuple(tb), tuple(eb)))
             elif allow_control and not in_loop and depth > 0 and roll < 0.68:
                 if rng.random() < 0.5:
@@ -358,10 +377,11 @@ def generate_program(
                     ctr = fresh("w")
                     lim = rng.randint(1, 4)
                     body = gen_stmts(rng.randint(1, 2), list(vars_list), dict(bounds), funcs,
-                                     in_loop=True, allow_control=False, allow_print=allow_print, depth=depth - 1)
+                                     in_loop=True, allow_control=False, allow_print=allow_print,
+                                     depth=depth - 1, immutable_vars=immutable_vars)
                     out.append(OWhile(ctr, lim, tuple(body)))
                 else:
-                    # Bounded for-range (both positive and negative steps!)
+                    # Bounded for-range (both positive and negative steps; loop var is read-only inside body).
                     lv = fresh("i")
                     if rng.random() < 0.45:
                         start = rng.randint(3, 7)
@@ -374,17 +394,18 @@ def generate_program(
                     inner_vars = [*vars_list, lv]
                     inner_bounds = {**bounds, lv: max(abs(start), abs(stop))}
                     body = gen_stmts(rng.randint(1, 2), inner_vars, inner_bounds, funcs,
-                                     in_loop=True, allow_control=False, allow_print=allow_print, depth=depth - 1)
+                                     in_loop=True, allow_control=False, allow_print=allow_print,
+                                     depth=depth - 1, immutable_vars=immutable_vars | {lv})
                     out.append(OForRange(lv, start, stop, step, tuple(body)))
             elif in_loop and vars_list and roll < 0.80:
-                cond = gen_cond(vars_list, bounds, funcs, complexity)
+                cond = gen_cond(vars_list, bounds, funcs, complexity, in_loop=in_loop)
                 ctrl: OStmt = OBreak() if rng.random() < 0.5 else OContinue()
                 out.append(OIf(cond, (ctrl,), ()))
             elif allow_print and vars_list and roll < 0.90:
                 out.append(OPrint(OVar(rng.choice(vars_list))))
             else:
                 v = fresh("v")
-                val = gen_int(vars_list, bounds, funcs, min(2, depth))
+                val = gen_int(vars_list, bounds, funcs, min(2, depth), in_loop=in_loop)
                 out.append(ODecl(v, val))
                 vars_list.append(v)
                 bounds[v] = min(1_000_000, _est_bound(val, bounds))
@@ -477,6 +498,8 @@ def _render_expr(e: OExpr, lang: str) -> str:
                 return f"Math.trunc(({ls}) / ({rs}))"
             return f"({ls} / {rs})"
         if e.op in ("==", "!=") and lang in ("javascript", "typescript"):
+            if lang == "typescript":
+                return f"(({ls} as number) {e.op}= ({rs} as number))"
             return f"({ls} {e.op}= {rs})"
         return f"({ls} {e.op} {rs})"
     if isinstance(e, OTernary):
@@ -580,6 +603,8 @@ def _render_stmt(st: OStmt, lang: str, indent: int, *, in_while_ctr: str | None 
         lines.append(f"{pad}}}")
         return lines
     if isinstance(st, OForRange):
+        if st.step == 0:
+            raise ValueError("OForRange step must be non-zero")
         lines = []
         if lang == "python":
             lines.append(f"{pad}for {st.var} in range({st.start}, {st.stop}, {st.step}):")
@@ -593,11 +618,13 @@ def _render_stmt(st: OStmt, lang: str, indent: int, *, in_while_ctr: str | None 
                     lines.extend(_render_stmt(s, lang, indent + 1))
                 lines.append(f"{pad}}}")
             else:
-                lines.append(f"{pad}let mut {st.var}: i64 = {st.start};")
-                lines.append(f"{pad}while {st.var} > {st.stop} {{")
+                # Step at the top of the loop so `continue` cannot skip decrementing and hang.
+                init_val = st.start - st.step
+                lines.append(f"{pad}let mut {st.var}: i64 = {init_val};")
+                lines.append(f"{pad}while {st.var} + ({st.step}) > {st.stop} {{")
+                lines.append(f"{pad}    {st.var} += {st.step};")
                 for s in st.body:
                     lines.extend(_render_stmt(s, lang, indent + 1))
-                lines.append(f"{pad}    {st.var} += {st.step};")
                 lines.append(f"{pad}}}")
             return lines
         cmp_op = "<" if st.step > 0 else ">"
@@ -684,7 +711,7 @@ def render_program(prog: OracleProgram, lang: str) -> str:
         return "\n".join(lines) + "\n"
 
     if lang == "rust":
-        lines.append("#[allow(unused_variables, unused_mut, dead_code, unused_parens)]")
+        lines.append("#![allow(unused_variables, unused_mut, dead_code, unused_parens)]")
         for fn in prog.funcs:
             ps = ", ".join(f"mut {p}: i64" for p in fn.params)
             lines.append(f"fn {fn.name}({ps}) -> i64 {{")

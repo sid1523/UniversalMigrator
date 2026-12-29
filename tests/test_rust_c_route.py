@@ -341,6 +341,48 @@ fn main() {
 """
         self._run_diff(code)
 
+    def test_string_comparisons_and_minmax(self):
+        code = """
+fn pick_str(label: &str) -> String {
+    println!("eval:{}", label);
+    String::from(label)
+}
+
+fn cmp_all(a: &str, b: &str) {
+    println!("{} {} {} {} {} {}", a == b, a != b, a < b, a <= b, a > b, a >= b);
+}
+
+fn main() {
+    cmp_all("alpha", "beta");
+    cmp_all("beta", "alpha");
+    cmp_all("ab", "abc");
+    cmp_all("abc", "ab");
+    cmp_all("same", "same");
+    cmp_all("", "a");
+    cmp_all("z", "é");
+    cmp_all("α", "β");
+
+    let s1 = String::from("pear");
+    let s2 = String::from("apple");
+    println!("{} {} {} {} {} {}", s1 == s2, s1 != s2, s1 < s2, s1 <= s2, s1 > s2, s1 >= s2);
+    println!("{} {}", s1.as_str() < "zebra", s2.as_str() >= "apple");
+
+    let a: &str = "cat";
+    let b: &str = "car";
+    println!("{} {} {} {}", a.min(b), a.max(b), b.min(a), b.max(a));
+    println!("{} {} {} {}", "ab".min("abc"), "ab".max("abc"), "eq".min("eq"), "eq".max("eq"));
+    println!("{} {}", s1.min(s2), String::from("foo").max(String::from("bar")));
+
+    let m = pick_str("zebra").min(pick_str("ant"));
+    let x = pick_str("ant").max(pick_str("zebra"));
+    println!("{} {}", m, x);
+
+    let joined = String::from("he") + "llo";
+    println!("{} {}", joined.as_str() < "world", joined.min(String::from("help")));
+}
+"""
+        self._run_diff(code)
+
 
 def _make_probe_test(probe_path: Path):
     def _test(self):

@@ -24,11 +24,12 @@ jobs:
             XDG_RUNTIME_DIR=$(mktemp -d)
             HOME=$(mktemp -d)
             export XDG_RUNTIME_DIR HOME
-            python -m pytest -ra -n auto --dist loadscope --junitxml=ci-results/linux.xml \
+            python -m pytest -ra -n auto --dist worksteal --junitxml=ci-results/linux.xml \
               --cov=. --cov-report=json:ci-results/coverage.json
             python ci/test_report.py ci-results/linux.xml --max-skips 5 --require-zero-tool-skips
             python ci/uir_bounds.py --sanitize
             python ci/uir_matrix.py --require-all -o ci-results/uir-matrix.json
+            python ci/determinism_check.py --json-out ci-results/determinism.json
           '
       - name: Wheel build and installed CLI smoke check
         run: |
@@ -142,7 +143,7 @@ jobs:
           javac -version
           Set-Content -Path "$env:TEMP\probe.rs" -Value 'fn main() {}'
           rustc "$env:TEMP\probe.rs" -o "$env:TEMP\probe.exe"
-          python -m pytest -ra -n auto --dist loadscope --junitxml=ci-results/windows.xml --cov=compiler_pipeline/java_csharp --cov-report=json:ci-results/coverage.json
+          python -m pytest -ra -n auto --dist worksteal --junitxml=ci-results/windows.xml --cov=compiler_pipeline/java_csharp --cov-report=json:ci-results/coverage.json
           python ci/test_report.py ci-results/windows.xml --max-skips 35 --require-zero-tool-skips
           if ($env:BASE_SHA) { python ci/changed_coverage.py ci-results/coverage.json $env:BASE_SHA --minimum 80 --only compiler_pipeline/java_csharp/ }
           python ci/uir_bounds.py
@@ -175,7 +176,7 @@ jobs:
           clang --version
           dotnet --version
           javac -version
-          python -m pytest -ra -n auto --dist loadscope --junitxml=ci-results/macos.xml
+          python -m pytest -ra -n auto --dist worksteal --junitxml=ci-results/macos.xml
           python ci/test_report.py ci-results/macos.xml --max-skips 25 --require-zero-tool-skips
           python ci/uir_bounds.py
           python ci/uir_matrix.py --require-all -o ci-results/macos-uir-matrix.json
@@ -208,6 +209,7 @@ jobs:
       - run: python -m pip install 'setuptools>=75' wheel -r ci/requirements.txt ruff==0.16.1 pyright==1.1.408
       - run: ruff check --select E9,F,B023,B006,E711,E712
       - run: python ci/freeze_check.py
+      - run: python ci/no_ai_guard.py
       - name: Extended Ruff diagnostics
         continue-on-error: true
         run: ruff check --select ALL --ignore COM812,D206,D300,E111,E114,E117,E501,ISC001,ISC002,Q000,Q001,Q002,Q003,W191 compiler_pipeline repository_engine universal_migrator adapter_catalogs

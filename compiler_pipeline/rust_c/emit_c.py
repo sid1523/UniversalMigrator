@@ -289,6 +289,14 @@ class CEmitter(Emitter):
     def _call_minmax_int(self, mn: str, ot: Ty, os_s: str, arg_s: str) -> str:
         return f"umig_{mn}_{ot.c_int_suffix()}({os_s}, {arg_s})"
 
+    def _emit_minmax_str(self, mn: str, os_s: str, arg_e: Expr, ot: Ty, pre: list[str]) -> str:
+        t1 = self._fresh_tmp("_sa")
+        pre.append(f"UmigStr {t1} = {os_s};")
+        a0 = self._emit_expr(arg_e, ot, pre)
+        t2 = self._fresh_tmp("_sb")
+        pre.append(f"UmigStr {t2} = {a0};")
+        return f"umig_str_{mn}({t1}, {t2})"
+
     def _call_clamp(self, ot: Ty, os_s: str, lo_s: str, hi_s: str) -> str:
         return f"umig_clamp_{ot.c_int_suffix()}({os_s}, {lo_s}, {hi_s})"
 
@@ -312,6 +320,9 @@ class CEmitter(Emitter):
 
     def _str_ne_expr(self, ls: str, rs: str) -> str:
         return f"(!umig_str_eq({ls}, {rs}))"
+
+    def _str_cmp_expr(self, op: str, ls: str, rs: str) -> str:
+        return f"(umig_str_cmp({ls}, {rs}) {op} 0)"
 
     def _str_concat_expr(self, ls: str, rs: str) -> str:
         return f"umig_str_concat({ls}, {rs})"

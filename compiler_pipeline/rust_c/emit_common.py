@@ -389,6 +389,8 @@ class Emitter:
             if d["op"] in ("==", "!=", "<", "<=", ">", ">=", "&&", "||"):
                 return TY_BOOL
             lt, rt = self._infer(d["lhs"]), self._infer(d["rhs"])
+            if d["op"] == "+" and (lt.is_str_like() or rt.is_str_like()):
+                return TY_STRING
             if lt.is_int() or lt.is_float():
                 return lt
             if rt.is_int() or rt.is_float():
@@ -810,9 +812,13 @@ class Emitter:
         if mn == "is_sign_positive" and ot.is_float():
             return f"(!{self.MATH_PREFIX}signbit({os_s}))"
         if mn == "min":
+            if ot.is_str_like() or (ot.kind == "unknown" and self._infer(args[0]).is_str_like()):
+                return self._emit_minmax_str("min", os_s, args[0], ot, pre)
             a0 = self._emit_expr(args[0], ot, pre)
             return f"{self.MATH_PREFIX}fmin({os_s}, {a0})" if ot.is_float() else self._call_minmax_int("min", ot, os_s, a0)
         if mn == "max":
+            if ot.is_str_like() or (ot.kind == "unknown" and self._infer(args[0]).is_str_like()):
+                return self._emit_minmax_str("max", os_s, args[0], ot, pre)
             a0 = self._emit_expr(args[0], ot, pre)
             return f"{self.MATH_PREFIX}fmax({os_s}, {a0})" if ot.is_float() else self._call_minmax_int("max", ot, os_s, a0)
         if mn == "clamp" and (ot.is_int() or ot.is_float()):
@@ -841,6 +847,8 @@ class Emitter:
                 return self._str_eq_expr(ls, rs)
             if op == "!=":
                 return self._str_ne_expr(ls, rs)
+            if op in ("<", "<=", ">", ">="):
+                return self._str_cmp_expr(op, ls, rs)
             if op == "+":
                 return self._str_concat_expr(ls, rs)
         return f"(({ls}) {op} ({rs}))"
@@ -941,6 +949,9 @@ class Emitter:
     def _call_abs_int(self, ot: Ty, os_s: str) -> str: raise NotImplementedError
     def _call_pow_int(self, ot: Ty, os_s: str, arg_s: str) -> str: raise NotImplementedError
     def _call_minmax_int(self, mn: str, ot: Ty, os_s: str, arg_s: str) -> str: raise NotImplementedError
+    def _emit_minmax_str(self, mn: str, os_s: str, arg_e: Expr, ot: Ty, pre: list[str]) -> str:
+        a0 = self._emit_expr(arg_e, ot, pre)
+        return f"std::{mn}({os_s}, {a0})"
     def _call_clamp(self, ot: Ty, os_s: str, lo_s: str, hi_s: str) -> str: raise NotImplementedError
     def _host_is_le(self) -> str: raise NotImplementedError
     def _checked_arith(self, op_name: str, ty: Ty, ls: str, rs: str) -> str: raise NotImplementedError
@@ -949,6 +960,7 @@ class Emitter:
     def _float_to_int(self, dst: Ty, inner: str) -> str: raise NotImplementedError
     def _str_eq_expr(self, ls: str, rs: str) -> str: return f"(({ls}) == ({rs}))"
     def _str_ne_expr(self, ls: str, rs: str) -> str: return f"(({ls}) != ({rs}))"
+    def _str_cmp_expr(self, op: str, ls: str, rs: str) -> str: return f"(({ls}) {op} ({rs}))"
     def _str_concat_expr(self, ls: str, rs: str) -> str: return f"({ls} + {rs})"
     def _emit_trap_expr(self, label: str, pre: list[str], ty: Ty | None = None) -> str: raise NotImplementedError
     def _make_enum_call(self, en: str, vn: str, cargs: list[str]) -> str: raise NotImplementedError

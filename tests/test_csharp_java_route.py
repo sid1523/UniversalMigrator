@@ -344,6 +344,119 @@ class CSharpJavaRouteTests(unittest.TestCase):
             }
         )
 
+    def test_list_generics_widening_and_remove_overload(self):
+        self._diff(
+            {
+                "ListGenerics.cs": """
+                using System;
+                using System.Collections.Generic;
+                class ListGenerics {
+                    static void Main() {
+                        List<long> xs = new List<long> { 1, 2, 3 };
+                        xs.Add(4);
+                        xs.Insert(0, 0);
+                        Console.WriteLine(xs.Contains(2) + " " + xs.IndexOf(3));
+                        xs.Remove(2);
+                        xs[0] = 9;
+                        Console.WriteLine(string.Join(",", xs));
+
+                        List<long> ys = new() { 5, 6 };
+                        Console.WriteLine(ys.Count + ":" + ys[0]);
+
+                        List<double> ds = new List<double> { 1, 2.5 };
+                        Console.WriteLine(ds.Count + ":" + ds[0] + ":" + ds[1]);
+
+                        List<int> nums = new List<int> { 10, 20, 30 };
+                        nums.Remove(20);
+                        Console.WriteLine(string.Join(",", nums));
+
+                        var d = new Dictionary<string, long> { { "a", 1 } };
+                        d["b"] = 2;
+                        d.Add("c", 3);
+                        Console.WriteLine(d["a"] + d["b"] + d["c"]);
+                    }
+                }
+                """,
+            }
+        )
+
+
+class CSharpJavaStaticChecks(unittest.TestCase):
+    """Checks that run without requiring dotnet/csc locally."""
+
+    def test_translator_emits_explicit_collection_generics_and_widening(self):
+        src = (
+            Path(__file__).resolve().parents[1]
+            / "compiler_pipeline"
+            / "csharp_java"
+            / "CSharpJavaTranslator.cs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("static string CollectionCtor(", src)
+        self.assertIn("static string EmitExprForType(", src)
+        self.assertIn('"new ArrayList" + targs + "(Arrays.asList("', src)
+        self.assertIn('".remove((Object)("' , src)
+
+    @unittest.skipUnless(
+        (lambda: __import__("shutil").which("javac") is not None)(),
+        "javac required",
+    )
+    def test_runtime_and_generic_arraylist_patterns_compile_and_run(self):
+        jdk_home, _ = find_jdk17()
+        rt_java = (
+            Path(__file__).resolve().parents[1]
+            / "compiler_pipeline"
+            / "csharp_java"
+            / "runtime"
+            / "CsRuntime.java"
+        )
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            probe = root / "Probe.java"
+            probe.write_text(
+                """
+import java.util.*;
+import umig.rt.CsRuntime;
+
+public class Probe {
+    public static void main(String[] args) {
+        List<Long> xs = new ArrayList<Long>(Arrays.asList(((long)(1)), ((long)(2)), ((long)(3))));
+        xs.add(((long)(4)));
+        xs.add(0, ((long)(0)));
+        xs.set(0, ((long)(9)));
+        boolean had2 = xs.contains(((long)(2)));
+        int idx3 = xs.indexOf(((long)(3)));
+        xs.remove((Object)(((long)(2))));
+        List<Integer> nums = new ArrayList<Integer>(Arrays.asList(10, 20, 30));
+        nums.remove((Object)(20));
+        List<Double> ds = new ArrayList<Double>(Arrays.asList(((double)(1)), 2.5));
+        Map<String, Long> d = ((java.util.function.Supplier<Map<String, Long>>)(() -> {
+            Map<String, Long> _m = new LinkedHashMap<String, Long>();
+            CsRuntime.dictAdd(_m, "a", ((long)(1)));
+            return _m;
+        })).get();
+        d.put("b", ((long)(2)));
+        System.out.println(had2 + "," + idx3 + "," + xs + "," + nums + "," + ds + "," + (d.get("a") + d.get("b")));
+    }
+}
+""",
+                encoding="utf-8",
+            )
+            cls_dir = root / "cls"
+            cls_dir.mkdir()
+            res = subprocess.run(
+                [str(jdk_home / "bin" / "javac"), "-encoding", "UTF-8", "-d", str(cls_dir), str(rt_java), str(probe)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr or res.stdout)
+            run = run_java(jdk_home, cls_dir, "Probe")
+            self.assertEqual(run.returncode, 0, run.stderr.decode("utf-8", "replace"))
+            self.assertEqual(
+                run.stdout.decode("utf-8").strip(),
+                "true,3,[9, 1, 3, 4],[10, 30],[1.0, 2.5],3",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

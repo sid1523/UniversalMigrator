@@ -58,7 +58,7 @@ OPS: dict[str, tuple[str, tuple[str, ...], dict[str, str]]] = {
     "abs": ("int", ("int",), _every("abs({0})", java="Math.abs({0})", csharp="Math.Abs({0})", cpp="std::abs({0})", rust="({0}).abs()", js="Math.abs({0})")),
     "lt": ("bool", ("int", "int"), _every("({0} < {1})")),
     "ge": ("bool", ("int", "int"), _every("({0} >= {1})")),
-    "eq": ("bool", ("int", "int"), _every("({0} == {1})", js="({0} === {1})")),
+    "eq": ("bool", ("int", "int"), _every("({0} == {1})", javascript="({0} === {1})", typescript="(({0} as number) === ({1} as number))")),
     "and": ("bool", ("bool", "bool"), _every("({0} && {1})", python="({0} and {1})")),
     "or": ("bool", ("bool", "bool"), _every("({0} || {1})", python="({0} or {1})")),
     "not": ("bool", ("bool",), _every("(!{0})", python="(not {0})")),
@@ -318,6 +318,23 @@ def _made(ty: str, items: tuple, lang: str) -> str:
     return {"python": f"[{joined}]", "java": f"new ArrayList<>(List.of({joined}))", "csharp": f"new {name} {{ {joined} }}", "cpp": f"{{{joined}}}", "rust": f"vec![{joined}]"}.get(lang, f"[{joined}]")
 
 
+def _has_list_push(body: tuple) -> bool:
+    """Return True if ``body`` contains any list append/push that could lengthen an iterated list."""
+    for st in body:
+        if not isinstance(st, tuple) or not st:
+            continue
+        if st[0] in ("push", "spush"):
+            return True
+        if st[0] == "if":
+            if _has_list_push(st[2]) or _has_list_push(st[3]):
+                return True
+        elif st[0] in ("for", "while") and _has_list_push(st[3]):
+            return True
+        elif st[0] == "each" and _has_list_push(st[4]):
+            return True
+    return False
+
+
 def _statements(body: tuple, lang: str, depth: int) -> list[str]:
     pad, out, types = "    " * depth, [], _TYPES[lang]
     python = lang == "python"
@@ -371,8 +388,25 @@ def _statements(body: tuple, lang: str, depth: int) -> list[str]:
             nested(f"while {s[1]} > 0" if python or lang == "rust" else f"while ({s[1]} > 0)", s[3], (f"{s[1]} -= 1{end}",))
         elif kind == "each":
             over = _expr(s[3], lang)
-            nested({"python": f"for {s[2]} in {over}", "java": f"for ({types[s[1]]} {s[2]} : {over})", "csharp": f"foreach ({types[s[1]]} {s[2]} in {over})",
-                    "cpp": f"for ({types[s[1]]} {s[2]} : {over})", "rust": f"for {s[2]} in {over}.clone()"}.get(lang, f"for (const {s[2]} of {over})"), s[4])
+            fuel_guard = python or ecma
+            if fuel_guard and _has_list_push(s[4]):
+                fuel_var = f"_fuel_{s[2]}"
+                out.append(pad + (f"{fuel_var}: int = 16" if python else f"let {fuel_var}{': number' if lang == 'typescript' else ''} = 16;"))
+                head = f"for {s[2]} in {over}" if python else f"for (const {s[2]} of {over})"
+                out.append(pad + head + (":" if python else " {"))
+                if python:
+                    out.append(f"{pad}    if {fuel_var} <= 0:")
+                    out.append(f"{pad}        break")
+                    out.append(f"{pad}    {fuel_var} -= 1")
+                else:
+                    out.append(f"{pad}    if ({fuel_var} <= 0) break;")
+                    out.append(f"{pad}    {fuel_var} -= 1;")
+                out.extend(_statements(s[4], lang, depth + 1))
+                if not python:
+                    out.append(pad + "}")
+            else:
+                nested({"python": f"for {s[2]} in {over}", "java": f"for ({types[s[1]]} {s[2]} : {over})", "csharp": f"foreach ({types[s[1]]} {s[2]} in {over})",
+                        "cpp": f"for ({types[s[1]]} {s[2]} : {over})", "rust": f"for {s[2]} in {over}.clone()"}.get(lang, f"for (const {s[2]} of {over})"), s[4])
         elif kind in ("push", "spush"):
             out.append(pad + s[1] + "." + {"python": "append", "java": "add", "csharp": "Add", "cpp": "push_back"}.get(lang, "push") + f"({_expr(s[2], lang)}){end}")
         elif kind == "putat":

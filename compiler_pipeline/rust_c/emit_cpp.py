@@ -205,6 +205,12 @@ class CppEmitter(Emitter):
     def _call_minmax_int(self, mn: str, ot: Ty, os_s: str, arg_s: str) -> str:
         return f"std::{mn}({os_s}, {arg_s})"
 
+    def _emit_minmax_str(self, mn: str, os_s: str, arg_e: Expr, ot: Ty, pre: list[str]) -> str:
+        a0 = self._emit_expr(arg_e, ot, pre)
+        t1 = self._fresh_tmp("_sa")
+        t2 = self._fresh_tmp("_sb")
+        return f"([&]() -> std::string {{ std::string {t1} = {os_s}; std::string {t2} = {a0}; return std::{mn}({t1}, {t2}); }}())"
+
     def _call_clamp(self, ot: Ty, os_s: str, lo_s: str, hi_s: str) -> str:
         return f"umig_rs::clamp({os_s}, {lo_s}, {hi_s})"
 

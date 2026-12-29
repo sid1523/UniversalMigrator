@@ -289,6 +289,95 @@ class OracleFuzzingTests(unittest.TestCase):
             self.assertIn("SilentP0", md)
             self.assertIn("java-python", md)
 
+    def test_generator_hygiene_immutable_loop_vars_and_fuel(self):
+        from compiler_pipeline import oracle_data
+
+        def expr_has_mul(expr: oracle.OExpr) -> bool:
+            if isinstance(expr, oracle.OBinary):
+                return expr.op == "*" or expr_has_mul(expr.left) or expr_has_mul(expr.right)
+            if isinstance(expr, oracle.OUnary):
+                return expr_has_mul(expr.operand)
+            if isinstance(expr, oracle.OTernary):
+                return expr_has_mul(expr.cond) or expr_has_mul(expr.then_expr) or expr_has_mul(expr.else_expr)
+            if isinstance(expr, oracle.OCall):
+                return any(expr_has_mul(a) for a in expr.args)
+            return False
+
+        def check_stmts(stmts: tuple[oracle.OStmt, ...], *, in_loop: bool, forbidden: frozenset[str]) -> None:
+            for st in stmts:
+                if isinstance(st, (oracle.OAssign, oracle.OAugAssign)):
+                    self.assertNotIn(st.name, forbidden, f"loop var {st.name} mutated inside its own loop")
+                    if in_loop:
+                        self.assertFalse(expr_has_mul(st.value), "safe loop body must not multiply repeatedly")
+                elif isinstance(st, oracle.ODecl) and in_loop:
+                    self.assertFalse(expr_has_mul(st.value), "safe loop body must not multiply repeatedly")
+                elif isinstance(st, oracle.OIf):
+                    check_stmts(st.then_body, in_loop=in_loop, forbidden=forbidden)
+                    check_stmts(st.else_body, in_loop=in_loop, forbidden=forbidden)
+                elif isinstance(st, oracle.OWhile):
+                    check_stmts(st.body, in_loop=True, forbidden=forbidden | {st.counter})
+                elif isinstance(st, oracle.OForRange):
+                    self.assertNotEqual(st.step, 0)
+                    check_stmts(st.body, in_loop=True, forbidden=forbidden | {st.var})
+
+        for seed in range(1, 51):
+            prog = oracle.generate_program(seed, "rust", complexity=3, adversarial=False)
+            for fn in prog.funcs:
+                check_stmts(fn.body, in_loop=False, forbidden=frozenset())
+            check_stmts(prog.main_stmts, in_loop=False, forbidden=frozenset())
+            rs_code = oracle.render_program(prog, "rust")
+            self.assertIn("#![allow(", rs_code)
+            ts_code = oracle.render_program(prog, "typescript")
+            if "===" in ts_code or "!==" in ts_code:
+                self.assertIn("as number", ts_code)
+
+        bad_for = oracle.OracleProgram((), (oracle.OForRange("i1", 0, 5, 0, ()),), seed=0)
+        with self.assertRaises(ValueError):
+            oracle.render_program(bad_for, "python")
+
+        # Rust negative-step OForRange with `continue` must advance at loop top and terminate cleanly.
+        neg_prog = oracle.OracleProgram(
+            (),
+            (
+                oracle.ODecl("acc", oracle.OInt(0)),
+                oracle.OForRange(
+                    "i1",
+                    7,
+                    1,
+                    -2,
+                    (
+                        oracle.OAugAssign("acc", "+", oracle.OVar("i1")),
+                        oracle.OIf(oracle.OBinary("==", oracle.OVar("i1"), oracle.OInt(5)), (oracle.OContinue(),), ()),
+                        oracle.OAugAssign("acc", "+", oracle.OInt(100)),
+                    ),
+                ),
+                oracle.OPrint(oracle.OVar("acc")),
+            ),
+            seed=11,
+        )
+        py_rc, py_out, py_err = oracle.observe_program(oracle.render_program(neg_prog, "python"), "python", timeout=10)
+        self.assertEqual(py_rc, 0, py_err)
+        if oracle.available_toolchains()["rust"]:
+            rs_rc, rs_out, rs_err = oracle.observe_program(oracle.render_program(neg_prog, "rust"), "rust", timeout=10)
+            self.assertEqual(rs_rc, 0, rs_err)
+            self.assertEqual(rs_out, py_out)
+
+        # oracle_data emits bounded loop fuel for mutating each-loops in Python/JS/TS.
+        for lang in ("python", "javascript", "typescript"):
+            prog = oracle_data.DataProgram(
+                seed=0,
+                lang=lang,
+                funcs=(),
+                body=(
+                    ("make", "ints", "xs", (1, 2)),
+                    ("each", "int", "e1", ("var", "ints", "xs"), (("push", "xs", ("lit", "int", 3)),)),
+                ),
+            )
+            rendered = oracle_data.render(prog)
+            self.assertIn("_fuel_e1", rendered, f"{lang} missing loop fuel guard")
+            self.assertIn("break", rendered, f"{lang} missing fuel break")
+        self.assertIn("as number", oracle_data.OPS["eq"][2]["typescript"])
+
 
 if __name__ == "__main__":
     unittest.main()

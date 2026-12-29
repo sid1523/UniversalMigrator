@@ -562,6 +562,14 @@ static inline int umig_str_cmp(UmigStr a, UmigStr b) {
     return a.len < b.len ? -1 : (a.len > b.len ? 1 : 0);
 }
 
+static inline UmigStr umig_str_min(UmigStr a, UmigStr b) {
+    return umig_str_cmp(a, b) <= 0 ? a : b;
+}
+
+static inline UmigStr umig_str_max(UmigStr a, UmigStr b) {
+    return umig_str_cmp(a, b) >= 0 ? a : b;
+}
+
 static inline size_t umig_str_len(UmigStr s) { return s.len; }
 static inline bool umig_str_is_empty(UmigStr s) { return s.len == 0; }
 

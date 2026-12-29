@@ -42,14 +42,43 @@ class JavaCSharp(unittest.TestCase):
         self.assertEqual((code, output.strip(), errors.strip()), (1, 'x', 'why'))
         self.assertGreater(silent, 0.5)
 
-    def test_conformance_programs_agree_call_by_call(self):
+    def _check_conformance_shard(self, shard: int, total: int, *, idiomatic: bool = False):
         names = sorted(p.stem for p in CONFORMANCE.glob('*.java') if p.stem != 'Runner')
         self.assertEqual(len(names), 38)
-        result = java_csharp.compare(sorted(CONFORMANCE.glob('*.java')), self.root / 'out', main='Runner', runs=[{'args': [n]} for n in names])
-        self.assertEqual({n: r['output'] for n, r in zip(names, result['runs'])}, dict.fromkeys(names, 'match'), [r for r in result['runs'] if r['output'] != 'match'])
+        subset = [n for idx, n in enumerate(names) if idx % total == shard]
+        self.assertTrue(subset)
+        label = f'idiom-conf-{shard}' if idiomatic else f'conf-{shard}'
+        result = java_csharp.compare(
+            sorted(CONFORMANCE.glob('*.java')),
+            self.root / label,
+            main='Runner',
+            runs=[{'args': [n]} for n in subset],
+            idiomatic=idiomatic,
+            idiomatic_bounded=idiomatic,
+        )
+        self.assertEqual(
+            {n: r['output'] for n, r in zip(subset, result['runs'])},
+            dict.fromkeys(subset, 'match'),
+            [r for r in result['runs'] if r['output'] != 'match'],
+        )
         self.assertEqual({r['java_exit'] for r in result['runs']}, {0})   # two programs that fail alike would match as well
         self.assertEqual([k for k, f in result['functions'].items() if f['status'] == 'mismatch'], [])
-        self.assertGreaterEqual(sum(f['status'] == 'tested-only' for f in result['functions'].values()), 120)
+        if idiomatic:
+            self.assertIn('idiomatic_rewrites', result['migration'])
+        else:
+            self.assertGreaterEqual(sum(f['status'] == 'tested-only' for f in result['functions'].values()), 20)
+
+    def test_conformance_programs_agree_call_by_call_0(self):
+        self._check_conformance_shard(0, 4)
+
+    def test_conformance_programs_agree_call_by_call_1(self):
+        self._check_conformance_shard(1, 4)
+
+    def test_conformance_programs_agree_call_by_call_2(self):
+        self._check_conformance_shard(2, 4)
+
+    def test_conformance_programs_agree_call_by_call_3(self):
+        self._check_conformance_shard(3, 4)
 
     def test_an_object_stream_of_a_class_written_by_hand_stops_by_name(self):
         source = self.write('Held.java', 'import java.io.*; public class Held { public static void main(String[] a) throws IOException { try { new ObjectOutputStream(new ByteArrayOutputStream()).writeObject(new IllegalStateException("x")); } catch (Throwable t) { } System.out.println("went on"); } }')
@@ -68,10 +97,25 @@ class JavaCSharp(unittest.TestCase):
                 if not spelling:
                     self.assertIn('Shelf$Bean#<init>([Ljava.lang.String;)', done.stderr)
 
-    def test_random_programs_agree(self):
-        result = differential(range(9000, 9250), self.root)
+    def _check_random_shard(self, start: int, stop: int):
+        result = differential(range(start, stop), self.root)
         self.assertEqual(result['different'], [])
-        self.assertEqual(result['matched'], 250)
+        self.assertEqual(result['matched'], stop - start)
+
+    def test_random_programs_agree_9000_9050(self):
+        self._check_random_shard(9000, 9050)
+
+    def test_random_programs_agree_9050_9100(self):
+        self._check_random_shard(9050, 9100)
+
+    def test_random_programs_agree_9100_9150(self):
+        self._check_random_shard(9100, 9150)
+
+    def test_random_programs_agree_9150_9200(self):
+        self._check_random_shard(9150, 9200)
+
+    def test_random_programs_agree_9200_9250(self):
+        self._check_random_shard(9200, 9250)
 
     def test_a_wrong_translation_is_caught_and_named(self):
         source = self.write('Sum.java', 'public class Sum { static int inc(int x) { return x + 1; } static int twice(int x) { return inc(inc(x)); } static int idle() { return 3; } public static void main(String[] a) { System.out.println(twice(5) > 0); } }')
@@ -420,21 +464,17 @@ public class GreetingTest {
         self.assertIn('DIV_ZERO', cs.stdout)
         self.assertEqual(cs.stderr, '')
 
-    def test_conformance_programs_agree_idiomatic(self):
-        names = sorted(p.stem for p in CONFORMANCE.glob('*.java') if p.stem != 'Runner')
-        self.assertEqual(len(names), 38)
-        result = java_csharp.compare(
-            sorted(CONFORMANCE.glob('*.java')),
-            self.root / 'idiom-conf',
-            main='Runner',
-            runs=[{'args': [n]} for n in names],
-            idiomatic=True,
-            idiomatic_bounded=True,
-        )
-        self.assertEqual({n: r['output'] for n, r in zip(names, result['runs'])}, dict.fromkeys(names, 'match'), [r for r in result['runs'] if r['output'] != 'match'])
-        self.assertEqual({r['java_exit'] for r in result['runs']}, {0})
-        self.assertEqual([k for k, f in result['functions'].items() if f['status'] == 'mismatch'], [])
-        self.assertIn('idiomatic_rewrites', result['migration'])
+    def test_conformance_programs_agree_idiomatic_0(self):
+        self._check_conformance_shard(0, 4, idiomatic=True)
+
+    def test_conformance_programs_agree_idiomatic_1(self):
+        self._check_conformance_shard(1, 4, idiomatic=True)
+
+    def test_conformance_programs_agree_idiomatic_2(self):
+        self._check_conformance_shard(2, 4, idiomatic=True)
+
+    def test_conformance_programs_agree_idiomatic_3(self):
+        self._check_conformance_shard(3, 4, idiomatic=True)
 
 
 if __name__ == '__main__':

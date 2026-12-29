@@ -71,18 +71,33 @@ def compare(source: Path, work: Path) -> str | None:
 
 @unittest.skipUnless(READY, "requires g++ and Roslyn csc")
 class CppCsharpRouteTests(unittest.TestCase):
-    def test_programs_behave_as_their_gxx_build(self):
-        programs = sorted(FIXTURES.glob("*.cpp"))
-        self.assertGreaterEqual(len(programs), 40)
+    def _run_fixture_shard(self, shard: int, total: int) -> None:
+        all_programs = sorted(FIXTURES.glob("*.cpp"))
+        self.assertGreaterEqual(len(all_programs), 40)
+        programs = [p for idx, p in enumerate(all_programs) if idx % total == shard]
+        self.assertTrue(programs)
         with TemporaryDirectory() as tmp, ThreadPoolExecutor(4) as pool:
             prepare(Path(tmp))
             for source, problem in zip(programs, pool.map(lambda p: compare(p, Path(tmp)), programs)):
                 with self.subTest(source.stem):
                     self.assertIsNone(problem)
 
-    def test_new_programs_through_the_route(self):
-        programs = sorted((ROOT / "benchmarks" / "cpp_csharp_new").glob("*.cpp"))
-        self.assertEqual(len(programs), 10)
+    def test_programs_behave_as_their_gxx_build_0(self):
+        self._run_fixture_shard(0, 4)
+
+    def test_programs_behave_as_their_gxx_build_1(self):
+        self._run_fixture_shard(1, 4)
+
+    def test_programs_behave_as_their_gxx_build_2(self):
+        self._run_fixture_shard(2, 4)
+
+    def test_programs_behave_as_their_gxx_build_3(self):
+        self._run_fixture_shard(3, 4)
+
+    def _run_new_program_shard(self, shard: int, total: int) -> None:
+        all_programs = sorted((ROOT / "benchmarks" / "cpp_csharp_new").glob("*.cpp"))
+        self.assertEqual(len(all_programs), 10)
+        programs = [p for idx, p in enumerate(all_programs) if idx % total == shard]
         with TemporaryDirectory() as tmp, ThreadPoolExecutor(3) as pool:
             reports = pool.map(lambda p: migrate([p], Path(tmp) / p.stem, compare=True, trusted=True), programs)
             for source, report in zip(programs, reports):
@@ -92,6 +107,12 @@ class CppCsharpRouteTests(unittest.TestCase):
                     self.assertTrue(report["comparison"]["matched"])
                     self.assertFalse(report["proof"])
                     self.assertIn("no compiler syntax tree", report["frontend"])
+
+    def test_new_programs_through_the_route_0(self):
+        self._run_new_program_shard(0, 2)
+
+    def test_new_programs_through_the_route_1(self):
+        self._run_new_program_shard(1, 2)
 
     def test_unsupported_code_is_refused_with_its_place(self):
         with TemporaryDirectory() as tmp:

@@ -1,4 +1,21 @@
-"""Compiler and runtime probes for trusted differential test programs."""
+"""Compiler and runtime probes for trusted differential test programs.
+
+UTF-8 and Windows console contract:
+- Every subprocess invoked here runs with ``PYTHONUTF8=1`` and
+  ``PYTHONIOENCODING=utf-8`` (plus ``-X utf8`` for Python and
+  ``-J-Dfile.encoding=UTF-8`` / ``-Dfile.encoding=UTF-8`` /
+  ``-Dstdout.encoding=UTF-8`` / ``-Dstderr.encoding=UTF-8`` for ``javac``/``java``).
+- Temporary source files are always written as UTF-8 (``utf-8-sig`` for C# so
+  older ``csc.exe`` recognizes Unicode source reliably), and captured stdout /
+  stderr bytes are decoded with ``encoding="utf-8", errors="replace"`` with CRLF
+  and CR normalized to LF.
+- Migrated Python modules run on Windows default to the active ANSI code page
+  (e.g. ``cp1252``) unless UTF-8 mode is active. Harnesses must invoke migrated
+  Python with ``PYTHONUTF8=1`` / ``-X utf8`` (or standalone entrypoints should
+  reconfigure ``sys.stdout`` and ``sys.stderr`` with
+  ``encoding="utf-8", errors="replace"``) to avoid ``UnicodeEncodeError`` or
+  mojibake on Windows consoles.
+"""
 import os
 import re
 import shutil
@@ -71,8 +88,8 @@ def _commands(root, lang, *, code: str = ""):
         m = _JAVA_PUBLIC_TYPE.search(code) if code else None
         cls_name = m.group(1) if m else "Main"
         java_file = f"{cls_name}.java"
-        return (java_file, [javac, "-proc:none", "-encoding", "UTF-8", "-cp", ".", java_file], 45,
-                [java, "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-cp", ".", cls_name])
+        return (java_file, [javac, "-J-Dfile.encoding=UTF-8", "-proc:none", "-encoding", "UTF-8", "-cp", ".", java_file], 45,
+                [java, "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-cp", ".", cls_name])
     if lang == "rust":
         return "main.rs", ["rustc", "--edition=2021", "main.rs", "-o", exe], 60, [binary]
     if lang == "csharp":
@@ -105,7 +122,7 @@ def observe_program(code: str, lang: str, *, timeout: int = 15) -> tuple[int, st
         if build:
             built = run(build, cwd=root, env=env, timeout=limit)
             if built.returncode:
-                raise RuntimeError((built.stdout[:4800] + built.stderr[:4800]).decode(errors="replace")[:1200])
+                raise RuntimeError(_decode_text(built.stdout[:4800] + built.stderr[:4800])[:1200])
         proc = run(command, cwd=root, env=env, timeout=timeout)
 
     return proc.returncode, _decode_text(proc.stdout), _decode_text(proc.stderr)
@@ -118,7 +135,10 @@ def _clean_env(lang: str) -> dict[str, str]:
         from compiler_pipeline.native_tools import msvc_rust_env
         if rust_env := msvc_rust_env():
             base = rust_env
-    return {k: v for k, v in base.items() if k.upper() not in strip_keys}
+    env = {k: v for k, v in base.items() if k.upper() not in strip_keys}
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
 
 
 def _decode_text(data: bytes | str) -> str:
@@ -168,8 +188,8 @@ def _dir_commands(root: Path, lang: str, entry: str | None) -> tuple[list[str] |
         classes = root / "classes"
         classes.mkdir(parents=True, exist_ok=True)
         main_cls = entry or "Main"
-        build = [javac, "-proc:none", "-encoding", "UTF-8", "-d", str(classes), *java_files]
-        run_cmd = [java, "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-cp", str(classes), main_cls]
+        build = [javac, "-J-Dfile.encoding=UTF-8", "-proc:none", "-encoding", "UTF-8", "-d", str(classes), *java_files]
+        run_cmd = [java, "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-cp", str(classes), main_cls]
         return build, 60, run_cmd
     if lang == "rust":
         if not shutil.which("rustc"):

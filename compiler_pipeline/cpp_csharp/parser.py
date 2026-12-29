@@ -43,7 +43,7 @@ STD_TYPES = {
     "ostringstream", "istringstream", "stringstream", "exception", "runtime_error", "logic_error", "invalid_argument",
     "out_of_range", "domain_error", "length_error", "range_error", "overflow_error", "underflow_error", "bad_alloc",
     "bad_optional_access", "bad_function_call", "size_t", "ptrdiff_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t",
-    "uint32_t", "uint64_t", "intptr_t", "uintptr_t", "initializer_list", "numeric_limits", "greater", "less", "string_view", "variant",
+    "uint32_t", "uint64_t", "intptr_t", "uintptr_t", "intmax_t", "uintmax_t", "initializer_list", "numeric_limits", "greater", "less", "string_view", "variant",
     "nullptr_t", "bad_variant_access", "equal_to", "plus", "multiplies", "any", "hash", "bitset", "byte", "mt19937", "thread", "mutex",
     "ifstream", "ofstream", "fstream", "regex", "complex", "future", "atomic", "filesystem",
 }
@@ -56,9 +56,44 @@ SPECIFIERS = {"static", "virtual", "inline", "constexpr", "explicit", "extern", 
 _LINE = re.compile(r'#line (\d+) "([^"]*)"')
 
 
+_STDINT_OBJ_MACROS = {
+    "INT8_MIN": "(-128)",
+    "INT8_MAX": "127",
+    "UINT8_MAX": "255",
+    "INT16_MIN": "(-32768)",
+    "INT16_MAX": "32767",
+    "UINT16_MAX": "65535",
+    "INT32_MIN": "(-2147483647 - 1)",
+    "INT32_MAX": "2147483647",
+    "UINT32_MAX": "4294967295u",
+    "INT64_MIN": "(-9223372036854775807LL - 1LL)",
+    "INT64_MAX": "9223372036854775807LL",
+    "UINT64_MAX": "18446744073709551615ULL",
+    "INTMAX_MIN": "(-9223372036854775807LL - 1LL)",
+    "INTMAX_MAX": "9223372036854775807LL",
+    "UINTMAX_MAX": "18446744073709551615ULL",
+}
+_STDINT_FN_MACROS = {
+    "INT8_C": (["x"], "(x)"),
+    "UINT8_C": (["x"], "(x)"),
+    "INT16_C": (["x"], "(x)"),
+    "UINT16_C": (["x"], "(x)"),
+    "INT32_C": (["x"], "(x)"),
+    "UINT32_C": (["x"], "(x##U)"),
+    "INT64_C": (["x"], "(x##LL)"),
+    "UINT64_C": (["x"], "(x##ULL)"),
+    "INTMAX_C": (["x"], "(x##LL)"),
+    "UINTMAX_C": (["x"], "(x##ULL)"),
+}
+
+
 def read_tokens(paths, include_dirs):
     """Tokens of all files as one program, each with its place in the original."""
     pre = CPreprocessor(include_dirs=include_dirs, is_cpp=True)
+    for k, v in _STDINT_OBJ_MACROS.items():
+        pre.obj_macros.setdefault(k, v)
+    for k, v in _STDINT_FN_MACROS.items():
+        pre.fn_macros.setdefault(k, v)
     pre.keep_lines = pre.line_markers = True
     out = []
 
@@ -161,7 +196,7 @@ class Parser:
         if tok == "std":
             return self.peek(1) == "::" and self.peek(2) in STD_TYPES
         return (self.using_std and tok in STD_TYPES) or tok in ("size_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t",
-                                                                "uint64_t", "ptrdiff_t") or self.peek(1) == "::"
+                                                                "uint64_t", "intptr_t", "uintptr_t", "intmax_t", "uintmax_t", "ptrdiff_t") or self.peek(1) == "::"
 
     def type_args(self):
         """After ``<``."""

@@ -96,25 +96,47 @@ class StabilityTests(unittest.TestCase):
             code = "class Main {double value = " + expr["target_expression"] + ";}"
             check_target(code, "java")
 
-    def test_observed_programs(self):
-        cases = json.loads((Path(__file__).resolve().parents[1] / "validation" / "uir-stability.json").read_text(encoding="utf8"))
-        ids = [case["id"] for case in cases]
+    def test_observed_program_catalog_integrity(self):
+        ids = [case["id"] for case in _OBSERVED_CASES]
         self.assertEqual(len(ids), len(set(ids)), "duplicate stability case id")
         self.assertGreaterEqual(len(ids), 46)
-        for case in cases:
-            for optimize in (False, True):
-                with self.subTest(case=case["id"], optimize=optimize):
-                    src, dst = case["src"], case["dst"]
-                    if src == "javascript" and not (NODE and TSC):
-                        self.skipTest("Node and TypeScript required")
-                    if case["reject"]:
-                        with self.assertRaises(ValueError) as ctx:
-                            migrate_source(case["source"], src, dst, optimize=optimize, use_cache=False)
-                        self.assertIn(case["reject"], str(ctx.exception))
-                        continue
-                    code = migrate_source(case["source"], src, dst, optimize=optimize, use_cache=False)
-                    if (dst == "cpp" and not shutil.which("g++")) or (dst == "javascript" and not NODE):
-                        self.skipTest(f"{dst} toolchain unavailable")
-                    with TemporaryDirectory() as tmp:
-                        proc = run(code, dst, Path(tmp))
-                        self.assertEqual([proc.returncode, proc.stdout, proc.stderr], case["expected"])
+
+
+def _run_observed_case(self, case):
+    for optimize in (False, True):
+        with self.subTest(case=case["id"], optimize=optimize):
+            src, dst = case["src"], case["dst"]
+            if src == "javascript" and not (NODE and TSC):
+                self.skipTest("Node and TypeScript required")
+            if case["reject"]:
+                with self.assertRaises(ValueError) as ctx:
+                    migrate_source(case["source"], src, dst, optimize=optimize, use_cache=False)
+                self.assertIn(case["reject"], str(ctx.exception))
+                continue
+            code = migrate_source(case["source"], src, dst, optimize=optimize, use_cache=False)
+            if (dst == "cpp" and not shutil.which("g++")) or (dst == "javascript" and not NODE):
+                self.skipTest(f"{dst} toolchain unavailable")
+            with TemporaryDirectory() as tmp:
+                proc = run(code, dst, Path(tmp))
+                self.assertEqual([proc.returncode, proc.stdout, proc.stderr], case["expected"])
+
+
+_OBSERVED_CASES = json.loads(
+    (Path(__file__).resolve().parents[1] / "validation" / "uir-stability.json").read_text(encoding="utf8")
+)
+
+
+def _make_observed_test(case):
+    def _test(self):
+        _run_observed_case(self, case)
+
+    safe_id = "".join(ch if ch.isalnum() else "_" for ch in case["id"]).strip("_")
+    _test.__name__ = f"test_observed_{safe_id}"
+    return _test
+
+
+for _idx, _case in enumerate(_OBSERVED_CASES):
+    _method = _make_observed_test(_case)
+    if hasattr(StabilityTests, _method.__name__):
+        _method.__name__ = f"{_method.__name__}_{_idx}"
+    setattr(StabilityTests, _method.__name__, _method)

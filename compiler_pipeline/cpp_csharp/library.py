@@ -40,8 +40,18 @@ class Library:
                 return X("null", NOPT)
             if name in CONSTANTS:
                 return X(CONSTANTS[name], DOUBLE)
-            if name in ("INT_MAX", "INT_MIN", "UINT_MAX", "LLONG_MAX", "LLONG_MIN", "ULLONG_MAX", "LONG_MAX", "LONG_MIN"):
-                kind = {"INT": "int", "UINT": "uint", "LLONG": "llong", "ULLONG": "ullong", "LONG": "long"}[name[:-4]]
+            if name in (
+                "INT_MAX", "INT_MIN", "UINT_MAX", "LLONG_MAX", "LLONG_MIN", "ULLONG_MAX", "LONG_MAX", "LONG_MIN",
+                "INT8_MIN", "INT8_MAX", "UINT8_MAX", "INT16_MIN", "INT16_MAX", "UINT16_MAX",
+                "INT32_MIN", "INT32_MAX", "UINT32_MAX", "INT64_MIN", "INT64_MAX", "UINT64_MAX",
+                "INTMAX_MIN", "INTMAX_MAX", "UINTMAX_MAX",
+            ):
+                kind = {
+                    "INT": "int", "UINT": "uint", "LLONG": "llong", "ULLONG": "ullong", "LONG": "long",
+                    "INT8": "schar", "UINT8": "uchar", "INT16": "short", "UINT16": "ushort",
+                    "INT32": "int", "UINT32": "uint", "INT64": "llong", "UINT64": "ullong",
+                    "INTMAX": "llong", "UINTMAX": "ullong",
+                }[name[:-4]]
                 return self.limit(Ty(kind), name[-3:].lower(), node)
             if name in KNOWN:
                 return X("", Ty("stdfn", (tuple(path),)), node=node)

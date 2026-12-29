@@ -233,7 +233,7 @@ public final class Translator {
         for (ClassSymbol c : tops) w.tree(c);
         StringBuilder report = new StringBuilder("{\n");
         Files.createDirectories(dir);
-        if (userError[0]) { report.append("\"status\":\"source_error\",\"errors\":").append(strings(diagnostics)).append("}\n"); Files.writeString(dir.resolve("report.json"), report); return 2; }
+        if (userError[0]) { report.append("\"status\":\"source_error\",\"errors\":").append(strings(new TreeSet<>(diagnostics))).append("}\n"); Files.writeString(dir.resolve("report.json"), report); return 2; }
 
         // Class.forName may say "not found" only for names that neither the JDK nor this program has
         TreeSet<String> compiled = new TreeSet<>(); for (JCCompilationUnit u : units) for (var d : u.defs) if (d instanceof JCClassDecl c && c.sym != null) named(c, compiled);
@@ -253,7 +253,7 @@ public final class Translator {
             System.err.println(packages);
             for (String t : trail) { int n = 0; for (ClassSymbol c : w.live) if (World.flat(c).startsWith(t) && n++ < 2) System.err.println("TRAIL " + w.trail(c)); }
         }
-        Map<String, String> files = new LinkedHashMap<>(); int userTypes = 0, jdkTypes = 0;
+        Map<String, String> files = new TreeMap<>(); int userTypes = 0, jdkTypes = 0;
         List<ClassSymbol> emitted = w.errors.isEmpty() ? new ArrayList<>(w.live) : List.of();   // rejected: the reasons are complete
         for (ClassSymbol c : emitted) {
             if (w.isUser(c)) userTypes++; else jdkTypes++;
@@ -273,18 +273,20 @@ public final class Translator {
         if (trace != null) { StringBuilder b = new StringBuilder(); for (String c : w.tracedClasses) b.append("C ").append(c).append('\n'); for (String m : w.tracedMethods) b.append("M ").append(m).append('\n'); Files.writeString(Path.of(trace), b); }
         int um = 0, jm = 0; for (MethodSymbol m : w.reached) if (w.isUser(m)) um++; else jm++;
         long lines1 = 0, lines2 = 0; for (var f : files.entrySet()) { long n = f.getValue().lines().count(); if (f.getKey().startsWith("src/")) lines1 += n; else lines2 += n; }
-        report.append("\"status\":").append(json(w.errors.isEmpty() ? "translated" : "rejected")).append(",\n\"errors\":").append(strings(w.errors))
+        report.append("\"status\":").append(json(w.errors.isEmpty() ? "translated" : "rejected")).append(",\n\"errors\":").append(strings(new TreeSet<>(w.errors)))
             .append(",\n\"traps\":{"); boolean first = true;
-        for (var t : w.traps.entrySet()) { report.append(first ? "\n" : ",\n").append(json(t.getKey())).append(":").append(json(t.getValue())); first = false; }
+        for (var t : new TreeMap<>(w.traps).entrySet()) { report.append(first ? "\n" : ",\n").append(json(t.getKey())).append(":").append(json(t.getValue())); first = false; }
         report.append("}");
         if (idiomatic) {
             report.append(",\n\"idiomatic_counts\":{"); boolean f2 = true;
-            for (var ic : e.idiomaticCounts.entrySet()) { report.append(f2 ? "" : ",").append(json(ic.getKey())).append(":").append(ic.getValue()); f2 = false; }
+            for (var ic : new TreeMap<>(e.idiomaticCounts).entrySet()) { report.append(f2 ? "" : ",").append(json(ic.getKey())).append(":").append(ic.getValue()); f2 = false; }
             report.append("}");
         }
         report.append(",\n\"files\":").append(strings(files.keySet())).append(",\n\"counts\":{\"user_types\":").append(userTypes).append(",\"user_methods\":").append(um).append(",\"user_lines\":").append(lines1)
-            .append(",\"runtime_types\":").append(jdkTypes).append(",\"runtime_methods\":").append(jm).append(",\"runtime_lines\":").append(lines2).append("},\n\"ms\":{\"scan\":").append((scanned - start) / 1_000_000).append(",\"total\":").append((System.nanoTime() - start) / 1_000_000).append("}\n}\n");
+            .append(",\"runtime_types\":").append(jdkTypes).append(",\"runtime_methods\":").append(jm).append(",\"runtime_lines\":").append(lines2).append("}\n}\n");
         Files.writeString(dir.resolve("report.json"), report);
+        String timings = "{\n\"ms\":{\"scan\":" + ((scanned - start) / 1_000_000) + ",\"total\":" + ((System.nanoTime() - start) / 1_000_000) + "}\n}\n";
+        Files.writeString(dir.resolve("timings.json"), timings);
         return w.errors.isEmpty() ? 0 : 1;
         }
     }
