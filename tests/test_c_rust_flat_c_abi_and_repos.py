@@ -404,3 +404,19 @@ def test_upstream_tiny_aes_c_and_ed25519_cert(tmp_path):
     # --c-abi is honestly refused because key/iv/buf pointers have no length parameter
     with pytest.raises(CRustError, match="unbounded pointer"):
         migrate(aes_c, tmp_path / "tiny_aes_c_abi", memory="flat", c_abi=True, build=False)
+
+
+@pytest.mark.parametrize("memory", ["typed", "flat"])
+@pytest.mark.parametrize(
+    "code",
+    [
+        "void fill(int *p, int value, int n) { for (int i = 0; i < n; i++) p[i] = value; }",
+        "typedef struct { int x; int y; } P;\nint third(P *p) { P *q = p; return q[2].x + q->y; }",
+        "#include <string.h>\ntypedef struct { int x; int y; } P;\nvoid cp(P *d, const P *s, int n) { memcpy(d, s, (size_t)n * sizeof(P)); }",
+    ],
+    ids=["value-before-length", "one-struct-alias", "struct-array-copy"],
+)
+def test_c_abi_refuses_a_pointer_whose_length_is_unknown(tmp_path, code, memory):
+    src = _write(tmp_path, code + "\n", "lib.c")
+    with pytest.raises(CRustError):
+        migrate(src, tmp_path / "crate", memory=memory, c_abi=True, build=False)

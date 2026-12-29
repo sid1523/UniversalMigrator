@@ -75,6 +75,7 @@ public final class JavaPythonTranslator {
     final Set<String> extraImports = new LinkedHashSet<>();
     int tmpCounter = 0;
     int loopDepth = 0;
+    boolean asksForClassNames = false;
     Map<VarSymbol, String> capturedFields = new HashMap<>();
     final ArrayDeque<ClassSymbol> anonymous = new ArrayDeque<>();
 
@@ -425,7 +426,7 @@ public final class JavaPythonTranslator {
         py.append("    _jstr_trim, _jstr_strip, _jstr_strip_leading, _jstr_strip_trailing, _jstr_is_blank,\n");
         py.append("    _jstr_code_point_count, _jcs_len, _jcs_char_at, _jstr_region_matches, _jstr_replace, _jstr_split, _jstr_cmp, _jstr_cmp_ic, _jstr_format,\n");
         py.append("    _jstr_get_bytes, _jstr_from_bytes, _jstr_from_chars, _nvl_check,\n");
-        py.append("    _jset_attr, _jset_idx, _jupd_attr, _jupd_idx, _JClass, _jclass,\n");
+        py.append("    _jset_attr, _jset_idx, _jupd_attr, _jupd_idx, _JClass, _jclass, _java_name, _Overloads,\n");
         py.append("    JObject, JEnum, JArray, JStringBuilder, JList, JDeque, JMap, JMapEntry, JSet,\n");
         py.append("    JOptional, JMath, JCharacter, JInteger, JLong, JDouble, JArrays, JCollections,\n");
         py.append("    JObjects, JComparator, JPattern, JMatcher, JClassLoader,\n");
@@ -470,6 +471,7 @@ public final class JavaPythonTranslator {
         for (String extra : tr.deferredClasses) {
             py.append(extra).append("\n");
         }
+        if (tr.asksForClassNames) py.append(tr.classNames()).append("\n");
         // Emit enum static initializers before class static initializers (matches Java enum availability).
         for (String init : enumClinitCalls) {
             py.append(init).append("\n");
@@ -727,6 +729,24 @@ public final class JavaPythonTranslator {
     Type curRet;
     final Set<VarSymbol> outerCaptured = new HashSet<>();
 
+    boolean inheritsRuntimeStream(ClassSymbol cls) {
+        for (Type t = cls.getSuperclass(); t != null && t.tsym instanceof ClassSymbol c; t = c.getSuperclass()) {
+            if (RUNTIME_SUPERCLASSES.contains(c.flatName().toString())) return true;
+        }
+        return false;
+    }
+
+    /** Java names of the classes whose Python names differ, for programs that ask for them. */
+    String classNames() {
+        StringBuilder sb = new StringBuilder();
+        for (ClassSymbol c : userClasses) {
+            String full = c.flatname.toString(), simple = c.name.toString();
+            if (full.equals(clsName(c)) && !simple.contains("_")) continue;
+            sb.append("_java_name(").append(clsName(c)).append(", ").append(json(full)).append(", ").append(json(simple)).append(")\n");
+        }
+        return sb.toString();
+    }
+
     String emitClass(ClassSymbol cls, JCClassDecl decl, List<String> clinitCalls) {
         ClassSymbol prevCls = curClass;
         curClass = cls;
@@ -881,6 +901,18 @@ public final class JavaPythonTranslator {
             if (isEnum && m.sym.name.toString().equals("values") && m.params.isEmpty()) continue;
             if (isEnum && m.sym.name.toString().equals("valueOf") && m.params.size() == 1) continue;
             sb.append(emitMethod(cls, m));
+        }
+        // The library calls read() and write(int) of a user's stream by their plain names, whatever overload it wants.
+        if (inheritsRuntimeStream(cls)) {
+            for (String overloaded : List.of("read", "write")) {
+                StringJoiner own = new StringJoiner(", ", "{", "}");
+                for (JCMethodDecl m : methods) {
+                    if (!m.name.contentEquals(overloaded) || (m.mods.flags & (Flags.STATIC | Flags.ABSTRACT)) != 0) continue;
+                    boolean one = m.params.size() == 1 && m.params.get(0).type.isPrimitive();
+                    own.add((one ? "'int'" : String.valueOf(m.params.size())) + ": " + methodName(m.sym));
+                }
+                if (own.length() > 2) sb.append("    ").append(overloaded).append(" = _Overloads(").append(own).append(")\n");
+            }
         }
         // Record helpers (accessors, equals, hashCode, toString)
         if (isRecord) {
@@ -1584,6 +1616,7 @@ public final class JavaPythonTranslator {
         String n = fa.name.toString();
         if (n.equals("class") && fa.selected.type != null && fa.selected.type.tsym instanceof ClassSymbol cs) {
             if (userClasses.contains(cs)) {
+                asksForClassNames = true;
                 return "_JClass(" + clsName(cs) + ")";
             }
             return "_jclass(" + json(cs.flatname.toString()) + ")";
@@ -2165,7 +2198,10 @@ public final class JavaPythonTranslator {
         if (mn.equals("equals") && args.size() == 1 && r != null) return "_jeq(" + r + ", " + ea.get(0) + ")";
         if (mn.equals("hashCode") && args.isEmpty() && r != null) return "_jhash(" + r + ")";
         if (mn.equals("clone") && args.isEmpty() && recv != null && recv.type.getTag() == TypeTag.ARRAY) return r + ".clone()";
-        if (owner.equals("java.lang.Object") && mn.equals("getClass") && r != null) return r + ".getClass()";
+        if (owner.equals("java.lang.Object") && mn.equals("getClass") && r != null) {
+            asksForClassNames = true;
+            return r + ".getClass()";
+        }
         return null;
     }
 

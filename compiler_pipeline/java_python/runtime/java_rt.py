@@ -445,20 +445,55 @@ def _invoke(fn: Any, name: str, *args: Any) -> Any:
     return fn(*args) if method is None else method(*args)
 
 
+class _Overloads:
+    """The overloads of ``read`` or ``write`` that a user's stream class has; others are inherited."""
+
+    def __init__(self, own: dict[Any, Any]):
+        self._own = own
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self._owner, self._name = owner, name
+
+    def __get__(self, obj: Any, objtype: Any = None) -> Any:
+        return self if obj is None else functools.partial(self._call, obj)
+
+    def _call(self, obj: Any, *args: Any) -> Any:
+        kind = "int" if len(args) == 1 and isinstance(args[0], int) else len(args)
+        if kind in self._own:
+            return self._own[kind](obj, *args)
+        return getattr(super(self._owner, obj), self._name)(*args)
+
+
+def _java_name(cls: type, name: str, simple: str) -> None:
+    cls._java_names = (cls, name, simple)
+
+
 class _JClass:
+    _known: dict[Any, _JClass] = {}
+
+    def __new__(cls, cls_or_name: type | str) -> _JClass:
+        # one object per class, because `==` compares identity
+        return cls._known.setdefault(cls_or_name, super().__new__(cls))
+
     def __init__(self, cls_or_name: type | str):
+        self._simple: str | None = None
         if isinstance(cls_or_name, str):
             self._cls: type | None = None
             self._name = cls_or_name
         else:
             self._cls = cls_or_name
             self._name = cls_or_name.__name__
+            owner, name, simple = getattr(cls_or_name, "_java_names", (None, "", ""))
+            if owner is cls_or_name:
+                self._name, self._simple = name, simple
 
     def getName(self) -> str:
         return self._name
 
     def getSimpleName(self) -> str:
-        return self._name.rsplit(".", 1)[-1].split("_")[-1]
+        if self._simple is not None:
+            return self._simple
+        return re.split(r"[.$]", self._name)[-1].split("_")[-1]
 
     def getClassLoader(self) -> JClassLoader:
         return JClassLoader()
@@ -2031,6 +2066,9 @@ class JMatcher(JObject):
 class JInputStream(JObject):
     """Minimal base mirroring java.io.InputStream."""
 
+    def _init_fields(self) -> None:
+        pass
+
     def _ctor(self) -> None:
         pass
 
@@ -2121,7 +2159,7 @@ class JFilterInputStream(JInputStream):
         if b is None:
             return self.in_.read()
         if off is None and length is None:
-            return self.in_.read(b)
+            return self.read(b, 0, len(b))
         return self.in_.read(b, off, length)
 
     def skip(self, n: int) -> int:
@@ -2147,6 +2185,9 @@ class JFilterInputStream(JInputStream):
 class JOutputStream(JObject):
     """Minimal base mirroring java.io.OutputStream."""
 
+    def _init_fields(self) -> None:
+        pass
+
     def _ctor(self) -> None:
         pass
 
@@ -2161,7 +2202,7 @@ class JOutputStream(JObject):
         if start < 0 or count < 0 or start > len(b) or start + count > len(b):
             raise JIndexOutOfBoundsException("write bounds out of range")
         for idx in range(start, start + count):
-            self.write(int(b[idx]) & 0xFF)
+            self.write(int(b[idx]))
 
     def flush(self) -> None:
         pass
@@ -2182,10 +2223,10 @@ class JFilterOutputStream(JOutputStream):
     def write(self, b: Any, off: int | None = None, length: int | None = None) -> None:
         if self.out is None:
             raise JNullPointerException("underlying OutputStream is null")
-        if off is None and length is None:
+        if isinstance(b, int):
             self.out.write(b)
-            return
-        self.out.write(b, off, length)
+        else:
+            super().write(b, off, length)
 
     def flush(self) -> None:
         if self.out is not None:

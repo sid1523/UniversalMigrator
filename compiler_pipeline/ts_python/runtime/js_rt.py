@@ -417,9 +417,39 @@ class JSObj(dict):
         self.pop(key, None)
 
 
+class JSNamespace(JSObj):
+    """The exports of a module. A live export is read from its variable each time."""
+
+    def live(self, name: str, read: Callable[[], Any]) -> None:
+        dict.__setitem__(self, name, _LiveExport(read))
+
+    def live_all(self, other: JSNamespace) -> None:
+        for name in other:
+            if name != "default" and name not in self:
+                self.live(name, functools.partial(other.get, name, UNDEFINED))
+
+    def get(self, key: str, default: Any = UNDEFINED) -> Any:
+        value = dict.get(self, key, default)
+        return value.read() if isinstance(value, _LiveExport) else value
+
+    def __getitem__(self, key: str) -> Any:
+        return self.get(key)
+
+    def values(self) -> Any:
+        return [self.get(name) for name in self]
+
+    def items(self) -> Any:
+        return [(name, self.get(name)) for name in self]
+
+
+class _LiveExport:
+    def __init__(self, read: Callable[[], Any]):
+        self.read = read
+
+
 def js_method(obj: Any, name: str) -> Any:
     """The method `name` of `obj`, where a plain object's own member wins over the dict method."""
-    if type(obj) is JSObj and name in obj:
+    if type(obj) in (JSObj, JSNamespace) and name in obj:
         return obj[name]
     return getattr(obj, name)
 

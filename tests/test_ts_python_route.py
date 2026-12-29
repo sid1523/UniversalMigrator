@@ -497,6 +497,39 @@ console.log(1e21,1.5e300,1e-7,1.5e-10,0.00001,0.000001234,-0.00002,1234567890123
             done = subprocess.run([sys.executable, str(Path(tmp) / "out" / "migrated.py")], capture_output=True, env=env, timeout=60)
             self.assertEqual((done.returncode, done.stdout.decode("utf-8").strip()), (0, "h\u00e9llo \U0001f600"), done.stderr)
 
+    def test_imports_are_live_views_of_exports(self):
+        self._diff(
+            {
+                "app.ts": """
+import hi, { count, inc, early } from "./m";
+import * as ns from "./m";
+import { total, fromB, count as c2 } from "./b";
+inc(); inc();
+console.log(count, ns.count, early, hi(), total, c2, fromB(5));
+[1].forEach(() => { inc(); console.log(count); });
+""",
+                "m.ts": """
+export { early };
+export let count = 0;
+export function inc() { count++; }
+const early = 5;
+export default function hi() { return "hi"; }
+""",
+                "b.ts": """
+import { fromC } from "./c";
+export * from "./m";
+export { count as total } from "./m";
+export function fromB(n: number): number { return n <= 0 ? base : fromC(n - 1); }
+export const base = 100;
+""",
+                "c.ts": """
+import { fromB, base } from "./b";
+export function fromC(n: number): number { return fromB(n - 1) + base; }
+""",
+            },
+            entry="app.ts",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

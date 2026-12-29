@@ -777,6 +777,7 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
         name: {
             "return": ret,
             "parameters": params,
+            "parameter_names": [getattr(p, "name", None) or "" for p in (definitions[name].decl.type.args.params if definitions[name].decl.type.args else [])],
             "writes": sorted(program.writes[name]),
             "single_params": sorted(program.single[name]),
             "state": sorted(set().union(*(program.needs[program.label(k)] for k in program.order if k[0] == name))),

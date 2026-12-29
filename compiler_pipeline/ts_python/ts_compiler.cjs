@@ -651,7 +651,26 @@ function translateConfig(cfg, ts) {
     return safeId(mapped || rawName);
   }
 
+  const importNamespaces = new Map();
+  function importNamespace(node) {
+    if (!importNamespaces.has(node)) importNamespaces.set(node, `_modns_${++tmp}`);
+    return importNamespaces.get(node);
+  }
+  /** An import is a view of the exporting module's variable, not a copy of it. */
+  function bindLiveImports(stmts) {
+    if (!isEsmIsolated) return;
+    for (const st of stmts) {
+      if (!ts.isImportDeclaration(st) || !st.importClause?.namedBindings || !ts.isNamedImports(st.importClause.namedBindings)) continue;
+      const target = resolveRelativeModule(st.moduleSpecifier.text, curSf.fileName)?.toLowerCase();
+      if (!target || !sfByNorm.has(target)) continue;
+      for (const el of st.importClause.namedBindings.elements) {
+        if (changesAfterImport(el, target)) scopeStack[scopeStack.length - 1].bindings.set(el.name.text, `js_get(${importNamespace(st)}, ${pyStr((el.propertyName || el.name).text)})`);
+      }
+    }
+  }
+
   function hoistFunctions(stmts) {
+    bindLiveImports(stmts);
     predeclareVars(stmts);
     for (const st of stmts) {
       if (ts.isFunctionDeclaration(st) && st.body && st.name) {
@@ -831,7 +850,7 @@ function translateConfig(cfg, ts) {
       const resolved = resolveRelativeModule(modSpec, curSf.fileName);
       if (!resolved || !sfByNorm.has(resolved.toLowerCase())) return "";
       const targetId = modIdByNorm.get(resolved.toLowerCase());
-      const nsTmp = `_modns_${++tmp}`;
+      const nsTmp = importNamespace(node);
       const ic = node.importClause;
       const lines = [`${ind}${nsTmp} = _esm_import(${pyStr(targetId)})\n`];
       if (ic.name) {
@@ -845,6 +864,7 @@ function translateConfig(cfg, ts) {
         } else if (ts.isNamedImports(ic.namedBindings)) {
           for (const el of ic.namedBindings.elements) {
             const exportedName = (el.propertyName || el.name).text;
+            if (changesAfterImport(el, resolved.toLowerCase())) continue; // bound by bindLiveImports
             const local = declareVar(el.name.text, true);
             lines.push(`${ind}${local} = js_get(${nsTmp}, ${pyStr(exportedName)})\n`);
           }
@@ -865,7 +885,7 @@ function translateConfig(cfg, ts) {
         }
       }
       if (!node.exportClause && srcNs) {
-        lines.push(`${ind}_exports.update(${srcNs})\n`);
+        lines.push(`${ind}_exports.live_all(${srcNs})\n`);
       } else if (node.exportClause && ts.isNamespaceExport(node.exportClause) && srcNs) {
         lines.push(`${ind}js_set(_exports, ${pyStr(node.exportClause.name.text)}, ${srcNs})\n`);
       } else if (node.exportClause && ts.isNamedExports(node.exportClause)) {
@@ -873,9 +893,9 @@ function translateConfig(cfg, ts) {
           const localName = (el.propertyName || el.name).text;
           const exportedName = el.name.text;
           if (srcNs) {
-            lines.push(`${ind}js_set(_exports, ${pyStr(exportedName)}, js_get(${srcNs}, ${pyStr(localName)}))\n`);
+            lines.push(`${ind}_exports.live(${pyStr(exportedName)}, lambda: js_get(${srcNs}, ${pyStr(localName)}))\n`);
           } else {
-            lines.push(`${ind}js_set(_exports, ${pyStr(exportedName)}, ${resolveVar(localName)})\n`);
+            lines.push(`${ind}_exports.live(${pyStr(exportedName)}, lambda: ${resolveVar(localName)})\n`);
           }
         }
       }
@@ -901,7 +921,8 @@ function translateConfig(cfg, ts) {
           }
           if (!inFunc) globalVars.add(nm);
           lines.push(`${ind}${nm} = ${init}\n`);
-          if (isExported) lines.push(`${ind}js_set(_exports, ${pyStr(d.name.text)}, ${nm})\n`);
+          if (isExported && node.declarationList.flags & ts.NodeFlags.Const) lines.push(`${ind}js_set(_exports, ${pyStr(d.name.text)}, ${nm})\n`);
+          else if (isExported) lines.push(`${ind}_exports.live(${pyStr(d.name.text)}, lambda: ${nm})\n`);
         } else {
           const tv = `_tmp_${++tmp}`;
           lines.push(`${ind}${tv} = ${d.initializer ? emitExpr(d.initializer) : "UNDEFINED"}\n`);
@@ -1254,6 +1275,23 @@ function translateConfig(cfg, ts) {
     s += `${ind}    break\n`;
     popScope();
     return s;
+  }
+
+  /** Whether an imported name can get another value after the import statement has run. */
+  function changesAfterImport(specifier, targetNorm) {
+    const here = path.normalize(curSf.fileName).toLowerCase();
+    const seen = new Set(), queue = [targetNorm];
+    while (queue.length) {
+      const n = queue.pop();
+      if (n === here) return true;
+      if (seen.has(n)) continue;
+      seen.add(n);
+      queue.push(...(depsByNorm.get(n) || []));
+    }
+    let sym = checker.getSymbolAtLocation(specifier.name);
+    if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
+    const d = sym?.valueDeclaration;
+    return Boolean(d) && (ts.isVariableDeclaration(d) || ts.isBindingElement(d)) && !(ts.getCombinedNodeFlags(d) & ts.NodeFlags.Const);
   }
 
   // ---- captured variables -----------------------------------------------------------------
@@ -2121,7 +2159,7 @@ function translateConfig(cfg, ts) {
       "def _esm_import(mod_id):\n" +
       "    if mod_id in _ESM_CACHE:\n" +
       "        return _ESM_CACHE[mod_id]\n" +
-      "    ns = JSObj()\n" +
+      "    ns = JSNamespace()\n" +
       "    _ESM_CACHE[mod_id] = ns\n" +
       "    _ESM_MODULES[mod_id](ns, _esm_import)\n" +
       "    return ns\n"
@@ -2207,7 +2245,7 @@ function translateConfig(cfg, ts) {
     "    js_truthy, js_typeof, js_strict_eq, js_eq, js_add, js_div, js_mod,",
     "    js_bigint_div, js_bigint_mod, js_bigint_shl, js_bigint_shr,",
     "    js_to_fixed, js_parse_int, js_parse_float, js_get, js_set, js_update_prop,",
-    "    js_str_split, js_str_replace, js_str_replace_all, js_str_slice, js_slice, js_includes, js_index_of, js_method, js_at,",
+    "    js_str_split, js_str_replace, js_str_replace_all, js_str_slice, js_slice, js_includes, js_index_of, js_method, JSNamespace, js_at,",
     "    js_str_substring, js_str_match, js_str_char_code_at, js_promise_then,",
     "    JSDate, JSURL, JSURLSearchParams, JSBuffer, JSTextEncoder, JSTextDecoder,",
     "    JSNodeCrypto, JSNodePath, JSNodePathPosix,",

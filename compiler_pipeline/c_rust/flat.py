@@ -1737,8 +1737,52 @@ def _flat_const_params(node):
     return result
 
 
+def _escaping_uses(node, by_name, defs, escape, edge):
+    """Report each use of a pointer in ``by_name`` other than ``p->f``, ``*p``, a null test or a call."""
+
+    def pointer(sub):
+        return by_name.get(sub.name) if isinstance(sub, c.ID) else None
+
+    if isinstance(node, c.ID):
+        if node.name in by_name:
+            escape(by_name[node.name])
+        return
+    if isinstance(node, c.StructRef):
+        if node.type != "->" or pointer(node.name) is None:
+            _escaping_uses(node.name, by_name, defs, escape, edge)
+        return
+    if isinstance(node, c.UnaryOp) and node.op in ("*", "!", "sizeof") and pointer(node.expr) is not None:
+        return
+    if isinstance(node, c.If) and pointer(node.cond) is not None:
+        skip = {id(node.cond)}
+    elif isinstance(node, c.BinaryOp) and node.op in ("==", "!=", "&&", "||"):
+        skip = {id(side) for side in (node.left, node.right) if pointer(side) is not None}
+    elif isinstance(node, c.FuncCall) and isinstance(node.name, c.ID) and node.args:
+        skip = {id(node.name)}
+        args = node.args.exprs
+        one_struct = (
+            node.name.name in ("memcpy", "memmove", "memset", "memcmp") and len(args) == 3
+            and isinstance(args[2], c.UnaryOp) and args[2].op == "sizeof"
+            and isinstance(args[2].expr, c.UnaryOp) and args[2].expr.op == "*"
+        )
+        for at, arg in enumerate(args):
+            idx = pointer(arg)
+            if idx is None:
+                _escaping_uses(arg, by_name, defs, escape, edge)
+            elif node.name.name in defs:
+                edge(idx, node.name.name, at)
+            elif not (one_struct and pointer(args[2].expr.expr) == idx):
+                escape(idx)
+        return
+    else:
+        skip = set()
+    for child in node:
+        if id(child) not in skip:
+            _escaping_uses(child, by_name, defs, escape, edge)
+
+
 def _flat_single_struct_params(captured):
-    """Return ``{fn_name: set[param_idx]}`` for ``Ptr(Rec)`` params never indexed or pointer-arithmetic'd."""
+    """Return ``{fn_name: set[param_idx]}`` for ``Ptr(Rec)`` params that only ever reach one struct."""
     defs = {}
     for thing, _, node, _ in captured:
         params = [p for p in (node.decl.type.args.params if node.decl.type.args else []) if isinstance(p, c.Decl)]
@@ -1757,31 +1801,10 @@ def _flat_single_struct_params(captured):
         if not ptr_rec:
             continue
         by_name = {pname: idx for idx, pname in ptr_rec.items()}
-        for sub in walk(node.body):
-            if isinstance(sub, c.ArrayRef) and isinstance(sub.name, c.ID) and sub.name.name in by_name:
-                non_single[name].add(by_name[sub.name.name])
-            elif isinstance(sub, c.BinaryOp) and sub.op in ("+", "-"):
-                for side in (sub.left, sub.right):
-                    if isinstance(side, c.ID) and side.name in by_name:
-                        non_single[name].add(by_name[side.name])
-            elif isinstance(sub, c.UnaryOp) and sub.op in ("++", "--", "p++", "p--", "&"):
-                if isinstance(sub.expr, c.ID) and sub.expr.name in by_name:
-                    non_single[name].add(by_name[sub.expr.name])
-            elif isinstance(sub, c.Assignment):
-                if isinstance(sub.lvalue, c.ID) and sub.lvalue.name in by_name:
-                    non_single[name].add(by_name[sub.lvalue.name])
-                if isinstance(sub.rvalue, c.ID) and sub.rvalue.name in by_name:
-                    non_single[name].add(by_name[sub.rvalue.name])
-            elif isinstance(sub, c.Return) and isinstance(sub.expr, c.ID) and sub.expr.name in by_name:
-                non_single[name].add(by_name[sub.expr.name])
-            elif isinstance(sub, c.FuncCall) and sub.args:
-                callee = sub.name.name if isinstance(sub.name, c.ID) else None
-                for aidx, arg in enumerate(sub.args.exprs):
-                    if isinstance(arg, c.ID) and arg.name in by_name:
-                        if callee in defs:
-                            call_edges.append((name, by_name[arg.name], callee, aidx))
-                        elif callee not in ("memcpy", "memmove", "memset", "memcmp"):
-                            non_single[name].add(by_name[arg.name])
+        # Only uses that touch the one struct are allowed; any other use may reach its neighbours.
+        for child in node.body:
+            _escaping_uses(child, by_name, defs, non_single[name].add,
+                           lambda idx, callee, at, caller=name: call_edges.append((caller, idx, callee, at)))
 
     changed = True
     while changed:
@@ -1898,6 +1921,7 @@ def translate_flat(files, drivers, read, hashes, cc_flags, *, c_abi=False):
                 "rust": thing.at,
                 "ret": thing.ty.ret,
                 "params": thing.ty.params,
+                "param_names": [getattr(p, "name", None) or "" for p in (node.decl.type.args.params if node.decl.type.args else [])],
                 "const_params": _flat_const_params(node),
                 "single_params": singles_map.get(node.decl.name, set()),
                 "variadic": thing.ty.variadic,

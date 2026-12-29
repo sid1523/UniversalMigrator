@@ -1,6 +1,8 @@
 """Opt-in C-ABI staticlib bridge crate keeping the core migrated crate #![forbid(unsafe_code)]."""
 from __future__ import annotations
 
+import re
+
 from .types import function_name, is_int, is_struct, rust_ident, rust_type, struct_name
 
 _FFI_MANIFEST = """[package]
@@ -33,6 +35,11 @@ _C_TYPES = {
     "f64": "double",
     "()": "void",
 }
+
+
+# The bridge copies as many elements as this parameter says, so an integer that merely follows a pointer
+# (``fill(int *p, int value, int n)``) must not be taken for a length.
+_LENGTH_NAME = re.compile(r"(?i)^(n|cb|nmemb|sz)$|^(n|num)_?(elem|item|val|byte|entr|pair|point)|(len|length|size|count|cnt|bytes|cap|capacity|_sz|_n)$|^(len|length|size|count|cap)(_|$)")
 
 
 def _c_type(ty):
@@ -203,7 +210,7 @@ def generate_bridge(signatures, functions, structs):
                         call_args.append(f"&local_{idx}")
                 else:
                     # Slice pointer: pair with immediately following integer length when present.
-                    len_idx = idx + 1 if idx + 1 < len(params) and is_int(params[idx + 1]) else None
+                    len_idx = idx + 1 if idx + 1 < len(params) and is_int(params[idx + 1]) and _LENGTH_NAME.search(info["parameter_names"][idx + 1]) else None
                     if len_idx is not None:
                         lparam = f"p{len_idx}"
                         pre.append(f"    let len_{idx}: usize = {lparam}.try_into().expect(\"negative length in {name}\");")
@@ -241,7 +248,7 @@ def generate_bridge(signatures, functions, structs):
                     else:
                         raise ValueError(
                             f"--c-abi cannot wrap unbounded pointer parameter {idx} of {name} ({ty}); "
-                            "place a length parameter immediately after it"
+                            "place its length immediately after it, in a parameter named like a length (n, len, size, count, ...)"
                         )
             elif is_struct(ty):
                 cname = f"C_{struct_name(ty)}"
@@ -621,7 +628,8 @@ def generate_flat_bridge(public_entries, rec_names):
                     frees.append(f"        m.free(addr_{idx});")
                 else:
                     next_ty = params[idx + 1] if idx + 1 < len(params) else None
-                    has_len = isinstance(next_ty, Num) and not next_ty.real and not next_ty.boolean
+                    next_name = entry["param_names"][idx + 1] if next_ty is not None else ""
+                    has_len = isinstance(next_ty, Num) and not next_ty.real and not next_ty.boolean and bool(_LENGTH_NAME.search(next_name))
                     if has_len:
                         lparam = f"p{idx + 1}"
                         elem_size = 1 if isinstance(item, Void) else item.size
@@ -674,7 +682,7 @@ def generate_flat_bridge(public_entries, rec_names):
                     else:
                         raise ValueError(
                             f"--c-abi cannot wrap unbounded pointer parameter {idx} of {name} ({c_elem}*); "
-                            "place a length parameter immediately after it"
+                            "place its length immediately after it, in a parameter named like a length (n, len, size, count, ...)"
                         )
             elif isinstance(pty, Rec):
                 sname = struct_by_id[id(pty)]

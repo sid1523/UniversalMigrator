@@ -615,6 +615,30 @@ class JavaPythonRouteTests(unittest.TestCase):
             main="M",
         )
 
+    def test_stream_subclasses_and_class_names(self):
+        self._diff(
+            {
+                "O.java": r"""
+                import java.io.*;
+                public class O {
+                    static class My_Thing { static class Inner { } }
+                    static class Up extends FilterOutputStream { Up(OutputStream o) { super(o); } @Override public void write(int b) throws IOException { out.write(Character.toUpperCase(b)); } }
+                    static class Cnt extends FilterInputStream { int n; Cnt(InputStream i) { super(i); } @Override public int read() throws IOException { int c = in.read(); if (c >= 0) n++; return c; } }
+                    static class Rot extends InputStream { int k; @Override public int read() { return k < 5 ? 'a' + k++ : -1; } }
+                    public static void main(String[] a) throws IOException {
+                        ByteArrayOutputStream bo = new ByteArrayOutputStream(); Up u = new Up(bo); u.write('x'); u.write("hello".getBytes()); u.write("world".getBytes(), 1, 3); u.flush();
+                        System.out.println(bo.toString());
+                        Cnt c = new Cnt(new ByteArrayInputStream("abcdef".getBytes())); System.out.println(c.read()); byte[] buf = new byte[4]; System.out.println(c.read(buf) + " " + c.n + " " + buf[0]);
+                        Rot r = new Rot(); byte[] q = new byte[3]; System.out.println(r.read(q) + " " + q[2]); System.out.println(r.readAllBytes().length);
+                        System.out.println(My_Thing.class.getSimpleName() + " " + My_Thing.Inner.class.getSimpleName() + " " + My_Thing.Inner.class.getName() + " " + String.class.getName());
+                        System.out.println(new My_Thing().getClass().getSimpleName() + " " + java.util.Map.Entry.class.getSimpleName() + " " + (O.class == O.class));
+                    }
+                }
+                """,
+            },
+            main="O",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
