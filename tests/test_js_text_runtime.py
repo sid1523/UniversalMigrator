@@ -62,7 +62,7 @@ def test_random_strings_and_patterns(tmp_path):
 
 
 def test_text_program_prints_what_node_prints(tmp_path):
-    ts_python.migrate([ROOT / "tests/data/js_text.mjs"], tmp_path / "out", compare=True, trusted=True)
+    ts_python.migrate([ROOT / "tests/fixtures/js_text.mjs"], tmp_path / "out", compare=True, trusted=True)
 
 
 def test_text_that_needs_a_locale_stops():

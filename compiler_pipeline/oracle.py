@@ -6,7 +6,7 @@ import json
 import random
 import subprocess
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -452,7 +452,7 @@ def generate_program(
 def _constant(e: Any) -> bool:
     if isinstance(e, (OVar, OCall)):
         return False
-    return all(_constant(x) for x in vars(e).values() if not isinstance(x, (str, int, bool)))
+    return all(_constant(x) for x in (getattr(e, f.name) for f in fields(e)) if not isinstance(x, (str, int, bool)))
 
 
 def _render_expr(e: OExpr, lang: str) -> str:
@@ -737,7 +737,7 @@ def render_program(prog: OracleProgram, lang: str) -> str:
         return "\n".join(lines) + "\n"
 
     if lang == "csharp":
-        lines.extend(["using System;", "class Program {"])
+        lines.extend(["using System;", "class Program {", "    static long K(long x) { return x; }"])
         for fn in prog.funcs:
             ps = ", ".join(f"long {p}" for p in fn.params)
             lines.append(f"    static long {fn.name}({ps}) {{")

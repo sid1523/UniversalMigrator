@@ -41,7 +41,7 @@ class CSharpJavaRouteTests(unittest.TestCase):
             return rep
 
     def test_values_and_text_match(self):
-        self._diff({"Values.cs": (Path(__file__).parent / "data/csharp_values.cs").read_text(encoding="utf-8")})
+        self._diff({"Values.cs": (Path(__file__).parent / "fixtures/csharp_values.cs").read_text(encoding="utf-8")})
 
     def test_what_java_would_silently_change_is_refused(self):
         cases = {
