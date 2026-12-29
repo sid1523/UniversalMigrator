@@ -448,7 +448,7 @@ class ActiveMatrixConformanceTests(unittest.TestCase):
         self.assertEqual(check["route_counts"], {"skipped": 15})
 
         # Unregistered direct pair reports pivot candidates cleanly
-        chained_check = check_mapping_rows_for_route("c", "cpp", limit=5, execute=True)
+        chained_check = check_mapping_rows_for_route("c", "java", limit=5, execute=True)
         self.assertTrue(chained_check["available"])
         self.assertIsNone(chained_check["route"])
         self.assertTrue(chained_check["pivot_candidates"])

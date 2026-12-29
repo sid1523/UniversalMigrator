@@ -117,7 +117,7 @@ umig repository generate ./checkout 'target:pyproject.toml#demo' ./generated --t
 
 ## Development and Testing
 
-`python -m pip install -e .` installs `umig` (exposing 46 subcommands, `--version`, and 15 `repository` subcommands). Optional extras include `.[certificates]`, `.[packaging]`, `.[llvm]`, `.[smt]`, `.[wasm]`, `.[cython]`, `.[dev]`, and `.[all]`. Run `umig doctor` to inspect locally available compilers (`gcc`, `g++`, `clang`, `javac`, `dotnet`, `rustc`), LLVM/Alive2 tools, and Python extras.
+`python -m pip install -e .` installs `umig` (exposing 48 subcommands, `--version`, and 15 `repository` subcommands). Optional extras include `.[certificates]`, `.[packaging]`, `.[llvm]`, `.[smt]`, `.[wasm]`, `.[cython]`, `.[dev]`, and `.[all]`. Run `umig doctor` to inspect locally available compilers (`gcc`, `g++`, `clang`, `javac`, `dotnet`, `rustc`), LLVM/Alive2 tools, and Python extras.
 
 ```sh
 python -m pytest -ra

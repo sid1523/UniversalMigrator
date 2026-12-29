@@ -42,6 +42,8 @@ _COMMAND_MODULES = {
     'python-java': 'compiler_pipeline.python_java.cli',
     'analyze': 'compiler_pipeline.cli',
     'verify-ir': 'compiler_pipeline.lir_cli',
+    'verify-functions': 'compiler_pipeline.routes.verify_sidecar',
+    'route-oracle': 'compiler_pipeline.routes.route_oracle',
     'native': 'compiler_pipeline.native.native_cli',
     'universal': 'universal_migrator.uir.pipeline',
     'doctor': 'universal_migrator.doctor',
