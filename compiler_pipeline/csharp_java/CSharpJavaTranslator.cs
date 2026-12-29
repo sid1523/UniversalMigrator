@@ -25,6 +25,7 @@ static class CSharpJavaTranslator
     });
 
     static string _roslynDir;
+    static MetadataReference[] _cachedRefs;
     static SemanticModel _model;
     static Compilation _comp;
     static readonly SortedDictionary<string, string> _traps = new SortedDictionary<string, string>();
@@ -37,9 +38,40 @@ static class CSharpJavaTranslator
     static int _tmp;
     static string _caVar;
 
+    static void ResetState()
+    {
+        _model = null;
+        _comp = null;
+        _traps.Clear();
+        _errors.Clear();
+        _userTypes.Clear();
+        _structs.Clear();
+        _userNamespaces.Clear();
+        _refOutLocals.Clear();
+        _tmp = 0;
+        _caVar = null;
+    }
+
     static int Main(string[] args)
     {
         _roslynDir = Environment.GetEnvironmentVariable("UMIG_ROSLYN_DIR") ?? AppDomain.CurrentDomain.BaseDirectory;
+        var serverMode = false;
+        string cfgPath = null;
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--server")
+            {
+                serverMode = true;
+            }
+            else if (args[i] == "--roslyn-dir" && i + 1 < args.Length)
+            {
+                _roslynDir = args[++i];
+            }
+            else if (cfgPath == null)
+            {
+                cfgPath = args[i];
+            }
+        }
         AppDomain.CurrentDomain.AssemblyResolve += (sender, e) =>
         {
             var shortName = new AssemblyName(e.Name).Name + ".dll";
@@ -48,7 +80,149 @@ static class CSharpJavaTranslator
             var local = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, shortName);
             return File.Exists(local) ? Assembly.LoadFrom(local) : null;
         };
-        return Run(File.ReadAllLines(args[0], Encoding.UTF8));
+        if (serverMode)
+        {
+            RunServer();
+            return 0;
+        }
+        if (string.IsNullOrEmpty(cfgPath))
+        {
+            Console.Error.WriteLine("Usage: CSharpJavaTranslator [--roslyn-dir DIR] (--server | CONFIG_FILE)");
+            return 1;
+        }
+        return Run(File.ReadAllLines(cfgPath, Encoding.UTF8));
+    }
+
+    static string JsonStringField(string obj, string field)
+    {
+        var n = obj.Length;
+        var i = 0;
+        while (i < n && char.IsWhiteSpace(obj[i])) i++;
+        if (i >= n || obj[i] != '{') return null;
+        i++;
+        while (i < n)
+        {
+            while (i < n && (char.IsWhiteSpace(obj[i]) || obj[i] == ',')) i++;
+            if (i >= n || obj[i] == '}') return null;
+            if (obj[i] != '"') return null;
+            var key = ReadJsonString(obj, ref i);
+            if (key == null) return null;
+            while (i < n && char.IsWhiteSpace(obj[i])) i++;
+            if (i >= n || obj[i] != ':') return null;
+            i++;
+            while (i < n && char.IsWhiteSpace(obj[i])) i++;
+            if (i >= n) return null;
+            if (obj[i] == '"')
+            {
+                var val = ReadJsonString(obj, ref i);
+                if (field == key) return val;
+            }
+            else
+            {
+                var depth = 0;
+                while (i < n)
+                {
+                    var ch = obj[i];
+                    if (ch == '"')
+                    {
+                        if (ReadJsonString(obj, ref i) == null) return null;
+                        continue;
+                    }
+                    if (ch == '{' || ch == '[') depth++;
+                    else if (ch == '}' || ch == ']')
+                    {
+                        if (depth == 0) break;
+                        depth--;
+                    }
+                    else if (ch == ',' && depth == 0) break;
+                    i++;
+                }
+            }
+        }
+        return null;
+    }
+
+    static string ReadJsonString(string s, ref int i)
+    {
+        if (i >= s.Length || s[i] != '"') return null;
+        i++;
+        var sb = new StringBuilder();
+        while (i < s.Length)
+        {
+            var c = s[i++];
+            if (c == '"') return sb.ToString();
+            if (c != '\\')
+            {
+                sb.Append(c);
+                continue;
+            }
+            if (i >= s.Length) return null;
+            var esc = s[i++];
+            switch (esc)
+            {
+                case '"': sb.Append('"'); break;
+                case '\\': sb.Append('\\'); break;
+                case '/': sb.Append('/'); break;
+                case 'b': sb.Append('\b'); break;
+                case 'f': sb.Append('\f'); break;
+                case 'n': sb.Append('\n'); break;
+                case 'r': sb.Append('\r'); break;
+                case 't': sb.Append('\t'); break;
+                case 'u':
+                    if (i + 4 > s.Length) return null;
+                    sb.Append((char)Convert.ToInt32(s.Substring(i, 4), 16));
+                    i += 4;
+                    break;
+                default: sb.Append(esc); break;
+            }
+        }
+        return null;
+    }
+
+    static void RunServer()
+    {
+        var reader = new StreamReader(Console.OpenStandardInput(), Utf8NoBom);
+        var writer = new StreamWriter(Console.OpenStandardOutput(), Utf8NoBom) { AutoFlush = true, NewLine = "\n" };
+        Console.SetOut(Console.Error);
+        string line;
+        while ((line = reader.ReadLine()) != null)
+        {
+            var trimmed = line.Trim();
+            if (trimmed.Length == 0) continue;
+            string resp;
+            try
+            {
+                var op = JsonStringField(trimmed, "op");
+                if (op == "ping")
+                {
+                    resp = "{\"ok\":true,\"pid\":" + System.Diagnostics.Process.GetCurrentProcess().Id + "}";
+                }
+                else if (op == "shutdown")
+                {
+                    writer.WriteLine("{\"ok\":true}");
+                    break;
+                }
+                else
+                {
+                    var cfgPath = JsonStringField(trimmed, "config");
+                    if (string.IsNullOrWhiteSpace(cfgPath))
+                    {
+                        resp = "{\"ok\":false,\"rc\":1,\"error\":\"missing config field\"}";
+                    }
+                    else
+                    {
+                        var rc = Run(File.ReadAllLines(cfgPath, Encoding.UTF8));
+                        resp = "{\"ok\":true,\"rc\":" + rc + "}";
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                var msg = ex.GetType().FullName + ": " + ex.Message;
+                resp = "{\"ok\":false,\"rc\":1,\"error\":" + Json(msg) + "}";
+            }
+            writer.WriteLine(resp);
+        }
     }
 
     static string Json(string s)
@@ -68,11 +242,12 @@ static class CSharpJavaTranslator
 
     static string JsonList(IEnumerable<string> items) => "[" + string.Join(", ", items.Select(Json)) + "]";
 
-    static void WriteReport(string outDir, string status, string entryClass, List<string> files, int types, int methods)
+    static void WriteReport(string outDir, string status, string entryClass, List<string> files, int types, int methods, bool baselineEmitted = false)
     {
         var sb = new StringBuilder("{\n");
         sb.Append("  \"status\": ").Append(Json(status)).Append(",\n");
         sb.Append("  \"entry_class\": ").Append(entryClass == null ? "null" : Json(entryClass)).Append(",\n");
+        sb.Append("  \"baseline_emitted\": ").Append(baselineEmitted ? "true" : "false").Append(",\n");
         sb.Append("  \"errors\": ").Append(JsonList(_errors)).Append(",\n");
         sb.Append("  \"traps\": {");
         var first = true;
@@ -88,25 +263,9 @@ static class CSharpJavaTranslator
         File.WriteAllText(Path.Combine(outDir, "report.json"), sb.ToString(), Utf8NoBom);
     }
 
-    static int Run(string[] lines)
+    static MetadataReference[] GetDefaultRefs()
     {
-        string outDir = null, mainArg = null;
-        var sources = new List<string>();
-        foreach (var line in lines)
-        {
-            var sp = line.IndexOf(' ');
-            if (sp < 0) continue;
-            var k = line.Substring(0, sp);
-            var v = line.Substring(sp + 1);
-            if (k == "out") outDir = v;
-            else if (k == "main") mainArg = v;
-            else if (k == "source") sources.Add(v);
-        }
-        Directory.CreateDirectory(outDir);
-
-        var parseOpts = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest);
-        var trees = sources.Select(s => CSharpSyntaxTree.ParseText(File.ReadAllText(s, Encoding.UTF8), parseOpts, s)).ToArray();
-
+        if (_cachedRefs != null) return _cachedRefs;
         var refs = new List<MetadataReference>();
 #if NETFRAMEWORK
         var fxDir = Path.GetDirectoryName(typeof(object).Assembly.Location);
@@ -141,85 +300,137 @@ static class CSharpJavaTranslator
             }
         }
 #endif
+        _cachedRefs = refs.ToArray();
+        return _cachedRefs;
+    }
 
-        var hasMain = mainArg != null || trees.Any(t =>
-            t.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().Any(m => m.Identifier.Text == "Main"));
-        var compOpts = new CSharpCompilationOptions(
-            hasMain ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary,
-            checkOverflow: false);
-        var comp = CSharpCompilation.Create("migrated", trees, refs, compOpts);
-        _comp = comp;
-
-        var diags = comp.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
-        if (diags.Count > 0)
+    static int Run(string[] lines)
+    {
+        ResetState();
+        try
         {
-            foreach (var d in diags.Take(40)) _errors.Add(d.ToString());
-            WriteReport(outDir, "source_error", null, new List<string>(), 0, 0);
-            return 2;
-        }
-
-        // Collect all user types.
-        foreach (var tree in trees)
-        {
-            var m = comp.GetSemanticModel(tree);
-            foreach (var td in tree.GetRoot().DescendantNodes().OfType<BaseTypeDeclarationSyntax>())
+            string outDir = null, mainArg = null, emitBaseline = null;
+            var sources = new List<string>();
+            foreach (var line in lines)
             {
-                var sym = m.GetDeclaredSymbol(td) as INamedTypeSymbol;
-                if (sym != null)
+                var sp = line.IndexOf(' ');
+                if (sp < 0) continue;
+                var k = line.Substring(0, sp);
+                var v = line.Substring(sp + 1);
+                if (k == "out") outDir = v;
+                else if (k == "main") mainArg = v;
+                else if (k == "emit_baseline") emitBaseline = v;
+                else if (k == "source") sources.Add(v);
+            }
+            Directory.CreateDirectory(outDir);
+
+            var parseOpts = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest);
+            var trees = sources.Select(s => CSharpSyntaxTree.ParseText(File.ReadAllText(s, Encoding.UTF8), parseOpts, s)).ToArray();
+
+            var hasMain = mainArg != null || trees.Any(t =>
+                t.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().Any(m => m.Identifier.Text == "Main"));
+            var compOpts = new CSharpCompilationOptions(
+                hasMain ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary,
+#if NETFRAMEWORK
+                platform: Platform.X64,
+#endif
+                checkOverflow: false);
+            var asmName = !string.IsNullOrEmpty(emitBaseline) ? Path.GetFileNameWithoutExtension(emitBaseline) : "migrated";
+            var comp = CSharpCompilation.Create(asmName, trees, GetDefaultRefs(), compOpts);
+            _comp = comp;
+
+            var diags = comp.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+            if (diags.Count > 0)
+            {
+                foreach (var d in diags.Take(40)) _errors.Add(d.ToString());
+                WriteReport(outDir, "source_error", null, new List<string>(), 0, 0);
+                return 2;
+            }
+
+            // Collect all user types.
+            foreach (var tree in trees)
+            {
+                var m = comp.GetSemanticModel(tree);
+                foreach (var td in tree.GetRoot().DescendantNodes().OfType<BaseTypeDeclarationSyntax>())
                 {
-                    _userTypes.Add(sym);
-                    if (sym.TypeKind == TypeKind.Struct) _structs.Add(sym);
-                    if (sym.ContainingNamespace != null && !sym.ContainingNamespace.IsGlobalNamespace)
-                        _userNamespaces.Add(sym.ContainingNamespace.ToDisplayString().ToLowerInvariant());
+                    var sym = m.GetDeclaredSymbol(td) as INamedTypeSymbol;
+                    if (sym != null)
+                    {
+                        _userTypes.Add(sym);
+                        if (sym.TypeKind == TypeKind.Struct) _structs.Add(sym);
+                        if (sym.ContainingNamespace != null && !sym.ContainingNamespace.IsGlobalNamespace)
+                            _userNamespaces.Add(sym.ContainingNamespace.ToDisplayString().ToLowerInvariant());
+                    }
                 }
             }
-        }
 
-        var entry = comp.GetEntryPoint(default);
-        string entryClass = entry != null ? entry.ContainingType.Name : mainArg;
+            var entry = comp.GetEntryPoint(default);
+            string entryClass = entry != null ? entry.ContainingType.Name : mainArg;
 
-        var files = new List<string>();
-        var methodCount = 0;
-        foreach (var tree in trees)
-        {
-            _model = comp.GetSemanticModel(tree);
-            var root = tree.GetCompilationUnitRoot();
-            var nsList = root.Members.OfType<BaseNamespaceDeclarationSyntax>().ToList();
-            var topTypes = root.Members.OfType<BaseTypeDeclarationSyntax>().ToList();
-
-            foreach (var td in topTypes)
+            var files = new List<string>();
+            var methodCount = 0;
+            foreach (var tree in trees)
             {
-                var fname = SafeId(td.Identifier.Text) + ".java";
-                var code = EmitFileHeader(null, entry != null && entry.ContainingType.Name == td.Identifier.Text)
-                         + EmitType(td, "", ref methodCount, entry);
-                File.WriteAllText(Path.Combine(outDir, fname), code, Utf8NoBom);
-                files.Add(fname);
-            }
-            foreach (var ns in nsList)
-            {
-                var pkg = ns.Name.ToString().ToLowerInvariant();
-                var pkgDir = Path.Combine(outDir, pkg.Replace('.', Path.DirectorySeparatorChar));
-                Directory.CreateDirectory(pkgDir);
-                foreach (var td in ns.Members.OfType<BaseTypeDeclarationSyntax>())
+                _model = comp.GetSemanticModel(tree);
+                var root = tree.GetCompilationUnitRoot();
+                var nsList = root.Members.OfType<BaseNamespaceDeclarationSyntax>().ToList();
+                var topTypes = root.Members.OfType<BaseTypeDeclarationSyntax>().ToList();
+
+                foreach (var td in topTypes)
                 {
-                    var rel = pkg.Replace('.', '/') + "/" + SafeId(td.Identifier.Text) + ".java";
-                    var isEntry = entry != null && entry.ContainingType.Name == td.Identifier.Text &&
-                                  entry.ContainingType.ContainingNamespace.ToDisplayString() == ns.Name.ToString();
-                    if (isEntry) entryClass = pkg + "." + SafeId(td.Identifier.Text);
-                    var code = EmitFileHeader(pkg, isEntry) + EmitType(td, "", ref methodCount, entry);
-                    File.WriteAllText(Path.Combine(outDir, rel.Replace('/', Path.DirectorySeparatorChar)), code, Utf8NoBom);
-                    files.Add(rel);
+                    var fname = SafeId(td.Identifier.Text) + ".java";
+                    var code = EmitFileHeader(null, entry != null && entry.ContainingType.Name == td.Identifier.Text)
+                             + EmitType(td, "", ref methodCount, entry);
+                    File.WriteAllText(Path.Combine(outDir, fname), code, Utf8NoBom);
+                    files.Add(fname);
+                }
+                foreach (var ns in nsList)
+                {
+                    var pkg = ns.Name.ToString().ToLowerInvariant();
+                    var pkgDir = Path.Combine(outDir, pkg.Replace('.', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(pkgDir);
+                    foreach (var td in ns.Members.OfType<BaseTypeDeclarationSyntax>())
+                    {
+                        var rel = pkg.Replace('.', '/') + "/" + SafeId(td.Identifier.Text) + ".java";
+                        var isEntry = entry != null && entry.ContainingType.Name == td.Identifier.Text &&
+                                      entry.ContainingType.ContainingNamespace.ToDisplayString() == ns.Name.ToString();
+                        if (isEntry) entryClass = pkg + "." + SafeId(td.Identifier.Text);
+                        var code = EmitFileHeader(pkg, isEntry) + EmitType(td, "", ref methodCount, entry);
+                        File.WriteAllText(Path.Combine(outDir, rel.Replace('/', Path.DirectorySeparatorChar)), code, Utf8NoBom);
+                        files.Add(rel);
+                    }
                 }
             }
-        }
 
-        if (_errors.Count > 0)
-        {
-            WriteReport(outDir, "rejected", null, new List<string>(), _userTypes.Count, methodCount);
-            return 1;
+            if (_errors.Count > 0)
+            {
+                WriteReport(outDir, "rejected", null, new List<string>(), _userTypes.Count, methodCount);
+                return 1;
+            }
+
+            var baselineEmitted = false;
+            if (!string.IsNullOrEmpty(emitBaseline) && hasMain)
+            {
+                try
+                {
+                    var parentDir = Path.GetDirectoryName(emitBaseline);
+                    if (!string.IsNullOrEmpty(parentDir)) Directory.CreateDirectory(parentDir);
+                    var emitRes = comp.Emit(emitBaseline);
+                    baselineEmitted = emitRes.Success && File.Exists(emitBaseline);
+                }
+                catch
+                {
+                    baselineEmitted = false;
+                }
+            }
+
+            WriteReport(outDir, "translated", entryClass, files, _userTypes.Count, methodCount, baselineEmitted);
+            return 0;
         }
-        WriteReport(outDir, "translated", entryClass, files, _userTypes.Count, methodCount);
-        return 0;
+        finally
+        {
+            ResetState();
+        }
     }
 
     static string EmitFileHeader(string pkg, bool isEntry)

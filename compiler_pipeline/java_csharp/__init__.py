@@ -7,6 +7,8 @@ runtime code. Nothing is guessed.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 import gzip
 import hashlib
 import json
@@ -23,6 +25,7 @@ from xml.sax.saxutils import quoteattr
 from compiler_pipeline.routes.javac_toolchain import (
     DEFAULT_JVM_FLAGS,
     JAVAC_EXPORTS,
+    java_worker_request,
 )
 from compiler_pipeline.routes.javac_toolchain import (
     publish_cache as _publish,
@@ -46,6 +49,7 @@ _TABLES = ("dates", "more-dates", "locales")   # what TimeData.java writes
 _LOCALE_EXPORTS = ["--add-exports", "java.base/sun.util.locale.provider=ALL-UNNAMED"]
 _AGENT_EXPORTS = ["--add-exports", "java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED"]
 _JVM = list(DEFAULT_JVM_FLAGS)
+_SERVER_JVM = ["-Xss16m", "-Xshare:auto"]
 _CSC_FLAGS = ["-nologo", "-langversion:latest", "-platform:x64", "-optimize+", "-debug-", "-warn:0", "-nullable:disable"]
 _DOTNET_CSC_FLAGS = ["-nologo", "-langversion:latest", "-optimize+", "-debug-", "-warn:0", "-nullable:disable"]
 
@@ -88,11 +92,11 @@ def cache_root() -> Path:
     return Path(base)
 
 
-def _jdk() -> tuple[Path, str]:
-    javac = shutil.which("javac")
-    if not javac:
+@lru_cache(maxsize=8)
+def _jdk_cached(javac_path: str | None) -> tuple[Path, str]:
+    if not javac_path:
         raise JavaCSharpError("JDK 17 with lib/src.zip is required (javac is not on PATH)")
-    home = Path(javac).resolve().parent.parent
+    home = Path(javac_path).resolve().parent.parent
     version = subprocess.run([str(home / "bin" / "java"), "-version"], capture_output=True, text=True, timeout=60).stderr.split("\n")[0]
     if '"17' not in version:
         raise JavaCSharpError(f"JDK 17 is required, found {version}")
@@ -101,16 +105,25 @@ def _jdk() -> tuple[Path, str]:
     return home, version
 
 
+def _jdk() -> tuple[Path, str]:
+    return _jdk_cached(shutil.which("javac"))
+
+
 def _date_tables(version: str) -> Path:
     """Where the date names, zone names and time zones of this JDK are kept."""
     return cache_root() / ("dates-" + hashlib.sha256(version.encode() + (HERE / "TimeData.java").read_bytes()).hexdigest()[:16])
 
 
-def toolchain() -> tuple[Path, Path, Path]:
-    """Return (jdk home, compiled translator, directory with one source archive per JDK module)."""
-    home, version = _jdk()
+@lru_cache(maxsize=8)
+def _toolchain_cached(
+    javac_path: str | None,
+    umig_cache: str | None,
+    source_sig: tuple[tuple[str, int, int], ...],
+) -> tuple[Path, Path, Path]:
+    del umig_cache, source_sig
+    home, version = _jdk_cached(javac_path)
     sources = sorted(HERE.glob("*.java"))
-    digest = hashlib.sha256(b"jar-2 " + version.encode())
+    digest = hashlib.sha256(b"jar-3 " + version.encode())
     for source in sources:
         digest.update(source.read_bytes())
 
@@ -153,6 +166,18 @@ def toolchain() -> tuple[Path, Path, Path]:
             shutil.rmtree(old, ignore_errors=True)
     jdk = _publish(extract, root / ("jdksrc-" + hashlib.sha256(" ".join([version, *_MODULES]).encode()).hexdigest()[:16]))
     _publish(dates, _date_tables(version))
+    return home, tool, jdk
+
+
+def toolchain() -> tuple[Path, Path, Path]:
+    """Return (jdk home, compiled translator, directory with one source archive per JDK module)."""
+    sources = sorted(HERE.glob("*.java"))
+    source_sig = tuple((p.name, st.st_mtime_ns, st.st_size) for p in sources for st in (p.stat(),))
+    key = (shutil.which("javac"), os.environ.get("UMIG_CACHE"), source_sig)
+    home, tool, jdk = _toolchain_cached(*key)
+    if not (tool / "translator.jar").is_file() or not jdk.is_dir():
+        _toolchain_cached.cache_clear()
+        home, tool, jdk = _toolchain_cached(*key)
     return home, tool, jdk
 
 
@@ -231,7 +256,7 @@ def _compile_java(home, destination, sources, classpath, resources, timeout, *, 
     return path
 
 
-def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep=(), accept=(), resources=None, trace=False, idiomatic=False, idiomatic_bounded=False, tfm="auto", timeout=300) -> Migration:
+def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep=(), accept=(), resources=None, trace=False, idiomatic=False, idiomatic_bounded=False, tfm="auto", timeout=300, use_daemon=True) -> Migration:
     """Translate Java ``sources`` and their reachable runtime into C# under ``destination``.
 
     ``accept`` names runtime members (``pkg.Class#member(params)``) whose loss the
@@ -258,18 +283,44 @@ def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep
         shutil.rmtree(destination / stale, ignore_errors=True)
     request = destination / "request.txt"
     request.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    archive = tool / "classes.jsa"   # javac's own classes, memory-mapped on later runs
-    sharing = [f"-XX:SharedArchiveFile={archive}"] if archive.is_file() else [f"-XX:ArchiveClassesAtExit={archive}"]
-    if not (archive.is_file() or shutil.disk_usage(tool).free > 200 << 20):   # writing the archive only saves start-up time
-        sharing = []
-    done = subprocess.run([str(home / "bin" / "java"), *_JVM, *sharing, *_EXPORTS, *_AGENT_EXPORTS, "-cp", str(tool / "translator.jar"), "Translator", str(request)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
-    if os.environ.get("UMIG_TRAIL") or os.environ.get("UMIG_PROFILE"):
-        print(done.stderr)
-    request.unlink()
-    if done.returncode not in (0, 1, 2) or not report_path.is_file():
-        raise JavaCSharpError("translator failed", [(done.stderr or done.stdout)[-3000:]])
+    effective_daemon = use_daemon and not (os.environ.get("UMIG_TRAIL") or os.environ.get("UMIG_PROFILE"))
+    if effective_daemon:
+        server_cmd = [
+            str(home / "bin" / "java"),
+            "-Dfile.encoding=UTF-8",
+            *_SERVER_JVM,
+            *_EXPORTS,
+            *_AGENT_EXPORTS,
+            "-cp",
+            str(tool / "translator.jar"),
+            "Translator",
+            "--server",
+        ]
+        try:
+            resp = java_worker_request(server_cmd, {"config": str(request)}, timeout=timeout)
+        except RouteError as error:
+            raise JavaCSharpError("translator failed", error.details or [str(error)]) from error
+        finally:
+            request.unlink(missing_ok=True)
+        returncode = int(resp.get("rc", 0 if resp.get("ok") else 1))
+        diag = str(resp.get("error") or "")
+    else:
+        archive = tool / "classes.jsa"   # javac's own classes, memory-mapped on later runs
+        sharing = [f"-XX:SharedArchiveFile={archive}"] if archive.is_file() else [f"-XX:ArchiveClassesAtExit={archive}"]
+        if not (archive.is_file() or shutil.disk_usage(tool).free > 200 << 20):   # writing the archive only saves start-up time
+            sharing = []
+        try:
+            done = subprocess.run([str(home / "bin" / "java"), *_JVM, *sharing, *_EXPORTS, *_AGENT_EXPORTS, "-cp", str(tool / "translator.jar"), "Translator", str(request)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        finally:
+            request.unlink(missing_ok=True)
+        if os.environ.get("UMIG_TRAIL") or os.environ.get("UMIG_PROFILE"):
+            print(done.stderr)
+        returncode = done.returncode
+        diag = done.stderr or done.stdout
+    if returncode not in (0, 1, 2) or not report_path.is_file():
+        raise JavaCSharpError("translator failed", [diag[-3000:]])
     report = json.loads(report_path.read_text(encoding="utf-8"))
-    if done.returncode or report["errors"]:
+    if returncode or report["errors"]:
         raise JavaCSharpError("migration rejected", report["errors"])
     shutil.copyfile(HERE / "runtime" / "JRT.cs", destination / "JRT.cs")
     if idiomatic or idiomatic_bounded:
@@ -348,7 +399,7 @@ def _rows(path: Path) -> dict[str, tuple[int, str, str, list[list[str]]]]:
     return rows
 
 
-def compare(sources, destination, *, main, runs=({},), classpath=(), libraries=(), keep=(), accept=(), resources=None, idiomatic=False, idiomatic_bounded=False, tfm="auto", timeout=300) -> dict:
+def compare(sources, destination, *, main, runs=({},), classpath=(), libraries=(), keep=(), accept=(), resources=None, idiomatic=False, idiomatic_bounded=False, tfm="auto", timeout=300, use_daemon=True) -> dict:
     """Run a program on the JVM and as C#, and compare output and every user method call.
 
     ``runs`` holds ``{"args": [...], "stdin": bytes}`` items. Each user method gets the
@@ -358,9 +409,13 @@ def compare(sources, destination, *, main, runs=({},), classpath=(), libraries=(
     """
     home, tool, _ = toolchain()
     destination = Path(destination)
-    migration = migrate(sources, destination, main=main, libraries=libraries, classpath=classpath, keep=keep, accept=accept, resources=resources, trace=True, idiomatic=idiomatic, idiomatic_bounded=idiomatic_bounded, tfm=tfm, timeout=timeout)
-    program = build(migration, tfm=migration.tfm, timeout=timeout)
-    path = _compile_java(home, destination, [*sources, *libraries], classpath, resources, timeout)
+    migration = migrate(sources, destination, main=main, libraries=libraries, classpath=classpath, keep=keep, accept=accept, resources=resources, trace=True, idiomatic=idiomatic, idiomatic_bounded=idiomatic_bounded, tfm=tfm, timeout=timeout, use_daemon=use_daemon)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        build_fut = pool.submit(build, migration, tfm=migration.tfm, timeout=timeout)
+        java_fut = pool.submit(_compile_java, home, destination, [*sources, *libraries], classpath, resources, timeout)
+        program = build_fut.result()
+        path = java_fut.result()
+    cs_cmd = run_command(program)
     methods = destination / "methods.txt"
     names = [line[2:] for line in methods.read_text(encoding="utf-8").splitlines() if line.startswith("M ")]
     functions = {name: {"status": "unverified", "calls": 0} for name in names}
@@ -375,7 +430,7 @@ def compare(sources, destination, *, main, runs=({},), classpath=(), libraries=(
             return subprocess.run([str(home / "bin" / "java"), "-Dfile.encoding=UTF-8", "-Duser.language=en", "-Duser.country=US", "-Xss16m", "-XX:+UseSerialGC", *_AGENT_EXPORTS, f"-javaagent:{tool / 'translator.jar'}={methods}|{trace}", "-cp", path, main, *extra], input=run.get("stdin", b""), capture_output=True, timeout=timeout)
 
         java = on_jvm(java_trace)
-        csharp = subprocess.run([*run_command(program), *extra], input=run.get("stdin", b""), capture_output=True, timeout=timeout, env={**os.environ, "UMIG_TRACE_OUT": str(cs_trace)})
+        csharp = subprocess.run([*cs_cmd, *extra], input=run.get("stdin", b""), capture_output=True, timeout=timeout, env={**os.environ, "UMIG_TRACE_OUT": str(cs_trace)})
         same = java.returncode == csharp.returncode and java.stdout.replace(b"\r\n", b"\n") == csharp.stdout.replace(b"\r\n", b"\n")
         outcome["runs"].append({"output": "match" if same else "mismatch", "java_exit": java.returncode, "csharp_exit": csharp.returncode, "csharp_stderr": csharp.stderr.decode("utf-8", "replace")[-2000:]})
         if not same:
