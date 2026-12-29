@@ -70,6 +70,7 @@ def main(argv: list[str] | None = None, *, default_target: str = "c") -> int:
     parser.add_argument("--no-build", action="store_true", help="Skip native gcc/g++ compilation check")
     parser.add_argument("--compare", action="store_true", help="Run differential check against rustc")
     parser.add_argument("--trusted", action="store_true", help="Authorize executing compiled binaries")
+    parser.add_argument("--elide-proved-checks", action="store_true", help="Elide overflow checks proven safe by interval analysis")
     parser.add_argument("--random", metavar="FIRST:LAST", help="Run seeded random differential suite")
     args = parser.parse_args(argv)
 
@@ -90,7 +91,15 @@ def main(argv: list[str] | None = None, *, default_target: str = "c") -> int:
                 out_dir = Path(tmp) / "out"
                 rs.write_text(_gen_random_rust(seed), encoding="utf-8")
                 try:
-                    migrate([rs], out_dir, target=args.target, build=True, compare=True, trusted=True)
+                    migrate(
+                        [rs],
+                        out_dir,
+                        target=args.target,
+                        build=True,
+                        compare=True,
+                        trusted=True,
+                        elide_proved_checks=args.elide_proved_checks,
+                    )
                     passed += 1
                 except RouteError as exc:
                     print(f"seed {seed} FAILED: {exc}", file=sys.stderr)
@@ -109,6 +118,7 @@ def main(argv: list[str] | None = None, *, default_target: str = "c") -> int:
             build=not args.no_build,
             compare=args.compare,
             trusted=args.trusted,
+            elide_proved_checks=args.elide_proved_checks,
         )
     except RouteError as exc:
         print(str(exc), file=sys.stderr)

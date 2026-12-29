@@ -84,6 +84,10 @@ def main(argv=None):
     parser.add_argument("--compile-commands", type=Path, help="optional compile_commands.json for include/define flags")
     parser.add_argument("--memory", choices=("typed", "flat"), default="typed",
                         help="typed: slices, structs and owned blocks; flat: one checked byte array, for unions, untyped memory and files")
+    parser.add_argument("--verify-abi-layout", action="store_true",
+                        help="probe C and Rust #[repr(C)] struct layouts with native compilers and fail closed on mismatch")
+    parser.add_argument("--analysis", action="store_true",
+                        help="run static points-to and interval analysis bridge and record static_analysis in report.json")
     parser.add_argument("--random", metavar="FIRST:LAST", help="compare a generated batch of seeded C byte kernels")
     args = parser.parse_args(argv)
     try:
@@ -94,14 +98,16 @@ def main(argv=None):
             with TemporaryDirectory() as tmp:
                 path = Path(tmp) / "batch.c"
                 path.write_text(batch(first, last), encoding="utf-8")
-                report = migrate(path, args.out, compare=True, trusted=args.trusted, memory=args.memory)
+                report = migrate(path, args.out, compare=True, trusted=args.trusted, memory=args.memory,
+                                 verify_abi_layout=args.verify_abi_layout, analysis=args.analysis)
             print(f"{last - first} seeded kernels matched")
         else:
             if not args.sources:
                 parser.error("provide at least one C source file or directory")
             report = migrate(args.sources, args.out, tests=args.tests, compare=args.compare,
                              trusted=args.trusted, build=not args.no_build, c_abi=args.c_abi,
-                             frontend=args.frontend, compile_commands=args.compile_commands, memory=args.memory)
+                             frontend=args.frontend, compile_commands=args.compile_commands, memory=args.memory,
+                             verify_abi_layout=args.verify_abi_layout, analysis=args.analysis)
         print(f"{report['status']} - Cargo {report['kind']}, {len(report['functions'])} functions in {args.out}")
         return 0
     except (OSError, ValueError) as exc:
