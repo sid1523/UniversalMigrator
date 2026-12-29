@@ -80,7 +80,7 @@ def link_maven_modules(graph, owners, targets):
         for owner in sorted(owners[ident]):
             if owner not in identity: continue
             group,version=identity[owner]
-            def value(text):
+            def value(text, *, group=group, version=version):
                 for name in ('project','pom'): text=text.replace('${'+name+'.groupId}',group).replace('${'+name+'.version}',version)
                 return text.strip()
             found=[m for m in modules.get(value(n['name']),[]) if m!=owner]

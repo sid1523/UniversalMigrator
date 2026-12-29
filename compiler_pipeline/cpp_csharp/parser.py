@@ -61,25 +61,25 @@ def read_tokens(paths, include_dirs):
     pre = CPreprocessor(include_dirs=include_dirs, is_cpp=True)
     pre.keep_lines = pre.line_markers = True
     out = []
+
+    def flush(chunk, base, name):
+        for tok in tokenize("\n".join(chunk), "cpp"):
+            if tok.kind == "OP" and tok.text.startswith(">>>"):   # one token in other languages
+                out.append((Tok("OP", ">", tok.line, tok.col), f"{name}:{tok.line + base - 1}:{tok.col}"))
+                tok = Tok("OP", tok.text[1:], tok.line, tok.col + 1)
+            if tok.kind != "EOF":
+                out.append((tok, f"{name}:{tok.line + base - 1}:{tok.col}"))
+
     for path in paths:
         text = pre.process(path.read_text(encoding="utf-8-sig"), path)
         name, chunk, base = path.name, [], 1
-
-        def flush():
-            for tok in tokenize("\n".join(chunk), "cpp"):
-                if tok.kind == "OP" and tok.text.startswith(">>>"):   # one token in other languages
-                    out.append((Tok("OP", ">", tok.line, tok.col), f"{name}:{tok.line + base - 1}:{tok.col}"))
-                    tok = Tok("OP", tok.text[1:], tok.line, tok.col + 1)
-                if tok.kind != "EOF":
-                    out.append((tok, f"{name}:{tok.line + base - 1}:{tok.col}"))
-
         for line in text.split("\n"):
             if marker := _LINE.fullmatch(line):
-                flush()
+                flush(chunk, base, name)
                 chunk, base, name = [], int(marker[1]), marker[2]
             else:
                 chunk.append(line)
-        flush()
+        flush(chunk, base, name)
     return _join_numbers(out)
 
 

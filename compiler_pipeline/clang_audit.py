@@ -86,7 +86,7 @@ def audit(path, language, names, *, trusted=False, timeout=30):
                 raise ValueError('parameters or attributes require review')
             events = []
             variables = {}
-            def refvar(n):
+            def refvar(n, *, variables=variables):
                 r = unwrap(n).get('referencedDecl', {})
                 if r.get('id') not in variables:
                     raise ValueError('nonlocal pointer reference')

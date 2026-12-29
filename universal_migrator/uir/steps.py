@@ -154,7 +154,7 @@ class _Steps:
             if made:
                 before, after, instead = made
                 for k in exprs:
-                    setattr(st, k, _rewrite(getattr(st, k), lambda e: instead.get(id(e), e)))
+                    setattr(st, k, _rewrite(getattr(st, k), lambda e, instead=instead: instead.get(id(e), e)))
                 if isinstance(st, N.While):
                     leave = N.If(N.Unary("!", st.cond, N.T_BOOL), [N.Break()], [])
                     st.cond = N.Lit(N.T_BOOL, True)
@@ -269,13 +269,13 @@ def settle_text_pointers(mod: N.UIRModule) -> None:
             at = (lambda place=place: N.Var(place)) if walks else (lambda: N.Lit(N.T_I64, 0))
             kept: set[int] = set()
 
-            def text(name=name) -> N.Var:
+            def text(name=name, kept=kept) -> N.Var:
                 made = N.Var(name, N.T_STR)
                 kept.add(id(made))
                 made.kept = True
                 return made
 
-            def change(e, name=name, place=place, at=at):
+            def change(e, name=name, place=place, at=at, walks=walks, text=text):
                 if isinstance(e, N.Intrinsic) and e.name in ("c_char_next", "c_char_peek") and isinstance(e.args[0], N.Var) and e.args[0].name == name:
                     return N.Index(text(), N.Intrinsic("post_inc", [N.Var(place)]) if e.name == "c_char_next" else at())
                 if isinstance(e, N.Var) and e.name == name and getattr(e, "deref", False):
@@ -295,7 +295,7 @@ def settle_text_pointers(mod: N.UIRModule) -> None:
                     st.target = N.Var(place)
             _rewrite(body, change)
             if walks:
-                def whole(e, name=name, at=at):
+                def whole(e, name=name, at=at, text=text):
                     if isinstance(e, N.Var) and e.name == name and not getattr(e, "kept", False):
                         return N.Slice(text(), at(), None, None, N.T_STR)
                     if isinstance(e, N.Binary) and any(isinstance(x, N.Slice) and isinstance(x.receiver, N.Var) and x.receiver.name == name for x in (e.left, e.right)):

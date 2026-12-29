@@ -249,7 +249,7 @@ def settle_errors(mod: N.UIRModule, target: str) -> None:
     for t in [getattr(t, "inner", t) for t in new]:
         kind = t.catch_type[3:]
 
-        def settle(chain: list, earlier: set[str]) -> list:
+        def settle(chain: list, earlier: set[str], *, t=t, kind=kind) -> list:
             test = chain[0]
             if not (isinstance(test, N.If) and isinstance(test.cond, N.Intrinsic) and test.cond.name == "error_is"):
                 return chain
@@ -396,7 +396,7 @@ def settle_getters(mod: N.UIRModule) -> None:
             mine = inside(s)
             for m in s.methods:
                 here = mine - _locals(m, m.body)
-                _rewrite(m.body, lambda e: N.MethodCall(N.Var("this", N.t_struct(s.name)), e.name, [], found[e.name].return_ty)
+                _rewrite(m.body, lambda e, s=s, here=here: N.MethodCall(N.Var("this", N.t_struct(s.name)), e.name, [], found[e.name].return_ty)
                          if isinstance(e, N.Var) and e.name in here else e)
 
 
@@ -487,7 +487,7 @@ def _merge(mod: N.UIRModule, family: list[N.UIRStruct], lang: str) -> None:
         chain = above(s.name)[1:]
         parent = next((c for c in chain if not known[c].interface), None)
 
-        def upward(e):
+        def upward(e, chain=chain, s=s):
             if isinstance(e, N.MethodCall) and isinstance(e.receiver, N.Var) and e.receiver.name == "super":
                 at = next((o for c in chain if (o := runs.get((c, e.method)))), None)
                 if at is None:

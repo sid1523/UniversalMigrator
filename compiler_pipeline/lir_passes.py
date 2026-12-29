@@ -44,7 +44,7 @@ def optimize_lir(lir_mod: dict[str, Any]) -> dict[str, Any]:
         consts: dict[str, Any] = {}
         scalar_copies: dict[str, str] = {}
 
-        def resolve(sid: str) -> str:
+        def resolve(sid: str, *, scalar_copies: dict[str, str] = scalar_copies) -> str:
             seen: set[str] = set()
             while sid in scalar_copies and sid not in seen:
                 seen.add(sid)
@@ -295,12 +295,12 @@ def lower_lir_for_target(
 
         if sc['memory_management'] == 'gc' and tc['memory_management'] in ('raii', 'ownership_borrow'):
             blocks = fn['blocks']
-            def _succs(b: str) -> tuple[str, ...]:
+            def _succs(b: str, *, blocks: dict[str, Any] = blocks) -> tuple[str, ...]:
                 t = blocks[b]['terminator']
                 exc = t.get('exceptional_targets', [])
                 return (*t['targets'], *exc) if exc else tuple(t['targets'])
             _, _, _, tin, tout, _ = dominator_tree(
-                fn['entry'], _succs, lambda b: blocks[b]['predecessors'], compute_df=False
+                fn['entry'], _succs, lambda b, blocks=blocks: blocks[b]['predecessors'], compute_df=False
             )
             returned_ids = {
                 blk['terminator']['value']

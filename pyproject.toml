@@ -122,4 +122,4 @@ target-version = "py312"
 extend-exclude = ["benchmark-cache", "examples", ".venv", "validation/probes/cases"]
 
 [tool.ruff.lint]
-select = ["E9", "F"]
+select = ["E9", "F", "B023", "B006", "E711", "E712"]

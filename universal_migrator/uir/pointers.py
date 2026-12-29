@@ -64,7 +64,7 @@ def _settle(body: list, lang: str) -> None:
                 if any(isinstance(n, N.Return) and isinstance(n.value, N.Var) and n.value.name == st.name for n in walk(rest)):
                     _refuse(st.name, "which is returned")
                 place = st.init
-                _rewrite(rest, lambda e: deepcopy(place) if isinstance(e, N.Var) and e.name == st.name else e)
+                _rewrite(rest, lambda e, place=place, name=st.name: deepcopy(place) if isinstance(e, N.Var) and e.name == name else e)
                 body[at:] = rest
                 continue
             if lang == "c" and not fresh:

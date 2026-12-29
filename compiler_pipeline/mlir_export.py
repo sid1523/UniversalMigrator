@@ -197,7 +197,7 @@ def export(program, *, use_intervals=True):
         args = ', '.join(f'{symbols[p]}: {typ(t)}' for p,t in f['parameters'].items())
         lines.append(f'  func.func @{name}({args}) -> {typ(f["return_type"])} {{')
         def put(line): lines.append('    ' + line)
-        def expr(e, env, var_bounds, dest=None):
+        def expr(e, env, var_bounds, dest=None, *, profile=profile):
             check_operation(e, profile, var_bounds if use_intervals else None)
             k, t = e['op'], e['type']; mt = typ(t)
             if k == 'parameter':
@@ -295,11 +295,11 @@ def export(program, *, use_intervals=True):
                 env[call['slot']] = result
                 var_bounds[call['slot']] = type_bounds(call['type'])
             return expr(v['core'], env, var_bounds, dest)
-        def operation(op, dest=None):
+        def operation(op, dest=None, *, symbols=symbols, ssa_ranges=ssa_ranges):
             env = {n: symbols[x] for n, x in op['uses'].items()}
             var_bounds = {n: tuple(ssa_ranges[x]) for n, x in op['uses'].items() if x in ssa_ranges}
             return value(op['expression'], env, var_bounds, dest)
-        def successor(current, target):
+        def successor(current, target, *, f=f, symbols=symbols):
             phis = f['blocks'][target]['phis']
             if not phis: return '^' + target
             vals = ', '.join(symbols[p['inputs'][current]] for p in phis)

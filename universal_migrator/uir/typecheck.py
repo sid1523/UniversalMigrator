@@ -309,7 +309,7 @@ class TypeInferencer:
             for fn in (*s.methods, *s.static_methods):
                 locals_ = local_names(fn.body, fn.params)
 
-                def rewrite(node):
+                def rewrite(node, s=s, st_consts=st_consts, st_methods=st_methods, locals_=locals_):
                     if isinstance(node, Var) and node.name in st_consts and node.name not in locals_:
                         return FieldAccess(Var(s.name, t_struct(s.name)), node.name, st_consts[node.name])
                     if isinstance(node, Call) and node.callee in st_methods and node.callee not in locals_:

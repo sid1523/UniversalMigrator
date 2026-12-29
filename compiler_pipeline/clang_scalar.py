@@ -132,7 +132,7 @@ def clang_extract(path, profile: SemanticProfile, function_names, *, bounds=None
         # Bind each local version once so repeated uses do not expand its initializer.
         budget=[2000]
         ordinal=0
-        def bind(value, tail, env, variable, location, finish):
+        def bind(value, tail, env, variable, location, finish, *, ids=ids):
             nonlocal ordinal
             ordinal+=1
             name=f'v3tmp{ordinal}'
@@ -153,7 +153,7 @@ def clang_extract(path, profile: SemanticProfile, function_names, *, bounds=None
                 if all(group is not None for group in groups):
                     return set().union(*groups)
             return None
-        def block(stmts,env,finish=None):
+        def block(stmts,env,finish=None,*,budget=budget,name=name):
             budget[0]-=1
             if budget[0]<0 or len(stmts)>100: raise SemanticError('FLOW_COMPLEXITY_LIMIT',name)
             if not stmts:

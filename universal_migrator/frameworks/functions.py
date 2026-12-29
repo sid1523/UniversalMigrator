@@ -57,16 +57,21 @@ def lower_function(source_framework,target_framework,source,value_type):
     # Compare original AST against canonical AST with names transformed to the
     # actual source names. Never transform user expressions or execute them.
     actual=ast.dump(fn.body[0].value,include_attributes=False)
+    class Rename(ast.NodeTransformer):
+        def __init__(self, mapping):
+            self.mapping = mapping
+
+        def visit_Name(self, node):
+            if node.id in self.mapping:
+                node.id = self.mapping[node.id]
+            return node
+
     matches=[]
     for op,params in PARAMETERS.items():
         if source_framework not in OPERATIONS[op] or value_type not in TYPES[op] or len(params)!=len(a.args):
             continue
         mapping={canonical_name:alias,**dict(zip(params,(p.arg for p in a.args)))}
-        class Rename(ast.NodeTransformer):
-            def visit_Name(self,node):
-                if node.id in mapping: node.id=mapping[node.id]
-                return node
-        canonical=Rename().visit(ast.parse(OPERATIONS[op][source_framework],mode='eval').body)
+        canonical=Rename(mapping).visit(ast.parse(OPERATIONS[op][source_framework],mode='eval').body)
         if ast.dump(canonical,include_attributes=False)==actual: matches.append(op)
     if len(matches)!=1:
         raise Unsupported('FRAMEWORK_API_UNSUPPORTED: unsupported or ambiguous function body/type')

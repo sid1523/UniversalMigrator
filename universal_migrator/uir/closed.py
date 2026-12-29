@@ -113,7 +113,7 @@ def bind_implicit_this(mod: N.UIRModule) -> None:
             local = _locals(func, func.body)
             this = N.t_struct(struct.name)
 
-            def change(node):
+            def change(node, member=member, local=local, shared=shared, this=this, method=method):
                 if isinstance(node, N.Var) and node.name in member and node.name not in local | shared:
                     return N.FieldAccess(N.Var("this", this), node.name, member[node.name])
                 if isinstance(node, N.Call) and node.callee in method and node.callee not in functions:

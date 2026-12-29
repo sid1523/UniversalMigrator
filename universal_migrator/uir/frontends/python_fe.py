@@ -1571,7 +1571,7 @@ class PythonFrontend:
             if key not in sig.parameters and not sig.variadic:
                 key = recover(key, sig.parameters, self.records, kind="keyword",
                               location=f"{self.module_name}:{node.lineno} ({name})",
-                              accepts=lambda k: k not in supplied and k not in sig.positional_only
+                              accepts=lambda k, value=value: k not in supplied and k not in sig.positional_only
                               and compatible(_ann_to_type(sig.parameters[k][0].annotation, self.struct_names), value.ty))
             if key not in sig.parameters or key in sig.positional_only:
                 self._reject(node, f"unexpected keyword {key!r} for {name}")

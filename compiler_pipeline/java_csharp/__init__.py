@@ -426,7 +426,7 @@ def compare(sources, destination, *, main, runs=({},), classpath=(), libraries=(
             stale.unlink(missing_ok=True)
         extra = list(map(str, run.get("args", ())))
 
-        def on_jvm(trace):
+        def on_jvm(trace, *, extra=extra, run=run):
             return subprocess.run([str(home / "bin" / "java"), "-Dfile.encoding=UTF-8", "-Duser.language=en", "-Duser.country=US", "-Xss16m", "-XX:+UseSerialGC", *_AGENT_EXPORTS, f"-javaagent:{tool / 'translator.jar'}={methods}|{trace}", "-cp", path, main, *extra], input=run.get("stdin", b""), capture_output=True, timeout=timeout)
 
         java = on_jvm(java_trace)

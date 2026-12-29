@@ -450,7 +450,7 @@ def _by_place(sharing: _Sharing, fn: _Function, body: list, count: list[int]) ->
             index, inner, ty = st.init.index, body[at + 1:], st.ty
             del body[at]
         for part in inner:
-            _rewrite(part, lambda e, index=index, ty=ty: N.Index(deepcopy(of), deepcopy(index), ty) if isinstance(e, N.Var) and e.name == name else e)
+            _rewrite(part, lambda e, of=of, name=name, index=index, ty=ty: N.Index(deepcopy(of), deepcopy(index), ty) if isinstance(e, N.Var) and e.name == name else e)
         return True
     return any(_by_place(sharing, fn, v, count) for st in body for v in vars(st).values() if isinstance(v, list) and v and isinstance(v[0], N.UIRStmt))
 

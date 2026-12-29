@@ -253,7 +253,7 @@ def inspect_ir(text):
             constraints, escapes, unsupported = [], [], []
             ids = {}
 
-            def name(v):
+            def name(v, *, ids=ids):
                 if v not in ids:
                     ids[v] = 'v' + str(len(ids))
                 return ids[v]
@@ -261,7 +261,7 @@ def inspect_ir(text):
             def pointer(v):
                 return v.type.is_pointer
 
-            def operand(v):
+            def operand(v, *, constraints=constraints):
                 n = name(v)
                 if v.value_kind.name not in ('argument', 'instruction'):
                     constraints.append(('addr', n, UNKNOWN))

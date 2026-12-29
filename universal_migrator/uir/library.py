@@ -427,8 +427,8 @@ def _add_list_helpers(mod: N.UIRModule) -> None:
         kind = N.UIRType(name[len(start):])
         made = parse_python_to_uir(_OF_LISTS[start].replace("KIND", kind.kind).replace("list[int]", "list[str]" if kind == T_STR else "list[int]"))
 
-        def of(ty):
-            return N.t_list(of(ty.params[0])) if ty.kind == "list" and ty.params else kind
+        def of(ty, kind=kind):
+            return N.t_list(of(ty.params[0], kind)) if ty.kind == "list" and ty.params else kind
 
         for f in (made := infer_types(made)).functions:
             for n in walk(f):

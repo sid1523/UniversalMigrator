@@ -385,7 +385,7 @@ def check_whole_numbers(mod: N.UIRModule, target: str, loose: dict[int, object])
             body = _each_statement(body, spread)
             ranges = _loop_ranges(func.params if func else [], body)
 
-            def change(e):
+            def change(e, kind=kind, ranges=ranges):
                 if isinstance(e, N.Intrinsic) and e.name in ("list_sum", "sum") and source == "python" and e.ty == N.T_I64 and len(e.args) == 1:
                     helpers["_um_int_add"] = _SIGNED["+"]
                     return call("_um_int_sum", _SUM, e.args)

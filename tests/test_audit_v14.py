@@ -113,7 +113,7 @@ print(json.dumps(reports[0], sort_keys=True))'''
             for count, budget in product(range(5), range(6)):
                 fetched = []
 
-                def entries():
+                def entries(*, count=count, fetched=fetched):
                     for index in range(count):
                         fetched.append(index)
                         yield 'repo', source, f'{index}.py'
@@ -140,7 +140,7 @@ print(json.dumps(reports[0], sort_keys=True))'''
             for prefix in ([], ['a.py']):
                 output = root / f'report-{len(prefix)}.json'
 
-                def walk(path, *, followlinks, onerror):
+                def walk(path, *, followlinks, onerror, prefix=prefix):
                     yield path, [], prefix
                     onerror(PermissionError('cannot read subtree'))
 

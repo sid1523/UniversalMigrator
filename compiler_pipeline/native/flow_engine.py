@@ -211,7 +211,7 @@ def extract_clang_unit(unit, names, *, source_interfaces=None, allow_constant_ma
         rt=typ({'type':{'qualType':typedefs.get(retq,retq)}})
         env={}; params=[]; count=[0]; callcount=[0]; budget=[0]; library_rules=[]
         record_params={}; record_interfaces=[]; parameter_interfaces=[]; parameter_bools=[]
-        def newvar(decl):
+        def newvar(decl, *, count=count):
             if any(decl.get(k) for k in ('storageClass','tls','constexpr','isInvalid')): fail('LOCAL_CONTRACT_UNSUPPORTED',qt(decl))
             t=typ(decl); count[0]+=1; v=f'v4v{count[0]}'
             return (v,t)
@@ -253,7 +253,7 @@ def extract_clang_unit(unit, names, *, source_interfaces=None, allow_constant_ma
             rid=x.get('referencedDecl',{}).get('id')
             if x.get('kind')!='DeclRefExpr' or rid not in scope: fail('NON_LOCAL_REFERENCE',x.get('referencedDecl',{}).get('name'))
             v,t=scope[rid]; return s.Expr('parameter',t,value=v,span=span(x))
-        def expression(x,scope):
+        def expression(x,scope,*,budget=budget,name=name,record_params=record_params,library_rules=library_rules,callcount=callcount):
             calls=[]
             def ex(z,lazy=False):
                 budget[0]+=1
@@ -324,7 +324,7 @@ def extract_clang_unit(unit, names, *, source_interfaces=None, allow_constant_ma
                     if z.get('opcode')=='!': return s.Expr('eq',t,(a,s.Expr('literal',a.type,value=0)),span=sp)
                 fail('FLOW_EXPRESSION_UNSUPPORTED',k)
             core=ex(x); return Value(core,tuple(calls))
-        def statements(nodes,scope,depth=0,loops=0):
+        def statements(nodes,scope,depth=0,loops=0,*,budget=budget,name=name,rt=rt):
             if depth>60: fail('FLOW_COMPLEXITY_LIMIT',name)
             result=[]
             for z in nodes:
@@ -423,7 +423,7 @@ def lower(program, target, *, smt_optimize=False, extra_rules=()):
         _name(f.name); types={p.name:p.type for p in f.parameters}
         analyzed=analysis['mir']['functions'][f.name]['blocks']
         ranges=analysis['intervals'][f.name].get('ranges',{})
-        def emitval(v,env):
+        def emitval(v,env,*,types=types,f=f):
             callargs={}; calltypes={}
             for call in v.calls:
                 callargs[call.slot]=call.symbol+'('+', '.join(emitval(a,env)[0] for a in call.args)+')'; calltypes[call.slot]=call.type
@@ -458,7 +458,7 @@ def lower(program, target, *, smt_optimize=False, extra_rules=()):
             sp = v.core.span
             provenance.append({'function':f.name,'helper':name,'source_span':{'file':sp.file,'start':sp.start,'end':sp.end} if sp is not None else None,'rules':r['provenance'],'domain':r['domain']})
             return name+'('+', '.join(args)+')',tuple(r['result_bounds'])
-        def loop_ranges(label, env):
+        def loop_ranges(label, env, *, analyzed=analyzed, ranges=ranges):
             if label not in analyzed:
                 return env
             for phi in analyzed[label]['phis']:
@@ -469,7 +469,7 @@ def lower(program, target, *, smt_optimize=False, extra_rules=()):
         def assigned(stmts):
             return {st.name for st in stmts if st.kind=='assign'} | set().union(
                 *(assigned(st.body + st.otherwise + st.step) for st in stmts))
-        def block(stmts,env,indent=1,loop_step=None):
+        def block(stmts,env,indent=1,loop_step=None,*,types=types,f=f,analyzed=analyzed):
             lines=[]; term=False; pad='    '*indent
             def put(t): lines.append(pad+t)
             for st in stmts:

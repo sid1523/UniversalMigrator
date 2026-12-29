@@ -213,7 +213,7 @@ def prune_to_exports(mod: UIRModule, exports: list[str] | set[str]) -> UIRModule
     while work:
         owner, decl = work.pop()
 
-        def member(receiver, method):
+        def member(receiver, method, *, owner=owner):
             retain(owner if receiver is None else receiver, method)
 
         for ref in symbol_refs(decl, members=member if partial else None):

@@ -61,7 +61,7 @@ def from_scalar_mir(mir_summary: dict[str, Any], *, source_contract: dict[str, s
             tmp_counter += 1
             return f'_m{tmp_counter}'
 
-        def lower_node(node: dict[str, Any], env: dict[str, str], insts: list[dict[str, Any]]) -> str:
+        def lower_node(node: dict[str, Any], env: dict[str, str], insts: list[dict[str, Any]], *, contract: dict[str, str] = contract) -> str:
             op = node['op']
             tid = node['type']
             ltype = scalar_type(tid)

@@ -93,6 +93,14 @@ class MIRProperties(unittest.TestCase):
                 self.assertEqual(mir._transitive_calls(reordered), expected)
 
     def test_a17_mixed_selection_is_closed_and_sccs_are_atomic(self):
+        def make_generate(unsupported, graph):
+            def generate(path, names, **kwargs):
+                selected = set(names)
+                if selected & unsupported or any(set(graph[n]) - selected for n in names):
+                    raise ValueError('unsupported or unclosed')
+                return {}, {}
+            return generate
+
         for graph in three_vertex_graphs():
             from pathlib import Path
             from compiler_pipeline.native.flow_engine import ClangUnit
@@ -107,12 +115,7 @@ class MIRProperties(unittest.TestCase):
             closure = {name: reachable(graph, name) for name in graph}
             for unsupported in (set(), {'h'}):
                 expected = {name for name, edges in closure.items() if not (edges | {name}) & unsupported}
-
-                def generate(path, names, **kwargs):
-                    selected = set(names)
-                    if selected & unsupported or any(set(graph[n]) - selected for n in names):
-                        raise ValueError('unsupported or unclosed')
-                    return {}, {}
+                generate = make_generate(unsupported, graph)
 
                 with self.subTest(graph=graph, unsupported=unsupported), patch('compiler_pipeline.native.flow_engine.prepare_clang_unit', return_value=unit
                 ), patch.object(mixed, '_generate', side_effect=generate) as generate_candidate:
