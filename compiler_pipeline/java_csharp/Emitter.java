@@ -737,6 +737,8 @@ final class Emitter {
         if (objectLike(c.t) || !assignable(c.t, p)) return false;
         ClassSymbol o = (ClassSymbol) m.owner;
         List<ClassSymbol> scope = new ArrayList<>(); scope.add(o); if (!m.isConstructor()) scope.addAll(w.supers(o));
+        // C# looks at the receiver's own class first, and that may be any subclass with an overload of its own
+        if (!m.isConstructor()) for (ClassSymbol k : w.live) if (k != o && k.isSubClass(o, types)) scope.add(k);
         String name = m.isConstructor() ? null : w.methodName(m);
         int arity = m.type.getParameterTypes().size();
         List<String> mine = w.params(m);

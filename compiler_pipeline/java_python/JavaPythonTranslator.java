@@ -900,111 +900,44 @@ public final class JavaPythonTranslator {
             return sb.toString();
         }
         if (st instanceof JCWhileLoop w) {
-            StringBuilder sb = new StringBuilder();
-            if (!label.isEmpty()) {
-                sb.append(ind).append("try:\n");
-                sb.append(emitWhileBody(w, ind + "    ", label));
-                sb.append(ind).append("except _Break as _b:\n");
-                sb.append(ind).append("    if _b.label != ").append(json(label)).append(": raise\n");
-            } else {
-                sb.append(emitWhileBody(w, ind, ""));
-            }
-            return sb.toString();
+            Jumps j = jumps(w, w.body, label, false);
+            return emitLoop(j, "while " + emitExpr(w.cond) + ":\n", w.body, "", ind);
         }
         if (st instanceof JCDoWhileLoop d) {
-            StringBuilder sb = new StringBuilder();
-            if (!label.isEmpty()) sb.append(ind).append("try:\n");
-            String bi = label.isEmpty() ? ind : ind + "    ";
-            sb.append(bi).append("while True:\n");
-            if (!label.isEmpty()) {
-                sb.append(bi).append("    try:\n");
-                sb.append(emitStmtAsBlock(d.body, bi + "        "));
-                sb.append(bi).append("    except _Continue as _c:\n");
-                sb.append(bi).append("        if _c.label != ").append(json(label)).append(": raise\n");
-            } else {
-                sb.append(emitStmtAsBlock(d.body, bi + "    "));
-            }
-            sb.append(bi).append("    if not (").append(emitExpr(d.cond)).append("): break\n");
-            if (!label.isEmpty()) {
-                sb.append(ind).append("except _Break as _b:\n");
-                sb.append(ind).append("    if _b.label != ").append(json(label)).append(": raise\n");
-            }
-            return sb.toString();
+            Jumps j = jumps(d, d.body, label, true);
+            return emitLoop(j, "while True:\n", d.body, "if not (" + emitExpr(d.cond) + "): break\n", ind);
         }
         if (st instanceof JCForLoop f) {
             StringBuilder sb = new StringBuilder();
             for (JCStatement init : f.init) sb.append(emitStmt(init, ind, ""));
-            if (!label.isEmpty()) sb.append(ind).append("try:\n");
-            String bi = label.isEmpty() ? ind : ind + "    ";
+            Jumps j = jumps(f, f.body, label, !f.step.isEmpty());
             String cond = f.cond == null ? "True" : emitExpr(f.cond);
-            sb.append(bi).append("while ").append(cond).append(":\n");
-            if (!f.step.isEmpty()) {
-                sb.append(bi).append("    try:\n");
-                sb.append(emitStmtAsBlock(f.body, bi + "        "));
-                if (!label.isEmpty()) {
-                    sb.append(bi).append("    except _Continue as _c:\n");
-                    sb.append(bi).append("        if _c.label != ").append(json(label)).append(": raise\n");
-                }
-                sb.append(bi).append("    finally:\n");
-                for (JCExpressionStatement step : f.step) sb.append(emitExprStmt(step.expr, bi + "        "));
-                // Actually: break should NOT run step in Java!
-                sb.setLength(0);
-                for (JCStatement init : f.init) sb.append(emitStmt(init, ind, ""));
-                if (!label.isEmpty()) sb.append(ind).append("try:\n");
-                String _brk = "_brk_" + (++tmpCounter);
-                sb.append(bi).append("while ").append(cond).append(":\n");
-                sb.append(bi).append("    ").append(_brk).append(" = False\n");
-                sb.append(bi).append("    try:\n");
-                sb.append(emitStmtAsBlock(f.body, bi + "        ").replace(bi + "        break\n", bi + "        " + _brk + " = True; break\n"));
-                if (!label.isEmpty()) {
-                    sb.append(bi).append("    except _Continue as _c:\n");
-                    sb.append(bi).append("        if _c.label != ").append(json(label)).append(": ").append(_brk).append(" = True; raise\n");
-                }
-                sb.append(bi).append("    finally:\n");
-                sb.append(bi).append("        if not ").append(_brk).append(":\n");
-                for (JCExpressionStatement step : f.step) sb.append(emitExprStmt(step.expr, bi + "            "));
-            } else {
-                sb.append(emitStmtAsBlock(f.body, bi + "    "));
-            }
-            if (!label.isEmpty()) {
-                sb.append(ind).append("except _Break as _b:\n");
-                sb.append(ind).append("    if _b.label != ").append(json(label)).append(": raise\n");
-            }
-            return sb.toString();
+            StringBuilder step = new StringBuilder();
+            for (JCExpressionStatement x : f.step) step.append(emitExprStmt(x.expr, ""));
+            return sb.append(emitLoop(j, "while " + cond + ":\n", f.body, step.toString(), ind)).toString();
         }
         if (st instanceof JCEnhancedForLoop ef) {
             String vn = allocLocal(ef.var.sym);
-            StringBuilder sb = new StringBuilder();
-            if (!label.isEmpty()) sb.append(ind).append("try:\n");
-            String bi = label.isEmpty() ? ind : ind + "    ";
-            sb.append(bi).append("for ").append(vn).append(" in ").append(emitExpr(ef.expr)).append(":\n");
-            if (!label.isEmpty()) {
-                sb.append(bi).append("    try:\n");
-                sb.append(emitStmtAsBlock(ef.body, bi + "        "));
-                sb.append(bi).append("    except _Continue as _c:\n");
-                sb.append(bi).append("        if _c.label != ").append(json(label)).append(": raise\n");
-            } else {
-                sb.append(emitStmtAsBlock(ef.body, bi + "    "));
-            }
-            if (!label.isEmpty()) {
-                sb.append(ind).append("except _Break as _b:\n");
-                sb.append(ind).append("    if _b.label != ").append(json(label)).append(": raise\n");
-            }
-            return sb.toString();
+            Jumps j = jumps(ef, ef.body, label, false);
+            return emitLoop(j, "for " + vn + " in " + emitExpr(ef.expr) + ":\n", ef.body, "", ind);
         }
         if (st instanceof JCSwitch sw) {
-            return emitSwitchStmt(sw, ind);
+            Jumps j = jumps(sw, sw, label, false);
+            return catchBreak(j, ind, bi -> emitSwitchStmt(sw, bi));
         }
         if (st instanceof JCLabeledStatement ls) {
-            return emitStmt(ls.body, ind, ls.label.toString());
+            String name = ls.label.toString();
+            if (ls.body instanceof JCSwitch || isLoop(ls.body)) return emitStmt(ls.body, ind, name);
+            return catchBreak(jumps(ls.body, ls.body, name, false), ind, bi -> emitStmt(ls.body, bi, ""));
         }
         if (st instanceof JCBreak br) {
-            if (br.label != null) return ind + "raise _Break(" + json(br.label.toString()) + ")\n";
-            return ind + "break\n";
+            if (!farJumps.contains(br)) return ind + "break\n";
+            return ind + "raise _Break(" + json(jumpLabels.get(jumpTarget(br.target))) + ")\n";
         }
         if (st instanceof JCContinue co) {
-            if (co.label != null) return ind + "raise _Continue(" + json(co.label.toString()) + ")\n";
-            return ind + "continue\n";
+            JCTree target = jumpTarget(co.target);
+            if (!farJumps.contains(co)) return indent(loopSteps.getOrDefault(target, ""), ind) + ind + "continue\n";
+            return ind + "raise _Continue(" + json(jumpLabels.get(target)) + ")\n";
         }
         if (st instanceof JCThrow th) {
             return ind + "raise " + emitExpr(th.expr) + "\n";
@@ -1050,18 +983,82 @@ public final class JavaPythonTranslator {
         @Override public Tag getTag() { return Tag.SKIP; }
     }
 
-    String emitWhileBody(JCWhileLoop w, String ind, String label) {
-        StringBuilder sb = new StringBuilder();
-        sb.append(ind).append("while ").append(emitExpr(w.cond)).append(":\n");
-        if (!label.isEmpty()) {
-            sb.append(ind).append("    try:\n");
-            sb.append(emitStmtAsBlock(w.body, ind + "        "));
-            sb.append(ind).append("    except _Continue as _c:\n");
-            sb.append(ind).append("        if _c.label != ").append(json(label)).append(": raise\n");
-        } else {
-            sb.append(emitStmtAsBlock(w.body, ind + "    "));
-        }
-        return sb.toString();
+    // ---- jumps ----------------------------------------------------------------------------
+
+    /** Jumps that Python's own {@code break} or {@code continue} cannot make; they are raised as exceptions. */
+    final Set<JCTree> farJumps = Collections.newSetFromMap(new IdentityHashMap<>());
+    final Map<JCTree, String> jumpLabels = new IdentityHashMap<>();
+    /** What a loop runs between its body and its next test, which a direct {@code continue} has to run first. */
+    final Map<JCTree, String> loopSteps = new IdentityHashMap<>();
+
+    record Jumps(JCTree target, String label, boolean farBreak, boolean farContinue) {}
+
+    static JCTree jumpTarget(JCTree t) {
+        while (t instanceof JCLabeledStatement ls) t = ls.body;
+        return t;
+    }
+
+    static boolean isLoop(JCTree t) {
+        return t instanceof JCWhileLoop || t instanceof JCDoWhileLoop || t instanceof JCForLoop || t instanceof JCEnhancedForLoop;
+    }
+
+    static boolean ruleStyle(JCSwitch sw) {
+        return !sw.cases.isEmpty() && sw.cases.get(0).caseKind == CaseTree.CaseKind.RULE;
+    }
+
+    /** Finds the jumps in {@code body} that end or continue {@code target}, and which of them have to be raised. */
+    Jumps jumps(JCTree target, JCTree body, String label, boolean hasStep) {
+        // a colon-style switch is a Python loop of its own, and a rule-style switch or a block is none
+        boolean loop = target instanceof JCSwitch sw ? !ruleStyle(sw) : isLoop(target);
+        boolean[] far = new boolean[2];
+        new TreeScanner() {
+            int loops = 0, tries = 0;
+            void inLoop(Runnable r) { loops++; r.run(); loops--; }
+            @Override public void visitDoLoop(JCDoWhileLoop t) { inLoop(() -> super.visitDoLoop(t)); }
+            @Override public void visitWhileLoop(JCWhileLoop t) { inLoop(() -> super.visitWhileLoop(t)); }
+            @Override public void visitForLoop(JCForLoop t) { inLoop(() -> super.visitForLoop(t)); }
+            @Override public void visitForeachLoop(JCEnhancedForLoop t) { inLoop(() -> super.visitForeachLoop(t)); }
+            @Override public void visitSwitch(JCSwitch t) { if (t == target || ruleStyle(t)) super.visitSwitch(t); else inLoop(() -> super.visitSwitch(t)); }
+            @Override public void visitTry(JCTry t) { tries++; super.visitTry(t); tries--; }
+            @Override public void visitLambda(JCLambda t) { }
+            @Override public void visitClassDef(JCClassDecl t) { }
+            @Override public void visitBreak(JCBreak t) {
+                if (jumpTarget(t.target) == target && (!loop || loops > 0)) { farJumps.add(t); far[0] = true; }
+            }
+            @Override public void visitContinue(JCContinue t) {
+                // inside a try, the step would run before the finally block and under the catch clauses
+                if (jumpTarget(t.target) == target && (loops > 0 || hasStep && tries > 0)) { farJumps.add(t); far[1] = true; }
+            }
+        }.scan(body);
+        if (far[0] || far[1]) jumpLabels.put(target, label.isEmpty() ? "_L" + (++tmpCounter) : label);
+        return new Jumps(target, jumpLabels.get(target), far[0], far[1]);
+    }
+
+    static String indent(String lines, String ind) {
+        return lines.isEmpty() ? "" : lines.lines().map(x -> ind + x + "\n").reduce("", String::concat);
+    }
+
+    /** Emits what {@code body} makes, inside a {@code try} when a jump out of it is raised. */
+    String catchBreak(Jumps j, String ind, java.util.function.Function<String, String> body) {
+        if (!j.farBreak) return body.apply(ind);
+        return ind + "try:\n" + body.apply(ind + "    ") + ind + "except _Break as _b:\n"
+            + ind + "    if _b.label != " + json(j.label) + ": raise\n";
+    }
+
+    String emitLoop(Jumps j, String head, JCStatement body, String step, String ind) {
+        loopSteps.put(j.target, step);
+        return catchBreak(j, ind, bi -> {
+            StringBuilder sb = new StringBuilder(bi).append(head);
+            String in = bi + "    ";
+            if (j.farContinue) {
+                sb.append(in).append("try:\n").append(emitStmtAsBlock(body, in + "    "));
+                sb.append(in).append("except _Continue as _c:\n");
+                sb.append(in).append("    if _c.label != ").append(json(j.label)).append(": raise\n");
+            } else {
+                sb.append(emitStmtAsBlock(body, in));
+            }
+            return sb.append(indent(step, in)).toString();
+        });
     }
 
     String emitStmtAsBlock(JCStatement st, String ind) {
@@ -1075,8 +1072,7 @@ public final class JavaPythonTranslator {
         StringBuilder sb = new StringBuilder();
         sb.append(ind).append(sel).append(" = ").append(emitExpr(sw.selector)).append("\n");
         // Check if arrow-style rule switch (no fallthrough)
-        boolean ruleStyle = !sw.cases.isEmpty() && sw.cases.get(0).caseKind == CaseTree.CaseKind.RULE;
-        if (ruleStyle) {
+        if (ruleStyle(sw)) {
             boolean first = true;
             JCCase def = null;
             for (JCCase c : sw.cases) {

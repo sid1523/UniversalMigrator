@@ -14,6 +14,7 @@ Passes (all strictly semantics-preserving and deterministic):
 from __future__ import annotations
 
 import ast
+import copy
 from dataclasses import dataclass
 import io
 import tokenize
@@ -446,6 +447,15 @@ class _MirFunctionBuilder:
             if st is not None:
                 out.append(st)
 
+    def _opaque_stmt(self, stmt: ast.stmt, out: list[fe.Statement], *, in_loop: bool) -> None:
+        """Model a statement whose inside is not analysed: it may assign its names and leave the loop."""
+        self._invalidate_names(_collect_assigned_names([stmt]), out)
+        if in_loop:
+            for kind, node_type in (("break", ast.Break), ("continue", ast.Continue)):
+                if _has_direct_jump([stmt], node_type):
+                    jump = (fe.Statement(kind, _SPAN),)
+                    out.append(fe.Statement("if", _SPAN, value=self._opaque_val(_I32_T), body=jump, otherwise=()))
+
     def _lower_if(self, cond: ast.AST, body: list[ast.stmt], orelse: list[ast.stmt], *, in_loop: bool) -> list[fe.Statement]:
         # Desugar `if a and b: body` (when no orelse) into nested ifs so intervals.py
         # applies both branch guards!
@@ -532,7 +542,7 @@ class _MirFunctionBuilder:
                 out.extend(self._lower_if(stmt.test, stmt.body, stmt.orelse, in_loop=in_loop))
             elif isinstance(stmt, ast.While):
                 if stmt.orelse or _node_has_walrus(stmt.test):
-                    self._invalidate_names(_collect_assigned_names(stmt.body + stmt.orelse), out)
+                    self._opaque_stmt(stmt, out, in_loop=in_loop)
                     continue
                 cond_val = self._to_mir_cond(stmt.test) or self._opaque_val(_I32_T)
                 # Invalidate variables reassigned with unknown types inside loop body before
@@ -573,22 +583,17 @@ class _MirFunctionBuilder:
                 if _node_has_walrus(stmt.value):
                     self._invalidate_names(_collect_assigned_names([stmt]), out)
             elif isinstance(stmt, ast.Try):
-                # For try/finally without handlers (like translator's for-loop wrapper),
-                # preserve sequential probes inside try.body + finalbody.
-                if not stmt.handlers and not stmt.orelse:
-                    out.extend(self._lower_stmts(stmt.body, in_loop=in_loop))
-                    out.extend(self._lower_stmts(stmt.finalbody, in_loop=in_loop))
-                else:
-                    self._invalidate_names(_collect_assigned_names([stmt]), out)
+                # Handlers and ``finally`` can start after any part of the body, so no range
+                # from the end of the body holds in them.
+                self._opaque_stmt(stmt, out, in_loop=in_loop)
             elif isinstance(stmt, ast.Pass):
                 continue
             elif isinstance(stmt, ast.For):
                 # Lower target as opaque, probe body conservatively.
                 self._invalidate_names(_collect_assigned_names([stmt.target]), out)
-                assigned = _collect_assigned_names(stmt.body + stmt.orelse)
-                self._invalidate_names(assigned, out)
+                self._opaque_stmt(stmt, out, in_loop=in_loop)
             else:
-                self._invalidate_names(_collect_assigned_names([stmt]), out)
+                self._opaque_stmt(stmt, out, in_loop=in_loop)
         return out
 
     def build_and_analyze(self) -> set[int]:
@@ -724,23 +729,48 @@ def _names_loaded(node: ast.AST) -> set[str]:
     return {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
 
 
-def _has_direct_continue(stmts: list[ast.stmt]) -> bool:
+def _has_direct_jump(stmts: list[ast.stmt], kind: type[ast.stmt]) -> bool:
+    """Whether ``stmts`` hold a ``break`` or ``continue`` of the loop around them."""
     for stmt in stmts:
-        if isinstance(stmt, ast.Continue):
+        if isinstance(stmt, kind):
             return True
-        if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
+        if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+            if _has_direct_jump(stmt.orelse, kind):
+                return True
+            continue
+        if isinstance(stmt, ast.Match) and any(_has_direct_jump(case.body, kind) for case in stmt.cases):
+            return True
         for child_field in ("body", "orelse", "finalbody"):
             sub = getattr(stmt, child_field, None)
-            if isinstance(sub, list) and _has_direct_continue(sub):
+            if isinstance(sub, list) and _has_direct_jump(sub, kind):
                 return True
         handlers = getattr(stmt, "handlers", None)
         if isinstance(handlers, list):
             for h in handlers:
-                if _has_direct_continue(h.body):
+                if _has_direct_jump(h.body, kind):
                     return True
     return False
 
+
+def _strip_step_before_continue(stmts: list[ast.stmt], idx_name: str, wrap: str) -> bool:
+    """Drop the step the translator repeats before each ``continue``, which ``for`` takes itself.
+
+    Returns False when some ``continue`` of this loop has no step before it. Changes ``stmts``.
+    """
+    for i, stmt in enumerate(stmts):
+        if isinstance(stmt, ast.Continue):
+            if i == 0 or _match_step(stmts[i - 1], idx_name) != wrap:
+                return False
+            del stmts[i - 1]
+            return True  # what follows a continue never runs
+        if isinstance(stmt, ast.If):
+            if not all(_strip_step_before_continue(part, idx_name, wrap) for part in (stmt.body, stmt.orelse)):
+                return False
+        elif _has_direct_jump([stmt], ast.Continue):
+            return False
+    return True
 
 
 def _strip_brk_flag_from_body(stmts: list[ast.stmt], brk_name: str) -> tuple[list[ast.stmt], bool]:
@@ -931,12 +961,16 @@ class _WhileToForLowerer(ast.NodeTransformer):
         self._i64_vars: set[str] = set()
         self._fixed_arrays: set[str] = set()
         self._forbidden: set[str] = set()
+        # names that the handlers and ``finally`` blocks around the current statement read
+        self._handler_reads: list[set[str]] = []
 
     def _process_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.AST:
         saved = (self._int_vars, self._i32_vars, self._i64_vars, self._fixed_arrays, self._forbidden)
         self._int_vars, self._i32_vars, self._i64_vars, self._fixed_arrays = _collect_local_type_facts(node)
         self._forbidden = _collect_globals_and_nonlocals(node)
+        saved_reads, self._handler_reads = self._handler_reads, []
         node.body = self._lower_block(node.body, tail_stack=[], inside_loop=False)
+        self._handler_reads = saved_reads
         self._int_vars, self._i32_vars, self._i64_vars, self._fixed_arrays, self._forbidden = saved
         return node
 
@@ -1030,7 +1064,8 @@ class _WhileToForLowerer(ast.NodeTransformer):
                 return None
             if _may_read_after(brk_name, tail_stack):
                 return None
-            stripped, ok = _strip_brk_flag_from_body(body[1].body, brk_name)
+            # a copy, as the loop has to stay as it was when a later check refuses it
+            stripped, ok = _strip_brk_flag_from_body(copy.deepcopy(body[1].body), brk_name)
             if not ok:
                 return None
             new_body = stripped
@@ -1038,8 +1073,8 @@ class _WhileToForLowerer(ast.NodeTransformer):
             wrap = _match_step(body[-1], idx_name)
             if wrap is None:
                 return None
-            new_body = body[:-1]
-            if _has_direct_continue(new_body):
+            new_body = copy.deepcopy(body[:-1])
+            if not _strip_step_before_continue(new_body, idx_name, wrap):
                 return None
         else:
             return None
@@ -1072,7 +1107,7 @@ class _WhileToForLowerer(ast.NodeTransformer):
                 return None
 
         # Post-loop read check: `i` must not be read after the loop before unconditional redef.
-        if _may_read_after(idx_name, tail_stack):
+        if _may_read_after(idx_name, tail_stack) or any(idx_name in reads for reads in self._handler_reads):
             return None
 
         if not new_body:
@@ -1115,7 +1150,10 @@ class _WhileToForLowerer(ast.NodeTransformer):
                 stmt.body = self._lower_block(stmt.body, tail_stack=[], inside_loop=True)
                 stmt.orelse = self._lower_block(stmt.orelse, tail_stack=rem_after, inside_loop=inside_loop)
             elif isinstance(stmt, ast.Try):
+                late = [*stmt.handlers, *stmt.finalbody]
+                self._handler_reads.append(set().union(*(_names_loaded(s) for s in late)))
                 stmt.body = self._lower_block(stmt.body, tail_stack=[stmt.finalbody, *rem_after], inside_loop=inside_loop)
+                self._handler_reads.pop()
                 for h in stmt.handlers:
                     h.body = self._lower_block(h.body, tail_stack=[stmt.finalbody, *rem_after], inside_loop=inside_loop)
                 stmt.orelse = self._lower_block(stmt.orelse, tail_stack=[stmt.finalbody, *rem_after], inside_loop=inside_loop)
@@ -1303,6 +1341,10 @@ def treeshake_runtime(runtime_source: str, root_names: set[str] | frozenset[str]
                     defs[t.id] = (idx, node)
                 elif isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name):
                     attached.setdefault(t.value.id, []).append((idx, node))
+                else:
+                    return runtime_source
+        else:
+            return runtime_source  # a statement this pass does not know may matter
 
     def load_names(node: ast.AST) -> set[str]:
         return {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}

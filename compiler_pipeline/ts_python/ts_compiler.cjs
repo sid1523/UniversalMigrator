@@ -434,6 +434,10 @@ function translateConfig(cfg, ts) {
   let globalVars = new Set();
   let inFunc = false;
 
+  const farJumps = new Set();
+  const jumpLabels = new Map();
+  const loopSteps = new Map();
+
   function emitStmt(node, ind, label = "") {
     if (!node) return "";
     if (ts.isEmptyStatement(node)) return ind + "pass\n";
@@ -570,11 +574,11 @@ function translateConfig(cfg, ts) {
     }
 
     if (ts.isWhileStatement(node)) {
-      return `${ind}while js_truthy(${emitExpr(node.expression)}):\n${emitBlock(node.statement, ind + "    ")}`;
+      return emitLoop(node, `while js_truthy(${emitExpr(node.expression)}):\n`, "", ind);
     }
 
     if (ts.isDoStatement(node)) {
-      return `${ind}while True:\n${emitBlock(node.statement, ind + "    ")}${ind}    if not js_truthy(${emitExpr(node.expression)}): break\n`;
+      return emitLoop(node, "while True:\n", `if not js_truthy(${emitExpr(node.expression)}): break\n`, ind);
     }
 
     if (ts.isForStatement(node)) {
@@ -595,19 +599,8 @@ function translateConfig(cfg, ts) {
         }
       }
       const cond = node.condition ? `js_truthy(${emitExpr(node.condition)})` : "True";
-      s += `${ind}while ${cond}:\n`;
-      if (node.incrementor) {
-        const brk = `_brk_${++tmp}`;
-        s += `${ind}    ${brk} = False\n`;
-        s += `${ind}    try:\n`;
-        const body = emitBlock(node.statement, ind + "        ").replaceAll(`${ind}        break\n`, `${ind}        ${brk} = True; break\n`);
-        s += body;
-        s += `${ind}    finally:\n`;
-        s += `${ind}        if not ${brk}:\n`;
-        s += emitStmt(ts.factory.createExpressionStatement(node.incrementor), ind + "            ");
-      } else {
-        s += emitBlock(node.statement, ind + "    ");
-      }
+      const step = node.incrementor ? emitStmt(ts.factory.createExpressionStatement(node.incrementor), "") : "";
+      s += emitLoop(node, `while ${cond}:\n`, step, ind);
       popScope();
       return s;
     }
@@ -628,9 +621,9 @@ function translateConfig(cfg, ts) {
       } else if (ts.isIdentifier(node.initializer)) {
         target = resolveVar(node.initializer.text);
       }
-      const body = emitBlock(node.statement, ind + "    ");
+      const loop = emitLoop(node, `for ${target} in ${iterExpr}:\n${prelude}`, "", ind);
       popScope();
-      return `${ind}for ${target} in ${iterExpr}:\n${prelude}${body}`;
+      return loop;
     }
 
     if (ts.isForInStatement(node)) {
@@ -642,37 +635,12 @@ function translateConfig(cfg, ts) {
         const d = node.initializer.declarations[0];
         if (ts.isIdentifier(d.name)) target = declareVar(d.name.text, isBlockScoped);
       }
-      const body = emitBlock(node.statement, ind + "    ");
+      const loop = emitLoop(node, `for ${target} in JSObject.keys(${iterExpr}):\n`, "", ind);
       popScope();
-      return `${ind}for ${target} in JSObject.keys(${iterExpr}):\n${body}`;
+      return loop;
     }
 
-    if (ts.isSwitchStatement(node)) {
-      const sel = `_sw_${++tmp}`;
-      const st = `_sws_${tmp}`;
-      const clauses = node.caseBlock.clauses;
-      let s = `${ind}${sel} = ${emitExpr(node.expression)}\n`;
-      s += `${ind}${st} = -1\n`;
-      pushScope(false);
-      let defIdx = -1;
-      let condIdx = 0;
-      clauses.forEach((c, i) => {
-        if (ts.isDefaultClause(c)) { defIdx = i; return; }
-        const kw = condIdx++ === 0 ? "if" : "elif";
-        s += `${ind}${kw} js_strict_eq(${sel}, ${emitExpr(c.expression)}): ${st} = ${i}\n`;
-      });
-      if (defIdx >= 0) s += `${ind}if ${st} == -1: ${st} = ${defIdx}\n`;
-      s += `${ind}while ${st} != -1:\n`;
-      clauses.forEach((c, i) => {
-        s += `${ind}    if ${st} == ${i}:\n`;
-        s += c.statements.length ? emitStmtList(c.statements, ind + "        ") : `${ind}        pass\n`;
-        s += `${ind}        ${st} = ${i + 1 < clauses.length ? i + 1 : -1}\n`;
-        s += `${ind}        continue\n`;
-      });
-      s += `${ind}    break\n`;
-      popScope();
-      return s;
-    }
+    if (ts.isSwitchStatement(node)) return catchBreak(findJumps(node, false), ind, (bi) => emitSwitch(node, bi));
 
     if (ts.isTryStatement(node)) {
       let s = `${ind}try:\n` + emitBlock(node.tryBlock, ind + "    ");
@@ -694,21 +662,114 @@ function translateConfig(cfg, ts) {
       return `${ind}raise ${emitExpr(node.expression)}\n`;
     }
     if (ts.isBreakStatement(node)) {
-      return node.label ? `${ind}raise _Break(${pyStr(node.label.text)})\n` : `${ind}break\n`;
+      return farJumps.has(node) ? `${ind}raise _Break(${pyStr(jumpLabels.get(jumpTarget(node)))})\n` : `${ind}break\n`;
     }
     if (ts.isContinueStatement(node)) {
-      return node.label ? `${ind}raise _Continue(${pyStr(node.label.text)})\n` : `${ind}continue\n`;
+      const target = jumpTarget(node);
+      if (farJumps.has(node)) return `${ind}raise _Continue(${pyStr(jumpLabels.get(target))})\n`;
+      return indentLines(loopSteps.get(target) || "", ind) + `${ind}continue\n`;
     }
     if (ts.isLabeledStatement(node)) {
-      const lbl = node.label.text;
-      let s = `${ind}try:\n`;
-      s += emitStmt(node.statement, ind + "    ", lbl);
-      s += `${ind}except _Break as _b:\n${ind}    if _b.label != ${pyStr(lbl)}: raise\n`;
-      return s;
+      const inner = unlabel(node);
+      if (ts.isSwitchStatement(inner) || ts.isIterationStatement(inner, false)) return emitStmt(inner, ind);
+      return catchBreak(findJumps(inner, false), ind, (bi) => emitBlock(inner, bi));
     }
 
     errors.push(`${loc(curSf, node)}: unsupported statement ${ts.SyntaxKind[node.kind]}`);
     return "";
+  }
+
+  // ---- jumps ------------------------------------------------------------------------------
+  // Python's own break and continue cannot leave a nested loop, and a switch becomes a loop, so
+  // the jumps they cannot make are raised as exceptions.
+  const isLoop = (node) => ts.isIterationStatement(node, false);
+  function unlabel(node) {
+    while (ts.isLabeledStatement(node)) node = node.statement;
+    return node;
+  }
+  /** The statement that a break ends or a continue continues. */
+  function jumpTarget(jump) {
+    for (let p = jump.parent; p; p = p.parent) {
+      if (jump.label) {
+        if (ts.isLabeledStatement(p) && p.label.text === jump.label.text) return unlabel(p);
+      } else if (isLoop(p) || (ts.isBreakStatement(jump) && ts.isSwitchStatement(p))) return p;
+    }
+    return undefined;
+  }
+  /** Finds the jumps to `target` that have to be raised. */
+  function findJumps(target, hasStep) {
+    const pyLoop = isLoop(target) || ts.isSwitchStatement(target);
+    const found = { target, farBreak: false, farContinue: false };
+    const visit = (node, loops, tries) => {
+      if (ts.isFunctionLike(node) || ts.isClassLike(node)) return;
+      if (ts.isBreakStatement(node) && (loops > 0 || !pyLoop) && jumpTarget(node) === target) {
+        farJumps.add(node);
+        found.farBreak = true;
+      }
+      // inside a try, the step would run before the finally block and under the catch clause
+      if (ts.isContinueStatement(node) && (loops > 0 || (hasStep && tries > 0)) && jumpTarget(node) === target) {
+        farJumps.add(node);
+        found.farContinue = true;
+      }
+      const inLoop = loops + (node !== target && (isLoop(node) || ts.isSwitchStatement(node)) ? 1 : 0);
+      const inTry = tries + (ts.isTryStatement(node) ? 1 : 0);
+      ts.forEachChild(node, (c) => visit(c, inLoop, inTry));
+    };
+    visit(target, 0, 0);
+    if (found.farBreak || found.farContinue) jumpLabels.set(target, `_L${++tmp}`);
+    return found;
+  }
+  function indentLines(lines, ind) {
+    return lines.split("\n").map((l) => (l ? ind + l + "\n" : "")).join("");
+  }
+  function catchBreak(jumps, ind, body) {
+    if (!jumps.farBreak) return body(ind);
+    return `${ind}try:\n${body(ind + "    ")}${ind}except _Break as _b:\n${ind}    if _b.label != ${pyStr(jumpLabels.get(jumps.target))}: raise\n`;
+  }
+  /** Emits a loop; `step` runs after the body and before the next test, also after a continue. */
+  function emitLoop(node, head, step, ind) {
+    const jumps = findJumps(node, step !== "");
+    loopSteps.set(node, step);
+    return catchBreak(jumps, ind, (bi) => {
+      const [first, ...prelude] = head.split("\n");
+      // a prelude line comes with the indentation of the unwrapped loop
+      let s = `${bi}${first}\n` + prelude.map((l) => (l ? bi + l.slice(ind.length) + "\n" : "")).join("");
+      const inner = bi + "    ";
+      if (jumps.farContinue) {
+        s += `${inner}try:\n${emitBlock(node.statement, inner + "    ")}`;
+        s += `${inner}except _Continue as _c:\n${inner}    if _c.label != ${pyStr(jumpLabels.get(node))}: raise\n`;
+      } else {
+        s += emitBlock(node.statement, inner);
+      }
+      return s + indentLines(step, inner);
+    });
+  }
+
+  function emitSwitch(node, ind) {
+    const sel = `_sw_${++tmp}`;
+    const st = `_sws_${tmp}`;
+    const clauses = node.caseBlock.clauses;
+    let s = `${ind}${sel} = ${emitExpr(node.expression)}\n`;
+    s += `${ind}${st} = -1\n`;
+    pushScope(false);
+    let defIdx = -1;
+    let condIdx = 0;
+    clauses.forEach((c, i) => {
+      if (ts.isDefaultClause(c)) { defIdx = i; return; }
+      const kw = condIdx++ === 0 ? "if" : "elif";
+      s += `${ind}${kw} js_strict_eq(${sel}, ${emitExpr(c.expression)}): ${st} = ${i}\n`;
+    });
+    if (defIdx >= 0) s += `${ind}if ${st} == -1: ${st} = ${defIdx}\n`;
+    s += `${ind}while ${st} != -1:\n`;
+    clauses.forEach((c, i) => {
+      s += `${ind}    if ${st} == ${i}:\n`;
+      s += c.statements.length ? emitStmtList(c.statements, ind + "        ") : `${ind}        pass\n`;
+      s += `${ind}        ${st} = ${i + 1 < clauses.length ? i + 1 : -1}\n`;
+      s += `${ind}        continue\n`;
+    });
+    s += `${ind}    break\n`;
+    popScope();
+    return s;
   }
 
   function emitClass(node, ind) {

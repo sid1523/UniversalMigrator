@@ -396,6 +396,34 @@ console.log(fmt(1.5), fmt(1.2), fmt(NaN), fmt(Infinity), "a-b".replace(/([a-z])-
 """
         self._diff({"phase3_js.ts": code}, entry="phase3_js.ts")
 
+    def test_jumps_out_of_nested_loops_switches_and_blocks(self):
+        code = """
+let n = 0;
+for (let i = 0; i < 3; i++) { let k = 0; while (true) { k++; if (k > 2) break; } n += k; if (n > 50) { console.log("LOOPING"); break; } }
+console.log("t1", n); n = 0;
+for (let i = 0; i < 3; i++) { for (const v of [1, 2, 3]) { if (v === 2) break; n += v; } if (n > 50) break; }
+console.log("t2", n); n = 0;
+for (let i = 0; i < 4; i++) { switch (i) { case 1: continue; default: n += 1; } n += 5; if (n > 500) break; }
+console.log("t3", n); n = 0;
+let i4 = 0; do { i4++; if (i4 % 2 === 0) continue; n += i4; if (n > 500) break; } while (i4 < 6);
+console.log("t4", i4, n); n = 0;
+let i5 = 0; try { for (i5 = 0; i5 < 5; i5++) { if (i5 === 2) throw new Error("x"); if (i5 === 1) continue; } } catch (e) { console.log("t5", i5); }
+for (let i = 0; i < 4; i++) { try { if (i === 1) continue; n += 1; } finally { n += 10; } }
+console.log("t6", n); n = 0;
+for (let i = 0; i < 4; i++) { switch (i) { case 1: n += 10; break; case 2: n += 100; break; default: n += 1; } }
+console.log("t7", n);
+const cnt = { k: 0 }; function f8(): number { for (; ; cnt.k++) { if (cnt.k === 2) return 7; } }
+console.log("t8", f8(), cnt.k);
+n = 0;
+outer: for (let i = 0; i < 4; i++) { for (let j = 0; j < 4; j++) { if (j === 2) continue outer; if (i === 3) break outer; n += 10 * i + j; } }
+console.log("u1", n); n = 0;
+b: { if (n === 0) break b; n = 99; }
+console.log("u2", n);
+o2: for (const [a, c] of [[1, 2], [3, 4], [5, 6]]) { let w = 0; while (w < 3) { w++; if (a === 3) continue o2; if (a === 5) break o2; n += c; } }
+console.log("u3", n);
+"""
+        self._diff({"jumps.ts": code}, entry="jumps.ts")
+
 
 if __name__ == "__main__":
     unittest.main()

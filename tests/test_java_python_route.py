@@ -504,6 +504,76 @@ class JavaPythonRouteTests(unittest.TestCase):
             main="OverloadAndJdk",
         )
 
+    def test_overflow_and_loop_index_survive_try_finally_and_break(self):
+        self._diff(
+            {
+                "RangesAndLoops.java": r"""
+                import java.util.*;
+                public class RangesAndLoops {
+                  static void may(int k){ if(k>0) throw new RuntimeException("x"); }
+                  static int f1(){ int x=0; try { x=2147483647; may(1); x=5; } catch(RuntimeException e){ } return 0; }
+                  static void f2(){ int x=0; try { x=2147483647; may(1); x=5; } finally { System.out.println("f2 "+(x+1)); } }
+                  static int f3(boolean c){ int x=1; try { if(c){ x=2147483647; return 1; } x=2; } finally { int y=x+1; System.out.println("f3 "+y); } return 0; }
+                  static void f4(){ int i=0; try { i=0; while(i<3){ i++; } throw new RuntimeException("q"); } catch(RuntimeException e){ System.out.println("f4 "+i); } }
+                  static void f4b(){ int i=0; try { for(i=0;i<3;i++){ System.out.print("."); } throw new RuntimeException("q"); } catch(RuntimeException e){ System.out.println("f4b "+i); } }
+                  static void f5(){ int i; for(i=0;i<10;i++){ try { if(i==3) break; } catch(RuntimeException e){ } } System.out.println("f5 "+i); }
+                  static void f6(){ int i; for(i=0;i<10;i++){ if(i==3) break; } System.out.println("f6 "+i); }
+                  static void f7(){ int t=0; for(int i=0;i<5;i++){ if(i==1) continue; if(i==4) break; t+=i; } System.out.println("f7 "+t); }
+                  static void f8(){ int n=0; outer: for(int i=0;i<4;i++){ for(int j=0;j<4;j++){ if(j==2) continue outer; if(i==3) break outer; n+=10*i+j; } } System.out.println("f8 "+n); }
+                  static void f9(){ int range=3,len=4,s=0; for(int i=0;i<range;i++) s+=i; for(int i=0;i<len;i++) s+=i; System.out.println("f9 "+s); }
+                  static void f10(int n){ int c=0; for(int i=0;i<n;i++){ c++; if(c>3) return; } System.out.println("f10 "+c); }
+                  static void f11(){ int x=2147483640; int k=0; while(k<20){ x=x+1; k++; } System.out.println("f11 "+x); }
+                  static void f12(){ int i=0; int g=0; for(i=0;i<5;i++){ if(g==0){ g=1; i=2147483647; continue; } if(i==4) break; g++; if(g>3) break; } System.out.println("f12 "+i+" "+g); }
+                  static void f13(){ int i=0; try { for(i=0;i<5;i++){ may(i-1); } } catch(RuntimeException e){ System.out.println("f13 "+i); } }
+                  static void f14(){ int x=0; do { x=x+1000000000; } while(x>0 && x<2000000000); System.out.println("f14 "+(x+1000000000)); }
+                  static void f15(){ int x=0; { x=2147483647; } System.out.println("f15 "+(x+1)); }
+                  static void f16(int k){ int x=0; switch(k){ case 1: x=2147483647; break; default: x=1; } System.out.println("f16 "+(x+1)); }
+                  static void f17(){ int[] a={1,2,3}; int s=0; for(int v: a){ s=s+v*1000000000; } System.out.println("f17 "+s); }
+                  static void f18(){ char c='z'; int m=c+1; c+=65530; System.out.println("f18 "+m+" "+(int)c); byte b=127; b++; short q=(short)40000; System.out.println(b+" "+q); }
+                  static void f19(){ List<Integer> l=new ArrayList<>(); for(int i=0;i<3;i++){ final int j=i; l.add(j); } int i=7; System.out.println("f19 "+l+i); }
+                  static void f20(){ int x=0; try { try { x=2147483647; may(1); x=3; } finally { x=x+0; } } catch(RuntimeException e){} System.out.println("f20 "+(x+1)); }
+                  static void f21(){ int x=1; for(int k=0;k<2;k++){ try { if(k==0){ x=2147483647; continue; } x=3; } finally { System.out.println("f21 "+(x+1)); } } }
+                  static String nul(String s){ return s; }
+                  static void f22(){ String s=nul(null); String t=s+"a"; Object o="b"+1+'c'+1.0f+null; System.out.println("f22 "+t+o); }
+                  static void f23(){ long h=0; for(int i=0;i<40;i++) h=h*31+i; int ih=0; for(int i=0;i<40;i++) ih=ih*31+i; System.out.println("f23 "+h+" "+ih); }
+                  public static void main(String[] a){
+                    f1();try{f2();}catch(RuntimeException e){} f3(true);f3(false);f4();f4b();f5();f6();f7();f8();f9();f10(3);f10(9);f11();f12();f13();f14();f15();f16(1);f16(2);f17();f18();f19();f20();f21();f22();f23();
+                  }
+                }
+                """,
+            },
+            main="RangesAndLoops",
+        )
+
+    def test_jumps_out_of_nested_loops_switches_and_blocks(self):
+        self._diff(
+            {
+                "Jumps.java": r"""
+                public class Jumps {
+                  static void g1(){ int n=0; for(int i=0;i<3;i++){ int k=0; while(true){ k++; if(k>2) break; } n+=k; if(n>50){ System.out.println("LOOPING"); return; } } System.out.println("g1 "+n); }
+                  static void g2(){ int n=0; for(int i=0;i<4;i++){ switch(i){ case 1: n+=10; break; case 2: n+=100; break; default: n+=1; } if(n>5000) return; } System.out.println("g2 "+n); }
+                  static void g3(){ int n=0; for(int i=0;i<4;i++){ switch(i){ case 1: continue; default: n+=1; } n+=5; } System.out.println("g3 "+n); }
+                  static void g4(){ int i=0,n=0; for(;;){ i++; if(i>4) break; if(i==2) continue; n+=i; } System.out.println("g4 "+n); }
+                  static void g5(){ int n=0; for(int i=0,j=9;i<j;i++,j--){ if(i==2) continue; n+=i*j; } System.out.println("g5 "+n); }
+                  static void g6(){ int n=0; for(int i=0;i<3;i++) n+=i; for(int i=5;i>0;i--) n+=i; for(int i=0;i<2;i++) for(int j=0;j<2;j++) n+=j; for(int v: new int[]{1,2}) { if(v==2) break; n+=v; } System.out.println("g6 "+n); }
+                  static int g7(){ int i=0; try { for(i=0;i<5;i++){ if(i==2) throw new IllegalStateException("z"); if(i==1) continue; } } catch(IllegalStateException e){ return i; } return -1; }
+                  static void g8(){ int n=0; for(int i=0;i<3;i++){ for(int v: new int[]{1,2,3}){ if(v==2) break; n+=v; } if(n>100) return; } int c=0; for(int i=0;i<3;i++){ do { c++; if(c%2==0) break; } while(c<50); if(c>100) return; } System.out.println("g8 "+n+" "+c); }
+                  static void g9(){ int n=0; outer: for(int i=0;i<3;i++){ int w=0; while(w<5){ w++; if(w==3) continue outer; if(i==2) break outer; n+=w; } } System.out.println("g9 "+n); }
+                  public static void main(String[] a){ g1();g2();g3();g4();g5();g6();System.out.println("g7 "+g7());g8();g9();Jumps2.main(a); }
+                }
+                class Jumps2 {
+                  static void h1(){ int i=0,n=0; do { i++; if(i%2==0) continue; n+=i; if(n>999) return; } while(i<6); System.out.println("h1 "+i+" "+n); }
+                  static void h2(){ int n=0; for(int i=0;i<4;i++){ switch(i){ case 1: case 2: if(n>=0) continue; break; default: n+=1; } n+=5; } System.out.println("h2 "+n); }
+                  static void h3(){ int n=0; for(int i=0;i<3;i++){ try { if(i==1) continue; n+=1; } finally { n+=10; } } System.out.println("h3 "+n); }
+                  static void h4(){ int n=0; a: for(int i=0;i<3;i++){ for(int j=0;j<3;j++){ if(j==1) continue a; n+=i+j; } } b: { if(n>0) break b; n=99; } System.out.println("h4 "+n); }
+                  static void h5(){ int i; for(i=0;i<3;i++); System.out.println("h5 "+i); int n=0; for(int k=0;k<3;k++){ int m=k*2; n+=m; } for(int k=0;k<3;k++){ int m=k*3; n+=m; } System.out.println(n); }
+                  public static void main(String[] a){ h1();h2();h3();h4();h5(); }
+                }
+                """,
+            },
+            main="Jumps",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
