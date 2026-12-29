@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -334,6 +335,7 @@ class RouteOracle:
         adversarial: bool = False,
         timeout: int = 45,
         max_shrink_steps: int = 120,
+        jobs: int = 1,
     ) -> None:
         if generator not in ("auto", "scalar", "data"):
             raise ValueError(f"invalid generator mode {generator!r}; expected 'auto', 'scalar', or 'data'")
@@ -347,6 +349,7 @@ class RouteOracle:
         self.adversarial: bool = adversarial
         self.timeout: int = timeout
         self.max_shrink_steps: int = max_shrink_steps
+        self.jobs: int = max(1, int(jobs))
 
     def generate(self, seed: int) -> GeneratedCase:
         """Generate a deterministic seeded source program for this route's source language."""
@@ -414,7 +417,7 @@ class RouteOracle:
         dst_lang = self.route.target
         tmp_ctx: TemporaryDirectory[str] | None = None
         if run_dir is None:
-            tmp_ctx = TemporaryDirectory(prefix=f"umig-roracle-{self.route.name}-")
+            tmp_ctx = TemporaryDirectory(prefix=f"umig-roracle-{self.route.name}-s{seed}-")
             base_dir = Path(tmp_ctx.name)
         else:
             base_dir = run_dir
@@ -511,11 +514,11 @@ class RouteOracle:
             return None
         return None
 
-    def run_seed(self, seed: int) -> dict[str, Any]:
+    def run_seed(self, seed: int, *, seed_dir: Path | None = None) -> dict[str, Any]:
         """Generate, run, classify, and optionally shrink one seed."""
         case = self.generate(seed)
-        seed_dir = (self.work_dir / f"seed_{seed}") if self.work_dir is not None else None
-        res = self.run_source(case.source, seed=seed, run_dir=seed_dir)
+        target_dir = seed_dir if seed_dir is not None else ((self.work_dir / f"seed_{seed}") if self.work_dir is not None else None)
+        res = self.run_source(case.source, seed=seed, run_dir=target_dir)
         res["generator"] = case.generator
         res["source_lines"] = len(case.source.splitlines())
 
@@ -530,20 +533,45 @@ class RouteOracle:
             res["shrunk_source"] = minimized
             res["shrunk_lines"] = len(minimized.splitlines())
             res["shrink_steps"] = steps
-            if seed_dir is not None:
-                (seed_dir / "minimized_reproducer.txt").write_text(minimized, encoding="utf-8")
+            if target_dir is not None:
+                (target_dir / "minimized_reproducer.txt").write_text(minimized, encoding="utf-8")
         return res
 
-    def run_seeds(self, seeds: Sequence[int]) -> dict[str, Any]:
+    def run_seeds(self, seeds: Sequence[int], *, jobs: int | None = None) -> dict[str, Any]:
         """Run the oracle over all ``seeds`` and return an aggregated structured report."""
         t0 = time.monotonic()
+        seed_list = [int(s) for s in seeds]
+        effective_jobs = self.jobs if jobs is None else max(1, int(jobs))
         counts: dict[str, int] = {k: 0 for k in OUTCOMES}
-        results: list[dict[str, Any]] = []
         reproducers: list[dict[str, Any]] = []
 
-        for seed in seeds:
-            row = self.run_seed(int(seed))
-            results.append(row)
+        if effective_jobs <= 1 or len(seed_list) <= 1:
+            results = [self.run_seed(seed) for seed in seed_list]
+        else:
+            seen_seeds: dict[int, int] = {}
+            seed_dir_overrides: list[Path | None] = []
+            for idx, seed in enumerate(seed_list):
+                seen_seeds[seed] = seen_seeds.get(seed, 0) + 1
+                if self.work_dir is not None and seen_seeds[seed] > 1:
+                    seed_dir_overrides.append(self.work_dir / f"seed_{seed}_idx_{idx}")
+                else:
+                    seed_dir_overrides.append(None)
+
+            ordered_results: list[dict[str, Any] | None] = [None] * len(seed_list)
+            with ThreadPoolExecutor(max_workers=min(effective_jobs, len(seed_list))) as pool:
+                future_to_idx = {}
+                for idx, (seed, override_dir) in enumerate(zip(seed_list, seed_dir_overrides)):
+                    if override_dir is not None:
+                        fut = pool.submit(self.run_seed, seed, seed_dir=override_dir)
+                    else:
+                        fut = pool.submit(self.run_seed, seed)
+                    future_to_idx[fut] = idx
+                for fut in as_completed(future_to_idx):
+                    idx = future_to_idx[fut]
+                    ordered_results[idx] = fut.result()
+            results = [row for row in ordered_results if row is not None]
+
+        for row in results:
             st = row["status"]
             counts[st] = counts.get(st, 0) + 1
             if st in ("silent_mismatch", "build_error", "migrator_crash"):
@@ -588,6 +616,7 @@ def fuzz_route(
     adversarial: bool = False,
     timeout: int = 45,
     max_shrink_steps: int = 120,
+    jobs: int = 1,
 ) -> dict[str, Any]:
     """Run ``RouteOracle`` over ``seeds`` for any registered compiler-backed route."""
     oracle_runner = RouteOracle(
@@ -601,6 +630,7 @@ def fuzz_route(
         adversarial=adversarial,
         timeout=timeout,
         max_shrink_steps=max_shrink_steps,
+        jobs=jobs,
     )
     return oracle_runner.run_seeds(seeds)
 
@@ -620,6 +650,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--adversarial", action="store_true", help="Inject boundary/adversarial values into generated programs")
     parser.add_argument("--work-dir", type=Path, default=None, help="Optional directory to persist per-seed artifacts")
     parser.add_argument("--timeout", type=int, default=45)
+    parser.add_argument("--jobs", "-j", type=int, default=1, help="Number of parallel worker threads for independent seeds")
     parser.add_argument("--json-out", type=Path, default=None, help="Optional JSON output report path")
     args = parser.parse_args(argv)
 
@@ -636,6 +667,7 @@ def main(argv: list[str] | None = None) -> int:
             complexity=args.complexity,
             adversarial=args.adversarial,
             timeout=args.timeout,
+            jobs=args.jobs,
         )
     except (OSError, ValueError) as exc:
         print(f"route_oracle rejected: {exc}", file=sys.stderr)
