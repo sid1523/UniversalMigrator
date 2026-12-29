@@ -67,6 +67,15 @@ public static class JRT {
     public static T PostUpdate<T>(ref T slot, Func<T, T> f) { T v = slot; slot = f(v); return v; }
     public static T Do<T>(Func<T> f) => f();
     public static R Let<T, R>(T v, Func<T, R> f) where T : class => f(nonNull(v));
+    // Array accesses of a program that looks at the text of its exceptions, which is Java's here.
+    static IndexOutOfRangeException Outside(int i, int length) => new IndexOutOfRangeException("Index " + i + " out of bounds for length " + length);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public static int At(int i, int length) { if ((uint)i >= (uint)length) throw Outside(i, length); return i; }
+    public static ref T Item<T>(T[] a, int i) => ref a[At(i, a.Length)];
+    public static T Read<T>(T[] a, int i) => a[At(i, a.Length)];
+    public static T Store<T>(T[] a, int i, T v) { a[At(i, a.Length)] = v; return v; }
+    /// <summary>Raises an exception that a handler can catch when little stack is left.</summary>
+    public static void Deep() => RuntimeHelpers.EnsureSufficientExecutionStack();
+    public static int Size(int n) => n >= 0 ? n : throw new OverflowException(n.ToString());
     public static T nonNull<T>(T v) where T : class { if (v == null) throw new NullReferenceException(); return v; }
     public static T nonNullArg<T>(T v) where T : class => nonNull(v);
 
@@ -93,10 +102,9 @@ public static class JRT {
     public static bool isA<T>(object o, bool stringOk) where T : class => o is T || stringOk && o is string || o is Array && arrayIs(typeof(T));
     static bool arrayIs(Type t) => t.FullName == "java.lang.Cloneable" || t.FullName == "java.io.Serializable";
 
-    public static int negative() => throw new OverflowException();
     public static Array newArray(Type array, params int[] dims) => newArray(array, dims, 0);
     static Array newArray(Type array, int[] dims, int at) {
-        Type e = array.GetElementType(); foreach (int d in dims) if (d < 0) throw new OverflowException();
+        Type e = array.GetElementType(); foreach (int d in dims) Size(d);
         Array a = Array.CreateInstance(e, dims[at]);
         if (at + 1 < dims.Length) for (int i = 0; i < dims[at]; i++) a.SetValue(newArray(e, dims, at + 1), i);
         return a;

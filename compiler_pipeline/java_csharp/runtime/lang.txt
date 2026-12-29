@@ -27,7 +27,7 @@ public static class Program {
     }
 }
 
-//@native umig.Exceptions uses java.lang.Throwable java.lang.IllegalMonitorStateException#<init>(java.lang.String) java.lang.NullPointerException#<init>() java.lang.ArrayIndexOutOfBoundsException#<init>(java.lang.String) java.lang.ArithmeticException#<init>(java.lang.String) java.lang.ClassCastException#<init>(java.lang.String) java.lang.NegativeArraySizeException#<init>() java.lang.ArrayStoreException#<init>() java.lang.OutOfMemoryError#<init>() java.lang.ExceptionInInitializerError#<init>(java.lang.Throwable) java.lang.Error#<init>(java.lang.String)
+//@native umig.Exceptions uses java.lang.Throwable java.lang.IllegalMonitorStateException#<init>(java.lang.String) java.lang.NullPointerException#<init>() java.lang.ArrayIndexOutOfBoundsException#<init>(java.lang.String) java.lang.ArithmeticException#<init>(java.lang.String) java.lang.ClassCastException#<init>(java.lang.String) java.lang.NegativeArraySizeException#<init>() java.lang.NegativeArraySizeException#<init>(java.lang.String) java.lang.ArrayStoreException#<init>() java.lang.StackOverflowError#<init>() java.lang.OutOfMemoryError#<init>() java.lang.ExceptionInInitializerError#<init>(java.lang.Throwable) java.lang.Error#<init>(java.lang.String)
 /// <summary>Gives exceptions raised by the CLR their Java class.</summary>
 public static class JRT_Exceptions {
     static readonly System.Runtime.CompilerServices.ConditionalWeakTable<System.Exception, java.lang.Throwable> seen = new System.Runtime.CompilerServices.ConditionalWeakTable<System.Exception, java.lang.Throwable>();
@@ -41,10 +41,11 @@ public static class JRT_Exceptions {
             case System.IndexOutOfRangeException _: return new java.lang.ArrayIndexOutOfBoundsException(e.Message);
             case System.DivideByZeroException _: return new java.lang.ArithmeticException("/ by zero");
             case System.InvalidCastException _: return new java.lang.ClassCastException(e.Message);
-            case System.OverflowException _: return new java.lang.NegativeArraySizeException();
+            case System.OverflowException _: return int.TryParse(e.Message, out _) ? new java.lang.NegativeArraySizeException(e.Message) : new java.lang.NegativeArraySizeException();
             case System.ArrayTypeMismatchException _: return new java.lang.ArrayStoreException();
             case System.Threading.SynchronizationLockException _: return new java.lang.IllegalMonitorStateException("current thread is not owner");
             case System.Threading.ThreadStartException _: return new java.lang.OutOfMemoryError("unable to create native thread: possibly out of memory or process/resource limits reached");
+            case System.InsufficientExecutionStackException _: return new java.lang.StackOverflowError();
             case System.OutOfMemoryException _: return new java.lang.OutOfMemoryError();
             case System.TypeInitializationException t: { var c = Map(t.InnerException); return c is java.lang.Error ? c : new java.lang.ExceptionInInitializerError(c); }
             default: return new java.lang.Error(e.GetType().FullName + ": " + e.Message);

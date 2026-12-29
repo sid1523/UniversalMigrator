@@ -479,9 +479,17 @@ final class Emitter {
             case APPLY -> apply((JCMethodInvocation) t);
             case NEWCLASS -> newClass((JCNewClass) t);
             case NEWARRAY -> newArray((JCNewArray) t);
-            case INDEXED -> { JCArrayAccess a = (JCArrayAccess) t; Code x = array(a.indexed);
-                yield new Code(par(x, PRIMARY) + "[" + expr(a.index, syms.intType).s + "]", PRIMARY, w.er(types.elemtype(x.t))); }
-            case ASSIGN -> { JCAssign a = (JCAssign) t; Code l = target(a.lhs);
+            case INDEXED -> { JCArrayAccess a = (JCArrayAccess) t; boolean stored = written == TreeInfo.skipParens(t); Code x = array(a.indexed);
+                Type of = w.er(types.elemtype(x.t)); String at = expr(a.index, syms.intType).s, row = par(x, PRIMARY);
+                if (!observed("java.lang.ArrayIndexOutOfBoundsException")) yield new Code(row + "[" + at + "]", PRIMARY, of);
+                if (pure(a.indexed)) yield new Code(row + "[JRT.At(" + at + ", " + row + ".Length)]", PRIMARY, of);
+                yield new Code((stored ? "JRT.Item(" : "JRT.Read(") + x.s + ", " + at + ")", PRIMARY, of); }
+            case ASSIGN -> { JCAssign a = (JCAssign) t;
+                if (TreeInfo.skipParens(a.lhs) instanceof JCArrayAccess to && !(pure(to.indexed) && pure(a.rhs)) && observed("java.lang.ArrayIndexOutOfBoundsException")) {
+                    Code x = array(to.indexed); Type of = w.er(types.elemtype(x.t));   // Java looks at the index after the value
+                    yield new Code("JRT.Store(" + x.s + ", " + expr(to.index, syms.intType).s + ", " + coerce(coerce(gen(a.rhs), a.rhs.type, a.lhs.type), a.lhs.type, of).s + ")", PRIMARY, of);
+                }
+                Code l = target(a.lhs);
                 yield written(a.lhs, new Code(l.s + " = " + coerce(coerce(gen(a.rhs), a.rhs.type, a.lhs.type), a.lhs.type, l.t).s, ASSIGN, l.t)); }
             case TYPECAST -> typeCast((JCTypeCast) t);
             case TYPETEST -> instanceOf((JCInstanceOf) t);
@@ -698,7 +706,7 @@ final class Emitter {
         }
         if (a.dims.size() == 1) {
             String e = cs(el); int k = e.indexOf('['); String base = k < 0 ? e : e.substring(0, k), rest = k < 0 ? "" : e.substring(k);
-            return new Code("new " + base + "[" + (a.dims.head.type.constValue() instanceof Integer k0 && k0 < 0 ? "JRT.negative()" : expr(a.dims.head, syms.intType).s) + "]" + rest, PRIMARY, t);
+            return new Code("new " + base + "[" + (a.dims.head.type.constValue() instanceof Integer k0 && k0 < 0 ? "JRT.Size(" + k0 + ")" : (a.dims.head.type.constValue() == null && observed("java.lang.NegativeArraySizeException") ? "JRT.Size(" + expr(a.dims.head, syms.intType).s + ")" : expr(a.dims.head, syms.intType).s)) + "]" + rest, PRIMARY, t);
         }
         StringBuilder b = new StringBuilder(); for (JCExpression d : a.dims) b.append(", ").append(expr(d, syms.intType).s);
         return new Code("(" + cs(t) + ")JRT.newArray(typeof(" + cs(t) + ")" + b + ")", UNARY, t);
@@ -1188,6 +1196,40 @@ final class Emitter {
         }
         return null;
     }
+    /** Whether a handler of the program can tell one exception of this class, which the CLR would raise with a text of its own, from another. */
+    boolean observed(String name) {
+        return !dependency() && observed.computeIfAbsent(name, n -> {
+            ClassSymbol raised = w.find(n); boolean[] seen = {false};
+            for (JCCompilationUnit u : new HashSet<>(w.units.values())) for (JCTree d : u.defs) {
+                if (!(d instanceof JCClassDecl c) || !w.isUser(c.sym)) continue;
+                new TreeScanner() {
+                    @Override public void visitCatch(JCCatch c) {
+                        List<Type> ts = new ArrayList<>(); if (c.param.vartype instanceof JCTypeUnion t) for (JCExpression e : t.alternatives) ts.add(e.type); else ts.add(c.param.sym.type);
+                        for (Type t : ts) if (raised.isSubClass(t.tsym, types)) new TreeScanner() {
+                            @Override public void visitIdent(JCIdent i) { seen[0] |= i.sym == c.param.sym; }
+                        }.scan(c.body);
+                        super.visitCatch(c);
+                    }
+                }.scan(c);
+            }
+            return seen[0];
+        });
+    }
+    final Map<String, Boolean> observed = new HashMap<>();
+    /** Whether the program recovers from running out of stack. The CLR ends the process there, so its methods must look first. */
+    boolean guardsStack() {
+        return !dependency() && observed.computeIfAbsent("stack", n -> {
+            boolean[] seen = {false};
+            for (JCCompilationUnit u : new HashSet<>(w.units.values())) for (JCTree d : u.defs) if (d instanceof JCClassDecl c && w.isUser(c.sym)) new TreeScanner() {
+                @Override public void visitCatch(JCCatch c) {
+                    for (JCTree t : c.param.vartype instanceof JCTypeUnion x ? x.alternatives : List.of(c.param.vartype))
+                        seen[0] |= Set.of("java.lang.StackOverflowError", "java.lang.VirtualMachineError", "java.lang.Error").contains(t.type.tsym.flatName().toString());
+                    super.visitCatch(c);
+                }
+            }.scan(c);
+            return seen[0];
+        });
+    }
     boolean dependency() { return !w.isUser(ctx.cls); }
 
     void stmt(JCStatement s, StringBuilder o) {
@@ -1355,7 +1397,7 @@ final class Emitter {
 
     /** Exceptions the CLR raises itself; catching their Java counterparts needs a translating filter. */
     static final Set<String> CLR = Set.of("java.lang.NullPointerException", "java.lang.ArrayIndexOutOfBoundsException", "java.lang.ArithmeticException", "java.lang.ClassCastException",
-        "java.lang.NegativeArraySizeException", "java.lang.ArrayStoreException", "java.lang.OutOfMemoryError", "java.lang.ExceptionInInitializerError");
+        "java.lang.NegativeArraySizeException", "java.lang.ArrayStoreException", "java.lang.OutOfMemoryError", "java.lang.StackOverflowError", "java.lang.ExceptionInInitializerError");
     boolean clr(Type t) { for (String s : CLR) { ClassSymbol c = w.find(s); if (c != null && c.isSubClass(t.tsym, types)) return true; } return false; }
 
     void tryStatement(JCTry t, StringBuilder o) {
@@ -1503,6 +1545,7 @@ final class Emitter {
             head = (stat || implicit ? "private static " : "private ") + cs(ret) + " " + body + "(" + String.join(", ", ps) + ")";
         }
         line(o, head + " {");
+        if (guardsStack()) line(o, "    JRT.Deep();");
         if (sync) { line(o, "    lock (" + (stat ? "typeof(" + name(c, false) + ")" : ctx.self) + ") {"); ctx.indent++; }
         ctx.indent++; emitStatements(d.body.stats, o); ctx.indent--;
         if (sync) { ctx.indent--; line(o, "    }"); }
@@ -1617,6 +1660,21 @@ final class Emitter {
     String fieldInit(JCVariableDecl v) {
         if (failures.containsKey(v.sym)) return "throw JRT.Trap(" + quote(v.sym.owner + "." + v.name + ": " + failures.get(v.sym)) + ")";
         return expr(v.init, v.sym.type).s;
+    }
+    /** Whether evaluating this can be noticed: it runs code of the program or reads a field. */
+    boolean acts(JCExpression e) {
+        boolean[] found = {false};
+        new TreeScanner() {
+            boolean user(Symbol s) { return s != null && s.owner instanceof ClassSymbol c && w.isUser(c); }
+            @Override public void visitIdent(JCIdent i) { found[0] |= i.sym instanceof VarSymbol v && v.owner instanceof ClassSymbol && v.getConstValue() == null; }
+            @Override public void visitSelect(JCFieldAccess f) { visitSymbol(f.sym); super.visitSelect(f); }
+            void visitSymbol(Symbol s) { found[0] |= s instanceof VarSymbol v && user(v) && v.getConstValue() == null; }
+            @Override public void visitApply(JCMethodInvocation m) { found[0] = true; }
+            @Override public void visitNewClass(JCNewClass n) { found[0] |= w.isUser((ClassSymbol) n.type.tsym); super.visitNewClass(n); }
+            @Override public void visitLambda(JCLambda l) { }
+            @Override public void visitReference(JCMemberReference r) { }
+        }.scan(e);
+        return found[0];
     }
     boolean safeInline(JCExpression e) {
         boolean[] ok = {true};
@@ -1835,6 +1893,9 @@ final class Emitter {
         for (JCTree t : insts) if (!(t instanceof JCVariableDecl v && safeInline(v.init))) allSafe = false;
         if (trap) { statics.clear(); insts.clear(); }
         inits = allSafe || !inst ? List.of() : insts; inlineInit = primary <= 1;
+        boolean baseInit = sup.tsym instanceof ClassSymbol b && b != syms.objectType.tsym && !w.isNative(b) && hasStaticInit(b);
+        // C# runs the initializers of static fields before the constructor that initializes the superclass; Java, after.
+        boolean late = false; if (baseInit && w.isUser(c)) for (JCTree t : statics) late |= !(t instanceof JCVariableDecl v && !acts(v.init));
         List<String> enumNames = new ArrayList<>();
         boolean valued = false;
         for (JCTree t : d.defs) if (t instanceof JCVariableDecl v && w.fields.contains(v.sym)) {
@@ -1846,7 +1907,7 @@ final class Emitter {
             if (stat && f.getConstValue() != null) line = acc + constant(f) + cs(f.type) + " " + fieldName(f) + " = " + coerce(literal(f.getConstValue(), f.type), f.type, f.type).s + ";";
             else if (stat && (f.flags() & Flags.ENUM) != 0 && w.isEnum(c)) { enumNames.add(fieldName(f)); line = null; Ctx old = enter(c, v, true); ctx.indent = 1; String e = expr(v.init, f.type).s; int k = e.indexOf('('); line = "public static readonly " + cs(f.type) + " " + fieldName(f) + " = " + e.substring(0, k + 1) + quote(f.name.toString()) + ", " + ordinal(f) + (e.charAt(k + 1) == ')' ? "" : ", ") + e.substring(k + 1) + ";"; ctx = old; statics.remove(v); }
             else {
-                boolean inline = v.init != null && !trap && (stat ? statics.contains(v) && !mixed && !failures.containsKey(f) : allSafe && insts.contains(v) && !failures.containsKey(f)); String init = "";
+                boolean inline = v.init != null && !trap && (stat ? statics.contains(v) && !mixed && !late && !failures.containsKey(f) : allSafe && insts.contains(v) && !failures.containsKey(f)); String init = "";
                 if (inline) { Ctx old = enter(c, v, stat); ctx.indent = 1; init = " = " + fieldInit(v); ctx = old; if (stat) statics.remove(v); }
                 boolean ro = fin && vol.isEmpty() && (stat || allSafe || inlineInit || v.init == null) && !trap;
                 line = acc + " " + (stat ? "static " : "") + (ro ? "readonly " : "") + vol + cs(f.type) + " " + fieldName(f) + init + ";";
@@ -1858,7 +1919,6 @@ final class Emitter {
         if (hasOuter(c)) line(o, "internal readonly " + name(c.owner.enclClass(), false) + " outerThis;");
         for (VarSymbol v : captures(c)) line(o, "internal readonly " + cs(v.type) + " val_" + v.name.toString().replace('$', '_') + ";");
         boolean preciseInit = false; for (JCTree t : d.defs) if (t instanceof JCVariableDecl v && w.fields.contains(v.sym) && w.isStatic(v.sym) && v.init != null && v.sym.getConstValue() == null) preciseInit = true;
-        boolean baseInit = sup.tsym instanceof ClassSymbol b && b != syms.objectType.tsym && !w.isNative(b) && hasStaticInit(b);
         if (!statics.isEmpty() || preciseInit || baseInit && w.initialized.contains(c)) {
             if (statics.isEmpty() && !baseInit) line(o, "static " + simple(c) + "() { }");
             else {
@@ -1880,6 +1940,7 @@ final class Emitter {
     boolean hasStaticInit(ClassSymbol c) {
         if (c == syms.objectType.tsym || w.isNative(c)) return false;
         for (JCTree t : w.tree(c).defs) if (t instanceof JCBlock b && (b.flags & Flags.STATIC) != 0 && w.isUser(c)) return true;
+            else if (t instanceof JCVariableDecl v && w.isStatic(v.sym) && v.init != null && w.isUser(c) && acts(v.init)) return true;
         return types.supertype(c.type).tsym instanceof ClassSymbol s && hasStaticInit(s);
     }
     void shellConstructor(ClassSymbol c, Type sup, StringBuilder o) { line(o, "internal " + simple(c) + "()" + shellBase(sup) + " { }"); }

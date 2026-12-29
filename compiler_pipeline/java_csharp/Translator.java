@@ -277,7 +277,8 @@ public final class Translator {
             files.put((user ? "src/" : lib ? "lib/" : "jdk/") + World.flat(c).replace('.', '/') + ".cs", e.file(c));
         }
         for (String k : w.sections) if (k.startsWith("native umig.") && !k.equals("native umig.Program")) files.put("jdk/" + k.substring(7) + ".cs", w.overrides.natives.get(k.substring(7)).text.toString());
-        if (main != null) files.put("Program.cs", w.overrides.natives.get("umig.Program").text.toString().replace("$MAIN$", Emitter.ns(main).replace('$', '.')));
+        if (main != null) files.put("Program.cs", w.overrides.natives.get("umig.Program").text.toString().replace("$MAIN$", Emitter.ns(main).replace('$', '.'))
+            .replace("1 << 28", e.observed.getOrDefault("stack", false) ? "1 << 24" : "1 << 28"));   // the CLR takes minutes to unwind the frames of a larger one
         if (w.errors.isEmpty()) for (var f : files.entrySet()) { Path p = dir.resolve(f.getKey()); Files.createDirectories(p.getParent()); Files.writeString(p, f.getValue()); }
         if (trace != null) { StringBuilder b = new StringBuilder(); for (String c : w.tracedClasses) b.append("C ").append(c).append('\n'); for (String m : w.tracedMethods) b.append("M ").append(m).append('\n'); Files.writeString(Path.of(trace), b); }
         int um = 0, jm = 0; for (MethodSymbol m : w.reached) if (w.isUser(m)) um++; else jm++;
