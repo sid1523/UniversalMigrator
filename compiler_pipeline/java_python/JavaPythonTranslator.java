@@ -40,20 +40,81 @@ public final class JavaPythonTranslator {
         "hasattr", "super", "print", "input", "open", "format", "repr", "all", "any"
     );
 
-    static final Set<String> STD_EXCEPTIONS = Set.of(
-        "java.lang.Throwable", "java.lang.Exception", "java.lang.RuntimeException",
-        "java.lang.IllegalArgumentException", "java.lang.IllegalStateException",
-        "java.lang.NumberFormatException", "java.lang.NullPointerException",
-        "java.lang.ArithmeticException", "java.lang.IndexOutOfBoundsException",
-        "java.lang.ArrayIndexOutOfBoundsException", "java.lang.StringIndexOutOfBoundsException",
-        "java.lang.UnsupportedOperationException", "java.util.NoSuchElementException",
-        "java.lang.ClassCastException", "java.lang.AssertionError", "java.lang.OutOfMemoryError", "java.io.IOException"
-    );
+    /** The library exceptions that the runtime has, each as {@code J} and its simple name. */
+    static final Set<String> STD_EXCEPTIONS = exceptions();
+
+    static Set<String> exceptions() {
+        Set<String> out = new HashSet<>();
+        for (String line : new String[] {
+            "java.lang Throwable Exception RuntimeException Error IllegalArgumentException IllegalStateException NumberFormatException "
+                + "NullPointerException ArithmeticException IndexOutOfBoundsException ArrayIndexOutOfBoundsException "
+                + "StringIndexOutOfBoundsException UnsupportedOperationException ClassCastException AssertionError OutOfMemoryError "
+                + "StackOverflowError VirtualMachineError NegativeArraySizeException CloneNotSupportedException InterruptedException "
+                + "SecurityException ExceptionInInitializerError",
+            "java.util NoSuchElementException ConcurrentModificationException EmptyStackException InputMismatchException IllegalFormatException "
+                + "UnknownFormatConversionException MissingFormatArgumentException MissingFormatWidthException "
+                + "IllegalFormatConversionException IllegalFormatPrecisionException",
+            "java.util.concurrent TimeoutException ExecutionException",
+            "java.util.regex PatternSyntaxException",
+            "java.security GeneralSecurityException NoSuchAlgorithmException",
+            "java.io IOException FileNotFoundException EOFException UnsupportedEncodingException UncheckedIOException"
+        }) {
+            String[] w = line.split(" ");
+            for (int i = 1; i < w.length; i++) out.add(w[0] + "." + w[i]);
+        }
+        return Set.copyOf(out);
+    }
 
     static final Set<String> RUNTIME_SUPERCLASSES = Set.of(
         "java.io.InputStream", "java.io.FilterInputStream",
         "java.io.OutputStream", "java.io.FilterOutputStream"
     );
+
+    static final Map<String, String> RUNTIME_CLASSES = runtimeClasses();
+
+    /** Library classes that a class of the program can extend. */
+    static final Set<String> EXTENSIBLE = Set.of("java.util.ArrayList", "java.util.LinkedList", "java.util.HashMap",
+        "java.util.LinkedHashMap", "java.util.HashSet", "java.util.LinkedHashSet", "java.util.Stack", "java.util.ArrayDeque");
+
+    static final Set<String> BOX_TESTS = Set.of("java.lang.Integer", "java.lang.Long", "java.lang.Short", "java.lang.Byte", "java.lang.Character",
+        "java.lang.Double", "java.lang.Float", "java.lang.Boolean", "java.lang.Number", "java.lang.Object", "java.lang.Comparable", "java.lang.CharSequence");
+
+    static final Set<String> COLLECTIONS = Set.of("java.util.Collection", "java.util.List", "java.util.ArrayList", "java.util.LinkedList",
+        "java.util.AbstractCollection", "java.util.AbstractList", "java.util.ArrayDeque", "java.util.Queue", "java.util.Deque", "java.util.Stack",
+        "java.util.Vector", "java.util.PriorityQueue", "java.util.AbstractQueue", "java.util.Set", "java.util.HashSet", "java.util.LinkedHashSet",
+        "java.util.AbstractSet", "java.util.SortedSet", "java.util.NavigableSet", "java.util.TreeSet", "java.util.EnumSet");
+
+    static final Set<String> MAPS = Set.of("java.util.Map", "java.util.AbstractMap", "java.util.HashMap", "java.util.LinkedHashMap",
+        "java.util.SortedMap", "java.util.NavigableMap", "java.util.TreeMap", "java.util.EnumMap");
+
+    static final Set<String> COLLECTION_METHODS = words("addAll get set size isEmpty contains containsAll indexOf lastIndexOf toArray sort subList "
+        + "equals hashCode toString push pop peek offer poll element getFirst getLast removeFirst removeLast addFirst addLast offerFirst offerLast "
+        + "peekFirst peekLast pollFirst pollLast firstElement lastElement clear removeIf removeAll retainAll replaceAll forEach stream iterator "
+        + "listIterator descendingIterator empty search trimToSize ensureCapacity clone first last floor lower ceiling higher headSet tailSet "
+        + "subSet descendingSet comparator");
+
+    static final Set<String> MAP_METHODS = words("put putIfAbsent putAll get getOrDefault containsKey containsValue remove replace clear size isEmpty "
+        + "keySet navigableKeySet descendingKeySet values entrySet computeIfAbsent computeIfPresent compute merge forEach replaceAll equals hashCode "
+        + "toString clone firstKey lastKey firstEntry lastEntry floorKey lowerKey ceilingKey higherKey floorEntry lowerEntry ceilingEntry higherEntry "
+        + "pollFirstEntry pollLastEntry headMap tailMap subMap descendingMap comparator");
+
+    /** What a generated module may import from the runtime. */
+    static final Set<String> RUNTIME_NAMES = runtimeNames();
+
+    static Set<String> runtimeNames() {
+        Set<String> out = new TreeSet<>(words("_Break _Continue _NATIVE _trap _i8 _i16 _i32 _i64 _u16 _f32 _f2i _f2l _idiv _irem _ldiv _lrem _ishl _ishr _iushr "
+            + "_lshl _lshr _lushr _jdiv_f _jrem_f _chr _jstr _jeq _jhash _jcmp _same _new_array _sam _invoke _for_each _native _close_all _cast _is_box "
+            + "_cast_box _get_class _number _list_of _set_of _map_of _jstr_len _jstr_char_at _jstr_substring _jstr_index_of _jstr_last_index_of "
+            + "_jstr_trim _jstr_strip _jstr_strip_leading _jstr_strip_trailing _jstr_is_blank _jstr_code_point_count _jstr_code_point_at _jcs_len "
+            + "_jcs_char_at _jstr_region_matches _jstr_replace _jstr_split _jstr_cmp _jstr_cmp_ic _jstr_eq_ic _jstr_chars _jstr_lines _jstr_repeat "
+            + "_jstr_starts _jstr_join _jstr_format _jstr_get_bytes _jstr_from_bytes _jstr_from_chars _nvl_check _jset_attr _jset_idx _JClass _jclass "
+            + "_java_name _lazy _Lazy _run_main _Overloads _Collection _AnySet JArray JChar JLongBox JByteBox JShortBox JFloat JMath JCharacter JInteger JLong JDouble JArrays "
+            + "JCollections JObjects JFunctions JComparator JPattern JMatcher JSystem JStream JIntStream JLongStream JDoubleStream JCollectors JStatistics "
+            + "JOptionalInt JOptionalLong JOptionalDouble JImmutableSet JImmutableMap JFixedEntry JByteOrder JByteBuffer JCharset JMessageDigest JBase64 "
+            + "JCRC32 JAdler32 JLocalDate JInstant JDuration JRoundingMode JDataOutputStream JDataInputStream JAtomicReference"));
+        out.addAll(RUNTIME_CLASSES.values());
+        return out;
+    }
 
     record AdapterRule(String id, String symbol, String template, List<String> params, boolean positional, List<String> imports, int arity) {}
 
@@ -68,16 +129,18 @@ public final class JavaPythonTranslator {
     final Set<String> errors = new LinkedHashSet<>();
     final Map<ClassSymbol, Set<String>> overloadedNames = new HashMap<>();
     final Map<VarSymbol, String> localNames = new HashMap<>();
-    final Map<ClassSymbol, Integer> anonCounters = new HashMap<>();
-    final List<String> deferredClasses = new ArrayList<>();
+    final Map<MethodSymbol, MethodSymbol> roots = new HashMap<>();
+    final Map<ClassSymbol, Set<VarSymbol>> captured = new HashMap<>();
+    final Set<String> methodNames = new HashSet<>();
+    /** Functions that the statement being emitted needs in front of it. */
+    List<String> prelude = new ArrayList<>();
+    String pendingHead = "";
+    int nested = 0;
     final Map<String, List<AdapterRule>> adapterRules = new LinkedHashMap<>();
     final Set<String> appliedAdapters = new TreeSet<>();
     final Set<String> extraImports = new LinkedHashSet<>();
     int tmpCounter = 0;
     int loopDepth = 0;
-    boolean asksForClassNames = false;
-    Map<VarSymbol, String> capturedFields = new HashMap<>();
-    final ArrayDeque<ClassSymbol> anonymous = new ArrayDeque<>();
 
     JavaPythonTranslator(Context ctx) {
         types = Types.instance(ctx);
@@ -417,71 +480,35 @@ public final class JavaPythonTranslator {
         }
         tr.computeOverloads();
 
-        StringBuilder py = new StringBuilder();
-        py.append("# Generated by umig java-python (javac 17 attributed AST)\n");
-        py.append("from __future__ import annotations\n");
-        py.append("import sys\n");
-        py.append("import java_rt as _rt\n");
-        py.append("from java_rt import (\n");
-        py.append("    _Break, _Continue, _trap, _i8, _i16, _i32, _i64, _u16, _f32, _f2i, _f2l,\n");
-        py.append("    _idiv, _irem, _ldiv, _lrem, _ishl, _ishr, _iushr, _lshl, _lshr, _lushr,\n");
-        py.append("    _jdiv_f, _jrem_f, _chr, _jstr, _jeq, _jhash, _jcmp, _new_array, _sam, _invoke, _anon,\n");
-        py.append("    _jstr_len, _jstr_char_at, _jstr_substring, _jstr_index_of, _jstr_last_index_of,\n");
-        py.append("    _jstr_trim, _jstr_strip, _jstr_strip_leading, _jstr_strip_trailing, _jstr_is_blank,\n");
-        py.append("    _jstr_code_point_count, _jcs_len, _jcs_char_at, _jstr_region_matches, _jstr_replace, _jstr_split, _jstr_cmp, _jstr_cmp_ic, _jstr_format,\n");
-        py.append("    _jstr_get_bytes, _jstr_from_bytes, _jstr_from_chars, _nvl_check,\n");
-        py.append("    _jset_attr, _jset_idx, _jupd_attr, _jupd_idx, _JClass, _jclass, _java_name, _Overloads,\n");
-        py.append("    JObject, JEnum, JArray, JStringBuilder, JList, JDeque, JMap, JMapEntry, JSet,\n");
-        py.append("    JOptional, JMath, JCharacter, JInteger, JLong, JDouble, JArrays, JCollections,\n");
-        py.append("    JObjects, JComparator, JPattern, JMatcher, JClassLoader,\n");
-        py.append("    JInputStream, JFilterInputStream, JOutputStream, JFilterOutputStream,\n");
-        py.append("    JByteArrayOutputStream, JByteArrayInputStream,\n");
-        py.append("    JBigInteger, JSystem, JStream, JIntStream, JCollectors, JByteOrder, JByteBuffer, JCharset,\n");
-        py.append("    JMessageDigest, JBase64, JCRC32, JAdler32, JLocalDate, JInstant, JDuration,\n");
-        py.append("    JRoundingMode, JBigDecimal, JDataOutputStream, JDataInputStream,\n");
-        py.append("    JThrowable, JException, JRuntimeException, JIllegalArgumentException,\n");
-        py.append("    JIllegalStateException, JNumberFormatException, JNullPointerException,\n");
-        py.append("    JArithmeticException, JIndexOutOfBoundsException, JArrayIndexOutOfBoundsException,\n");
-        py.append("    JStringIndexOutOfBoundsException, JUnsupportedOperationException,\n");
-        py.append("    JNoSuchElementException, JClassCastException, JAssertionError, JOutOfMemoryError, JIOException,\n");
-        py.append(")\n\n");
-
         StringBuilder bodyPy = new StringBuilder();
         List<ClassSymbol> ordered = tr.topologicalOrder();
-        List<String> enumClinitCalls = new ArrayList<>();
-        List<String> clinitCalls = new ArrayList<>();
+        List<String> initialized = new ArrayList<>();
         int methodCount = 0;
         for (ClassSymbol cls : ordered) {
             JCClassDecl decl = tr.decls.get(cls);
             if (decl == null) continue;
             try {
-                List<String> targetClinit = (cls.flags() & Flags.ENUM) != 0 ? enumClinitCalls : clinitCalls;
-                String code = tr.emitClass(cls, decl, targetClinit);
+                String code = tr.emitClass(cls, decl, initialized);
                 bodyPy.append(code).append("\n");
                 for (JCTree def : decl.defs) if (def instanceof JCMethodDecl) methodCount++;
             } catch (Unsupported u) {
                 tr.errors.add(tr.loc(cls, u.at) + ": " + u.getMessage());
             }
         }
-        for (String imp : tr.extraImports) {
-            if (!imp.startsWith("import ") && !imp.startsWith("from ")) {
-                py.append("import ").append(imp).append("\n");
-            } else {
-                py.append(imp).append("\n");
+        // Java initializes a class when it is first used, after its superclass.
+        Set<String> lazy = new HashSet<>(initialized);
+        for (ClassSymbol cls : ordered) {
+            String name = tr.clsName(cls), full = cls.flatname.toString(), simple = cls.name.toString();
+            if (!full.equals(name) || simple.contains("_")) {
+                bodyPy.append("_java_name(").append(name).append(", ").append(json(full)).append(", ").append(json(simple)).append(")\n");
             }
-        }
-        if (!tr.extraImports.isEmpty()) py.append("\n");
-        py.append(bodyPy);
-        for (String extra : tr.deferredClasses) {
-            py.append(extra).append("\n");
-        }
-        if (tr.asksForClassNames) py.append(tr.classNames()).append("\n");
-        // Emit enum static initializers before class static initializers (matches Java enum availability).
-        for (String init : enumClinitCalls) {
-            py.append(init).append("\n");
-        }
-        for (String init : clinitCalls) {
-            py.append(init).append("\n");
+            for (Type t = cls.getSuperclass(); t != null && t.tsym instanceof ClassSymbol sup; t = sup.getSuperclass()) {
+                if (lazy.contains(tr.clsName(sup))) lazy.add(name);
+            }
+            boolean inherits = false;
+            for (Type t : tr.types.closure(cls.type)) inherits |= t.tsym != cls && t.tsym instanceof ClassSymbol sup && lazy.contains(tr.clsName(sup));
+            if (lazy.contains(name)) bodyPy.append("_lazy(").append(name).append(")\n");
+            else if (inherits) bodyPy.append("_lazy(").append(name).append(", False)\n");
         }
         if (main != null && !main.isBlank()) {
             String mainCls = null;
@@ -494,10 +521,33 @@ public final class JavaPythonTranslator {
             if (mainCls == null) {
                 tr.errors.add("main class not found: " + main);
             } else {
-                py.append("\nif __name__ == '__main__':\n");
-                py.append("    ").append(mainCls).append(".main(JArray(sys.argv[1:], 'str'))\n");
+                bodyPy.append("\nif __name__ == '__main__':\n");
+                bodyPy.append("    _run_main(lambda _args: ").append(mainCls).append(".main(_args))\n");
             }
         }
+        StringBuilder py = new StringBuilder();
+        py.append("# Generated by umig java-python (javac 17 attributed AST)\n");
+        py.append("from __future__ import annotations\n");
+        Set<String> used = new HashSet<>();
+        var ids = java.util.regex.Pattern.compile("\\w+").matcher(bodyPy);
+        while (ids.find()) used.add(ids.group());
+        used.retainAll(RUNTIME_NAMES);
+        if (!used.isEmpty()) {
+            py.append("from java_rt import (\n");
+            StringBuilder line = new StringBuilder("   ");
+            for (String n : new TreeSet<>(used)) {
+                if (line.length() + n.length() > 96) {
+                    py.append(line).append("\n");
+                    line = new StringBuilder("   ");
+                }
+                line.append(" ").append(n).append(",");
+            }
+            py.append(line).append("\n)\n");
+        }
+        for (String imp : tr.extraImports) {
+            py.append(imp.startsWith("import ") || imp.startsWith("from ") ? "" : "import ").append(imp).append("\n");
+        }
+        py.append("\n").append(bodyPy);
 
         if (!tr.errors.isEmpty()) {
             writeReport(outDir, "rejected", new ArrayList<>(tr.errors), tr.traps, List.of(), ordered.size(), methodCount);
@@ -587,37 +637,13 @@ public final class JavaPythonTranslator {
 
     String clsName(ClassSymbol c) {
         String qn = c.flatname.toString();
-        return switch (qn) {
-            case "java.lang.Object" -> "JObject";
-            case "java.lang.Enum" -> "JEnum";
-            case "java.lang.String" -> "str";
-            case "java.lang.Throwable" -> "JThrowable";
-            case "java.lang.Exception" -> "JException";
-            case "java.lang.RuntimeException" -> "JRuntimeException";
-            case "java.lang.IllegalArgumentException" -> "JIllegalArgumentException";
-            case "java.lang.IllegalStateException" -> "JIllegalStateException";
-            case "java.lang.NumberFormatException" -> "JNumberFormatException";
-            case "java.lang.NullPointerException" -> "JNullPointerException";
-            case "java.lang.ArithmeticException" -> "JArithmeticException";
-            case "java.lang.IndexOutOfBoundsException" -> "JIndexOutOfBoundsException";
-            case "java.lang.ArrayIndexOutOfBoundsException" -> "JArrayIndexOutOfBoundsException";
-            case "java.lang.StringIndexOutOfBoundsException" -> "JStringIndexOutOfBoundsException";
-            case "java.lang.UnsupportedOperationException" -> "JUnsupportedOperationException";
-            case "java.util.NoSuchElementException" -> "JNoSuchElementException";
-            case "java.lang.ClassCastException" -> "JClassCastException";
-            case "java.lang.AssertionError" -> "JAssertionError";
-            case "java.lang.OutOfMemoryError" -> "JOutOfMemoryError";
-            case "java.lang.ClassLoader" -> "JClassLoader";
-            case "java.io.InputStream" -> "JInputStream";
-            case "java.io.FilterInputStream" -> "JFilterInputStream";
-            case "java.io.OutputStream" -> "JOutputStream";
-            case "java.io.FilterOutputStream" -> "JFilterOutputStream";
-            case "java.io.IOException" -> "JIOException";
-            default -> {
-                String s = qn.replace('.', '_').replace('$', '_');
-                yield PY_KEYWORDS.contains(s) ? s + "_" : s;
-            }
-        };
+        if (!userClasses.contains(c)) {
+            if (qn.equals("java.lang.String")) return "str";
+            String mapped = RUNTIME_CLASSES.get(qn);
+            if (mapped != null) return mapped;
+        }
+        String s = qn.replace('.', '_').replace('$', '_');
+        return PY_KEYWORDS.contains(s) || PY_BUILTINS.contains(s) || RUNTIME_NAMES.contains(s) ? s + "_" : s;
     }
 
     void computeOverloads() {
@@ -667,7 +693,8 @@ public final class JavaPythonTranslator {
         }
     }
 
-    String paramSig(MethodSymbol m) {
+    String paramSig(MethodSymbol method) {
+        MethodSymbol m = overriddenRoot(method);
         StringBuilder sb = new StringBuilder();
         for (VarSymbol p : m.getParameters()) {
             sb.append(typeTag(p.type)).append('_');
@@ -702,10 +729,14 @@ public final class JavaPythonTranslator {
         }
         String raw = m.name.toString();
         ClassSymbol owner = m.enclClass();
-        if (owner != null && overloadedNames.getOrDefault(owner, Set.of()).contains(raw)) {
-            return safeId(raw) + "__" + paramSig(m);
-        }
-        return safeId(raw);
+        String name = safeId(raw);
+        if (owner == null) return name;
+        MethodSymbol root = overriddenRoot(m);
+        // the runtime calls what overrides a library method by its plain name
+        boolean library = !userClasses.contains(root.enclClass()) && !inheritsRuntimeStream(owner);
+        if (!library && overloadedNames.getOrDefault(owner, Set.of()).contains(raw)) name += "__" + paramSig(m);
+        if ((m.flags() & Flags.PRIVATE) != 0 && !m.isStatic() && sharesMethodName(owner, m)) name += "_of_" + clsName(owner);
+        return name;
     }
 
     List<ClassSymbol> topologicalOrder() {
@@ -731,7 +762,6 @@ public final class JavaPythonTranslator {
     boolean curStatic;
     String curSelf = "self";
     Type curRet;
-    final Set<VarSymbol> outerCaptured = new HashSet<>();
 
     boolean inheritsRuntimeStream(ClassSymbol cls) {
         for (Type t = cls.getSuperclass(); t != null && t.tsym instanceof ClassSymbol c; t = c.getSuperclass()) {
@@ -740,171 +770,146 @@ public final class JavaPythonTranslator {
         return false;
     }
 
-    /** Java names of the classes whose Python names differ, for programs that ask for them. */
-    String classNames() {
-        StringBuilder sb = new StringBuilder();
-        for (ClassSymbol c : userClasses) {
-            String full = c.flatname.toString(), simple = c.name.toString();
-            if (full.equals(clsName(c)) && !simple.contains("_")) continue;
-            sb.append("_java_name(").append(clsName(c)).append(", ").append(json(full)).append(", ").append(json(simple)).append(")\n");
-        }
-        return sb.toString();
-    }
-
     String emitClass(ClassSymbol cls, JCClassDecl decl, List<String> clinitCalls) {
         ClassSymbol prevCls = curClass;
         curClass = cls;
+        localNames.clear();
+        loopDepth = 0;
         StringBuilder sb = new StringBuilder();
         String name = clsName(cls);
 
-        List<String> bases = new ArrayList<>();
-        boolean isEnum = (cls.flags() & Flags.ENUM) != 0;
+        List<ClassSymbol> supers = new ArrayList<>();
+        boolean isEnum = (cls.flags() & Flags.ENUM) != 0 && !cls.name.isEmpty();
         boolean isInterface = (cls.flags() & Flags.INTERFACE) != 0;
         boolean isRecord = (cls.flags() & Flags.RECORD) != 0;
-        if (isEnum) {
-            bases.add("JEnum");
-        } else if (decl.extending != null && decl.extending.type != null) {
-            bases.add(clsName((ClassSymbol) types.erasure(decl.extending.type).tsym));
-        } else if (!isInterface) {
-            bases.add("JObject");
+        ClassSymbol superCls = !isInterface && cls.getSuperclass() != null && cls.getSuperclass().tsym instanceof ClassSymbol sc ? sc : null;
+        boolean hasUserSuper = superCls != null && userClasses.contains(superCls);
+        String superName = superCls == null ? "" : superCls.flatName().toString();
+        boolean hasSuper = hasUserSuper || RUNTIME_SUPERCLASSES.contains(superName);
+        boolean isStdExcSuper = !hasSuper && !superName.isEmpty() && !superName.equals("java.lang.Object") && !isEnum && !isRecord;
+        if (isStdExcSuper && !EXTENSIBLE.contains(superName) && !STD_EXCEPTIONS.contains(superName)) {
+            throw new Unsupported(decl, "class extends " + superName + ", which has no counterpart to extend");
         }
-        for (JCExpression impl : decl.implementing) {
-            if (impl.type != null && impl.type.tsym instanceof ClassSymbol ic && userClasses.contains(ic)) {
-                String bn = clsName(ic);
-                if (!bases.contains(bn)) bases.add(bn);
-            }
+        for (Type t : cls.getInterfaces()) if (t.tsym instanceof ClassSymbol ic && userClasses.contains(ic)) supers.add(ic);
+        if (superCls != null && hasUserSuper) supers.add(0, superCls);
+        List<String> bases = new ArrayList<>();
+        if (!hasUserSuper && !isInterface) bases.add(isEnum ? "JEnum" : superCls == null || isRecord ? "JObject" : clsName(superCls));
+        for (ClassSymbol s : supers) {
+            // Python wants a class before its own supertypes, and those are bases of it already
+            boolean implied = false;
+            for (ClassSymbol o : supers) implied |= o != s && o.isSubClass(s, types);
+            if (!implied && !bases.contains(clsName(s))) bases.add(clsName(s));
         }
-        sb.append("class ").append(name).append("(").append(String.join(", ", bases)).append("):\n");
-
-        // Collect fields, static initializers, constructors, methods.
-        List<JCVariableDecl> staticFields = new ArrayList<>();
-        List<JCVariableDecl> instanceFields = new ArrayList<>();
-        List<JCBlock> staticBlocks = new ArrayList<>();
-        List<JCBlock> instanceBlocks = new ArrayList<>();
-        List<JCMethodDecl> ctors = new ArrayList<>();
-        List<JCMethodDecl> methods = new ArrayList<>();
-        List<JCVariableDecl> enumConsts = new ArrayList<>();
-
+        List<JCVariableDecl> staticFields = new ArrayList<>(), instanceFields = new ArrayList<>(), enumConsts = new ArrayList<>();
+        List<JCTree> staticInits = new ArrayList<>(), instanceInits = new ArrayList<>();
+        List<JCMethodDecl> ctors = new ArrayList<>(), methods = new ArrayList<>();
         for (JCTree def : decl.defs) {
             if (def instanceof JCVariableDecl v) {
                 if ((v.mods.flags & Flags.ENUM) != 0) enumConsts.add(v);
-                else if ((v.mods.flags & Flags.STATIC) != 0 || isInterface) staticFields.add(v);
-                else instanceFields.add(v);
+                else if (v.sym.isStatic() || isInterface) {
+                    staticFields.add(v);
+                    if (v.init != null && v.sym.getConstValue() == null) staticInits.add(v);
+                } else {
+                    instanceFields.add(v);
+                    if (v.init != null) instanceInits.add(v);
+                }
             } else if (def instanceof JCBlock b) {
-                if ((b.flags & Flags.STATIC) != 0) staticBlocks.add(b);
-                else instanceBlocks.add(b);
+                ((b.flags & Flags.STATIC) != 0 ? staticInits : instanceInits).add(b);
             } else if (def instanceof JCMethodDecl m) {
-                if (m.sym.isConstructor()) ctors.add(m);
-                else methods.add(m);
+                (m.sym.isConstructor() ? ctors : methods).add(m);
             }
         }
 
-        // Static field placeholders
+        boolean initializes = !staticInits.isEmpty() || isEnum;
+        if (initializes) bases.add("metaclass=_Lazy");
+        sb.append("class ").append(name).append(bases.isEmpty() ? "" : "(" + String.join(", ", bases) + ")").append(":\n");
+        // What a class has before it is initialized: constants have their values, everything else its default.
         for (JCVariableDecl f : staticFields) {
-            sb.append("    ").append(safeId(f.name.toString())).append(" = ").append(defaultVal(f.type)).append("\n");
+            boolean constant = f.sym.getConstValue() != null;
+            sb.append("    ").append(fieldName(f.sym)).append(" = ").append(constant ? coerceExpr(f.init, f.type) : defaultVal(f.type)).append("\n");
         }
-        // Static initializer method
-        if (!staticFields.isEmpty() || !staticBlocks.isEmpty() || isEnum) {
+        if (initializes) {
+            StringJoiner constants = new StringJoiner(", ", "    _constants = {", "}\n");
+            for (JCVariableDecl f : staticFields) if (f.sym.getConstValue() != null) constants.add(json(fieldName(f.sym)));
+            if (constants.length() > 20) sb.append(constants);
             sb.append("    @classmethod\n    def _clinit(cls):\n");
             curStatic = true;
             curSelf = "cls";
-            boolean wroteAny = false;
+            curRet = syms.voidType;
+            int ord = 0;
+            for (JCVariableDecl ec : enumConsts) {
+                JCNewClass nc = (JCNewClass) ec.init;
+                MethodSymbol ctor = (MethodSymbol) nc.constructor;
+                int ordinal = ord++;
+                sb.append(flush("        ", () -> {
+                    String target = "_e_" + safeId(ec.name.toString());
+                    String kind = nc.def == null ? "cls" : clsName(nc.def.sym);
+                    return "        " + target + " = object.__new__(" + kind + ")\n"
+                        + "        " + target + "._name = " + json(ec.name.toString()) + "\n"
+                        + "        " + target + "._ordinal = " + ordinal + "\n"
+                        + "        " + target + "._init_fields()\n"
+                        + "        " + target + "." + methodName(ctor) + emitArgs(nc.args, ctor, nc.varargsElement) + "\n"
+                        + "        cls." + safeId(ec.name.toString()) + " = " + target + "\n";
+                }));
+            }
             if (isEnum) {
-                int ord = 0;
-                for (JCVariableDecl ec : enumConsts) {
-                    String en = ec.name.toString();
-                    String args = "()";
-                    if (ec.init instanceof JCNewClass nc) {
-                        args = emitCtorCallArgs(nc.args, (MethodSymbol) nc.constructor);
-                    }
-                    String target = "_e_" + safeId(en);
-                    sb.append("        ").append(target).append(" = object.__new__(cls)\n");
-                    sb.append("        ").append(target).append("._name = ").append(json(en)).append("\n");
-                    sb.append("        ").append(target).append("._ordinal = ").append(ord++).append("\n");
-                    sb.append("        ").append(target).append("._init_fields()\n");
-                    MethodSymbol ctorSym = ec.init instanceof JCNewClass nc ? (MethodSymbol) nc.constructor : null;
-                    if (ctorSym != null) {
-                        sb.append("        ").append(target).append(".").append(methodName(ctorSym)).append(args).append("\n");
-                    } else {
-                        sb.append("        ").append(target).append("._ctor()\n");
-                    }
-                    sb.append("        cls.").append(safeId(en)).append(" = ").append(target).append("\n");
-                    wroteAny = true;
-                }
-                sb.append("        cls._values_list = [");
                 StringJoiner j = new StringJoiner(", ");
                 for (JCVariableDecl ec : enumConsts) j.add("cls." + safeId(ec.name.toString()));
-                sb.append(j).append("]\n");
+                sb.append("        cls._values_list = [").append(j).append("]\n");
             }
-            for (JCVariableDecl f : staticFields) {
-                if (f.init != null) {
-                    sb.append("        cls.").append(safeId(f.name.toString())).append(" = ").append(emitExpr(f.init)).append("\n");
-                    wroteAny = true;
-                }
-            }
-            for (JCBlock b : staticBlocks) {
-                String body = emitBlockBody(b.stats, "        ");
-                sb.append(body);
-                wroteAny = true;
-            }
-            if (!wroteAny) sb.append("        pass\n");
-            clinitCalls.add(name + "._clinit()");
+            sb.append(emitInits(staticInits, "cls"));
+            clinitCalls.add(name);
         }
         if (isEnum) {
-            sb.append("    @classmethod\n    def values(cls):\n        return JArray(list(cls._values_list))\n");
+            sb.append("    @classmethod\n    def values(cls):\n        return JArray(cls._values_list)\n");
             sb.append("    @classmethod\n    def valueOf(cls, name):\n");
             sb.append("        for _v in cls._values_list:\n            if _v._name == name: return _v\n");
-            sb.append("        raise JIllegalArgumentException('No enum constant ' + str(name))\n");
+            sb.append("        if name is None: raise JNullPointerException('Name is null')\n");
+            sb.append("        raise JIllegalArgumentException(").append(json("No enum constant " + cls.fullname + ".")).append(" + name)\n");
         }
 
-        // Instance field initializer helper
-        sb.append("    def _init_fields(self):\n");
         curStatic = false;
         curSelf = "self";
-        boolean hasUserSuper = decl.extending != null && decl.extending.type != null
-            && userClasses.contains((ClassSymbol) types.erasure(decl.extending.type).tsym);
-        boolean hasRuntimeSuper = decl.extending != null && decl.extending.type != null
-            && RUNTIME_SUPERCLASSES.contains(types.erasure(decl.extending.type).tsym.flatName().toString());
-        boolean hasSuper = hasUserSuper || hasRuntimeSuper;
-        boolean isStdExcSuper = decl.extending != null && decl.extending.type != null
-            && STD_EXCEPTIONS.contains(types.erasure(decl.extending.type).tsym.flatName().toString());
-        if (hasSuper) {
-            sb.append("        super()._init_fields()\n");
-        }
-        boolean wroteInst = false;
-        for (JCVariableDecl f : instanceFields) {
-            String fn = safeId(f.name.toString());
-            String store = isRecord ? "_rec_" + fn : fn;
-            if (f.init != null) {
-                sb.append("        self.").append(store).append(" = ").append(emitExpr(f.init)).append("\n");
-            } else {
-                sb.append("        self.").append(store).append(" = ").append(defaultVal(f.type)).append("\n");
+        curRet = syms.voidType;
+        // The constructor of a superclass runs before the initializers, so with one they are a method of their own.
+        boolean separate = hasSuper || isStdExcSuper;
+        if (!isInterface) {
+            sb.append("    def _init_fields(self):\n");
+            StringBuilder body = new StringBuilder();
+            if (hasSuper) body.append("        super()._init_fields()\n");
+            Set<JCTree> simple = new HashSet<>();
+            for (JCVariableDecl f : instanceFields) {
+                boolean now = f.init != null && !separate && instanceInits.indexOf(f) == simple.size();
+                if (now) simple.add(f);
+                String value = f.init == null || !now ? defaultVal(f.type) : null;
+                body.append(flush("        ", () -> "        self." + fieldName(f.sym) + " = " + (value != null ? value : coerceExpr(f.init, f.type)) + "\n"));
             }
-            wroteInst = true;
+            List<JCTree> rest = new ArrayList<>(instanceInits);
+            rest.removeAll(simple);
+            if (!separate) body.append(emitInits(rest, "self"));
+            sb.append(body.length() == 0 ? "        pass\n" : body);
+            if (separate && !rest.isEmpty()) {
+                sb.append("    def _init_").append(name).append("(self):\n").append(emitInits(rest, "self"));
+            }
+            separate &= !rest.isEmpty();
         }
-        for (JCBlock b : instanceBlocks) {
-            sb.append(emitBlockBody(b.stats, "        "));
-            wroteInst = true;
-        }
-        if (!wroteInst && !hasSuper) sb.append("        pass\n");
 
-        // Constructors
-        if (ctors.isEmpty() && !isRecord && !isInterface) {
-            sb.append("    def _ctor(self):\n");
-            if (hasSuper) sb.append("        super()._ctor()\n");
-            else if (isStdExcSuper) sb.append("        super().__init__()\n");
-            else sb.append("        pass\n");
-        }
+        if (ctors.isEmpty() && !isInterface) throw new Unsupported(decl, "class without a constructor");
         for (JCMethodDecl m : ctors) {
-            sb.append(emitCtor(cls, m, instanceFields, isRecord, hasSuper, isStdExcSuper));
+            sb.append(emitCtor(cls, m, instanceFields, isRecord, hasSuper, isStdExcSuper, separate && !isInterface));
         }
-        // Methods
+        Set<String> declared = new HashSet<>();
         for (JCMethodDecl m : methods) {
-            // Skip javac-generated synthetic enum values/valueOf
             if (isEnum && (m.mods.flags & Flags.SYNTHETIC) != 0) continue;
-            if (isEnum && m.sym.name.toString().equals("values") && m.params.isEmpty()) continue;
-            if (isEnum && m.sym.name.toString().equals("valueOf") && m.params.size() == 1) continue;
+            if (isEnum && m.sym.name.contentEquals("values") && m.params.isEmpty()) continue;
+            if (isEnum && m.sym.name.contentEquals("valueOf") && m.params.size() == 1 && isString(m.params.get(0).type)) continue;
+            if (isRecord && (m.mods.flags & Flags.GENERATED_MEMBER) != 0) continue;
+            if (m.body == null && (m.mods.flags & Flags.NATIVE) != 0) throw new Unsupported(m, "native method");
+            if (m.body == null) continue;
+            if ((m.mods.flags & Flags.SYNCHRONIZED) != 0 && false) continue;
+            declared.add(m.name + "/" + m.params.size());
             sb.append(emitMethod(cls, m));
+            sb.append(emitAliases(cls, m.sym));
         }
         // The library calls read() and write(int) of a user's stream by their plain names, whatever overload it wants.
         if (inheritsRuntimeStream(cls)) {
@@ -918,143 +923,72 @@ public final class JavaPythonTranslator {
                 if (own.length() > 2) sb.append("    ").append(overloaded).append(" = _Overloads(").append(own).append(")\n");
             }
         }
-        // Record helpers (accessors, equals, hashCode, toString)
-        if (isRecord) {
-            for (JCVariableDecl f : instanceFields) {
-                String fn = safeId(f.name.toString());
-                sb.append("    def ").append(fn).append("(self):\n        return self._rec_").append(fn).append("\n");
-            }
-            sb.append("    def toString(self):\n");
-            StringJoiner sj = new StringJoiner(" + ', ' + ");
-            for (JCVariableDecl f : instanceFields) {
-                String fn = safeId(f.name.toString());
-                sj.add(json(f.name.toString() + "=") + " + _jstr(self._rec_" + fn + ")");
-            }
-            sb.append("        return ").append(json(cls.name.toString() + "[")).append(instanceFields.isEmpty() ? "" : " + " + sj).append(" + ']'\n");
-            sb.append("    def equals(self, other):\n");
-            sb.append("        if not isinstance(other, ").append(name).append("): return False\n");
-            if (instanceFields.isEmpty()) {
-                sb.append("        return True\n");
-            } else {
-                StringJoiner ej = new StringJoiner(" and ");
-                for (JCVariableDecl f : instanceFields) {
-                    String fn = safeId(f.name.toString());
-                    ej.add("_jeq(self._rec_" + fn + ", other._rec_" + fn + ")");
-                }
-                sb.append("        return ").append(ej).append("\n");
-            }
+        if (isRecord) sb.append(emitRecordMembers(cls, instanceFields, declared));
+        if (!isInterface && !isEnum && !(cls.name.isEmpty() && (cls.flags() & Flags.ENUM) != 0)) {
+            for (JCMethodDecl m : ctors) sb.append(emitFactory(cls, m));
         }
-        // Convenience factory method for `new Cls(...)`
-        if (!isEnum && !isInterface) {
-            for (JCMethodDecl m : ctors) {
-                String cn = methodName(m.sym);
-                List<String> ps = new ArrayList<>();
-                for (JCVariableDecl p : m.params) ps.add(safeId(p.name.toString()));
-                String pList = String.join(", ", ps);
-                String factory = "_new" + (cn.equals("_ctor") ? "" : cn.substring("_ctor".length()));
-                sb.append("    @classmethod\n    def ").append(factory).append("(cls").append(ps.isEmpty() ? "" : ", " + pList).append("):\n");
-                sb.append("        _obj = cls.__new__(cls)\n");
-                sb.append("        _obj._init_fields()\n");
-                sb.append("        _obj.").append(cn).append("(").append(pList).append(")\n");
-                sb.append("        return _obj\n");
-            }
-            if (ctors.isEmpty()) {
-                sb.append("    @classmethod\n    def _new(cls):\n");
-                sb.append("        _obj = cls.__new__(cls)\n");
-                sb.append("        _obj._init_fields()\n");
-                sb.append("        _obj._ctor()\n");
-                sb.append("        return _obj\n");
-            }
-        }
-
+        if (sb.toString().endsWith(":\n")) sb.append("    pass\n");
         curClass = prevCls;
         return sb.toString();
     }
 
-    String emitCtor(ClassSymbol cls, JCMethodDecl m, List<JCVariableDecl> instanceFields, boolean isRecord, boolean hasSuper, boolean isStdExcSuper) {
+    String emitCtor(ClassSymbol cls, JCMethodDecl m, List<JCVariableDecl> instanceFields, boolean isRecord, boolean hasSuper, boolean isStdExcSuper, boolean separate) {
         localNames.clear();
         curStatic = false;
         curSelf = "self";
         curRet = syms.voidType;
         StringBuilder sb = new StringBuilder();
-        String cn = methodName(m.sym);
-        List<String> ps = new ArrayList<>();
-        ps.add("self");
-        for (JCVariableDecl p : m.params) {
-            String pn = allocLocal(p.sym);
-            ps.add(pn);
-        }
-        sb.append("    def ").append(cn).append("(").append(String.join(", ", ps)).append("):\n");
-        if (m.body == null || (isRecord && (m.mods.flags & Flags.GENERATEDCONSTR) != 0)) {
-            if (isRecord) {
-                for (JCVariableDecl f : instanceFields) {
-                    String fn = safeId(f.name.toString());
-                    sb.append("        self._rec_").append(fn).append(" = ").append(fn).append("\n");
-                }
-            } else {
-                sb.append("        pass\n");
-            }
-            return sb.toString();
-        }
+        List<String> ps = new ArrayList<>(List.of("self"));
+        for (JCVariableDecl p : m.params) ps.add(allocLocal(p.sym));
+        sb.append("    def ").append(methodName(m.sym)).append("(").append(String.join(", ", ps)).append("):\n");
+        StringBuilder body = new StringBuilder();
         List<JCStatement> stats = m.body.stats;
-        if (!stats.isEmpty() && stats.get(0) instanceof JCExpressionStatement es && es.expr instanceof JCMethodInvocation inv) {
-            if (inv.meth instanceof JCIdent id && id.name.toString().equals("this")) {
-                MethodSymbol target = (MethodSymbol) id.sym;
-                sb.append("        self.").append(methodName(target)).append(emitArgs(inv.args, target)).append("\n");
-                stats = stats.subList(1, stats.size());
-            } else if (inv.meth instanceof JCIdent id && id.name.toString().equals("super")) {
-                MethodSymbol target = (MethodSymbol) id.sym;
-                if (hasSuper) {
-                    sb.append("        super().").append(methodName(target)).append(emitArgs(inv.args, target)).append("\n");
-                } else if (isStdExcSuper) {
-                    sb.append("        super().__init__").append(emitArgs(inv.args, target)).append("\n");
-                }
-                stats = stats.subList(1, stats.size());
+        JCMethodInvocation first = !stats.isEmpty() && stats.get(0) instanceof JCExpressionStatement es && es.expr instanceof JCMethodInvocation inv
+            && (TreeInfo.name(inv.meth).contentEquals("this") || TreeInfo.name(inv.meth).contentEquals("super")) ? inv : null;
+        boolean delegates = false;
+        String call = null;
+        if (first != null) {
+            stats = stats.subList(1, stats.size());
+            MethodSymbol target = (MethodSymbol) TreeInfo.symbol(first.meth);
+            delegates = TreeInfo.name(first.meth).contentEquals("this");
+            if (delegates) call = "self." + methodName(target);
+            else if (hasSuper) call = "super()." + (userClasses.contains(target.enclClass()) ? methodName(target) : "_ctor");
+            else if (isStdExcSuper) call = "super().__init__";
+            if (call != null) {
+                String c = call;
+                body.append(flush("        ", () -> "        " + c + emitArgs(first.args, target, first.varargsElement) + "\n"));
             }
         } else if (hasSuper) {
-            sb.append("        super()._ctor()\n");
+            body.append("        super()._ctor()\n");
         } else if (isStdExcSuper) {
-            sb.append("        super().__init__()\n");
+            body.append("        super().__init__()\n");
         }
-        String body = emitBlockBody(stats, "        ");
-        sb.append(body);
-        return sb.toString();
+        if (separate && !delegates) body.append("        self._init_").append(clsName(cls)).append("()\n");
+        for (JCStatement st : stats) body.append(emitStmt(st, "        ", ""));
+        if (isRecord && (m.mods.flags & (Flags.GENERATEDCONSTR | Flags.COMPACT_RECORD_CONSTRUCTOR)) != 0) {
+            // javac assigns the components itself in these two kinds of constructors, but only when it generates code
+            boolean assigned = body.toString().contains("self._rec_");
+            for (int i = 0; !assigned && i < instanceFields.size(); i++) {
+                body.append("        self.").append(fieldName(instanceFields.get(i).sym)).append(" = ").append(ps.get(i + 1)).append("\n");
+            }
+        }
+        return sb.append(body.length() == 0 ? "        pass\n" : body).toString();
     }
 
     String emitMethod(ClassSymbol cls, JCMethodDecl m) {
         localNames.clear();
-        boolean isStatic = (m.mods.flags & Flags.STATIC) != 0;
-        boolean isAbstract = (m.mods.flags & Flags.ABSTRACT) != 0 || m.body == null;
+        boolean isStatic = m.sym.isStatic();
         curStatic = isStatic;
         curSelf = isStatic ? clsName(cls) : "self";
         curRet = m.sym.getReturnType();
-        StringBuilder sb = new StringBuilder();
-        if (isStatic) sb.append("    @staticmethod\n");
-        String mn = methodName(m.sym);
         List<String> ps = new ArrayList<>();
         if (!isStatic) ps.add("self");
-        int pi = 0;
         for (JCVariableDecl p : m.params) {
             String pn = allocLocal(p.sym);
-            boolean isVarArg = (m.sym.flags() & Flags.VARARGS) != 0 && pi == m.params.size() - 1;
-            ps.add(isVarArg ? "*" + pn : (isIntegral(p.type) ? pn + ": int" : pn));
-            pi++;
+            ps.add(isIntegral(p.type) ? pn + ": int" : pn);
         }
-        sb.append("    def ").append(mn).append("(").append(String.join(", ", ps)).append("):\n");
-        if (isAbstract) {
-            sb.append("        pass\n");
-            return sb.toString();
-        }
-        // Convert varargs tuple to JArray
-        if ((m.sym.flags() & Flags.VARARGS) != 0 && !m.params.isEmpty()) {
-            String last = localNames.get(m.params.get(m.params.size() - 1).sym);
-            sb.append("        if len(").append(last).append(") == 1 and isinstance(").append(last).append("[0], JArray):\n");
-            sb.append("            ").append(last).append(" = ").append(last).append("[0]\n");
-            sb.append("        else:\n");
-            sb.append("            ").append(last).append(" = JArray(").append(last).append(")\n");
-        }
-        sb.append(emitBlockBody(m.body.stats, "        "));
-        return sb.toString();
+        return (isStatic ? "    @staticmethod\n" : "") + "    def " + methodName(m.sym) + "(" + String.join(", ", ps) + "):\n"
+            + emitBlockBody(m.body.stats, "        ");
     }
 
     // ---- statements -----------------------------------------------------------------------
@@ -1066,114 +1000,7 @@ public final class JavaPythonTranslator {
     }
 
     String emitStmt(JCStatement st, String ind, String label) {
-        if (st == null || st instanceof JCSkip) return ind + "pass\n";
-        if (st instanceof JCBlock b) {
-            return emitBlockBody(b.stats, ind);
-        }
-        if (st instanceof JCVariableDecl v) {
-            String vn = allocLocal(v.sym);
-            String init = v.init == null ? defaultVal(v.type) : coerceExpr(v.init, v.type);
-            return ind + vn + " = " + init + "\n";
-        }
-        if (st instanceof JCExpressionStatement es) {
-            return emitExprStmt(es.expr, ind);
-        }
-        if (st instanceof VCReturnMarker) {
-            return ind + "return\n";
-        }
-        if (st instanceof JCReturn r) {
-            if (r.expr == null) return ind + "return\n";
-            return ind + "return " + coerceExpr(r.expr, curRet) + "\n";
-        }
-        if (st instanceof JCIf i) {
-            StringBuilder sb = new StringBuilder();
-            sb.append(ind).append("if ").append(emitExpr(i.cond)).append(":\n");
-            sb.append(emitStmtAsBlock(i.thenpart, ind + "    "));
-            if (i.elsepart != null) {
-                if (i.elsepart instanceof JCIf) {
-                    sb.append(ind).append("el").append(emitStmt(i.elsepart, ind, "").substring(ind.length()));
-                } else {
-                    sb.append(ind).append("else:\n");
-                    sb.append(emitStmtAsBlock(i.elsepart, ind + "    "));
-                }
-            }
-            return sb.toString();
-        }
-        if (st instanceof JCWhileLoop w) {
-            Jumps j = jumps(w, w.body, label, false);
-            return emitLoop(j, "while " + emitExpr(w.cond) + ":\n", w.body, "", ind);
-        }
-        if (st instanceof JCDoWhileLoop d) {
-            Jumps j = jumps(d, d.body, label, true);
-            return emitLoop(j, "while True:\n", d.body, "if not (" + emitExpr(d.cond) + "): break\n", ind);
-        }
-        if (st instanceof JCForLoop f) {
-            StringBuilder sb = new StringBuilder();
-            for (JCStatement init : f.init) sb.append(emitStmt(init, ind, ""));
-            Jumps j = jumps(f, f.body, label, !f.step.isEmpty());
-            String cond = f.cond == null ? "True" : emitExpr(f.cond);
-            StringBuilder step = new StringBuilder();
-            for (JCExpressionStatement x : f.step) step.append(emitExprStmt(x.expr, ""));
-            return sb.append(emitLoop(j, "while " + cond + ":\n", f.body, step.toString(), ind)).toString();
-        }
-        if (st instanceof JCEnhancedForLoop ef) {
-            String vn = allocLocal(ef.var.sym);
-            Jumps j = jumps(ef, ef.body, label, false);
-            return emitLoop(j, "for " + vn + " in " + emitExpr(ef.expr) + ":\n", ef.body, "", ind);
-        }
-        if (st instanceof JCSwitch sw) {
-            Jumps j = jumps(sw, sw, label, false);
-            return catchBreak(j, ind, bi -> emitSwitchStmt(sw, bi));
-        }
-        if (st instanceof JCLabeledStatement ls) {
-            String name = ls.label.toString();
-            if (ls.body instanceof JCSwitch || isLoop(ls.body)) return emitStmt(ls.body, ind, name);
-            return catchBreak(jumps(ls.body, ls.body, name, false), ind, bi -> emitStmt(ls.body, bi, ""));
-        }
-        if (st instanceof JCBreak br) {
-            if (!farJumps.contains(br)) return ind + "break\n";
-            return ind + "raise _Break(" + json(jumpLabels.get(jumpTarget(br.target))) + ")\n";
-        }
-        if (st instanceof JCContinue co) {
-            JCTree target = jumpTarget(co.target);
-            if (!farJumps.contains(co)) return indent(loopSteps.getOrDefault(target, ""), ind) + ind + "continue\n";
-            return ind + "raise _Continue(" + json(jumpLabels.get(target)) + ")\n";
-        }
-        if (st instanceof JCThrow th) {
-            return ind + "raise " + emitExpr(th.expr) + "\n";
-        }
-        if (st instanceof JCAssert a) {
-            String msg = a.detail == null ? "''" : "_jstr(" + emitExpr(a.detail) + ")";
-            return ind + "if not (" + emitExpr(a.cond) + "): raise JAssertionError(" + msg + ")\n";
-        }
-        if (st instanceof JCTry t) {
-            StringBuilder sb = new StringBuilder();
-            List<String> resNames = new ArrayList<>();
-            for (JCTree res : t.resources) {
-                if (res instanceof JCVariableDecl rv) {
-                    String rn = allocLocal(rv.sym);
-                    sb.append(ind).append(rn).append(" = ").append(emitExpr(rv.init)).append("\n");
-                    resNames.add(rn);
-                }
-            }
-            sb.append(ind).append("try:\n");
-            sb.append(emitBlockBody(t.body.stats, ind + "    "));
-            for (JCCatch c : t.catchers) {
-                String cn = allocLocal(c.param.sym);
-                String excTypes = emitCatchType(c.param.type);
-                sb.append(ind).append("except ").append(excTypes).append(" as ").append(cn).append(":\n");
-                sb.append(emitBlockBody(c.body.stats, ind + "    "));
-            }
-            if (t.finalizer != null || !resNames.isEmpty()) {
-                sb.append(ind).append("finally:\n");
-                if (t.finalizer != null) sb.append(emitBlockBody(t.finalizer.stats, ind + "    "));
-                for (int k = resNames.size() - 1; k >= 0; k--) {
-                    sb.append(ind).append("    if ").append(resNames.get(k)).append(" is not None: ").append(resNames.get(k)).append(".close()\n");
-                }
-            }
-            return sb.toString();
-        }
-        throw new Unsupported(st, "unsupported statement: " + st.getClass().getSimpleName());
+        return flush(ind, () -> emitStmt0(st, ind, label));
     }
 
     static final class VCReturnMarker extends JCStatement {
@@ -1248,9 +1075,12 @@ public final class JavaPythonTranslator {
     String emitLoop(Jumps j, String head, JCStatement body, String step, String ind) {
         loopSteps.put(j.target, step);
         loopDepth++;
+        String first = pendingHead;
+        pendingHead = "";
         String loop = catchBreak(j, ind, bi -> {
             StringBuilder sb = new StringBuilder(bi).append(head);
             String in = bi + "    ";
+            sb.append(indent(first, in));
             if (j.farContinue) {
                 sb.append(in).append("try:\n").append(emitStmtAsBlock(body, in + "    "));
                 sb.append(in).append("except _Continue as _c:\n");
@@ -1269,96 +1099,37 @@ public final class JavaPythonTranslator {
         return emitStmt(st, ind, "");
     }
 
-    String emitSwitchStmt(JCSwitch sw, String ind) {
-        String sel = "_sw_" + (++tmpCounter);
-        String st = "_sws_" + tmpCounter;
-        StringBuilder sb = new StringBuilder();
-        sb.append(ind).append(sel).append(" = ").append(emitExpr(sw.selector)).append("\n");
-        // Check if arrow-style rule switch (no fallthrough)
-        if (ruleStyle(sw)) {
-            boolean first = true;
-            JCCase def = null;
-            for (JCCase c : sw.cases) {
-                if (c.labels.isEmpty() || c.labels.get(0) instanceof JCDefaultCaseLabel) { def = c; continue; }
-                String cond = caseLabelCond(sel, c, sw.selector.type);
-                sb.append(ind).append(first ? "if " : "elif ").append(cond).append(":\n");
-                if (c.body instanceof JCStatement bs) sb.append(emitStmtAsBlock(bs, ind + "    "));
-                else if (c.body instanceof JCExpression be) sb.append(ind).append("    ").append(emitExpr(be)).append("\n");
-                else sb.append(emitBlockBody(c.stats, ind + "    "));
-                first = false;
-            }
-            if (def != null) {
-                sb.append(ind).append(first ? "" : "else:\n");
-                String di = first ? ind : ind + "    ";
-                if (def.body instanceof JCStatement bs) sb.append(emitStmtAsBlock(bs, di));
-                else if (def.body instanceof JCExpression be) sb.append(di).append(emitExpr(be)).append("\n");
-                else sb.append(emitBlockBody(def.stats, di));
-            }
-            return sb.toString();
-        }
-        // Statement switch with faithful fall-through state machine
-        sb.append(ind).append(st).append(" = -1\n");
-        int defIdx = -1;
-        for (int i = 0; i < sw.cases.size(); i++) {
-            JCCase c = sw.cases.get(i);
-            if (c.labels.isEmpty() || c.labels.get(0) instanceof JCDefaultCaseLabel) { defIdx = i; continue; }
-            String cond = caseLabelCond(sel, c, sw.selector.type);
-            sb.append(ind).append(st == null ? "" : (i == 0 || (i == 1 && defIdx == 0) ? "if " : "elif ")).append(cond).append(": ").append(st).append(" = ").append(i).append("\n");
-        }
-        if (defIdx >= 0) {
-            sb.append(ind).append("if ").append(st).append(" == -1: ").append(st).append(" = ").append(defIdx).append("\n");
-        }
-        sb.append(ind).append("while ").append(st).append(" != -1:\n");
-        for (int i = 0; i < sw.cases.size(); i++) {
-            JCCase c = sw.cases.get(i);
-            sb.append(ind).append("    if ").append(st).append(" == ").append(i).append(":\n");
-            for (JCStatement s : c.stats) {
-                sb.append(emitStmt(s, ind + "        ", ""));
-            }
-            sb.append(ind).append("        ").append(st).append(" = ").append(i + 1 < sw.cases.size() ? i + 1 : -1).append("\n");
-            sb.append(ind).append("        continue\n");
-        }
-        sb.append(ind).append("    break\n");
-        return sb.toString();
-    }
-
     String caseLabelCond(String sel, JCCase c, Type selType) {
         List<String> parts = new ArrayList<>();
         for (JCCaseLabel lbl : c.labels) {
-            if (lbl instanceof JCExpression cl) {
-                if (selType != null && (selType.tsym.flags() & Flags.ENUM) != 0 && cl instanceof JCIdent id) {
-                    parts.add(sel + " is " + clsName((ClassSymbol) types.erasure(selType).tsym) + "." + safeId(id.name.toString()));
-                } else {
-                    parts.add(sel + " == " + emitExpr(cl));
-                }
+            if (!(lbl instanceof JCExpression cl)) throw new Unsupported(c, "case label " + lbl);
+            if (selType != null && (selType.tsym.flags() & Flags.ENUM) != 0 && cl instanceof JCIdent id) {
+                String type = clsName((ClassSymbol) types.erasure(selType).tsym);
+                if (!userClasses.contains(types.erasure(selType).tsym)) throw new Unsupported(c, "switch on " + selType);
+                parts.add(sel + " is " + type + "." + safeId(id.name.toString()));
+            } else {
+                parts.add(sel + " == " + emitExpr(cl));
             }
         }
         return parts.isEmpty() ? "True" : String.join(" or ", parts);
     }
 
-    String emitCatchType(Type t) {
-        if (t instanceof Type.UnionClassType ut) {
-            StringJoiner j = new StringJoiner(", ", "(", ")");
-            for (Type alt : ut.getAlternativeTypes()) j.add(clsName((ClassSymbol) types.erasure(alt).tsym));
-            return j.toString();
-        }
-        if (t != null && t.tsym instanceof ClassSymbol cs) return clsName(cs);
-        return "JException";
-    }
-
-    String emitExprStmt(JCExpression expr, String ind) {
+    String emitExprStmt(JCExpression e, String ind) {
+        JCExpression expr = TreeInfo.skipParens(e);
         if (expr instanceof JCAssign a) {
-            return ind + emitLValue(a.lhs) + " = " + coerceExpr(a.rhs, a.lhs.type) + "\n";
+            Place p = place(a.lhs, a.rhs);
+            String value = coerceExpr(a.rhs, a.lhs.type);
+            StringBuilder sb = new StringBuilder();
+            for (String s : p.setup) sb.append(ind).append(asStatement(s)).append("\n");
+            return sb.append(ind).append(p.read).append(" = ").append(value).append("\n").toString();
         }
-        if (expr instanceof JCUnary u && (u.getTag() == Tag.PREINC || u.getTag() == Tag.POSTINC || u.getTag() == Tag.PREDEC || u.getTag() == Tag.POSTDEC)) {
-            String target = emitLValue(u.arg);
-            String op = (u.getTag() == Tag.PREINC || u.getTag() == Tag.POSTINC) ? " + 1" : " - 1";
-            return ind + target + " = " + narrow(target + op, u.arg.type) + "\n";
-        }
-        if (expr instanceof JCAssignOp ao) {
-            String target = emitLValue(ao.lhs);
-            String rhs = emitExpr(ao.rhs);
-            return ind + emitCompoundAssign(target, ao.lhs.type, ao.getTag(), rhs, ao.rhs.type) + "\n";
+        boolean step = expr instanceof JCUnary u && u.getTag().isIncOrDecUnaryOp();
+        if (step || expr instanceof JCAssignOp) {
+            JCExpression target = step ? ((JCUnary) expr).arg : ((JCAssignOp) expr).lhs;
+            Place p = place(target, step ? null : ((JCAssignOp) expr).rhs);
+            StringBuilder sb = new StringBuilder();
+            for (String s : p.setup) sb.append(ind).append(asStatement(s)).append("\n");
+            return sb.append(ind).append(p.read).append(" = ").append(updated(expr, p.read)).append("\n").toString();
         }
         return ind + emitExpr(expr) + "\n";
     }
@@ -1400,7 +1171,6 @@ public final class JavaPythonTranslator {
     boolean isIntegral(Type t) { return t != null && (isByte(t) || isShort(t) || isInt(t) || isLong(t) || isChar(t)); }
 
     String narrow(String expr, Type t) {
-        if (t == null) return expr;
         return switch (t.getTag()) {
             case BYTE -> "_i8(" + expr + ")";
             case SHORT -> "_i16(" + expr + ")";
@@ -1408,146 +1178,51 @@ public final class JavaPythonTranslator {
             case LONG -> "_i64(" + expr + ")";
             case CHAR -> "_u16(" + expr + ")";
             case FLOAT -> "_f32(" + expr + ")";
-            case DOUBLE -> "float(" + expr + ")";
             default -> expr;
         };
     }
 
     String coerceExpr(JCExpression expr, Type target) {
-        String s = emitExpr(expr);
-        if (target == null || expr.type == null) return s;
-        if (isCharLike(expr.type) && target.getTag() == TypeTag.CLASS && isString(target)) return "_chr(" + s + ")";
-        if (target.isPrimitive() && !expr.type.isPrimitive()) return narrow(s, target);
-        if (isFloat(target) && !isFloat(expr.type)) return "_f32(" + s + ")";
-        if (isDouble(target) && isIntegral(expr.type)) return "float(" + s + ")";
-        if ((isInt(target) || isLong(target)) && (isFloat(expr.type) || isDouble(expr.type))) {
-            return isInt(target) ? "_f2i(" + s + ")" : "_f2l(" + s + ")";
-        }
-        return s;
+        if (target != null && target.isPrimitive() && expr.type != null && expr.type.constValue() instanceof Number k && !(TreeInfo.skipParens(expr) instanceof JCLiteral)
+                && (isDouble(target) || isFloat(target)) && isIntegral(expr.type)) return emitConstant(k, target);
+        if (target != null && isDouble(target) && expr instanceof JCLiteral lit && isIntegral(lit.type)) return emitConstant((Number) lit.value, target);
+        return coerceCode(emitExpr(expr), expr.type, target);
     }
 
     String emitLValue(JCExpression e) {
-        if (e instanceof JCIdent id) {
-            if (id.sym instanceof VarSymbol vs) {
-                if (vs.owner instanceof ClassSymbol owner) {
-                    if ((vs.flags() & Flags.STATIC) != 0) return clsName(owner) + "." + safeId(vs.name.toString());
-                    boolean inRec = (owner.flags() & Flags.RECORD) != 0;
-                    return curSelf + "." + (inRec ? "_rec_" : "") + safeId(vs.name.toString());
-                }
-                return localNames.getOrDefault(vs, safeId(vs.name.toString()));
-            }
-            return safeId(id.name.toString());
-        }
-        if (e instanceof JCFieldAccess fa) {
-            if (fa.sym instanceof VarSymbol vs && (vs.flags() & Flags.STATIC) != 0) {
-                return clsName(vs.enclClass()) + "." + safeId(vs.name.toString());
-            }
-            return emitExpr(fa.selected) + "." + safeId(fa.name.toString());
-        }
-        if (e instanceof JCArrayAccess aa) {
-            return emitExpr(aa.indexed) + "[" + emitExpr(aa.index) + "]";
-        }
-        return emitExpr(e);
-    }
-
-    String emitCompoundAssign(String target, Type lhsType, Tag tag, String rhs, Type rhsType) {
-        if (tag == Tag.PLUS_ASG && isString(lhsType)) {
-            return target + " = _jstr(" + target + ") + _jstr(" + rhs + ")";
-        }
-        if (tag == Tag.DIV_ASG && isIntegral(lhsType)) {
-            return target + " = " + narrow((isLong(lhsType) ? "_ldiv" : "_idiv") + "(" + target + ", " + rhs + ")", lhsType);
-        }
-        if (tag == Tag.MOD_ASG && isIntegral(lhsType)) {
-            return target + " = " + narrow((isLong(lhsType) ? "_lrem" : "_irem") + "(" + target + ", " + rhs + ")", lhsType);
-        }
-        if (tag == Tag.SL_ASG) return target + " = " + narrow((isLong(lhsType) ? "_lshl" : "_ishl") + "(" + target + ", " + rhs + ")", lhsType);
-        if (tag == Tag.SR_ASG) return target + " = " + narrow((isLong(lhsType) ? "_lshr" : "_ishr") + "(" + target + ", " + rhs + ")", lhsType);
-        if (tag == Tag.USR_ASG) return target + " = " + narrow((isLong(lhsType) ? "_lushr" : "_iushr") + "(" + target + ", " + rhs + ")", lhsType);
-        String op = switch (tag) {
-            case PLUS_ASG -> "+"; case MINUS_ASG -> "-"; case MUL_ASG -> "*";
-            case DIV_ASG -> "/"; case MOD_ASG -> "%"; case BITAND_ASG -> "&";
-            case BITOR_ASG -> "|"; case BITXOR_ASG -> "^";
-            default -> throw new Unsupported(null, "unsupported assign op: " + tag);
-        };
-        if (op.equals("/") && (isFloat(lhsType) || isDouble(lhsType))) {
-            return target + " = " + narrow("_jdiv_f(" + target + ", " + rhs + ")", lhsType);
-        }
-        return target + " = " + narrow("(" + target + " " + op + " " + rhs + ")", lhsType);
+        return place(e, null).read;
     }
 
     String emitExpr(JCExpression e) {
         if (e == null) return "None";
-        if (e instanceof JCParens p) return "(" + emitExpr(p.expr) + ")";
+        if (e instanceof RawExpr raw) return raw.code;
+        if (e instanceof JCParens p) return p.expr instanceof JCIdent || p.expr instanceof JCLiteral ? emitExpr(p.expr) : "(" + emitExpr(p.expr) + ")";
         if (e instanceof JCLiteral lit) return emitLiteral(lit);
         if (e instanceof JCIdent id) return emitIdent(id);
         if (e instanceof JCFieldAccess fa) return emitFieldAccess(fa);
-        if (e instanceof JCArrayAccess aa) return emitExpr(aa.indexed) + "[" + emitExpr(aa.index) + "]";
+        if (e instanceof JCArrayAccess aa) return emitExpr(aa.indexed) + "[" + coerceExpr(aa.index, syms.intType) + "]";
         if (e instanceof JCAssign a) {
-            String rv = coerceExpr(a.rhs, a.lhs.type);
-            if (a.lhs instanceof JCArrayAccess aa) {
-                return "_jset_idx(" + emitExpr(aa.indexed) + ", " + emitExpr(aa.index) + ", " + rv + ")";
-            }
-            if (a.lhs instanceof JCFieldAccess fa) {
-                if (fa.sym instanceof VarSymbol vs && (vs.flags() & Flags.STATIC) != 0) {
-                    return "_jset_attr(" + clsName(vs.enclClass()) + ", " + json(safeId(vs.name.toString())) + ", " + rv + ")";
-                }
-                return "_jset_attr(" + emitExpr(fa.selected) + ", " + json(safeId(fa.name.toString())) + ", " + rv + ")";
-            }
-            if (a.lhs instanceof JCIdent id && id.sym instanceof VarSymbol vs && vs.owner instanceof ClassSymbol owner) {
-                String target = (vs.flags() & Flags.STATIC) != 0 ? clsName(owner) : curSelf;
-                String field = ((vs.flags() & Flags.STATIC) == 0 && (owner.flags() & Flags.RECORD) != 0 ? "_rec_" : "") + safeId(vs.name.toString());
-                return "_jset_attr(" + target + ", " + json(field) + ", " + rv + ")";
-            }
-            String lv = emitLValue(a.lhs);
-            return "(" + lv + " := " + rv + ")";
+            Place p = place(a.lhs, a.rhs);
+            return inSetup(p, p.store(coerceExpr(a.rhs, a.lhs.type)));
         }
         if (e instanceof JCAssignOp ao) {
-            String rhs = emitExpr(ao.rhs);
-            if (ao.lhs instanceof JCArrayAccess aa) {
-                String stmt = emitCompoundAssign("_old", ao.lhs.type, ao.getTag(), rhs, ao.rhs.type);
-                int eq = stmt.indexOf(" = ");
-                return "_jupd_idx(" + emitExpr(aa.indexed) + ", " + emitExpr(aa.index) + ", lambda _old: " + stmt.substring(eq + 3) + ", False)";
-            }
-            if (ao.lhs instanceof JCFieldAccess fa) {
-                String stmt = emitCompoundAssign("_old", ao.lhs.type, ao.getTag(), rhs, ao.rhs.type);
-                int eq = stmt.indexOf(" = ");
-                String obj = (fa.sym instanceof VarSymbol vs && (vs.flags() & Flags.STATIC) != 0) ? clsName(vs.enclClass()) : emitExpr(fa.selected);
-                String field = safeId(fa.name.toString());
-                return "_jupd_attr(" + obj + ", " + json(field) + ", lambda _old: " + stmt.substring(eq + 3) + ", False)";
-            }
-            if (ao.lhs instanceof JCIdent id && id.sym instanceof VarSymbol vs && vs.owner instanceof ClassSymbol owner) {
-                String stmt = emitCompoundAssign("_old", ao.lhs.type, ao.getTag(), rhs, ao.rhs.type);
-                int eq = stmt.indexOf(" = ");
-                String target = (vs.flags() & Flags.STATIC) != 0 ? clsName(owner) : curSelf;
-                String field = ((vs.flags() & Flags.STATIC) == 0 && (owner.flags() & Flags.RECORD) != 0 ? "_rec_" : "") + safeId(vs.name.toString());
-                return "_jupd_attr(" + target + ", " + json(field) + ", lambda _old: " + stmt.substring(eq + 3) + ", False)";
-            }
-            String lv = emitLValue(ao.lhs);
-            String stmt = emitCompoundAssign(lv, ao.lhs.type, ao.getTag(), rhs, ao.rhs.type);
-            int eq = stmt.indexOf(" = ");
-            return "(" + lv + " := " + stmt.substring(eq + 3) + ")";
+            Place p = place(ao.lhs, ao.rhs);
+            return inSetup(p, p.store(updated(ao, p.read)));
         }
         if (e instanceof JCUnary u) return emitUnary(u);
         if (e instanceof JCBinary b) return emitBinary(b);
         if (e instanceof JCConditional c) {
-            return "(" + emitExpr(c.truepart) + " if " + emitExpr(c.cond) + " else " + emitExpr(c.falsepart) + ")";
+            String test = emitCond(c.cond);   // first, as it may bind a name that the rest uses
+            return "(" + coerceExpr(c.truepart, c.type) + " if " + test + " else " + coerceExpr(c.falsepart, c.type) + ")";
         }
-        if (e instanceof JCTypeCast tc) {
-            String inner = emitExpr(tc.expr);
-            Type target = tc.type;
-            if (isInt(target) && (isFloat(tc.expr.type) || isDouble(tc.expr.type))) return "_f2i(" + inner + ")";
-            if (isLong(target) && (isFloat(tc.expr.type) || isDouble(tc.expr.type))) return "_f2l(" + inner + ")";
-            if (target.isPrimitive()) return narrow(inner, target);
-            return inner;
-        }
+        if (e instanceof JCTypeCast tc) return emitCast(tc);
         if (e instanceof JCInstanceOf io) {
+            String v = emitExpr(io.expr);
             if (io.pattern instanceof JCBindingPattern bp) {
-                String target = clsName((ClassSymbol) types.erasure(bp.var.type).tsym);
                 String vn = allocLocal(bp.var.sym);
-                return "(isinstance((" + vn + " := " + emitExpr(io.expr) + "), " + target + "))";
+                return typeTest(e, "(" + vn + " := " + v + ")", bp.var.type);
             }
-            String target = clsName((ClassSymbol) types.erasure(io.pattern.type).tsym);
-            return "isinstance(" + emitExpr(io.expr) + ", " + target + ")";
+            return typeTest(e, v, io.pattern.type);
         }
         if (e instanceof JCMethodInvocation inv) return emitCall(inv);
         if (e instanceof JCNewClass nc) return emitNewClass(nc);
@@ -1562,15 +1237,9 @@ public final class JavaPythonTranslator {
         return switch (lit.typetag) {
             case BOT -> "None";
             case BOOLEAN -> ((Integer) lit.value) != 0 ? "True" : "False";
-            case CHAR -> String.valueOf((int) ((Number) lit.value).intValue());
-            case BYTE, SHORT, INT -> String.valueOf(_toInt(lit.value));
+            case CHAR, BYTE, SHORT, INT -> String.valueOf(_toInt(lit.value));
             case LONG -> String.valueOf(((Number) lit.value).longValue());
-            case FLOAT, DOUBLE -> {
-                double d = ((Number) lit.value).doubleValue();
-                if (Double.isNaN(d)) yield "float('nan')";
-                if (Double.isInfinite(d)) yield d < 0 ? "float('-inf')" : "float('inf')";
-                yield String.valueOf(d);
-            }
+            case FLOAT, DOUBLE -> emitConstant((Number) lit.value, lit.typetag == TypeTag.FLOAT ? syms.floatType : syms.doubleType);
             case CLASS -> json(lit.value.toString());
             default -> String.valueOf(lit.value);
         };
@@ -1581,12 +1250,14 @@ public final class JavaPythonTranslator {
         return 0;
     }
 
-    /** The object an unqualified member of `owner` belongs to: this one, or one that an anonymous class was made in. */
+    /** The object an unqualified member of {@code owner} belongs to: this one, or one that this one was made in. */
     String selfFor(ClassSymbol owner) {
         String self = curSelf;
-        for (ClassSymbol c : anonymous) {
-            if (c.isSubClass(owner, types)) break;
-            self += "._outer";
+        ClassSymbol c = curClass;
+        while (c != null && c != owner && !c.isSubClass(owner, types)) {
+            if (!hasOuter(c)) return self;
+            self += "._outer_" + clsName(c);
+            c = c.owner.enclClass();
         }
         return self;
     }
@@ -1595,62 +1266,68 @@ public final class JavaPythonTranslator {
         String n = id.name.toString();
         if (n.equals("this")) return curSelf;
         if (n.equals("super")) return "super()";
-        if (id.sym instanceof VarSymbol vs) {
-            if (vs.owner instanceof ClassSymbol owner) {
-                if ((vs.flags() & Flags.STATIC) != 0) {
-                    String qn = owner.flatname.toString();
-                    if (qn.equals("java.lang.Integer") && n.equals("MAX_VALUE")) return "JInteger.MAX_VALUE";
-                    if (qn.equals("java.lang.Integer") && n.equals("MIN_VALUE")) return "JInteger.MIN_VALUE";
-                    if (qn.equals("java.lang.Long") && n.equals("MAX_VALUE")) return "JLong.MAX_VALUE";
-                    if (qn.equals("java.lang.Long") && n.equals("MIN_VALUE")) return "JLong.MIN_VALUE";
-                    if (qn.equals("java.lang.Math") && n.equals("PI")) return "JMath.PI";
-                    if (qn.equals("java.lang.Math") && n.equals("E")) return "JMath.E";
-                    return clsName(owner) + "." + safeId(n);
-                }
-                boolean inRec = (owner.flags() & Flags.RECORD) != 0;
-                return selfFor(owner) + "." + (inRec ? "_rec_" : "") + safeId(n);
-            }
-            if (capturedFields.containsKey(vs) && !localNames.containsKey(vs)) return curSelf + "." + capturedFields.get(vs);
-            return localNames.getOrDefault(vs, safeId(n));
+        if (!(id.sym instanceof VarSymbol vs)) return id.sym instanceof ClassSymbol c ? clsName(c) : safeId(n);
+        if (vs.owner instanceof ClassSymbol owner) {
+            if (!vs.isStatic()) return selfFor(owner) + "." + fieldName(vs);
+            return userClasses.contains(owner) ? clsName(owner) + "." + fieldName(vs) : libraryField(owner.flatname.toString(), n);
+        }
+        if (localNames.containsKey(vs)) return localNames.get(vs);
+        if (vs.getConstValue() != null) return constantText(vs.getConstValue(), vs.type);
+        // a variable of the method around this local class, which its object keeps
+        String self = curSelf;
+        for (ClassSymbol c = curClass; c != null; c = c.owner.enclClass()) {
+            if (captures(c).contains(vs)) return self + "._cap_" + n;
+            if (!hasOuter(c)) break;
+            self += "._outer_" + clsName(c);
         }
         return safeId(n);
     }
 
     String emitFieldAccess(JCFieldAccess fa) {
         String n = fa.name.toString();
-        if (n.equals("class") && fa.selected.type != null && fa.selected.type.tsym instanceof ClassSymbol cs) {
-            if (userClasses.contains(cs)) {
-                asksForClassNames = true;
-                return "_JClass(" + clsName(cs) + ")";
-            }
-            return "_jclass(" + json(cs.flatname.toString()) + ")";
+        if (n.equals("class")) {
+            if (fa.selected.type.tsym instanceof ClassSymbol cs && userClasses.contains(cs)) return "_JClass(" + clsName(cs) + ")";
+            return "_jclass(" + json(fa.selected.type.tsym.flatName().toString()) + ")";
         }
-        if (fa.selected.type != null && fa.selected.type.getTag() == TypeTag.ARRAY && n.equals("length")) {
-            return "len(" + emitExpr(fa.selected) + ")";
-        }
-        if (fa.sym instanceof VarSymbol vs && (vs.flags() & Flags.STATIC) != 0) {
-            String owner = vs.enclClass().flatname.toString();
-            String mapped = mapStaticField(owner, n);
-            if (mapped != null) return mapped;
-            if (userClasses.contains(vs.enclClass())) {
-                return clsName(vs.enclClass()) + "." + safeId(n);
-            }
-            String adapted = matchAdapter(List.of(owner + "#" + n, owner + "." + n), List.of());
-            if (adapted != null) return adapted;
-            traps.put(owner + "#" + n, "unmapped static field");
-            return "_trap(" + json(owner + "#" + n) + ")";
-        }
-        return emitExpr(fa.selected) + "." + safeId(n);
+        if (n.equals("this")) return selfFor((ClassSymbol) fa.selected.type.tsym);
+        if (n.equals("length") && fa.selected.type != null && fa.selected.type.getTag() == TypeTag.ARRAY) return "len(" + emitExpr(fa.selected) + ")";
+        if (!(fa.sym instanceof VarSymbol vs)) return fa.sym instanceof ClassSymbol c ? clsName(c) : emitExpr(fa.selected) + "." + safeId(n);
+        if (!vs.isStatic()) return emitOwner(fa) + "." + fieldName(vs);
+        ClassSymbol owner = vs.enclClass();
+        return userClasses.contains(owner) ? clsName(owner) + "." + fieldName(vs) : libraryField(owner.flatname.toString(), n);
     }
 
     String mapStaticField(String owner, String n) {
         return switch (owner + "#" + n) {
+            case "java.lang.System#in" -> "JSystem.in_";
             case "java.lang.System#out" -> "JSystem.out";
             case "java.lang.System#err" -> "JSystem.err";
             case "java.lang.Math#PI" -> "JMath.PI";
             case "java.lang.Math#E" -> "JMath.E";
             case "java.lang.Integer#MAX_VALUE" -> "JInteger.MAX_VALUE";
             case "java.lang.Integer#MIN_VALUE" -> "JInteger.MIN_VALUE";
+            case "java.lang.Integer#SIZE", "java.lang.Float#SIZE" -> "32";
+            case "java.lang.Long#SIZE", "java.lang.Double#SIZE" -> "64";
+            case "java.lang.Byte#SIZE" -> "8";
+            case "java.lang.Short#SIZE", "java.lang.Character#SIZE" -> "16";
+            case "java.lang.Boolean#TRUE" -> "True";
+            case "java.lang.Boolean#FALSE" -> "False";
+            case "java.lang.Float#MAX_VALUE" -> "3.4028234663852886E38";
+            case "java.lang.Float#MIN_VALUE" -> "1.401298464324817E-45";
+            case "java.lang.Float#NaN" -> "JDouble.NaN";
+            case "java.lang.Float#POSITIVE_INFINITY" -> "JDouble.POSITIVE_INFINITY";
+            case "java.lang.Float#NEGATIVE_INFINITY" -> "JDouble.NEGATIVE_INFINITY";
+            case "java.lang.Double#MIN_NORMAL" -> "2.2250738585072014E-308";
+            case "java.lang.String#CASE_INSENSITIVE_ORDER" -> "JComparator(_jstr_cmp_ic)";
+            case "java.util.Locale#ROOT", "java.util.Locale#US", "java.util.Locale#ENGLISH" -> "None";
+            case "java.util.regex.Pattern#CASE_INSENSITIVE" -> "2";
+            case "java.util.regex.Pattern#MULTILINE" -> "8";
+            case "java.util.regex.Pattern#DOTALL" -> "32";
+            case "java.math.BigDecimal#ZERO" -> "JBigDecimal.ZERO";
+            case "java.math.BigDecimal#ONE" -> "JBigDecimal.ONE";
+            case "java.math.BigDecimal#TEN" -> "JBigDecimal.TEN";
+            case "java.math.RoundingMode#UNNECESSARY" -> "JRoundingMode.UNNECESSARY";
+            case "java.math.BigInteger#TWO" -> "JBigInteger.TWO";
             case "java.lang.Integer#BYTES" -> "4";
             case "java.lang.Long#MAX_VALUE" -> "JLong.MAX_VALUE";
             case "java.lang.Long#MIN_VALUE" -> "JLong.MIN_VALUE";
@@ -1694,89 +1371,61 @@ public final class JavaPythonTranslator {
     }
 
     String emitUnary(JCUnary u) {
-        String a = emitExpr(u.arg);
+        Type prim = types.unboxedTypeOrType(u.arg.type);
         return switch (u.getTag()) {
-            case POS -> "(" + a + ")";
-            case NEG -> narrow("-(" + a + ")", u.type);
-            case COMPL -> narrow("~(" + a + ")", u.type);
-            case NOT -> "(not (" + a + "))";
+            case POS -> "(" + coerceExpr(u.arg, u.type) + ")";
+            case NEG -> {
+                String a = "-(" + coerceExpr(u.arg, u.type) + ")";
+                if (TreeInfo.skipParens(u.arg) instanceof JCLiteral k && ((Number) k.value).doubleValue() != 0x80000000L) yield "(-" + emitExpr(k) + ")";
+                yield isIntegral(u.type) ? narrow(a, u.type) : "(" + a + ")";
+            }
+            case COMPL -> "(~" + coerceExpr(u.arg, u.type) + ")";
+            case NOT -> "(not " + emitCond(u.arg) + ")";
             case PREINC, PREDEC, POSTINC, POSTDEC -> {
-                String delta = (u.getTag() == Tag.PREINC || u.getTag() == Tag.POSTINC) ? " + 1" : " - 1";
-                boolean post = (u.getTag() == Tag.POSTINC || u.getTag() == Tag.POSTDEC);
-                if (u.arg instanceof JCArrayAccess aa) {
-                    yield "_jupd_idx(" + emitExpr(aa.indexed) + ", " + emitExpr(aa.index) + ", lambda _o: " + narrow("_o" + delta, u.arg.type) + ", " + (post ? "True" : "False") + ")";
-                }
-                if (u.arg instanceof JCFieldAccess fa) {
-                    String obj = (fa.sym instanceof VarSymbol vs && (vs.flags() & Flags.STATIC) != 0) ? clsName(vs.enclClass()) : emitExpr(fa.selected);
-                    yield "_jupd_attr(" + obj + ", " + json(safeId(fa.name.toString())) + ", lambda _o: " + narrow("_o" + delta, u.arg.type) + ", " + (post ? "True" : "False") + ")";
-                }
-                if (u.arg instanceof JCIdent id && id.sym instanceof VarSymbol vs && vs.owner instanceof ClassSymbol owner) {
-                    String target = (vs.flags() & Flags.STATIC) != 0 ? clsName(owner) : curSelf;
-                    String field = ((vs.flags() & Flags.STATIC) == 0 && (owner.flags() & Flags.RECORD) != 0 ? "_rec_" : "") + safeId(vs.name.toString());
-                    yield "_jupd_attr(" + target + ", " + json(field) + ", lambda _o: " + narrow("_o" + delta, u.arg.type) + ", " + (post ? "True" : "False") + ")";
-                }
-                String lv = emitLValue(u.arg);
-                yield post
-                    ? "[_o := " + lv + ", " + lv + " := " + narrow("_o" + delta, u.arg.type) + "][0]"
-                    : "(" + lv + " := " + narrow(lv + delta, u.arg.type) + ")";
+                Place p = place(u.arg, null);
+                if (u.getTag() == Tag.PREINC || u.getTag() == Tag.PREDEC) yield inSetup(p, p.store(updated(u, p.read)));
+                String old = "_o" + (++tmpCounter);
+                yield inSetup(p, "[" + old + " := " + p.read + ", " + p.store(updated(u, old)) + "][0]");
             }
             default -> throw new Unsupported(u, "unsupported unary: " + u.getTag());
         };
     }
 
     String emitBinary(JCBinary b) {
-        String l = emitExpr(b.lhs), r = emitExpr(b.rhs);
         Tag tag = b.getTag();
-        if (tag == Tag.PLUS && isString(b.type)) {
-            String ls = isCharLike(b.lhs.type) ? "_chr(" + l + ")" : "_jstr(" + l + ")";
-            String rs = isCharLike(b.rhs.type) ? "_chr(" + r + ")" : "_jstr(" + r + ")";
-            return "(" + ls + " + " + rs + ")";
-        }
-        if (tag == Tag.DIV) {
-            if (isIntegral(b.type)) return (isLong(b.type) ? "_ldiv" : "_idiv") + "(" + l + ", " + r + ")";
-            return narrow("_jdiv_f(" + l + ", " + r + ")", b.type);
-        }
-        if (tag == Tag.MOD) {
-            if (isIntegral(b.type)) return (isLong(b.type) ? "_lrem" : "_irem") + "(" + l + ", " + r + ")";
-            return narrow("_jrem_f(" + l + ", " + r + ")", b.type);
-        }
-        if (tag == Tag.SL) return (isLong(b.type) ? "_lshl" : "_ishl") + "(" + l + ", " + r + ")";
-        if (tag == Tag.SR) return (isLong(b.type) ? "_lshr" : "_ishr") + "(" + l + ", " + r + ")";
-        if (tag == Tag.USR) return (isLong(b.type) ? "_lushr" : "_iushr") + "(" + l + ", " + r + ")";
+        if (tag == Tag.PLUS && isString(b.type)) return "(" + emitText(b.lhs) + " + " + emitText(b.rhs) + ")";
+        if (tag == Tag.AND || tag == Tag.OR) return "(" + emitCond(b.lhs) + (tag == Tag.AND ? " and " : " or ") + emitCond(b.rhs) + ")";
+        Type lt = b.lhs.type, rt = b.rhs.type;
         if (tag == Tag.EQ || tag == Tag.NE) {
-            boolean refCmp = !b.lhs.type.isPrimitive() && !b.rhs.type.isPrimitive() && !isString(b.lhs.type) && !isString(b.rhs.type);
-            if (refCmp) return "(" + l + (tag == Tag.EQ ? " is " : " is not ") + r + ")";
-            return "(" + l + (tag == Tag.EQ ? " == " : " != ") + r + ")";
+            if (!lt.isPrimitive() && !rt.isPrimitive()) {
+                String l = emitExpr(b.lhs), r = emitExpr(b.rhs);
+                if (lt.getTag() == TypeTag.BOT || rt.getTag() == TypeTag.BOT || hasIdentity(lt) || hasIdentity(rt)) {
+                    return "(" + l + (tag == Tag.EQ ? " is " : " is not ") + r + ")";
+                }
+                return (tag == Tag.EQ ? "" : "(not ") + "_same(" + l + ", " + r + ")" + (tag == Tag.EQ ? "" : ")");
+            }
         }
-        String op = switch (tag) {
-            case PLUS -> "+"; case MINUS -> "-"; case MUL -> "*";
-            case LT -> "<"; case LE -> "<="; case GT -> ">"; case GE -> ">=";
-            case BITAND -> "&"; case BITOR -> "|"; case BITXOR -> "^";
-            case AND -> "and"; case OR -> "or";
-            default -> throw new Unsupported(b, "unsupported binary op: " + tag);
+        Type lp = types.unboxedTypeOrType(lt), rp = types.unboxedTypeOrType(rt);
+        if (!lp.isPrimitive()) lp = rp;   // Object compared with a primitive
+        if (!rp.isPrimitive()) rp = lp;
+        String l = coerceExpr(b.lhs, lp), r = coerceExpr(b.rhs, rp);
+        String cmp = switch (tag) {
+            case EQ -> "=="; case NE -> "!="; case LT -> "<"; case LE -> "<="; case GT -> ">"; case GE -> ">=";
+            default -> null;
         };
-        if (tag == Tag.AND || tag == Tag.OR) return "(" + l + " " + op + " " + r + ")";
-        if (tag == Tag.LT || tag == Tag.LE || tag == Tag.GT || tag == Tag.GE) return "(" + l + " " + op + " " + r + ")";
-        if ((tag == Tag.BITAND || tag == Tag.BITOR || tag == Tag.BITXOR) && b.type.getTag() == TypeTag.BOOLEAN) {
-            return "(bool(" + l + ") " + op + " bool(" + r + "))";
+        if (cmp != null) {
+            boolean floating = isFloat(lp) || isDouble(lp) || isFloat(rp) || isDouble(rp);
+            if (floating && isLong(lp)) l = "float(" + l + ")";
+            if (floating && isLong(rp)) r = "float(" + r + ")";
+            return "(" + l + " " + cmp + " " + r + ")";
         }
-        return narrow("(" + l + " " + op + " " + r + ")", b.type);
+        return arith(tag, l, lp, r, rp, b.type);
     }
 
     // ---- calls & JDK mappings -------------------------------------------------------------
 
-    String emitArgs(List<JCExpression> args, MethodSymbol m) {
-        StringJoiner j = new StringJoiner(", ", "(", ")");
-        List<VarSymbol> ps = m == null ? List.of() : m.getParameters();
-        for (int i = 0; i < args.size(); i++) {
-            Type pt = i < ps.size() ? ps.get(i).type : null;
-            j.add(pt != null && (m.flags() & Flags.VARARGS) != 0 && i >= ps.size() - 1 ? emitExpr(args.get(i)) : coerceExpr(args.get(i), pt));
-        }
-        return j.toString();
-    }
-
-    String emitCtorCallArgs(List<JCExpression> args, MethodSymbol m) {
-        return emitArgs(args, m);
+    String emitArgs(List<JCExpression> args, MethodSymbol m, Type varargs) {
+        return "(" + String.join(", ", argList(args, m, varargs)) + ")";
     }
 
     String emitCall(JCMethodInvocation inv) {
@@ -1784,552 +1433,324 @@ public final class JavaPythonTranslator {
         if (!(sym instanceof MethodSymbol ms)) {
             throw new Unsupported(inv, "unresolved call: " + inv.meth);
         }
+        JCExpression recv = inv.meth instanceof JCFieldAccess fa ? fa.selected : null;
+        return emitCall(inv, ms, recv, inv.args, inv.varargsElement);
+    }
+
+    String emitCall(JCTree at, MethodSymbol ms, JCExpression recv, List<JCExpression> args, Type varargs) {
         ClassSymbol owner = ms.enclClass();
         String ownerName = owner == null ? "" : owner.flatname.toString();
         String mn = ms.name.toString();
-        List<JCExpression> args = inv.args;
-
-        // Receiver expression (null for unqualified static calls)
-        JCExpression recv = inv.meth instanceof JCFieldAccess fa ? fa.selected : null;
-        if (recv != null && recv.toString().equals("super") && !userClasses.contains(owner)) {
-            // super call on mapped runtime class
-        }
-
-        // User-defined class calls
+        boolean viaSuper = recv != null && TreeInfo.name(recv) != null && TreeInfo.name(recv).contentEquals("super");
         if (owner != null && userClasses.contains(owner)) {
-            String targetName = methodName(ms);
-            String a = emitArgs(args, ms);
-            if ((ms.flags() & Flags.STATIC) != 0) {
-                return clsName(owner) + "." + targetName + a;
-            }
-            if (recv == null) {
-                return selfFor(owner) + "." + targetName + a;
-            }
-            if (recv instanceof JCIdent id && id.name.toString().equals("super")) {
-                return "super()." + targetName + a;
-            }
-            return emitExpr(recv) + "." + targetName + a;
+            String a = emitArgs(args, ms, varargs), target = methodName(ms);
+            if (ms.isStatic()) return clsName(owner) + "." + target + a;
+            if (recv == null) return selfFor(owner) + "." + target + a;
+            if (viaSuper && recv instanceof JCIdent) return superRef() + "." + target + a;
+            if (viaSuper) return clsName(owner) + "." + target + "(" + curSelf + (args.isEmpty() ? "" : ", " + a.substring(1, a.length() - 1)) + ")";
+            return emitExpr(recv) + "." + target + a;
         }
 
-        // Mapped JDK calls
-        String mapped = mapJdkCall(ownerName, mn, ms, recv, args);
+        // An inherited library method, called without a receiver or on super.
+        if ((recv == null || viaSuper) && !ms.isStatic()) {
+            String self = viaSuper ? superRef() : selfFor(owner);
+            String raw = safeId(mn), a = "(" + String.join(", ", argList(args, ms, varargs)) + ")";
+            if (viaSuper && (mn.equals("clone") || mn.equals("finalize"))) throw new Unsupported(at, "super." + mn + "()");
+            if (inheritsRuntimeStream(curClass) || viaSuper) {
+                if ((mn.equals("add") || mn.equals("remove")) && args.size() == 1 && ownerName.startsWith("java.util.") && COLLECTIONS.contains(ownerName)) {
+                    raw = mn.equals("add") ? "add_val" : isInt(ms.getParameters().get(0).type) ? "remove_at" : "remove_val";
+                }
+                return self + "." + raw + a;
+            }
+            recv = new RawExpr(self, curClass.type);
+        }
+
+        String mapped = mapJdkCall(ownerName, mn, ms, recv, args, varargs);
         if (mapped != null) return mapped;
 
         List<String> ea = new ArrayList<>();
         for (JCExpression a : args) ea.add(emitExpr(a));
         String trapKey = ownerName + "#" + mn + "(" + args.size() + ")";
-        List<String> adapterKeys = new ArrayList<>(List.of(
-            trapKey,
-            ownerName + "#" + mn,
-            ownerName + "." + mn,
-            mn
-        ));
         if (!ms.isStatic() && recv != null) {
-            String r = emitExpr(recv);
-            List<String> recvArgs = new ArrayList<>(ea.size() + 1);
-            recvArgs.add(r);
+            List<String> recvArgs = new ArrayList<>(List.of(emitExpr(recv)));
             recvArgs.addAll(ea);
             String adaptedWithRecv = matchAdapter(List.of(trapKey, ownerName + "#" + mn, ownerName + "." + mn), recvArgs);
             if (adaptedWithRecv != null) return adaptedWithRecv;
         }
-        String adapted = matchAdapter(adapterKeys, ea);
+        String adapted = matchAdapter(List.of(trapKey, ownerName + "#" + mn, ownerName + "." + mn, mn), ea);
         if (adapted != null) return adapted;
-
         traps.put(trapKey, "unmapped JDK method");
         return "_trap(" + json(trapKey) + ")";
     }
 
-    String mapJdkCall(String owner, String mn, MethodSymbol ms, JCExpression recv, List<JCExpression> args) {
+    String mapJdkCall(String owner, String mn, MethodSymbol ms, JCExpression recv, List<JCExpression> args, Type varargs) {
+        boolean isStatic = ms.isStatic(), spread = (ms.flags() & Flags.VARARGS) != 0;
+        List<VarSymbol> params = ms.getParameters();
         List<String> ea = new ArrayList<>();
-        for (JCExpression a : args) ea.add(emitExpr(a));
-        String r = recv == null ? null : emitExpr(recv);
+        for (int i = 0; i < args.size(); i++) {
+            boolean variable = spread && i >= params.size() - 1;
+            if (variable && varargs != null) ea.add(coerceExpr(args.get(i), varargs));
+            else ea.add((variable ? "*" : "") + coerceExpr(args.get(i), params.get(i).type));
+        }
+        // A locale changes nothing that the runtime supports: it formats as Locale.ROOT does.
+        if (!args.isEmpty() && args.get(0).type.tsym != null && args.get(0).type.tsym.flatName().contentEquals("java.util.Locale")
+            && (owner.equals("java.lang.String") || owner.equals("java.io.PrintStream"))) {
+            ea.remove(0);
+        }
+        Type a0 = args.isEmpty() ? null : args.get(0).type;
+        String r = recv == null || isStatic ? null : emitExpr(recv);
 
-        // PrintStream (System.out / System.err)
-        if (owner.equals("java.io.PrintStream") && (mn.equals("println") || mn.equals("print") || mn.equals("printf"))) {
-            if (mn.equals("println") && args.size() == 1 && isCharLike(args.get(0).type)) {
-                return r + ".println(_chr(" + ea.get(0) + "))";
+        if (owner.equals("java.io.PrintStream")) {
+            if (mn.equals("println") && args.isEmpty()) return r + ".println()";
+            if (mn.equals("println") || mn.equals("print")) {
+                boolean chars = params.get(0).type.getTag() == TypeTag.ARRAY;
+                return r + "." + mn + "(" + (chars ? "_jstr_from_chars(" + ea.get(0) + ")" : emitText(args.get(0))) + ")";
             }
-            if (mn.equals("print") && args.size() == 1 && isCharLike(args.get(0).type)) {
-                return r + ".print(_chr(" + ea.get(0) + "))";
-            }
-            return r + "." + mn + "(" + String.join(", ", ea) + ")";
+            if (mn.equals("printf") || mn.equals("format")) return call(r + ".printf", ea);
+            return Set.of("flush", "write").contains(mn) ? call(r + "." + mn, ea) : null;
         }
-        // System
         if (owner.equals("java.lang.System")) {
-            if (mn.equals("arraycopy") || mn.equals("identityHashCode") || mn.equals("currentTimeMillis") || mn.equals("nanoTime") || mn.equals("exit")) {
-                return "JSystem." + mn + "(" + String.join(", ", ea) + ")";
+            if (mn.equals("lineSeparator")) return "'\\n'";
+            return words("arraycopy identityHashCode currentTimeMillis nanoTime exit").contains(mn) ? call("JSystem." + mn, ea) : null;
+        }
+        if (owner.equals("java.lang.Thread") && mn.equals("sleep")) return call("JSystem.sleep", ea);
+        if (owner.equals("java.lang.String") || owner.equals("java.lang.CharSequence") && r != null && !words("length charAt").contains(mn)) {
+            String s = mapStringCall(mn, recv, r, ea, args, params, owner);
+            if (s != null) return s;
+        }
+        if (Set.of("java.lang.StringBuilder", "java.lang.StringBuffer", "java.lang.AbstractStringBuilder").contains(owner)) {
+            if (mn.equals("append") || mn.equals("insert")) {
+                int k = args.size() == 1 ? 0 : mn.equals("insert") ? 1 : 0;
+                if (params.get(k).type.getTag() == TypeTag.ARRAY) ea.set(k, "_jstr_from_chars(" + ea.get(k) + ")");
+                else ea.set(k, emitText(args.get(k)));
+                return call(r + "." + mn, ea);
+            }
+            if (words("appendCodePoint deleteCharAt delete replace reverse setLength setCharAt charAt length substring indexOf lastIndexOf toString isEmpty compareTo capacity chars").contains(mn)) {
+                return call(r + "." + mn, ea);
+            }
+        }
+        if (owner.equals("java.lang.Math") || owner.equals("java.lang.StrictMath")) {
+            Type p = params.isEmpty() ? null : params.get(0).type, ret = ms.getReturnType();
+            String x = isLong(ret) ? "l" : "i";
+            switch (mn) {
+                case "abs": return isIntegral(ret) ? "JMath.abs_" + x + "(" + ea.get(0) + ")" : "abs(" + ea.get(0) + ")";
+                case "round": return isFloat(p) ? "JMath.round_f(" + ea.get(0) + ")" : "JMath.round(" + ea.get(0) + ")";
+                case "min": case "max": return isIntegral(ret) ? call(mn, ea) : call("JMath." + mn, ea);
+                case "floorMod": return call("JMath.floorMod", ea);
+                case "floorDiv": return narrow(call("JMath.floorDiv", ea), ret);
+                case "addExact": return "JMath.exact_" + x + "(" + ea.get(0) + " + " + ea.get(1) + ")";
+                case "subtractExact": return "JMath.exact_" + x + "(" + ea.get(0) + " - " + ea.get(1) + ")";
+                case "multiplyExact": return "JMath.exact_" + x + "(" + ea.get(0) + " * " + ea.get(1) + ")";
+                case "incrementExact": return "JMath.exact_" + x + "(" + ea.get(0) + " + 1)";
+                case "decrementExact": return "JMath.exact_" + x + "(" + ea.get(0) + " - 1)";
+                case "negateExact": return "JMath.exact_" + x + "(-" + ea.get(0) + ")";
+                case "toIntExact": return "JMath.exact_i(" + ea.get(0) + ")";
+                case "signum": return call("JMath.signum", ea);
+                default:
+                    return words("floor ceil rint sqrt cbrt hypot pow sin cos tan asin acos atan atan2 sinh cosh tanh exp log log10 toRadians toDegrees random").contains(mn)
+                        ? call("JMath." + mn, ea) : null;
+            }
+        }
+        if (owner.equals("java.lang.CharSequence")) return (mn.equals("length") ? "_jcs_len(" : "_jcs_char_at(") + r + (ea.isEmpty() ? "" : ", " + ea.get(0)) + ")";
+        String boxed = mapBoxCall(owner, mn, ms, recv, r, ea, args);
+        if (boxed != null) return boxed;
+        if (owner.equals("java.lang.Comparable") && r != null) return "_jcmp(" + r + ", " + ea.get(0) + ")";
+        if (owner.equals("java.lang.Class") && words("getSimpleName getName getClassLoader hashCode").contains(mn) && r != null) return r + "." + mn + "()";
+        if (owner.equals("java.lang.ClassLoader") && mn.equals("getResourceAsStream") && r != null) return call(r + "." + mn, ea);
+
+        if (owner.equals("java.util.Arrays")) {
+            if (mn.equals("asList")) return varargs != null || args.isEmpty() ? call("JArrays.asList", ea) : "JArrays.asList(" + ea.get(0).substring(1) + ")";
+            if (mn.equals("fill") && ea.size() == 4 || mn.equals("sort") || words("fill copyOf copyOfRange equals deepHashCode deepEquals toString deepToString hashCode binarySearch stream setAll").contains(mn)) {
+                return call("JArrays." + mn, ea);
             }
             return null;
         }
-        // String
-        if (owner.equals("java.lang.String")) {
-            return switch (mn) {
-                case "length" -> "_jstr_len(" + r + ")";
-                case "charAt" -> "_jstr_char_at(" + r + ", " + ea.get(0) + ")";
-                case "substring" -> "_jstr_substring(" + r + ", " + String.join(", ", ea) + ")";
-                case "indexOf" -> "_jstr_index_of(" + r + ", " + String.join(", ", ea) + ")";
-                case "lastIndexOf" -> "_jstr_last_index_of(" + r + ", " + String.join(", ", ea) + ")";
-                case "contains" -> "(str(" + ea.get(0) + ") in " + r + ")";
-                case "startsWith" -> (ea.size() == 1 ? r + ".startswith(" + ea.get(0) + ")" : r + ".startswith(" + ea.get(0) + ", " + ea.get(1) + ")");
-                case "endsWith" -> r + ".endswith(" + ea.get(0) + ")";
-                case "equals" -> "(" + r + " == " + ea.get(0) + ")";
-                case "equalsIgnoreCase" -> "(" + r + ".lower() == str(" + ea.get(0) + ").lower())";
-                case "compareTo" -> "_jstr_cmp(" + r + ", " + ea.get(0) + ")";
-                case "compareToIgnoreCase" -> "_jstr_cmp_ic(" + r + ", " + ea.get(0) + ")";
-                case "trim" -> "_jstr_trim(" + r + ")";
-                case "strip" -> "_jstr_strip(" + r + ")";
-                case "stripLeading" -> "_jstr_strip_leading(" + r + ")";
-                case "stripTrailing" -> "_jstr_strip_trailing(" + r + ")";
-                case "codePointCount" -> "_jstr_code_point_count(" + r + ", " + ea.get(0) + ", " + ea.get(1) + ")";
-                case "regionMatches" -> "_jstr_region_matches(" + r + ", " + String.join(", ", ea) + ")";
-                case "toUpperCase" -> r + ".upper()";
-                case "toLowerCase" -> r + ".lower()";
-                case "replace" -> "_jstr_replace(" + r + ", " + ea.get(0) + ", " + ea.get(1) + ")";
-                case "replaceAll" -> "JPattern.compile(" + ea.get(0) + ").matcher(" + r + ").replaceAll(" + ea.get(1) + ")";
-                case "replaceFirst" -> "JPattern.compile(" + ea.get(0) + ").matcher(" + r + ").replaceFirst(" + ea.get(1) + ")";
-                case "split" -> "_jstr_split(" + r + ", " + String.join(", ", ea) + ")";
-                case "toCharArray" -> "JArray([ord(_c) for _c in " + r + "], 'char')";
-                case "getBytes" -> "_jstr_get_bytes(" + r + (ea.isEmpty() ? "" : ", " + ea.get(0)) + ")";
-                case "isEmpty" -> "(len(" + r + ") == 0)";
-                case "isBlank" -> "_jstr_is_blank(" + r + ")";
-                case "repeat" -> "(" + r + " * _i32(" + ea.get(0) + "))";
-                case "valueOf" -> (args.size() == 1 && isCharLike(args.get(0).type) ? "_chr(" + ea.get(0) + ")" : (args.size() == 1 && args.get(0).type.getTag() == TypeTag.ARRAY ? "_jstr_from_chars(" + ea.get(0) + ")" : "_jstr(" + ea.get(0) + ")"));
-                case "format" -> "_jstr_format(" + String.join(", ", ea) + ")";
-                case "join" -> ea.get(0) + ".join(_jstr(_x) for _x in " + (ea.size() == 2 ? ea.get(1) : "[" + String.join(", ", ea.subList(1, ea.size())) + "]") + ")";
-                default -> null;
-            };
+        if (owner.equals("java.util.Collections") && words("sort reverse shuffle rotate fill min max frequency nCopies addAll disjoint binarySearch reverseOrder emptyList emptyMap emptySet singletonList singleton singletonMap unmodifiableList unmodifiableCollection unmodifiableMap unmodifiableSet swap").contains(mn)) {
+            return call("JCollections." + mn, ea);
         }
-        // StringBuilder / StringBuffer (and javac-attributed superclass AbstractStringBuilder)
-        if (owner.equals("java.lang.StringBuilder") || owner.equals("java.lang.StringBuffer")
-                || owner.equals("java.lang.AbstractStringBuilder")) {
-            if (mn.equals("append") && args.size() == 1 && isCharLike(args.get(0).type)) {
-                return r + ".append(_chr(" + ea.get(0) + "))";
-            }
-            if (Set.of("append", "appendCodePoint", "insert", "deleteCharAt", "delete", "replace", "reverse",
-                    "setLength", "setCharAt", "charAt", "length", "substring", "indexOf", "toString").contains(mn)) {
-                return r + "." + mn + "(" + String.join(", ", ea) + ")";
-            }
-            return null;
-        }
-        // Math
-        if (owner.equals("java.lang.Math")) {
-            if (mn.equals("abs")) {
-                if (isInt(args.get(0).type)) return "JMath.abs_i(" + ea.get(0) + ")";
-                if (isLong(args.get(0).type)) return "JMath.abs_l(" + ea.get(0) + ")";
-                return "JMath.abs(" + ea.get(0) + ")";
-            }
-            if (mn.equals("round")) {
-                return isFloat(args.get(0).type) ? "JMath.round_f(" + ea.get(0) + ")" : "JMath.round(" + ea.get(0) + ")";
-            }
-            if (mn.equals("addExact") && isInt(args.get(0).type)) return "JMath.addExact_i(" + String.join(", ", ea) + ")";
-            if (mn.equals("subtractExact") && isInt(args.get(0).type)) return "JMath.subtractExact_i(" + String.join(", ", ea) + ")";
-            if (mn.equals("multiplyExact") && isInt(args.get(0).type)) return "JMath.multiplyExact_i(" + String.join(", ", ea) + ")";
-            if (Set.of("min", "max", "floor", "ceil", "rint", "sqrt", "pow", "sin", "cos", "tan", "exp", "log", "log10", "floorDiv", "floorMod").contains(mn)) {
-                return "JMath." + mn + "(" + String.join(", ", ea) + ")";
-            }
-            return null;
-        }
-        // Character
-        if (owner.equals("java.lang.Character")) {
-            if (Set.of("isDigit", "isLetter", "isLetterOrDigit", "isWhitespace", "isUpperCase", "isLowerCase",
-                    "toUpperCase", "toLowerCase", "digit", "forDigit").contains(mn)) {
-                return "JCharacter." + mn + "(" + String.join(", ", ea) + ")";
-            }
-            return null;
-        }
-        // CharSequence / Comparable / Class
-        if (owner.equals("java.lang.CharSequence")) {
-            if (mn.equals("length")) return "_jcs_len(" + r + ")";
-            if (mn.equals("charAt")) return "_jcs_char_at(" + r + ", " + ea.get(0) + ")";
-            return null;
-        }
-        if (owner.equals("java.lang.Comparable") && mn.equals("compareTo") && args.size() == 1 && r != null) {
-            return "_jcmp(" + r + ", " + ea.get(0) + ")";
-        }
-        if (owner.equals("java.lang.Class") && (mn.equals("getSimpleName") || mn.equals("getName") || mn.equals("getClassLoader")) && args.isEmpty() && r != null) {
-            return r + "." + mn + "()";
-        }
-        if (owner.equals("java.lang.ClassLoader") && mn.equals("getResourceAsStream") && args.size() == 1 && r != null) {
-            return r + ".getResourceAsStream(" + ea.get(0) + ")";
-        }
-        // Integer / Long / Double / Float / Short / Byte / Boolean
-        if (owner.equals("java.lang.Integer")) {
-            return switch (mn) {
-                case "valueOf", "intValue" -> (r != null ? r : "_i32(" + ea.get(0) + ")");
-                case "parseInt", "toString", "toUnsignedString", "toHexString", "toBinaryString", "bitCount",
-                     "numberOfLeadingZeros", "numberOfTrailingZeros", "highestOneBit",
-                     "rotateLeft", "rotateRight", "reverseBytes", "compare", "compareUnsigned" -> "JInteger." + mn + "(" + String.join(", ", ea) + ")";
-                default -> null;
-            };
-        }
-        if (owner.equals("java.lang.Long")) {
-            return switch (mn) {
-                case "valueOf", "longValue" -> (r != null ? r : "_i64(" + ea.get(0) + ")");
-                case "parseLong", "toString", "toHexString", "toBinaryString", "bitCount",
-                     "numberOfLeadingZeros", "reverseBytes", "rotateLeft", "rotateRight", "compare" -> "JLong." + mn + "(" + String.join(", ", ea) + ")";
-                default -> null;
-            };
-        }
-        if (owner.equals("java.lang.Double")) {
-            return switch (mn) {
-                case "valueOf", "doubleValue" -> (r != null ? r : "float(" + ea.get(0) + ")");
-                case "parseDouble", "isNaN", "isInfinite", "compare", "toString" -> "JDouble." + mn + "(" + String.join(", ", ea) + ")";
-                default -> null;
-            };
-        }
-        if (owner.equals("java.lang.Float")) {
-            if (mn.equals("valueOf")) return "_f32(" + ea.get(0) + ")";
-            if (mn.equals("floatValue")) return r;
-            if (mn.equals("parseFloat")) return "_f32(float(" + ea.get(0) + "))";
-        }
-        if (owner.equals("java.lang.Byte")) {
-            if (mn.equals("valueOf")) return "_i8(" + ea.get(0) + ")";
-            if (mn.equals("byteValue")) return r;
-            if (mn.equals("toUnsignedInt")) return "(" + ea.get(0) + " & 0xFF)";
-        }
-        if (owner.equals("java.lang.Short")) {
-            if (mn.equals("valueOf")) return "_i16(" + ea.get(0) + ")";
-            if (mn.equals("shortValue")) return r;
-        }
-        if (owner.equals("java.lang.Boolean")) {
-            if (mn.equals("valueOf")) return (args.size() == 1 && isString(args.get(0).type) ? "(" + ea.get(0) + ".lower() == 'true')" : "bool(" + ea.get(0) + ")");
-            if (mn.equals("booleanValue")) return r;
-            if (mn.equals("parseBoolean")) return "(" + ea.get(0) + ".lower() == 'true')";
-            if (mn.equals("toString")) return "('true' if " + ea.get(0) + " else 'false')";
-        }
-        // Arrays / Collections / Objects
-        if (owner.equals("java.util.Arrays") && Set.of("sort", "fill", "copyOf", "copyOfRange", "equals", "toString", "asList", "binarySearch").contains(mn)) {
-            return "JArrays." + mn + "(" + String.join(", ", ea) + ")";
-        }
-        if (owner.equals("java.util.Collections") && Set.of("sort", "reverse", "min", "max", "emptyList", "emptyMap", "emptySet", "singletonList", "unmodifiableList", "swap").contains(mn)) {
-            return "JCollections." + mn + "(" + String.join(", ", ea) + ")";
-        }
-        if (owner.equals("java.util.Objects") && Set.of("equals", "hashCode", "hash", "requireNonNull", "toString", "isNull", "nonNull").contains(mn)) {
-            return "JObjects." + mn + "(" + String.join(", ", ea) + ")";
+        if (owner.equals("java.util.EnumSet") && isStatic) return call("JEnumSet." + mn, ea);
+        if (owner.equals("java.util.Objects") && words("equals hashCode hash requireNonNull requireNonNullElse toString isNull nonNull compare checkIndex").contains(mn)) {
+            if (mn.equals("requireNonNull") && args.size() == 2 && !isString(params.get(1).type)) return "JObjects.requireNonNullBy(" + ea.get(0) + ", " + ea.get(1) + ")";
+            return call("JObjects." + mn, ea);
         }
         // The one abstract method of a library functional interface: the object may be a plain function.
-        if (r != null && (ms.flags() & Flags.ABSTRACT) != 0 && (owner.startsWith("java.util.function.")
-                || Set.of("java.lang.Runnable", "java.util.concurrent.Callable", "java.util.Comparator").contains(owner))) {
+        boolean functional = owner.startsWith("java.util.function.") || Set.of("java.lang.Runnable", "java.util.concurrent.Callable", "java.util.Comparator").contains(owner);
+        if (r != null && functional && (ms.flags() & Flags.ABSTRACT) != 0 && (ms.flags() & Flags.DEFAULT) == 0 && !mn.equals("equals")) {
+            ea.add(0, json(mn));
             ea.add(0, r);
-            ea.add(1, json(mn));
-            return "_invoke(" + String.join(", ", ea) + ")";
+            return call("_invoke", ea);
         }
-        // Comparator
         if (owner.equals("java.util.Comparator")) {
-            if (Set.of("comparingInt", "comparingLong", "comparing", "naturalOrder", "reverseOrder").contains(mn)) {
-                return "JComparator." + mn + "(" + String.join(", ", ea) + ")";
-            }
-            if (Set.of("thenComparingInt", "thenComparingLong", "thenComparing", "reversed", "compare").contains(mn)) {
-                return r + "." + mn + "(" + String.join(", ", ea) + ")";
-            }
+            if (isStatic) return words("comparingInt comparingLong comparingDouble comparing naturalOrder reverseOrder nullsFirst nullsLast").contains(mn) ? call("JComparator." + mn, ea) : null;
+            if (words("thenComparingInt thenComparingLong thenComparingDouble thenComparing reversed").contains(mn)) return call("JComparator(" + r + ")." + mn, ea);
         }
-        // List / ArrayList / LinkedList / ArrayDeque / Stack / Queue / Deque / Collection
-        if (Set.of("java.util.List", "java.util.ArrayList", "java.util.LinkedList", "java.util.ArrayDeque",
-                "java.util.Stack", "java.util.Queue", "java.util.Deque", "java.util.Collection").contains(owner)) {
-            if (mn.equals("of") && owner.equals("java.util.List")) return "JList([" + String.join(", ", ea) + "])";
+        if (functional) {
+            if (isStatic) return words("identity not isEqual minBy maxBy").contains(mn) ? call("JFunctions." + mn, ea) : null;
+            if (mn.equals("andThen") && ms.getReturnType().tsym.name.toString().endsWith("Consumer")) mn = "both";
+            ea.add(0, r);
+            return words("andThen both compose and or negate").contains(mn) ? call("JFunctions." + safeId(mn), ea) : null;
+        }
+        if (owner.equals("java.lang.Iterable")) {
+            if (mn.equals("forEach")) return "_for_each(" + r + ", " + ea.get(0) + ")";
+            if (mn.equals("iterator")) return r + ".iterator()";
+        }
+        if (Set.of("java.util.Iterator", "java.util.ListIterator").contains(owner)) {
+            return words("hasNext next remove hasPrevious previous nextIndex previousIndex set add").contains(mn) ? call(r + "." + mn, ea) : null;
+        }
+        if (COLLECTIONS.contains(owner)) {
+            if (isStatic) {
+                if (mn.equals("copyOf")) ea.set(0, "*" + ea.get(0));
+                if (mn.equals("of") || mn.equals("copyOf")) {
+                    String items = "[" + String.join(", ", ea) + "]";
+                    return owner.equals("java.util.List") ? "_list_of(" + items + ")" : owner.equals("java.util.Set") ? (mn.equals("of") ? "_set_of(" : "JImmutableSet(") + items + ")" : null;
+                }
+                return null;
+            }
             if (mn.equals("add") && args.size() == 1) return r + ".add_val(" + ea.get(0) + ")";
-            if (mn.equals("add") && args.size() == 2) return r + ".add_at(" + ea.get(0) + ", " + ea.get(1) + ")";
-            if (mn.equals("remove") && args.size() == 1) {
-                return isInt(args.get(0).type) ? r + ".remove_at(" + ea.get(0) + ")" : r + ".remove_val(" + ea.get(0) + ")";
+            if (mn.equals("add")) return call(r + ".add_at", ea);
+            if (mn.equals("addElement")) return call(r + ".add_val", ea);
+            if (mn.equals("elementAt")) return call(r + ".get", ea);
+            if (mn.equals("remove") && args.isEmpty()) return r + ".removeFirst()";
+            if (mn.equals("remove")) return r + (isInt(params.get(0).type) ? ".remove_at(" : ".remove_val(") + ea.get(0) + ")";
+            if (mn.equals("removeFirstOccurrence")) return call(r + ".remove_val", ea);
+            if (mn.equals("parallelStream")) return r + ".stream()";
+            if (COLLECTION_METHODS.contains(mn)) return call(r + "." + mn, ea);
+        }
+        if (MAPS.contains(owner)) {
+            if (isStatic) {
+                if (mn.equals("of")) return call("_map_of", ea);
+                if (mn.equals("copyOf")) return "JImmutableMap({_k: " + "_m.get(_k) for _m in [" + ea.get(0) + "] for _k in _m._keys()})";
+                if (mn.equals("entry")) return call("JFixedEntry", ea);
+                if (mn.equals("ofEntries")) return "JImmutableMap({_e.getKey(): _e.getValue() for _e in [" + String.join(", ", ea) + "]})";
+                return null;
             }
-            if (Set.of("addAll", "get", "set", "size", "isEmpty", "contains", "indexOf", "lastIndexOf",
-                    "toArray", "sort", "subList", "toString", "equals", "push", "pop", "peek",
-                    "offer", "poll", "removeFirst", "removeLast", "addFirst", "addLast",
-                    "peekFirst", "peekLast", "clear").contains(mn)) {
-                return r + "." + mn + "(" + String.join(", ", ea) + ")";
+            if (MAP_METHODS.contains(mn)) return call(r + "." + mn, ea);
+        }
+        if (Set.of("java.util.Map$Entry", "java.util.AbstractMap$SimpleEntry").contains(owner)) {
+            if (isStatic) return call("JMapEntry." + mn, ea);
+            if (words("getKey getValue setValue").contains(mn)) return call(r + "." + mn, ea);
+        }
+        if (owner.matches("java\\.util\\.Optional(Int|Long|Double)?")) {
+            String cls = "J" + owner.substring("java.util.".length());
+            if (isStatic) return call(cls + (mn.equals("empty") || cls.equals("JOptional") ? (mn.equals("empty") ? "" : "." + mn) : ""), ea);
+            if (words("isPresent isEmpty get getAsInt getAsLong getAsDouble orElse orElseGet orElseThrow map flatMap filter ifPresent ifPresentOrElse or stream").contains(mn)) return call(r + "." + safeId(mn), ea);
+        }
+        if (owner.equals("java.util.regex.Pattern") && words("compile matcher split quote matches pattern").contains(mn)) return call((isStatic ? "JPattern." : r + ".") + mn, ea);
+        if ((owner.equals("java.util.regex.Matcher") || owner.equals("java.util.regex.MatchResult"))
+            && words("matches find lookingAt group groupCount start end replaceAll replaceFirst reset appendReplacement appendTail quoteReplacement").contains(mn)) {
+            return call((isStatic ? "JMatcher." : r + ".") + mn, ea);
+        }
+        if (owner.matches("java\\.util\\.stream\\.(Base|Int|Long|Double)?Stream")) {
+            String cls = "J" + owner.substring(owner.lastIndexOf('.') + 1);
+            if (isStatic) {
+                if (cls.equals("JStream") && mn.equals("of") && !spread) return "JStream((" + ea.get(0) + ",))";
+                if (mn.equals("of") && varargs == null && spread) ea.set(0, ea.get(0).substring(1));
+                return words("of range rangeClosed iterate generate concat empty").contains(mn) ? call(cls + "." + mn, ea) : null;
             }
-        }
-        // Map / HashMap / LinkedHashMap / TreeMap
-        if (Set.of("java.util.Map", "java.util.HashMap", "java.util.LinkedHashMap", "java.util.TreeMap").contains(owner)) {
-            if (mn.equals("of") && owner.equals("java.util.Map")) {
-                StringJoiner j = new StringJoiner(", ", "JMap({", "})");
-                for (int i = 0; i + 1 < ea.size(); i += 2) j.add(ea.get(i) + ": " + ea.get(i + 1));
-                return j.toString();
-            }
-            if (Set.of("put", "putIfAbsent", "putAll", "get", "getOrDefault", "containsKey", "containsValue",
-                    "remove", "clear", "size", "isEmpty", "keySet", "values", "entrySet",
-                    "computeIfAbsent", "merge", "toString").contains(mn)) {
-                return r + "." + mn + "(" + String.join(", ", ea) + ")";
-            }
-        }
-        if ((owner.equals("java.util.Map.Entry") || owner.equals("java.util.Map$Entry"))
-                && Set.of("getKey", "getValue", "setValue", "toString").contains(mn)) {
-            return r + "." + mn + "(" + String.join(", ", ea) + ")";
-        }
-        // Set / HashSet / LinkedHashSet / TreeSet
-        if (Set.of("java.util.Set", "java.util.HashSet", "java.util.LinkedHashSet", "java.util.TreeSet").contains(owner)) {
-            if (mn.equals("of") && owner.equals("java.util.Set")) return "JSet([" + String.join(", ", ea) + "])";
-            if (Set.of("add", "contains", "remove", "clear", "size", "isEmpty", "toString").contains(mn)) {
-                return r + "." + mn + "(" + String.join(", ", ea) + ")";
-            }
-        }
-        // Optional
-        if (owner.equals("java.util.Optional")) {
-            if (ms.isStatic() && Set.of("of", "ofNullable", "empty").contains(mn)) return "JOptional." + mn + "(" + String.join(", ", ea) + ")";
-            if (Set.of("isPresent", "isEmpty", "get", "orElse", "orElseGet", "map").contains(mn)) return r + "." + mn + "(" + String.join(", ", ea) + ")";
-        }
-        // Pattern / Matcher
-        if (owner.equals("java.util.regex.Pattern") && Set.of("compile", "matcher", "split").contains(mn)) {
-            return (ms.isStatic() ? "JPattern." : r + ".") + mn + "(" + String.join(", ", ea) + ")";
-        }
-        if (owner.equals("java.util.regex.Matcher") && Set.of("matches", "find", "group", "start", "end", "replaceAll", "replaceFirst").contains(mn)) {
-            return r + "." + mn + "(" + String.join(", ", ea) + ")";
-        }
-        // ByteArrayOutputStream / InputStream / FilterInputStream / OutputStream / FilterOutputStream
-        if (owner.equals("java.io.ByteArrayOutputStream") && Set.of("write", "toByteArray", "toString", "size", "reset", "flush", "close").contains(mn)) {
-            return r + "." + mn + "(" + String.join(", ", ea) + ")";
-        }
-        if (owner.equals("java.io.ByteArrayInputStream") && Set.of("read", "available", "skip", "mark", "reset", "markSupported", "close").contains(mn)) {
-            return r + "." + mn + "(" + String.join(", ", ea) + ")";
-        }
-        if ((owner.equals("java.io.InputStream") || owner.equals("java.io.FilterInputStream"))
-                && Set.of("read", "readAllBytes", "readNBytes", "available", "skip", "mark", "reset", "markSupported", "close").contains(mn) && r != null) {
-            return r + "." + mn + "(" + String.join(", ", ea) + ")";
-        }
-        if ((owner.equals("java.io.OutputStream") || owner.equals("java.io.FilterOutputStream"))
-                && Set.of("write", "flush", "close").contains(mn) && r != null) {
-            return r + "." + mn + "(" + String.join(", ", ea) + ")";
-        }
-        if (owner.equals("java.io.Closeable") && mn.equals("close") && args.isEmpty() && r != null) {
-            return r + ".close()";
-        }
-        if (owner.equals("java.io.Flushable") && mn.equals("flush") && args.isEmpty() && r != null) {
-            return r + ".flush()";
-        }
-        // BigInteger
-        if (owner.equals("java.math.BigInteger")) {
-            if (mn.equals("valueOf")) return "JBigInteger.valueOf(" + ea.get(0) + ")";
-            if (Set.of("add", "subtract", "multiply", "divide", "remainder", "mod", "pow", "negate", "abs",
-                    "bitLength", "toByteArray", "intValue", "longValue", "compareTo", "equals", "toString").contains(mn)) {
-                return r + "." + mn + "(" + String.join(", ", ea) + ")";
+            if (mn.equals("parallel") || mn.equals("unordered")) return r;
+            if (words("filter map mapToObj mapToInt mapToLong mapToDouble flatMap peek distinct sorted limit skip takeWhile dropWhile boxed iterator forEach forEachOrdered count anyMatch allMatch noneMatch findFirst findAny reduce min max toArray toList collect sum average asDoubleStream asLongStream summaryStatistics sequential").contains(mn)) {
+                return call(r + "." + mn, ea);
             }
         }
-        // Streams & Collectors
-        if (mn.equals("stream") && r != null && Set.of("java.util.List", "java.util.ArrayList", "java.util.LinkedList", "java.util.Set", "java.util.HashSet", "java.util.LinkedHashSet", "java.util.TreeSet", "java.util.Collection").contains(owner)) {
-            return r + ".stream()";
+        if (owner.endsWith("SummaryStatistics") && words("getCount getSum getMin getMax getAverage").contains(mn)) return r + "." + mn + "()";
+        if (owner.equals("java.util.stream.Collectors") && words("toList toUnmodifiableList toSet toCollection toMap joining counting summingInt summingLong summingDouble averagingInt averagingLong averagingDouble minBy maxBy mapping filtering reducing collectingAndThen groupingBy partitioningBy").contains(mn)) {
+            return call("JCollectors." + mn, ea);
         }
-        if (owner.equals("java.util.Arrays") && mn.equals("stream")) {
-            return "JStream.of(" + ea.get(0) + ")";
+        if ((owner.equals("java.util.Random") || owner.equals("java.util.random.RandomGenerator")) && words("nextInt nextLong nextDouble nextFloat nextBoolean nextGaussian setSeed").contains(mn)) return call(r + "." + mn, ea);
+        if (owner.equals("java.util.BitSet") && words("set clear flip get cardinality length isEmpty nextSetBit nextClearBit previousSetBit and or xor andNot intersects stream clone").contains(mn)) {
+            return call(r + "." + (mn.equals("and") || mn.equals("or") ? mn + "_" : mn), ea);
         }
-        if (owner.equals("java.util.stream.Stream") || owner.equals("java.util.stream.IntStream")) {
-            if (ms.isStatic() && mn.equals("of")) return "JStream.of(" + String.join(", ", ea) + ")";
-            if (ms.isStatic() && Set.of("range", "rangeClosed").contains(mn)) return "JIntStream." + mn + "(" + String.join(", ", ea) + ")";
-            if (Set.of("filter", "map", "mapToInt", "flatMap", "distinct", "sorted", "limit", "skip",
-                    "forEach", "count", "anyMatch", "allMatch", "noneMatch", "findFirst",
-                    "reduce", "toList", "collect", "sum", "min", "max", "boxed").contains(mn)) {
-                return r + "." + mn + "(" + String.join(", ", ea) + ")";
-            }
+        if (owner.equals("java.util.StringJoiner") && words("add length setEmptyValue").contains(mn)) return call(r + "." + mn, ea);
+        if (owner.startsWith("java.util.concurrent.atomic.Atomic") && words("get set incrementAndGet getAndIncrement decrementAndGet getAndDecrement addAndGet getAndAdd getAndSet compareAndSet updateAndGet getAndUpdate accumulateAndGet intValue longValue").contains(mn)) {
+            return call(r + "." + mn, ea);
         }
-        if (owner.equals("java.util.stream.Collectors") && Set.of("toList", "toSet", "joining", "counting", "summingInt", "groupingBy").contains(mn)) {
-            return "JCollectors." + mn + "(" + String.join(", ", ea) + ")";
-        }
-        // ByteBuffer / Buffer / Charset
-        if (owner.equals("java.nio.ByteBuffer") || owner.equals("java.nio.Buffer")) {
-            if (owner.equals("java.nio.ByteBuffer") && ms.isStatic() && Set.of("allocate", "wrap").contains(mn)) return "JByteBuffer." + mn + "(" + String.join(", ", ea) + ")";
-            if (mn.equals("put")) {
-                return (args.get(0).type.getTag() == TypeTag.ARRAY ? r + ".put_bytes(" : r + ".put_byte(") + String.join(", ", ea) + ")";
-            }
-            if (mn.equals("get")) return r + ".get_byte(" + String.join(", ", ea) + ")";
-            if (Set.of("order", "position", "limit", "remaining", "hasRemaining", "flip", "rewind", "clear",
-                    "array", "hasArray", "putShort", "getShort", "putInt", "getInt", "putLong", "getLong",
-                    "putFloat", "getFloat", "putDouble", "getDouble").contains(mn)) {
-                return r + "." + mn + "(" + String.join(", ", ea) + ")";
-            }
-        }
-        if (owner.equals("java.nio.charset.Charset")) {
-            if (ms.isStatic() && Set.of("defaultCharset", "forName").contains(mn)) {
-                return "JCharset." + mn + "(" + String.join(", ", ea) + ")";
-            }
-            if (mn.equals("name") && args.isEmpty() && r != null) {
-                return "_jstr(" + r + ")";
-            }
-        }
-        // MessageDigest, Base64, CRC32, Adler32
-        if (owner.equals("java.security.MessageDigest")) {
-            if (ms.isStatic() && mn.equals("getInstance")) return "JMessageDigest.getInstance(" + ea.get(0) + ")";
-            if (Set.of("update", "digest", "reset").contains(mn)) return r + "." + mn + "(" + String.join(", ", ea) + ")";
-        }
-        if (owner.equals("java.util.Base64") && Set.of("getEncoder", "getUrlEncoder", "getDecoder", "getUrlDecoder").contains(mn)) {
-            return "JBase64." + mn + "()";
-        }
-        if ((owner.equals("java.util.Base64.Encoder") || owner.equals("java.util.Base64$Encoder")) && Set.of("withoutPadding", "encode", "encodeToString").contains(mn)) {
-            return r + "." + mn + "(" + String.join(", ", ea) + ")";
-        }
-        if ((owner.equals("java.util.Base64.Decoder") || owner.equals("java.util.Base64$Decoder")) && mn.equals("decode")) {
-            return r + ".decode(" + ea.get(0) + ")";
-        }
-        if ((owner.equals("java.util.zip.CRC32") || owner.equals("java.util.zip.Adler32") || owner.equals("java.util.zip.Checksum")) && Set.of("update", "getValue", "reset").contains(mn)) {
-            return r + "." + mn + "(" + String.join(", ", ea) + ")";
-        }
-        // java.time
-        if (owner.equals("java.time.LocalDate")) {
-            if (ms.isStatic() && Set.of("of", "parse").contains(mn)) return "JLocalDate." + mn + "(" + String.join(", ", ea) + ")";
-            if (Set.of("plusDays", "minusDays", "getYear", "getMonthValue", "getDayOfMonth", "isBefore", "isAfter", "toString").contains(mn)) {
-                return r + "." + mn + "(" + String.join(", ", ea) + ")";
-            }
-        }
-        if (owner.equals("java.time.Instant")) {
-            if (ms.isStatic() && Set.of("ofEpochMilli", "ofEpochSecond").contains(mn)) return "JInstant." + mn + "(" + String.join(", ", ea) + ")";
-            if (Set.of("toEpochMilli", "getEpochSecond", "plusSeconds", "plusMillis", "toString").contains(mn)) {
-                return r + "." + mn + "(" + String.join(", ", ea) + ")";
-            }
-        }
-        if (owner.equals("java.time.Duration")) {
-            if (ms.isStatic() && Set.of("ofSeconds", "ofMillis", "ofMinutes", "ofHours", "between").contains(mn)) return "JDuration." + mn + "(" + String.join(", ", ea) + ")";
-            if (Set.of("toMillis", "getSeconds", "plus", "minus").contains(mn)) return r + "." + mn + "(" + String.join(", ", ea) + ")";
-        }
-        // BigDecimal
-        if (owner.equals("java.math.BigDecimal")) {
-            if (ms.isStatic() && mn.equals("valueOf")) return "JBigDecimal.valueOf(" + ea.get(0) + ")";
-            if (Set.of("add", "subtract", "multiply", "divide", "setScale", "compareTo", "toPlainString", "doubleValue", "intValue", "toString").contains(mn)) {
-                return r + "." + mn + "(" + String.join(", ", ea) + ")";
-            }
-        }
-        // DataOutputStream / DataInputStream
-        if (owner.equals("java.io.DataOutputStream") && Set.of("writeByte", "writeShort", "writeInt", "writeLong", "writeFloat", "writeDouble", "writeUTF", "flush", "close").contains(mn)) {
-            return r + "." + mn + "(" + String.join(", ", ea) + ")";
-        }
-        if (owner.equals("java.io.DataInputStream") && Set.of("readByte", "readUnsignedByte", "readShort", "readUnsignedShort", "readInt", "readLong", "readFloat", "readDouble", "readUTF", "close").contains(mn)) {
-            return r + "." + mn + "(" + String.join(", ", ea) + ")";
-        }
-        // Enum / Object / Throwable common methods
-        if (mn.equals("name") && r != null && recv.type != null && (recv.type.tsym.flags() & Flags.ENUM) != 0) return r + ".name()";
-        if (mn.equals("ordinal") && r != null && recv.type != null && (recv.type.tsym.flags() & Flags.ENUM) != 0) return r + ".ordinal()";
-        if (mn.equals("getMessage") || mn.equals("getLocalizedMessage") || mn.equals("getCause") || mn.equals("printStackTrace")) {
-            return r + "." + mn + "(" + String.join(", ", ea) + ")";
-        }
-        if (mn.equals("toString") && args.isEmpty() && r != null) return "_jstr(" + r + ")";
-        if (mn.equals("equals") && args.size() == 1 && r != null) return "_jeq(" + r + ", " + ea.get(0) + ")";
-        if (mn.equals("hashCode") && args.isEmpty() && r != null) return "_jhash(" + r + ")";
-        if (mn.equals("clone") && args.isEmpty() && recv != null && recv.type.getTag() == TypeTag.ARRAY) return r + ".clone()";
-        if (owner.equals("java.lang.Object") && mn.equals("getClass") && r != null) {
-            asksForClassNames = true;
-            return r + ".getClass()";
-        }
+        String io = mapIoCall(owner, mn, ms, r, ea, args);
+        if (io != null) return io;
+
+        if (r == null) return null;
+        if (mn.equals("name") && args.isEmpty() && owner.equals("java.lang.Enum")) return r + ".name()";
+        if (mn.equals("ordinal") && args.isEmpty() && owner.equals("java.lang.Enum")) return r + ".ordinal()";
+        if (mn.equals("getDeclaringClass") && owner.equals("java.lang.Enum")) return r + ".getDeclaringClass()";
+        if (mn.equals("compareTo") && args.size() == 1) return "_jcmp(" + r + ", " + ea.get(0) + ")";
+        if (STD_EXCEPTIONS.contains(owner) && words("getMessage getLocalizedMessage getCause printStackTrace initCause addSuppressed getSuppressed getStackTrace fillInStackTrace").contains(mn)) return call(r + "." + mn, ea);
+        if (mn.equals("toString") && args.isEmpty()) return "_jstr(" + sure(recv, r) + ")";
+        if (mn.equals("equals") && args.size() == 1) return "_jeq(" + sure(recv, r) + ", " + ea.get(0) + ")";
+        if (mn.equals("hashCode") && args.isEmpty()) return "_jhash(" + sure(recv, r) + ")";
+        if (mn.equals("clone") && args.isEmpty() && (recv.type.getTag() == TypeTag.ARRAY || COLLECTIONS.contains(owner) || MAPS.contains(owner))) return r + ".clone()";
+        if (owner.equals("java.lang.Object") && mn.equals("getClass")) return "_get_class(" + r + ")";
+        if (owner.matches("java\\.(lang\\.AutoCloseable|io\\.Closeable)") && mn.equals("close")) return r + ".close()";
+        if (owner.equals("java.io.Flushable") && mn.equals("flush")) return r + ".flush()";
         return null;
     }
 
     String emitNewClass(JCNewClass nc) {
-        if (nc.type == null || !(nc.type.tsym instanceof ClassSymbol cs)) {
-            throw new Unsupported(nc, "unresolved constructor");
-        }
-        if (nc.def != null) {
-            // Anonymous class: emit as deferred class and instantiate it
-            int id = anonCounters.merge(curClass, 1, Integer::sum);
-            String name = clsName(curClass) + "_Anon" + id;
-            ClassSymbol base = (ClassSymbol) types.erasure(nc.clazz.type).tsym;
-            String baseName = userClasses.contains(base) ? clsName(base) : "JObject";
-            StringBuilder sb = new StringBuilder("class ").append(name).append("(").append(baseName).append("):\n");
-            boolean wrote = false;
-            if (!nc.args.isEmpty()) throw new Unsupported(nc, "anonymous class with constructor arguments");
-            // The new object keeps the locals it uses, and the object that made it.
-            Map<VarSymbol, String> fields = new HashMap<>(capturedFields);
-            StringBuilder made = new StringBuilder("_anon(").append(name).append("(), ").append(curStatic ? "None" : curSelf);
-            for (var c : capturedLocals(nc.def).entrySet()) {
-                made.append(", _cap_").append(c.getValue()).append("=").append(c.getValue());
-                fields.put(c.getKey(), "_cap_" + c.getValue());
-            }
-            for (var c : capturedFields.entrySet()) made.append(", ").append(c.getValue()).append("=").append(curSelf).append(".").append(c.getValue());
-            made.append(")");
-            Map<VarSymbol, String> prevFields = capturedFields, prevLocals = new HashMap<>(localNames);
-            String prevSelf = curSelf;
-            boolean prevStatic = curStatic;
-            Type prevRet = curRet;
-            int prevDepth = loopDepth;
-            capturedFields = fields;
-            loopDepth = 0;
-            ClassSymbol prev = curClass;
-            curClass = nc.def.sym != null ? nc.def.sym : curClass;
-            anonymous.push(curClass);
-            for (JCTree def : nc.def.defs) {
-                if (!(def instanceof JCMethodDecl)) throw new Unsupported(def, "anonymous class member that is not a method");
-                if (def instanceof JCMethodDecl m && !m.sym.isConstructor()) {
-                    sb.append(emitMethod(curClass, m));
-                    wrote = true;
-                }
-            }
-            anonymous.pop();
-            curClass = prev;
-            capturedFields = prevFields;
-            localNames.clear();
-            localNames.putAll(prevLocals);
-            curSelf = prevSelf;
-            curStatic = prevStatic;
-            curRet = prevRet;
-            loopDepth = prevDepth;
-            if (!wrote) sb.append("    pass\n");
-            deferredClasses.add(sb.toString());
-            return made.toString();
-        }
-        String qn = cs.flatname.toString();
+        if (nc.type == null || !(nc.type.tsym instanceof ClassSymbol declared)) throw new Unsupported(nc, "unresolved constructor");
+        ClassSymbol cs = nc.def != null ? nc.def.sym : declared;
         MethodSymbol ctor = nc.constructor instanceof MethodSymbol ms ? ms : null;
-        String args = emitArgs(nc.args, ctor);
-        if (userClasses.contains(cs)) {
-            String cn = methodName(ctor);
-            String factory = "_new" + (cn.equals("_ctor") ? "" : cn.substring("_ctor".length()));
-            return clsName(cs) + "." + factory + args;
-        }
-        return switch (qn) {
-            case "java.lang.String" -> {
-                if (nc.args.isEmpty()) yield "''";
-                if (nc.args.get(0).type.getTag() == TypeTag.ARRAY) {
-                    Type elem = ((Type.ArrayType) nc.args.get(0).type).elemtype;
-                    yield elem.getTag() == TypeTag.BYTE ? "_jstr_from_bytes" + args : "_jstr_from_chars" + args;
-                }
-                yield "str" + args;
-            }
-            case "java.lang.StringBuilder", "java.lang.StringBuffer" -> "JStringBuilder" + args;
-            case "java.util.ArrayList", "java.util.LinkedList", "java.util.Stack" -> "JList" + args;
-            case "java.util.ArrayDeque" -> "JDeque" + args;
-            case "java.util.HashMap", "java.util.LinkedHashMap" -> "JMap" + args;
-            case "java.util.TreeMap" -> "JMap(sorted_keys=True)";
-            case "java.util.HashSet", "java.util.LinkedHashSet" -> "JSet" + args;
-            case "java.util.TreeSet" -> "JSet(sorted_items=True)";
-            case "java.io.ByteArrayOutputStream" -> "JByteArrayOutputStream" + args;
-            case "java.io.ByteArrayInputStream" -> "JByteArrayInputStream" + args;
-            case "java.io.DataOutputStream" -> "JDataOutputStream" + args;
-            case "java.io.DataInputStream" -> "JDataInputStream" + args;
-            case "java.math.BigInteger" -> "JBigInteger" + args;
-            case "java.math.BigDecimal" -> "JBigDecimal" + args;
-            case "java.util.zip.CRC32" -> "JCRC32" + args;
-            case "java.util.zip.Adler32" -> "JAdler32" + args;
-            default -> {
-                if (STD_EXCEPTIONS.contains(qn)) yield clsName(cs) + args;
-                List<String> ctorArgs = new ArrayList<>();
-                for (JCExpression a : nc.args) ctorArgs.add(emitExpr(a));
-                String adapted = matchAdapter(List.of(qn + "#<init>(" + nc.args.size() + ")", qn + "#<init>", qn + ".<init>"), ctorArgs);
-                if (adapted != null) yield adapted;
-                traps.put(qn + "#<init>", "unmapped JDK constructor");
-                yield "_trap(" + json(qn + "#<init>") + ")";
-            }
-        };
+        List<String> args = argList(nc.args, ctor, nc.varargsElement);
+        if (!userClasses.contains(cs)) return newLibraryObject(cs, args, nc.args);
+        List<String> all = new ArrayList<>();
+        if (hasOuter(cs)) all.add(nc.encl != null && nc.def == null ? "_nvl_check(" + emitExpr(nc.encl) + ")" : selfFor(cs.owner.enclClass()));
+        all.addAll(args);
+        Set<VarSymbol> kept = new LinkedHashSet<>(captures(cs));
+        for (Type t = cs.getSuperclass(); t != null && t.tsym instanceof ClassSymbol sup; t = sup.getSuperclass()) kept.addAll(captures(sup));
+        for (VarSymbol v : kept) all.add("_cap_" + v.name + "=" + localRead(v));
+        return clsName(cs) + "._new" + methodName(ctor).substring("_ctor".length()) + "(" + String.join(", ", all) + ")";
     }
 
     String emitNewArray(JCNewArray na) {
         Type elem = na.type instanceof Type.ArrayType at ? at.elemtype : null;
-        String ek = elem == null ? "ref" : (elem.isPrimitive() ? elem.toString() : "ref");
         if (na.elems != null) {
-            StringJoiner j = new StringJoiner(", ", "JArray([", "], " + json(ek) + ")");
+            StringJoiner j = new StringJoiner(", ", "JArray([", "], " + json(kindOf(elem)) + ")");
             for (JCExpression el : na.elems) j.add(coerceExpr(el, elem));
             return j.toString();
         }
         StringJoiner dims = new StringJoiner(", ", "[", "]");
-        for (JCExpression d : na.dims) dims.add(emitExpr(d));
-        return "_new_array(" + dims + ", " + defaultVal(elem) + ", " + json(ek) + ")";
+        Type inner = na.type;
+        for (JCExpression d : na.dims) {
+            dims.add(coerceExpr(d, syms.intType));
+            inner = ((Type.ArrayType) inner).elemtype;
+        }
+        return "_new_array(" + dims + ", " + defaultVal(inner) + ", " + json(kindOf(inner)) + ")";
     }
 
     String emitLambda(JCLambda lam) {
-        StringJoiner ps = new StringJoiner(", ");
+        Type desc = types.findDescriptorType(lam.type), ret = curRet;
+        List<String> ps = new ArrayList<>();
         for (JCVariableDecl p : lam.params) ps.add(allocLocal(p.sym));
-        if (lam.body instanceof JCExpression expr) {
-            // Java copies a captured variable into the lambda; Python would read its latest value.
-            Collection<String> captured = loopDepth > 0 ? new TreeSet<>(capturedLocals(lam).values()) : Set.of();
-            if (!captured.isEmpty()) ps.add("*");
-            for (String c : captured) ps.add(c + "=" + c);
-            return asInterface(lam.type, "(lambda " + ps + ": " + emitExpr(expr) + ")");
+        // Java copies a captured variable into the lambda; Python would read its latest value.
+        Set<String> captured = new TreeSet<>();
+        if (loopDepth > 0) {
+            for (var c : capturedLocals(lam).entrySet()) if (!(c.getKey() instanceof BindingSymbol)) captured.add(c.getValue());
         }
-        // Statement block lambda -> emit helper def in deferredClasses? Use a closure via local exec helper or fail-closed.
-        throw new Unsupported(lam, "block lambda not yet lowered in java-python");
+        if (!captured.isEmpty()) ps.add("*");
+        for (String c : captured) ps.add(c + "=" + c);
+        List<String> outer = prelude;
+        int depth = loopDepth;
+        prelude = new ArrayList<>();
+        loopDepth = 0;
+        curRet = desc.getReturnType();
+        nested++;
+        try {
+            StringBuilder body = new StringBuilder();
+            if (lam.body instanceof JCExpression expr) {
+                boolean isVoid = curRet.getTag() == TypeTag.VOID;
+                String code = coerceExpr(expr, isVoid ? null : curRet);
+                if (prelude.isEmpty()) return asInterface(lam.type, "(lambda" + (ps.isEmpty() ? "" : " ") + String.join(", ", ps) + ": " + code + ")");
+                for (String def : prelude) body.append(indent(def, "    "));
+                body.append("    return ").append(code).append("\n");
+            } else {
+                body.append(emitBlockBody(((JCBlock) lam.body).stats, "    "));
+            }
+            String fn = "_lam_" + (++tmpCounter);
+            outer.add("def " + fn + "(" + String.join(", ", ps) + "):\n" + body);
+            return asInterface(lam.type, fn);
+        } finally {
+            nested--;
+            prelude = outer;
+            loopDepth = depth;
+            curRet = ret;
+        }
     }
 
     Map<VarSymbol, String> capturedLocals(JCTree body) {
@@ -2353,8 +1774,7 @@ public final class JavaPythonTranslator {
     String asInterface(Type target, String fn) {
         if (target == null || !(target.tsym instanceof ClassSymbol iface) || !userClasses.contains(iface)) return fn;
         MethodSymbol m = (MethodSymbol) types.findDescriptorSymbol(iface);
-        String name = userClasses.contains(m.enclClass()) ? methodName(m) : m.name.toString();
-        return "_sam(" + clsName(iface) + ", " + json(name) + ", " + fn + ")";
+        return "_sam(" + clsName(iface) + ", " + json(methodName(m)) + ", " + fn + ")";
     }
 
     String emitMemberRef(JCMemberReference mr) {
@@ -2362,53 +1782,1063 @@ public final class JavaPythonTranslator {
     }
 
     String emitMemberFunction(JCMemberReference mr) {
-        if (!(mr.sym instanceof MethodSymbol ms)) {
-            throw new Unsupported(mr, "unresolved member reference");
+        if (mr.kind == JCMemberReference.ReferenceKind.ARRAY_CTOR) {
+            Type elem = ((Type.ArrayType) mr.expr.type).elemtype;
+            return "(lambda _n: _new_array([_n], " + defaultVal(elem) + ", " + json(kindOf(elem)) + "))";
         }
-        ClassSymbol owner = ms.enclClass();
-        if (owner != null && userClasses.contains(owner)) {
-            if (ms.isConstructor()) return clsName(owner) + "._new";
-            if ((ms.flags() & Flags.STATIC) != 0) return clsName(owner) + "." + methodName(ms);
-            if (mr.expr != null && mr.expr.type != null && !(mr.expr instanceof JCIdent id && id.sym instanceof ClassSymbol)) {
-                return emitExpr(mr.expr) + "." + methodName(ms);
+        if (!(mr.sym instanceof MethodSymbol ms)) throw new Unsupported(mr, "unresolved member reference");
+        Type desc = types.findDescriptorType(mr.type);
+        List<JCExpression> args = new ArrayList<>();
+        List<String> ps = new ArrayList<>();
+        for (Type p : desc.getParameterTypes()) {
+            String n = "_a" + (++tmpCounter);
+            ps.add(n);
+            args.add(new RawExpr(n, types.wildUpperBound(p)));
+        }
+        String head = "(lambda" + (ps.isEmpty() ? "" : " ") + String.join(", ", ps) + ": ";
+        Type ret = desc.getReturnType();
+        if (ms.isConstructor()) {
+            ClassSymbol cs = ms.enclClass();
+            List<String> codes = argList(args, ms, mr.varargsElement);
+            if (!userClasses.contains(cs)) return head + newLibraryObject(cs, codes, args) + ")";
+            if (!captures(cs).isEmpty()) throw new Unsupported(mr, "reference to the constructor of a local class that uses local variables");
+            if (hasOuter(cs)) codes.add(0, selfFor(cs.owner.enclClass()));
+            return head + clsName(cs) + "._new" + methodName(ms).substring("_ctor".length()) + "(" + String.join(", ", codes) + "))";
+        }
+        JCExpression recv = null;
+        String bound = null;
+        switch (mr.kind) {
+            case UNBOUND -> recv = args.remove(0);
+            case BOUND -> {
+                recv = mr.expr;
+                if (!(mr.expr instanceof JCIdent) && !mr.expr.toString().equals("System.out")) {
+                    bound = emitExpr(mr.expr);
+                    recv = new RawExpr("_r", mr.expr.type);
+                }
             }
-            return "(lambda _o, *_a: _o." + methodName(ms) + "(*_a))";
+            case SUPER -> recv = mr.expr;
+            default -> { }
         }
-        if (owner != null && owner.flatname.toString().equals("java.lang.System") && mr.expr.toString().equals("System.out")) {
-            return "JSystem.out." + ms.name.toString();
+        String call = emitCall(mr, ms, recv, args, mr.varargsElement);
+        if (ret.getTag() != TypeTag.VOID) call = coerceCode(call, types.erasure(mr.referentType == null ? ms.getReturnType() : mr.referentType.getReturnType()), ret);
+        String fn = head + call + ")";
+        return bound == null ? fn : "(lambda _r: " + fn + ")(_nvl_check(" + bound + "))";
+    }
+
+    /** An expression that is already Python, for calls that the translator itself makes up. */
+    static final class RawExpr extends JCExpression {
+        final String code;
+        RawExpr(String code, Type type) { this.code = code; this.type = type; }
+        @Override public void accept(Visitor v) { }
+        @Override public <R, D> R accept(com.sun.source.tree.TreeVisitor<R, D> v, D d) { return null; }
+        @Override public Kind getKind() { return Kind.OTHER; }
+        @Override public Tag getTag() { return Tag.NO_TAG; }
+        @Override public String toString() { return code; }
+    }
+
+    static Map<String, String> runtimeClasses() {
+        Map<String, String> m = new HashMap<>();
+        for (String qn : STD_EXCEPTIONS) m.put(qn, "J" + qn.substring(qn.lastIndexOf('.') + 1));
+        for (String s : ("java.lang.Object=JObject java.lang.Enum=JEnum java.lang.ClassLoader=JClassLoader java.io.InputStream=JInputStream "
+            + "java.io.FilterInputStream=JFilterInputStream java.io.OutputStream=JOutputStream java.io.FilterOutputStream=JFilterOutputStream "
+            + "java.lang.StringBuilder=JStringBuilder java.lang.StringBuffer=JStringBuilder java.util.List=JList java.util.ArrayList=JList "
+            + "java.util.AbstractList=JList java.util.LinkedList=JLinkedList java.util.Stack=JStack java.util.Vector=JStack java.util.ArrayDeque=JDeque "
+            + "java.util.PriorityQueue=JPriorityQueue java.util.Collection=_Collection java.util.Set=_AnySet java.util.HashSet=JSet "
+            + "java.util.LinkedHashSet=JLinkedSet java.util.TreeSet=JTreeSet java.util.EnumSet=JEnumSet java.util.BitSet=JBitSet java.util.Map=JMap java.util.HashMap=JMap "
+            + "java.util.LinkedHashMap=JLinkedMap java.util.TreeMap=JTreeMap java.util.Map$Entry=JMapEntry java.util.Optional=JOptional "
+            + "java.math.BigInteger=JBigInteger java.math.BigDecimal=JBigDecimal java.util.Random=JRandom java.nio.ByteBuffer=JByteBuffer java.util.Scanner=JScanner java.io.Reader=JReader java.io.StringReader=JStringReader java.io.InputStreamReader=JInputStreamReader java.io.BufferedReader=JBufferedReader java.util.StringJoiner=JStringJoiner "
+            + "java.io.ByteArrayOutputStream=JByteArrayOutputStream java.io.ByteArrayInputStream=JByteArrayInputStream "
+            + "java.util.concurrent.atomic.AtomicInteger=JAtomicInteger java.util.concurrent.atomic.AtomicLong=JAtomicLong").split(" ")) {
+            m.put(s.substring(0, s.indexOf('=')), s.substring(s.indexOf('=') + 1));
         }
-        if (owner != null && owner.flatname.toString().equals("java.lang.String")) {
-            return "(lambda _s, *_a: _jstr_" + ms.name.toString() + "(_s, *_a))";
+        return m;
+    }
+
+    /** The method highest up that {@code m} overrides, or {@code m} itself: all of them must have one Python name. */
+    MethodSymbol overriddenRoot(MethodSymbol m) {
+        MethodSymbol known = roots.get(m);
+        if (known != null) return known;
+        MethodSymbol root = m;
+        if (!m.isStatic() && !m.isConstructor() && (m.flags() & Flags.PRIVATE) == 0 && m.owner instanceof ClassSymbol owner) {
+            for (Type t : types.closure(owner.type)) {
+                if (t.tsym == owner || !(t.tsym instanceof ClassSymbol sup)) continue;
+                for (Symbol s : sup.members().getSymbolsByName(m.name)) {
+                    if (s instanceof MethodSymbol o && !o.isStatic() && (o.flags() & (Flags.PRIVATE | Flags.SYNTHETIC)) == 0
+                            && m.overrides(o, owner, types, false)) root = o;
+                }
+            }
         }
-        if (owner != null && owner.flatname.toString().equals("java.lang.Integer") && ms.name.toString().equals("compare")) {
-            return "JInteger.compare";
+        roots.put(m, root);
+        return root;
+    }
+
+    /** Whether a related class has a method that Python would take for this private one. */
+    boolean sharesMethodName(ClassSymbol owner, MethodSymbol m) {
+        for (ClassSymbol c : userClasses) {
+            if (c == owner || !(c.isSubClass(owner, types) || owner.isSubClass(c, types))) continue;
+            for (Symbol s : c.members().getSymbolsByName(m.name)) if (s instanceof MethodSymbol) return true;
         }
-        String key = (owner == null ? "" : owner.flatname.toString()) + "::" + ms.name.toString();
-        traps.put(key, "unmapped member reference");
-        return "(lambda *_a: _trap(" + json(key) + "))";
+        return false;
+    }
+
+    /** A field may not share its Python name with a method, nor with a field of a superclass that it hides. */
+    String fieldName(VarSymbol v) {
+        String n = v.name.toString();
+        if (!(v.owner instanceof ClassSymbol owner) || !userClasses.contains(owner)) return safeId(n);
+        if ((v.flags() & Flags.STATIC) == 0 && (owner.flags() & Flags.RECORD) != 0) return "_rec_" + safeId(n);
+        if (methodNames.isEmpty()) {
+            methodNames.addAll(List.of("name", "ordinal", "values", "valueOf", "toString", "equals", "hashCode", "getClass", "size", "clone"));
+            for (ClassSymbol c : userClasses) {
+                for (Symbol s : c.members().getSymbols()) if (s instanceof MethodSymbol) methodNames.add(s.name.toString());
+            }
+        }
+        boolean hides = false, library = false;
+        for (Type t = owner.getSuperclass(); t != null && t.tsym instanceof ClassSymbol c; t = c.getSuperclass()) {
+            if (userClasses.contains(c)) for (Symbol s : c.members().getSymbolsByName(v.name)) hides |= s instanceof VarSymbol;
+            else library |= !c.flatname.toString().matches("java\\.lang\\.(Object|Enum|Record)");
+        }
+        String name = safeId(n);
+        if ((v.flags() & Flags.ENUM) != 0) return name;
+        if (methodNames.contains(n) || n.startsWith("_") || library) name = "_f_" + name;
+        return hides ? name + "_of_" + clsName(owner) : name;
+    }
+
+    /** The local variables around a local or anonymous class that its objects have to keep. */
+    Set<VarSymbol> captures(ClassSymbol cls) {
+        Set<VarSymbol> known = captured.get(cls);
+        if (known != null) return known;
+        Set<VarSymbol> out = new LinkedHashSet<>(), own = new HashSet<>();
+        captured.put(cls, out);
+        JCClassDecl decl = decls.get(cls);
+        if (decl == null || !(cls.owner instanceof MethodSymbol || cls.owner instanceof VarSymbol || cls.name.isEmpty() || cls.owner.kind != Kinds.Kind.TYP && cls.owner.kind != Kinds.Kind.PCK)) return out;
+        new TreeScanner() {
+            @Override public void visitVarDef(JCVariableDecl v) { own.add(v.sym); super.visitVarDef(v); }
+        }.scan(decl);
+        new TreeScanner() {
+            @Override public void visitIdent(JCIdent id) {
+                if (id.sym instanceof VarSymbol v && !(v.owner instanceof ClassSymbol) && !own.contains(v) && v.getConstValue() == null
+                    && !v.name.contentEquals("this") && !v.name.contentEquals("super")) out.add(v);
+            }
+            @Override public void visitNewClass(JCNewClass nc) {
+                if (nc.type != null && nc.type.tsym instanceof ClassSymbol c && c != cls && userClasses.contains(c)) {
+                    for (VarSymbol v : captures(c)) if (!own.contains(v)) out.add(v);
+                }
+                super.visitNewClass(nc);
+            }
+        }.scan(decl);
+        return out;
+    }
+
+    boolean hasOuter(ClassSymbol c) {
+        return userClasses.contains(c) && c.hasOuterInstance();
+    }
+
+    /** Puts the functions that the emitted code needs in front of it. */
+    String flush(String ind, java.util.function.Supplier<String> body) {
+        List<String> outer = prelude;
+        prelude = new ArrayList<>();
+        try {
+            String code = body.get();
+            StringBuilder sb = new StringBuilder();
+            for (String def : prelude) sb.append(indent(def, ind));
+            return sb.append(code).toString();
+        } finally {
+            prelude = outer;
+        }
+    }
+
+    /** Field initializers and initializer blocks in the order they are written. */
+    String emitInits(List<JCTree> inits, String self) {
+        StringBuilder sb = new StringBuilder();
+        for (JCTree t : inits) {
+            if (t instanceof JCVariableDecl f) {
+                sb.append(flush("        ", () -> "        " + self + "." + fieldName(f.sym) + " = " + coerceExpr(f.init, f.type) + "\n"));
+            } else {
+                sb.append(emitBlockBody(((JCBlock) t).stats, "        "));
+            }
+        }
+        return sb.toString();
+    }
+
+    /** Other names under which supertypes of the program know this method, when its signature there is a different one. */
+    String emitAliases(ClassSymbol cls, MethodSymbol m) {
+        if (m.isStatic() || (m.flags() & Flags.PRIVATE) != 0) return "";
+        String own = methodName(m);
+        Set<String> names = new LinkedHashSet<>();
+        for (Type t : types.closure(cls.type)) {
+            if (t.tsym == cls || !(t.tsym instanceof ClassSymbol sup)) continue;
+            for (Symbol s : sup.members().getSymbolsByName(m.name)) {
+                if (s instanceof MethodSymbol o && !o.isStatic() && (o.flags() & Flags.PRIVATE) == 0 && m.overrides(o, cls, types, false)) names.add(methodName(o));
+            }
+        }
+        names.remove(own);
+        StringBuilder sb = new StringBuilder();
+        for (String n : names) sb.append("    ").append(n).append(" = ").append(own).append("\n");
+        return sb.toString();
+    }
+
+    String emitRecordMembers(ClassSymbol cls, List<JCVariableDecl> fields, Set<String> declared) {
+        StringBuilder sb = new StringBuilder();
+        StringJoiner text = new StringJoiner(" + ', ' + "), same = new StringJoiner(" and ");
+        String hash = "0";
+        for (JCVariableDecl f : fields) {
+            String store = "self." + fieldName(f.sym), n = f.name.toString();
+            String boxed = box(store, f.type, syms.objectType);
+            if (!declared.contains(n + "/0")) {
+                sb.append("    def ").append(accessorName(cls, f)).append("(self):\n        return ").append(store).append("\n");
+            }
+            text.add(json(n + "=") + " + " + textOf(store, f.type));
+            same.add(f.type.isPrimitive() && !isFloat(f.type) && !isDouble(f.type)
+                ? store + " == other." + fieldName(f.sym) : "_jeq(" + store + ", other." + fieldName(f.sym) + ")");
+            hash = hash.equals("0") ? "_jhash(" + boxed + ")" : "31 * (" + hash + ") + _jhash(" + boxed + ")";
+        }
+        if (!declared.contains("toString/0")) {
+            sb.append("    def toString(self):\n        return ").append(json(cls.name + "[")).append(fields.isEmpty() ? "" : " + " + text).append(" + ']'\n");
+        }
+        if (!declared.contains("equals/1")) {
+            sb.append("    def equals(self, other):\n        return isinstance(other, ").append(clsName(cls)).append(")")
+              .append(fields.isEmpty() ? "" : " and " + same).append("\n");
+        }
+        if (!declared.contains("hashCode/0")) sb.append("    def hashCode(self):\n        return _i32(").append(hash).append(")\n");
+        return sb.toString();
+    }
+
+    String accessorName(ClassSymbol cls, JCVariableDecl f) {
+        for (Symbol s : cls.members().getSymbolsByName(f.name)) {
+            if (s instanceof MethodSymbol m && m.getParameters().isEmpty()) return methodName(m);
+        }
+        return safeId(f.name.toString());
+    }
+
+    /** What {@code new} calls: makes the object, gives it what it was made in, and runs a constructor. */
+    String emitFactory(ClassSymbol cls, JCMethodDecl m) {
+        String cn = methodName(m.sym);
+        List<String> ps = new ArrayList<>();
+        for (JCVariableDecl p : m.params) ps.add(safeId(p.name.toString()));
+        List<String> all = new ArrayList<>(List.of("cls"));
+        StringBuilder made = new StringBuilder();
+        String outer = "_outer";
+        if (hasOuter(cls)) {
+            all.add("_outer");
+            made.append("        _obj._outer_").append(clsName(cls)).append(" = _outer\n");
+        }
+        ClassSymbol from = hasOuter(cls) ? cls.owner.enclClass() : null;
+        for (Type t = cls.getSuperclass(); t != null && t.tsym instanceof ClassSymbol sup; t = sup.getSuperclass()) {
+            if (!hasOuter(sup)) continue;
+            ClassSymbol c = from, wanted = sup.owner.enclClass();
+            String path = outer;
+            while (c != null && !c.isSubClass(wanted, types)) {
+                path += "._outer_" + clsName(c);
+                c = hasOuter(c) ? c.owner.enclClass() : null;
+            }
+            if (c != null) made.append("        _obj._outer_").append(clsName(sup)).append(" = ").append(path).append("\n");
+        }
+        all.addAll(ps);
+        boolean caps = !captures(cls).isEmpty();
+        for (Type t = cls.getSuperclass(); t != null && t.tsym instanceof ClassSymbol sup; t = sup.getSuperclass()) caps |= !captures(sup).isEmpty();
+        if (caps) {
+            all.add("**_kept");
+            made.append("        _obj.__dict__.update(_kept)\n");
+        }
+        return "    @classmethod\n    def _new" + cn.substring("_ctor".length()) + "(" + String.join(", ", all) + "):\n"
+            + "        _obj = cls.__new__(cls)\n" + made
+            + "        _obj._init_fields()\n"
+            + "        _obj." + cn + "(" + String.join(", ", ps) + ")\n"
+            + "        return _obj\n";
+    }
+
+    /** The {@code range} of a counting loop whose variable and bound its body leaves alone, or null. */
+    String rangeHead(JCForLoop f) {
+        if (f.init.size() != 1 || f.step.size() != 1 || !(f.init.get(0) instanceof JCVariableDecl v) || !isInt(v.type) || v.init == null
+            || !(f.cond instanceof JCBinary c) || !(TreeInfo.skipParens(c.lhs) instanceof JCIdent id) || id.sym != v.sym || !isInt(c.rhs.type)) return null;
+        JCExpression step = f.step.get(0).expr;
+        int by;
+        if (step instanceof JCUnary u && TreeInfo.skipParens(u.arg) instanceof JCIdent s && s.sym == v.sym) {
+            by = u.getTag() == Tag.PREINC || u.getTag() == Tag.POSTINC ? 1 : -1;
+        } else if (step instanceof JCAssignOp ao && TreeInfo.skipParens(ao.lhs) instanceof JCIdent s && s.sym == v.sym && ao.rhs instanceof JCLiteral k
+                && isInt(k.type) && (ao.getTag() == Tag.PLUS_ASG || ao.getTag() == Tag.MINUS_ASG)) {
+            by = ao.getTag() == Tag.PLUS_ASG ? _toInt(k.value) : -_toInt(k.value);
+        } else {
+            return null;
+        }
+        if (by == 0 || !(by > 0 ? Set.of(Tag.LT, Tag.LE) : Set.of(Tag.GT, Tag.GE)).contains(c.getTag())) return null;
+        Set<VarSymbol> changed = assignedLocals(f.body);
+        JCExpression bound = TreeInfo.skipParens(c.rhs);
+        boolean small = bound.type.constValue() != null && Math.abs((long) _toInt(bound.type.constValue())) < Integer.MAX_VALUE - Math.abs((long) by);
+        if (changed.contains(v.sym)) return null;
+        if (bound instanceof JCFieldAccess fa && fa.name.contentEquals("length") && fa.selected.type.getTag() == TypeTag.ARRAY
+                && fa.selected instanceof JCIdent arr && arr.sym instanceof VarSymbol a && !(a.owner instanceof ClassSymbol)) {
+            if (changed.contains(a)) return null;
+            small = true;
+        } else if (bound.type.constValue() == null) {
+            boolean[] fixed = {true};
+            new TreeScanner() {
+                @Override public void scan(JCTree t) {
+                    if (t == null) return;
+                    if (t instanceof JCIdent i && i.sym instanceof VarSymbol b && !(b.owner instanceof ClassSymbol) && isIntegral(b.type) && !changed.contains(b) && b != v.sym
+                        || t instanceof JCLiteral || t instanceof JCParens || t instanceof JCBinary) super.scan(t);
+                    else fixed[0] = false;
+                }
+            }.scan(bound);
+            if (!fixed[0] || Math.abs(by) != 1) return null;
+        }
+        boolean closed = c.getTag() == Tag.LE || c.getTag() == Tag.GE;
+        if (closed && !small) return null;
+        String lo = coerceExpr(v.init, v.type), hi = emitExpr(bound), name = allocLocal(v.sym);
+        if (closed) hi = bound.type.constValue() != null ? String.valueOf(_toInt(bound.type.constValue()) + (by > 0 ? 1 : -1)) : hi + (by > 0 ? " + 1" : " - 1");
+        return "for " + name + " in range(" + (lo.equals("0") && by == 1 ? hi : lo + ", " + hi + (by == 1 ? "" : ", " + by)) + "):\n";
+    }
+
+    Set<VarSymbol> assignedLocals(JCTree... trees) {
+        Set<VarSymbol> out = new LinkedHashSet<>();
+        for (JCTree tree : trees) {
+            new TreeScanner() {
+                void set(JCExpression e) {
+                    if (TreeInfo.skipParens(e) instanceof JCIdent id && id.sym instanceof VarSymbol v && !(v.owner instanceof ClassSymbol)) out.add(v);
+                }
+                @Override public void visitAssign(JCAssign a) { set(a.lhs); super.visitAssign(a); }
+                @Override public void visitAssignop(JCAssignOp a) { set(a.lhs); super.visitAssignop(a); }
+                @Override public void visitUnary(JCUnary u) {
+                    if (u.getTag().isIncOrDecUnaryOp()) set(u.arg);
+                    super.visitUnary(u);
+                }
+            }.scan(tree);
+        }
+        return out;
+    }
+
+    String emitStmt0(JCStatement st, String ind, String label) {
+        if (st == null || st instanceof JCSkip) return ind + "pass\n";
+        if (st instanceof JCClassDecl) return "";   // emitted at the top level
+        if (st instanceof JCBlock b) return emitBlockBody(b.stats, ind);
+        if (st instanceof JCSynchronized s) {
+            return ind + "_nvl_check(" + emitExpr(s.lock) + ")\n" + emitBlockBody(s.body.stats, ind);
+        }
+        if (st instanceof JCVariableDecl v) {
+            String init = v.init == null ? defaultVal(v.type) : coerceExpr(v.init, v.type);
+            return ind + allocLocal(v.sym) + " = " + init + "\n";
+        }
+        if (st instanceof JCExpressionStatement es) return emitExprStmt(es.expr, ind);
+        if (st instanceof JCYield y) return ind + "return " + coerceExpr(y.value, curRet) + "\n";
+        if (st instanceof JCReturn r) {
+            return r.expr == null ? ind + "return\n" : ind + "return " + coerceExpr(r.expr, curRet) + "\n";
+        }
+        if (st instanceof JCIf i) {
+            StringBuilder sb = new StringBuilder();
+            sb.append(ind).append("if ").append(emitCond(i.cond)).append(":\n");
+            sb.append(emitStmtAsBlock(i.thenpart, ind + "    "));
+            if (i.elsepart instanceof JCIf) {
+                sb.append(ind).append("el").append(emitStmt0(i.elsepart, ind, "").substring(ind.length()));
+            } else if (i.elsepart != null) {
+                sb.append(ind).append("else:\n").append(emitStmtAsBlock(i.elsepart, ind + "    "));
+            }
+            return sb.toString();
+        }
+        if (st instanceof JCWhileLoop w) {
+            Jumps j = jumps(w, w.body, label, false);
+            loopDepth++;
+            String cond = emitCond(w.cond);
+            loopDepth--;
+            return emitLoop(j, "while " + cond + ":\n", w.body, "", ind);
+        }
+        if (st instanceof JCDoWhileLoop d) {
+            Jumps j = jumps(d, d.body, label, true);
+            return emitLoop(j, "while True:\n", d.body, "if not (" + emitCond(d.cond) + "): break\n", ind);
+        }
+        if (st instanceof JCForLoop f) {
+            String range = rangeHead(f);
+            if (range != null) return emitLoop(jumps(f, f.body, label, false), range, f.body, "", ind);
+            StringBuilder sb = new StringBuilder();
+            for (JCStatement init : f.init) sb.append(emitStmt(init, ind, ""));
+            Jumps j = jumps(f, f.body, label, !f.step.isEmpty());
+            String cond = f.cond == null ? "True" : emitCond(f.cond);
+            StringBuilder step = new StringBuilder();
+            for (JCExpressionStatement x : f.step) step.append(emitExprStmt(x.expr, ""));
+            return sb.append(emitLoop(j, "while " + cond + ":\n", f.body, step.toString(), ind)).toString();
+        }
+        if (st instanceof JCEnhancedForLoop ef) {
+            String over = emitExpr(ef.expr);
+            String vn = allocLocal(ef.var.sym);
+            Type elem = types.elemtype(ef.expr.type);
+            if (elem == null) {
+                Type it = types.asSuper(ef.expr.type, syms.iterableType.tsym);
+                elem = it == null || it.getTypeArguments().isEmpty() ? syms.objectType : types.wildUpperBound(it.getTypeArguments().head);
+            }
+            String converted = coerceCode(vn, elem, ef.var.type);
+            pendingHead = converted.equals(vn) ? "" : vn + " = " + converted + "\n";
+            return emitLoop(jumps(ef, ef.body, label, false), "for " + vn + " in " + over + ":\n", ef.body, "", ind);
+        }
+        if (st instanceof JCSwitch sw) {
+            Jumps j = jumps(sw, sw, label, false);
+            return catchBreak(j, ind, bi -> emitCases(sw.selector, sw.cases, ruleStyle(sw), false, bi));
+        }
+        if (st instanceof JCLabeledStatement ls) {
+            String name = ls.label.toString();
+            if (ls.body instanceof JCSwitch || isLoop(ls.body)) return emitStmt0(ls.body, ind, name);
+            return catchBreak(jumps(ls.body, ls.body, name, false), ind, bi -> emitStmt(ls.body, bi, ""));
+        }
+        if (st instanceof JCBreak br) {
+            if (!farJumps.contains(br)) return ind + "break\n";
+            return ind + "raise _Break(" + json(jumpLabels.get(jumpTarget(br.target))) + ")\n";
+        }
+        if (st instanceof JCContinue co) {
+            JCTree target = jumpTarget(co.target);
+            if (!farJumps.contains(co)) return indent(loopSteps.getOrDefault(target, ""), ind) + ind + "continue\n";
+            return ind + "raise _Continue(" + json(jumpLabels.get(target)) + ")\n";
+        }
+        if (st instanceof JCThrow th) return ind + "raise " + (th.expr instanceof JCNewClass ? emitExpr(th.expr) : "_nvl_check(" + emitExpr(th.expr) + ")") + "\n";
+        if (st instanceof JCAssert) return ind + "pass\n";   // Java runs without -ea unless it is asked to check them
+        if (st instanceof JCTry t) return emitTry(t, ind);
+        throw new Unsupported(st, "unsupported statement: " + st.getClass().getSimpleName());
+    }
+
+    String emitTry(JCTry t, String ind) {
+        if (!t.resources.isEmpty()) {
+            boolean outer = !t.catchers.isEmpty() || t.finalizer != null;
+            String in = outer ? ind + "    " : ind, list = "_res_" + (++tmpCounter), err = "_exc_" + tmpCounter;
+            StringBuilder body = new StringBuilder();
+            body.append(in).append(list).append(" = []\n").append(in).append(err).append(" = None\n").append(in).append("try:\n");
+            for (JCTree res : t.resources) {
+                body.append(flush(in + "    ", () -> {
+                    if (!(res instanceof JCVariableDecl rv)) return in + "    " + list + ".append(" + emitExpr((JCExpression) res) + ")\n";
+                    String init = emitExpr(rv.init), rn = allocLocal(rv.sym);
+                    return in + "    " + rn + " = " + init + "\n" + in + "    " + list + ".append(" + rn + ")\n";
+                }));
+            }
+            body.append(emitBlockBody(t.body.stats, in + "    "));
+            body.append(in).append("except (JThrowable, *_NATIVE) as _e:\n").append(in).append("    ").append(err).append(" = _native(_e)\n");
+            body.append(in).append("finally:\n").append(in).append("    _close_all(").append(list).append(", ").append(err).append(")\n");
+            return outer ? emitCatches(t, body.toString(), ind) : body.toString();
+        }
+        return emitCatches(t, emitBlockBody(t.body.stats, ind + "    "), ind);
+    }
+
+    String emitCatches(JCTry t, String body, String ind) {
+        StringBuilder sb = new StringBuilder(ind).append("try:\n").append(body);
+        for (JCCatch c : t.catchers) {
+            String cn = allocLocal(c.param.sym);
+            List<String> kinds = new ArrayList<>();
+            Set<String> natives = new LinkedHashSet<>();
+            List<Type> alts = c.param.type instanceof Type.UnionClassType ut ? new ArrayList<>(alternatives(ut)) : List.of(c.param.type);
+            for (Type alt : alts) {
+                ClassSymbol k = (ClassSymbol) types.erasure(alt).tsym;
+                if (!userClasses.contains(k) && !STD_EXCEPTIONS.contains(k.flatname.toString())) {
+                    throw new Unsupported(c, "catch of " + k.flatname + ", which nothing in the runtime throws");
+                }
+                kinds.add(clsName(k));
+                String qn = k.flatname.toString();
+                if (Set.of("java.lang.NullPointerException", "java.lang.RuntimeException", "java.lang.Exception", "java.lang.Throwable").contains(qn)) {
+                    natives.addAll(List.of("AttributeError", "TypeError"));
+                }
+                if (Set.of("java.lang.StackOverflowError", "java.lang.VirtualMachineError", "java.lang.Error", "java.lang.Throwable").contains(qn)) natives.add("RecursionError");
+            }
+            kinds.addAll(natives);
+            // Python deletes the name after the clause, but another clause or a lambda may still use it
+            sb.append(ind).append("except ").append(kinds.size() == 1 ? kinds.get(0) : "(" + String.join(", ", kinds) + ")").append(" as _e:\n");
+            sb.append(ind).append("    ").append(cn).append(" = ").append(natives.isEmpty() ? "_e" : "_native(_e)").append("\n");
+            for (JCStatement s : c.body.stats) sb.append(emitStmt(s, ind + "    ", ""));
+        }
+        if (t.finalizer != null) sb.append(ind).append("finally:\n").append(emitBlockBody(t.finalizer.stats, ind + "    "));
+        return sb.toString();
+    }
+
+    /** The cases of a switch statement, or of a switch expression whose result the emitted code returns. */
+    String emitCases(JCExpression selector, List<JCCase> cases, boolean rules, boolean yields, String ind) {
+        int id = ++tmpCounter;
+        String sel = "_sw_" + id, st = "_sws_" + id;
+        StringBuilder sb = new StringBuilder();
+        if (!(selector instanceof RawExpr)) {
+            sb.append(ind).append(sel).append(" = ").append(emitSelector(selector)).append("\n");
+        } else {
+            sel = ((RawExpr) selector).code;
+        }
+        if (rules) {
+            boolean first = true;
+            JCCase def = null;
+            for (JCCase c : cases) {
+                if (isDefault(c)) { def = c; continue; }
+                sb.append(ind).append(first ? "if " : "elif ").append(caseLabelCond(sel, c, selector.type)).append(":\n");
+                sb.append(emitArm(c, yields, ind + "    "));
+                first = false;
+            }
+            if (def != null) sb.append(first ? "" : ind + "else:\n").append(emitArm(def, yields, first ? ind : ind + "    "));
+            return sb.toString();
+        }
+        // a state machine, because one case can run on into the next
+        sb.append(ind).append(st).append(" = -1\n");
+        int defIdx = -1;
+        boolean first = true;
+        for (int i = 0; i < cases.size(); i++) {
+            if (isDefault(cases.get(i))) { defIdx = i; continue; }
+            sb.append(ind).append(first ? "if " : "elif ").append(caseLabelCond(sel, cases.get(i), selector.type)).append(": ").append(st).append(" = ").append(i).append("\n");
+            first = false;
+        }
+        if (defIdx >= 0) sb.append(ind).append("if ").append(st).append(" == -1: ").append(st).append(" = ").append(defIdx).append("\n");
+        sb.append(ind).append("while ").append(st).append(" != -1:\n");
+        loopDepth++;
+        for (int i = 0; i < cases.size(); i++) {
+            sb.append(ind).append("    if ").append(st).append(" == ").append(i).append(":\n");
+            for (JCStatement s : cases.get(i).stats) sb.append(emitStmt(s, ind + "        ", ""));
+            sb.append(ind).append("        ").append(st).append(" = ").append(i + 1 < cases.size() ? i + 1 : -1).append("\n");
+            sb.append(ind).append("        continue\n");
+        }
+        loopDepth--;
+        return sb.append(ind).append("    break\n").toString();
+    }
+
+    String emitSelector(JCExpression e) {
+        Type prim = types.unboxedType(e.type);
+        return prim.getTag() != TypeTag.NONE ? coerceExpr(e, prim) : e.type.isPrimitive() ? emitExpr(e) : "_nvl_check(" + emitExpr(e) + ")";
+    }
+
+    static boolean isDefault(JCCase c) {
+        return c.labels.isEmpty() || c.labels.stream().anyMatch(l -> l instanceof JCDefaultCaseLabel);
+    }
+
+    String emitArm(JCCase c, boolean yields, String ind) {
+        if (yields && c.body instanceof JCExpression be) return flush(ind, () -> ind + "return " + coerceExpr(be, curRet) + "\n");
+        if (c.body instanceof JCStatement bs) return emitStmtAsBlock(bs, ind);
+        if (c.body instanceof JCExpression be) return flush(ind, () -> emitExprStmt(be, ind));
+        return emitBlockBody(c.stats, ind);
     }
 
     String emitSwitchExpr(JCSwitchExpression se) {
-        String sel = "_sxe_" + (++tmpCounter);
-        String expr = "None";
-        for (int i = se.cases.size() - 1; i >= 0; i--) {
-            JCCase c = se.cases.get(i);
-            String val = "None";
-            if (c.body instanceof JCExpression be) {
-                val = emitExpr(be);
-            } else if (c.stats.size() == 1 && c.stats.get(0) instanceof JCYield y) {
-                val = emitExpr(y.value);
-            } else if (c.stats.size() == 1 && c.stats.get(0) instanceof JCExpressionStatement es) {
-                val = emitExpr(es.expr);
-            } else {
-                throw new Unsupported(c, "complex switch expression arm");
+        boolean simple = true, rules = se.cases.head.caseKind == CaseTree.CaseKind.RULE;
+        for (JCCase c : se.cases) simple &= rules && c.body instanceof JCExpression;
+        String s = emitSelector(se.selector);
+        if (simple) {
+            String sel = "_sw_" + (++tmpCounter), expr = "None";
+            for (JCCase c : se.cases) if (isDefault(c)) expr = coerceExpr((JCExpression) c.body, se.type);
+            for (int i = se.cases.size() - 1; i >= 0; i--) {
+                JCCase c = se.cases.get(i);
+                if (!isDefault(c)) expr = "(" + coerceExpr((JCExpression) c.body, se.type) + " if " + caseLabelCond(sel, c, se.selector.type) + " else " + expr + ")";
             }
-            if (c.labels.isEmpty() || c.labels.get(0) instanceof JCDefaultCaseLabel) {
-                expr = val;
-            } else {
-                expr = "(" + val + " if " + caseLabelCond(sel, c, se.selector.type) + " else " + expr + ")";
-            }
+            return "((" + sel + " := " + s + "), " + expr + ")[1]";
         }
-        return "((" + sel + " := " + emitExpr(se.selector) + "), " + expr + ")[1]";
+        // Arms with statements become a function that is called where the expression stands.
+        String fn = "_switch_" + (++tmpCounter), arg = "_v_" + tmpCounter;
+        Set<VarSymbol> outer = new LinkedHashSet<>(assignedLocals(se.cases.toArray(new JCTree[0])));
+        new TreeScanner() {
+            @Override public void visitVarDef(JCVariableDecl v) { outer.remove(v.sym); super.visitVarDef(v); }
+        }.scan(se.cases);
+        StringBuilder def = new StringBuilder("def " + fn + "(" + arg + "):\n");
+        StringJoiner names = new StringJoiner(", ");
+        for (VarSymbol v : outer) names.add(localNames.getOrDefault(v, safeId(v.name.toString())));
+        if (!outer.isEmpty()) def.append("    nonlocal ").append(names).append("\n");
+        Type ret = curRet;
+        curRet = se.type;
+        nested++;
+        def.append(emitCases(new RawExpr(arg, se.selector.type), se.cases, rules, true, "    "));
+        nested--;
+        curRet = ret;
+        prelude.add(def.toString());
+        return fn + "(" + s + ")";
+    }
+
+    String emitCond(JCExpression e) {
+        String s = emitExpr(e);
+        return e.type != null && !e.type.isPrimitive() ? "_nvl_check(" + s + ")" : s;
+    }
+
+    /** Whether evaluating {@code later} cannot change what this expression gives, so that Python may do it first. */
+    boolean steady(JCExpression e, JCTree later) {
+        if (e == null) return true;
+        Set<VarSymbol> changed = later == null ? Set.of() : assignedLocals(later);
+        boolean[] ok = {true}, reads = {false};
+        new TreeScanner() {
+            @Override public void scan(JCTree t) {
+                if (t == null) return;
+                if (t instanceof JCIdent id) {
+                    if (id.sym instanceof VarSymbol v && !id.name.contentEquals("this")) {
+                        if (v.owner instanceof ClassSymbol) reads[0] |= (v.flags() & Flags.FINAL) == 0;
+                        else if (changed.contains(v)) ok[0] = false;
+                    }
+                } else if (t instanceof JCFieldAccess fa) {
+                    if (fa.sym instanceof VarSymbol v && (v.flags() & Flags.FINAL) == 0 && !fa.name.contentEquals("length") && !fa.name.contentEquals("this")) reads[0] = true;
+                    super.scan(t);
+                } else if (t instanceof JCArrayAccess) {
+                    reads[0] = true;
+                    super.scan(t);
+                } else if (t instanceof JCLiteral || t instanceof JCParens || t instanceof JCBinary || t instanceof JCTypeCast
+                        || t instanceof JCUnary u && !u.getTag().isIncOrDecUnaryOp()) {
+                    super.scan(t);
+                } else if (!(t instanceof JCPrimitiveTypeTree)) {
+                    ok[0] = false;
+                }
+            }
+        }.scan(e);
+        return ok[0] && (!reads[0] || later == null || isPure(later));
+    }
+
+    static boolean isPure(JCTree t) {
+        boolean[] pure = {true};
+        new TreeScanner() {
+            @Override public void visitAssign(JCAssign a) { pure[0] = false; }
+            @Override public void visitAssignop(JCAssignOp a) { pure[0] = false; }
+            @Override public void visitUnary(JCUnary u) { if (u.getTag().isIncOrDecUnaryOp()) pure[0] = false; else super.visitUnary(u); }
+            @Override public void visitNewClass(JCNewClass n) { pure[0] = false; }
+            @Override public void visitSwitchExpression(JCSwitchExpression s) { pure[0] = false; }
+            @Override public void visitApply(JCMethodInvocation i) {
+                Symbol s = TreeInfo.symbol(i.meth);
+                String owner = s == null || s.enclClass() == null ? "" : s.enclClass().flatname.toString();
+                if (!owner.matches("java\\.lang\\.(String|Math|Integer|Long|Character|Double|Boolean)")) pure[0] = false;
+                super.visitApply(i);
+            }
+        }.scan(t);
+        return pure[0];
+    }
+
+    /** A variable to read and write: its Python text, and what has to be evaluated once before both. */
+    record Place(String read, List<String> setup, String owner, String field, String index) {
+        String store(String value) {
+            if (field != null) return "_jset_attr(" + owner + ", " + field + ", " + value + ")";
+            if (index != null) return "_jset_idx(" + owner + ", " + index + ", " + value + ")";
+            return "(" + read + " := " + value + ")";
+        }
+    }
+
+    Place place(JCExpression target, JCTree later) {
+        JCExpression e = TreeInfo.skipParens(target);
+        List<String> setup = new ArrayList<>();
+        if (e instanceof JCArrayAccess aa) {
+            String a = emitExpr(aa.indexed), i = coerceExpr(aa.index, syms.intType);
+            if (!steady(aa.indexed, later) || !steady(aa.index, later)) {
+                String ta = "_t" + (++tmpCounter), ti = "_t" + (++tmpCounter);
+                setup.add(ta + " := " + a);
+                setup.add(ti + " := " + i);
+                a = ta;
+                i = ti;
+            }
+            return new Place(a + "[" + i + "]", setup, a, null, i);
+        }
+        if (e instanceof JCFieldAccess fa && fa.sym instanceof VarSymbol v && !v.isStatic()) {
+            String o = emitOwner(fa);
+            if (!steady(fa.selected, later)) {
+                String to = "_t" + (++tmpCounter);
+                setup.add(to + " := " + o);
+                o = to;
+            }
+            return new Place(o + "." + fieldName(v), setup, o, json(fieldName(v)), null);
+        }
+        Symbol sym = TreeInfo.symbol(e);
+        if (sym instanceof VarSymbol v && v.owner instanceof ClassSymbol owner) {
+            String o = v.isStatic() ? clsName(owner) : selfFor(owner);
+            return new Place(o + "." + fieldName(v), setup, o, json(fieldName(v)), null);
+        }
+        return new Place(emitExpr(e), setup, null, null, null);
+    }
+
+    static String inSetup(Place p, String result) {
+        if (p.setup.isEmpty()) return result;
+        return "[" + String.join(", ", p.setup) + ", " + result + "][" + p.setup.size() + "]";
+    }
+
+    static String asStatement(String walrus) {
+        int at = walrus.indexOf(" := ");
+        return walrus.substring(0, at) + " = " + walrus.substring(at + 4);
+    }
+
+    /** The new value of {@code cur} after a compound assignment or a step by one. */
+    String updated(JCExpression e, String cur) {
+        JCExpression rhs = e instanceof JCAssignOp ao ? ao.rhs : null;
+        Type lhs = e instanceof JCAssignOp ao ? ao.lhs.type : ((JCUnary) e).arg.type;
+        Tag tag = e instanceof JCAssignOp ao ? ao.getTag().noAssignOp() : e.getTag() == Tag.PREINC || e.getTag() == Tag.POSTINC ? Tag.PLUS : Tag.MINUS;
+        if (tag == Tag.PLUS && !types.unboxedTypeOrType(lhs).isPrimitive()) return textOf(cur, lhs) + " + " + emitText(rhs);
+        Type rt = rhs == null ? syms.intType : types.unboxedTypeOrType(rhs.type), lt = types.unboxedTypeOrType(lhs);
+        String l = lhs.isPrimitive() ? cur : coerceCode(cur, lhs, lt), r = rhs == null ? "1" : coerceExpr(rhs, rt);
+        boolean shift = tag == Tag.SL || tag == Tag.SR || tag == Tag.USR;
+        Type res = lt.getTag() == TypeTag.BOOLEAN ? lt : promoted(lt, shift ? syms.intType : rt);
+        return box(convert(arith(tag, l, lt, r, rt, res), res, lt), lt, lhs);
+    }
+
+    Type promoted(Type a, Type b) {
+        if (isDouble(a) || isDouble(b)) return syms.doubleType;
+        if (isFloat(a) || isFloat(b)) return syms.floatType;
+        return isLong(a) || isLong(b) ? syms.longType : syms.intType;
+    }
+
+    /** A conversion between two primitive types. */
+    String convert(String s, Type from, Type to) {
+        if (from.getTag() == to.getTag() || to.getTag() == TypeTag.BOOLEAN) return s;
+        if (isDouble(to)) return isFloat(from) ? s : "float(" + s + ")";
+        if (isFloat(to)) return "_f32(" + s + ")";
+        if (isFloat(from) || isDouble(from)) {
+            if (isLong(to)) return "_f2l(" + s + ")";
+            return isInt(to) ? "_f2i(" + s + ")" : narrow("_f2i(" + s + ")", to);
+        }
+        if (isLong(to) || isInt(to) && !isLong(from) || isShort(to) && isByte(from)) return s;
+        return narrow(s, to);
+    }
+
+    /** The object for a primitive value, when its Python value alone does not tell its Java class. */
+    String box(String s, Type from, Type to) {
+        if (from == null || !from.isPrimitive() || to == null || to.isPrimitive()) return s;
+        if (isChar(from)) return "JChar(" + s + ")";
+        if (isLong(from)) return "JLongBox(" + s + ")";
+        if (isByte(from)) return "JByteBox(" + s + ")";
+        if (isShort(from)) return "JShortBox(" + s + ")";
+        return isFloat(from) ? "JFloat(" + s + ")" : s;
+    }
+
+    String coerceCode(String s, Type from, Type to) {
+        if (from == null || to == null || to.getTag() == TypeTag.VOID || from.getTag() == TypeTag.BOT) return s;
+        if (to.isPrimitive()) {
+            if (from.isPrimitive()) return convert(s, from, to);
+            Type prim = types.unboxedType(from);
+            if (prim.getTag() == TypeTag.NONE) prim = types.unboxedType(types.erasure(from));
+            if (prim.getTag() == TypeTag.NONE) prim = to;   // a cast from Object
+            if (prim.getTag() == TypeTag.BOOLEAN) return "_nvl_check(" + s + ")";
+            return convert((isFloat(prim) || isDouble(prim) ? "float(" : "int(") + s + ")", prim, to);
+        }
+        if (!from.isPrimitive()) return s;
+        Type prim = types.unboxedType(to);
+        if (prim.getTag() == TypeTag.NONE || prim.getTag() == from.getTag()) return box(s, from, to);
+        return box(convert(s, from, prim), prim, to);   // Character c = 65
+    }
+
+    String emitConstant(Number k, Type t) {
+        double d = isFloat(t) ? (double) k.floatValue() : k.doubleValue();
+        return Double.isNaN(d) ? "JDouble.NaN" : Double.isInfinite(d) ? (d < 0 ? "JDouble.NEGATIVE_INFINITY" : "JDouble.POSITIVE_INFINITY") : String.valueOf(d);
+    }
+
+    /** The text of a value of a static type, as string concatenation and {@code println} make it. */
+    String textOf(String s, Type t) {
+        if (isChar(t)) return "chr(" + s + ")";
+        if (isFloat(t)) return "_jstr(JFloat(" + s + "))";
+        if (isIntegral(t)) return "str(" + s + ")";
+        return "_jstr(" + s + ")";
+    }
+
+    String emitText(JCExpression e) {
+        JCExpression x = TreeInfo.skipParens(e);
+        if (x instanceof JCLiteral lit && isString(lit.type) || x instanceof JCBinary b && isString(b.type)) return emitExpr(x);
+        return textOf(emitExpr(e), e.type);
+    }
+
+    /** {@code v instanceof t} for a non-primitive type. */
+    String typeTest(JCTree at, String v, Type type) {
+        Type t = types.erasure(type);
+        if (t.getTag() == TypeTag.ARRAY) {
+            Type elem = ((Type.ArrayType) t).elemtype;
+            return "(isinstance(" + v + ", JArray) and _v.elem_kind == ".replace("_v", v.contains(":=") ? v.substring(1, v.indexOf(" ")) : v) + json(elem.isPrimitive() ? elem.toString() : "ref") + ")";
+        }
+        ClassSymbol c = (ClassSymbol) t.tsym;
+        String qn = c.flatname.toString();
+        if (userClasses.contains(c) || STD_EXCEPTIONS.contains(qn)) return "isinstance(" + v + ", " + clsName(c) + ")";
+        if (qn.equals("java.lang.String")) return "isinstance(" + v + ", str)";
+        if (BOX_TESTS.contains(qn)) return "_is_box(" + v + ", " + json(qn) + ")";
+        String mapped = RUNTIME_CLASSES.get(qn);
+        if (mapped == null) throw new Unsupported(at, "instanceof " + qn);
+        if (qn.equals("java.util.ArrayList") || qn.equals("java.util.HashMap") || qn.equals("java.util.HashSet")) return "(type(" + v + ") is " + mapped + ")";
+        return "isinstance(" + v + ", " + mapped + ")";
+    }
+
+    String emitCast(JCTypeCast tc) {
+        Type from = tc.expr.type, to = tc.type;
+        String s = emitExpr(tc.expr);
+        if (to.isPrimitive()) {
+            if (!from.isPrimitive() && types.unboxedType(from).getTag() == TypeTag.NONE) {
+                s = "_cast_box(" + s + ", " + json(types.boxedClass(to).flatname.toString()) + ")";
+            }
+            return coerceCode(s, from, to);
+        }
+        if (from.isPrimitive()) return coerceCode(s, from, to);
+        Type e = types.erasure(to);
+        if (from.getTag() == TypeTag.BOT || types.isSubtype(types.erasure(from), e) || !(e.tsym instanceof ClassSymbol c) || e.getTag() == TypeTag.ARRAY) return s;
+        String qn = c.flatname.toString();
+        if (BOX_TESTS.contains(qn) || qn.equals("java.lang.String")) return "_cast_box(" + s + ", " + json(qn) + ")";
+        if (userClasses.contains(c) || STD_EXCEPTIONS.contains(qn) || RUNTIME_CLASSES.containsKey(qn)) return "_cast(" + s + ", " + clsName(c) + ", " + json(qn) + ")";
+        return s;
+    }
+
+    String constantText(Object k, Type t) {
+        if (k instanceof String s) return json(s);
+        if (t.getTag() == TypeTag.BOOLEAN) return ((Number) k).intValue() != 0 ? "True" : "False";
+        return isFloat(t) || isDouble(t) ? emitConstant((Number) k, t) : String.valueOf(((Number) k).longValue());
+    }
+
+    /** The object of a field access; a field of {@code super} is one of the same object. */
+    String emitOwner(JCFieldAccess fa) {
+        return fa.selected instanceof JCIdent id && id.name.contentEquals("super") ? curSelf : emitExpr(fa.selected);
+    }
+
+    String libraryField(String owner, String n) {
+        String mapped = mapStaticField(owner, n);
+        if (mapped != null) return mapped;
+        String adapted = matchAdapter(List.of(owner + "#" + n, owner + "." + n), List.of());
+        if (adapted != null) return adapted;
+        traps.put(owner + "#" + n, "unmapped static field");
+        return "_trap(" + json(owner + "#" + n) + ")";
+    }
+
+    /** A binary operation on two primitive values, as Java promotes them. */
+    String arith(Tag tag, String l, Type lt, String r, Type rt, Type res) {
+        boolean floating = isFloat(res) || isDouble(res);
+        String w = isLong(res) ? "l" : "i";
+        if (floating) {
+            // an int beside a float is exact in Python too, but a long has to be rounded first
+            if (isLong(lt)) l = "float(" + l + ")";
+            if (isLong(rt)) r = "float(" + r + ")";
+        }
+        switch (tag) {
+            case DIV: return floating ? narrow("_jdiv_f(" + l + ", " + r + ")", res) : "_" + w + "div(" + l + ", " + r + ")";
+            case MOD: return floating ? narrow("_jrem_f(" + l + ", " + r + ")", res) : "_" + w + "rem(" + l + ", " + r + ")";
+            case SL: return "_" + w + "shl(" + l + ", " + r + ")";
+            case SR: return "_" + w + "shr(" + l + ", " + r + ")";
+            case USR: return "_" + w + "ushr(" + l + ", " + r + ")";
+            case BITAND: return "(" + l + " & " + r + ")";
+            case BITOR: return "(" + l + " | " + r + ")";
+            case BITXOR: return "(" + l + " ^ " + r + ")";
+            case PLUS: case MINUS: case MUL:
+                String s = l + (tag == Tag.PLUS ? " + " : tag == Tag.MINUS ? " - " : " * ") + r;
+                return isDouble(res) ? "(" + s + ")" : narrow(s, res);
+            default: throw new Unsupported(null, "unsupported binary op: " + tag);
+        }
+    }
+
+    /** Whether values of a type are objects in Python too, so that {@code is} compares them as Java does. */
+    boolean hasIdentity(Type t) {
+        if (t.getTag() == TypeTag.ARRAY) return true;
+        return t.getTag() == TypeTag.CLASS && t.tsym instanceof ClassSymbol c && userClasses.contains(c) && !c.isInterface();
+    }
+
+    List<String> argList(List<JCExpression> args, MethodSymbol m, Type varargs) {
+        List<String> out = new ArrayList<>();
+        List<VarSymbol> ps = m == null ? List.of() : m.getParameters();
+        int fixed = varargs == null ? args.size() : ps.size() - 1;
+        for (int i = 0; i < fixed; i++) out.add(coerceExpr(args.get(i), i < ps.size() ? ps.get(i).type : null));
+        if (varargs != null) {
+            StringJoiner j = new StringJoiner(", ", "JArray([", varargs.isPrimitive() ? "], " + json(varargs.toString()) + ")" : "])");
+            for (int i = fixed; i < args.size(); i++) j.add(coerceExpr(args.get(i), varargs));
+            out.add(j.toString());
+        }
+        return out;
+    }
+
+    String localRead(VarSymbol v) {
+        String self = curSelf;
+        if (localNames.containsKey(v)) return localNames.get(v);
+        for (ClassSymbol c = curClass; c != null; c = c.owner.enclClass()) {
+            if (captures(c).contains(v)) return self + "._cap_" + v.name;
+            if (!hasOuter(c)) break;
+            self += "._outer_" + clsName(c);
+        }
+        return safeId(v.name.toString());
+    }
+
+    String newLibraryObject(ClassSymbol cs, List<String> argCodes, List<JCExpression> trees) {
+        String qn = cs.flatname.toString(), args = "(" + String.join(", ", argCodes) + ")";
+        if (STD_EXCEPTIONS.contains(qn)) {
+            // new AssertionError('x') and its like take any value
+            return clsName(cs) + args;
+        }
+        switch (qn) {
+            case "java.lang.String":
+                if (trees.isEmpty()) return "''";
+                if (trees.get(0).type.getTag() == TypeTag.ARRAY) {
+                    Type elem = ((Type.ArrayType) trees.get(0).type).elemtype;
+                    return (elem.getTag() == TypeTag.BYTE ? "_jstr_from_bytes" : "_jstr_from_chars") + args;
+                }
+                return "_jstr(_nvl_check" + args + ")";
+            case "java.lang.Object": return "JObject()";
+            case "java.lang.Integer": case "java.lang.Long": case "java.lang.Double": case "java.lang.Character": case "java.lang.Boolean":
+                break;
+            case "java.util.concurrent.atomic.AtomicBoolean": return "JAtomicReference(" + (argCodes.isEmpty() ? "False" : argCodes.get(0)) + ")";
+            case "java.util.concurrent.atomic.AtomicReference": return "JAtomicReference" + args;
+            case "java.util.EnumMap": return "JTreeMap" + (trees.get(0).type.tsym.flatName().contentEquals("java.lang.Class") ? "()" : args);
+            case "java.util.AbstractMap$SimpleEntry": return "JMapEntry" + args;
+            case "java.util.zip.CRC32": return "JCRC32()";
+            case "java.util.zip.Adler32": return "JAdler32()";
+            case "java.io.DataOutputStream": return "JDataOutputStream" + args;
+            case "java.io.DataInputStream": return "JDataInputStream" + args;
+            case "java.util.IntSummaryStatistics": return "JStatistics([], JIntStream)";
+            default:
+                String mapped = RUNTIME_CLASSES.get(qn);
+                if (mapped != null && !mapped.startsWith("_") && !cs.isInterface()) return mapped + args;
+        }
+        String adapted = matchAdapter(List.of(qn + "#<init>(" + trees.size() + ")", qn + "#<init>", qn + ".<init>"), argCodes);
+        if (adapted != null) return adapted;
+        traps.put(qn + "#<init>", "unmapped JDK constructor");
+        return "_trap(" + json(qn + "#<init>") + ")";
+    }
+
+    static String kindOf(Type elem) {
+        return elem != null && elem.isPrimitive() ? elem.toString() : "ref";
+    }
+
+    static String call(String fn, List<String> args) {
+        return fn + "(" + String.join(", ", args) + ")";
+    }
+
+    /** A receiver whose null Python would not notice in this use. */
+    String sure(JCExpression recv, String r) {
+        JCExpression e = recv == null ? null : TreeInfo.skipParens(recv);
+        if (e == null || e instanceof JCLiteral || e instanceof JCNewClass || e instanceof JCBinary || e.type != null && (e.type.constValue() != null || e.type.isPrimitive())
+            || e instanceof JCIdent id && (id.name.contentEquals("this") || id.name.contentEquals("super"))) return r;
+        return "_nvl_check(" + r + ")";
+    }
+
+    /** {@code super}; inside a nested function Python needs to be told whose. */
+    String superRef() {
+        return nested == 0 ? "super()" : "super(" + clsName(curClass) + ", " + curSelf + ")";
+    }
+
+    static List<Type> alternatives(Type.UnionClassType t) {
+        List<Type> out = new ArrayList<>();
+        for (Type alt : t.getAlternativeTypes()) out.add(alt);
+        return out;
+    }
+
+    static Set<String> words(String s) {
+        return Set.of(s.split(" "));
+    }
+
+    String mapStringCall(String mn, JCExpression recv, String r, List<String> ea, List<JCExpression> args, List<VarSymbol> params, String owner) {
+        if (!owner.equals("java.lang.String")) {
+            if (!words("chars isEmpty").contains(mn)) return null;
+            r = "_jstr(" + r + ")";
+        }
+        List<String> all = new ArrayList<>(ea);
+        if (r != null) all.add(0, r);
+        return switch (mn) {
+            case "length" -> "_jstr_len(" + r + ")";
+            case "charAt" -> call("_jstr_char_at", all);
+            case "substring", "subSequence" -> call("_jstr_substring", all);
+            case "indexOf" -> call("_jstr_index_of", all);
+            case "lastIndexOf" -> call("_jstr_last_index_of", all);
+            case "contains" -> "(_jstr(" + ea.get(0) + ") in " + r + ")";
+            case "startsWith" -> ea.size() == 1 ? r + ".startswith(" + ea.get(0) + ")" : call("_jstr_starts", all);
+            case "endsWith" -> r + ".endswith(" + ea.get(0) + ")";
+            case "equals" -> "(" + sure(recv, r) + " == " + ea.get(0) + ")";
+            case "contentEquals" -> "(" + sure(recv, r) + " == _jstr(" + ea.get(0) + "))";
+            case "equalsIgnoreCase" -> call("_jstr_eq_ic", all);
+            case "compareTo" -> call("_jstr_cmp", all);
+            case "compareToIgnoreCase" -> call("_jstr_cmp_ic", all);
+            case "hashCode" -> "_jhash(" + sure(recv, r) + ")";
+            case "toString", "intern" -> sure(recv, r);
+            case "trim" -> "_jstr_trim(" + r + ")";
+            case "strip" -> "_jstr_strip(" + r + ")";
+            case "stripLeading" -> "_jstr_strip_leading(" + r + ")";
+            case "stripTrailing" -> "_jstr_strip_trailing(" + r + ")";
+            case "codePointAt" -> call("_jstr_code_point_at", all);
+            case "codePointCount" -> call("_jstr_code_point_count", all);
+            case "regionMatches" -> call("_jstr_region_matches", all);
+            case "toUpperCase" -> r + ".upper()";
+            case "toLowerCase" -> r + ".lower()";
+            case "concat" -> "(" + r + " + " + ea.get(0) + ")";
+            case "replace" -> call("_jstr_replace", all);
+            case "matches" -> "JPattern.matches(" + ea.get(0) + ", " + sure(recv, r) + ")";
+            case "replaceAll" -> "JPattern.compile(" + ea.get(0) + ").matcher(" + sure(recv, r) + ").replaceAll(" + ea.get(1) + ")";
+            case "replaceFirst" -> "JPattern.compile(" + ea.get(0) + ").matcher(" + sure(recv, r) + ").replaceFirst(" + ea.get(1) + ")";
+            case "split" -> call("_jstr_split", all);
+            case "toCharArray" -> "_jstr_chars(" + r + ")";
+            case "chars" -> "JIntStream(_jstr_chars(" + r + "))";
+            case "lines" -> "JStream(_jstr_lines(" + r + "))";
+            case "getBytes" -> call("_jstr_get_bytes", all);
+            case "isEmpty" -> "(len(" + r + ") == 0)";
+            case "isBlank" -> "_jstr_is_blank(" + r + ")";
+            case "repeat" -> call("_jstr_repeat", all);
+            case "valueOf", "copyValueOf" -> params.get(0).type.getTag() == TypeTag.ARRAY ? call("_jstr_from_chars", ea) : emitText(args.get(0));
+            case "format", "formatted" -> call("_jstr_format", all);
+            case "join" -> {
+                boolean iterable = params.size() == 2 && params.get(1).type.getTag() != TypeTag.ARRAY;
+                yield "_jstr_join(" + ea.get(0) + ", " + (iterable ? ea.get(1) : "[" + String.join(", ", ea.subList(1, ea.size())) + "]") + ")";
+            }
+            default -> null;
+        };
+    }
+
+    /** The classes of {@code java.lang} around primitive values. */
+    String mapBoxCall(String owner, String mn, MethodSymbol ms, JCExpression recv, String r, List<String> ea, List<JCExpression> args) {
+        if (!BOX_TESTS.contains(owner) || Set.of("java.lang.Object", "java.lang.Comparable", "java.lang.CharSequence").contains(owner)) return null;
+        String cls = "J" + owner.substring("java.lang.".length());
+        Type ret = ms.getReturnType(), p0 = ms.getParameters().isEmpty() ? null : ms.getParameters().get(0).type;
+        if (r != null) {
+            if (mn.endsWith("Value") && args.isEmpty()) {
+                if (owner.equals("java.lang.Number")) return "_number(" + r + ", " + json(ret.toString()) + ")";
+                return coerceCode(r, ms.enclClass().type, ret);
+            }
+            return switch (mn) {
+                case "compareTo" -> "_jcmp(" + r + ", " + ea.get(0) + ")";
+                case "equals" -> "_jeq(" + sure(recv, r) + ", " + ea.get(0) + ")";
+                case "hashCode" -> "_jhash(" + sure(recv, r) + ")";
+                case "toString" -> "_jstr(" + sure(recv, r) + ")";
+                case "isNaN", "isInfinite" -> "JDouble." + mn + "(" + r + ")";
+                default -> null;
+            };
+        }
+        Type prim = types.unboxedType(ms.enclClass().type);
+        if (mn.equals("valueOf") && p0.isPrimitive()) return coerceCode(coerceExpr(args.get(0), p0), p0, ms.enclClass().type);
+        if (mn.equals("toString") && args.size() == 1) return textOf(ea.get(0), prim);
+        if (mn.equals("hashCode")) return "_jhash(" + box(ea.get(0), prim, syms.objectType) + ")";
+        boolean radix = args.size() == 2;
+        switch (cls) {
+            case "JInteger": case "JLong":
+                if (mn.equals("valueOf") || mn.startsWith("parse")) {
+                    if (mn.startsWith("parseUnsigned")) return call(cls + ".parseUnsigned", ea);
+                    return box(call(cls + "." + (cls.equals("JLong") ? "parseLong" : "parseInt"), ea), prim, ret);
+                }
+                if (mn.equals("sum")) return narrow(ea.get(0) + " + " + ea.get(1), ret);
+                if (mn.equals("max") || mn.equals("min")) return call(mn, ea);
+                if (mn.equals("toUnsignedLong")) return "(" + ea.get(0) + " & 0xFFFFFFFF)";
+                return words("toString toUnsignedString toHexString toOctalString toBinaryString bitCount numberOfLeadingZeros numberOfTrailingZeros highestOneBit lowestOneBit rotateLeft rotateRight reverse reverseBytes compare compareUnsigned signum divideUnsigned remainderUnsigned").contains(mn)
+                    ? call(cls + "." + mn, ea) : null;
+            case "JShort": case "JByte":
+                if (mn.equals("toUnsignedInt")) return "(" + ea.get(0) + (cls.equals("JByte") ? " & 0xFF)" : " & 0xFFFF)");
+                if (mn.equals("valueOf") || mn.startsWith("parse")) return "JInteger.parseSmall(" + ea.get(0) + ", " + (radix ? ea.get(1) : "10") + ", " + (cls.equals("JByte") ? "8" : "16") + ")";
+                return mn.equals("compare") ? "(" + ea.get(0) + " - " + ea.get(1) + ")" : null;
+            case "JDouble": case "JFloat":
+                if (mn.equals("valueOf") || mn.startsWith("parse")) {
+                    String parsed = call("JDouble.parseDouble", ea);
+                    return cls.equals("JFloat") ? box("_f32(" + parsed + ")", prim, ret) : parsed;
+                }
+                if (mn.equals("sum")) return arith(Tag.PLUS, ea.get(0), prim, ea.get(1), prim, prim);
+                if (mn.equals("max") || mn.equals("min")) return call("JMath." + mn, ea);
+                if (words("isNaN isInfinite isFinite compare").contains(mn)) return call("JDouble." + mn, ea);
+                return words("doubleToLongBits doubleToRawLongBits longBitsToDouble floatToIntBits floatToRawIntBits intBitsToFloat").contains(mn) ? call("JDouble." + mn, ea) : null;
+            case "JBoolean":
+                if (mn.equals("valueOf") || mn.equals("parseBoolean")) return "(_jstr(" + ea.get(0) + ").lower() == 'true')";
+                if (mn.equals("compare")) return "(" + ea.get(0) + " - " + ea.get(1) + ")";
+                if (mn.equals("logicalXor")) return "(" + ea.get(0) + " != " + ea.get(1) + ")";
+                return mn.equals("logicalAnd") ? "(" + ea.get(0) + " and " + ea.get(1) + ")" : mn.equals("logicalOr") ? "(" + ea.get(0) + " or " + ea.get(1) + ")" : null;
+            case "JCharacter":
+                if (mn.equals("compare")) return "(" + ea.get(0) + " - " + ea.get(1) + ")";
+                return words("isDigit isLetter isLetterOrDigit isAlphabetic isWhitespace isSpaceChar isUpperCase isLowerCase toUpperCase toLowerCase digit forDigit getNumericValue toChars charCount").contains(mn)
+                    ? call("JCharacter." + mn, ea) : null;
+            default: return null;
+        }
+    }
+
+    String mapIoCall(String owner, String mn, MethodSymbol ms, String r, List<String> ea, List<JCExpression> args) {
+        String known = switch (owner) {
+            case "java.io.ByteArrayOutputStream" -> "write toByteArray toString size reset flush close";
+            case "java.io.ByteArrayInputStream" -> "read available skip mark reset markSupported close readAllBytes";
+            case "java.io.InputStream", "java.io.FilterInputStream" -> "read readAllBytes readNBytes available skip mark reset markSupported close";
+            case "java.io.OutputStream", "java.io.FilterOutputStream" -> "write flush close";
+            case "java.io.Reader", "java.io.StringReader", "java.io.InputStreamReader" -> "read ready close";
+            case "java.io.BufferedReader" -> "read readLine ready lines close";
+            case "java.util.Scanner" -> "next nextInt nextLong nextShort nextByte nextDouble nextFloat nextBoolean nextLine hasNext hasNextInt hasNextLong hasNextDouble hasNextBoolean hasNextLine close";
+            case "java.io.DataOutputStream" -> "writeByte writeShort writeInt writeLong writeFloat writeDouble writeUTF flush close";
+            case "java.io.DataInputStream" -> "readByte readUnsignedByte readShort readUnsignedShort readInt readLong readFloat readDouble readUTF close";
+            case "java.math.BigInteger" -> "valueOf add subtract multiply divide remainder mod pow negate abs bitLength toByteArray intValue longValue compareTo equals toString signum gcd modPow modInverse isProbablePrime sqrt max min shiftLeft shiftRight testBit bitCount doubleValue and or xor not divideAndRemainder hashCode";
+            case "java.math.BigDecimal" -> "valueOf add subtract multiply divide remainder pow setScale stripTrailingZeros negate abs signum scale precision unscaledValue max min compareTo equals hashCode toPlainString toBigInteger doubleValue intValue longValue toString";
+            case "java.nio.ByteBuffer", "java.nio.Buffer" -> "allocate wrap put get order position limit remaining hasRemaining flip rewind clear array hasArray putShort getShort putInt getInt putLong getLong putFloat getFloat putDouble getDouble";
+            case "java.nio.charset.Charset" -> "defaultCharset forName name";
+            case "java.security.MessageDigest" -> "getInstance update digest reset";
+            case "java.util.Base64" -> "getEncoder getUrlEncoder getDecoder getUrlDecoder";
+            case "java.util.Base64$Encoder" -> "withoutPadding encode encodeToString";
+            case "java.util.Base64$Decoder" -> "decode";
+            case "java.util.zip.CRC32", "java.util.zip.Adler32", "java.util.zip.Checksum" -> "update getValue reset";
+            case "java.time.LocalDate" -> "of parse plusDays minusDays getYear getMonthValue getDayOfMonth isBefore isAfter toString";
+            case "java.time.Instant" -> "ofEpochMilli ofEpochSecond toEpochMilli getEpochSecond plusSeconds plusMillis toString";
+            case "java.time.Duration" -> "ofSeconds ofMillis ofMinutes ofHours between toMillis getSeconds plus minus";
+            default -> "";
+        };
+        if (!words(known).contains(mn)) return null;
+        if (owner.equals("java.nio.charset.Charset") && mn.equals("name")) return "_jstr(" + r + ")";
+        String simple = owner.equals("java.nio.Buffer") ? "ByteBuffer" : owner.substring(owner.lastIndexOf('.') + 1);
+        if (owner.equals("java.nio.ByteBuffer") && mn.equals("put")) mn = args.get(0).type.getTag() == TypeTag.ARRAY ? "put_bytes" : "put_byte";
+        if (owner.equals("java.nio.ByteBuffer") && mn.equals("get")) mn = "get_byte";
+        return call((ms.isStatic() ? "J" + simple : r) + "." + safeId(mn), ea);
     }
 }

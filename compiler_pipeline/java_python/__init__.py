@@ -1,10 +1,11 @@
 """Compiler-backed Java 17 -> Python 3.12+ migration route."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 import json
+import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -28,11 +29,19 @@ from compiler_pipeline.routes.javac_toolchain import (
     route_cache_root,
     run_java,
 )
-from compiler_pipeline.routes.stdlib_bridge import AdapterRuleSet, AdapterValidationError, merge_adapter_rules
+from compiler_pipeline.routes.stdlib_bridge import (
+    AdapterRuleSet,
+    AdapterValidationError,
+    merge_adapter_rules,
+)
 from universal_migrator.cache import INCREMENTAL_CACHE, hash_source_files
 
 from .cleanup import cleanup_python, referenced_runtime_names, treeshake_runtime
-from .tests_gate import generate_pytest_files, run_and_compare_tests, summarize_unexecuted_tests
+from .tests_gate import (
+    generate_pytest_files,
+    run_and_compare_tests,
+    summarize_unexecuted_tests,
+)
 
 HERE = Path(__file__).resolve().parent
 RUNTIME_PY = HERE / "runtime" / "java_rt.py"
@@ -56,6 +65,24 @@ def _translator_jar(jdk_home: Path) -> Path:
     )
 
 
+_CRASH = re.compile(rb'^Exception in thread "main" (?P<name>[\w.$]+)(?:: (?P<text>[^\r\n]*))?', re.M)
+
+
+def _plain_crash(run: subprocess.CompletedProcess[bytes]) -> tuple[int, bytes, bytes]:
+    """The result of a run, with the stack trace of an uncaught exception left out: its frames name another language's code.
+
+    The exception, its message and all that was printed before it still count. The one message left out is the text the
+    JVM makes up for a null dereference, which describes the bytecode.
+    """
+    crash = _CRASH.search(run.stderr or b"") if run.returncode == 1 else None
+    if crash is None:
+        return run.returncode, run.stdout, run.stderr
+    text = crash["text"] or b""
+    if crash["name"] == b"java.lang.NullPointerException" and text.startswith(b"Cannot "):
+        text = b""
+    return 1, run.stdout, run.stderr[:crash.start()] + b"uncaught " + crash["name"] + b": " + text
+
+
 def _compare_runs_parallel(runs, original, translated, *, label: str) -> dict[str, object]:
     """Run original and translated programs concurrently per case with exact compare_runs semantics."""
     cases = []
@@ -70,8 +97,8 @@ def _compare_runs_parallel(runs, original, translated, *, label: str) -> dict[st
             cases.append({
                 "args": list(args),
                 **compare_outputs(
-                    (want.returncode, want.stdout, want.stderr),
-                    (got.returncode, got.stdout, got.stderr),
+                    _plain_crash(want),
+                    _plain_crash(got),
                 ),
             })
     failed = [c for c in cases if not c["matched"]]
