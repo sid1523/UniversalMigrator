@@ -73,7 +73,9 @@ CONSTANTS: dict[str, dict[str, object]] = {
         "punctuation": "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", "whitespace": " \t\n\r\x0b\x0c",
     },
 }
-IGNORED_IMPORTS = {"typing", "__future__", "dataclasses", "enum", "abc", "collections", "collections.abc", "functools", "itertools", "heapq", "bisect", "sys", "math", "string", "operator", "base64", "hashlib", "json"}
+from .re_pathlib_prelude import RE_PATHLIB_PRELUDE
+
+IGNORED_IMPORTS = {"typing", "__future__", "dataclasses", "enum", "abc", "collections", "collections.abc", "functools", "itertools", "heapq", "bisect", "sys", "math", "string", "operator", "base64", "hashlib", "json", "re", "pathlib"}
 
 EXCEPTIONS: dict[str, str] = {
     "BaseException": "", "Exception": "BaseException", "SystemExit": "BaseException", "KeyboardInterrupt": "BaseException",
@@ -617,6 +619,6 @@ def _py_json_escape(text: str) -> str:
             out.append(ch)
     out.append('"')
     return "".join(out)
-'''
+''' + RE_PATHLIB_PRELUDE
 RENAMED = {"bisect": {"bisect": "bisect_right", "insort_right": "insort"}}
 del _STR

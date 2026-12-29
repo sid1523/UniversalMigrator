@@ -165,6 +165,15 @@ print(json.dumps((1, "two", True)))
 """
         )
 
+    def test_re_escape_all_targets(self) -> None:
+        self.assertAllTargetsMatch(
+            """
+import re
+print(re.escape("a.b+c*?(d)[e]{f}|g^h$i"))
+print(re.escape("hello world"))
+"""
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2535,6 +2535,12 @@ class Walker(Builder):
             if name in ("gcd", "lcm") and len(node.args) != 2:
                 raise Unsupported(node, f"{name}() of this number of arguments is not supported")
             return E("rt", T(gives), self.fitted(want, NONE, [self.expr(a) for a in node.args], node), f"math_{name}")
+        if module == "re" and name == "escape":
+            if node.keywords or len(node.args) != 1:
+                raise Unsupported(node, "this use of re.escape() is not supported")
+            arg = self.to(self.expr(node.args[0]), STR, node)
+            fn = self.function("_py_re_escape", self.prelude["_py_re_escape"], node)
+            return E("call", STR, [arg], fn)
         if module == "json" and name == "dumps":
             return self._json_dumps(node)
         if module == "base64" and name in ("b64encode", "b64decode", "urlsafe_b64encode", "urlsafe_b64decode"):
