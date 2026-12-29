@@ -1,4 +1,4 @@
-# Deterministic Migrator Lab v0.17
+# Deterministic Migrator Lab v0.18
 
 An offline source-to-source migration lab for Python, C, C++, Java, Rust, C#, JavaScript and TypeScript. Each route supports a subset of its source language. The experimental universal engine can link local dependencies into a single target file. A successful translation or compiler check does not establish equivalent behavior.
 
@@ -23,8 +23,8 @@ Apache Commons Codec 1.17.1 migrates with its own test suite: 971 of 973 results
 Alongside `umig java-csharp` and `umig c-rust`, real compiler-backed direct-emitting routes follow the same fail-closed contract (real compiler AST/symbols, exit-70 runtime traps, honest `tested-only` differential reports, `proof: false`). Use **`umig migrate <sources...> --from <lang> --to <lang> -o <out>`** as the unified front door (with `--dry-run`/`--plan`, opt-in `--chained`/`--auto-pivot`, or explicit `--fallback uir`):
 
 - **`umig c-cpp`** — C11 (Clang JSON AST + `clang++` C++17/20 compatibility lowering via `compiler_pipeline/native/cxx_port.py`, schema `c-cpp-v1`) → C++17/20 with `extern "C"` linkage preservation, macro projection, C++ keyword renaming, and optional `--compare --trusted` differential gate.
-- **`umig java-python`** — Java 17 (`javac` attributed AST) → Python 3.12+ with OOP/overloads/enums/records, Streams/Collectors, ByteBuffer/DataStreams, MessageDigest/Base64/CRC32/Adler32, `java.time`, `BigDecimal`, probe-backed tests, JVM differential gate, and unmodified upstream `apache/commons-codec` 1.17.1 (**220/220** cases, 25 files, 0 traps, `source_kind: "upstream-repo"` Ed25519 verified). See [docs/JAVA_PYTHON.md](docs/JAVA_PYTHON.md).
-- **`umig ts-python`** — TypeScript/JS ES modules (`ts.createProgram` + `TypeChecker`) → Python 3.12+ with IEEE-754 floats, BigInt, classes/enums/generics, `async`/`await` + `Promise.all`, hoisted multi-statement arrows, `Date`/`URL`/`Buffer`/`TextEncoder`/`node:crypto`/`node:path`, ES2022 helpers, probe-backed tests, Node differential gate, and unmodified npm packages (`bytes.js` 94/94, `ms` 55/55, 0 traps). See [docs/TS_PYTHON.md](docs/TS_PYTHON.md).
+- **`umig java-python`** — Java 17 (`javac` attributed AST) → Python 3.12+ with OOP/overloads/enums/records, Streams/Collectors, ByteBuffer/DataStreams, MessageDigest/Base64/CRC32/Adler32, `java.time`, `BigDecimal`, probe-backed tests, JVM differential gate, and unmodified upstream `apache/commons-codec` 1.17.1 (34 files, 0 traps; 220/220 compared cases). See [docs/JAVA_PYTHON.md](docs/JAVA_PYTHON.md).
+- **`umig ts-python`** — TypeScript/JS ES modules (`ts.createProgram` + `TypeChecker`) → Python 3.12+ with IEEE-754 floats, BigInt, classes/enums/generics, `async`/`await` + `Promise.all`, hoisted multi-statement arrows, `Date`/`URL`/`Buffer`/`TextEncoder`/`node:crypto`/`node:path`, ES2022 helpers, probe-backed tests, Node differential gate, and unmodified npm packages (`bytes.js` 94/94, `ms` 55/55, `node-semver` 7.6.3 1,341/1,341, 0 traps). See [docs/TS_PYTHON.md](docs/TS_PYTHON.md).
 - **`umig cpp-csharp`** — C++17 (Clang JSON AST via `--frontend auto|clang|builtin` when `clang++` is installed, with builtin C++17 parser fallback and `g++` syntax gate) → C# with C++ value semantics, destructors, templates and a checked runtime. See [docs/CPP_CSHARP.md](docs/CPP_CSHARP.md).
 - **`umig csharp-java`** — C# (Roslyn `CSharpCompilation` + `SemanticModel` via Visual Studio `csc.exe`, no `dotnet` CLI required) → Java 17 with value-copy structs, bare array initializers, extended LINQ, `Regex`, `Convert`/Base64/`Encoding`/`BitConverter`, `DateTime`/`TimeSpan`/`Guid`/`Path`, `SortedDictionary`/`BigInteger`, ties-to-even `Math.Round`, probe-backed tests, and CLR differential gate (`8/8` live tests passing). See [docs/CSHARP_JAVA.md](docs/CSHARP_JAVA.md).
 - **`umig c-python`** — C11 (`gcc -std=c11 -fsyntax-only`, `data_model="host"`: LLP64 on Windows x64, LP64 on Linux/macOS) → standalone Python 3 via UIR/LIR fixed-width helpers with UB/data-model refusals and `gcc` differential gate. See [docs/C_PYTHON.md](docs/C_PYTHON.md).
@@ -60,11 +60,7 @@ The root directory keeps only `migrator.py` as a thin CLI entry and compatibilit
 - `compiler_pipeline/` — `routes/`, `java_csharp/`, `java_python/`, `ts_python/`, `csharp_java/`, `cpp_csharp/`, `c_rust/`, `rust_c/`, `lir_emit/`, `native/`, MIR/LIR verification, and certificate tooling (`flagship_cert.py`).
 - `adapter_catalogs/` — language catalogs, `runtime.py`, `c_adapter.py`, `cpp_adapter.py`, `rust_adapter.py`, and `library_rules.json`.
 - `repository_engine/` — static repository inventory, build-graph planning, and offline verification suites.
-- `tests/` — 121+ test modules (`tests/conftest.py` keeps repo root and `tests/` importable).
-
-## v0.16 stability work
-
-Read the [stability results and compatibility changes](validation/V016.md) before upgrading. Universal mode now requires explicit `--allow-corrections` to accept guessed identifiers. Unsupported operations can stop translation earlier. The strict default remains unchanged.
+- `tests/` — 150 test modules (`tests/conftest.py` keeps repo root and `tests/` importable).
 
 ## Strict-by-default policy
 
@@ -141,8 +137,9 @@ The [toolchain workflow](.github/workflows/ci.yml) checks Linux (`ci/Dockerfile`
 
 ## Documentation
 
-- [CHANGELOG.md](CHANGELOG.md) — release history and v0.16 changes
-- [docs/ROADMAP.md](docs/ROADMAP.md) — completed Phases A–F milestone ledger, P0 freeze, and P0–P5 roadmap
+- [CHANGELOG.md](CHANGELOG.md) — release history
+- [docs/ROADMAP.md](docs/ROADMAP.md) — goals met, missed and open, and the way to v1.0; [docs/HISTORY.md](docs/HISTORY.md) has the milestones up to v0.17
+- [docs/LIMITATIONS.md](docs/LIMITATIONS.md) — what does not work; [validation/ROUTE_FUZZ.md](validation/ROUTE_FUZZ.md) — random programs per route
 - [docs/JAVA_CSHARP.md](docs/JAVA_CSHARP.md) — Java to C#: use, results, known differences
 - [docs/C_RUST.md](docs/C_RUST.md) — C to safe Rust: use, supported subset, `--c-abi` strangler bridge, refusals
 - [docs/IR.md](docs/IR.md) — `scalar-mir-v1` / `scalar-mir-v2` specifications

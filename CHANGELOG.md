@@ -1,6 +1,36 @@
 # Changelog
 
-This file preserves the v0.6–v0.14 release history moved from `README.md`. See [docs/ROADMAP.md](docs/ROADMAP.md) for the v0.15 Phases A–E milestone ledger.
+Release history from v0.6 on. See [docs/HISTORY.md](docs/HISTORY.md) for the v0.15 Phases A–E milestone ledger.
+
+## v0.18.0 (29 December 2026)
+
+A release about correctness: an audit and 3,000 random programs looked for output that is wrong without a warning. What they found is fixed, and what could not be translated faithfully is now refused.
+
+**New since v0.17**
+
+- `ts-python`: programs of several CommonJS or ES modules. `node-semver` 7.6.3, unmodified, gives the same result as Node.js in 1,341 of 1,341 checks.
+- `java-python`: 34 of 34 files of Commons Codec 1.17.1 without a trap. `--adapters FILE.json` on `java-python` and `ts-python`.
+- `c-rust`: `--c-abi` with `--memory flat`, checked with `inih` and `tiny-AES-c`.
+- `java-csharp`: only the part of the JDK that the program needs is translated. The output of the two benchmark programs shrank by about four fifths.
+- Generated code has fewer parentheses, casts and unused imports. The goal of 35% fewer helper calls and casts was missed; it is 15% ([numbers](docs/READABILITY_GALLERY.md)). Earlier published numbers were too high, because the script that counts had changed in between.
+- `--sign-cert` on `c-rust`, `java-python`, `rust-c` and `rust-cpp`, and `umig route-oracle` to compare random programs ([results](validation/ROUTE_FUZZ.md)).
+
+**Fixed: output that was wrong without a warning**
+
+- `ts-python`: text is counted in UTF-16 units; regular expressions mean the same as in JavaScript; `split`, `replace`, `localeCompare` and `JSON` in unusual cases.
+- `csharp-java`: `byte`, `ushort`, `uint` and `ulong` arithmetic, casts, `++` and compound assignment; comparing, sorting, splitting and replacing text; formatting numbers; decimals with more than 28 places; types in nested namespaces.
+- `rust-c`, `rust-cpp`: an integer literal gets the type that its later use gives it, so `let mut n = 0;` can be an `i64`; `trim` removes every Unicode space.
+- `python-java` and the other Python routes: a `float` passed, returned or assigned under an `int` annotation is refused.
+- Optimizer and polish: masks lost in `~`, `|` and `^`, deleted statements, an exception that a rewrite swallowed.
+- `route-oracle` counted a wrong exit code as a difference in text, and certificates did not cover every Rust file.
+
+**Changed behaviour that you may notice**
+
+- `csharp-java` refuses `checked` expressions, arrays of more than one dimension, collections of `ulong`, `case` patterns, named arguments out of order, partial types over several files, and culture options it does not support.
+- `rust-c` and `rust-cpp` stop with exit 70 at `to_uppercase` and `to_lowercase` of text that is not ASCII. They used to leave those letters unchanged.
+- The first holdout has been read, so it is now `benchmarks/regression_holdout_v1`.
+
+**Not done** ([roadmap](docs/ROADMAP.md)): holdout v2, a new Commons Lang measurement, and a score for commons-csv, whose tests need libraries that were not available.
 
 ## v0.17.0 (refactor/compiler-backed-routes)
 
@@ -9,7 +39,7 @@ This file preserves the v0.6–v0.14 release history moved from `README.md`. See
   - `umig java-python`: fixed `String.strip()`/`stripLeading()`/`stripTrailing()`/`isBlank()` against NBSP (`\u00A0`), matched Java scientific notation in `_jfloat_str` (`>= 1e7` or `< 1e-3`), fixed IEEE-754 total ordering in `JDouble.compare`, mapped `Integer.toUnsignedString`, `Math.rint`, and `String.codePointCount`, matched `java.util.Map$Entry`, and wrapped boxed `java.lang.Character` via `_chr(...)`.
   - `umig csharp-java`: added `.copy()` value-copy semantics on struct assignments/arguments/initializers, supported `ObjectInitializerExpression`, added 1:1 invariant casing (`"ß"` stays `"ß"`), mapped `System.MidpointRounding`, and mapped `double`/`float` `IsNaN`/`IsInfinity`/`IsPositiveInfinity`/`IsNegativeInfinity`/`IsFinite`.
   - `umig rust-c` / `umig rust-cpp`: added `umig_rs::trap_val<T>` so unmapped stdlib methods compile cleanly and trap with exit `70`, switched non-ASCII C escapes to 3-digit octal, substituted `Self` in `impl` method signatures, dispatched user struct/enum methods before container helpers, and handled early `return`/`break`/`continue` in `emit_c.py`'s `_emit_block`.
-- **Phase 2 — 32-program blind holdout expansion:** expanded blind holdout suite to 32 programs / 68 `(program, route, target)` runs in [benchmarks/holdout/BASELINE.md](benchmarks/holdout/BASELINE.md). Cold first-pass metrics recorded prior to fixes (`30 matched`, `1 silent_mismatch`, `1 build_error`, `1 migrator_crash`), followed by general fixes bringing the suite to **`36 matched` (52.9% of all, 92.3% of accepted), `29 clean_refusal`, `3 trap`, `0 build_error`, `0 silent_mismatch`, `0 migrator_crash`**.
+- **Phase 2 — 32-program blind holdout expansion:** expanded blind holdout suite to 32 programs / 68 `(program, route, target)` runs in [benchmarks/regression_holdout_v1/BASELINE.md](benchmarks/regression_holdout_v1/BASELINE.md). Cold first-pass metrics recorded prior to fixes (`30 matched`, `1 silent_mismatch`, `1 build_error`, `1 migrator_crash`), followed by general fixes bringing the suite to **`36 matched` (52.9% of all, 92.3% of accepted), `29 clean_refusal`, `3 trap`, `0 build_error`, `0 silent_mismatch`, `0 migrator_crash`**.
 - **Phase 3 — Real unmodified upstream repositories verified on flagship routes:**
   - **Linux CI (`java-csharp`):** removed `--skip compiler_pipeline/java_csharp/` from `.github/workflows/ci.yml` so the strongest route runs continuously on Linux as well as Windows.
   - **`umig java-python` on unmodified `apache/commons-codec` 1.17.1:** 25 unmodified Java files (32 classes, 268 methods) across `codec/`, `binary/`, and `digest/` (`PureJavaCrc32`, `PureJavaCrc32C`, `MurmurHash2`, `MurmurHash3`, `XXHash32`) match OpenJDK 17 byte-for-byte on **220/220** cases with **`traps: {}`** (`tested-only`), signed with an Ed25519 `source_kind: "upstream-repo"` certificate verified via `umig verify-cert`. Including `Resources.java` and `BaseNCodec*Stream` (34 files, 40 classes, 308 methods) compiles cleanly with only 6 honest JDK traps. Uncovered and fixed JVM-descriptor overload tags (`Z` vs `B`), enum `_clinit()` ordering, expression-position `_jset_attr`/`_jset_idx`/`_jupd_attr`/`_jupd_idx`, and core JDK helpers (`BYTES`, `reverseBytes`, `rotateLeft`/`rotateRight`, `compareUnsigned`, `CharSequence`, `Comparable`, `Class.getSimpleName`, `String.regionMatches`, `BigInteger.{bitLength,toByteArray}`, `java.nio.Buffer`/`ByteBuffer.hasArray`, `Charset`, `OutOfMemoryError`).
