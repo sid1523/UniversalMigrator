@@ -6,6 +6,21 @@ Release history from v0.6 on. See [docs/HISTORY.md](docs/HISTORY.md) for the v0.
 
 Phases 7–12 completed on branch `feat/v1.0-complete` across all eight frozen languages (Python, C, C++, Java, Rust, C#, JavaScript, TypeScript).
 
+**Hardening pass (night of 30 December 2026)**
+
+Everyday programs that no test had seen were run through the routes and compared with the original.
+
+- Fixed, output that was wrong without a warning:
+  - The translation cache ignored the version of the engine, so an upgrade kept serving old output (five routes).
+  - `csharp-java`: number formats of .NET 8, `Dictionary.Remove` as a value, the order of a `Dictionary` or `HashSet` after a removal, queries that ran once instead of at each enumeration, `{{` in interpolated strings, exception messages.
+  - `java-python`: evaluation order, boxing, class initialization, inner classes, exact collections and numbers.
+  - `java-csharp`: messages of index errors, catching `StackOverflowError`, the order of static initializers.
+  - `ts-python`: `SyntaxError` was not an `Error`; `console.log` of nested objects; `const [a, b] = ` a `Map`, `Set` or generator gave `undefined`.
+- Newly translated: in `csharp-java` records, patterns, tuples, structs, operators, indexers, delegates, exception filters, local functions, top-level statements, arrays of several dimensions, `checked` and most of LINQ; generators in `ts-python`.
+- Fixed, valid programs that were refused: `1LL << 40` in `c-python`; programs with an equal nonzero exit in `c-rust`; a crash of `rust-c` on `iter().max()`.
+- Both sides of a comparison are built and run at the same time.
+- Still weak: a new C# program of ordinary style is more often refused than translated ([numbers](docs/CSHARP_JAVA.md)); `rust-*` and `cpp-csharp` refuse common library calls.
+
 **Major Additions**
 
 - **`py-migrate` v2 (`compiler_pipeline/py_direct/`):** Direct compiler-backed Python route emitting standalone Rust 2021 (`#![forbid(unsafe_code)]`), C++17, JavaScript, and TypeScript (UIR relegated to `--fallback uir`). Added deterministic backtracking `re` engine (`re.VERBOSE`, named capture groups), strict `json.loads`, `pathlib.Path`/`PurePosixPath`, `SyntaxError`, optional `pyright` hint extractor, and `stdlib_bridge` pre-trap hook.
@@ -21,7 +36,7 @@ Phases 7–12 completed on branch `feat/v1.0-complete` across all eight frozen l
 - **`umig assess --heatmap report.html`:** Self-contained zero-CDN HTML migration-readiness heatmap integrating `frameworks_bridge` and `c_rust.analysis_bridge`.
 - **P5 100-item stratified offline corpus (`ci/p5_corpus_runner.py`):** Executed offline across 100 SHA-256-pinned items (**18 real `upstream-repo`** + **82 in-repo `benchmark-module`**) -> **86/100 (86.0%) reached, 14 fail-closed refusals, 0 missing, 0 silent mismatches**, signed with Ed25519 certificate (`validation/p5_matrix_100.cert.json`).
 - **3 Enterprise Strangler Showcases:** Runnable offline under `examples/strangler_showcases/{c_to_rust,java_to_csharp,ts_to_python}/` (3/3 pass including Ed25519 cert verification on `java_to_csharp`).
-- **Holdout v3 (50 fresh MIT-licensed programs):** Cold single-pass run published untouched in `benchmarks/holdout_v3/COLD_BASELINE.md` -> **44/50 `tested-only` (100% on Python, C, C++, C#, Rust, JS, TS; 6/6 Java compiled via `dispatch.invoke_route`), 0 refused, 0 silent mismatches**.
+- **Holdout v3 (50 small programs such as gcd, Fibonacci and prime tests; not a measure of real code):** Cold single-pass run published untouched in `benchmarks/holdout_v3/COLD_BASELINE.md` -> **44/50 `tested-only` (100% on Python, C, C++, C#, Rust, JS, TS; the 6 Java programs were compiled but not compared with the JVM, and count as not matched)**.
 - **3-Tier CLI Help & `umig lab <cmd>`:** Organized `umig --help` into *Core*, *Direct Routes*, and *Lab / Deprecated* while keeping all existing top-level aliases working.
 - **Legacy Audit (`docs/LEGACY_AUDIT.md`):** Audited all 16 `universal_migrator/legacy/*.py` modules; all 16 retain active callers, so 0 were removed and `LEGACY_PORTABLE_MAX_LINES` remains frozen.
 
