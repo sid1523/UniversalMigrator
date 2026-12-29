@@ -2057,24 +2057,25 @@ function translateConfig(cfg, ts) {
       if (mn === "toFixed") return `js_to_fixed(${obj}, ${args.join(", ")})`;
       if (mn === "toUpperCase") return `js_str(${obj}).upper()`;
       if (mn === "toLowerCase") return `js_str(${obj}).lower()`;
-      if (mn === "trim") return `js_str(${obj}).strip()`;
-      if (mn === "trimStart") return `js_str(${obj}).lstrip()`;
-      if (mn === "trimEnd") return `js_str(${obj}).rstrip()`;
-      if (mn === "startsWith") return `js_str(${obj}).startswith(${args.join(", ")})`;
-      if (mn === "endsWith") return args.length > 1 ? `js_str_ends_with(${obj}, ${args.join(", ")})` : `js_str(${obj}).endswith(${args.join(", ")})`;
-      if (mn === "split") return `js_str_split(${obj}, ${args.join(", ")})`;
+      if (mn === "trim") return `js_str_trim(${obj})`;
+      if (mn === "trimStart") return `js_str_trim(${obj}, end=False)`;
+      if (mn === "trimEnd") return `js_str_trim(${obj}, start=False)`;
+      if (mn === "startsWith") return `js_str_starts_with(${obj}, ${args.join(", ")})`;
+      if (mn === "endsWith") return `js_str_ends_with(${obj}, ${args.join(", ")})`;
+      if (mn === "split") return `js_str_split(${[obj, ...args].join(", ")})`;
       if (mn === "replace") return `js_str_replace(${obj}, ${args.join(", ")})`;
       if (mn === "replaceAll") return `js_str_replace_all(${obj}, ${args.join(", ")})`;
       if (mn === "substring") return `js_str_substring(${obj}, ${args.join(", ")})`;
       if (mn === "match") return `js_str_match(${obj}, ${args.join(", ")})`;
       if (mn === "charCodeAt") return `js_str_char_code_at(${obj}, ${args.join(", ")})`;
-      if (mn === "charAt") return `(js_str(${obj})[int(${args[0]})] if 0 <= int(${args[0]}) < len(js_str(${obj})) else '')`;
+      if (mn === "charAt") return `js_str_char_at(${[obj, ...args].join(", ")})`;
       if (mn === "repeat") return `(js_str(${obj}) * int(${args[0]}))`;
       if (mn === "padStart") return `js_str_pad(${obj}, True, ${args.join(", ")})`;
       if (mn === "padEnd") return `js_str_pad(${obj}, False, ${args.join(", ")})`;
       if (mn === "slice") return `js_slice(${obj}${args.length ? ", " + args.join(", ") : ""})`;
       if (mn === "includes") return `js_includes(${obj}, ${args.join(", ")})`;
       if (mn === "indexOf") return `js_index_of(${obj}, ${args.join(", ")})`;
+      if (mn === "lastIndexOf") return `js_str_last_index_of(${obj}, ${args.join(", ")})`;
       if (mn === "then" && args.length >= 1) return `js_promise_then(${obj}, ${args[0]})`;
       if (mn === "toPrecision") return `js_num_to_precision(${obj}, ${args.join(", ")})`;
       if (mn === "toExponential") return `js_num_to_exponential(${obj}, ${args.join(", ")})`;
@@ -2248,6 +2249,7 @@ function translateConfig(cfg, ts) {
     "from js_rt import (",
     "    UNDEFINED, _Break, _Continue, _trap, JSSymbol, _StaticProperty, js_process_env,",
     "    JSError, JSTypeError, JSRangeError,",
+    "    js_str_trim, js_str_starts_with, js_str_char_at, js_str_last_index_of,",
     "    JSObj, JSArray, JSArrayStatic, JSMap, JSSet, JSRegExp,",
     "    JSMath, JSObject, JSNumber, JSJSON, JSPromise,",
     "    js_i32, js_u32, js_num, js_str, js_console_log, js_console_error,",
@@ -2255,7 +2257,7 @@ function translateConfig(cfg, ts) {
     "    js_bigint_div, js_bigint_mod, js_bigint_shl, js_bigint_shr,",
     "    js_to_fixed, js_parse_int, js_parse_float, js_get, js_set, js_update_prop,",
     "    js_str_split, js_str_replace, js_str_replace_all, js_str_slice, js_slice, js_includes, js_index_of, js_method, JSNamespace, js_at,",
-    "    js_builtin, js_str_ends_with, js_str_pad,",
+    "    js_builtin, js_str_ends_with, js_str_pad, js_str_trim, js_str_starts_with, js_str_char_at, js_str_last_index_of,",
     "    js_str_substring, js_str_match, js_str_char_code_at, js_promise_then,",
     "    JSDate, JSURL, JSURLSearchParams, JSBuffer, JSTextEncoder, JSTextDecoder,",
     "    JSNodeCrypto, JSNodePath, JSNodePathPosix,",

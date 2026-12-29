@@ -127,6 +127,37 @@ def _utf8(stream: Any) -> Any:
     return stream
 
 
+def _units(text: str) -> str:
+    """`text` with one character per UTF-16 unit, which is what JavaScript counts and cuts."""
+    if text.isascii() or max(text) <= "\uffff":
+        return text
+    data = text.encode("utf-16-le", "surrogatepass")
+    return "".join(map(chr, struct.unpack(f"<{len(data) // 2}H", data)))
+
+
+def _text(units: str) -> str:
+    """The reverse: surrogates that ended up next to each other are one character again."""
+    if units.isascii() or not _SURROGATE.search(units):
+        return units
+    return units.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+
+
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _shown(text: str) -> str:
+    """Node writes half a surrogate pair as U+FFFD."""
+    return text if text.isascii() else _SURROGATE.sub("\ufffd", _text(text))
+
+
+def _position(x: Any, default: int = 0) -> int:
+    """ToIntegerOrInfinity, with the infinities as numbers beyond every string."""
+    if x is UNDEFINED:
+        return default
+    n = js_num(x)
+    return 0 if n != n else (2**60 if n > 2**60 else -(2**60) if n < -(2**60) else int(n))
+
+
 def js_num(x: Any) -> float:
     if x is UNDEFINED:
         return math.nan
@@ -210,12 +241,12 @@ def js_log_val(x: Any) -> str:
 
 
 def js_console_log(*args: Any) -> None:
-    _utf8(sys.stdout).write(" ".join(js_log_val(a) for a in args) + "\n")
+    _utf8(sys.stdout).write(_shown(" ".join(js_log_val(a) for a in args)) + "\n")
     sys.stdout.flush()
 
 
 def js_console_error(*args: Any) -> None:
-    _utf8(sys.stderr).write(" ".join(js_log_val(a) for a in args) + "\n")
+    _utf8(sys.stderr).write(_shown(" ".join(js_log_val(a) for a in args)) + "\n")
     sys.stderr.flush()
 
 
@@ -259,7 +290,7 @@ def js_strict_eq(a: Any, b: Any) -> bool:
             return False
         return a == b
     if isinstance(a, str) and isinstance(b, str):
-        return a == b
+        return a == b or (not a.isascii() and _text(a) == _text(b))
     return a is b
 
 
@@ -281,7 +312,8 @@ def js_eq(a: Any, b: Any) -> bool:
 
 def js_add(a: Any, b: Any) -> Any:
     if isinstance(a, str) or isinstance(b, str):
-        return js_str(a) + js_str(b)
+        a, b = js_str(a), js_str(b)
+        return _text(a + b) if a[-1:] >= "\ud800" and "\udc00" <= b[:1] <= "\udfff" else a + b
     if isinstance(a, int) and not isinstance(a, bool) and isinstance(b, int) and not isinstance(b, bool):
         total = a + b
         return total if -(2**53) <= total <= 2**53 else float(total)
@@ -455,17 +487,42 @@ def js_builtin(obj: Any) -> Any:
 
 
 def js_str_ends_with(s: Any, sub: Any, end: Any = UNDEFINED) -> bool:
+    txt = _units(js_str(s))
+    return txt[:max(0, _position(end, len(txt)))].endswith(_units(js_str(sub)))
+
+
+def js_str_starts_with(s: Any, sub: Any, start: Any = 0) -> bool:
+    txt = _units(js_str(s))
+    return txt.startswith(_units(js_str(sub)), min(len(txt), max(0, _position(start))))
+
+
+def js_str_trim(s: Any, start: bool = True, end: bool = True) -> str:
     txt = js_str(s)
-    return (txt if end is UNDEFINED else txt[:max(0, js_i32(end))]).endswith(js_str(sub))
+    txt = txt.lstrip(_JS_SPACE) if start else txt
+    return txt.rstrip(_JS_SPACE) if end else txt
+
+
+def js_str_char_at(s: Any, idx: Any = 0) -> str:
+    txt, i = _units(js_str(s)), _position(idx)
+    return txt[i] if 0 <= i < len(txt) else ""
+
+
+def js_str_last_index_of(obj: Any, val: Any, *start: Any) -> int:
+    if not isinstance(obj, str):
+        return obj.lastIndexOf(val, *start)
+    txt, part = _units(obj), _units(js_str(val))
+    n = js_num(start[0]) if start else math.nan
+    last = len(txt) if n != n else max(0, _position(n))
+    return txt.rfind(part, 0, min(last, len(txt)) + len(part))
 
 
 def js_str_pad(s: Any, at_start: bool, width: Any = 0, fill: Any = UNDEFINED) -> str:
     txt = js_str(s)
-    unit = " " if fill is UNDEFINED else js_str(fill)
-    need = js_i32(width) - len(txt.encode("utf-16-le", "surrogatepass")) // 2
+    unit = " " if fill is UNDEFINED else _units(js_str(fill))
+    need = js_i32(width) - len(_units(txt))
     if need <= 0 or not unit:
         return txt
-    pad = (unit * (need // len(unit) + 1))[:need]
+    pad = _text((unit * (need // len(unit) + 1))[:need])
     return pad + txt if at_start else txt + pad
 
 
@@ -492,13 +549,11 @@ def js_get(obj: Any, key: Any) -> Any:
         raise JSTypeError(f"Cannot read properties of {obj} (reading {key!r})")
     if isinstance(obj, str):
         if key == "length":
-            return len(obj.encode("utf-16-le", "surrogatepass")) // 2
+            return len(_units(obj))
         i = _index_of_key(key)
         if i is not None:
-            if obj.isascii():
-                return obj[i] if i < len(obj) else UNDEFINED
-            unit = obj.encode("utf-16-le", "surrogatepass")[2 * i:2 * i + 2]
-            return unit.decode("utf-16-le", "surrogatepass") if unit else UNDEFINED
+            units = _units(obj)
+            return units[i] if i < len(units) else UNDEFINED
     if isinstance(obj, JSArray):
         if key == "length":
             return len(obj)
@@ -885,135 +940,264 @@ class JSSet:
         return len(self._data)
 
 
+_JS_SPACE = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_IN_CLASS = {"d": "0-9", "w": "A-Za-z0-9_", "s": _JS_SPACE}
+_WORD = "[A-Za-z0-9_]"
+_LINE_END = "\n\r\u2028\u2029"
+_OUTSIDE = {
+    "b": f"(?:(?<={_WORD})(?!{_WORD})|(?<!{_WORD})(?={_WORD}))",
+    "B": f"(?:(?<={_WORD})(?={_WORD})|(?<!{_WORD})(?!{_WORD}))",
+}
+
+
+def _python_pattern(source: str, flags: str) -> str:
+    """The Python pattern that matches what a JavaScript one does. Both have \\d, \\s, \\b, . and $, with other meanings."""
+    out: list[str] = []
+    i, n, in_class = 0, len(source), False
+    while i < n:
+        c = source[i]
+        if c == "\\" and i + 1 < n:
+            e = source[i + 1]
+            i += 2
+            if e in "dws":
+                out.append(_IN_CLASS[e] if in_class else f"[{_IN_CLASS[e]}]")
+            elif e in "DWS":
+                if in_class:
+                    if out[-1] == "[" and source[i:i + 1] == "]":
+                        out[-1] = "[^"
+                        out.append(_IN_CLASS[e.lower()])
+                    elif out[-1] == "[^" and source[i:i + 1] == "]":
+                        out[-1] = "["
+                        out.append(_IN_CLASS[e.lower()])
+                    elif "\\" + e.lower() in (source[max(0, i - 4):i - 2], source[i:i + 2]):
+                        out.append("\\s\\S")   # the idiom [\\s\\S]: any character
+                    else:
+                        _trap(f"regular expression with \\{e} among other characters: {source}")
+                else:
+                    out.append(f"[^{_IN_CLASS[e.lower()]}]")
+            elif e in "bB" and not in_class:
+                out.append(_OUTSIDE[e])
+            elif e == "k" and source[i:i + 1] == "<":
+                end = source.index(">", i)
+                name = source[i + 1:end]
+                out.append(f"(?({name})(?P={name}))")   # a group that took no part matches nothing, successfully
+                i = end + 1
+            elif e in "123456789" and not in_class:
+                while source[i:i + 1].isdigit():
+                    e += source[i]
+                    i += 1
+                out.append(f"(?({e})\\{e})")
+            elif e == "u" and source[i:i + 1] == "{" and "u" in flags:
+                end = source.index("}", i)
+                out.append(re.escape(chr(int(source[i + 1:end], 16))))
+                i = end + 1
+            elif e == "c" and source[i:i + 1].isalpha():
+                out.append(f"\\x{ord(source[i]) % 32:02x}")
+                i += 1
+            elif e in "pP" and "u" in flags:
+                _trap(f"regular expression with \\{e}: {source}")
+            elif e == "0" and not source[i:i + 1].isdigit():
+                out.append("\\x00")
+            elif e.isalpha() and e not in "nrtfvbxu":
+                out.append(re.escape(e))   # \\a and \\Z mean nothing in JavaScript
+            else:
+                out.append("\\" + e)
+        elif in_class:
+            if c == "]":
+                in_class = False
+                out.append("]")
+            else:
+                out.append("\\" + c if c in "[&|~" else c)
+            i += 1
+        elif c == "[":
+            if source.startswith("[]", i):
+                out.append("(?!)")
+                i += 2
+            elif source.startswith("[^]", i):
+                out.append("[\\s\\S]")
+                i += 3
+            else:
+                in_class = True
+                out.append("[^" if source[i + 1:i + 2] == "^" else "[")
+                i += len(out[-1])
+        else:
+            i += 1
+            if c == "." and "s" not in flags:
+                c = f"[^{_LINE_END}]"
+            elif c == "$":
+                c = f"(?=[{_LINE_END}]|\\Z)" if "m" in flags else "\\Z"
+            elif c == "^" and "m" in flags:
+                c = f"(?:(?<=[{_LINE_END}])|\\A)"
+            elif c == "(" and source.startswith("?<", i) and source[i + 2:i + 3] not in ("=", "!"):
+                c = "(?P<"
+                i += 2
+            out.append(c)
+    return "".join(out)
+
+
 class JSRegExp:
-    def __init__(self, pattern: str, flags: Any = ""):
+    def __init__(self, pattern: Any, flags: Any = UNDEFINED):
+        if isinstance(pattern, JSRegExp):
+            flags = pattern.flags if flags is UNDEFINED else flags
+            pattern = pattern.source
         self.source = js_str(pattern)
-        self.flags = "" if (flags is UNDEFINED or flags is None) else js_str(flags)
-        py_flags = 0
-        if "i" in self.flags:
-            py_flags |= re.IGNORECASE
-        if "m" in self.flags:
-            py_flags |= re.MULTILINE
-        if "s" in self.flags:
-            py_flags |= re.DOTALL
-        self._pat = re.compile(self.source, py_flags)
+        self.flags = "" if flags is UNDEFINED else js_str(flags)
+        if unknown := set(self.flags) - set("dgimsuy"):
+            _trap(f"regular expression flags {''.join(sorted(unknown))}")
+        self.unicode = "u" in self.flags
+        source = self.source if self.unicode else _units(self.source)
+        if "i" in self.flags and not source.isascii():
+            _trap(f"regular expression that ignores the case of letters outside ASCII: {self.source}")
+        # With "i", Python also folds letters outside ASCII onto k and s. JavaScript does so only with "u".
+        fold = re.IGNORECASE | (0 if self.unicode else re.ASCII) if "i" in self.flags else 0
+        try:
+            self._pat = re.compile(_python_pattern(source, self.flags), (re.DOTALL if "s" in self.flags else 0) | fold)
+        except re.error as exc:
+            _trap(f"regular expression {self.source}: {exc}")
         self.global_ = "g" in self.flags
         self.sticky = "y" in self.flags
         self.lastIndex = 0
 
+    def subject(self, text: str) -> str:
+        """What the pattern runs on: UTF-16 units, or whole characters with the flag u."""
+        return text if self.unicode else _units(text)
+
+    def index(self, subject: str, at: int) -> int:
+        """A position in `subject` as JavaScript counts it."""
+        return len(_units(subject[:at])) if self.unicode else at
+
     def test(self, text: Any) -> bool:
         if self.global_ or self.sticky:
             return self.exec(text) is not None
-        return self._pat.search(js_str(text)) is not None
+        return self._pat.search(self.subject(js_str(text))) is not None
 
     def exec(self, text: Any) -> Any:
-        s = js_str(text)
+        whole = js_str(text)
+        s = self.subject(whole)
         if self.global_ or self.sticky:
-            raw_idx = self.lastIndex
-            start = 0 if (raw_idx is UNDEFINED or raw_idx is None) else max(0, int(raw_idx))
-            if start > len(s):
+            start = max(0, _position(self.lastIndex))
+            if start > len(_units(whole)):
                 self.lastIndex = 0
                 return None
+            if self.unicode:
+                start = len(_text(_units(whole)[:start]))
             m = self._pat.match(s, start) if self.sticky else self._pat.search(s, start)
             if m is None:
                 self.lastIndex = 0
                 return None
-            self.lastIndex = m.end()
+            self.lastIndex = self.index(s, m.end())
         else:
             m = self._pat.search(s)
             if m is None:
                 return None
-        groups = [UNDEFINED if g is None else g for g in m.groups()]
-        res = JSArray([m.group(0), *groups])
-        res.index = m.start()
-        res.input = s
+        res = JSArray([_text(m.group(0)), *_groups(m)])
+        res.index = self.index(s, m.start())
+        res.input = whole
+        res.groups = JSObj({k: UNDEFINED if v is None else _text(v) for k, v in m.groupdict().items()}) if m.re.groupindex else UNDEFINED
         return res
 
 
-def js_str_split(s: str, sep: Any, limit: Any = UNDEFINED) -> JSArray:
+def _groups(m: re.Match[str]) -> list[Any]:
+    return [UNDEFINED if g is None else _text(g) for g in m.groups()]
+
+
+def js_str_split(s: str, sep: Any = UNDEFINED, limit: Any = UNDEFINED) -> JSArray:
     text = js_str(s)
-    if isinstance(sep, JSRegExp):
-        parts = sep._pat.split(text)
-    elif sep == "":
-        parts = list(text)
+    if sep is UNDEFINED:
+        parts = [text]
+    elif isinstance(sep, JSRegExp):
+        subject = sep.subject(text)
+        parts, at = [], 0
+        for m in sep._pat.finditer(subject):
+            if m.end() == at or m.start() >= len(subject):   # nothing between two parts, or past the last one
+                continue
+            parts += [_text(subject[at:m.start()]), *_groups(m)]
+            at = m.end()
+        if subject or not sep._pat.match(subject):
+            parts.append(_text(subject[at:]))
+    elif js_str(sep) == "":
+        parts = list(_units(text))
     else:
-        parts = text.split(js_str(sep))
+        parts = [_text(p) for p in _units(text).split(_units(js_str(sep)))]
     if limit is not UNDEFINED:
-        parts = parts[:max(0, int(limit))]
+        parts = parts[:js_u32(limit)]
     return JSArray(parts)
 
 
-_JS_REPL_RE = re.compile(r"\$(\$|&|`|\'|\d{1,2})")
+_JS_REPL_RE = re.compile(r"\$(\$|&|`|\'|[0-9]{1,2}|<[^>]*>)")
 
 
-def _js_re_sub(pat: re.Pattern[str], repl: Any, text: str, count: int = 0) -> str:
-    if callable(repl):
-        def _cb(m: re.Match[str]) -> str:
-            groups = [UNDEFINED if g is None else g for g in m.groups()]
-            return js_str(_call_cb(repl, m.group(0), *groups, m.start(), text))
-        return pat.sub(_cb, text, count=count)
-    repl_s = js_str(repl)
+def _js_expand(repl: str, whole: str, start: int, end: int, groups: list[Any], names: Any = UNDEFINED) -> str:
+    """The replacement text with $$, $&, $`, $', $1 and $<name> filled in."""
+    def token(tm: re.Match[str]) -> str:
+        tok = tm.group(1)
+        if tok == "$":
+            return "$"
+        if tok == "&":
+            return whole[start:end]
+        if tok == "`":
+            return whole[:start]
+        if tok == "'":
+            return whole[end:]
+        if tok[0] == "<":
+            return tm.group(0) if names is UNDEFINED else js_str("" if (v := names.get(tok[1:-1], UNDEFINED)) is UNDEFINED else v)
+        for digits in (tok, tok[:1]):
+            if 1 <= int(digits) <= len(groups):
+                g = groups[int(digits) - 1]
+                return ("" if g is UNDEFINED else _units(g)) + tok[len(digits):]
+        return tm.group(0)
+    return _JS_REPL_RE.sub(token, repl)
 
-    def _expand(m: re.Match[str]) -> str:
-        def _token(tm: re.Match[str]) -> str:
-            tok = tm.group(1)
-            if tok == "$":
-                return "$"
-            if tok == "&":
-                return m.group(0)
-            if tok == "`":
-                return text[:m.start()]
-            if tok == "'":
-                return text[m.end():]
-            idx = int(tok)
-            if 1 <= idx <= (pat.groups or 0):
-                grp = m.group(idx)
-                return "" if grp is None else grp
-            if idx >= 10 and 1 <= (idx // 10) <= (pat.groups or 0):
-                grp = m.group(idx // 10)
-                return ("" if grp is None else grp) + str(idx % 10)
-            return tm.group(0)
-        return _JS_REPL_RE.sub(_token, repl_s)
 
-    return pat.sub(_expand, text, count=count)
+def _js_re_sub(rx: JSRegExp, repl: Any, text: str, count: int = 0) -> str:
+    subject = rx.subject(text)
+    fixed = None if callable(repl) else js_str(repl)
+
+    def replaced(m: re.Match[str]) -> str:
+        groups = _groups(m)
+        names = JSObj({k: UNDEFINED if v is None else _text(v) for k, v in m.groupdict().items()}) if m.re.groupindex else UNDEFINED
+        if fixed is None:
+            extra = [] if names is UNDEFINED else [names]
+            return js_str(_call_cb(repl, _text(m.group(0)), *groups, rx.index(subject, m.start()), text, *extra))
+        return _js_expand(fixed, subject, m.start(), m.end(), groups, names)
+    return _text(rx._pat.sub(replaced, subject, count=count))
+
+
+def _js_text_sub(needle: str, repl: Any, text: str, every: bool) -> str:
+    whole, part = _units(text), _units(needle)
+    out, at, found = [], 0, whole.find(part)
+    while found >= 0:
+        new = js_str(_call_cb(repl, needle, found, text)) if callable(repl) else _js_expand(js_str(repl), whole, found, found + len(part), [])
+        out += [whole[at:found], new]
+        at = found + len(part)
+        found = whole.find(part, at if part else found + 1) if every and found < len(whole) else -1
+    return _text("".join(out) + whole[at:])
 
 
 def js_str_replace(s: str, search: Any, repl: Any) -> str:
     text = js_str(s)
-    if isinstance(search, JSRegExp):
-        count = 0 if search.global_ else 1
-        if search.global_:
-            search.lastIndex = 0
-        return _js_re_sub(search._pat, repl, text, count=count)
-    needle = js_str(search)
-    if callable(repl):
-        idx = text.find(needle)
-        if idx < 0:
-            return text
-        return text[:idx] + js_str(_call_cb(repl, needle, idx, text)) + text[idx + len(needle):]
-    return text.replace(needle, js_str(repl), 1)
+    if not isinstance(search, JSRegExp):
+        return _js_text_sub(js_str(search), repl, text, every=False)
+    if search.sticky:
+        _trap("replace with a sticky regular expression")
+    if search.global_:
+        search.lastIndex = 0
+    return _js_re_sub(search, repl, text, count=0 if search.global_ else 1)
 
 
 def js_str_replace_all(s: str, search: Any, repl: Any) -> str:
-    text = js_str(s)
-    if isinstance(search, JSRegExp):
-        return _js_re_sub(search._pat, repl, text, count=0)
-    needle = js_str(search)
-    if callable(repl):
-        return _js_re_sub(re.compile(re.escape(needle)), repl, text, count=0)
-    return text.replace(needle, js_str(repl))
+    if not isinstance(search, JSRegExp):
+        return _js_text_sub(js_str(search), repl, js_str(s), every=True)
+    if not search.global_:
+        raise JSTypeError("replaceAll must be called with a global RegExp")
+    return js_str_replace(s, search, repl)
 
 
 def js_str_slice(s: str, start: Any = 0, end: Any = UNDEFINED) -> str:
-    text = js_str(s)
+    text = _units(js_str(s))
     n = len(text)
-    a = 0 if start is UNDEFINED else int(start)
-    b = n if end is UNDEFINED else int(end)
-    if a < 0:
-        a = max(0, n + a)
-    if b < 0:
-        b = max(0, n + b)
-    return text[a:b]
+    a, b = _position(start), _position(end, n)
+    return _text(text[max(0, n + a) if a < 0 else a:max(0, n + b) if b < 0 else b])
 
 
 def js_slice(obj: Any, start: Any = 0, end: Any = UNDEFINED) -> Any:
@@ -1028,10 +1212,10 @@ def js_includes(obj: Any, val: Any) -> bool:
     return obj.includes(val)
 
 
-def js_index_of(obj: Any, val: Any, start: int = 0) -> int:
+def js_index_of(obj: Any, val: Any, start: Any = 0) -> int:
     if isinstance(obj, str):
-        st = max(0, int(start))
-        return obj.find(js_str(val), st)
+        text = _units(obj)
+        return text.find(_units(js_str(val)), min(len(text), max(0, _position(start))))
     return obj.indexOf(val, start)
 
 
@@ -1042,13 +1226,10 @@ def js_at(obj: Any, idx: int) -> Any:
 
 
 def js_str_substring(s: str, start: Any = 0, end: Any = UNDEFINED) -> str:
-    text = js_str(s)
+    text = _units(js_str(s))
     n = len(text)
-    a = max(0, min(n, int(start))) if start is not UNDEFINED else 0
-    b = max(0, min(n, int(end))) if end is not UNDEFINED else n
-    if a > b:
-        a, b = b, a
-    return text[a:b]
+    a, b = sorted((max(0, min(n, _position(start))), max(0, min(n, _position(end, n)))))
+    return _text(text[a:b])
 
 
 def js_str_match(s: str, pattern: Any) -> Any:
@@ -1056,17 +1237,14 @@ def js_str_match(s: str, pattern: Any) -> Any:
     rx = pattern if isinstance(pattern, JSRegExp) else JSRegExp(js_str(pattern))
     if rx.global_:
         rx.lastIndex = 0
-        found = rx._pat.findall(text)
+        found = [_text(m.group(0)) for m in rx._pat.finditer(rx.subject(text))]
         return JSArray(found) if found else None
     return rx.exec(text)
 
 
-def js_str_char_code_at(s: str, idx: int) -> float:
-    text = js_str(s)
-    i = int(idx)
-    if i < 0 or i >= len(text):
-        return math.nan
-    return float(ord(text[i]))
+def js_str_char_code_at(s: str, idx: Any = 0) -> float:
+    text, i = _units(js_str(s)), _position(idx)
+    return float(ord(text[i])) if 0 <= i < len(text) else math.nan
 
 
 def _js_integral(fn: Any, x: Any) -> float:
@@ -1185,20 +1363,20 @@ class JSNumber:
 class JSJSON:
     @staticmethod
     def stringify(val: Any) -> str:
-        def _clean(x):
-            if x is UNDEFINED:
-                return None
-            if isinstance(x, float):
-                if math.isnan(x) or math.isinf(x):
-                    return None
-                if x.is_integer() and abs(x) < 1e21:
-                    return int(x)
+        def write(x: Any) -> str:
+            if x is UNDEFINED or x is None or isinstance(x, float) and not math.isfinite(x):
+                return "null"
+            if isinstance(x, (bool, str)):
+                return json.dumps(x, ensure_ascii=False)
+            if isinstance(x, (int, float)):
+                return js_str(x)   # 1e-7, where json.dumps writes 1e-07
             if isinstance(x, dict):
-                return {k: _clean(v) for k, v in x.items() if v is not UNDEFINED}
+                return "{" + ",".join(f"{json.dumps(k, ensure_ascii=False)}:{write(v)}" for k, v in x.items() if v is not UNDEFINED) + "}"
             if isinstance(x, list):
-                return [_clean(el) for el in x]
-            return x
-        return json.dumps(_clean(val), separators=(",", ":"), ensure_ascii=False)
+                return "[" + ",".join(map(write, x)) + "]"
+            return json.dumps(x, ensure_ascii=False)   # stops for a type that JSON does not have
+        text = write(val)
+        return text if text.isascii() else _SURROGATE.sub(lambda m: f"\\u{ord(m.group()):04x}", _text(text))
 
     @staticmethod
     def parse(text: str) -> Any:
@@ -1208,7 +1386,14 @@ class JSJSON:
             if isinstance(x, list):
                 return JSArray([_wrap(el) for el in x])
             return x
-        return _wrap(json.loads(text))
+
+        def _integer(digits: str) -> int | float:
+            n = int(digits)
+            return n if abs(n) <= 2**53 and digits != "-0" else float(digits)
+
+        def _constant(name: str) -> Any:
+            raise JSError(f"Unexpected token {name[0]} in JSON")
+        return _wrap(json.loads(js_str(text), parse_int=_integer, parse_constant=_constant))
 
 
 def _drive_coro(coro: Any) -> Any:
@@ -1285,35 +1470,44 @@ class JSArrayStatic:
 
 # ---- ES2022 String & Number helpers -------------------------------------------------------
 
-def js_str_at(s: str, idx: int) -> Any:
-    text = js_str(s)
-    i = int(idx)
-    if i < 0:
-        i += len(text)
+def js_str_at(s: str, idx: Any = 0) -> Any:
+    text, i = _units(js_str(s)), _position(idx)
+    i += len(text) if i < 0 else 0
     return text[i] if 0 <= i < len(text) else UNDEFINED
 
 
-def js_str_code_point_at(s: str, idx: int) -> Any:
-    text = js_str(s)
-    i = int(idx)
-    return ord(text[i]) if 0 <= i < len(text) else UNDEFINED
+def js_str_code_point_at(s: str, idx: Any = 0) -> Any:
+    text, i = _units(js_str(s)), _position(idx)
+    return ord(_text(text[i:i + 2])[0]) if 0 <= i < len(text) else UNDEFINED
 
 
 def js_str_from_char_code(*codes: Any) -> str:
-    return "".join(chr(js_i32(c) & 0xFFFF) for c in codes)
+    return _text("".join(chr(js_i32(c) & 0xFFFF) for c in codes))
 
 
 def js_str_from_code_point(*codes: Any) -> str:
-    return "".join(chr(int(c)) for c in codes)
+    return _text("".join(chr(int(c)) for c in codes))
 
 
 def js_str_normalize(s: str, form: str = "NFC") -> str:
     return unicodedata.normalize(js_str(form), js_str(s))
 
 
-def js_str_locale_compare(a: str, b: str) -> int:
+# The order of printable ASCII in Unicode's root collation, which Node uses for English: letters by
+# name first, and only between equal words the small letter before the capital one.
+_COLLATION = {c: i for i, c in enumerate(' _-,;:!?.\'"()[]{}@*/\\&#%`^+<=>|~$0123456789aAbBcCdDeEfFgGhHiIjJkKlLmMnNoOpPqQrRsStTuUvVwWxXyYzZ')}
+
+
+def js_str_locale_compare(a: Any, b: Any, *options: Any) -> int:
     sa, sb = js_str(a), js_str(b)
-    return -1 if sa < sb else (1 if sa > sb else 0)
+    if sa == sb and not options:
+        return 0
+    if options or not all(c in _COLLATION for c in sa + sb):
+        _trap("localeCompare of text outside printable ASCII, or with a locale")
+    ka, kb = ([_COLLATION[c.lower()] for c in s] for s in (sa, sb))
+    if ka == kb:
+        ka, kb = ([c.isupper() for c in s] for s in (sa, sb))
+    return -1 if ka < kb else 1
 
 
 def js_num_to_radix(n: Any, radix: Any = 10) -> str:

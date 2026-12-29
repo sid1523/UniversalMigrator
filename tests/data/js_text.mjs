@@ -1,0 +1,14 @@
+console.log(/a$/.test("a\n"), /^\d+$/.test("٣"), /\w/.test("é"), /./.test("\r"), /\s/.test("\x1c"), /\s/.test("\ufeff"), /\bé/.test("aé"));
+console.log("abc".split(/(?:)/), "a1b2".split(/\d/), "a1b2".split(/(\d)/), "".split(/x/).length, "".split("").length);
+console.log(JSON.stringify("😀x".split("")), "a😀b".slice(1, 3), "a😀b".substring(3), "a😀b".charCodeAt(1), "a😀b".indexOf("b"), "a😀b".at(-1), "a😀b".codePointAt(1), "a😀b".codePointAt(2));
+const m = /b/.exec("😀ab"); console.log(m.index, m[0], "😀".match(/./)[0].length, "😀".match(/./u)[0].length);
+const g = /b/g; g.exec("😀bb"); console.log(g.lastIndex, "x😀b".replace("b", (s, i) => String(i)), "x😀b".replace(/b/, (s, i) => String(i)));
+console.log("é😀".charAt(1).length, "a😀b".startsWith("b", 3), "a😀b".endsWith("a", 1), "ab".padStart(5, "😀").length, "a😀b".lastIndexOf("b"));
+console.log("a.b\nc$".replace(/$/, "!"), "x\ny".replace(/x$/m, "z"), /[\d.]+/.exec("v1.2")[0], /(?<y>\d{4})/.exec("in 2024")[1]);
+console.log("a-b_c".replace(/[^\w]/g, ""), "A\u00a0b".split(/\s+/).length, /[a[]/.test("["), /^a/m.test("b\na"), /\bfoo\b/.test("a foo b"));
+console.log(/^[\s\S]*$/.test("a\n\u00e9"), /[^\S]/.test(" "), /[\W]/.test("a"), "a\ufeff ".trim().length, "\x1ca".trim().length, "aXbx".split(/x/i), /K/i.test("\u212a"));
+console.log("a".localeCompare("B"), "B".localeCompare("a"), "a".localeCompare("A"), "ab c".localeCompare("ab-c"), "x10".localeCompare("x9"), "abc".localeCompare("abC"));
+console.log("aaa".replace("a", "[$&$`$']"), "John Smith".replace(/(\w+) (\w+)/, "$2, $1$3"), "ab".replaceAll("", "-"), "x".replace(/(?<n>x)/, "<$<n>>"), "abc".replaceAll("b", "$$"));
+console.log("abcabc".lastIndexOf("c", 4), "abc".lastIndexOf("", 1), "abc".slice(-Infinity, 2), "abc".substring(NaN, 9), "abc".charAt(), "a,b,c".split(",", 2), "abc".split(), "abc".indexOf("", 10));
+console.log("\ud83d" + "\ude00" === "😀", ["b", "a"].lastIndexOf("a"), String.fromCharCode(0xd83d, 0xde00).length, /\u{1F600}/u.test("😀"), /^.$/u.test("😀"), /^.$/.test("😀"), "\ud83dx");
+const s = /\d+/y; s.lastIndex = 1; console.log(s.exec("a12b")[0], s.lastIndex, /a|/.exec("b")[0].length, "aab".match(/a/g), "2024-01-02".match(/(\d+)-(\d+)/).slice(1), "é".toUpperCase(), /[&&|]/.test("|"), /\//.source);
