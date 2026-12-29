@@ -19,13 +19,13 @@ The migrator rejected **50 of 50 whole-repository attempts** and **190 of 190 se
 | [filetype.py](https://github.com/h2non/filetype.py/tree/3eae5cedad2dc65076a501a9374abafb1d700602), `filetype/types/image.py` | Import in `setup.py` | JPEG, PNG, GIF and WebP signature detection on valid, truncated and mutated byte sequences |
 | [tqdm](https://github.com/tqdm/tqdm/tree/9cf5a12b1f955468a17f0ba3c59092b23e4258ac), `tqdm/std.py` | Invalid Python module path `examples/7zx.py` | Signed integer-second formatting across minute, hour and day boundaries |
 
-Discovery walks the repository tree, which includes support files such as tests, examples, packaging scripts and documentation. The isolated implementation files also failed, with reasons including unsupported imports, bytes literals, classes' surrounding syntax and exception handling. [Complete unchanged-run diagnostics](../../benchmark-cache/python-medium/unchanged.json)
+Discovery walks the repository tree, which includes support files such as tests, examples, packaging scripts and documentation. The isolated implementation files also failed, with reasons including unsupported imports, bytes literals, classes' surrounding syntax and exception handling. Complete unchanged-run diagnostics (not in the repository)
 
 ## Adapted cores
 
 The adapted Python sources supply typed inputs and explicit replacements for unsupported features. The runner first checks each adaptation against the pinned upstream library, then translates it with the legacy rich frontend. The C, C++ and Rust checks link executables. Java compiles with `javac`, and C# builds with the .NET SDK. All runtime comparisons use stdout with a marker per scenario, including scenarios that otherwise print nothing. The humanize oracle supplies the release-generated version metadata in memory so the snapshot's actual ordinal code can be imported.
 
-All **50 adapted programs** built and ran successfully. Their outputs matched upstream for **550 scenarios per target**, or **2,750 scenario-target comparisons**. The ten scenario counts in table order are 49, 64, 24, 86, 62, 98, 18, 54, 72 and 23. The results record each program's source digest, compile result, runtime result and artifact directory. [Verified run results](../../benchmark-cache/python-medium/verified-results.json)
+All **50 adapted programs** built and ran successfully. Their outputs matched upstream for **550 scenarios per target**, or **2,750 scenario-target comparisons**. The ten scenario counts in table order are 49, 64, 24, 86, 62, 98, 18, 54, 72 and 23. The results record each program's source digest, compile result, runtime result and artifact directory. Verified run results (not in the repository)
 
 The initial Hamming adaptation exposed a special case in the pinned source. If exactly one sequence is empty, `Hamming(truncate=True)` returns the longer sequence's length through its early-return path. The corrected adaptation was rebuilt and compared on all five targets.
 

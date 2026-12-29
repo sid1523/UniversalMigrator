@@ -60,6 +60,7 @@ Pass `--no-build` to skip invoking `gcc`/`g++` when only generating output files
 - **Rejected at parse time (`status: "rejected"`, with `file:line`):** `unsafe`, `async`/`await`, `macro_rules!`, `extern`, `asm!`, `global_asm!`, `dyn Trait`.
 - **Rejected by `rustc` (`status: "source_error"`):** invalid Rust 2021 source.
 - **Runtime trap (`exit 70`, recorded in `report.json["traps"]`):** unmapped `std::*` calls (e.g., `std::env::var`, `std::fs::*`, `std::net::*`, `std::thread::*`, `std::process::*`) and unmapped methods/macros.
+- **Case mapping (`exit 70`):** `to_uppercase` and `to_lowercase` of text that is not ASCII.
 
 ## Strangler Integration
 

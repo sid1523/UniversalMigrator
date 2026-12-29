@@ -473,5 +473,5 @@ python -m pytest -q test_repository_engine*.py test_repository_verification.py
 python -m pytest -q
 ```
 
-See [validation/STREAM3_BUGFIX.md](validation/STREAM3_BUGFIX.md) for the
+See validation/STREAM3_BUGFIX.md (not in the repository) for the
 reproductions and validation scope.
