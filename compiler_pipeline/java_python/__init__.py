@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -27,6 +28,7 @@ from compiler_pipeline.routes.javac_toolchain import (
     route_cache_root,
     run_java,
 )
+from compiler_pipeline.routes.stdlib_bridge import AdapterRuleSet, AdapterValidationError
 
 from .cleanup import cleanup_python, referenced_runtime_names, treeshake_runtime
 
@@ -99,6 +101,43 @@ def _compile_jvm(jdk_home: Path, sources: list[Path], libraries: list[Path], cla
     return classes
 
 
+def _resolve_adapters(adapters: str | Path | AdapterRuleSet | None) -> AdapterRuleSet | None:
+    if adapters is None:
+        return None
+    if isinstance(adapters, AdapterRuleSet):
+        return adapters
+    try:
+        return AdapterRuleSet.from_file(adapters)
+    except AdapterValidationError as exc:
+        raise RouteError(f"invalid --adapters file: {exc}") from exc
+
+
+def _write_adapter_directives(rule_set: AdapterRuleSet, path: Path) -> int:
+    """Serialize java->python override rules as simple JSON-lines for JavaPythonTranslator."""
+    rules = rule_set.rules_for_pair("java", "python")
+    lines: list[str] = []
+    for rule in rules:
+        if rule.target_template is None or rule.review_required:
+            continue
+        lines.append(
+            json.dumps(
+                {
+                    "id": rule.rule_id,
+                    "symbol": rule.source_symbol,
+                    "template": rule.target_template,
+                    "params": list(rule.parameters),
+                    "positional": rule.positional,
+                    "imports": list(rule.imports),
+                    "arity": rule.arity,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+        )
+    path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    return len(lines)
+
+
 def migrate(
     sources,
     destination,
@@ -111,6 +150,7 @@ def migrate(
     timeout: int = 180,
     use_daemon: bool = True,
     clean: bool = True,
+    adapters: str | Path | AdapterRuleSet | None = None,
 ) -> dict[str, object]:
     """Translate Java sources to Python 3.12+ using ``javac 17``'s attributed AST."""
     if isinstance(sources, (str, Path)):
@@ -126,6 +166,8 @@ def migrate(
     lib_files = _java_files(libraries)
     if not src_files:
         raise RouteError("no Java source files found")
+
+    adapter_set = _resolve_adapters(adapters)
 
     jdk_home, _ = find_jdk17()
     jar = _translator_jar(jdk_home)
@@ -145,6 +187,10 @@ def migrate(
             lines.append(f"classpath {cp_str}")
         if compare_runs and use_daemon:
             lines.append(f"emitClasses {classes_dir}")
+        if adapter_set is not None:
+            adapters_jsonl = work / "adapters.jsonl"
+            _write_adapter_directives(adapter_set, adapters_jsonl)
+            lines.append(f"adapters {adapters_jsonl}")
         for p in src_files:
             lines.append(f"source {p}")
         for p in lib_files:
@@ -244,5 +290,10 @@ def migrate(
             counts=raw.get("counts", {}),
             comparison=comparison,
         )
+        if adapter_set is not None:
+            report["adapters"] = {
+                **adapter_set.metadata("java", "python"),
+                "applied_rule_ids": raw.get("applied_adapters", []),
+            }
         publish_outputs(dest, outputs, report)
         return report

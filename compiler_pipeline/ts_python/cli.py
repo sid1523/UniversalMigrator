@@ -21,6 +21,7 @@ def main(argv=None) -> int:
     parser.add_argument("--compare", action="store_true", help="Compare Node.js vs generated Python output")
     parser.add_argument("--trusted", action="store_true", help="Required when executing Node and Python with --compare")
     parser.add_argument("--no-daemon", action="store_true", help="Spawn a fresh Node.js process per invocation instead of using the warm worker")
+    parser.add_argument("--adapters", type=Path, help="JSON file of user adapter rules applied before emitting traps")
     args = parser.parse_args(argv)
     try:
         report = migrate(
@@ -30,6 +31,7 @@ def main(argv=None) -> int:
             compare=args.compare,
             trusted=args.trusted,
             use_daemon=not args.no_daemon,
+            adapters=args.adapters,
         )
         print(f"ts-python ({report['status']}): {len(report['files'])} files -> {args.out}")
         if report["traps"]:

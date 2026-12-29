@@ -5,9 +5,10 @@ import argparse
 import sys
 from pathlib import Path
 
+from compiler_pipeline.routes.cert_hooks import maybe_verify_and_sign
 from compiler_pipeline.routes.contract import RouteError
 
-from . import migrate
+from . import _java_files, migrate
 
 
 def main(argv=None) -> int:
@@ -24,6 +25,10 @@ def main(argv=None) -> int:
     parser.add_argument("--stdin", type=Path, help="Standard input file for --compare runs")
     parser.add_argument("--trusted", action="store_true", help="Required when executing JVM and generated Python with --compare")
     parser.add_argument("--no-daemon", action="store_true", help="Spawn a fresh JVM per invocation instead of using the warm worker")
+    parser.add_argument("--adapters", type=Path, help="Optional JSON adapter override rule file (stdlib_bridge schema)")
+    parser.add_argument("--verify-functions", action="store_true", help="Run formal per-function equivalence verification sidecar")
+    parser.add_argument("--sign-cert", action="store_true", help="Emit a signed Ed25519 certificate (certificate.json)")
+    parser.add_argument("--cert-key", type=Path, help="Ed25519 private PEM key for --sign-cert (generates keypair in --out if omitted)")
     args = parser.parse_args(argv)
     try:
         stdin_bytes = args.stdin.read_bytes() if args.stdin else b""
@@ -41,10 +46,27 @@ def main(argv=None) -> int:
             compare_runs=compare_runs,
             trusted=args.trusted,
             use_daemon=not args.no_daemon,
+            adapters=args.adapters,
+        )
+        cert_info = maybe_verify_and_sign(
+            args.out,
+            "java",
+            "python",
+            source_files=_java_files(args.sources) if args.verify_functions else (),
+            verify_functions=args.verify_functions,
+            sign_cert=args.sign_cert,
+            cert_key=args.cert_key,
+            report=report,
         )
         print(f"java-python ({report['status']}): {len(report['files'])} files -> {args.out}")
         if report["traps"]:
             print(f"  traps: {len(report['traps'])}")
+        if "verify_functions" in cert_info:
+            vf = cert_info["verify_functions"]
+            print(f"  verify-functions: proved={vf['proved']} unverified={vf['unverified']} mismatch={vf['mismatch']}")
+        if "certificate" in cert_info:
+            ci = cert_info["certificate"]
+            print(f"  certificate: {ci['certificate']} ({ci['artifacts']} artifacts, {ci['proved_functions']} proved)")
         return 0
     except RouteError as exc:
         print(str(exc), file=sys.stderr)

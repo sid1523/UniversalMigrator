@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import math
+import os
 import posixpath
 import re
 import struct
@@ -45,6 +46,35 @@ class _UndefinedType:
 
 
 UNDEFINED = _UndefinedType()
+
+
+class JSSymbol:
+    """Unique ECMAScript Symbol value with identity equality."""
+
+    def __init__(self, description: Any = UNDEFINED):
+        self.description = UNDEFINED if description is UNDEFINED else js_str(description)
+
+    def toString(self) -> str:
+        desc = "" if self.description is UNDEFINED else self.description
+        return f"Symbol({desc})"
+
+    def __repr__(self) -> str:
+        return self.toString()
+
+
+class _StaticProperty:
+    """Descriptor for ES6 ``static get`` accessors on classes (works on Python 3.12+)."""
+
+    def __init__(self, fget: Callable[[], Any]):
+        self.fget = fget
+
+    def __get__(self, obj: Any, objtype: Any = None) -> Any:
+        return self.fget()
+
+
+def js_process_env() -> JSObj:
+    """Snapshot of process environment variables (``process.env``)."""
+    return JSObj(os.environ)
 
 
 class _Break(BaseException):
@@ -200,6 +230,8 @@ def js_typeof(x: Any) -> str:
         return "number"
     if isinstance(x, str):
         return "string"
+    if isinstance(x, JSSymbol):
+        return "symbol"
     if callable(x):
         return "function"
     return "object"
@@ -757,27 +789,48 @@ class JSSet:
 
 
 class JSRegExp:
-    def __init__(self, pattern: str, flags: str = ""):
-        self.source = pattern
-        self.flags = flags
+    def __init__(self, pattern: str, flags: Any = ""):
+        self.source = js_str(pattern)
+        self.flags = "" if (flags is UNDEFINED or flags is None) else js_str(flags)
         py_flags = 0
-        if "i" in flags:
+        if "i" in self.flags:
             py_flags |= re.IGNORECASE
-        if "m" in flags:
+        if "m" in self.flags:
             py_flags |= re.MULTILINE
-        if "s" in flags:
+        if "s" in self.flags:
             py_flags |= re.DOTALL
-        self._pat = re.compile(pattern, py_flags)
-        self.global_ = "g" in flags
+        self._pat = re.compile(self.source, py_flags)
+        self.global_ = "g" in self.flags
+        self.sticky = "y" in self.flags
+        self.lastIndex = 0
 
-    def test(self, text: str) -> bool:
+    def test(self, text: Any) -> bool:
+        if self.global_ or self.sticky:
+            return self.exec(text) is not None
         return self._pat.search(js_str(text)) is not None
 
-    def exec(self, text: str) -> Any:
-        m = self._pat.search(js_str(text))
-        if m is None:
-            return None
-        return JSArray([m.group(0), *m.groups()])
+    def exec(self, text: Any) -> Any:
+        s = js_str(text)
+        if self.global_ or self.sticky:
+            raw_idx = self.lastIndex
+            start = 0 if (raw_idx is UNDEFINED or raw_idx is None) else max(0, int(raw_idx))
+            if start > len(s):
+                self.lastIndex = 0
+                return None
+            m = self._pat.match(s, start) if self.sticky else self._pat.search(s, start)
+            if m is None:
+                self.lastIndex = 0
+                return None
+            self.lastIndex = m.end()
+        else:
+            m = self._pat.search(s)
+            if m is None:
+                return None
+        groups = [UNDEFINED if g is None else g for g in m.groups()]
+        res = JSArray([m.group(0), *groups])
+        res.index = m.start()
+        res.input = s
+        return res
 
 
 def js_str_split(s: str, sep: Any, limit: Any = UNDEFINED) -> JSArray:
@@ -799,7 +852,8 @@ _JS_REPL_RE = re.compile(r"\$(\$|&|`|\'|\d{1,2})")
 def _js_re_sub(pat: re.Pattern[str], repl: Any, text: str, count: int = 0) -> str:
     if callable(repl):
         def _cb(m: re.Match[str]) -> str:
-            return js_str(_call_cb(repl, m.group(0), *m.groups(), m.start(), text))
+            groups = [UNDEFINED if g is None else g for g in m.groups()]
+            return js_str(_call_cb(repl, m.group(0), *groups, m.start(), text))
         return pat.sub(_cb, text, count=count)
     repl_s = js_str(repl)
 
@@ -831,6 +885,8 @@ def js_str_replace(s: str, search: Any, repl: Any) -> str:
     text = js_str(s)
     if isinstance(search, JSRegExp):
         count = 0 if search.global_ else 1
+        if search.global_:
+            search.lastIndex = 0
         return _js_re_sub(search._pat, repl, text, count=count)
     needle = js_str(search)
     if callable(repl):
@@ -902,6 +958,7 @@ def js_str_match(s: str, pattern: Any) -> Any:
     text = js_str(s)
     rx = pattern if isinstance(pattern, JSRegExp) else JSRegExp(js_str(pattern))
     if rx.global_:
+        rx.lastIndex = 0
         found = rx._pat.findall(text)
         return JSArray(found) if found else None
     return rx.exec(text)
@@ -1007,6 +1064,14 @@ class JSObject:
 
 
 class JSNumber:
+    MAX_SAFE_INTEGER = 9007199254740991
+    MIN_SAFE_INTEGER = -9007199254740991
+    MAX_VALUE = 1.7976931348623157e+308
+    MIN_VALUE = 5e-324
+    EPSILON = 2.220446049250313e-16
+    POSITIVE_INFINITY = math.inf
+    NEGATIVE_INFINITY = -math.inf
+    NaN = math.nan
     isNaN = staticmethod(lambda x: isinstance(x, float) and math.isnan(x))
     isFinite = staticmethod(lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x))
     isInteger = staticmethod(lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and float(x).is_integer())
@@ -1020,8 +1085,11 @@ class JSJSON:
         def _clean(x):
             if x is UNDEFINED:
                 return None
-            if isinstance(x, float) and (math.isnan(x) or math.isinf(x)):
-                return None
+            if isinstance(x, float):
+                if math.isnan(x) or math.isinf(x):
+                    return None
+                if x.is_integer() and abs(x) < 1e21:
+                    return int(x)
             if isinstance(x, dict):
                 return {k: _clean(v) for k, v in x.items() if v is not UNDEFINED}
             if isinstance(x, list):

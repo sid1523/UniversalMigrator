@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import migrate
+from compiler_pipeline.routes.cert_hooks import maybe_verify_and_sign
 
 
 def batch(first, last):
@@ -88,6 +89,12 @@ def main(argv=None):
                         help="probe C and Rust #[repr(C)] struct layouts with native compilers and fail closed on mismatch")
     parser.add_argument("--analysis", action="store_true",
                         help="run static points-to and interval analysis bridge and record static_analysis in report.json")
+    parser.add_argument("--verify-functions", action="store_true",
+                        help="run formal per-function equivalence verification sidecar (umig-lir-v1 / Z3)")
+    parser.add_argument("--sign-cert", action="store_true",
+                        help="emit a signed hybrid Ed25519 certificate verifiable with `umig verify-cert`")
+    parser.add_argument("--cert-key", type=Path, default=None,
+                        help="optional Ed25519 private key PEM used with --sign-cert")
     parser.add_argument("--random", metavar="FIRST:LAST", help="compare a generated batch of seeded C byte kernels")
     args = parser.parse_args(argv)
     try:
@@ -100,6 +107,15 @@ def main(argv=None):
                 path.write_text(batch(first, last), encoding="utf-8")
                 report = migrate(path, args.out, compare=True, trusted=args.trusted, memory=args.memory,
                                  verify_abi_layout=args.verify_abi_layout, analysis=args.analysis)
+                if args.verify_functions or args.sign_cert:
+                    maybe_verify_and_sign(
+                        args.out, "c", "rust",
+                        source_files=[path],
+                        verify_functions=args.verify_functions,
+                        sign_cert=args.sign_cert,
+                        cert_key=args.cert_key,
+                        report=report,
+                    )
             print(f"{last - first} seeded kernels matched")
         else:
             if not args.sources:
@@ -108,6 +124,15 @@ def main(argv=None):
                              trusted=args.trusted, build=not args.no_build, c_abi=args.c_abi,
                              frontend=args.frontend, compile_commands=args.compile_commands, memory=args.memory,
                              verify_abi_layout=args.verify_abi_layout, analysis=args.analysis)
+            if args.verify_functions or args.sign_cert:
+                maybe_verify_and_sign(
+                    args.out, "c", "rust",
+                    source_files=args.sources,
+                    verify_functions=args.verify_functions,
+                    sign_cert=args.sign_cert,
+                    cert_key=args.cert_key,
+                    report=report,
+                )
         print(f"{report['status']} - Cargo {report['kind']}, {len(report['functions'])} functions in {args.out}")
         return 0
     except (OSError, ValueError) as exc:

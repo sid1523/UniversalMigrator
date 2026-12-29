@@ -64,7 +64,7 @@ function translateConfig(cfg, ts) {
   const outDir = cfg.outDir;
   fs.mkdirSync(outDir, { recursive: true });
 
-  const rootFiles = cfg.sources.map((p) => path.resolve(p));
+  const rawRoots = cfg.sources.map((p) => path.resolve(p));
   const entry = path.resolve(cfg.entry);
   const compilerOptions = {
     allowJs: true,
@@ -76,6 +76,99 @@ function translateConfig(cfg, ts) {
     skipLibCheck: true,
     types: [],
   };
+
+  // Discover relative ESM and CommonJS dependencies transitively (cycle-safe, deterministic).
+  const REL_EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".cjs", ".mjs"];
+  function resolveRelativeModule(specifier, fromFile) {
+    if (!specifier || (!specifier.startsWith("./") && !specifier.startsWith("../") && specifier !== "." && specifier !== "..")) {
+      return null;
+    }
+    const baseDir = path.dirname(fromFile);
+    const candidate = path.resolve(baseDir, specifier);
+    try {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return path.normalize(candidate);
+      }
+    } catch (_) {}
+    for (const ext of REL_EXTS) {
+      const withExt = candidate + ext;
+      try {
+        if (fs.existsSync(withExt) && fs.statSync(withExt).isFile()) {
+          return path.normalize(withExt);
+        }
+      } catch (_) {}
+    }
+    const tsRes = ts.resolveModuleName(specifier, fromFile, compilerOptions, ts.sys);
+    if (tsRes.resolvedModule && !tsRes.resolvedModule.isExternalLibraryImport) {
+      const rf = path.normalize(tsRes.resolvedModule.resolvedFileName);
+      if (fs.existsSync(rf) && !rf.toLowerCase().endsWith(".d.ts")) {
+        return rf;
+      }
+    }
+    try {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+        for (const ext of REL_EXTS) {
+          const idxFile = path.join(candidate, "index" + ext);
+          if (fs.existsSync(idxFile) && fs.statSync(idxFile).isFile()) {
+            return path.normalize(idxFile);
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function extractModuleSpecifiers(filePath) {
+    const specs = [];
+    let text;
+    try {
+      text = fs.readFileSync(filePath, "utf8");
+    } catch (_) {
+      return specs;
+    }
+    const sf = ts.createSourceFile(filePath, text, ts.ScriptTarget.ES2022, false);
+    function scan(n) {
+      if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier)) {
+        specs.push(n.moduleSpecifier.text);
+      } else if (
+        ts.isCallExpression(n) &&
+        ts.isIdentifier(n.expression) &&
+        n.expression.text === "require" &&
+        n.arguments.length >= 1 &&
+        (ts.isStringLiteral(n.arguments[0]) || ts.isNoSubstitutionTemplateLiteral(n.arguments[0]))
+      ) {
+        specs.push(n.arguments[0].text);
+      }
+      ts.forEachChild(n, scan);
+    }
+    scan(sf);
+    return specs;
+  }
+
+  const discoveredByNorm = new Map();
+  const discoveryQueue = [];
+  for (const rf of [...rawRoots, entry]) {
+    if (!fs.existsSync(rf)) continue;
+    const norm = path.normalize(rf).toLowerCase();
+    if (!discoveredByNorm.has(norm)) {
+      discoveredByNorm.set(norm, path.normalize(rf));
+      discoveryQueue.push(path.normalize(rf));
+    }
+  }
+  while (discoveryQueue.length > 0) {
+    const cur = discoveryQueue.shift();
+    for (const spec of extractModuleSpecifiers(cur)) {
+      const target = resolveRelativeModule(spec, cur);
+      if (!target) continue;
+      const tn = target.toLowerCase();
+      if (!discoveredByNorm.has(tn)) {
+        discoveredByNorm.set(tn, target);
+        discoveryQueue.push(target);
+      }
+    }
+  }
+  const rootFiles = [...discoveredByNorm.values()].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+
   const host = createCachedCompilerHost(ts, compilerOptions, cfg.typescript);
   const program = ts.createProgram(rootFiles, compilerOptions, host);
   const checker = program.getTypeChecker();
@@ -104,32 +197,232 @@ function translateConfig(cfg, ts) {
     return { ok: true, rc: 2, status: "source_error", errors: srcErrors };
   }
 
-  // Order user source files topologically by relative imports.
+  // Order user source files deterministically and cycle-safely by relative ESM + CJS edges.
   const sfByNorm = new Map();
   for (const sf of program.getSourceFiles()) {
     const norm = path.normalize(sf.fileName).toLowerCase();
     if (userSet.has(norm) && !sf.isDeclarationFile) sfByNorm.set(norm, sf);
   }
+  function commonDir(paths) {
+    if (paths.length === 0) return "";
+    if (paths.length === 1) return path.dirname(paths[0]);
+    const split = paths.map((p) => path.dirname(p).split(path.sep));
+    const first = split[0];
+    let len = first.length;
+    for (let i = 1; i < split.length; i++) {
+      let j = 0;
+      while (j < len && j < split[i].length && first[j].toLowerCase() === split[i][j].toLowerCase()) j++;
+      len = j;
+    }
+    return len > 0 ? first.slice(0, len).join(path.sep) : path.dirname(paths[0]);
+  }
+  const projectRoot = commonDir([...sfByNorm.values()].map((sf) => path.normalize(sf.fileName)));
+  const modIdByNorm = new Map();
+  for (const [norm, sf] of sfByNorm.entries()) {
+    const rel = projectRoot ? path.relative(projectRoot, sf.fileName) : path.basename(sf.fileName);
+    modIdByNorm.set(norm, rel.replace(/\\/g, "/"));
+  }
+  const depsByNorm = new Map();
+  for (const [norm, sf] of sfByNorm.entries()) {
+    const deps = [];
+    const seenDep = new Set();
+    function collectDep(n) {
+      if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier)) {
+        const res = resolveRelativeModule(n.moduleSpecifier.text, sf.fileName);
+        if (res) {
+          const tn = res.toLowerCase();
+          if (sfByNorm.has(tn) && !seenDep.has(tn)) {
+            seenDep.add(tn);
+            deps.push(tn);
+          }
+        }
+      } else if (
+        ts.isCallExpression(n) &&
+        ts.isIdentifier(n.expression) &&
+        n.expression.text === "require" &&
+        n.arguments.length >= 1 &&
+        (ts.isStringLiteral(n.arguments[0]) || ts.isNoSubstitutionTemplateLiteral(n.arguments[0]))
+      ) {
+        const res = resolveRelativeModule(n.arguments[0].text, sf.fileName);
+        if (res) {
+          const tn = res.toLowerCase();
+          if (sfByNorm.has(tn) && !seenDep.has(tn)) {
+            seenDep.add(tn);
+            deps.push(tn);
+          }
+        }
+      }
+      ts.forEachChild(n, collectDep);
+    }
+    collectDep(sf);
+    depsByNorm.set(norm, deps);
+  }
+
   const ordered = [];
   const visited = new Set();
   function visitFile(sf) {
     const norm = path.normalize(sf.fileName).toLowerCase();
     if (visited.has(norm)) return;
     visited.add(norm);
-    for (const stmt of sf.statements) {
-      if ((ts.isImportDeclaration(stmt) || ts.isExportDeclaration(stmt)) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
-        const res = ts.resolveModuleName(stmt.moduleSpecifier.text, sf.fileName, compilerOptions, ts.sys);
-        if (res.resolvedModule) {
-          const tn = path.normalize(res.resolvedModule.resolvedFileName).toLowerCase();
-          if (sfByNorm.has(tn)) visitFile(sfByNorm.get(tn));
-        }
-      }
+    for (const tn of depsByNorm.get(norm) || []) {
+      if (sfByNorm.has(tn)) visitFile(sfByNorm.get(tn));
     }
     ordered.push(sf);
   }
-  const entrySf = sfByNorm.get(path.normalize(entry).toLowerCase());
+  const entryNorm = path.normalize(entry).toLowerCase();
+  const entrySf = sfByNorm.get(entryNorm);
   if (entrySf) visitFile(entrySf);
-  for (const sf of sfByNorm.values()) visitFile(sf);
+  const sortedNorms = [...sfByNorm.keys()].sort((a, b) => (modIdByNorm.get(a) || "").localeCompare(modIdByNorm.get(b) || ""));
+  for (const n of sortedNorms) visitFile(sfByNorm.get(n));
+
+  // Assign deterministic module function names sorted by canonical module ID.
+  const modFnByNorm = new Map();
+  sortedNorms.forEach((n, idx) => {
+    modFnByNorm.set(n, `_mod_${idx}`);
+  });
+
+  // Detect module mode: CommonJS vs isolated relative ESM vs clean flat single-namespace.
+  function detectModuleModes() {
+    let cjs = false;
+    let needsEsmIsolation = false;
+    const topDecls = new Map(); // name -> Set<norm>
+    const importedDecls = new Set();
+    for (const sf of ordered) {
+      const norm = path.normalize(sf.fileName).toLowerCase();
+      for (const st of sf.statements) {
+        if (ts.isImportDeclaration(st) && st.importClause) {
+          if (st.importClause.name) {
+            needsEsmIsolation = true;
+            importedDecls.add(st.importClause.name.text);
+          }
+          if (st.importClause.namedBindings) {
+            if (ts.isNamespaceImport(st.importClause.namedBindings)) {
+              needsEsmIsolation = true;
+            } else if (ts.isNamedImports(st.importClause.namedBindings)) {
+              for (const el of st.importClause.namedBindings.elements) {
+                importedDecls.add(el.name.text);
+                if (el.propertyName) needsEsmIsolation = true;
+              }
+            }
+          }
+        } else if (ts.isExportAssignment(st)) {
+          needsEsmIsolation = true;
+        } else if (ts.isExportDeclaration(st)) {
+          if (st.moduleSpecifier) needsEsmIsolation = true;
+          if (st.exportClause && ts.isNamedExports(st.exportClause)) {
+            for (const el of st.exportClause.elements) {
+              if (el.propertyName) needsEsmIsolation = true;
+            }
+          }
+        } else if (ts.isFunctionDeclaration(st) && st.name) {
+          if (hasModifier(st, ts.SyntaxKind.DefaultKeyword)) needsEsmIsolation = true;
+          const s = topDecls.get(st.name.text) || new Set();
+          s.add(norm);
+          topDecls.set(st.name.text, s);
+        } else if (ts.isClassDeclaration(st) && st.name) {
+          if (hasModifier(st, ts.SyntaxKind.DefaultKeyword)) needsEsmIsolation = true;
+          const s = topDecls.get(st.name.text) || new Set();
+          s.add(norm);
+          topDecls.set(st.name.text, s);
+        } else if (ts.isVariableStatement(st)) {
+          for (const d of st.declarationList.declarations) {
+            if (ts.isIdentifier(d.name)) {
+              const s = topDecls.get(d.name.text) || new Set();
+              s.add(norm);
+              topDecls.set(d.name.text, s);
+            }
+          }
+        }
+      }
+      function scanCjs(n) {
+        if (cjs) return;
+        if (ts.isPropertyAccessExpression(n)) {
+          if (ts.isIdentifier(n.expression) && n.expression.text === "module" && n.name.text === "exports") cjs = true;
+          if (ts.isIdentifier(n.expression) && n.expression.text === "exports") cjs = true;
+        } else if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(n.left) && n.left.text === "exports") {
+          cjs = true;
+        } else if (
+          ts.isCallExpression(n) &&
+          ts.isIdentifier(n.expression) &&
+          n.expression.text === "require" &&
+          n.arguments.length >= 1 &&
+          (ts.isStringLiteral(n.arguments[0]) || ts.isNoSubstitutionTemplateLiteral(n.arguments[0]))
+        ) {
+          const res = resolveRelativeModule(n.arguments[0].text, sf.fileName);
+          if (res && sfByNorm.has(res.toLowerCase())) cjs = true;
+        }
+        ts.forEachChild(n, scanCjs);
+      }
+      scanCjs(sf);
+    }
+    if (!cjs && ordered.length > 1) {
+      for (const [, owners] of topDecls.entries()) {
+        if (owners.size > 1) {
+          needsEsmIsolation = true;
+          break;
+        }
+      }
+    }
+    return { cjs, esmIsolated: !cjs && ordered.length > 1 && needsEsmIsolation };
+  }
+  const { cjs: isCjsMode, esmIsolated: isEsmIsolated } = detectModuleModes();
+  const useModuleLoader = isCjsMode || isEsmIsolated;
+
+  // User-supplied adapter rules from compiler_pipeline.routes.stdlib_bridge (Ticket 4.4).
+  const adapterMap = new Map();
+  const adapterImports = new Set();
+  const adaptersApplied = [];
+  if (Array.isArray(cfg.adapterRules)) {
+    for (const rule of cfg.adapterRules) {
+      if (!rule || !rule.target_template) continue;
+      if (rule.source_symbol) adapterMap.set(rule.source_symbol, rule);
+      if (rule.op_id && !adapterMap.has(rule.op_id)) adapterMap.set(rule.op_id, rule);
+    }
+  }
+
+  function renderAdapterTemplate(rule, args) {
+    const tpl = String(rule.target_template);
+    const params = Array.isArray(rule.parameters) ? rule.parameters : [];
+    const positional = Boolean(rule.positional);
+    let rendered;
+    if (positional) {
+      rendered = tpl.replace(/\{(\d+)\}/g, (_m, idxStr) => {
+        const idx = Number(idxStr);
+        return idx < args.length ? args[idx] : "UNDEFINED";
+      });
+    } else if (params.length === 0) {
+      rendered = tpl;
+    } else {
+      const binding = new Map();
+      params.forEach((p, i) => {
+        binding.set(p, i < args.length ? args[i] : "UNDEFINED");
+      });
+      rendered = tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (m, name) => (binding.has(name) ? binding.get(name) : m));
+    }
+    if (Array.isArray(rule.imports)) {
+      for (const imp of rule.imports) adapterImports.add(String(imp));
+    }
+    rendered = rendered.replace(/\{\{/g, "{").replace(/\}\}/g, "}");
+    adaptersApplied.push({
+      rule_id: rule.rule_id || null,
+      source_symbol: rule.source_symbol,
+      op_id: rule.op_id || null,
+    });
+    return rendered;
+  }
+
+  function tryAdapter(candidates, args = []) {
+    if (adapterMap.size === 0) return null;
+    for (const sym of candidates) {
+      const rule = adapterMap.get(sym);
+      if (!rule) continue;
+      const expected = Array.isArray(rule.parameters) ? rule.parameters.length : 0;
+      if (expected !== args.length && expected !== 0) continue;
+      if (expected === 0 && args.length > 0 && rule.positional) continue;
+      return renderAdapterTemplate(rule, args);
+    }
+    return null;
+  }
 
   const traps = {};
   const errors = [];
@@ -272,11 +565,57 @@ function translateConfig(cfg, ts) {
 
   function pushScope(isFuncScope) {
     const used = isFuncScope || scopeStack.length === 0 ? new Set() : curFuncScope().used;
-    scopeStack.push({ bindings: new Map(), isFuncScope, used });
+    const mutatedNonlocal = isFuncScope ? new Set() : curFuncScope().mutatedNonlocal;
+    const mutatedGlobal = isFuncScope ? new Set() : curFuncScope().mutatedGlobal;
+    scopeStack.push({ bindings: new Map(), predeclared: new Set(), isFuncScope, used, mutatedNonlocal, mutatedGlobal });
+  }
+
+  function predeclareVars(stmts) {
+    const cur = scopeStack[scopeStack.length - 1];
+    if (!cur || !stmts) return;
+    for (const st of stmts) {
+      if (ts.isVariableStatement(st)) {
+        for (const d of st.declarationList.declarations) {
+          if (ts.isIdentifier(d.name)) cur.predeclared.add(d.name.text);
+        }
+      }
+    }
   }
 
   function popScope() {
-    scopeStack.pop();
+    return scopeStack.pop();
+  }
+
+  function markWrite(rawName) {
+    const fScope = curFuncScope();
+    if (!fScope) return;
+    const fIdx = scopeStack.indexOf(fScope);
+    for (let i = scopeStack.length - 1; i >= 0; i--) {
+      const sc = scopeStack[i];
+      if (sc.bindings.has(rawName) || sc.predeclared.has(rawName)) {
+        const pyName = sc.bindings.get(rawName) || safeId(rawName);
+        if (i < fIdx) {
+          if (i === 0 && !useModuleLoader) {
+            fScope.mutatedGlobal.add(pyName);
+          } else {
+            fScope.mutatedNonlocal.add(pyName);
+          }
+        }
+        return;
+      }
+    }
+  }
+
+  function formatScopeDecls(fScope, ind) {
+    if (!fScope) return "";
+    let out = "";
+    if (fScope.mutatedGlobal.size > 0) {
+      out += `${ind}global ${[...fScope.mutatedGlobal].sort().join(", ")}\n`;
+    }
+    if (fScope.mutatedNonlocal.size > 0) {
+      out += `${ind}nonlocal ${[...fScope.mutatedNonlocal].sort().join(", ")}\n`;
+    }
+    return out;
   }
 
   function declareVar(rawName, isBlockScoped = true) {
@@ -308,6 +647,7 @@ function translateConfig(cfg, ts) {
   }
 
   function hoistFunctions(stmts) {
+    predeclareVars(stmts);
     for (const st of stmts) {
       if (ts.isFunctionDeclaration(st) && st.body && st.name) {
         const cur = scopeStack[scopeStack.length - 1];
@@ -318,13 +658,15 @@ function translateConfig(cfg, ts) {
     }
   }
 
-  function emitParamList(params, defaults) {
+  function emitParamList(params, defaults, allowExtra = true) {
     const out = [];
+    let hasRest = false;
     for (const p of params) {
       if (ts.isIdentifier(p.name)) {
         const initExpr = p.initializer ? emitExpr(p.initializer) : null;
         const pn = declareVar(p.name.text, true);
         if (p.dotDotDotToken) {
+          hasRest = true;
           out.push("*" + pn);
         } else if (initExpr !== null) {
           out.push(`${pn}=${initExpr}`);
@@ -336,6 +678,9 @@ function translateConfig(cfg, ts) {
         out.push(tn + (p.initializer ? `=${emitExpr(p.initializer)}` : "=UNDEFINED"));
         defaults.push(...emitBindingPatternLines(p.name, tn, true));
       }
+    }
+    if (allowExtra && !hasRest) {
+      out.push("*_js_extra");
     }
     return out;
   }
@@ -373,7 +718,11 @@ function translateConfig(cfg, ts) {
           lines.push(`${declareVar(el.name.text, isBlockScoped)} = JSObj({k: v for k, v in ${srcExpr}.items() if k not in {${rk}}})`);
           continue;
         }
-        const key = el.propertyName ? (ts.isIdentifier(el.propertyName) ? el.propertyName.text : emitExpr(el.propertyName)) : el.name.text;
+        const key = el.propertyName
+          ? (ts.isIdentifier(el.propertyName) || ts.isStringLiteral(el.propertyName) || ts.isNumericLiteral(el.propertyName)
+              ? el.propertyName.text
+              : emitExpr(el.propertyName))
+          : el.name.text;
         restKeys.push(key);
         const keyLit = el.propertyName && ts.isComputedPropertyName(el.propertyName) ? emitExpr(el.propertyName.expression) : pyStr(key);
         const get = `js_get(${srcExpr}, ${keyLit})`;
@@ -433,16 +782,96 @@ function translateConfig(cfg, ts) {
   let curSf = null;
   let globalVars = new Set();
   let inFunc = false;
+  let inCtorNew = false;
+
+  function ctorHasReturnValue(body) {
+    if (!body) return false;
+    let found = false;
+    function scan(n) {
+      if (found) return;
+      if (ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isClassDeclaration(n) || ts.isClassExpression(n) || ts.isMethodDeclaration(n)) {
+        return;
+      }
+      if (ts.isReturnStatement(n) && n.expression) {
+        found = true;
+        return;
+      }
+      ts.forEachChild(n, scan);
+    }
+    ts.forEachChild(body, scan);
+    return found;
+  }
+
+  function isLoopStmt(n) {
+    return ts.isForStatement(n) || ts.isForOfStatement(n) || ts.isForInStatement(n) || ts.isWhileStatement(n) || ts.isDoStatement(n);
+  }
 
   function emitStmt(node, ind, label = "") {
     if (!node) return "";
     if (ts.isEmptyStatement(node)) return ind + "pass\n";
     if (ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return "";
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return "";
+    if (ts.isImportDeclaration(node)) {
+      if (!isEsmIsolated || !node.importClause || !ts.isStringLiteral(node.moduleSpecifier)) return "";
+      const modSpec = node.moduleSpecifier.text;
+      if (["crypto", "node:crypto", "path", "node:path", "buffer", "node:buffer"].includes(modSpec)) return "";
+      const resolved = resolveRelativeModule(modSpec, curSf.fileName);
+      if (!resolved || !sfByNorm.has(resolved.toLowerCase())) return "";
+      const targetId = modIdByNorm.get(resolved.toLowerCase());
+      const nsTmp = `_modns_${++tmp}`;
+      const ic = node.importClause;
+      const lines = [`${ind}${nsTmp} = _esm_import(${pyStr(targetId)})\n`];
+      if (ic.name) {
+        const local = declareVar(ic.name.text, true);
+        lines.push(`${ind}${local} = js_get(${nsTmp}, 'default')\n`);
+      }
+      if (ic.namedBindings) {
+        if (ts.isNamespaceImport(ic.namedBindings)) {
+          const local = declareVar(ic.namedBindings.name.text, true);
+          lines.push(`${ind}${local} = ${nsTmp}\n`);
+        } else if (ts.isNamedImports(ic.namedBindings)) {
+          for (const el of ic.namedBindings.elements) {
+            const exportedName = (el.propertyName || el.name).text;
+            const local = declareVar(el.name.text, true);
+            lines.push(`${ind}${local} = js_get(${nsTmp}, ${pyStr(exportedName)})\n`);
+          }
+        }
+      }
+      return lines.join("");
+    }
+    if (ts.isExportDeclaration(node)) {
+      if (!isEsmIsolated) return "";
+      const lines = [];
+      let srcNs = null;
+      if (node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+        const resolved = resolveRelativeModule(node.moduleSpecifier.text, curSf.fileName);
+        if (resolved && sfByNorm.has(resolved.toLowerCase())) {
+          const targetId = modIdByNorm.get(resolved.toLowerCase());
+          srcNs = `_reexp_${++tmp}`;
+          lines.push(`${ind}${srcNs} = _esm_import(${pyStr(targetId)})\n`);
+        }
+      }
+      if (!node.exportClause && srcNs) {
+        lines.push(`${ind}_exports.update(${srcNs})\n`);
+      } else if (node.exportClause && ts.isNamespaceExport(node.exportClause) && srcNs) {
+        lines.push(`${ind}js_set(_exports, ${pyStr(node.exportClause.name.text)}, ${srcNs})\n`);
+      } else if (node.exportClause && ts.isNamedExports(node.exportClause)) {
+        for (const el of node.exportClause.elements) {
+          const localName = (el.propertyName || el.name).text;
+          const exportedName = el.name.text;
+          if (srcNs) {
+            lines.push(`${ind}js_set(_exports, ${pyStr(exportedName)}, js_get(${srcNs}, ${pyStr(localName)}))\n`);
+          } else {
+            lines.push(`${ind}js_set(_exports, ${pyStr(exportedName)}, ${resolveVar(localName)})\n`);
+          }
+        }
+      }
+      return lines.join("");
+    }
     if (ts.isBlock(node)) return emitBlock(node, ind);
 
     if (ts.isVariableStatement(node)) {
       const lines = [];
+      const isExported = isEsmIsolated && !inFunc && hasModifier(node, ts.SyntaxKind.ExportKeyword);
       const isBlockScoped = Boolean(node.declarationList.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const));
       for (const d of node.declarationList.declarations) {
         if (ts.isIdentifier(d.name)) {
@@ -458,11 +887,29 @@ function translateConfig(cfg, ts) {
           }
           if (!inFunc) globalVars.add(nm);
           lines.push(`${ind}${nm} = ${init}\n`);
+          if (isExported) lines.push(`${ind}js_set(_exports, ${pyStr(d.name.text)}, ${nm})\n`);
         } else {
           const tv = `_tmp_${++tmp}`;
           lines.push(`${ind}${tv} = ${d.initializer ? emitExpr(d.initializer) : "UNDEFINED"}\n`);
           for (const bl of emitBindingPatternLines(d.name, tv, isBlockScoped)) {
             lines.push(`${ind}${bl}\n`);
+          }
+          if (isExported) {
+            function exportPattern(pat) {
+              if (ts.isArrayBindingPattern(pat)) {
+                for (const el of pat.elements) {
+                  if (ts.isOmittedExpression(el)) continue;
+                  if (ts.isIdentifier(el.name)) lines.push(`${ind}js_set(_exports, ${pyStr(el.name.text)}, ${resolveVar(el.name.text)})\n`);
+                  else exportPattern(el.name);
+                }
+              } else if (ts.isObjectBindingPattern(pat)) {
+                for (const el of pat.elements) {
+                  if (ts.isIdentifier(el.name)) lines.push(`${ind}js_set(_exports, ${pyStr(el.name.text)}, ${resolveVar(el.name.text)})\n`);
+                  else exportPattern(el.name);
+                }
+              }
+            }
+            exportPattern(d.name);
           }
         }
       }
@@ -480,19 +927,40 @@ function translateConfig(cfg, ts) {
       const params = emitParamList(node.parameters, prelude);
       hoistFunctions(node.body.statements);
       const prevInFunc = inFunc;
+      const prevInCtorNew = inCtorNew;
       inFunc = true;
+      inCtorNew = false;
       const body = emitStmtList(node.body.statements, ind + "    ");
       inFunc = prevInFunc;
-      popScope();
+      inCtorNew = prevInCtorNew;
+      const fScope = popScope();
+      const decls = formatScopeDecls(fScope, ind + "    ");
       let res = `${ind}${isAsync ? "async " : ""}def ${nm}(${params.join(", ")}):\n`;
+      if (decls) res += decls;
       if (prelude.length) res += prelude.map((l) => `${ind}    ${l}\n`).join("");
       res += body;
+      if (isEsmIsolated && !inFunc && hasModifier(node, ts.SyntaxKind.ExportKeyword)) {
+        if (hasModifier(node, ts.SyntaxKind.DefaultKeyword)) {
+          res += `${ind}js_set(_exports, 'default', ${nm})\n`;
+        } else if (node.name) {
+          res += `${ind}js_set(_exports, ${pyStr(node.name.text)}, ${nm})\n`;
+        }
+      }
       return res;
     }
 
     if (ts.isClassDeclaration(node)) {
       clsCount++;
-      return emitClass(node, ind);
+      let res = emitClass(node, ind);
+      if (isEsmIsolated && !inFunc && hasModifier(node, ts.SyntaxKind.ExportKeyword)) {
+        const clsName = node.name ? resolveVar(node.name.text) : "_AnonClass";
+        if (hasModifier(node, ts.SyntaxKind.DefaultKeyword)) {
+          res += `${ind}js_set(_exports, 'default', ${clsName})\n`;
+        } else if (node.name) {
+          res += `${ind}js_set(_exports, ${pyStr(node.name.text)}, ${clsName})\n`;
+        }
+      }
+      return res;
     }
 
     if (ts.isEnumDeclaration(node)) {
@@ -521,11 +989,15 @@ function translateConfig(cfg, ts) {
     }
 
     if (ts.isExportAssignment(node)) {
+      if (isEsmIsolated) {
+        return `${ind}js_set(_exports, 'default', ${emitExpr(node.expression)})\n`;
+      }
       return `${ind}_default_export = ${emitExpr(node.expression)}\n`;
     }
 
     if (ts.isReturnStatement(node)) {
-      return node.expression ? `${ind}return ${emitExpr(node.expression)}\n` : `${ind}return UNDEFINED\n`;
+      if (node.expression) return `${ind}return ${emitExpr(node.expression)}\n`;
+      return inCtorNew ? `${ind}return self\n` : `${ind}return UNDEFINED\n`;
     }
 
     if (ts.isExpressionStatement(node)) {
@@ -569,12 +1041,35 @@ function translateConfig(cfg, ts) {
       return s;
     }
 
+    function wrapLabelContinue(bodyStr, bodyInd) {
+      if (!label) return bodyStr;
+      const indented = bodyStr.split("\n").map((l) => (l ? "    " + l : "")).join("\n");
+      return (
+        `${bodyInd}try:\n` +
+        indented +
+        `${bodyInd}except _Continue as _c:\n` +
+        `${bodyInd}    if _c.label != ${pyStr(label)}: raise\n` +
+        `${bodyInd}    continue\n`
+      );
+    }
+
     if (ts.isWhileStatement(node)) {
-      return `${ind}while js_truthy(${emitExpr(node.expression)}):\n${emitBlock(node.statement, ind + "    ")}`;
+      const inner = wrapLabelContinue(emitBlock(node.statement, ind + "    "), ind + "    ");
+      return `${ind}while js_truthy(${emitExpr(node.expression)}):\n${inner}`;
     }
 
     if (ts.isDoStatement(node)) {
-      return `${ind}while True:\n${emitBlock(node.statement, ind + "    ")}${ind}    if not js_truthy(${emitExpr(node.expression)}): break\n`;
+      const first = `_first_${++tmp}`;
+      const cond = emitExpr(node.expression);
+      const inner = wrapLabelContinue(emitBlock(node.statement, ind + "    "), ind + "    ");
+      return (
+        `${ind}${first} = True\n` +
+        `${ind}while True:\n` +
+        `${ind}    if not ${first}:\n` +
+        `${ind}        if not js_truthy(${cond}): break\n` +
+        `${ind}    ${first} = False\n` +
+        inner
+      );
     }
 
     if (ts.isForStatement(node)) {
@@ -600,13 +1095,17 @@ function translateConfig(cfg, ts) {
         const brk = `_brk_${++tmp}`;
         s += `${ind}    ${brk} = False\n`;
         s += `${ind}    try:\n`;
-        const body = emitBlock(node.statement, ind + "        ").replaceAll(`${ind}        break\n`, `${ind}        ${brk} = True; break\n`);
-        s += body;
+        const bodyRaw = emitBlock(node.statement, ind + "        ").replaceAll(`${ind}        break\n`, `${ind}        ${brk} = True; break\n`);
+        s += bodyRaw;
+        if (label) {
+          s += `${ind}    except _Continue as _c:\n`;
+          s += `${ind}        if _c.label != ${pyStr(label)}: raise\n`;
+        }
         s += `${ind}    finally:\n`;
         s += `${ind}        if not ${brk}:\n`;
         s += emitStmt(ts.factory.createExpressionStatement(node.incrementor), ind + "            ");
       } else {
-        s += emitBlock(node.statement, ind + "    ");
+        s += wrapLabelContinue(emitBlock(node.statement, ind + "    "), ind + "    ");
       }
       popScope();
       return s;
@@ -628,9 +1127,9 @@ function translateConfig(cfg, ts) {
       } else if (ts.isIdentifier(node.initializer)) {
         target = resolveVar(node.initializer.text);
       }
-      const body = emitBlock(node.statement, ind + "    ");
+      const body = wrapLabelContinue(prelude + emitBlock(node.statement, ind + "    "), ind + "    ");
       popScope();
-      return `${ind}for ${target} in ${iterExpr}:\n${prelude}${body}`;
+      return `${ind}for ${target} in ${iterExpr}:\n${body}`;
     }
 
     if (ts.isForInStatement(node)) {
@@ -642,7 +1141,7 @@ function translateConfig(cfg, ts) {
         const d = node.initializer.declarations[0];
         if (ts.isIdentifier(d.name)) target = declareVar(d.name.text, isBlockScoped);
       }
-      const body = emitBlock(node.statement, ind + "    ");
+      const body = wrapLabelContinue(emitBlock(node.statement, ind + "    "), ind + "    ");
       popScope();
       return `${ind}for ${target} in JSObject.keys(${iterExpr}):\n${body}`;
     }
@@ -743,10 +1242,11 @@ function translateConfig(cfg, ts) {
       }
     }
 
-    // Emit __init__
+    // Emit constructor (__new__ when constructor returns an object, otherwise __init__)
     const paramPropInits = [];
     const ctorPrelude = [];
     let ctorParams = [];
+    const useNewCtor = Boolean(ctorNode && ctorNode.body && ctorHasReturnValue(ctorNode.body));
     pushScope(true);
     if (ctorNode) {
       for (const p of ctorNode.parameters) {
@@ -761,7 +1261,7 @@ function translateConfig(cfg, ts) {
       }
       ctorParams = emitParamList(ctorNode.parameters, ctorPrelude);
     }
-    lines.push(`${ind}    def __init__(self${ctorParams.length ? ", " + ctorParams.join(", ") : ""}):\n`);
+    const ctorBodyLines = [];
     if (ctorNode && ctorNode.body) {
       hoistFunctions(ctorNode.body.statements);
       let wroteFields = false;
@@ -769,24 +1269,44 @@ function translateConfig(cfg, ts) {
       const hasSuperCall = bodyStmts.some((st) =>
         ts.isExpressionStatement(st) && ts.isCallExpression(st.expression) && st.expression.expression.kind === ts.SyntaxKind.SuperKeyword
       );
-      if (ctorPrelude.length) lines.push(...ctorPrelude.map((l) => `${ind}        ${l}\n`));
+      if (ctorPrelude.length) ctorBodyLines.push(...ctorPrelude.map((l) => `${ind}        ${l}\n`));
       if (!hasSuperCall) {
-        for (const fi of [...fieldInits, ...paramPropInits]) lines.push(`${ind}        ${fi}\n`);
+        for (const fi of [...fieldInits, ...paramPropInits]) ctorBodyLines.push(`${ind}        ${fi}\n`);
         wroteFields = true;
       }
+      const prevInFuncCtor = inFunc;
+      const prevInCtorNew = inCtorNew;
+      inFunc = true;
+      inCtorNew = useNewCtor;
       for (const st of bodyStmts) {
-        lines.push(emitStmt(st, ind + "        "));
+        ctorBodyLines.push(emitStmt(st, ind + "        "));
         if (!wroteFields && ts.isExpressionStatement(st) && ts.isCallExpression(st.expression) && st.expression.expression.kind === ts.SyntaxKind.SuperKeyword) {
-          for (const fi of [...fieldInits, ...paramPropInits]) lines.push(`${ind}        ${fi}\n`);
+          for (const fi of [...fieldInits, ...paramPropInits]) ctorBodyLines.push(`${ind}        ${fi}\n`);
           wroteFields = true;
         }
       }
-      if (!bodyStmts.length && !fieldInits.length && !paramPropInits.length) lines.push(`${ind}        pass\n`);
+      inFunc = prevInFuncCtor;
+      inCtorNew = prevInCtorNew;
+      if (!bodyStmts.length && !fieldInits.length && !paramPropInits.length && !useNewCtor) ctorBodyLines.push(`${ind}        pass\n`);
     } else {
-      for (const fi of [...fieldInits, ...paramPropInits]) lines.push(`${ind}        ${fi}\n`);
-      if (!fieldInits.length && !paramPropInits.length) lines.push(`${ind}        pass\n`);
+      for (const fi of [...fieldInits, ...paramPropInits]) ctorBodyLines.push(`${ind}        ${fi}\n`);
+      if (!fieldInits.length && !paramPropInits.length) ctorBodyLines.push(`${ind}        pass\n`);
     }
-    popScope();
+    const ctorScope = popScope();
+    const ctorDecls = formatScopeDecls(ctorScope, ind + "        ");
+    if (useNewCtor) {
+      lines.push(`${ind}    def __new__(cls${ctorParams.length ? ", " + ctorParams.join(", ") : ""}):\n`);
+      if (ctorDecls) lines.push(ctorDecls);
+      lines.push(`${ind}        self = super().__new__(cls)\n`);
+      lines.push(...ctorBodyLines);
+      lines.push(`${ind}        return self\n`);
+      lines.push(`${ind}    def __init__(self, *args, **kwargs):\n`);
+      lines.push(`${ind}        pass\n`);
+    } else {
+      lines.push(`${ind}    def __init__(self${ctorParams.length ? ", " + ctorParams.join(", ") : ""}):\n`);
+      if (ctorDecls) lines.push(ctorDecls);
+      lines.push(...ctorBodyLines);
+    }
 
     // Emit methods / getters / setters
     const prevInFunc = inFunc;
@@ -799,9 +1319,15 @@ function translateConfig(cfg, ts) {
       const mn = ts.isPrivateIdentifier(m.name) ? "_priv_" + m.name.text.slice(1) : safeId(m.name.text);
       pushScope(true);
       const prelude = [];
-      const params = emitParamList(m.parameters, prelude);
+      const params = emitParamList(m.parameters, prelude, !ts.isSetAccessorDeclaration(m));
       hoistFunctions(m.body.statements);
-      if (ts.isGetAccessorDeclaration(m)) {
+      const mBody = emitStmtList(m.body.statements, ind + "        ");
+      const mScope = popScope();
+      const mDecls = formatScopeDecls(mScope, ind + "        ");
+      if (ts.isGetAccessorDeclaration(m) && isStatic) {
+        lines.push(`${ind}    @_StaticProperty\n`);
+        lines.push(`${ind}    def ${mn}():\n`);
+      } else if (ts.isGetAccessorDeclaration(m)) {
         lines.push(`${ind}    @property\n`);
         lines.push(`${ind}    def ${mn}(self):\n`);
       } else if (ts.isSetAccessorDeclaration(m)) {
@@ -813,9 +1339,9 @@ function translateConfig(cfg, ts) {
       } else {
         lines.push(`${ind}    ${isAsync ? "async " : ""}def ${mn}(self${params.length ? ", " + params.join(", ") : ""}):\n`);
       }
+      if (mDecls) lines.push(mDecls);
       if (prelude.length) lines.push(...prelude.map((l) => `${ind}        ${l}\n`));
-      lines.push(emitStmtList(m.body.statements, ind + "        "));
-      popScope();
+      lines.push(mBody);
     }
     inFunc = prevInFunc;
     if (staticInits.length) lines.push(...staticInits);
@@ -844,6 +1370,7 @@ function translateConfig(cfg, ts) {
       return `${ind}${emitExpr(left.expression)}.${prop} = ${rv}\n`;
     }
     if (ts.isIdentifier(left)) {
+      markWrite(left.text);
       return `${ind}${resolveVar(left.text)} = ${rv}\n`;
     }
     if (ts.isObjectLiteralExpression(left) || ts.isArrayLiteralExpression(left)) {
@@ -857,7 +1384,10 @@ function translateConfig(cfg, ts) {
     const lines = [];
     if (ts.isArrayLiteralExpression(left)) {
       left.elements.forEach((el, i) => {
-        if (ts.isIdentifier(el)) lines.push(`${ind}${resolveVar(el.text)} = js_get(${src}, ${i})\n`);
+        if (ts.isIdentifier(el)) {
+          markWrite(el.text);
+          lines.push(`${ind}${resolveVar(el.text)} = js_get(${src}, ${i})\n`);
+        }
       });
     }
     return lines.join("");
@@ -890,6 +1420,7 @@ function translateConfig(cfg, ts) {
       const prop = ts.isPrivateIdentifier(left.name) ? "_priv_" + left.name.text.slice(1) : left.name.text;
       return `${ind}js_set(${emitExpr(left.expression)}, ${pyStr(prop)}, ${rhs})\n`;
     }
+    if (ts.isIdentifier(left)) markWrite(left.text);
     return `${ind}${lv} = ${rhs}\n`;
   }
 
@@ -902,6 +1433,7 @@ function translateConfig(cfg, ts) {
       const prop = ts.isPrivateIdentifier(operand.name) ? "_priv_" + operand.name.text.slice(1) : operand.name.text;
       return `${ind}js_set(${emitExpr(operand.expression)}, ${pyStr(prop)}, (js_num(${lv})${delta}))\n`;
     }
+    if (ts.isIdentifier(operand)) markWrite(operand.text);
     return `${ind}${lv} = (js_num(${lv})${delta})\n`;
   }
 
@@ -994,6 +1526,9 @@ function translateConfig(cfg, ts) {
     if (ts.isPropertyAccessExpression(node)) {
       const prop = ts.isPrivateIdentifier(node.name) ? "_priv_" + node.name.text.slice(1) : node.name.text;
       if (ts.isIdentifier(node.expression) && node.expression.text === "process") {
+        if (prop === "env") return "js_process_env()";
+        const adapted = tryAdapter([`process.${prop}`], []);
+        if (adapted !== null) return adapted;
         traps[`process.${prop}`] = "unmapped Node.js global API";
         return `_trap(${pyStr(`process.${prop}`)})`;
       }
@@ -1060,13 +1595,17 @@ function translateConfig(cfg, ts) {
           const retExpr = stmts[0].expression ? emitExpr(stmts[0].expression) : "UNDEFINED";
           const mine = hoistedDefs;
           hoistedDefs = prev;
-          if (mine.length === 0) {
+          const curF = scopeStack[scopeStack.length - 1];
+          const needsDecls = curF && (curF.mutatedGlobal.size > 0 || curF.mutatedNonlocal.size > 0);
+          if (mine.length === 0 && !needsDecls) {
             exprOut = `(lambda ${paramNames}: ${retExpr})`;
           } else {
             const fnName = `_fn_${++tmp}`;
+            const declsRel = formatScopeDecls(curF, "    ");
             hoistedDefs.push((targetInd) => {
+              const dLines = declsRel ? declsRel.split("\n").map((l) => (l ? targetInd + l : "")).join("\n") : "";
               const nested = mine.map((fn) => fn(targetInd + "    ")).join("");
-              return `${targetInd}def ${fnName}(${paramNames}):\n${nested}${targetInd}    return ${retExpr}\n`;
+              return `${targetInd}def ${fnName}(${paramNames}):\n${dLines}${nested}${targetInd}    return ${retExpr}\n`;
             });
             exprOut = fnName;
           }
@@ -1074,18 +1613,43 @@ function translateConfig(cfg, ts) {
           const fnName = `_fn_${++tmp}`;
           hoistFunctions(stmts);
           const prevInFunc = inFunc;
+          const prevInCtorNew = inCtorNew;
           inFunc = true;
+          inCtorNew = false;
           const bodyRel = emitStmtList(stmts, "    ");
           inFunc = prevInFunc;
+          inCtorNew = prevInCtorNew;
+          const curF = scopeStack[scopeStack.length - 1];
+          const declsRel = formatScopeDecls(curF, "    ");
           hoistedDefs.push((targetInd) => {
+            const dLines = declsRel ? declsRel.split("\n").map((l) => (l ? targetInd + l : "")).join("\n") : "";
             const preLines = prelude.map((l) => `${targetInd}    ${l}\n`).join("");
             const indentedBody = bodyRel.split("\n").map((l) => (l ? targetInd + l : "")).join("\n");
-            return `${targetInd}${isAsync ? "async " : ""}def ${fnName}(${paramNames}):\n${preLines}${indentedBody}`;
+            return `${targetInd}${isAsync ? "async " : ""}def ${fnName}(${paramNames}):\n${dLines}${preLines}${indentedBody}`;
           });
           exprOut = fnName;
         }
       } else {
-        exprOut = `(lambda ${paramNames}: ${emitExpr(node.body)})`;
+        const prev = hoistedDefs;
+        hoistedDefs = [];
+        const bodyExpr = emitExpr(node.body);
+        const mine = hoistedDefs;
+        hoistedDefs = prev;
+        const curF = scopeStack[scopeStack.length - 1];
+        const needsDecls = curF && (curF.mutatedGlobal.size > 0 || curF.mutatedNonlocal.size > 0);
+        if (mine.length > 0 || needsDecls || prelude.length > 0) {
+          const fnName = `_fn_${++tmp}`;
+          const declsRel = formatScopeDecls(curF, "    ");
+          hoistedDefs.push((targetInd) => {
+            const dLines = declsRel ? declsRel.split("\n").map((l) => (l ? targetInd + l : "")).join("\n") : "";
+            const preLines = prelude.map((l) => `${targetInd}    ${l}\n`).join("");
+            const nested = mine.map((fn) => fn(targetInd + "    ")).join("");
+            return `${targetInd}${isAsync ? "async " : ""}def ${fnName}(${paramNames}):\n${dLines}${preLines}${nested}${targetInd}    return ${bodyExpr}\n`;
+          });
+          exprOut = fnName;
+        } else {
+          exprOut = `(lambda ${paramNames}: ${bodyExpr})`;
+        }
       }
       popScope();
       return exprOut;
@@ -1103,6 +1667,7 @@ function translateConfig(cfg, ts) {
         if (ts.isElementAccessExpression(node.operand)) {
           return `js_update_prop(${emitExpr(node.operand.expression)}, ${emitExpr(node.operand.argumentExpression)}, ${delta}, False)`;
         }
+        if (ts.isIdentifier(node.operand)) markWrite(node.operand.text);
         const a = emitExpr(node.operand);
         return `(${a} := js_num(${a}) + (${delta}))`;
       }
@@ -1126,11 +1691,17 @@ function translateConfig(cfg, ts) {
         if (ts.isElementAccessExpression(node.operand)) {
           return `js_update_prop(${emitExpr(node.operand.expression)}, ${emitExpr(node.operand.argumentExpression)}, ${delta}, True)`;
         }
+        if (ts.isIdentifier(node.operand)) markWrite(node.operand.text);
         const a = emitExpr(node.operand);
         return `[_o := ${a}, ${a} := js_num(_o) + (${delta})][0]`;
       }
     }
-    if (ts.isTypeOfExpression(node)) return `js_typeof(${emitExpr(node.expression)})`;
+    if (ts.isTypeOfExpression(node)) {
+      if (ts.isIdentifier(node.expression) && node.expression.text === "process" && !scopeStack.some((sc) => sc.bindings.has("process"))) {
+        return pyStr("object");
+      }
+      return `js_typeof(${emitExpr(node.expression)})`;
+    }
     if (ts.isVoidExpression(node)) return `([${emitExpr(node.expression)}], UNDEFINED)[1]`;
     if (ts.isBinaryExpression(node)) return emitBinary(node);
     errors.push(`${loc(curSf, node)}: unsupported expression ${ts.SyntaxKind[node.kind]}`);
@@ -1187,6 +1758,7 @@ function translateConfig(cfg, ts) {
         if (ts.isElementAccessExpression(node.left)) {
           return `js_set(${emitExpr(node.left.expression)}, ${emitExpr(node.left.argumentExpression)}, ${r})`;
         }
+        if (ts.isIdentifier(node.left)) markWrite(node.left.text);
         return `(${l} := ${r})`;
       }
       default:
@@ -1212,6 +1784,9 @@ function translateConfig(cfg, ts) {
     if (ts.isIdentifier(node.expression) && node.expression.text === "BigInt") {
       return args.length ? `int(${args[0]})` : "0";
     }
+    if (ts.isIdentifier(node.expression) && node.expression.text === "Symbol" && !scopeStack.some((sc) => sc.bindings.has("Symbol"))) {
+      return `JSSymbol(${args.join(", ")})`;
+    }
     if (ts.isPropertyAccessExpression(node.expression)) {
       const objNode = node.expression.expression;
       const mn = node.expression.name.text;
@@ -1222,8 +1797,14 @@ function translateConfig(cfg, ts) {
         if (mn === "error" || mn === "warn") return `js_console_error(${args.join(", ")})`;
       }
       if (ts.isIdentifier(objNode) && objNode.text === "process") {
+        const adapted = tryAdapter([`process.${mn}`], args);
+        if (adapted !== null) return adapted;
         traps[`process.${mn}`] = "unmapped Node.js global API";
         return `_trap(${pyStr(`process.${mn}`)})`;
+      }
+      if (adapterMap.size > 0 && ts.isIdentifier(objNode)) {
+        const adapted = tryAdapter([`${objNode.text}.${mn}`], args);
+        if (adapted !== null) return adapted;
       }
       if (ts.isIdentifier(objNode) && objNode.text === "Math") return `JSMath.${safeId(mn)}(${args.join(", ")})`;
       if (ts.isIdentifier(objNode) && objNode.text === "JSON") return `JSJSON.${safeId(mn)}(${args.join(", ")})`;
@@ -1284,58 +1865,157 @@ function translateConfig(cfg, ts) {
       return `${obj}.${meth}(${args.join(", ")})`;
     }
     if (ts.isIdentifier(node.expression) && node.expression.text === "require") {
+      if (node.arguments.length >= 1 && (ts.isStringLiteral(node.arguments[0]) || ts.isNoSubstitutionTemplateLiteral(node.arguments[0]))) {
+        const rawMod = node.arguments[0].text;
+        const resolved = resolveRelativeModule(rawMod, curSf ? curSf.fileName : entry);
+        if (resolved && sfByNorm.has(resolved.toLowerCase())) {
+          const targetId = modIdByNorm.get(resolved.toLowerCase());
+          return `_require(${pyStr(targetId)})`;
+        }
+        const adapted = tryAdapter([`require(${rawMod})`, `require('${rawMod}')`, `require("${rawMod}")`, rawMod], []);
+        if (adapted !== null) return adapted;
+        traps[`require(${rawMod})`] = "unmapped CommonJS module";
+        return `_trap(${pyStr(`require(${rawMod})`)})`;
+      }
       const mod = args[0] || "";
+      const adapted = tryAdapter([`require(${mod})`, mod], args);
+      if (adapted !== null) return adapted;
       traps[`require(${mod})`] = "unmapped CommonJS module";
       return `_trap(${pyStr(`require(${mod})`)})`;
+    }
+    if (adapterMap.size > 0 && ts.isIdentifier(node.expression)) {
+      const adapted = tryAdapter([node.expression.text], args);
+      if (adapted !== null) return adapted;
     }
     return `${emitExpr(node.expression)}(${args.join(", ")})`;
   }
 
   const chunks = [];
-  pushScope(true);
-  for (const sf of ordered) {
-    curSf = sf;
-    collectImports(sf);
-    hoistFunctions(sf.statements);
-    chunks.push(`# --- module: ${path.basename(sf.fileName)} ---\n`);
-    const orderedStmts = [];
-    for (const stmt of sf.statements) {
-      if (ts.isFunctionDeclaration(stmt) && stmt.body) orderedStmts.push(stmt);
+  if (isCjsMode) {
+    chunks.push(
+      "_CJS_CACHE = {}\n" +
+      "_CJS_MODULES = {}\n\n" +
+      "def _cjs_require(mod_id):\n" +
+      "    if mod_id in _CJS_CACHE:\n" +
+      "        return _CJS_CACHE[mod_id].exports\n" +
+      "    mod = JSObj({'exports': JSObj()})\n" +
+      "    _CJS_CACHE[mod_id] = mod\n" +
+      "    _CJS_MODULES[mod_id](mod, mod.exports, _cjs_require)\n" +
+      "    return mod.exports\n"
+    );
+    const prevInFuncTop = inFunc;
+    inFunc = true;
+    for (const norm of sortedNorms) {
+      const sf = sfByNorm.get(norm);
+      const modId = modIdByNorm.get(norm);
+      const modFn = modFnByNorm.get(norm);
+      curSf = sf;
+      importedNames.clear();
+      pushScope(true);
+      declareVar("module", true);
+      declareVar("exports", true);
+      declareVar("_require", true);
+      hoistFunctions(sf.statements);
+      const modBody = emitStmtList(sf.statements, "    ");
+      const mScope = popScope();
+      const mDecls = formatScopeDecls(mScope, "    ");
+      chunks.push(
+        `# --- module: ${modId} ---\n` +
+        `def ${modFn}(module, exports, _require):\n` +
+        (mDecls || "") +
+        modBody +
+        `_CJS_MODULES[${pyStr(modId)}] = ${modFn}\n`
+      );
     }
-    for (const stmt of sf.statements) {
-      if (!(ts.isFunctionDeclaration(stmt) && stmt.body)) orderedStmts.push(stmt);
+    inFunc = prevInFuncTop;
+    const entryModId = modIdByNorm.get(entryNorm) || modIdByNorm.get(sortedNorms[0]);
+    chunks.push(`module_exports = _cjs_require(${pyStr(entryModId)})\n`);
+  } else if (isEsmIsolated) {
+    chunks.push(
+      "_ESM_CACHE = {}\n" +
+      "_ESM_MODULES = {}\n\n" +
+      "def _esm_import(mod_id):\n" +
+      "    if mod_id in _ESM_CACHE:\n" +
+      "        return _ESM_CACHE[mod_id]\n" +
+      "    ns = JSObj()\n" +
+      "    _ESM_CACHE[mod_id] = ns\n" +
+      "    _ESM_MODULES[mod_id](ns, _esm_import)\n" +
+      "    return ns\n"
+    );
+    for (const norm of sortedNorms) {
+      const sf = sfByNorm.get(norm);
+      const modId = modIdByNorm.get(norm);
+      const modFn = modFnByNorm.get(norm);
+      curSf = sf;
+      collectImports(sf);
+      pushScope(true);
+      declareVar("_exports", true);
+      declareVar("_esm_import", true);
+      hoistFunctions(sf.statements);
+      const prevInFuncMod = inFunc;
+      inFunc = false;
+      const modBody = emitStmtList(sf.statements, "    ");
+      inFunc = prevInFuncMod;
+      const mScope = popScope();
+      const mDecls = formatScopeDecls(mScope, "    ");
+      chunks.push(
+        `# --- module: ${modId} ---\n` +
+        `def ${modFn}(_exports, _esm_import):\n` +
+        (mDecls || "") +
+        modBody +
+        `_ESM_MODULES[${pyStr(modId)}] = ${modFn}\n`
+      );
     }
-    for (const stmt of orderedStmts) {
-      const prev = hoistedDefs;
-      hoistedDefs = [];
-      const code = emitStmt(stmt, "");
-      const mine = hoistedDefs;
-      hoistedDefs = prev;
-      for (const fn of mine) chunks.push(fn(""));
-      if (code) chunks.push(code);
+    const entryModId = modIdByNorm.get(entryNorm) || modIdByNorm.get(sortedNorms[0]);
+    chunks.push(`_esm_entry = _esm_import(${pyStr(entryModId)})\n`);
+  } else {
+    pushScope(true);
+    for (const sf of ordered) {
+      curSf = sf;
+      collectImports(sf);
+      hoistFunctions(sf.statements);
+      chunks.push(`# --- module: ${path.basename(sf.fileName)} ---\n`);
+      const orderedStmts = [];
+      for (const stmt of sf.statements) {
+        if (ts.isFunctionDeclaration(stmt) && stmt.body) orderedStmts.push(stmt);
+      }
+      for (const stmt of sf.statements) {
+        if (!(ts.isFunctionDeclaration(stmt) && stmt.body)) orderedStmts.push(stmt);
+      }
+      for (const stmt of orderedStmts) {
+        const prev = hoistedDefs;
+        hoistedDefs = [];
+        const code = emitStmt(stmt, "");
+        const mine = hoistedDefs;
+        hoistedDefs = prev;
+        for (const fn of mine) chunks.push(fn(""));
+        if (code) chunks.push(code);
+      }
     }
+    popScope();
   }
-  popScope();
 
   let body = chunks.join("\n");
-  if (usesModule) {
+  if (!isCjsMode && usesModule) {
     body = "module = JSObj({'exports': JSObj()})\n\n" + body;
   }
   if (usesAsync) {
     // Wrap top-level statements containing `await` inside `async def __main__():`
-    const hasTopAwait = /\(await /.test(body) && !/^async def/m.test(body);
+    const hasTopAwait = /\(await /.test(body) && !/^\s*async def/m.test(body);
     if (hasTopAwait) {
       body = "async def __umig_main__():\n" + body.split("\n").map((l) => l ? "    " + l : "").join("\n") + "\nasyncio.run(__umig_main__())\n";
     }
   }
 
+  const extraImpLines = [...adapterImports].sort();
   const header = [
     "# Generated by umig ts-python (TypeScript ts.createProgram + TypeChecker)",
     "from __future__ import annotations",
     "import asyncio",
     "import math",
+    ...extraImpLines,
     "from js_rt import (",
-    "    UNDEFINED, _Break, _Continue, _trap,",
+    "    UNDEFINED, _Break, _Continue, _trap, JSSymbol, _StaticProperty, js_process_env,",
     "    JSError, JSTypeError, JSRangeError,",
     "    JSObj, JSArray, JSArrayStatic, JSMap, JSSet, JSRegExp,",
     "    JSMath, JSObject, JSNumber, JSJSON, JSPromise,",
@@ -1406,6 +2086,8 @@ function translateConfig(cfg, ts) {
     files: ["migrated.py"],
     counts: { files: ordered.length, functions: fnCount, classes: clsCount },
     baseline_emitted: baselineEmitted,
+    module_mode: isCjsMode ? "commonjs" : (isEsmIsolated ? "esm-isolated" : "flat"),
+    adapters_applied: adaptersApplied,
   };
   if (baselineError !== null) {
     report.baseline_error = baselineError;

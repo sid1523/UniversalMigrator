@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from compiler_pipeline.routes.cert_hooks import maybe_verify_and_sign
 from compiler_pipeline.routes.contract import RouteError
 
 from . import migrate
@@ -71,6 +72,9 @@ def main(argv: list[str] | None = None, *, default_target: str = "c") -> int:
     parser.add_argument("--compare", action="store_true", help="Run differential check against rustc")
     parser.add_argument("--trusted", action="store_true", help="Authorize executing compiled binaries")
     parser.add_argument("--elide-proved-checks", action="store_true", help="Elide overflow checks proven safe by interval analysis")
+    parser.add_argument("--verify-functions", action="store_true", help="Run formal per-function equivalence verification sidecar")
+    parser.add_argument("--sign-cert", action="store_true", help="Emit a signed Ed25519 certificate (certificate.json)")
+    parser.add_argument("--cert-key", type=Path, help="Ed25519 private PEM key for --sign-cert (generates keypair in --out if omitted)")
     parser.add_argument("--random", metavar="FIRST:LAST", help="Run seeded random differential suite")
     args = parser.parse_args(argv)
 
@@ -120,10 +124,23 @@ def main(argv: list[str] | None = None, *, default_target: str = "c") -> int:
             trusted=args.trusted,
             elide_proved_checks=args.elide_proved_checks,
         )
+        cert_info = maybe_verify_and_sign(
+            args.out,
+            "rust",
+            args.target,
+            source_files=args.sources,
+            verify_functions=args.verify_functions,
+            sign_cert=args.sign_cert,
+            cert_key=args.cert_key,
+            report=report,
+        )
     except RouteError as exc:
         print(str(exc), file=sys.stderr)
         return 1
-    print(json.dumps(report, indent=2, sort_keys=True))
+    output = dict(report)
+    if cert_info:
+        output["certification"] = cert_info
+    print(json.dumps(output, indent=2, sort_keys=True))
     return 0
 
 

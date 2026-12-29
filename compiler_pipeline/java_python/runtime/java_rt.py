@@ -9,6 +9,7 @@ import functools
 import hashlib
 import io
 import math
+import pathlib
 import re
 import struct
 import sys
@@ -423,17 +424,49 @@ class JObject:
 
 
 class _JClass:
-    def __init__(self, cls: type):
-        self._cls = cls
+    def __init__(self, cls_or_name: type | str):
+        if isinstance(cls_or_name, str):
+            self._cls: type | None = None
+            self._name = cls_or_name
+        else:
+            self._cls = cls_or_name
+            self._name = cls_or_name.__name__
 
     def getName(self) -> str:
-        return self._cls.__name__
+        return self._name
 
     def getSimpleName(self) -> str:
-        return self._cls.__name__.split("_")[-1]
+        return self._name.rsplit(".", 1)[-1].split("_")[-1]
+
+    def getClassLoader(self) -> JClassLoader:
+        return JClassLoader()
 
     def toString(self) -> str:
         return f"class {self.getName()}"
+
+
+def _jclass(name: str) -> _JClass:
+    return _JClass(name)
+
+
+class JClassLoader(JObject):
+    """Minimal safe resource loader resolving relative paths inside the module directory."""
+
+    def __init__(self, base_dir: pathlib.Path | None = None):
+        self._base_dir = (base_dir or pathlib.Path(__file__).resolve().parent).resolve()
+
+    def getResourceAsStream(self, name: str) -> JInputStream | None:
+        if not name or "\x00" in name:
+            return None
+        rel = name.lstrip("/")
+        parts = pathlib.PurePosixPath(rel).parts
+        if any(part in ("", ".", "..") for part in parts):
+            return None
+        candidate = (self._base_dir / pathlib.Path(*parts)).resolve()
+        if not candidate.is_relative_to(self._base_dir) or not candidate.is_file():
+            return None
+        raw = candidate.read_bytes()
+        return JByteArrayInputStream(JArray([_i8(x) for x in raw], "byte"))
 
 
 class JEnum(JObject):
@@ -1973,7 +2006,178 @@ class JMatcher(JObject):
         return self._pat.sub(repl, self._text, count=1)
 
 
-class JByteArrayOutputStream(JObject):
+class JInputStream(JObject):
+    """Minimal base mirroring java.io.InputStream."""
+
+    def _ctor(self) -> None:
+        pass
+
+    def read(self, b: Any = None, off: int | None = None, length: int | None = None) -> int:
+        if b is None:
+            return -1
+        if off is None and length is None:
+            return self.read(b, 0, len(b))
+        start = _i32(off or 0)
+        count = _i32(length or 0)
+        if start < 0 or count < 0 or start > len(b) or start + count > len(b):
+            raise JIndexOutOfBoundsException("read bounds out of range")
+        if count == 0:
+            return 0
+        first = self.read()
+        if first == -1:
+            return -1
+        b[start] = _i8(first)
+        n = 1
+        while n < count:
+            nxt = self.read()
+            if nxt == -1:
+                break
+            b[start + n] = _i8(nxt)
+            n += 1
+        return n
+
+    def readAllBytes(self) -> JArray:
+        out: list[int] = []
+        while True:
+            ch = self.read()
+            if ch == -1:
+                break
+            out.append(_i8(ch))
+        return JArray(out, "byte")
+
+    def readNBytes(self, n: int) -> JArray:
+        limit = _i32(n)
+        if limit < 0:
+            raise JIllegalArgumentException("n < 0")
+        out: list[int] = []
+        while len(out) < limit:
+            ch = self.read()
+            if ch == -1:
+                break
+            out.append(_i8(ch))
+        return JArray(out, "byte")
+
+    def skip(self, n: int) -> int:
+        todo = _i64(n)
+        if todo <= 0:
+            return 0
+        skipped = 0
+        while skipped < todo:
+            if self.read() == -1:
+                break
+            skipped += 1
+        return skipped
+
+    def available(self) -> int:
+        return 0
+
+    def mark(self, readlimit: int) -> None:
+        pass
+
+    def reset(self) -> None:
+        raise JIOException("mark/reset not supported")
+
+    def markSupported(self) -> bool:
+        return False
+
+    def close(self) -> None:
+        pass
+
+
+class JFilterInputStream(JInputStream):
+    """Minimal base mirroring java.io.FilterInputStream."""
+
+    def _init_fields(self) -> None:
+        self.in_: Any = None
+
+    def _ctor(self, inp: Any) -> None:
+        self.in_ = inp
+
+    def read(self, b: Any = None, off: int | None = None, length: int | None = None) -> int:
+        if self.in_ is None:
+            raise JNullPointerException("underlying InputStream is null")
+        if b is None:
+            return self.in_.read()
+        if off is None and length is None:
+            return self.in_.read(b)
+        return self.in_.read(b, off, length)
+
+    def skip(self, n: int) -> int:
+        return self.in_.skip(n)
+
+    def available(self) -> int:
+        return self.in_.available()
+
+    def mark(self, readlimit: int) -> None:
+        self.in_.mark(readlimit)
+
+    def reset(self) -> None:
+        self.in_.reset()
+
+    def markSupported(self) -> bool:
+        return self.in_.markSupported()
+
+    def close(self) -> None:
+        if self.in_ is not None:
+            self.in_.close()
+
+
+class JOutputStream(JObject):
+    """Minimal base mirroring java.io.OutputStream."""
+
+    def _ctor(self) -> None:
+        pass
+
+    def write(self, b: Any, off: int | None = None, length: int | None = None) -> None:
+        if isinstance(b, int):
+            raise JIOException("OutputStream.write(int) not implemented")
+        if off is None and length is None:
+            self.write(b, 0, len(b))
+            return
+        start = _i32(off or 0)
+        count = _i32(length or 0)
+        if start < 0 or count < 0 or start > len(b) or start + count > len(b):
+            raise JIndexOutOfBoundsException("write bounds out of range")
+        for idx in range(start, start + count):
+            self.write(int(b[idx]) & 0xFF)
+
+    def flush(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+class JFilterOutputStream(JOutputStream):
+    """Minimal base mirroring java.io.FilterOutputStream."""
+
+    def _init_fields(self) -> None:
+        self.out: Any = None
+
+    def _ctor(self, out: Any) -> None:
+        self.out = out
+
+    def write(self, b: Any, off: int | None = None, length: int | None = None) -> None:
+        if self.out is None:
+            raise JNullPointerException("underlying OutputStream is null")
+        if off is None and length is None:
+            self.out.write(b)
+            return
+        self.out.write(b, off, length)
+
+    def flush(self) -> None:
+        if self.out is not None:
+            self.out.flush()
+
+    def close(self) -> None:
+        if self.out is not None:
+            try:
+                self.flush()
+            finally:
+                self.out.close()
+
+
+class JByteArrayOutputStream(JOutputStream):
     def __init__(self, size: int = 32):
         self._buf = io.BytesIO()
 
@@ -1998,24 +2202,64 @@ class JByteArrayOutputStream(JObject):
     def reset(self) -> None:
         self._buf = io.BytesIO()
 
+    def flush(self) -> None:
+        pass
 
-class JByteArrayInputStream(JObject):
+    def close(self) -> None:
+        pass
+
+
+class JByteArrayInputStream(JInputStream):
     def __init__(self, data: JArray, off: int = 0, length: int | None = None):
         raw = bytes((int(x) & 0xFF) for x in data)
         if length is not None:
             raw = raw[_i32(off):_i32(off) + _i32(length)]
         self._data = raw
         self._pos = 0
+        self._mark = 0
 
-    def read(self) -> int:
+    def read(self, b: Any = None, off: int | None = None, length: int | None = None) -> int:
+        if b is None:
+            if self._pos >= len(self._data):
+                return -1
+            val = self._data[self._pos]
+            self._pos += 1
+            return val
+        if off is None and length is None:
+            return self.read(b, 0, len(b))
+        start = _i32(off or 0)
+        count = _i32(length or 0)
+        if start < 0 or count < 0 or start > len(b) or start + count > len(b):
+            raise JIndexOutOfBoundsException("read bounds out of range")
         if self._pos >= len(self._data):
             return -1
-        b = self._data[self._pos]
-        self._pos += 1
-        return b
+        avail = len(self._data) - self._pos
+        take = min(count, avail)
+        for i in range(take):
+            b[start + i] = _i8(self._data[self._pos + i])
+        self._pos += take
+        return take
+
+    def skip(self, n: int) -> int:
+        avail = len(self._data) - self._pos
+        step = min(max(0, _i64(n)), avail)
+        self._pos += step
+        return step
 
     def available(self) -> int:
         return len(self._data) - self._pos
+
+    def mark(self, readlimit: int) -> None:
+        self._mark = self._pos
+
+    def reset(self) -> None:
+        self._pos = self._mark
+
+    def markSupported(self) -> bool:
+        return True
+
+    def close(self) -> None:
+        pass
 
 
 class JBigInteger(JObject):

@@ -68,8 +68,8 @@ FORBIDDEN_NETWORK_CLIENTS: frozenset[str] = frozenset({
 FORBIDDEN_MODULES: frozenset[str] = FORBIDDEN_LLM_SDKS | FORBIDDEN_NETWORK_CLIENTS
 
 # Explicit, minimal, per-file allowlist: relpath -> (allowed forbidden roots, reason).
-# Only corpus fetchers that are never invoked by the migration engine belong here.
-# (Layer-3 polish providers, e.g. compiler_pipeline/routes/polish_providers.py, are not yet present.)
+# Only corpus fetchers and the opt-in Layer-3 provider module (never imported by
+# Layer-1/2 migration, build, compare, proof, or signing) belong here.
 ALLOWLIST: dict[str, tuple[frozenset[str], str]] = {
     "compiler_pipeline/collect.py": (
         frozenset({"urllib.request"}),
@@ -78,6 +78,10 @@ ALLOWLIST: dict[str, tuple[frozenset[str], str]] = {
     "compiler_pipeline/corpus_archives.py": (
         frozenset({"urllib.request"}),
         "Opt-in pinned GitHub archive downloader with SHA-256 verification; never invoked during migration.",
+    ),
+    "compiler_pipeline/routes/polish_providers.py": (
+        frozenset({"urllib.request"}),
+        "Opt-in Layer-3 polish provider module; never imported during Layer-1/2 migration, build, compare, proof, or signing.",
     ),
 }
 

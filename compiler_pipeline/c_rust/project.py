@@ -614,12 +614,10 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
         return data.decode("utf-8-sig")
 
     if memory == "flat":
-        if c_abi:
-            raise ValueError("a C ABI is not available with flat memory")
         if frontend == "clang":
             raise ValueError("flat memory reads C with pycparser, not with clang")
         from .flat import translate_flat
-        return (*translate_flat(files, drivers, read, hashes, cc_flags), files, drivers)
+        return (*translate_flat(files, drivers, read, hashes, cc_flags, c_abi=c_abi), files, drivers)
     if memory != "typed":
         raise ValueError(f"unsupported memory {memory!r}; expected typed or flat")
 
