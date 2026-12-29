@@ -151,6 +151,9 @@ class Builder:
         self.tree.body = body
         for number, node in enumerate(ast.walk(self.tree)):
             self.order[id(node)] = f"n{number}"
+        for name, fn in self.prelude.items():
+            for number, node in enumerate(ast.walk(fn)):
+                self.order[id(node)] = f"pre.{name}.{number}"
         for st in ast.walk(self.tree):
             if isinstance(st, ast.Import):
                 for a in st.names:
@@ -258,7 +261,8 @@ class Builder:
             elif not (isinstance(item, ast.Pass) or isinstance(item, ast.Expr) and isinstance(item.value, ast.Constant)):
                 raise Unsupported(item, "this statement in a class body is not supported")
         data = next((d for d in st.decorator_list if self._origin(d)[1] == "dataclass"), None)
-        rest = [d for d in st.decorator_list if d is not data and self._origin(d)[1] not in ("final", "unique")]
+        total = next((d for d in st.decorator_list if self._origin(d)[1] == "total_ordering"), None)
+        rest = [d for d in st.decorator_list if d is not data and d is not total and self._origin(d)[1] not in ("final", "unique")]
         if rest:
             raise Unsupported(st, f"class decorator {ast.unparse(rest[0])} is not supported")
         if enum:
@@ -270,6 +274,16 @@ class Builder:
             for name, value in fields:
                 if value is not None:
                     cls.statics[name] = value
+        if total is not None:
+            if cls.find("__lt__") is not None:
+                if cls.find("__le__") is None:
+                    self._methods(cls, "def __le__(self, other):\n    return self.__lt__(other) or self.__eq__(other)")
+                if cls.find("__gt__") is None:
+                    self._methods(cls, "def __gt__(self, other):\n    return other.__lt__(self)")
+                if cls.find("__ge__") is None:
+                    self._methods(cls, "def __ge__(self, other):\n    return not self.__lt__(other)")
+            else:
+                raise Unsupported(st, "@total_ordering requires __lt__")
 
     def _declare_named_tuple(self, st: ast.Assign) -> None:
         name = st.targets[0].id if isinstance(st.targets[0], ast.Name) else ""
@@ -326,8 +340,6 @@ class Builder:
             cls.row = names
 
     def _enum(self, cls: Class, whole: bool) -> None:
-        if whole:
-            raise Unsupported(cls.node, "IntEnum is not supported")
         cls.members = [n for n in cls.statics if not n.endswith(":")]
         for number, name in enumerate(cls.members, 1):
             value = cls.statics[name]
@@ -339,7 +351,13 @@ class Builder:
                 node.lineno = cls.node.lineno
             cls.statics[name] = call
         self._methods(cls, "def __init__(self, name, value):\n    self.name = name\n    self.value = value")
-        self._methods(cls, f"def __str__(self):\n    return '{cls.name}.' + self.name")
+        if whole:
+            self._methods(cls, "def __str__(self):\n    return str(self.value)")
+            self._methods(cls, "def __lt__(self, other):\n    return self.value < other.value")
+            self._methods(cls, "def __eq__(self, other):\n    return self.value == other.value")
+            self._methods(cls, "def __hash__(self):\n    return hash(self.value)")
+        else:
+            self._methods(cls, f"def __str__(self):\n    return '{cls.name}.' + self.name")
         self._methods(cls, f"def __repr__(self):\n    return f'<{cls.name}.{{self.name}}: {{self.value!r}}>'")
 
     # ---- slots and unification -----------------------------------------------------------------------------------

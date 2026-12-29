@@ -7,7 +7,7 @@ import sys
 from .types import Unsupported
 from .walker import Walker
 
-TARGETS = ("javascript", "typescript")
+TARGETS = ("javascript", "typescript", "rust", "cpp")
 
 
 def translate(source: str, target: str) -> str:
@@ -16,6 +16,12 @@ def translate(source: str, target: str) -> str:
     if target in ("javascript", "typescript"):
         from .ecma import Ecma
         return Ecma(program, typed=target == "typescript").program()
+    if target == "rust":
+        from .rust import Rust
+        return Rust(program).program()
+    if target == "cpp":
+        from .cpp import Cpp
+        return Cpp(program).program()
     raise Unsupported(None, f"no direct route to {target}")
 
 

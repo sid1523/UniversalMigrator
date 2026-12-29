@@ -2051,7 +2051,20 @@ class Walker(Builder):
             return E("rt", NONE, [it, sep, end, _const(error)], "print_all")
         if any(isinstance(a, ast.Starred) for a in node.args):
             raise Unsupported(node, "print() with * and other arguments is not supported")
-        args = [self.show(self.raw(a), "str", node) for a in node.args]
+        # Evaluate all arguments before converting any of them to text, matching CPython.
+        raws = [self.raw(a) for a in node.args]
+        if len(raws) > 1 and any(not _simple(e) for e in raws):
+            lets, held = [], []
+            for e in raws:
+                if _simple(e):
+                    held.append(e)
+                else:
+                    name = self.temp()
+                    lets.append(S("let", [e], (name, e.t)))
+                    held.append(self.local(name, e.t))
+            args = [self.show(h, "str", node) for h in held]
+            return E("block", NONE, v=(lets, E("print", NONE, args, (sep, end, error))))
+        args = [self.show(e, "str", node) for e in raws]
         return E("print", NONE, args, (sep, end, error))
 
     def b_len(self, node):
