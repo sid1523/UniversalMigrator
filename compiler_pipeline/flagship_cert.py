@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
 import hashlib
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -31,6 +33,92 @@ def _detect_toolchains(*names: str) -> dict[str, str]:
 
 
 VALID_SOURCE_KINDS = frozenset({"upstream-repo", "multi-file-library", "cleanroom-core"})
+_PROOF_STEM_RE = re.compile(r"[^A-Za-z0-9_-]+")
+
+
+def _safe_proof_stem(name: str) -> str:
+    stem = _PROOF_STEM_RE.sub("_", name).strip("._")
+    return stem or "fn"
+
+
+def _apply_function_proofs(
+    functions: dict[str, dict],
+    function_proofs: Mapping[str, dict] | None,
+    root: Path,
+    artifact_names: list[str],
+) -> tuple[dict[str, dict], list[str]]:
+    """Merge verified per-function formal proof claims into manifest functions and artifacts."""
+    merged = {k: dict(v) for k, v in functions.items()}
+    names = list(artifact_names)
+    if not function_proofs:
+        return merged, names
+
+    used_stems: set[str] = set()
+    for fname, proof in sorted(function_proofs.items()):
+        if not isinstance(proof, Mapping):
+            raise ValueError(f"invalid function proof entry for {fname!r}")
+        if proof.get("status") != "proved":
+            continue
+        desc = proof.get("evidence")
+        if not isinstance(desc, str) or not desc.strip():
+            desc = f"umig-lir-v1 formal equivalence proof for {fname}"
+
+        if "lir_equivalence_proof" in proof:
+            ref = proof["lir_equivalence_proof"]
+            if (
+                not isinstance(ref, Mapping)
+                or set(ref.keys()) != {"left_lir", "right_lir"}
+                or not all(isinstance(v, str) and v.strip() for v in ref.values())
+            ):
+                raise ValueError(f"invalid lir_equivalence_proof reference for {fname!r}")
+            left_rel = str(ref["left_lir"])
+            right_rel = str(ref["right_lir"])
+            names.extend((left_rel, right_rel))
+            merged[fname] = {
+                "status": "proved",
+                "evidence": desc,
+                "lir_equivalence_proof": {"left_lir": left_rel, "right_lir": right_rel},
+            }
+        elif "smt_proof" in proof:
+            ref = proof["smt_proof"]
+            if (
+                not isinstance(ref, Mapping)
+                or set(ref.keys()) != {"left_ir", "right_ir"}
+                or not all(isinstance(v, str) and v.strip() for v in ref.values())
+            ):
+                raise ValueError(f"invalid smt_proof reference for {fname!r}")
+            left_rel = str(ref["left_ir"])
+            right_rel = str(ref["right_ir"])
+            names.extend((left_rel, right_rel))
+            merged[fname] = {
+                "status": "proved",
+                "evidence": desc,
+                "smt_proof": {"left_ir": left_rel, "right_ir": right_rel},
+            }
+        elif isinstance(proof.get("left_lir"), dict) and isinstance(proof.get("right_lir"), dict):
+            proofs_dir = root / "proofs"
+            proofs_dir.mkdir(parents=True, exist_ok=True)
+            base = _safe_proof_stem(fname)
+            stem = base
+            suffix = 1
+            while stem.casefold() in used_stems:
+                suffix += 1
+                stem = f"{base}_{suffix}"
+            used_stems.add(stem.casefold())
+            left_rel = f"proofs/{stem}.left.lir.json"
+            right_rel = f"proofs/{stem}.right.lir.json"
+            (root / left_rel).write_bytes(json_bytes(proof["left_lir"]))
+            (root / right_rel).write_bytes(json_bytes(proof["right_lir"]))
+            names.extend((left_rel, right_rel))
+            merged[fname] = {
+                "status": "proved",
+                "evidence": desc,
+                "lir_equivalence_proof": {"left_lir": left_rel, "right_lir": right_rel},
+            }
+        else:
+            raise ValueError(f"proved status requires verifiable proof payload for {fname}")
+
+    return merged, names
 
 
 def _validate_source_kind(source_kind: str) -> str:
@@ -49,23 +137,27 @@ def build_flagship_manifest(
     toolchains: dict[str, str],
     provenance_inputs: dict | None = None,
     source_kind: str = "cleanroom-core",
+    function_proofs: Mapping[str, dict] | None = None,
 ) -> dict:
     """Build a canonical evidence manifest suitable for ``umig sign-cert``."""
     kind = _validate_source_kind(source_kind)
     root = Path(artifact_root)
-    names = sorted(set(artifact_names))
+    merged_functions, all_artifacts = _apply_function_proofs(
+        functions, function_proofs, root, artifact_names
+    )
+    names = sorted(set(all_artifacts))
     artifact_hashes = _artifact_hashes(root, names)
     inputs = dict(provenance_inputs or {})
     inputs["source_kind"] = kind
     evidence = {
-        "semantic_digest": _digest_obj({"flagship": name, "functions": functions}),
+        "semantic_digest": _digest_obj({"flagship": name, "functions": merged_functions}),
         "provenance_digest": _digest_obj({
             "flagship": name,
             "source_kind": kind,
             "artifacts": artifact_hashes,
             "inputs": inputs,
         }),
-        "functions": dict(functions),
+        "functions": merged_functions,
         "toolchains": dict(toolchains),
     }
     _validate_evidence(evidence)
@@ -78,6 +170,7 @@ def manifest_from_c_rust_report(
     *,
     toolchains: dict[str, str] | None = None,
     source_kind: str = "upstream-repo",
+    function_proofs: Mapping[str, dict] | None = None,
 ) -> dict:
     """Build a certificate manifest from a ``umig c-rust`` crate and ``report.json``."""
     root = Path(crate_dir)
@@ -109,6 +202,7 @@ def manifest_from_c_rust_report(
         toolchains=tools,
         provenance_inputs={"schema": report.get("schema", "c-rust-v1"), "status": status},
         source_kind=source_kind,
+        function_proofs=function_proofs,
     )
 
 
@@ -119,12 +213,19 @@ def manifest_from_route_report(
     *,
     toolchains: dict[str, str] | None = None,
     source_kind: str = "multi-file-library",
+    function_proofs: Mapping[str, dict] | None = None,
 ) -> dict:
     """Build a certificate manifest from any compiler-backed route ``report.json``."""
     root = Path(out_dir)
     schema = str(report.get("schema") or "route-v1")
     if schema == "c-rust-v1":
-        return manifest_from_c_rust_report(report, root, toolchains=toolchains, source_kind=source_kind)
+        return manifest_from_c_rust_report(
+            report,
+            root,
+            toolchains=toolchains,
+            source_kind=source_kind,
+            function_proofs=function_proofs,
+        )
     status = str(report.get("status") or "unverified")
     fn_status = "tested-only" if status == "tested-only" else "unverified"
     candidates = ["report.json"]
@@ -166,6 +267,7 @@ def manifest_from_route_report(
             "status": status,
         },
         source_kind=source_kind,
+        function_proofs=function_proofs,
     )
 
 
