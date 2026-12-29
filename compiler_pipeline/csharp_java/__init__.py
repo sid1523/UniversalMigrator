@@ -6,12 +6,13 @@ Compiles and executes the Roslyn translator via cross-platform ``dotnet`` SDK
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
 import os
 import re
 import shutil
 import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -221,6 +222,24 @@ def _compile_csharp_baseline(compile_prefix: list[str], tfm: str, cs_files: list
 _CRASH = re.compile(rb'^\s*Unhandled [Ee]xception[:.] (?P<name>[\w.+`]+)(?:: (?P<text>[^\r\n]*))?|^Exception in thread "main" (?P<jname>[\w.$]+)(?:: (?P<jtext>[^\r\n]*))?')
 
 
+_IN_UTF8_CONSOLE = (
+    "import ctypes,subprocess,sys; k=ctypes.windll.kernel32; k.SetConsoleOutputCP(65001); k.SetConsoleCP(65001); "
+    "k.ExitProcess(subprocess.run(sys.argv[1:]).returncode & 0xFFFFFFFF)"
+)
+
+
+def _run_csharp(command: list[str], stdin: bytes, timeout: int) -> subprocess.CompletedProcess[bytes]:
+    """Run a C# program so that it prints UTF-8, as the Java program does.
+
+    .NET encodes redirected output in the code page of the console, in which most characters come out as others or
+    as ``?``. The program gets a hidden console of its own, set to UTF-8.
+    """
+    if os.name == "nt":
+        return subprocess.run([sys.executable, "-I", "-c", _IN_UTF8_CONSOLE, *command], input=stdin, capture_output=True,
+                              timeout=timeout, check=False, creationflags=subprocess.CREATE_NO_WINDOW)
+    return subprocess.run(command, input=stdin, capture_output=True, timeout=timeout, check=False)
+
+
 def _plain_crash(run: subprocess.CompletedProcess[bytes]) -> subprocess.CompletedProcess[bytes]:
     """An uncaught exception as its name and message.
 
@@ -370,7 +389,7 @@ def migrate(
                 java_cp = f"{classes}{os.pathsep}{rt_jar}"
                 comparison = _compare_parallel(
                     compare_runs,
-                    lambda args, stdin: _plain_crash(subprocess.run([*cs_cmd, *args], input=stdin, capture_output=True, timeout=timeout, check=False)),
+                    lambda args, stdin: _plain_crash(_run_csharp([*cs_cmd, *args], stdin, timeout)),
                     lambda args, stdin: _plain_crash(run_java(jdk_home, java_cp, entry_class, args, stdin=stdin, timeout=timeout)),
                     label="C# and Java",
                 )

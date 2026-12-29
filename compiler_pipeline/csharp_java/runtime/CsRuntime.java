@@ -216,40 +216,54 @@ public final class CsRuntime {
         if (x instanceof Float f) {
             if (Float.isNaN(f)) return "NaN";
             if (Float.isInfinite(f)) return f < 0 ? "-Infinity" : "Infinity";
-            if (f == 0.0f) return "0";
+            if (f == 0.0f) return 1 / f < 0 ? "-0" : "0";
             for (int p = Math.abs(f) < Float.MIN_NORMAL ? 1 : 6; ; p++) {
                 BigDecimal v = new BigDecimal(f).round(new MathContext(p, RoundingMode.HALF_EVEN));
-                if (p >= 9 || v.floatValue() == f) return shortest(v, 7);
+                if (p >= 9 || v.floatValue() == f) return shortest(v, 9);
             }
         }
         if (x instanceof Double d) {
             if (Double.isNaN(d)) return "NaN";
             if (Double.isInfinite(d)) return d < 0 ? "-Infinity" : "Infinity";
-            if (d == 0.0) return "0";
+            if (d == 0.0) return 1 / d < 0 ? "-0" : "0";
             for (int p = Math.abs(d) < Double.MIN_NORMAL ? 1 : 15; ; p++) {
                 BigDecimal v = new BigDecimal(d).round(new MathContext(p, RoundingMode.HALF_EVEN));
-                if (p >= 17 || v.doubleValue() == d) return shortest(v, 15);
+                if (p >= 17 || v.doubleValue() == d) return shortest(v, 17);
             }
         }
         return x.toString();
     }
 
-    /** The digits of v as .NET 5 and later write them: 0.0001 and 1E-05, 100000000000000 and 1E+15. */
+    /** The digits of v as .NET 8 writes them: 0.0001 and 1E-05, 10000000000000000 and 1E+17 (for a float, 1E+09). */
     private static String shortest(BigDecimal v, int digitsBeforeExponent) {
         v = v.stripTrailingZeros();
         int digits = v.precision(), exponent = digits - v.scale() - 1;
-        if (exponent > -5 && exponent < Math.max(digits, digitsBeforeExponent)) return v.toPlainString();
+        if (exponent > -5 && exponent < digitsBeforeExponent) return v.toPlainString();
         String all = v.unscaledValue().abs().toString();
         return (v.signum() < 0 ? "-" : "") + all.charAt(0) + (digits > 1 ? "." + all.substring(1) : "")
             + (exponent < 0 ? "E-" : "E+") + (Math.abs(exponent) < 10 ? "0" : "") + Math.abs(exponent);
     }
 
-    /** n with a fixed number of decimals. .NET rounds the exact value, halves away from zero. */
+    /**
+     * n with a fixed number of decimals, for the standard formats F, N and P. .NET Core rounds the exact value of a double
+     * or float with halves to even, and a decimal with halves away from zero.
+     */
     private static String fixed(Number n, int decimals, boolean grouped) {
-        BigDecimal exact = n instanceof BigDecimal b ? b : n instanceof Double || n instanceof Float ? new BigDecimal(n.doubleValue()) : new BigDecimal(n.toString());
-        BigDecimal v = exact.setScale(decimals, RoundingMode.HALF_UP);
+        boolean binary = n instanceof Double || n instanceof Float;
+        return fixed(n, binary ? new BigDecimal(n.doubleValue()) : new BigDecimal(n.toString()), decimals, grouped, binary ? RoundingMode.HALF_EVEN : RoundingMode.HALF_UP);
+    }
+
+    /** The same for a custom format such as 0.00, which starts from the 15 digits of a double (7 of a float) and rounds halves away from zero. */
+    private static String custom(Number n, int decimals, boolean grouped) {
+        BigDecimal v = n instanceof Double || n instanceof Float
+            ? new BigDecimal(n.doubleValue()).round(new MathContext(n instanceof Float ? 7 : 15, RoundingMode.HALF_EVEN)) : new BigDecimal(n.toString());
+        return fixed(n, v, decimals, grouped, RoundingMode.HALF_UP);
+    }
+
+    private static String fixed(Number n, BigDecimal exact, int decimals, boolean grouped, RoundingMode mode) {
+        BigDecimal v = exact.setScale(decimals, mode);
         String s = grouped ? String.format(Locale.ROOT, "%,." + decimals + "f", v) : v.toPlainString();
-        return v.signum() == 0 && !(n instanceof BigDecimal) && n.doubleValue() < 0 ? "-" + s : s;
+        return v.signum() == 0 && (n instanceof Double || n instanceof Float) && 1 / n.doubleValue() < 0 ? "-" + s : s;
     }
 
     public static String format(String fmt, Object... args) {
@@ -277,12 +291,12 @@ public final class CsRuntime {
                     } else if (spec.startsWith("N") || spec.startsWith("n")) {
                         piece = fixed(n, spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 2, true);
                     } else if (spec.matches("(#,##)?0(\\.0+)?")) {
-                        piece = fixed(n, spec.contains(".") ? spec.length() - spec.indexOf('.') - 1 : 0, spec.startsWith("#"));
-                        if (piece.matches("-[0.,]*")) piece = piece.substring(1);   // a custom format drops the sign of zero
+                        piece = custom(n, spec.contains(".") ? spec.length() - spec.indexOf('.') - 1 : 0, spec.startsWith("#"));
                     } else if (spec.startsWith("P") || spec.startsWith("p")) {
                         int d = spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 2;
-                        BigDecimal part = n instanceof Double || n instanceof Float ? new BigDecimal(n.doubleValue()) : new BigDecimal(n.toString());
-                        piece = fixed(part.movePointRight(2), d, true) + " %";
+                        boolean binary = n instanceof Double || n instanceof Float;
+                        BigDecimal part = binary ? new BigDecimal(n.doubleValue()) : new BigDecimal(n.toString());
+                        piece = fixed(n, part.movePointRight(2), d, true, binary ? RoundingMode.HALF_EVEN : RoundingMode.HALF_UP) + " %";
                     } else if ((spec.startsWith("D") || spec.startsWith("d")) && !(n instanceof Double || n instanceof Float || n instanceof BigDecimal)) {
                         int w = spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 0;
                         String signed = n.toString();
@@ -294,7 +308,10 @@ public final class CsRuntime {
                         piece = String.format(Locale.ROOT, "%" + w + spec.charAt(0), val);
                     } else if (spec.startsWith("E") || spec.startsWith("e")) {
                         int d = spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 6;
-                        piece = String.format(Locale.ROOT, "%." + d + spec.charAt(0), n.doubleValue());
+                        BigDecimal all = n instanceof Double || n instanceof Float ? new BigDecimal(n.doubleValue()) : new BigDecimal(n.toString());
+                        all = all.round(new MathContext(d + 1, n instanceof Double || n instanceof Float ? RoundingMode.HALF_EVEN : RoundingMode.HALF_UP));
+                        piece = String.format(Locale.ROOT, "%." + d + spec.charAt(0), all);
+                        if (all.signum() == 0 && !(n instanceof BigDecimal) && 1 / n.doubleValue() < 0) piece = "-" + piece;
                         int exponent = piece.length() - 2;
                         if (piece.charAt(exponent - 1) == '+' || piece.charAt(exponent - 1) == '-') {
                             piece = piece.substring(0, exponent) + "0" + piece.substring(exponent);  // C# writes three digits
