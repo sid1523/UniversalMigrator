@@ -203,4 +203,7 @@ static void Main() {
         try { Console.WriteLine("194: " + (5 % 3.5 + 7 / 2.0)); } catch (Exception e194) { Console.WriteLine("194: " + (e194 is ArgumentException)); }
         try { Console.WriteLine("195: " + (H(65))); } catch (Exception e195) { Console.WriteLine("195: " + (e195 is ArgumentException)); }
         try { Console.WriteLine("196: " + (J(new List<string>{"x","y"}))); } catch (Exception e196) { Console.WriteLine("196: " + (e196 is ArgumentException)); }
+        try { Console.WriteLine("197: " + (0.1234.ToString("P1").Replace(" ", ""))); } catch (Exception e197) { Console.WriteLine("197: " + (e197 is ArgumentException)); }
+        try { Console.WriteLine("198: " + (12.5m.ToString("P0").Replace(" ", ""))); } catch (Exception e198) { Console.WriteLine("198: " + (e198 is ArgumentException)); }
+        try { Console.WriteLine("199: " + ((-0.5).ToString("P").Replace(" ", ""))); } catch (Exception e199) { Console.WriteLine("199: " + (e199 is ArgumentException)); }
 } }

@@ -281,8 +281,9 @@ public final class CsRuntime {
                         if (piece.matches("-[0.,]*")) piece = piece.substring(1);   // a custom format drops the sign of zero
                     } else if (spec.startsWith("P") || spec.startsWith("p")) {
                         int d = spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 2;
-                        piece = String.format(Locale.ROOT, "%." + d + "f %%", n.doubleValue() * 100.0);
-                    } else if (spec.startsWith("D") || spec.startsWith("d")) {
+                        BigDecimal part = n instanceof Double || n instanceof Float ? new BigDecimal(n.doubleValue()) : new BigDecimal(n.toString());
+                        piece = fixed(part.movePointRight(2), d, true) + " %";
+                    } else if ((spec.startsWith("D") || spec.startsWith("d")) && !(n instanceof Double || n instanceof Float || n instanceof BigDecimal)) {
                         int w = spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 0;
                         String signed = n.toString();
                         String digits = signed.startsWith("-") ? signed.substring(1) : signed;

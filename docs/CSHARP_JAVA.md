@@ -34,6 +34,22 @@ Requirements:
 - Unsupported C# syntax stops with location and reason (`status: "rejected"`, exit `1`).
 - Unmapped .NET BCL methods, properties, and fields emit `CsRuntime.trap("Namespace.Type#Member")`, exiting with code `70` when reached, and are recorded in `report.json["traps"]` (`schema: "csharp-java-v1"`, `proof: false`).
 
+## Numbers and text
+
+The target is what modern .NET prints under the invariant culture. .NET Framework 4.8 differs in a few places: it prints
+15 digits of a `double`, writes `Infinity` in the form of the machine's culture, and groups digits by the machine's locale.
+
+- **Integers:** `byte` and `ushort` are kept in a Java `int`, `uint` in a `long`, and every result is cut to its C# width.
+  `ulong` is kept in a `long`; division, comparison, right shift, text and conversion to `double` or `decimal` treat it as unsigned.
+- **Text comparison:** `CompareOrdinal`, `StringComparison.Ordinal` and `OrdinalIgnoreCase` compare UTF-16 units. `Compare`,
+  `CompareTo`, `Sort`, `OrderBy` and the sorted collections use the culture order (lower case before upper case).
+- **Formats:** `D`, `E`, `F`, `G`, `N`, `P`, `R`, `X` and custom patterns like `0.00` and `#,##0.0`. Any other format stops with exit 70.
+- **Refused:** `checked` expressions, arrays of more than one dimension, floating point to `ulong`, collections of `ulong`,
+  the other `StringComparison` values, `StringSplitOptions.TrimEntries`, named arguments out of order, `case` patterns, and types split over several files.
+- **`AppendLine`** and `Console.WriteLine` end a line as .NET does on Linux.
+- **Crashes:** an uncaught exception counts as the same when its type, its message and everything printed before it agree.
+  Exit codes and stack traces always differ between the two platforms.
+
 ## Measured results
 
 Windows 11, Roslyn `csc` 5.0 (.NET Framework 4.8), JDK 17.0.16 (`test_csharp_java_route.py`):
