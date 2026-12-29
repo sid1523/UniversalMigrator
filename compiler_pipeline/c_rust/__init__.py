@@ -1,6 +1,7 @@
 """Translate C functions and their C test driver to a safe, standalone Cargo project."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
 import subprocess
@@ -51,7 +52,7 @@ def _compile(command, root, *, env=None):
 def _rust(root, outputs, *flags):
     rustc = _tool("rustc")
     env = msvc_rust_env()
-    base = [rustc, "--edition=2021", "-C", "overflow-checks=yes", "-F", "unsafe-code", *flags]
+    base = [rustc, "--edition=2021", "-C", "overflow-checks=yes", "-C", "debuginfo=0", "-F", "unsafe-code", *flags]
     binary = root / ("translated.exe" if os.name == "nt" else "translated")
     if "src/main.rs" in outputs:
         _compile([*base, "src/main.rs", "-o", str(binary)], root, env=env)
@@ -61,28 +62,38 @@ def _rust(root, outputs, *flags):
             _compile([*base, "tests/original.rs", "--extern", "migrated=libmigrated.rlib", "-o", str(binary)], root, env=env)
         if "ffi/src/lib.rs" in outputs:
             libname = "migrated_ffi.lib" if os.name == "nt" else "libmigrated_ffi.a"
-            _compile([rustc, "--edition=2021", "-C", "overflow-checks=yes", "--crate-type=staticlib",
+            _compile([rustc, "--edition=2021", "-C", "overflow-checks=yes", "-C", "debuginfo=0", "--crate-type=staticlib",
                       "--crate-name=migrated_ffi", "ffi/src/lib.rs",
                       "--extern", "migrated=libmigrated.rlib", "-o", libname], root, env=env)
     return binary
 
 
-def _compare(root, files, drivers, binary, flags=()):
+def _compile_c(root, files, drivers, flags=()):
     original = root / ("original.exe" if os.name == "nt" else "original")
     compiler = _tool("gcc", "clang")
     includes = [f"-I{d}" for d in sorted({p.parent for p in files})]
     includes += [f"-fmacro-prefix-map={d}{os.sep}=" for d in sorted({p.parent for p in files + drivers})]     # __FILE__ is a name
     _compile([compiler, "-std=c11", "-D_GNU_SOURCE", "-D_USE_MATH_DEFINES", "-fsigned-char", "-Werror=implicit-function-declaration",
               *includes, *flags, *map(str, files + drivers), "-o", str(original)], root)
+    return original, compiler
+
+
+def _compare(root, files, drivers, binary, flags=(), *, original=None, compiler=None):
+    if original is None or compiler is None:
+        original, compiler = _compile_c(root, files, drivers, flags)
     # Use fresh working directories. Neither program sees the other's output files.
-    results = []
-    for index, program in enumerate((original, binary)):
-        work = root / f"run-{index}"
-        work.mkdir()
-        results.append(observe([str(program)], work))
-    (rc, stdout, stderr), actual = results
-    if actual != results[0]:
-        fields = [name for name, a, b in zip(("exit", "stdout", "stderr"), results[0], actual) if a != b]
+    work_0 = root / "run-0"
+    work_1 = root / "run-1"
+    work_0.mkdir()
+    work_1.mkdir()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        orig_fut = pool.submit(observe, [str(original)], work_0)
+        rust_fut = pool.submit(observe, [str(binary)], work_1)
+        expected = orig_fut.result()
+        actual = rust_fut.result()
+    rc, stdout, stderr = expected
+    if actual != expected:
+        fields = [name for name, a, b in zip(("exit", "stdout", "stderr"), expected, actual) if a != b]
         raise CRustError("C and Rust differ in " + ", ".join(fields))
     if rc:
         raise CRustError(f"both programs exited with status {rc}, expected success")
@@ -141,19 +152,28 @@ def migrate(
                 for name, text in outputs.items():
                     (root / name).parent.mkdir(parents=True, exist_ok=True)
                     (root / name).write_bytes(text.encode())
-                binary = _rust(root, outputs, *(["-O"] if memory == "flat" and execute else []))
-                report["rustc_e0381_retries"] = 0
-                report["status"] = "compiled"
+                rust_flags = ["-O"] if memory == "flat" and execute else []
                 if execute:
                     flags = {}
                     if compile_commands is not None:
                         from .clang_frontend import load_compile_commands
                         commands = load_compile_commands(Path(compile_commands))
                         flags = dict.fromkeys(f for p in files + drivers for f in commands.get(p.resolve(), ()))
-                    report["comparison"] = _compare(root, files, drivers, binary, flags)
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        rust_fut = pool.submit(_rust, root, outputs, *rust_flags)
+                        c_fut = pool.submit(_compile_c, root, files, drivers, flags)
+                        binary = rust_fut.result()
+                        original, compiler = c_fut.result()
+                    report["rustc_e0381_retries"] = 0
+                    report["status"] = "compiled"
+                    report["comparison"] = _compare(root, files, drivers, binary, flags, original=original, compiler=compiler)
                     report["status"] = "tested-only"
                     for info in report["functions"].values():
                         info["verification"] = "tested-only"
+                else:
+                    binary = _rust(root, outputs, *rust_flags)
+                    report["rustc_e0381_retries"] = 0
+                    report["status"] = "compiled"
         if verify_abi_layout:
             from .abi_layout import verify_c_rust_abi_layout
             if c_abi and "include/migrated.h" in outputs and "ffi/src/lib.rs" in outputs:

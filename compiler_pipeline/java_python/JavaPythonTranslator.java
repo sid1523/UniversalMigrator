@@ -204,7 +204,7 @@ public final class JavaPythonTranslator {
     }
 
     static int run(List<String> lines) throws Exception {
-        String out = null, main = null, cp = "";
+        String out = null, main = null, cp = "", emitClasses = null;
         List<String> sources = new ArrayList<>(), libraries = new ArrayList<>();
         for (String l : lines) {
             int k = l.indexOf(' ');
@@ -214,6 +214,7 @@ public final class JavaPythonTranslator {
                 case "out" -> out = val;
                 case "main" -> main = val;
                 case "classpath" -> cp = val;
+                case "emitClasses" -> emitClasses = val;
                 case "source" -> sources.add(val);
                 case "library" -> libraries.add(val);
                 default -> throw new IllegalArgumentException("unknown directive: " + key);
@@ -343,13 +344,45 @@ public final class JavaPythonTranslator {
             return 1;
         }
         Files.writeString(outDir.resolve("migrated.py"), py.toString(), StandardCharsets.UTF_8);
-        writeReport(outDir, "translated", List.of(), tr.traps, List.of("migrated.py"), ordered.size(), methodCount);
+        boolean classesEmitted = false;
+        if (emitClasses != null && !emitClasses.isBlank()) {
+            Path classesDir = Path.of(emitClasses);
+            Files.createDirectories(classesDir);
+            javax.tools.JavaCompiler sysCompiler = ToolProvider.getSystemJavaCompiler();
+            if (sysCompiler != null) {
+                try (StandardJavaFileManager emitFm = sysCompiler.getStandardFileManager(null, Locale.ROOT, StandardCharsets.UTF_8)) {
+                    List<String> emitOpts = new ArrayList<>(List.of("-encoding", "UTF-8", "-proc:none", "-d", classesDir.toString()));
+                    if (!cp.isBlank()) {
+                        emitOpts.add("-cp");
+                        emitOpts.add(cp);
+                    }
+                    StringWriter errBuf = new StringWriter();
+                    Boolean ok = sysCompiler.getTask(
+                        errBuf,
+                        emitFm,
+                        null,
+                        emitOpts,
+                        null,
+                        emitFm.getJavaFileObjectsFromStrings(all)
+                    ).call();
+                    if (Boolean.TRUE.equals(ok)) {
+                        classesEmitted = true;
+                    }
+                }
+            }
+        }
+        writeReport(outDir, "translated", List.of(), tr.traps, List.of("migrated.py"), ordered.size(), methodCount, classesEmitted);
         return 0;
         }
     }
 
     static void writeReport(Path outDir, String status, List<String> errors, Map<String, String> traps,
                             List<String> files, int classes, int methods) throws IOException {
+        writeReport(outDir, status, errors, traps, files, classes, methods, false);
+    }
+
+    static void writeReport(Path outDir, String status, List<String> errors, Map<String, String> traps,
+                            List<String> files, int classes, int methods, boolean classesEmitted) throws IOException {
         StringBuilder sb = new StringBuilder("{\n");
         sb.append("  \"status\": ").append(json(status)).append(",\n");
         sb.append("  \"errors\": ").append(jsonList(errors)).append(",\n");
@@ -361,7 +394,8 @@ public final class JavaPythonTranslator {
         }
         sb.append(first ? "},\n" : "\n  },\n");
         sb.append("  \"files\": ").append(jsonList(files)).append(",\n");
-        sb.append("  \"counts\": {\"classes\": ").append(classes).append(", \"methods\": ").append(methods).append("}\n");
+        sb.append("  \"counts\": {\"classes\": ").append(classes).append(", \"methods\": ").append(methods).append("},\n");
+        sb.append("  \"classes_emitted\": ").append(classesEmitted).append("\n");
         sb.append("}\n");
         Files.writeString(outDir.resolve("report.json"), sb.toString(), StandardCharsets.UTF_8);
     }

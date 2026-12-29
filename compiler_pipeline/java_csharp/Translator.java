@@ -34,9 +34,151 @@ public final class Translator {
         }
         return rows.toString();
     }
+    private static volatile String CACHED_CHARSETS;
+    private static volatile String CACHED_PROPERTIES;
+
+    static String cachedCharsets() throws IOException {
+        String s = CACHED_CHARSETS;
+        if (s == null) {
+            s = charsets();
+            CACHED_CHARSETS = s;
+        }
+        return s;
+    }
+
+    static String cachedProperties() {
+        String s = CACHED_PROPERTIES;
+        if (s == null) {
+            StringBuilder values = new StringBuilder();
+            for (String n : new TreeSet<>(System.getProperties().stringPropertyNames()))
+                if (n.matches("java\\.(class\\.version|runtime\\..*|specification\\..*|vendor.*|version.*|vm\\.(info|name|specification\\..*|vendor|version))|jdk\\.debug|sun\\.(io\\.unicode\\.encoding|java\\.launcher|management\\.compiler)"))
+                    values.append(n).append('=').append(n.equals("java.vm.info") ? "mixed mode, sharing" : System.getProperty(n)).append('\n');
+            s = Emitter.quote(values.toString());
+            CACHED_PROPERTIES = s;
+        }
+        return s;
+    }
+
+    static String jsonStringField(String obj, String field) {
+        int n = obj.length(), i = 0;
+        while (i < n && Character.isWhitespace(obj.charAt(i))) i++;
+        if (i >= n || obj.charAt(i) != '{') return null;
+        i++;
+        while (i < n) {
+            while (i < n && (Character.isWhitespace(obj.charAt(i)) || obj.charAt(i) == ',')) i++;
+            if (i >= n || obj.charAt(i) == '}') return null;
+            if (obj.charAt(i) != '"') return null;
+            int[] pos = {i};
+            String key = readJsonString(obj, pos);
+            if (key == null) return null;
+            i = pos[0];
+            while (i < n && Character.isWhitespace(obj.charAt(i))) i++;
+            if (i >= n || obj.charAt(i) != ':') return null;
+            i++;
+            while (i < n && Character.isWhitespace(obj.charAt(i))) i++;
+            if (i >= n) return null;
+            if (obj.charAt(i) == '"') {
+                pos[0] = i;
+                String val = readJsonString(obj, pos);
+                if (field.equals(key)) return val;
+                i = pos[0];
+            } else {
+                int depth = 0;
+                while (i < n) {
+                    char ch = obj.charAt(i);
+                    if (ch == '"') {
+                        pos[0] = i;
+                        if (readJsonString(obj, pos) == null) return null;
+                        i = pos[0];
+                        continue;
+                    }
+                    if (ch == '{' || ch == '[') depth++;
+                    else if (ch == '}' || ch == ']') { if (depth == 0) break; depth--; }
+                    else if (ch == ',' && depth == 0) break;
+                    i++;
+                }
+            }
+        }
+        return null;
+    }
+
+    static String readJsonString(String s, int[] pos) {
+        int i = pos[0];
+        if (i >= s.length() || s.charAt(i) != '"') return null;
+        i++;
+        StringBuilder sb = new StringBuilder();
+        while (i < s.length()) {
+            char c = s.charAt(i++);
+            if (c == '"') { pos[0] = i; return sb.toString(); }
+            if (c != '\\') { sb.append(c); continue; }
+            if (i >= s.length()) return null;
+            char esc = s.charAt(i++);
+            switch (esc) {
+                case '"' -> sb.append('"');
+                case '\\' -> sb.append('\\');
+                case '/' -> sb.append('/');
+                case 'b' -> sb.append('\b');
+                case 'f' -> sb.append('\f');
+                case 'n' -> sb.append('\n');
+                case 'r' -> sb.append('\r');
+                case 't' -> sb.append('\t');
+                case 'u' -> {
+                    if (i + 4 > s.length()) return null;
+                    sb.append((char) Integer.parseInt(s.substring(i, i + 4), 16));
+                    i += 4;
+                }
+                default -> sb.append(esc);
+            }
+        }
+        return null;
+    }
+
+    static void runServer() throws IOException {
+        BufferedReader reader = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+        PrintStream out = new PrintStream(System.out, true, StandardCharsets.UTF_8);
+        System.setOut(System.err);
+        String line;
+        while ((line = reader.readLine()) != null) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) continue;
+            String resp;
+            try {
+                String op = jsonStringField(trimmed, "op");
+                if ("ping".equals(op)) {
+                    resp = "{\"ok\":true,\"pid\":" + ProcessHandle.current().pid() + "}";
+                } else if ("shutdown".equals(op)) {
+                    out.print("{\"ok\":true}\n");
+                    out.flush();
+                    break;
+                } else {
+                    String cfgPath = jsonStringField(trimmed, "config");
+                    if (cfgPath == null || cfgPath.isBlank()) {
+                        resp = "{\"ok\":false,\"rc\":1,\"error\":\"missing config field\"}";
+                    } else {
+                        int rc = run(Files.readAllLines(Path.of(cfgPath), StandardCharsets.UTF_8));
+                        resp = "{\"ok\":true,\"rc\":" + rc + "}";
+                    }
+                }
+            } catch (Throwable t) {
+                String msg = t.getClass().getName() + ": " + (t.getMessage() == null ? "" : t.getMessage());
+                resp = "{\"ok\":false,\"rc\":1,\"error\":" + json(msg) + "}";
+            }
+            out.print(resp + "\n");
+            out.flush();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args.length > 0 && "--server".equals(args[0])) {
+            Throwable[] fail = {null};
+            Thread t = new Thread(null, () -> { try { runServer(); } catch (Throwable e) { fail[0] = e; } }, "umig-server", 1L << 29);
+            t.start();
+            t.join();
+            if (fail[0] != null) { fail[0].printStackTrace(); System.exit(3); }
+            return;
+        }
         int[] rc = {2}; Throwable[] fail = {null};
-        Thread t = new Thread(null, () -> { try { rc[0] = run(Files.readAllLines(Path.of(args[0]))); } catch (Throwable e) { fail[0] = e; } }, "umig", 1L << 29);
+        Thread t = new Thread(null, () -> { try { rc[0] = run(Files.readAllLines(Path.of(args[0]), StandardCharsets.UTF_8)); } catch (Throwable e) { fail[0] = e; } }, "umig", 1L << 29);
         t.start();
         if (System.getenv("UMIG_PROFILE") != null) {   // where translation time goes, by sampling
             Map<String, Integer> self = new HashMap<>(), all = new HashMap<>(); int n = 0;
@@ -70,7 +212,8 @@ public final class Translator {
             }
         }
         long start = System.nanoTime(); Path dir = Path.of(out);
-        JavacTool tool = JavacTool.create(); StandardJavaFileManager fm = tool.getStandardFileManager(null, Locale.ROOT, StandardCharsets.UTF_8);
+        JavacTool tool = JavacTool.create();
+        try (StandardJavaFileManager fm = tool.getStandardFileManager(null, Locale.ROOT, StandardCharsets.UTF_8)) {
         List<String> diagnostics = new ArrayList<>(); boolean[] userError = {false}; Set<String> own = new HashSet<>(); for (String s : sources) own.add(Path.of(s).toAbsolutePath().normalize().toString());
         DiagnosticListener<JavaFileObject> listener = d -> {
             if (d.getKind() != Diagnostic.Kind.ERROR || d.getSource() == null) return;
@@ -84,14 +227,6 @@ public final class Translator {
         List<JCCompilationUnit> units = new ArrayList<>(); for (var u : task.parse()) units.add((JCCompilationUnit) u);
         task.enter();
         World w = new World(context, Overrides.load(overrides)); Emitter e = new Emitter(w); e.idiomatic = idiomatic; w.accepted.addAll(accepted); w.serialIds = new SerialIds(all, cp);
-        // Class.forName may say "not found" only for names that neither the JDK nor this program has
-        TreeSet<String> compiled = new TreeSet<>(); for (JCCompilationUnit u : units) for (var d : u.defs) if (d instanceof JCClassDecl c && c.sym != null) named(c, compiled);
-        Overrides.Section reflect = w.overrides.natives.get("java.lang.Class"); String known = reflect.text.toString().replace("$CLASSES$", cp.isBlank() ? String.join(" ", compiled) : "*"); reflect.text.setLength(0); reflect.text.append(known);
-        Overrides.Section sets = w.overrides.natives.get("java.nio.charset.Charset"); String charsets = sets.text.toString().replace("\"$CHARSETS$\"", charsets()); sets.text.setLength(0); sets.text.append(charsets);
-        // properties that describe Java itself, not the machine or the run
-        Overrides.Section system = w.overrides.natives.get("java.lang.System"); StringBuilder values = new StringBuilder();
-        for (String n : new TreeSet<>(System.getProperties().stringPropertyNames())) if (n.matches("java\\.(class\\.version|runtime\\..*|specification\\..*|vendor.*|version.*|vm\\.(info|name|specification\\..*|vendor|version))|jdk\\.debug|sun\\.(io\\.unicode\\.encoding|java\\.launcher|management\\.compiler)")) values.append(n).append('=').append(n.equals("java.vm.info") ? "mixed mode, sharing" : System.getProperty(n)).append('\n');
-        String filled = system.text.toString().replace("\"$PROPERTIES$\"", Emitter.quote(values.toString())); system.text.setLength(0); system.text.append(filled);
         List<ClassSymbol> tops = new ArrayList<>();
         for (JCCompilationUnit u : units) if (own.contains(Path.of(u.sourcefile.getName()).toAbsolutePath().normalize().toString()))
             for (var d : u.defs) if (d instanceof JCClassDecl c && c.sym != null) { w.user.add(c.sym); tops.add(c.sym); }
@@ -99,6 +234,14 @@ public final class Translator {
         StringBuilder report = new StringBuilder("{\n");
         Files.createDirectories(dir);
         if (userError[0]) { report.append("\"status\":\"source_error\",\"errors\":").append(strings(diagnostics)).append("}\n"); Files.writeString(dir.resolve("report.json"), report); return 2; }
+
+        // Class.forName may say "not found" only for names that neither the JDK nor this program has
+        TreeSet<String> compiled = new TreeSet<>(); for (JCCompilationUnit u : units) for (var d : u.defs) if (d instanceof JCClassDecl c && c.sym != null) named(c, compiled);
+        Overrides.Section reflect = w.overrides.natives.get("java.lang.Class"); String known = reflect.text.toString().replace("$CLASSES$", cp.isBlank() ? String.join(" ", compiled) : "*"); reflect.text.setLength(0); reflect.text.append(known);
+        Overrides.Section sets = w.overrides.natives.get("java.nio.charset.Charset"); String charsets = sets.text.toString().replace("\"$CHARSETS$\"", cachedCharsets()); sets.text.setLength(0); sets.text.append(charsets);
+        // properties that describe Java itself, not the machine or the run
+        Overrides.Section system = w.overrides.natives.get("java.lang.System");
+        String filled = system.text.toString().replace("\"$PROPERTIES$\"", cachedProperties()); system.text.setLength(0); system.text.append(filled);
 
         w.useNamed("java.lang.String"); for (String r : w.overrides.roots) w.useNamed(r); for (String r : keep) w.useNamed(r); if (main != null) { w.useNamed("umig.Program"); w.useNamed(main + "#main(java.lang.String[])"); } w.traced = trace != null; if (w.traced) w.useNamed("umig.Trace");
         Deque<ClassSymbol> todo = new ArrayDeque<>(tops);
@@ -143,6 +286,7 @@ public final class Translator {
             .append(",\"runtime_types\":").append(jdkTypes).append(",\"runtime_methods\":").append(jm).append(",\"runtime_lines\":").append(lines2).append("},\n\"ms\":{\"scan\":").append((scanned - start) / 1_000_000).append(",\"total\":").append((System.nanoTime() - start) / 1_000_000).append("}\n}\n");
         Files.writeString(dir.resolve("report.json"), report);
         return w.errors.isEmpty() ? 0 : 1;
+        }
     }
     /** A class and its member classes; javac numbers the local ones later. */
     static void named(JCClassDecl c, Set<String> all) { all.add(World.flat(c.sym)); for (var t : c.defs) if (t instanceof JCClassDecl m && m.sym != null) named(m, all); }

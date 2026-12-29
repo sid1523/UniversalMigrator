@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import re
 import shutil
 import sys
@@ -14,7 +15,7 @@ from compiler_pipeline.flagship_cert import (
     manifest_from_c_rust_report,
     manifest_from_route_report,
 )
-from repository_engine.engine import analyze
+from repository_engine import engine as _repo_engine
 from repository_engine.inventory import Limits
 from universal_migrator.io import json_bytes, write_new_directory, write_new_file
 from universal_migrator.strangle_plan import build_strangle_plan
@@ -611,6 +612,13 @@ def _collect_transitive_deps(deps: list[int], plan_steps: list[dict], step_sourc
     return dep_srcs
 
 
+def _invoke_step_handler(handler, ctx: dict) -> tuple[dict | None, Exception | None]:
+    try:
+        return handler(ctx), None
+    except Exception as exc:
+        return None, exc
+
+
 def execute_strangle_plan(
     root: Path,
     output: Path,
@@ -622,30 +630,38 @@ def execute_strangle_plan(
     idiomatic: bool = False,
     trusted: bool = False,
     stop_on_failure: bool = True,
+    jobs: int = 1,
 ) -> dict:
     """Execute a dependency-ordered strangler migration plan across repository components."""
     root_path = Path(root).resolve()
     out_path = Path(output).resolve()
-    plan = build_strangle_plan(root_path, target_language=target_language)
-    graph = analyze(root_path, limits=Limits())
+    graph = _repo_engine.analyze(root_path, limits=Limits())
+    plan = build_strangle_plan(root_path, target_language=target_language, graph=graph)
 
     if not dry_run:
         out_path.mkdir(parents=True, exist_ok=True)
 
-    step_results: list[dict] = []
     step_status: dict[int, str] = {}
     step_sources: dict[int, list[Path]] = {}
+    step_meta: dict[int, tuple[list[Path], list[Path], list[Path]]] = {}
+    for step in plan["steps"]:
+        num = int(step["step"])
+        main_srcs, test_srcs, proj_roots = _collect_component_files(root_path, graph, list(step["targets"]))
+        step_sources[num] = main_srcs
+        step_meta[num] = (main_srcs, test_srcs, proj_roots)
+
     failed_any = False
     migrated_count = 0
     failed_count = 0
+    results_by_step: dict[int, dict] = {}
 
-    for step in plan["steps"]:
+    def _classify_or_prepare(step: dict) -> tuple[dict, tuple | None]:
+        nonlocal failed_count
         num = int(step["step"])
         targets = list(step["targets"])
         langs = list(step["source_languages"])
         deps = list(step["depends_on_steps"])
-        main_srcs, test_srcs, proj_roots = _collect_component_files(root_path, graph, targets)
-        step_sources[num] = main_srcs
+        main_srcs, test_srcs, proj_roots = step_meta[num]
 
         entry: dict = {
             "step": num,
@@ -660,16 +676,14 @@ def execute_strangle_plan(
             entry["status"] = "skipped"
             entry["reason"] = "filtered out by --step"
             step_status[num] = "skipped"
-            step_results.append(entry)
-            continue
+            return entry, None
 
         if any(step_status.get(d) in ("failed", "blocked_by_dependency") for d in deps):
             entry["status"] = "blocked_by_dependency"
             entry["reason"] = "upstream dependency failed or was blocked"
             step_status[num] = "blocked_by_dependency"
             failed_count += 1
-            step_results.append(entry)
-            continue
+            return entry, None
 
         if not step["route_available"]:
             entry["status"] = "skipped"
@@ -678,8 +692,7 @@ def execute_strangle_plan(
             if hint:
                 entry["suggested_pivot"] = hint
             step_status[num] = "skipped"
-            step_results.append(entry)
-            continue
+            return entry, None
 
         slug = _slug(targets[0]) if targets else f"step_{num}"
         step_dir = out_path / f"step-{num}-{slug}"
@@ -691,15 +704,13 @@ def execute_strangle_plan(
             if dep_srcs:
                 entry["library_dependencies"] = [str(p.relative_to(root_path)) for p in dep_srcs]
             step_status[num] = "planned"
-            step_results.append(entry)
-            continue
+            return entry, None
 
         if stop_on_failure and failed_any:
             entry["status"] = "skipped"
             entry["reason"] = "stopped after earlier failure"
             step_status[num] = "skipped"
-            step_results.append(entry)
-            continue
+            return entry, None
 
         handler = _select_handler(langs, target_language)
         if handler is None:
@@ -710,35 +721,101 @@ def execute_strangle_plan(
             if hint:
                 entry["suggested_pivot"] = hint
             step_status[num] = "skipped"
-            step_results.append(entry)
-            continue
+            return entry, None
 
-        try:
-            outcome = handler({
-                "num": num,
-                "slug": slug,
-                "step_dir": step_dir,
-                "target_language": target_language,
-                "main_srcs": main_srcs,
-                "test_srcs": test_srcs,
-                "proj_roots": proj_roots,
-                "dep_srcs": dep_srcs,
-                "c_abi": c_abi,
-                "idiomatic": idiomatic,
-                "trusted": trusted,
-            })
-            entry.update(outcome)
-            st = outcome["status"]
-            step_status[num] = st
-            if st == "migrated":
-                migrated_count += 1
-        except Exception as exc:
+        ctx = {
+            "num": num,
+            "slug": slug,
+            "step_dir": step_dir,
+            "target_language": target_language,
+            "main_srcs": main_srcs,
+            "test_srcs": test_srcs,
+            "proj_roots": proj_roots,
+            "dep_srcs": dep_srcs,
+            "c_abi": c_abi,
+            "idiomatic": idiomatic,
+            "trusted": trusted,
+        }
+        return entry, (num, entry, handler, ctx)
+
+    def _record_outcome(num: int, entry: dict, outcome: dict | None, exc: Exception | None) -> None:
+        nonlocal failed_any, migrated_count, failed_count
+        if exc is not None:
             entry["status"] = "failed"
             entry["error"] = str(exc)[:1000]
             failed_any = True
             failed_count += 1
             step_status[num] = "failed"
-        step_results.append(entry)
+        else:
+            assert outcome is not None
+            entry.update(outcome)
+            st = outcome["status"]
+            step_status[num] = st
+            if st == "migrated":
+                migrated_count += 1
+        results_by_step[num] = entry
+
+    effective_jobs = max(1, int(jobs))
+    if effective_jobs <= 1:
+        for step in plan["steps"]:
+            num = int(step["step"])
+            entry, runnable = _classify_or_prepare(step)
+            if runnable is None:
+                results_by_step[num] = entry
+                continue
+            _, _, handler, ctx = runnable
+            outcome, exc = _invoke_step_handler(handler, ctx)
+            _record_outcome(num, entry, outcome, exc)
+    else:
+        known_steps = {int(s["step"]) for s in plan["steps"]}
+        remaining = list(plan["steps"])
+        completed: set[int] = set()
+        pool = None if dry_run else ThreadPoolExecutor(max_workers=effective_jobs)
+        try:
+            while remaining:
+                ready = [
+                    s for s in remaining
+                    if all(int(d) in completed or int(d) not in known_steps for d in s["depends_on_steps"])
+                ]
+                if not ready:
+                    ready = [remaining[0]]
+                ready_nums = {int(s["step"]) for s in ready}
+                remaining = [s for s in remaining if int(s["step"]) not in ready_nums]
+
+                runnable_batch: list[tuple[int, dict, object, dict]] = []
+                for step in ready:
+                    num = int(step["step"])
+                    entry, runnable = _classify_or_prepare(step)
+                    if runnable is None:
+                        results_by_step[num] = entry
+                        completed.add(num)
+                    else:
+                        runnable_batch.append(runnable)
+
+                if len(runnable_batch) == 1:
+                    num, entry, handler, ctx = runnable_batch[0]
+                    outcome, exc = _invoke_step_handler(handler, ctx)
+                    _record_outcome(num, entry, outcome, exc)
+                    completed.add(num)
+                elif runnable_batch:
+                    assert pool is not None
+                    outcomes_by_num: dict[int, tuple[dict | None, Exception | None]] = {}
+                    future_to_num = {
+                        pool.submit(_invoke_step_handler, handler, ctx): num
+                        for num, _entry, handler, ctx in runnable_batch
+                    }
+                    for fut in as_completed(future_to_num):
+                        num = future_to_num[fut]
+                        outcomes_by_num[num] = fut.result()
+                    for num, entry, _handler, _ctx in runnable_batch:
+                        outcome, exc = outcomes_by_num[num]
+                        _record_outcome(num, entry, outcome, exc)
+                        completed.add(num)
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True)
+
+    step_results = [results_by_step[int(s["step"])] for s in plan["steps"]]
 
     if dry_run:
         overall = "planned"
@@ -782,6 +859,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-c-abi", action="store_true", help="Disable C-ABI staticlib bridge generation for C->Rust")
     parser.add_argument("--idiomatic", action="store_true", help="Apply checked --idiomatic rewrites for Java->C#")
     parser.add_argument("--trusted", action="store_true", help="Allow running trusted test harnesses when enabled")
+    parser.add_argument("--jobs", "-j", type=int, default=1, help="Number of parallel workers for independent DAG wave steps")
     parser.add_argument("--json", action="store_true", help="Emit execution report as JSON to stdout")
     args = parser.parse_args(argv)
     try:
@@ -794,6 +872,7 @@ def main(argv: list[str] | None = None) -> int:
             c_abi=not args.no_c_abi,
             idiomatic=args.idiomatic,
             trusted=args.trusted,
+            jobs=args.jobs,
         )
         if args.json:
             sys.stdout.write(json_bytes(report).decode("utf-8"))

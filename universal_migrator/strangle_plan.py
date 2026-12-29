@@ -7,7 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from compiler_pipeline.routes import COMPILER_ROUTES, FROZEN_LANGUAGES, get_route
-from repository_engine.engine import analyze
+from repository_engine import engine as _repo_engine
 from repository_engine.inventory import Limits
 from repository_engine.schedule import schedule
 from repository_engine.suite import discover_suite_commands
@@ -163,10 +163,17 @@ def _tested_roots(graph, roots):
     }
 
 
-def build_strangle_plan(root: Path, *, target_language: str = "rust") -> dict[str, object]:
+def build_strangle_plan(
+    root: Path,
+    *,
+    target_language: str = "rust",
+    limits: Limits | None = None,
+    graph=None,
+) -> dict[str, object]:
     """Generate a dependency-ordered incremental migration plan with verification gates."""
     root_path = Path(root).resolve()
-    graph = analyze(root_path, limits=Limits())
+    if graph is None:
+        graph = _repo_engine.analyze(root_path, limits=limits if limits is not None else Limits())
     sched = schedule(graph)
     suites = _suites(root_path, graph)
     suites_by_root = defaultdict(list)

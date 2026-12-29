@@ -1,13 +1,14 @@
 """Compiler-backed Java 17 -> Python 3.12+ migration route."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from compiler_pipeline.routes.conformance import compare_runs as compare_all
+from compiler_pipeline.routes.conformance import compare_outputs
 from compiler_pipeline.routes.contract import (
     RouteError,
     build_report,
@@ -48,6 +49,35 @@ def _translator_jar(jdk_home: Path) -> Path:
         route_cache_root("java-python"),
         jar_name="java-python-translator.jar",
     )
+
+
+def _compare_runs_parallel(runs, original, translated, *, label: str) -> dict[str, object]:
+    """Run original and translated programs concurrently per case with exact compare_runs semantics."""
+    cases = []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for spec in runs:
+            args = spec.get("args", ()) if isinstance(spec, dict) else list(spec)
+            stdin = spec.get("stdin", b"") if isinstance(spec, dict) else b""
+            want_fut = pool.submit(original, args, stdin)
+            got_fut = pool.submit(translated, args, stdin)
+            want = want_fut.result()
+            got = got_fut.result()
+            cases.append({
+                "args": list(args),
+                **compare_outputs(
+                    (want.returncode, want.stdout, want.stderr),
+                    (got.returncode, got.stdout, got.stderr),
+                ),
+            })
+    failed = [c for c in cases if not c["matched"]]
+    matched = len(cases) - len(failed)
+    if failed:
+        first = failed[0]
+        raise RouteError(
+            f"{label} differ ({matched}/{len(cases)} matched)",
+            [f"diffs={first['differences']} expected={first['expected']} actual={first['actual']}"],
+        )
+    return {"runs": len(cases), "matched": matched, "cases": cases}
 
 
 def _compile_jvm(jdk_home: Path, sources: list[Path], libraries: list[Path], classpath: list[str], out_dir: Path, timeout: int) -> Path:
@@ -105,11 +135,14 @@ def migrate(
         gen_dir = work / "gen"
         gen_dir.mkdir()
         cfg = work / "args.txt"
+        classes_dir = work / "jvm-classes"
         lines = [f"out {gen_dir}"]
         if main:
             lines.append(f"main {main}")
         if cp_str:
             lines.append(f"classpath {cp_str}")
+        if compare_runs and use_daemon:
+            lines.append(f"emitClasses {classes_dir}")
         for p in src_files:
             lines.append(f"source {p}")
         for p in lib_files:
@@ -152,14 +185,30 @@ def migrate(
         comparison = None
         if compare_runs:
             shutil.copyfile(RUNTIME_PY, gen_dir / "java_rt.py")
-            classes = _compile_jvm(jdk_home, src_files, lib_files, list(classpath), work, timeout)
+            if raw.get("classes_emitted") and classes_dir.is_dir() and any(classes_dir.rglob("*.class")):
+                classes = classes_dir
+            else:
+                classes = _compile_jvm(jdk_home, src_files, lib_files, list(classpath), work, timeout)
             full_cp = str(classes) + (sep + cp_str if cp_str else "")
-            comparison = compare_all(
+            compare_jvm_flags = ("-Xshare:auto", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1")
+            comparison = _compare_runs_parallel(
                 compare_runs,
-                lambda args, stdin: run_java(jdk_home, full_cp, main, args, stdin=stdin, timeout=timeout),
+                lambda args, stdin: run_java(
+                    jdk_home,
+                    full_cp,
+                    main,
+                    args,
+                    stdin=stdin,
+                    timeout=timeout,
+                    extra_jvm_flags=compare_jvm_flags,
+                ),
                 lambda args, stdin: subprocess.run(
                     [sys.executable, str(gen_dir / "migrated.py"), *args],
-                    input=stdin, capture_output=True, timeout=timeout, check=False),
+                    input=stdin,
+                    capture_output=True,
+                    timeout=timeout,
+                    check=False,
+                ),
                 label="JVM and Python",
             )
             status = "tested-only"

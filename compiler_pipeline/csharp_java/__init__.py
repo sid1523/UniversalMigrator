@@ -6,6 +6,8 @@ Compiles and executes the Roslyn translator via cross-platform ``dotnet`` SDK
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 import os
 import shutil
 import subprocess
@@ -22,10 +24,17 @@ from compiler_pipeline.routes.contract import (
     source_files,
 )
 from compiler_pipeline.routes.javac_toolchain import (
+    compile_helper_jar,
     find_jdk17,
     javac_binary,
     route_cache_root,
     run_java,
+)
+from compiler_pipeline.routes.json_worker import (
+    JsonWorkerError,
+    JsonWorkerPool,
+    JsonWorkerTimeoutError,
+    PersistentJsonWorker,
 )
 from compiler_pipeline.routes.roslyn_toolchain import (
     compile_roslyn_tool,
@@ -41,26 +50,127 @@ SCHEMA = "csharp-java-v1"
 FRONTEND = "Roslyn CSharpCompilation + SemanticModel"
 
 
-def _roslyn_toolchain() -> tuple[list[str], Path, list[str], str]:
-    """Return ``(compile_prefix, roslyn_dir, run_prefix, tfm)``."""
-    return compile_roslyn_tool(
+class RoslynWorkerError(JsonWorkerError):
+    """Raised when a persistent CLR/Roslyn translator worker crashes or violates RPC."""
+
+
+class RoslynWorkerTimeoutError(RoslynWorkerError, JsonWorkerTimeoutError):
+    """Raised when a persistent CLR/Roslyn translator worker exceeds its timeout."""
+
+
+class PersistentRoslynWorker(PersistentJsonWorker):
+    """Thread-safe newline-delimited JSON RPC worker backed by one warm CLR process."""
+
+    label = "Roslyn"
+    error_cls = RoslynWorkerError
+    timeout_error_cls = RoslynWorkerTimeoutError
+
+    def request(self, payload: dict[str, object], *, timeout: float = 180.0) -> dict[str, object]:
+        return super().request(payload, timeout=timeout)
+
+
+_ROSLYN_POOL = JsonWorkerPool(PersistentRoslynWorker, default_timeout=180.0)
+
+
+def shutdown_roslyn_workers() -> None:
+    """Terminate all persistent CLR/Roslyn translator workers."""
+    _ROSLYN_POOL.shutdown()
+
+
+def active_roslyn_worker_pids() -> list[int]:
+    """Return PIDs of currently alive CLR/Roslyn translator workers."""
+    return _ROSLYN_POOL.active_pids()
+
+
+@lru_cache(maxsize=8)
+def _roslyn_toolchain_cached(
+    umig_csc: str | None,
+    umig_dotnet: str | None,
+    umig_cache: str | None,
+    path_env: str | None,
+    mtime_ns: int,
+    size: int,
+) -> tuple[tuple[str, ...], Path, tuple[str, ...], str]:
+    del umig_csc, umig_dotnet, umig_cache, path_env, mtime_ns, size
+    compile_prefix, roslyn_dir, run_prefix, tfm = compile_roslyn_tool(
         TRANSLATOR_CS,
         route_cache_root("csharp-java"),
         exe_name="CSharpJavaTranslator.exe",
-        cache_tag="umig-csj-v3",
+        cache_tag="umig-csj-v4",
+    )
+    return tuple(compile_prefix), roslyn_dir, tuple(run_prefix), tfm
+
+
+def _roslyn_toolchain() -> tuple[list[str], Path, list[str], str]:
+    """Return ``(compile_prefix, roslyn_dir, run_prefix, tfm)``."""
+    st = TRANSLATOR_CS.stat()
+    key = (
+        os.environ.get("UMIG_CSC"),
+        os.environ.get("UMIG_DOTNET"),
+        os.environ.get("UMIG_CACHE"),
+        os.environ.get("PATH"),
+        st.st_mtime_ns,
+        st.st_size,
+    )
+    compile_prefix, roslyn_dir, run_prefix, tfm = _roslyn_toolchain_cached(*key)
+    if not Path(run_prefix[-1]).is_file():
+        _roslyn_toolchain_cached.cache_clear()
+        compile_prefix, roslyn_dir, run_prefix, tfm = _roslyn_toolchain_cached(*key)
+    return list(compile_prefix), roslyn_dir, list(run_prefix), tfm
+
+
+@lru_cache(maxsize=8)
+def _jdk17_cached(javac_path: str | None) -> tuple[Path, str]:
+    del javac_path
+    return find_jdk17()
+
+
+def _cached_jdk17() -> tuple[Path, str]:
+    return _jdk17_cached(shutil.which("javac"))
+
+
+@lru_cache(maxsize=8)
+def _runtime_jar_cached(jdk_home_str: str, umig_cache: str | None, mtime_ns: int, size: int) -> Path:
+    del umig_cache, mtime_ns, size
+    return compile_helper_jar(
+        Path(jdk_home_str),
+        [RUNTIME_JAVA],
+        route_cache_root("csharp-java"),
+        jar_name="cs-runtime.jar",
     )
 
 
-def _compile_java_outputs(jdk_home: Path, java_dir: Path, java_files: list[str], timeout: int) -> Path:
+def _cached_runtime_jar(jdk_home: Path) -> Path:
+    st = RUNTIME_JAVA.stat()
+    key = (str(jdk_home), os.environ.get("UMIG_CACHE"), st.st_mtime_ns, st.st_size)
+    jar = _runtime_jar_cached(*key)
+    if not jar.is_file():
+        _runtime_jar_cached.cache_clear()
+        jar = _runtime_jar_cached(*key)
+    return jar
+
+
+def _compile_java_outputs(
+    jdk_home: Path,
+    java_dir: Path,
+    java_files: list[str],
+    timeout: int,
+    *,
+    runtime_jar: Path | None = None,
+) -> Path:
     classes = java_dir / "classes"
     classes.mkdir(parents=True, exist_ok=True)
+    targets = [f for f in java_files if not (runtime_jar is not None and f == "umig/rt/CsRuntime.java")]
+    if not targets:
+        return classes
     cmd = [
         str(javac_binary(jdk_home)),
         "-encoding", "UTF-8",
         "-proc:none",
-        "-d", str(classes),
-        *[str(java_dir / f) for f in java_files],
     ]
+    if runtime_jar is not None:
+        cmd.extend(["-cp", str(runtime_jar)])
+    cmd.extend(["-d", str(classes), *[str(java_dir / f) for f in targets]])
     done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
     if done.returncode:
         raise RouteError("javac compilation of generated Java failed", [(done.stderr or done.stdout)[-4000:]])
@@ -89,6 +199,32 @@ def _compile_csharp_baseline(compile_prefix: list[str], tfm: str, cs_files: list
     return [str(exe)]
 
 
+def _compare_parallel(runs, run_orig, run_trans, *, label: str) -> dict[str, object]:
+    specs = [
+        (
+            list(spec.get("args", ()) if isinstance(spec, dict) else spec),
+            spec.get("stdin", b"") if isinstance(spec, dict) else b"",
+        )
+        for spec in runs
+    ]
+    if not specs:
+        return compare_all(runs, run_orig, run_trans, label=label)
+    with ThreadPoolExecutor(max_workers=min(4, 2 * len(specs))) as pool:
+        pairs = [
+            (pool.submit(run_orig, args, stdin), pool.submit(run_trans, args, stdin))
+            for args, stdin in specs
+        ]
+        results = [(f_orig.result(), f_trans.result()) for f_orig, f_trans in pairs]
+    it_orig = iter(r[0] for r in results)
+    it_trans = iter(r[1] for r in results)
+    return compare_all(
+        runs,
+        lambda _a, _s: next(it_orig),
+        lambda _a, _s: next(it_trans),
+        label=label,
+    )
+
+
 def migrate(
     sources,
     destination,
@@ -98,6 +234,7 @@ def migrate(
     compare_runs=(),
     trusted: bool = False,
     timeout: int = 180,
+    use_daemon: bool = True,
 ) -> dict[str, object]:
     """Translate C# sources to Java 17 using Roslyn's SemanticModel."""
     if isinstance(sources, (str, Path)):
@@ -112,56 +249,80 @@ def migrate(
         raise RouteError("no C# source files found")
 
     compile_prefix, roslyn_dir, run_prefix, tfm = _roslyn_toolchain()
-    jdk_home, _ = find_jdk17() if (build or compare_runs) else (None, "")
+    jdk_home, _ = _cached_jdk17() if (build or compare_runs) else (None, "")
 
     with TemporaryDirectory(prefix="umig-csj-") as tmp:
         work = Path(tmp)
         gen_dir = work / "gen"
         gen_dir.mkdir()
+        baseline_path = (work / ("original.exe" if tfm == "net48" else "original.dll")) if compare_runs else None
         cfg = work / "args.txt"
         lines = [f"out {gen_dir}"]
         if main:
             lines.append(f"main {main}")
+        if baseline_path is not None:
+            lines.append(f"emit_baseline {baseline_path}")
         for p in src_files:
             lines.append(f"source {p}")
         cfg.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-        env = os.environ.copy()
-        env["UMIG_ROSLYN_DIR"] = str(roslyn_dir)
-        proc = subprocess.run(
-            [*run_prefix, str(cfg)],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
+        if use_daemon:
+            server_cmd = [*run_prefix, "--server", "--roslyn-dir", str(roslyn_dir)]
+            resp = _ROSLYN_POOL.request(server_cmd, {"config": str(cfg)}, timeout=timeout)
+            rc = int(resp.get("rc", 0 if resp.get("ok") else 1))
+            err = str(resp.get("error") or "")
+            proc = subprocess.CompletedProcess(server_cmd, rc, stdout="", stderr=err)
+        else:
+            env = os.environ.copy()
+            env["UMIG_ROSLYN_DIR"] = str(roslyn_dir)
+            proc = subprocess.run(
+                [*run_prefix, str(cfg)],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
         raw, files = read_translation(gen_dir, proc, route="csharp-java", tool="CSharpJavaTranslator")
 
         rt_rel = "umig/rt/CsRuntime.java"
         outputs = {rt_rel: RUNTIME_JAVA.read_bytes(), **files}
-        rt_dst = gen_dir / rt_rel
-        rt_dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(RUNTIME_JAVA, rt_dst)
         java_files = sorted(k for k in outputs if k.endswith(".java"))
 
         status = "generated"
         comparison = None
         if build or compare_runs:
-            classes = _compile_java_outputs(jdk_home, gen_dir, java_files, timeout)
-            status = "compiled"
+            assert jdk_home is not None
+            rt_jar = _cached_runtime_jar(jdk_home)
             if compare_runs:
                 entry_class = raw.get("entry_class")
                 if not entry_class:
                     raise RouteError("--compare requires a C# entry point (Main)")
-                cs_cmd = _compile_csharp_baseline(compile_prefix, tfm, src_files, work, timeout)
-                comparison = compare_all(
+                if raw.get("baseline_emitted") and baseline_path is not None and baseline_path.is_file():
+                    if tfm != "net48":
+                        write_runtimeconfig(baseline_path.with_suffix(".runtimeconfig.json"), tfm)
+                        cs_cmd = [compile_prefix[0], str(baseline_path)]
+                    else:
+                        cs_cmd = [str(baseline_path)]
+                    classes = _compile_java_outputs(jdk_home, gen_dir, java_files, timeout, runtime_jar=rt_jar)
+                else:
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        java_fut = pool.submit(_compile_java_outputs, jdk_home, gen_dir, java_files, timeout, runtime_jar=rt_jar)
+                        cs_fut = pool.submit(_compile_csharp_baseline, compile_prefix, tfm, src_files, work, timeout)
+                        classes = java_fut.result()
+                        cs_cmd = cs_fut.result()
+                status = "compiled"
+                java_cp = f"{classes}{os.pathsep}{rt_jar}"
+                comparison = _compare_parallel(
                     compare_runs,
                     lambda args, stdin: subprocess.run([*cs_cmd, *args], input=stdin, capture_output=True, timeout=timeout, check=False),
-                    lambda args, stdin: run_java(jdk_home, classes, entry_class, args, stdin=stdin, timeout=timeout),
+                    lambda args, stdin: run_java(jdk_home, java_cp, entry_class, args, stdin=stdin, timeout=timeout),
                     label="C# and Java",
                 )
                 status = "tested-only"
+            else:
+                _compile_java_outputs(jdk_home, gen_dir, java_files, timeout, runtime_jar=rt_jar)
+                status = "compiled"
 
         report = build_report(
             SCHEMA,
