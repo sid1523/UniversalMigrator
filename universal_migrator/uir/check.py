@@ -56,7 +56,7 @@ def check_target(code: str, target: str, *, library: bool = False) -> dict[str, 
                 cmd = [_tool("rustc"), "--edition=2021", "--emit=metadata", "--crate-type",
                        "lib" if library else "bin", "app.rs"]
             elif target == "java":
-                cmd = [_tool("javac"), "-proc:none", "-encoding", "UTF-8", "--release", "17", "Main.java"]
+                cmd = [_tool("javac"), "-J-XX:+UseSerialGC", "-J-XX:TieredStopAtLevel=1", "-proc:none", "-encoding", "UTF-8", "--release", "17", "Main.java"]
             elif target == "javascript":
                 cmd = [_tool("node"), "--check", "app.mjs"]
             elif target == "typescript":

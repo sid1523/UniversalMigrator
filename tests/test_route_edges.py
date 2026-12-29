@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from compiler_pipeline.routes.contract import RouteError
+from pools import pool_size
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 JAVA = bool(shutil.which("javac") and shutil.which("java"))
@@ -26,7 +27,7 @@ class RouteEdgeTests(unittest.TestCase):
             except RouteError as exc:
                 return str(exc)
 
-        with TemporaryDirectory() as tmp, ThreadPoolExecutor(3) as pool:
+        with TemporaryDirectory() as tmp, ThreadPoolExecutor(pool_size(3)) as pool:
             for source, problem in zip(programs, pool.map(run, programs)):
                 with self.subTest(source.stem):
                     self.assertEqual(problem, "")

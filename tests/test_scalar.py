@@ -3,6 +3,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from migrator import translate_legacy as translate,LANGS,Unsupported
 from test_migrator import execute,available, report_path, save_test_report
+from pools import pool_size
 TEST_LANGS=LANGS
 
 def fixture(lang):
@@ -38,7 +39,7 @@ def main(argv=None):
                 got=execute(t,o);r.update(status='pass' if got==refs[s] else 'fail',expected=refs[s],actual=got)
         except Exception as e:r.update(status='fail',error=str(e))
         return r
-    with ThreadPoolExecutor(max_workers=4) as p:rows=list(p.map(one,[(s,t) for s in TEST_LANGS for t in TEST_LANGS if s!=t]))
+    with ThreadPoolExecutor(max_workers=pool_size(4)) as p:rows=list(p.map(one,[(s,t) for s in TEST_LANGS for t in TEST_LANGS if s!=t]))
     rejects=[('rust','fn main() { let x: i64 = 1i64; x = 2i64; }'),('c','int main(void) { int64_t x = 1LL; if (x == 1LL) { int64_t y = 2LL; } x = y; return 0; }'),('java','public class Main { static double f(double x) { return 1L; } public static void main(String[] args) {} }'),('cpp','int main(void) { double x = 1.0; x = 2LL; return 0; }')]
     rr=[]
     for s,src in rejects:

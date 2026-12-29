@@ -5,6 +5,7 @@ import pytest
 
 from compiler_pipeline import oracle
 from universal_migrator.uir.pipeline import migrate_source
+from pools import pool_size
 
 
 def java(cases: str) -> str:
@@ -45,7 +46,7 @@ def agree(lang: str, source: str, targets) -> None:
         pytest.skip(f"cannot run {lang} here")
     expected = oracle.observe_program(source, lang)[:2]
     targets = [t for t in targets if ready[t]]
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(pool_size(4)) as pool:
         got = list(pool.map(lambda t: oracle.observe_program(migrate_source(source, lang, t, use_cache=False), t)[:2], targets))
     assert dict(zip(targets, got)) == dict.fromkeys(targets, expected)
 

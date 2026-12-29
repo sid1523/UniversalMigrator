@@ -24,6 +24,7 @@ from xml.sax.saxutils import quoteattr
 
 from compiler_pipeline.routes.javac_toolchain import (
     DEFAULT_JVM_FLAGS,
+    JAVAC_JVM_FLAGS,
     JAVAC_EXPORTS,
     java_worker_request,
 )
@@ -49,7 +50,7 @@ _TABLES = ("dates", "more-dates", "locales")   # what TimeData.java writes
 _LOCALE_EXPORTS = ["--add-exports", "java.base/sun.util.locale.provider=ALL-UNNAMED"]
 _AGENT_EXPORTS = ["--add-exports", "java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED"]
 _JVM = list(DEFAULT_JVM_FLAGS)
-_SERVER_JVM = ["-Xss16m", "-Xshare:auto"]
+_SERVER_JVM = ["-Xss16m", "-Xshare:auto", "-XX:+UseSerialGC"]   # the default collector takes twice the memory and is no faster here
 _CSC_FLAGS = ["-nologo", "-deterministic", "-langversion:latest", "-platform:x64", "-optimize+", "-debug-", "-warn:0", "-nullable:disable"]
 _DOTNET_CSC_FLAGS = ["-nologo", "-deterministic", "-langversion:latest", "-optimize+", "-debug-", "-warn:0", "-nullable:disable"]
 
@@ -248,7 +249,7 @@ def _compile_java(home, destination, sources, classpath, resources, timeout, *, 
     listing = destination / "sources.txt"
     listing.write_text("\n".join(f'"{f}"' for f in files), encoding="utf-8")
     path = os.pathsep.join([str(classes.resolve()), *(str(Path(c).resolve()) for c in classpath)])
-    done = subprocess.run([str(home / "bin" / "javac"), "-nowarn", "-proc:none", "-encoding", "UTF-8",
+    done = subprocess.run([str(home / "bin" / "javac"), *JAVAC_JVM_FLAGS, "-nowarn", "-proc:none", "-encoding", "UTF-8",
                            "-cp", path, "-d", str(classes), f"@{listing}"],
                           capture_output=True, text=True, timeout=timeout)
     if done.returncode:

@@ -149,10 +149,10 @@ def _const_str_list(node: ast.AST | None) -> list[str]:
     return out
 
 
-def _collect_importlib_aliases(tree: ast.AST) -> tuple[set[str], set[str]]:
+def _collect_importlib_aliases(nodes: list[ast.AST]) -> tuple[set[str], set[str]]:
     importlib_names: set[str] = {"importlib"}
     import_module_names: set[str] = set()
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name == "importlib":
@@ -190,9 +190,9 @@ def scan_source(
     allowlist: dict[str, tuple[frozenset[str], str]] = ALLOWLIST,
 ) -> list[Violation]:
     """Scan a single Python source string for forbidden imports."""
-    tree = ast.parse(source, filename=relpath)
+    nodes = [node for node in ast.walk(ast.parse(source, filename=relpath)) if isinstance(node, (ast.Import, ast.ImportFrom, ast.Call))]
     allowed_rules = allowlist.get(relpath, (frozenset(), ""))[0]
-    importlib_names, import_module_names = _collect_importlib_aliases(tree)
+    importlib_names, import_module_names = _collect_importlib_aliases(nodes)
     violations: list[Violation] = []
 
     def record(lineno: int, mod: str, statement: str) -> None:
@@ -201,7 +201,7 @@ def scan_source(
             return
         violations.append(Violation(file=relpath, line=lineno, module=mod, rule=rule, statement=statement))
 
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 record(node.lineno, alias.name, f"import {alias.name}")

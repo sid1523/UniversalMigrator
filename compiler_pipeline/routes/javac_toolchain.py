@@ -88,6 +88,7 @@ JAVAC_EXPORTS: tuple[str, ...] = tuple(
     for flag in ("--add-exports", f"jdk.compiler/com.sun.tools.javac.{name}=ALL-UNNAMED")
 )
 DEFAULT_JVM_FLAGS: tuple[str, ...] = ("-Xss16m", "-Xshare:auto", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1")
+JAVAC_JVM_FLAGS: tuple[str, ...] = ("-J-XX:+UseSerialGC", "-J-XX:TieredStopAtLevel=1")   # javac ends before heavier settings pay off
 
 
 def route_cache_root(name: str = "routes") -> Path:
@@ -291,6 +292,7 @@ def run_java(
 
 __all__ = [
     "DEFAULT_JVM_FLAGS",
+    "JAVAC_JVM_FLAGS",
     "JAVAC_EXPORTS",
     "JavaWorkerError",
     "JavaWorkerTimeoutError",

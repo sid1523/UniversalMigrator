@@ -30,6 +30,7 @@ from compiler_pipeline.routes.conformance import (
     probe_matrix_summary,
 )
 from compiler_pipeline.routes.engine_route import build_target, observe
+from pools import pool_size
 from repository_engine.trusted_tools import run as run_tool
 
 PROBES = load_probe_cases()
@@ -270,7 +271,7 @@ def test_probe_zero_silent_mismatch(case: Path):
         return target, verdict, None
 
     failures: list[str] = []
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=pool_size(4)) as pool:
         for target, verdict, err in pool.map(check_one, targets):
             _TELEMETRY.append({"case": case.stem, "source": source_lang, "target": target, "verdict": verdict})
             if err is not None:

@@ -5,6 +5,7 @@ import pytest
 
 from compiler_pipeline import oracle
 from universal_migrator.uir.pipeline import migrate_source
+from pools import pool_size
 
 START = 'def main() -> None:\n    a: list[int] = [5, 3, 9, 3]\n    b: list[str] = ["x", "y", "z"]\n    s: str = "a,b,,c"\n    i: int = 2\n'
 MAP = '    d: dict[str, int] = {"k": 1, "j": 2}\n'
@@ -58,7 +59,7 @@ def everywhere(source: str, targets=tuple(t for t in oracle.ALL_LANGS if t != "p
         code = migrate_source(source, "python", target, use_cache=False)
         return oracle.observe_program(code, target)[:2] if ready[target] else expected
 
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(pool_size(4)) as pool:
         assert dict(zip(targets, pool.map(one, targets))) == dict.fromkeys(targets, expected)
 
 

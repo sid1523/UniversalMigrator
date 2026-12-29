@@ -9,10 +9,11 @@ from compiler_pipeline.native_tools import msvc_rust_env, rust_linker_available
 from universal_migrator.bridges.dotnet import PROJECT_FILE, PROJECT_TEXT
 from migrator import translate_legacy as translate, LANGS, Unsupported
 from universal_migrator.io import json_bytes, write_new_file
+from pools import pool_size
 
 _EXEC_CACHE: dict[tuple[str, str], str] = {}
 _EXEC_CACHE_LOCK = threading.Lock()
-_DEFAULT_WORKERS = min(4, max(2, (os.cpu_count() or 4)))
+_DEFAULT_WORKERS = pool_size(4)
 
 NATIVE_ABI = ('ILP32' if sizeof(c_void_p) == 4 else
               'LP64' if sizeof(c_long) == 8 else 'LLP64')
@@ -128,7 +129,7 @@ def execute(lang, text):
         if lang == 'python':
             command = [sys.executable, name]
         elif lang == 'java':
-            build(['javac', '-J-Xmx128m', '-encoding', 'UTF-8', name])
+            build(['javac', '-J-Xmx128m', '-J-XX:+UseSerialGC', '-J-XX:TieredStopAtLevel=1', '-encoding', 'UTF-8', name])
             command = [jdk_launcher() or 'java', '-Xmx64m', '-XX:TieredStopAtLevel=1', '-Dfile.encoding=UTF-8', '-cp', td, 'Main']
         elif lang == 'csharp':
             if csharp_sdk_available():

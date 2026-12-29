@@ -1,7 +1,6 @@
 """Differential checks for the default six-language conversion routes."""
 
 from concurrent.futures import ThreadPoolExecutor
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,6 +10,7 @@ import unittest
 from universal_migrator.errors import Unsupported
 from migrator import LANGS, translate_legacy as translate
 from test_migrator import available, execute
+from pools import pool_size
 
 
 SOURCES = {
@@ -66,7 +66,7 @@ Console.WriteLine(total * 2);
 class ConversionMatrixTests(unittest.TestCase):
     def test_default_translation_for_every_language_pair(self):
         expected = 'sum\n42\n'
-        with ThreadPoolExecutor(max_workers=min(12, max(4, os.cpu_count() or 4))) as pool:
+        with ThreadPoolExecutor(max_workers=pool_size(12)) as pool:
             originals = {lang: pool.submit(execute, lang, src) for lang, src in SOURCES.items() if available(lang)}
             generated = {}
             for source_lang, source in SOURCES.items():
@@ -125,7 +125,7 @@ print(f"{len(value)} {True if zero == 0 else 1 // zero == 0}")
         System.out.println(negativeInfinity < 0.0 && notANumber != notANumber);
     }
 }'''
-        with ThreadPoolExecutor(max_workers=min(12, max(4, os.cpu_count() or 4))) as pool:
+        with ThreadPoolExecutor(max_workers=pool_size(12)) as pool:
             outputs = {target: pool.submit(execute, target, translate(source, 'java', target))
                        for target in LANGS if available(target)}
             for target, output in outputs.items():

@@ -1,6 +1,7 @@
 """Tests for CI determinism gate (1.7), java-csharp determinism (1.8), and no-AI/no-network guard (1.9)."""
 from __future__ import annotations
 
+import json
 import importlib.util
 from pathlib import Path
 import sys
@@ -30,11 +31,12 @@ determinism_check = _load_ci_module("ci_determinism_check", "determinism_check.p
 # ---------------------------------------------------------------------------
 
 
-def test_no_ai_guard_passes_on_repo() -> None:
-    files_scanned, violations = no_ai_guard.scan_repo(REPO_ROOT)
-    assert files_scanned > 100
-    assert violations == []
-    assert no_ai_guard.main(["--root", str(REPO_ROOT)]) == 0
+def test_no_ai_guard_passes_on_repo(tmp_path) -> None:
+    report = tmp_path / "guard.json"
+    assert no_ai_guard.main(["--root", str(REPO_ROOT), "--json-out", str(report)]) == 0
+    result = json.loads(report.read_text(encoding="utf-8"))
+    assert result["files_scanned"] > 100
+    assert result["violations"] == []
 
 
 @pytest.mark.parametrize(

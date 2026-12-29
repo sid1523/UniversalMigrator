@@ -15,6 +15,7 @@ from migrator import LANGS, main, translate_legacy
 from repository_engine.engine import analyze, plan
 from test_migrator import available, execute
 from universal_migrator.legacy.workspace import migrate_workspace_data
+from pools import pool_size
 
 
 class IntegratedProjectTests(unittest.TestCase):
@@ -115,7 +116,7 @@ class IntegratedProjectTests(unittest.TestCase):
         with self.assertRaises(Unsupported):
             emit('def f(sum: int) -> int:\n    return sum([1])\nprint(f(2))\n')
         sources = ['print(sum([1, 2]))\n', 'print(max([-2, -4]))\n'] * 4
-        with ThreadPoolExecutor(4) as pool:
+        with ThreadPoolExecutor(pool_size(4)) as pool:
             actual = list(pool.map(emit, sources))
         self.assertEqual(actual, [emit(source) for source in sources])
 

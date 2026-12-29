@@ -11,6 +11,7 @@ import pytest
 
 from compiler_pipeline import oracle
 from universal_migrator.uir.pipeline import migrate_source
+from pools import pool_size
 
 HERE = Path(__file__).resolve().parents[1]
 DATA = HERE / "validation" / "route-programs.json"
@@ -46,7 +47,7 @@ def test_prints_the_same(name):
         pytest.skip(f"cannot run {lang} here")
     want = oracle.observe_program(source, lang)
     targets = [t for t in CASES["matches"][name] if ready[t]]
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(pool_size(4)) as pool:
         got = list(pool.map(lambda t: compare(lang, source, t, want), targets))
     assert dict(zip(targets, got)) == dict.fromkeys(targets, "match")
 
@@ -55,7 +56,7 @@ def measure() -> None:
     chosen = PROGRAMS if "--unseen" in sys.argv else ALL
     want = {name: oracle.observe_program(source, lang) for name, (lang, source) in chosen.items()}
     jobs = [(name, t) for name, (lang, _) in chosen.items() for t in oracle.ALL_LANGS if t != lang]
-    with ThreadPoolExecutor(5) as pool:
+    with ThreadPoolExecutor(pool_size(5)) as pool:
         found = list(pool.map(lambda j: compare(*ALL[j[0]], j[1], want[j[0]]), jobs))
     for group, names in (("unseen", PROGRAMS), ("small", CASES["small"])):
         if not names.keys() <= chosen.keys():

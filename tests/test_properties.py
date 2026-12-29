@@ -8,6 +8,7 @@ import unittest
 from universal_migrator.legacy.optimizer import fold,fold_typed
 from migrator import LANGS
 from test_scalar import fixture
+from pools import pool_size
 TEST_LANGS=tuple(lang for lang in LANGS if lang!='csharp')
 BASE=Path(__file__).resolve().parents[1]
 LO,HI=-(1<<63),(1<<63)-1
@@ -92,7 +93,7 @@ def main(argv=None):
             for seed in ('1','8191'):
                 dst=local/('out'+seed);subprocess.run([sys.executable,str(BASE/'migrator.py'),str(src),str(dst),'--legacy-portable', '--from',s,'--to',t,'--rich'],env={**os.environ,'PYTHONHASHSEED':seed},check=True,capture_output=True,timeout=20);hashes.append(hashlib.sha256(dst.read_bytes()).hexdigest());dst.unlink()
             return {'source':s,'target':t,'status':'pass' if hashes[0]==hashes[1] else 'fail','hashes':hashes}
-        with ThreadPoolExecutor(max_workers=8) as pool:repro=list(pool.map(check,itertools.product(TEST_LANGS,TEST_LANGS)))
+        with ThreadPoolExecutor(max_workers=pool_size(8)) as pool:repro=list(pool.map(check,itertools.product(TEST_LANGS,TEST_LANGS)))
     report={'domain':list(DOMAIN),'expressions':count,'optimizer_checks':count*2,'optimizer_failures':bad,'process_reproducibility':repro}
     save_test_report(report_destination, report);print('bounded checks:',count*2,'failures:',len(bad));print('process reproducibility:',sum(x['status']=='pass' for x in repro),'/',len(repro));return int(bool(bad or any(x['status']=='fail' for x in repro)))
 

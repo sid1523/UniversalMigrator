@@ -5,6 +5,7 @@ import pytest
 
 from compiler_pipeline import oracle
 from universal_migrator.uir.pipeline import migrate_source
+from pools import pool_size
 
 COPYING = ("c", "cpp", "rust")
 A = " static class A { long n; A(long n) { this.n = n; } void up() { n += 1; } }"
@@ -47,7 +48,7 @@ def test_a_change_is_seen_by_every_name(name):
         pytest.skip("cannot run java here")
     expected = oracle.observe_program(SAME[name], "java")[:2]
     targets = [t for t in (*COPYING, "python") if ready[t]]
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(pool_size(4)) as pool:
         got = list(pool.map(lambda t: oracle.observe_program(migrate_source(SAME[name], "java", t, use_cache=False), t)[:2], targets))
     assert got == [expected] * len(targets)
 
