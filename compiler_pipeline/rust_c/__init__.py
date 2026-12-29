@@ -151,6 +151,7 @@ def migrate(
     build: bool = True,
     compare: bool = False,
     trusted: bool = False,
+    elide_proved_checks: bool = False,
 ) -> dict[str, object]:
     """Translate Rust 2021 source file(s) to standalone C11 or C++17."""
     if target not in ("c", "cpp"):
@@ -201,7 +202,8 @@ def migrate(
         raise RouteError("rustc rejected source", [rs_err])
 
     if target == "c":
-        hdr, src = CEmitter(prog).emit()
+        emitter = CEmitter(prog, elide_proved_checks=elide_proved_checks)
+        hdr, src = emitter.emit()
         cmake_target = "add_library(migrated STATIC src/migrated.c)" if is_lib else "add_executable(migrated src/migrated.c)"
         outputs: dict[str, str | bytes] = {
             "include/migrated.h": hdr,
@@ -210,7 +212,8 @@ def migrate(
             "CMakeLists.txt": _CMAKE_C.format(target_line=cmake_target),
         }
     else:
-        hdr, src = CppEmitter(prog).emit()
+        emitter = CppEmitter(prog, elide_proved_checks=elide_proved_checks)
+        hdr, src = emitter.emit()
         cmake_target = "add_library(migrated STATIC src/migrated.cpp)" if is_lib else "add_executable(migrated src/migrated.cpp)"
         outputs = {
             "include/migrated.hpp": hdr,
@@ -251,6 +254,7 @@ def migrate(
             "functions": len([k for k in prog.functions if "::" not in k]),
             "methods": len(prog.methods),
             "traps": len(prog.traps),
+            "elided_overflow_checks": emitter.elided_overflow_checks,
         },
         comparison=comparison,
     )

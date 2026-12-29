@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import ast
 from collections.abc import Callable, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 import json
 import os
@@ -41,6 +42,7 @@ from compiler_pipeline.routes.contract import (
 from compiler_pipeline.routes.javac_toolchain import find_jdk17, java_binary, javac_binary
 from compiler_pipeline.routes.node_toolchain import find_node, find_typescript
 from compiler_pipeline.routes.roslyn_toolchain import find_csc
+from compiler_pipeline.routes.stdlib_bridge import AdapterRuleSet, AdapterValidationError
 from repository_engine.trusted_tools import run
 from universal_migrator.uir.check import check_target
 from universal_migrator.uir.pipeline import OUT_FILE_BY_LANG, migrate_files, migrate_source
@@ -91,6 +93,24 @@ _TSCONFIG = json.dumps(
 Check = Callable[[list[Path]], tuple[bool, str]]
 SourceRunner = Callable[[list[Path], Path], list[str]]
 
+_ACTIVE_ADAPTERS: ContextVar[AdapterRuleSet | None] = ContextVar("umig_engine_route_adapters", default=None)
+
+
+def current_adapters() -> AdapterRuleSet | None:
+    """Return the active user ``AdapterRuleSet`` during an ``engine_route.migrate`` call, if any."""
+    return _ACTIVE_ADAPTERS.get()
+
+
+def _resolve_adapters(adapters: AdapterRuleSet | Path | str | None) -> AdapterRuleSet | None:
+    if adapters is None:
+        return None
+    if isinstance(adapters, AdapterRuleSet):
+        return adapters
+    try:
+        return AdapterRuleSet.from_file(adapters)
+    except (AdapterValidationError, OSError) as exc:
+        raise RouteError(f"invalid adapter rules file: {exc}") from exc
+
 
 @dataclass(frozen=True)
 class EngineRoute:
@@ -110,6 +130,8 @@ class EngineRoute:
     """``(sources, target, library, exports) -> target code``; replaces the default lowering."""
     compare_stderr: bool = False
     """Error text normally belongs to each language; Python programs compare it as well."""
+    apply_adapters: Callable[[str, str, AdapterRuleSet], str] | None = None
+    """Optional ``(code, target, adapter_set) -> code`` hook invoked after lowering when ``--adapters`` is supplied."""
 
 
 def package_outputs(code: str, target: str, *, library: bool) -> tuple[str, dict[str, str]]:
@@ -361,6 +383,7 @@ def migrate(
     trusted: bool = False,
     library: bool = False,
     exports: Sequence[str] = (),
+    adapters: AdapterRuleSet | Path | str | None = None,
 ) -> dict[str, object]:
     """Translate ``sources`` (entry file first) and publish the result with its report."""
     files = [Path(sources).resolve()] if isinstance(sources, (str, Path)) else [Path(s).resolve() for s in sources]
@@ -374,20 +397,35 @@ def migrate(
     if compare and library:
         raise RouteError("--compare needs a program, not a library")
 
+    adapter_set = _resolve_adapters(adapters)
+    adapter_extra = {"adapters": adapter_set.metadata(route.source, target)} if adapter_set is not None else None
+
     def report(status: str, **fields) -> dict[str, object]:
-        return build_report(route.schema, status=status, source_language=route.source, target_language=target,
-                            frontend=route.frontend, **fields)
+        return build_report(
+            route.schema,
+            status=status,
+            source_language=route.source,
+            target_language=target,
+            frontend=route.frontend,
+            extra=adapter_extra,
+            **fields,
+        )
 
     accepted, message = route.check(files)
     if not accepted:
         publish_outputs(Path(destination), {}, report("source_error", errors=[message]))
         raise RouteError(f"{route.label} compiler rejected source", [message])
+    token = _ACTIVE_ADAPTERS.set(adapter_set)
     try:
         code = (route.lower(files, target, library, list(exports)) if route.lower
                 else lower_with_engine(route, files, target, library, list(exports)))
+        if adapter_set is not None and route.apply_adapters is not None:
+            code = route.apply_adapters(code, target, adapter_set)
     except (ValueError, SyntaxError, RuntimeError) as exc:
         publish_outputs(Path(destination), {}, report("rejected", errors=[str(exc)]))
         raise RouteError(str(exc)) from exc
+    finally:
+        _ACTIVE_ADAPTERS.reset(token)
 
     main_rel, outputs = package_outputs(code, target, library=library)
     status, comparison = "generated", None
@@ -434,6 +472,7 @@ def run_cli(
     parser.add_argument("--trusted", action="store_true", help="Authorize executing compiled binaries")
     parser.add_argument("--library", action="store_true", help="Emit library target without main()")
     parser.add_argument("--export", action="append", default=[], help="Exported symbol(s) in library mode")
+    parser.add_argument("--adapters", type=Path, default=None, help="JSON adapter rules file overriding stdlib mappings")
     if generate:
         parser.add_argument("--random", metavar="FIRST:LAST", help="Run seeded random differential suite")
     args = parser.parse_args(argv)
@@ -452,7 +491,8 @@ def run_cli(
                 source = Path(tmp) / f"rand_{seed}{suffix}"
                 source.write_text(generate(seed), encoding="utf-8")
                 try:
-                    migrate(route, [source], Path(tmp) / "out", target=target, compare=True, trusted=True)
+                    migrate(route, [source], Path(tmp) / "out", target=target, compare=True, trusted=True,
+                            adapters=args.adapters)
                 except RouteError as exc:
                     print(f"seed {seed} FAILED: {exc}", file=sys.stderr)
                     return 1
@@ -462,7 +502,7 @@ def run_cli(
         parser.error("sources and --out are required" + (" unless --random is used" if generate else ""))
     try:
         result = migrate(route, args.sources, args.out, target=target, build=not args.no_build, compare=args.compare,
-                         trusted=args.trusted, library=args.library, exports=args.export)
+                         trusted=args.trusted, library=args.library, exports=args.export, adapters=args.adapters)
     except RouteError as exc:
         print(str(exc), file=sys.stderr)
         return 1

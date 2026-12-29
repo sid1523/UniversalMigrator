@@ -13,6 +13,7 @@ from .emit_common import (
     _parse_fmt_spec,
     _unwrap_pat_ident,
 )
+from .interval_opt import analyze_rust_intervals
 from .parser import Block, EnumDef, Expr, FnDef, Param, Pattern, StructDef
 from .types import (
     TY_BOOL,
@@ -64,12 +65,16 @@ class CEmitter(Emitter):
     MATH_PREFIX = ""
     BOOL_NOT_SIGNBIT = True
 
-    def __init__(self, prog: Program):
+    def __init__(self, prog: Program, *, elide_proved_checks: bool = False):
         super().__init__(prog)
         self._cur_self_is_ptr = False
         self._mut_ref_params: set[str] = set()
         self._extra_vecs: dict[str, str] = {}
         self._extra_results: dict[str, str] = {}
+        self.elide_proved_checks = elide_proved_checks
+        self.elided_overflow_checks = 0
+        self._proved_non_overflow: dict[str, set[int]] = analyze_rust_intervals(prog) if elide_proved_checks else {}
+        self._cur_fn_key: str = ""
 
     # ---- Target hooks ----
     def _on_enter_fn(self, *, is_method: bool, fn: FnDef) -> None:
@@ -79,6 +84,35 @@ class CEmitter(Emitter):
             for p in fn.params
             if not p.is_self and p.pattern.name and _is_mut_ref_param(p)
         }
+        self._cur_fn_key = f"{self._cur_self_ty}::{fn.name}" if (is_method and self._cur_self_ty) else fn.name
+
+    def _is_proved_non_overflow(self, e: Expr) -> bool:
+        return self.elide_proved_checks and id(e) in self._proved_non_overflow.get(self._cur_fn_key, ())
+
+    def _emit_binop_maybe_elided(self, e: Expr, expected: Ty | None, pre: list[str]) -> str:
+        d = e.data
+        op = d["op"]
+        if op in ("+", "-", "*") and self._is_proved_non_overflow(e):
+            eff = self._resolve_int_eff(d["lhs"], d["rhs"], expected)
+            if eff.is_int():
+                ls = self._emit_expr(d["lhs"], eff, pre)
+                rs = self._emit_expr(d["rhs"], eff, pre)
+                self.elided_overflow_checks += 1
+                return self._cast_val(self._target_ty(eff), f"(({ls}) {op} ({rs}))")
+        return self._emit_binop_expr(d, expected, pre)
+
+    def _emit_assign_maybe_elided(self, e: Expr, pre: list[str]) -> str:
+        d = e.data
+        op = d["op"]
+        if op in ("+=", "-=", "*=") and d["lhs"].kind != "index" and self._is_proved_non_overflow(e):
+            lt = self._infer(d["lhs"])
+            if lt.is_int():
+                base_op = op[:-1]
+                ls = self._emit_expr(d["lhs"], None, pre)
+                rs = self._emit_expr(d["rhs"], lt, pre)
+                self.elided_overflow_checks += 1
+                return f"({ls} = {self._cast_val(self._target_ty(lt), f'(({ls}) {base_op} ({rs}))')})"
+        return self._emit_assign_expr(d, pre)
 
     def _param_decl(self, p: Param, name: str, pty: Ty) -> str:
         base = self._target_ty(pty)
@@ -798,9 +832,9 @@ class CEmitter(Emitter):
         if k == "unop":
             return self._emit_unop_expr(d, expected, pre)
         if k == "binop":
-            return self._emit_binop_expr(d, expected, pre)
+            return self._emit_binop_maybe_elided(e, expected, pre)
         if k == "assign":
-            return self._emit_assign_expr(d, pre)
+            return self._emit_assign_maybe_elided(e, pre)
         if k == "field":
             obj_e = d["obj"]
             sep = "->" if (obj_e.kind == "path" and obj_e.data["name"] == "self" and self._cur_self_is_ptr) else "."

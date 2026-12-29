@@ -90,7 +90,21 @@ def _compare(root, files, drivers, binary, flags=()):
             "stdout_sha256": hashlib.sha256(stdout).hexdigest(), "stderr_sha256": hashlib.sha256(stderr).hexdigest()}
 
 
-def migrate(sources, destination, *, tests=(), compare=False, trusted=False, build=True, c_abi=False, frontend="auto", compile_commands=None, memory="typed"):
+def migrate(
+    sources,
+    destination,
+    *,
+    tests=(),
+    compare=False,
+    trusted=False,
+    build=True,
+    c_abi=False,
+    frontend="auto",
+    compile_commands=None,
+    memory="typed",
+    verify_abi_layout=False,
+    analysis=False,
+):
     """Publish a fresh crate only after the requested compilation and comparison gates."""
     if isinstance(sources, (str, Path)):
         sources = [sources]
@@ -99,7 +113,7 @@ def migrate(sources, destination, *, tests=(), compare=False, trusted=False, bui
     if compare and not build:
         raise CRustError("comparison requires a build")
     execute = compare or (tests and build)
-    if execute and not trusted:
+    if (execute or verify_abi_layout) and not trusted:
         raise CRustError("running C and Rust requires --trusted for trusted inputs")
     destination = check_path(Path(destination))
     if destination.exists():
@@ -118,6 +132,9 @@ def migrate(sources, destination, *, tests=(), compare=False, trusted=False, bui
         report["status"] = "generated"
         for info in report["functions"].values():
             info["verification"] = "unverified"
+        if analysis:
+            from .analysis_bridge import analyze_c_sources
+            report["static_analysis"] = analyze_c_sources(files, frontend=frontend, trusted=trusted)
         if build:
             with TemporaryDirectory(prefix="umig-c-rust-") as directory:
                 root = Path(directory)
@@ -137,6 +154,21 @@ def migrate(sources, destination, *, tests=(), compare=False, trusted=False, bui
                     report["status"] = "tested-only"
                     for info in report["functions"].values():
                         info["verification"] = "tested-only"
+        if verify_abi_layout:
+            from .abi_layout import verify_c_rust_abi_layout
+            if c_abi and "include/migrated.h" in outputs and "ffi/src/lib.rs" in outputs:
+                report["abi_layout"] = verify_c_rust_abi_layout(
+                    c_header=outputs["include/migrated.h"],
+                    rust_ffi=outputs["ffi/src/lib.rs"],
+                    trusted=trusted,
+                    fail_on_mismatch=True,
+                )
+            else:
+                report["abi_layout"] = verify_c_rust_abi_layout(
+                    c_sources=files,
+                    trusted=trusted,
+                    fail_on_mismatch=True,
+                )
         artifacts = {name: text.encode() for name, text in outputs.items()}
         report["files"] = {name: hashlib.sha256(data).hexdigest() for name, data in artifacts.items()}
         artifacts["report.json"] = json_bytes(report)
@@ -144,4 +176,6 @@ def migrate(sources, destination, *, tests=(), compare=False, trusted=False, bui
         write_new_directory(destination, artifacts)
         return report
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
+        if isinstance(exc, CRustError):
+            raise
         raise CRustError(str(exc)) from exc
