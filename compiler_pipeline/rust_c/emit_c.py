@@ -774,6 +774,59 @@ class CEmitter(Emitter):
                 out.append(f"{indent}for (int64_t {vn} = {lo}; {vn} {op} {end_t}; ++{vn}) {{")
                 self._emit_block(d["body"], out, indent + "    ", False)
                 out.append(f"{indent}}} }}")
+            elif (
+                it.kind == "method"
+                and it.data["name"] == "step_by"
+                and it.data["obj"].kind == "range"
+                and len(it.data["args"]) == 1
+            ):
+                rng = it.data["obj"]
+                pre = []
+                lo = self._emit_expr(rng.data["start"], TY_I64, pre) if rng.data["start"] else "0"
+                hi = self._emit_expr(rng.data["end"], TY_I64, pre) if rng.data["end"] else "0"
+                step_s = self._emit_expr(it.data["args"][0], TY_USIZE, pre)
+                self._flush_pre(pre, out, indent)
+                inc = bool(rng.data["inclusive"])
+                cmp_op = "<=" if inc else "<"
+                done_op = "<" if inc else "<="
+                raw_name = _unwrap_pat_ident(pat)
+                vn = self._bind(raw_name, TY_I64) if raw_name is not None else self._fresh_tmp("_i")
+                cur_t = self._fresh_tmp("_cur")
+                end_t = self._fresh_tmp("_end")
+                step_t = self._fresh_tmp("_step")
+                done_t = self._fresh_tmp("_done")
+                out.append(f"{indent}{{ int64_t {cur_t} = {lo}; int64_t {end_t} = {hi}; size_t {step_t} = (size_t)({step_s});")
+                out.append(f'{indent}if ({step_t} == 0) umig_trap("step_by(0)");')
+                out.append(
+                    f"{indent}for (bool {done_t} = !({cur_t} {cmp_op} {end_t}); !{done_t}; "
+                    f"{done_t} = (((uint64_t){end_t} - (uint64_t){cur_t}) {done_op} (uint64_t){step_t}), "
+                    f"{cur_t} = {done_t} ? {cur_t} : (int64_t)((uint64_t){cur_t} + (uint64_t){step_t})) {{"
+                )
+                out.append(f"{indent}    int64_t {vn} = {cur_t};")
+                self._emit_block(d["body"], out, indent + "    ", False)
+                out.append(f"{indent}}} }}")
+            elif (
+                it.kind == "method"
+                and it.data["name"] in ("values", "keys")
+                and not it.data["args"]
+                and self._infer(it.data["obj"]).kind == "map"
+            ):
+                map_e = it.data["obj"]
+                map_ty = self._infer(map_e)
+                is_vals = it.data["name"] == "values"
+                et = (map_ty.args[1] if len(map_ty.args) > 1 else TY_I64) if is_vals else (map_ty.args[0] if map_ty.args else TY_STRING)
+                field = "val" if is_vals else "key"
+                pre = []
+                mv = self._emit_expr(map_e, None, pre)
+                self._flush_pre(pre, out, indent)
+                tmp, idx_t = self._fresh_tmp("_map"), self._fresh_tmp("_idx")
+                raw_name = _unwrap_pat_ident(pat)
+                vn = self._bind(raw_name, et) if raw_name is not None else self._fresh_tmp("_el")
+                out.append(f"{indent}{{ {self._c_ty(map_ty)} {tmp} = {mv};")
+                out.append(f"{indent}for (size_t {idx_t} = 0; {idx_t} < {tmp}.len; ++{idx_t}) {{")
+                out.append(f"{indent}    {self._c_ty(et)} {vn} = {tmp}.entries[{idx_t}].{field};")
+                self._emit_block(d["body"], out, indent + "    ", False)
+                out.append(f"{indent}}} }}")
             else:
                 it_ty = self._infer(it)
                 et = it_ty.args[0] if it_ty.args else TY_I64

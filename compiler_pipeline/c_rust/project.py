@@ -635,8 +635,24 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
     for path in files + drivers:
         if active_frontend == "clang":
             from .clang_frontend import parse_c_with_clang
-            read(path)
-            unit = parse_c_with_clang(path, include_dirs=roots, extra_flags=cc_flags.get(path.resolve(), ()))
+            flags = cc_flags.get(path.resolve(), ())
+            inc_dirs = [*roots, *(Path(f[2:]) for f in flags if f.startswith("-I"))]
+            _seen_inc: set[Path] = set()
+            _pending = [path.resolve()]
+            while _pending:
+                _cur = _pending.pop()
+                if _cur in _seen_inc or not _cur.is_file():
+                    continue
+                _seen_inc.add(_cur)
+                _text = read(_cur)
+                for _m in re.finditer(r'^\s*#\s*include\s*"([^"]+)"', _text, re.MULTILINE):
+                    _name = _m.group(1)
+                    for _base in (_cur.parent, *inc_dirs):
+                        _cand = (_base / _name).resolve()
+                        if _cand.is_file():
+                            _pending.append(_cand)
+                            break
+            unit = parse_c_with_clang(path, include_dirs=roots, extra_flags=flags)
         else:
             flags = cc_flags.get(path.resolve(), ())
             defines = dict(f[2:].partition("=")[::2] if "=" in f else (f[2:], "1") for f in flags if f.startswith("-D"))

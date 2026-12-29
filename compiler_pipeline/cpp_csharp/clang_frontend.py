@@ -86,6 +86,16 @@ _STD_FUNC_MAP = {
 }
 
 
+def _split_command(command: str, *, posix: bool | None = None) -> list[str]:
+    if posix is None:
+        posix = os.name != "nt"
+    raw_tokens = shlex.split(command, posix=posix)
+    return [
+        t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in ('"', "'") else t
+        for t in raw_tokens
+    ]
+
+
 def load_compile_commands(path: Path) -> dict[Path, list[str]]:
     """Parse ``compile_commands.json`` and return per-file ``-I`` / ``-D`` / ``-U`` flags."""
     raw = json.loads(Path(path).read_text(encoding="utf-8-sig"))
@@ -103,11 +113,7 @@ def load_compile_commands(path: Path) -> dict[Path, list[str]]:
         if "arguments" in entry and isinstance(entry["arguments"], list):
             tokens = [str(t) for t in entry["arguments"]]
         elif "command" in entry and isinstance(entry["command"], str):
-            raw_tokens = shlex.split(entry["command"], posix=(os.name != "nt"))
-            tokens = [
-                t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in ('"', "'") else t
-                for t in raw_tokens
-            ]
+            tokens = _split_command(entry["command"])
         else:
             continue
         flags: list[str] = []
@@ -138,16 +144,30 @@ def load_compile_commands(path: Path) -> dict[Path, list[str]]:
     return result
 
 
-def _at(node: dict | None, fallback_file: str) -> str:
+def _extract_loc_dict(node: dict | None) -> dict:
     if not node:
-        return f"{fallback_file}:1:1"
+        return {}
     loc = node.get("loc") or {}
     # Prefer expansionLoc for macro-expanded nodes so diagnostics point at the call site.
     exp = loc.get("expansionLoc")
-    if isinstance(exp, dict) and (exp.get("file") or exp.get("line")):
-        loc = exp
-    elif isinstance(loc.get("spellingLoc"), dict) and not loc.get("file"):
-        loc = loc["spellingLoc"]
+    if isinstance(exp, dict) and (exp.get("file") or exp.get("line") is not None or exp.get("col") is not None):
+        return exp
+    if isinstance(loc.get("spellingLoc"), dict) and not loc.get("file") and loc.get("line") is None:
+        return loc["spellingLoc"]
+    if not loc:
+        rng = (node.get("range") or {}).get("begin") or {}
+        exp_r = rng.get("expansionLoc")
+        if isinstance(exp_r, dict) and (exp_r.get("file") or exp_r.get("line") is not None or exp_r.get("col") is not None):
+            return exp_r
+        if isinstance(rng, dict):
+            return rng
+    return loc
+
+
+def _at(node: dict | None, fallback_file: str) -> str:
+    if not node:
+        return f"{fallback_file}:1:1"
+    loc = _extract_loc_dict(node)
     raw_file = loc.get("file") or fallback_file
     name = Path(raw_file).name if raw_file else fallback_file
     line = int(loc.get("line") or 1)
@@ -442,12 +462,60 @@ def _parse_scoped_name(raw: str, at: str) -> list[tuple[str, tuple | None]]:
 class _Converter:
     """Stateful converter from a Clang C++17 JSON AST into ``cpp_csharp.parser`` nodes."""
 
-    def __init__(self, source_file: str):
+    def __init__(
+        self,
+        source_file: str,
+        *,
+        local_dirs: list[Path] | tuple[Path, ...] = (),
+        seen_header_decls: set[tuple] | None = None,
+    ):
         self.fallback = source_file
         self.namespaces: dict[str, list[str]] = {}
         self.decls_by_id: dict[str, dict] = {}
         self.decl_ns: dict[str, list[str]] = {}
         self.using_std = False
+        self._cur_file: str = source_file
+        self._cur_line: int = 1
+        self._cur_col: int = 1
+        self._local_dirs = [Path(d).resolve() for d in local_dirs]
+        self._seen_header_decls = seen_header_decls if seen_header_decls is not None else set()
+
+    def _at(self, node: dict | None, *, update: bool = True) -> str:
+        if not node:
+            name = Path(self._cur_file).name if self._cur_file else Path(self.fallback).name
+            return f"{name}:{self._cur_line}:{self._cur_col}"
+        loc = _extract_loc_dict(node)
+        raw_file = loc.get("file")
+        raw_line = loc.get("line")
+        raw_col = loc.get("col")
+        if raw_file:
+            if update:
+                self._cur_file = str(raw_file)
+            file_val = str(raw_file)
+        else:
+            file_val = self._cur_file
+        if raw_line is not None:
+            line_val = int(raw_line)
+            if update:
+                self._cur_line = line_val
+        else:
+            line_val = self._cur_line
+        if raw_col is not None:
+            col_val = int(raw_col)
+            if update:
+                self._cur_col = col_val
+        else:
+            col_val = self._cur_col
+        name = Path(file_val).name if file_val else Path(self.fallback).name
+        return f"{name}:{line_val}:{col_val}"
+
+    def _is_local_header(self, path: Path) -> bool:
+        if not self._local_dirs:
+            return False
+        posix = path.as_posix()
+        if posix.startswith(("/usr/include/", "/usr/lib/", "/usr/local/include/", "/lib/")):
+            return False
+        return any(path.is_relative_to(d) for d in self._local_dirs)
 
     def _index_decl(self, node: dict, ns: list[str]) -> None:
         nid = node.get("id")
@@ -473,18 +541,39 @@ class _Converter:
         current_file: Path | None = target_resolved
         items: list[N] = []
         for node in ast_json.get("inner") or []:
+            # Update delta-encoded location state even for skipped implicit/system nodes.
+            loc = _extract_loc_dict(node)
+            if loc.get("file"):
+                fp = Path(loc["file"])
+                current_file = fp.resolve() if fp.is_absolute() else (target_resolved.parent / fp).resolve() if target_resolved else fp
+                self._cur_file = str(loc["file"])
+            if loc.get("line") is not None:
+                self._cur_line = int(loc["line"])
+            if loc.get("col") is not None:
+                self._cur_col = int(loc["col"])
             if node.get("isImplicit"):
                 continue
-            loc = node.get("loc") or {}
-            # Check expansionLoc first for macro-generated top-level decls.
-            eff_loc = loc.get("expansionLoc") if isinstance(loc.get("expansionLoc"), dict) else loc
-            if "file" in eff_loc:
-                fp = Path(eff_loc["file"])
-                current_file = fp.resolve() if fp.is_absolute() else (target_resolved.parent / fp).resolve() if target_resolved else fp
-            if target_resolved is not None and current_file is not None and current_file != target_resolved:
+            in_target = target_resolved is None or current_file is None or current_file == target_resolved
+            in_local_hdr = (
+                not in_target
+                and current_file is not None
+                and self._is_local_header(current_file)
+            )
+            if not in_target and not in_local_hdr:
                 continue
-            if "includedFrom" in eff_loc and target_resolved is not None:
+            if not in_local_hdr and "includedFrom" in loc and target_resolved is not None:
                 continue
+            if in_local_hdr:
+                key = (
+                    str(current_file),
+                    self._cur_line,
+                    self._cur_col,
+                    node.get("kind", ""),
+                    node.get("name", ""),
+                )
+                if key in self._seen_header_decls:
+                    continue
+                self._seen_header_decls.add(key)
             items.extend(self.conv_top(node, in_class=None))
         return items
 
@@ -492,7 +581,7 @@ class _Converter:
 
     def conv_top(self, node: dict, *, in_class: str | None) -> list[N]:
         kind = node.get("kind", "")
-        at = _at(node, self.fallback)
+        at = self._at(node)
         inner = node.get("inner") or []
         name = node.get("name")
 
@@ -575,7 +664,7 @@ class _Converter:
             if ch.get("kind") == "EnumConstantDecl":
                 einner = ch.get("inner") or []
                 val_expr = self.conv_expr(einner[0]) if einner else None
-                members.append(N("enumerator", _at(ch, self.fallback), name=ch.get("name"), value=val_expr))
+                members.append(N("enumerator", self._at(ch), name=ch.get("name"), value=val_expr))
         return N("enum", at, name=name, scoped=scoped, base=base, members=members)
 
     def _conv_tparams(self, children: list[dict], at: str) -> list[N]:
@@ -584,21 +673,21 @@ class _Converter:
             ck = ch.get("kind")
             if ck == "TemplateTypeParmDecl":
                 if ch.get("isParameterPack"):
-                    reject(_at(ch, self.fallback), "variadic templates are not supported")
+                    reject(self._at(ch), "variadic templates are not supported")
                 default = None
                 for sub in ch.get("inner") or []:
                     if sub.get("kind") == "TemplateArgument" and "type" in sub:
                         default = _parse_type_str(sub["type"]["qualType"], at)
-                tparams.append(N("tparam", _at(ch, self.fallback), name=ch.get("name"), value=False, default=default))
+                tparams.append(N("tparam", self._at(ch), name=ch.get("name"), value=False, default=default))
             elif ck == "NonTypeTemplateParmDecl":
                 if ch.get("isParameterPack"):
-                    reject(_at(ch, self.fallback), "variadic templates are not supported")
+                    reject(self._at(ch), "variadic templates are not supported")
                 default = None
                 for sub in ch.get("inner") or []:
                     if sub.get("kind") not in ("TemplateArgument",):
                         default = self.conv_expr(sub)
                         break
-                tparams.append(N("tparam", _at(ch, self.fallback), name=ch.get("name"), value=True, default=default))
+                tparams.append(N("tparam", self._at(ch), name=ch.get("name"), value=True, default=default))
         return tparams
 
     def conv_class_template(self, node: dict, at: str) -> list[N]:
@@ -611,7 +700,7 @@ class _Converter:
             reject(at, "unions are not supported")
         if not rec.get("completeDefinition"):
             return []
-        return [self.conv_class(rec, _at(rec, self.fallback), template=tparams)]
+        return [self.conv_class(rec, self._at(rec), template=tparams)]
 
     def conv_class(self, node: dict, at: str, *, template: list[N] | None) -> N:
         name = node.get("name") or ""
@@ -640,7 +729,7 @@ class _Converter:
         )
         if fn is None:
             return []
-        return [self.conv_func(fn, _at(fn, self.fallback), template=tparams, in_class=in_class)]
+        return [self.conv_func(fn, self._at(fn), template=tparams, in_class=in_class)]
 
     def conv_func(self, node: dict, at: str, *, template: list[N] | None, in_class: str | None) -> N:
         kind = node.get("kind")
@@ -666,7 +755,7 @@ class _Converter:
         for ch in inner:
             ck = ch.get("kind")
             if ck == "ParmVarDecl":
-                pat = _at(ch, self.fallback)
+                pat = self._at(ch)
                 pty = _parse_type_str(_qual_type(ch), pat)
                 if pty.name == "carray":
                     pty = Ty("ptr", (pty.args[0],))
@@ -674,22 +763,34 @@ class _Converter:
                 default_expr = self.conv_expr(pinner[0]) if pinner and not pinner[0].get("kind", "").endswith("Attr") else None
                 params.append(N("param", pat, name=ch.get("name"), type=pty, default=default_expr))
             elif ck == "CXXCtorInitializer":
+                cinner = ch.get("inner") or []
+                if len(cinner) == 1 and cinner[0].get("kind") == "CXXDefaultInitExpr" and not (cinner[0].get("inner") or []):
+                    continue
+                if len(cinner) == 1 and cinner[0].get("kind") == "CXXConstructExpr":
+                    sub_args = cinner[0].get("inner") or []
+                    if sub_args and all(a.get("kind") == "CXXDefaultInitExpr" and not (a.get("inner") or []) for a in sub_args):
+                        continue
                 mem_info = ch.get("memberDecl") or ch.get("anyInit") or {}
                 mname = mem_info.get("name") or ch.get("baseInit", {}).get("qualType", "")
                 if "::" in mname:
                     mname = mname.split("::")[-1]
-                cinner = ch.get("inner") or []
                 args: list[N] = []
                 brace = False
                 if len(cinner) == 1 and cinner[0].get("kind") in ("CXXConstructExpr", "InitListExpr"):
                     if cinner[0].get("kind") == "InitListExpr":
                         brace = True
-                        args = [self.conv_expr(a) for a in (cinner[0].get("inner") or [])]
+                        args = [
+                            self.conv_expr(a) for a in (cinner[0].get("inner") or [])
+                            if a.get("kind") not in ("CXXDefaultInitExpr", "ImplicitValueInitExpr") or (a.get("inner") or [])
+                        ]
                     else:
-                        args = [self.conv_expr(a) for a in (cinner[0].get("inner") or [])]
+                        args = [
+                            self.conv_expr(a) for a in (cinner[0].get("inner") or [])
+                            if a.get("kind") != "CXXDefaultArgExpr"
+                        ]
                 else:
                     args = [self.conv_expr(a) for a in cinner]
-                inits.append(N("meminit", _at(ch, self.fallback), name=mname, targs=None, args=args, brace=brace))
+                inits.append(N("meminit", self._at(ch), name=mname, targs=None, args=args, brace=brace))
             elif ck == "CompoundStmt":
                 body = self.conv_stmt(ch)
 
@@ -734,9 +835,9 @@ class _Converter:
 
     def conv_stmt(self, node: dict | None) -> N:
         if node is None:
-            return N("block", f"{self.fallback}:1:1", items=[])
+            return N("block", self._at(None), items=[])
         kind = node.get("kind", "")
-        at = _at(node, self.fallback)
+        at = self._at(node)
         inner = node.get("inner") or []
 
         if kind == "NullStmt":
@@ -748,7 +849,7 @@ class _Converter:
             locals_out: list[N] = []
             for d in inner:
                 if d.get("kind") == "VarDecl":
-                    vars_out.append(self.conv_var(d, _at(d, self.fallback)))
+                    vars_out.append(self.conv_var(d, self._at(d)))
                 else:
                     locals_out.extend(self.conv_top(d, in_class="__local__"))
             if locals_out and not vars_out:
@@ -835,7 +936,7 @@ class _Converter:
                             var_decl = sub
             if var_decl is None or over is None:
                 reject(at, "unsupported range-based for statement")
-            vd = self.conv_var(var_decl, _at(var_decl, self.fallback))
+            vd = self.conv_var(var_decl, self._at(var_decl))
             vd.init = None
             vd.how = "default"
             return N("each", at, var=N("vars", at, vars=[vd]), over=over, body=self.conv_stmt(body_n))
@@ -858,13 +959,13 @@ class _Converter:
                     cinner = ch.get("inner") or []
                     if len(cinner) >= 2 and cinner[0].get("kind") == "VarDecl":
                         vd = cinner[0]
-                        ht = _parse_type_str(_qual_type(vd), _at(vd, self.fallback))
+                        ht = _parse_type_str(_qual_type(vd), self._at(vd))
                         hname = vd.get("name")
                         hbody = self.conv_stmt(cinner[1])
                     else:
                         ht = hname = None
                         hbody = self.conv_stmt(cinner[-1]) if cinner else N("block", at, items=[])
-                    handlers.append(N("handler", _at(ch, self.fallback), type=ht, name=hname, body=hbody))
+                    handlers.append(N("handler", self._at(ch), type=ht, name=hname, body=hbody))
             return N("try", at, body=body, handlers=handlers)
         return N("expr", at, e=self.conv_expr(node))
 
@@ -874,7 +975,7 @@ class _Converter:
 
         def _feed(stmt: dict) -> None:
             sk = stmt.get("kind")
-            sat = _at(stmt, self.fallback)
+            sat = self._at(stmt)
             sinner = stmt.get("inner") or []
             if sk == "CaseStmt":
                 label = self.conv_expr(sinner[0]) if sinner else N("num", sat, text="0")
@@ -908,11 +1009,30 @@ class _Converter:
 
     # -- expressions -----------------------------------------------------------------------------------------------
 
+    def _default_value_expr(self, node: dict, at: str) -> N:
+        qt = _qual_type(node)
+        ty = _parse_type_str(qt, at)
+        if ty.name == "bool":
+            return N("bool", at, value=False)
+        if ty.name == "char":
+            return N("chr", at, value=0)
+        if ty.name == "float":
+            return N("num", at, text="0.0f")
+        if ty.name == "double":
+            return N("num", at, text="0.0")
+        if ty.name in ("schar", "uchar", "short", "ushort", "int", "uint", "long", "ulong", "llong", "ullong"):
+            return N("num", at, text="0")
+        if ty.name in ("ptr", "null"):
+            return N("null", at)
+        if ty.name == "carray":
+            return N("list", at, items=[])
+        return N("make", at, type=ty, brace=True, args=[])
+
     def conv_expr(self, node: dict | None) -> N:
         if node is None:
-            return N("null", f"{self.fallback}:1:1")
+            return N("null", self._at(None))
         kind = node.get("kind", "")
-        at = _at(node, self.fallback)
+        at = self._at(node)
         inner = node.get("inner") or []
 
         # Transparent wrapper expressions inserted by Clang's semantic analysis.
@@ -920,12 +1040,17 @@ class _Converter:
             "ImplicitCastExpr", "ExprWithCleanups", "FullExpr",
             "MaterializeTemporaryExpr", "CXXBindTemporaryExpr", "ConstantExpr",
             "SubstNonTypeTemplateParmExpr", "PackExpansionExpr", "CXXDefaultArgExpr",
+            "CXXDefaultInitExpr",
         ):
             if inner:
                 return self.conv_expr(inner[0])
             if kind == "ConstantExpr" and "value" in node:
                 return N("num", at, text=str(node["value"]))
+            if kind == "CXXDefaultInitExpr":
+                return self._default_value_expr(node, at)
             return N("null", at)
+        if kind == "ImplicitValueInitExpr":
+            return self._default_value_expr(node, at)
         if kind == "ParenExpr":
             return N("paren", at, e=self.conv_expr(inner[0]))
         if kind == "IntegerLiteral":
@@ -1007,7 +1132,11 @@ class _Converter:
             args = [self.conv_expr(a) for a in inner if a.get("kind") != "CXXDefaultArgExpr"]
             return N("make", at, type=ty, brace=bool(node.get("listInitialization")), args=args)
         if kind == "InitListExpr":
-            return N("list", at, items=[self.conv_expr(a) for a in inner])
+            filtered = [
+                a for a in inner
+                if not (a.get("kind") in ("ImplicitValueInitExpr", "CXXDefaultInitExpr") and not (a.get("inner") or []))
+            ]
+            return N("list", at, items=[self.conv_expr(a) for a in filtered])
         if kind == "CXXStdInitializerListExpr":
             return self.conv_expr(inner[0]) if inner else N("list", at, items=[])
         if kind == "CXXNewExpr":
@@ -1115,9 +1244,19 @@ class _Converter:
         )
 
 
-def clang_json_to_ast(ast_json: dict, source_file: str | None = None) -> list[N]:
+def clang_json_to_ast(
+    ast_json: dict,
+    source_file: str | None = None,
+    *,
+    local_dirs: list[Path] | tuple[Path, ...] = (),
+    seen_header_decls: set[tuple] | None = None,
+) -> list[N]:
     """Convert a Clang ``-ast-dump=json`` TranslationUnitDecl into ``cpp_csharp.parser`` nodes."""
-    return _Converter(str(source_file or "<clang>")).convert_tu(ast_json)
+    return _Converter(
+        str(source_file or "<clang>"),
+        local_dirs=local_dirs,
+        seen_header_decls=seen_header_decls,
+    ).convert_tu(ast_json)
 
 
 def find_clangxx() -> str | None:
@@ -1139,6 +1278,8 @@ def parse_cpp_with_clang(
     if not clangxx:
         raise ValueError("clang++ is not installed on PATH")
     cc_flags = load_compile_commands(Path(compile_commands)) if compile_commands is not None else {}
+    local_dirs = sorted({Path(p).resolve().parent for p in paths} | {Path(d).resolve() for d in include_dirs})
+    seen_header_decls: set[tuple] = set()
     items: list[N] = []
     for raw_path in paths:
         src = Path(raw_path).resolve()
@@ -1159,5 +1300,12 @@ def parse_cpp_with_clang(
         if proc.returncode:
             raise ValueError(f"clang++ failed on {src.name}:\n{(proc.stderr or proc.stdout)[-3000:]}")
         data = json.loads(proc.stdout)
-        items.extend(clang_json_to_ast(data, source_file=str(src)))
+        items.extend(
+            clang_json_to_ast(
+                data,
+                source_file=str(src),
+                local_dirs=local_dirs,
+                seen_header_decls=seen_header_decls,
+            )
+        )
     return items

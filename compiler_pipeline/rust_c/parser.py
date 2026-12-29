@@ -494,6 +494,9 @@ class CrateFile:
 # Recursive-Descent Parser
 # ---------------------------------------------------------------------------
 
+_BLOCK_EXPR_KINDS = frozenset({"if", "if_let", "while", "while_let", "for", "loop", "match", "block"})
+
+
 class Parser:
     def __init__(self, tokens: list[Token], filename: str = "<input>"):
         self.tokens = tokens
@@ -1184,12 +1187,19 @@ class Parser:
                     if item is not None:
                         stmts.append(Stmt("item", tok.line, {"item": item}))
                     continue
-            expr = self._parse_expr()
+            if self.peek().kind == "IDENT" and self.peek().text in ("if", "match", "while", "loop", "for"):
+                expr = self._parse_primary()
+            elif self.at("SYM", "{"):
+                expr = self._parse_primary()
+            elif self.at("LIFETIME") and self.at("SYM", ":", offset=1):
+                expr = self._parse_primary()
+            else:
+                expr = self._parse_expr()
             if self.match("SYM", ";"):
                 stmts.append(Stmt("semi", expr.line, {"expr": expr}))
             elif self.at("SYM", "}"):
                 tail = expr
-            elif expr.kind in ("if", "if_let", "while", "while_let", "for", "loop", "match", "block"):
+            elif expr.kind in _BLOCK_EXPR_KINDS:
                 stmts.append(Stmt("expr", expr.line, {"expr": expr}))
             else:
                 stmts.append(Stmt("semi", expr.line, {"expr": expr}))
@@ -1338,6 +1348,7 @@ class Parser:
         return self._parse_postfix()
 
     def _parse_postfix(self) -> Expr:
+        starts_paren = self.at("SYM", "(")
         expr = self._parse_primary()
         while True:
             if self.match("SYM", "?"):
@@ -1359,6 +1370,8 @@ class Parser:
                     else:
                         expr = Expr("field", expr.line, {"obj": expr, "name": name})
             elif self.at("SYM", "("):
+                if not starts_paren and expr.kind in _BLOCK_EXPR_KINDS:
+                    break
                 args = self._parse_call_args()
                 expr = Expr("call", expr.line, {"callee": expr, "args": args})
             elif self.match("SYM", "["):

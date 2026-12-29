@@ -13,10 +13,10 @@
 | **Repository** | [`https://github.com/apache/commons-csv`](https://github.com/apache/commons-csv) |
 | **License** | `Apache-2.0` (permissive) |
 | **Build / Test Framework** | Maven, JUnit 5 (`org.junit.jupiter`) |
-| **Pinned release tag** | `<PIN_AT_FETCH_TIME>` (latest stable `rel/commons-csv-*` tag at approval time) |
-| **Pinned commit SHA** | `<PIN_AT_FETCH_TIME>` (40-hex SHA; immutable once recorded) |
-| **Source archive SHA-256** | `<PIN_AT_FETCH_TIME>` (verified before extraction) |
-| **Cached locally?** | **No** — absent from `build/upstream/` and absent from [four-medium.json](file:///c:/Siddarth/Universal%20Migrator/benchmarks/real_codebases/four-medium.json) |
+| **Pinned release tag** | `rel/commons-csv-1.14.1` |
+| **Pinned commit SHA** | `e14ef86d34211f9d1b9b6040c5f6dbafc93ba907` |
+| **Source archive SHA-256** | `96315e4b1117c037ce4d93c862708a522d685ae4d5c73ceb52106493a8e2f763` (`37,097,190` bytes, fetched 2026-12-29) |
+| **Cached locally?** | Fetched 2026-12-29 (not yet run before cold scoring below) |
 
 ### Verification of Non-Overlap
 

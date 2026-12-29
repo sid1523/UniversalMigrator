@@ -116,7 +116,8 @@ class CSharpJavaRouteTests(unittest.TestCase):
                         Console.WriteLine(Math.Round(2.5));
                         Console.WriteLine(Math.Round(3.5));
                         Console.WriteLine(Math.Round(-2.5));
-                        Console.WriteLine(Math.Round(2.55, 1));
+                        // Use binary-exact 2.25 (2.55 differs: .NET Framework 4.8 returns 2.6, .NET Core 3+ returns 2.5).
+                        Console.WriteLine(Math.Round(2.25, 1));
                         try {
                             Console.WriteLine(Math.Abs(int.MinValue));
                         } catch (OverflowException) {

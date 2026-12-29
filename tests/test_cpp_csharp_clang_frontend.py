@@ -145,6 +145,192 @@ class CppClangFrontendTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             clang_json_to_ast({"kind": "NotATU"})
 
+    def test_default_init_implicit_value_init_and_delta_locations(self):
+        # Line 1: #include <bits/stdc++.h>; line 2: invalid goto / reinterpret_cast
+        ast_delta = {
+            "kind": "TranslationUnitDecl",
+            "inner": [
+                {
+                    "kind": "FunctionDecl",
+                    "name": "sys_fn",
+                    "isImplicit": True,
+                    "loc": {"file": "/usr/include/stdio.h", "line": 42, "col": 1},
+                    "type": {"qualType": "int ()"},
+                },
+                {
+                    "kind": "FunctionDecl",
+                    "name": "f",
+                    "loc": {"file": "/tmp/bad.cpp", "line": 2, "col": 1},
+                    "type": {"qualType": "int ()"},
+                    "inner": [{
+                        "kind": "CompoundStmt",
+                        "loc": {"col": 9},
+                        "inner": [{"kind": "GotoStmt", "loc": {"col": 11}}],
+                    }],
+                },
+            ],
+        }
+        with self.assertRaisesRegex(Unsupported, r"bad\.cpp:2:\d+: .*goto"):
+            clang_json_to_ast(ast_delta, source_file="/tmp/bad.cpp")
+
+        # CXXDefaultInitExpr in CXXCtorInitializer and ImplicitValueInitExpr in InitListExpr
+        ast_init = {
+            "kind": "TranslationUnitDecl",
+            "inner": [
+                {
+                    "kind": "CXXRecordDecl",
+                    "tagUsed": "class",
+                    "name": "Account",
+                    "completeDefinition": True,
+                    "loc": {"file": "/tmp/bank.cpp", "line": 3, "col": 1},
+                    "inner": [
+                        {
+                            "kind": "FieldDecl",
+                            "name": "balance_",
+                            "type": {"qualType": "int"},
+                            "inner": [{"kind": "IntegerLiteral", "value": "0", "type": {"qualType": "int"}}],
+                        },
+                        {
+                            "kind": "CXXConstructorDecl",
+                            "name": "Account",
+                            "inner": [
+                                {
+                                    "kind": "CXXCtorInitializer",
+                                    "anyInit": {"name": "balance_"},
+                                    "inner": [{"kind": "CXXDefaultInitExpr", "type": {"qualType": "int"}}],
+                                },
+                                {"kind": "CompoundStmt", "inner": []},
+                            ],
+                        },
+                    ],
+                },
+                {
+                    "kind": "FunctionDecl",
+                    "name": "main",
+                    "type": {"qualType": "int ()"},
+                    "inner": [{
+                        "kind": "CompoundStmt",
+                        "inner": [
+                            {
+                                "kind": "DeclStmt",
+                                "inner": [{
+                                    "kind": "VarDecl",
+                                    "name": "hist",
+                                    "init": "list",
+                                    "type": {"qualType": "std::array<int, 6>"},
+                                    "inner": [{
+                                        "kind": "InitListExpr",
+                                        "inner": [{"kind": "ImplicitValueInitExpr", "type": {"qualType": "int [6]"}}],
+                                    }],
+                                }],
+                            },
+                            {
+                                "kind": "DeclStmt",
+                                "inner": [{
+                                    "kind": "VarDecl",
+                                    "name": "z",
+                                    "type": {"qualType": "int"},
+                                    "inner": [{"kind": "ImplicitValueInitExpr", "type": {"qualType": "int"}}],
+                                }],
+                            },
+                            {
+                                "kind": "ReturnStmt",
+                                "inner": [{"kind": "DeclRefExpr", "referencedDecl": {"name": "z"}}],
+                            },
+                        ],
+                    }],
+                },
+            ],
+        }
+        items = clang_json_to_ast(ast_init, source_file="/tmp/bank.cpp")
+        # Translate through Translator to verify no duplicate/unknown meminit issues
+        cs = Translator(items, library=False).translate()
+        self.assertIn("class Account", cs)
+        self.assertIn("hist", cs)
+
+    def test_local_header_class_visible_and_deduplicated_across_tus(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hdr = root / "shape.hpp"
+            shape_cpp = root / "shape.cpp"
+            main_cpp = root / "main.cpp"
+            shape_class = {
+                "kind": "CXXRecordDecl",
+                "id": "0xS1",
+                "tagUsed": "class",
+                "name": "Shape",
+                "completeDefinition": True,
+                "loc": {"file": str(hdr), "line": 2, "col": 7},
+                "inner": [
+                    {"kind": "FieldDecl", "name": "n_", "type": {"qualType": "int"}},
+                    {
+                        "kind": "CXXConstructorDecl",
+                        "name": "Shape",
+                        "id": "0xC1",
+                        "inner": [{"kind": "ParmVarDecl", "name": "n", "type": {"qualType": "int"}}],
+                    },
+                    {
+                        "kind": "CXXMethodDecl",
+                        "name": "val",
+                        "id": "0xM1",
+                        "type": {"qualType": "int () const"},
+                    },
+                ],
+            }
+            tu_shape = {
+                "kind": "TranslationUnitDecl",
+                "inner": [
+                    {"kind": "FunctionDecl", "name": "printf", "loc": {"file": "/usr/include/stdio.h", "line": 1}, "type": {"qualType": "int (const char *)"}},
+                    shape_class,
+                    {
+                        "kind": "CXXConstructorDecl",
+                        "name": "Shape",
+                        "parentDeclContextId": "0xS1",
+                        "loc": {"file": str(shape_cpp), "line": 2, "col": 8},
+                        "inner": [
+                            {"kind": "ParmVarDecl", "name": "n", "type": {"qualType": "int"}},
+                            {"kind": "CXXCtorInitializer", "anyInit": {"name": "n_"}, "inner": [{"kind": "DeclRefExpr", "referencedDecl": {"name": "n"}}]},
+                            {"kind": "CompoundStmt", "inner": []},
+                        ],
+                    },
+                    {
+                        "kind": "CXXMethodDecl",
+                        "name": "val",
+                        "parentDeclContextId": "0xS1",
+                        "type": {"qualType": "int () const"},
+                        "loc": {"file": str(shape_cpp), "line": 3, "col": 12},
+                        "inner": [{
+                            "kind": "CompoundStmt",
+                            "inner": [{"kind": "ReturnStmt", "inner": [{"kind": "MemberExpr", "name": "n_", "isArrow": True, "inner": [{"kind": "CXXThisExpr"}]}]}],
+                        }],
+                    },
+                ],
+            }
+            tu_main = {
+                "kind": "TranslationUnitDecl",
+                "inner": [
+                    shape_class,
+                    {
+                        "kind": "FunctionDecl",
+                        "name": "main",
+                        "type": {"qualType": "int ()"},
+                        "loc": {"file": str(main_cpp), "line": 2, "col": 5},
+                        "inner": [{
+                            "kind": "CompoundStmt",
+                            "inner": [{"kind": "ReturnStmt", "inner": [{"kind": "IntegerLiteral", "value": "0", "type": {"qualType": "int"}}]}],
+                        }],
+                    },
+                ],
+            }
+            seen: set[tuple] = set()
+            items = clang_json_to_ast(tu_main, source_file=str(main_cpp), local_dirs=[root], seen_header_decls=seen)
+            items.extend(clang_json_to_ast(tu_shape, source_file=str(shape_cpp), local_dirs=[root], seen_header_decls=seen))
+            # Class Shape must be emitted exactly once, system printf excluded
+            self.assertEqual(sum(1 for it in items if it.kind == "class" and it.name == "Shape"), 1)
+            self.assertFalse(any(it.kind == "func" and it.name == "printf" for it in items))
+            cs = Translator(items, library=False).translate()
+            self.assertIn("class Shape", cs)
+
     @unittest.skipUnless(CAN_RUN_BOTH, "requires g++ and Roslyn csc")
     def test_namespaces_aliases_overloads_templates_and_macros_match_gxx(self):
         """Convert Clang-style resolved C++17 AST JSON covering nested namespaces,
@@ -507,7 +693,7 @@ int main() {
             self.assertTrue(rep["comparison"]["matched"])
 
     def test_compile_commands_preserves_windows_backslashes_and_strips_quotes(self):
-        from compiler_pipeline.cpp_csharp.clang_frontend import load_compile_commands
+        from compiler_pipeline.cpp_csharp.clang_frontend import _split_command, load_compile_commands
 
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -527,7 +713,24 @@ int main() {
                 }]),
                 encoding="utf-8",
             )
-            with patch("compiler_pipeline.cpp_csharp.clang_frontend.os.name", "nt"):
+            # Test Windows-style backslash preservation directly without breaking pathlib.Path on POSIX.
+            win_cmd = r'clang++ -I"C:\third_party\include" -I "C:\dir with spaces\inc" -DFOO="bar" -c "C:\src\main.cpp"'
+            self.assertEqual(
+                _split_command(win_cmd, posix=False),
+                [
+                    "clang++",
+                    r'-I"C:\third_party\include"',
+                    "-I",
+                    r"C:\dir with spaces\inc",
+                    '-DFOO="bar"',
+                    "-c",
+                    r"C:\src\main.cpp",
+                ],
+            )
+            with patch(
+                "compiler_pipeline.cpp_csharp.clang_frontend._split_command",
+                side_effect=lambda cmd: _split_command(cmd, posix=False),
+            ):
                 mapping = load_compile_commands(cdb)
             flags = mapping[src.resolve()]
             self.assertIn(f"-I{inc_dir.resolve()}", flags)

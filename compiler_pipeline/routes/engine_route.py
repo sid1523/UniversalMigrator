@@ -41,7 +41,13 @@ from compiler_pipeline.routes.contract import (
 )
 from compiler_pipeline.routes.javac_toolchain import find_jdk17, java_binary, javac_binary
 from compiler_pipeline.routes.node_toolchain import find_node, find_typescript
-from compiler_pipeline.routes.roslyn_toolchain import find_csc
+from compiler_pipeline.routes.roslyn_toolchain import (
+    dotnet_reference_dlls,
+    find_dotnet_roslyn,
+    find_framework_csc,
+    run_managed_cmd,
+    write_runtimeconfig,
+)
 from compiler_pipeline.routes.stdlib_bridge import AdapterRuleSet, AdapterValidationError
 from repository_engine.trusted_tools import run
 from universal_migrator.uir.check import check_target
@@ -183,7 +189,7 @@ def _tool(*names: str) -> str:
 
 def _native(files: list[Path], cpp: bool) -> tuple[list[str], list[str]]:
     """Compiler command prefix and translation units (headers are only include directories)."""
-    command = [_tool("g++", "clang++"), "-std=c++17"] if cpp else [_tool("gcc", "clang"), "-std=c11"]
+    command = [_tool("g++", "clang++"), "-std=c++17"] if cpp else [_tool("gcc", "clang"), "-std=c11", "-D_GNU_SOURCE"]
     for parent in dict.fromkeys(f.parent for f in files):
         command.append(f"-I{parent}")
     units = [str(f) for f in files if f.suffix.lower() not in (".h", ".hh", ".hpp", ".hxx")]
@@ -298,12 +304,50 @@ def build_target(work: Path, target: str, main_rel: str, *, library: bool) -> tu
             raise RouteError("javac failed", [(res.stderr or res.stdout).decode(errors="replace")[:4000]])
         return "javac17", None if library else [str(java_binary(jdk)), "-cp", str(work), "Main"]
     if target == "csharp":
-        csc_cmd = find_csc()
+        dn = None if os.environ.get("UMIG_CSC") else find_dotnet_roslyn()
+        if dn is not None:
+            dotnet_exe, roslyn_dir, tfm, ref_dir = dn
+            out_bin = work / "Program.dll"
+            refs = [f"-r:{dll}" for dll in dotnet_reference_dlls(ref_dir)]
+            res = run(
+                [
+                    dotnet_exe,
+                    str(roslyn_dir / "csc.dll"),
+                    "-nologo",
+                    "-langversion:latest",
+                    "-target:library" if library else "-target:exe",
+                    *refs,
+                    f"-out:{out_bin}",
+                    str(src),
+                ],
+                cwd=work,
+                timeout=120,
+            )
+            if res.returncode:
+                raise RouteError("csc failed", [(res.stderr or res.stdout).decode(errors="replace")[:4000]])
+            if not library:
+                write_runtimeconfig(out_bin.with_suffix(".runtimeconfig.json"), tfm)
+            return "csc", None if library else run_managed_cmd(out_bin, dotnet_exe=dotnet_exe)
+        csc_cmd = find_framework_csc()
         if not csc_cmd:
             chk = check_target(src.read_text(encoding="utf-8"), "csharp", library=library)
             return chk["tool"], None
         out_bin = work / ("Program.dll" if library else "Program.exe")
-        res = run([*csc_cmd, "-nologo", "-langversion:latest", "-target:library" if library else "-target:exe", f"-out:{out_bin}", str(src)], cwd=work, timeout=120)
+        res = run(
+            [
+                *csc_cmd,
+                "-nologo",
+                "-noconfig",
+                "-langversion:latest",
+                "-r:System.dll",
+                "-r:System.Core.dll",
+                "-target:library" if library else "-target:exe",
+                f"-out:{out_bin}",
+                str(src),
+            ],
+            cwd=work,
+            timeout=120,
+        )
         if res.returncode:
             raise RouteError("csc failed", [(res.stderr or res.stdout).decode(errors="replace")[:4000]])
         return "csc", None if library else [str(out_bin)]

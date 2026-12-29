@@ -89,6 +89,10 @@ def _lower_units(
         raise ValueError(f"{files[0].name}:1: at least one C implementation file is required")
     inc = list(dict.fromkeys([*(f.parent for f in files), *(Path(d) for d in include_dirs)]))
     defs = dict(defines or {})
+    if long_bytes >= 8:
+        defs.setdefault("LONG_MIN", "(-9223372036854775807L - 1L)")
+        defs.setdefault("LONG_MAX", "9223372036854775807L")
+        defs.setdefault("ULONG_MAX", "18446744073709551615UL")
     read = _reader()
     mods = []
     for unit in units:

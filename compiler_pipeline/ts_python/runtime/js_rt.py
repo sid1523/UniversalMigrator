@@ -300,6 +300,16 @@ def js_fround(x: Any) -> float:
         return math.copysign(math.inf, xf)
 
 
+def js_trunc(x: Any) -> float:
+    # ECMAScript Math.trunc: preserve NaN, +/-Infinity, +/-0, and sign on (-1, 0)
+    xf = js_num(x)
+    if math.isnan(xf) or math.isinf(xf) or xf == 0.0:
+        return xf
+    if -1.0 < xf < 0.0:
+        return -0.0
+    return float(math.trunc(xf))
+
+
 def js_round(x: Any) -> float:
     # ECMAScript Math.round: half toward +infinity
     xf = js_num(x)
@@ -910,7 +920,7 @@ class JSMath:
     E = math.e
     floor = staticmethod(lambda x: float(math.floor(js_num(x))))
     ceil = staticmethod(lambda x: float(math.ceil(js_num(x))))
-    trunc = staticmethod(lambda x: float(math.trunc(js_num(x))))
+    trunc = staticmethod(js_trunc)
     round = staticmethod(js_round)
     fround = staticmethod(js_fround)
     abs = staticmethod(lambda x: abs(js_num(x)))

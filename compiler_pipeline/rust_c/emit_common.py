@@ -478,7 +478,13 @@ class Emitter:
         if k == "block":
             return self._infer(d["block"].tail) if d["block"].tail else TY_UNIT
         if k == "if":
-            return self._infer(d["then"].tail) if d["then"].tail else TY_UNIT
+            if d["then"].tail is not None:
+                t = self._infer(d["then"].tail)
+                if t.kind not in ("unknown", "never"):
+                    return t
+            if d["else"] is not None:
+                return self._infer(d["else"])
+            return TY_UNIT
         if k == "match":
             for arm in d["arms"]:
                 t = self._infer(arm.body)

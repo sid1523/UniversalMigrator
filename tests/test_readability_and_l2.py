@@ -285,6 +285,7 @@ def test_c_rust_live_tree_shaking_preserves_behavior(tmp_path):
     # 2. HeapBuf + qsort + strtol + errno program
     combo_c = tmp_path / "combo.c"
     combo_c.write_text(
+        "#define _POSIX_C_SOURCE 200809L\n"
         "#include <errno.h>\n"
         "#include <stdio.h>\n"
         "#include <stdlib.h>\n"
