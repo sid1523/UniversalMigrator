@@ -24,6 +24,11 @@ def _simple(e: E) -> bool:
 
 
 class Walker(Builder):
+    def __init__(self, tree, target: str, source_name: str = "__main__"):
+        self.nested_functions: dict[str, Function] = {}
+        self.lambdas: dict[int, ast.expr] = {}
+        super().__init__(tree, target, source_name)
+
     # ---- names ---------------------------------------------------------------------------------------------------
 
     def temp(self) -> str:
@@ -185,8 +190,6 @@ class Walker(Builder):
         self.assigned.add(st.name)
         return S("assign", [target, value])
 
-    nested_functions: dict[str, Function] = {}
-
     def closure(self, node, name: str) -> E:
         with self.nested():
             fn = self._function(f"{self.fn.name}.{name}#{self.order.get(id(node), 'x')}", name, node, None, self.fn)
@@ -205,7 +208,7 @@ class Walker(Builder):
             raise Unsupported(st, "classes inside functions are not supported")
         cls, out = self.classes[st.name], []
         for name, value in cls.statics.items():
-            if name.endswith(":") or name in getattr(cls, "field_names", ()) or cls.node.decorator_list and f"{name}:" in cls.statics:
+            if name.endswith(":") or name in getattr(cls, "field_names", ()) or (hasattr(cls, "data") or cls.row is not None) and f"{name}:" in cls.statics:
                 continue
             out.append(S("assign", [self.static(cls, name), self.to(self.expr(value), self.static(cls, name).t, st)]))
         if cls.members:
@@ -817,8 +820,6 @@ class Walker(Builder):
         if isinstance(node, ast.Name) and not hasattr(self, f"b_{node.id}") and self._origin(node)[0] == "":
             raise Unsupported(node, f"{node.id} is not defined or not supported")
         return self.expr(made)
-
-    lambdas: dict[int, ast.expr] = {}
 
     def x_Lambda(self, node):  # noqa: N802
         return self.closure(node, "lambda")

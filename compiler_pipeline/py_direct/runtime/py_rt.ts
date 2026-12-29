@@ -92,7 +92,10 @@ function py_argv(): any { return process.argv.slice(1); }
 let py_input_text: any = null;
 function py_input(prompt: any): any {
   py_put(prompt);
-  if (py_input_text === null) py_input_text = process.getBuiltinModule("fs").readFileSync(0, "utf8").replace(/\r\n/g, "\n");
+  if (py_input_text === null) {
+    const fs = typeof process.getBuiltinModule === "function" ? process.getBuiltinModule("fs") : require("fs");
+    py_input_text = fs.readFileSync(0, "utf8").replace(/\r\n/g, "\n");
+  }
   if (py_input_text === "") throw EOFError.create("EOF when reading a line");
   const at = py_input_text.indexOf("\n");
   const line = at < 0 ? py_input_text : py_input_text.slice(0, at);
@@ -124,10 +127,12 @@ class PyBytes {
 function py_tuple(items: any): any { return new PyTuple(items); }
 function py_bytes(items: any): any { return new PyBytes(items); }
 function py_key(x: any): any {
-  if (typeof x === "bigint" || typeof x === "string") return x;
+  if (typeof x === "bigint") return x;
+  if (typeof x === "string") return "s" + x;
   if (typeof x === "boolean") return x ? 1n : 0n;
   if (typeof x === "number") return Number.isInteger(x) ? BigInt(x) : x;
-  if (x instanceof PyTuple) return "\u0000(" + x.items.map((y: any) => { const k = py_key(y); return typeof k === "object" && k !== null ? "#" + py_id(k) : typeof k + String(k).length + ":" + String(k); }).join(",");
+  if (x instanceof PyBytes) return "b" + x.items.join(",");
+  if (x instanceof PyTuple) return "t" + x.items.map((y: any) => { const k = py_key(y); return typeof k === "object" && k !== null ? "#" + py_id(k) : typeof k + String(k).length + ":" + String(k); }).join(",");
   return x;
 }
 const py_ids: any = new WeakMap();
@@ -144,7 +149,7 @@ class PyDict {
   size(): any { return this.map.size; }
   slot(key: any): any {
     if (!py_has_eq(key)) return py_key(key);
-    for (const [k, entry] of this.map) if (py_eq(entry[0], key)) return k;
+    for (const [k, entry] of this.map) if (py_item_eq(entry[0], key)) return k;
     return key;
   }
   has(key: any): any { return this.map.has(this.slot(key)); }
@@ -350,16 +355,16 @@ function py_list_pop(xs: any, i: any): any {
 }
 function py_list_index(xs: any, x: any, a: any, b: any): any {
   const [from, to] = py_cut(xs.length, a === undefined ? null : a, b === undefined ? null : b, null);
-  for (let i = from; i < to; i++) if (py_eq(xs[i], x)) return BigInt(i);
+  for (let i = from; i < to; i++) if (py_item_eq(xs[i], x)) return BigInt(i);
   throw ValueError.create(py_repr(x) + " is not in list");
 }
-function py_vtuple_index(t: any, x: any): any { const i = t.items.findIndex((y: any) => py_eq(y, x)); if (i < 0) throw ValueError.create("tuple.index(x): x not in tuple"); return BigInt(i); }
-function py_list_remove(xs: any, x: any): any { const i = xs.findIndex((y: any) => py_eq(y, x)); if (i < 0) throw ValueError.create("list.remove(x): x not in list"); xs.splice(i, 1); }
-function py_list_count(xs: any, x: any): any { let n = 0n; for (const y of xs) if (py_eq(y, x)) n++; return n; }
+function py_vtuple_index(t: any, x: any): any { const i = t.items.findIndex((y: any) => py_item_eq(y, x)); if (i < 0) throw ValueError.create("tuple.index(x): x not in tuple"); return BigInt(i); }
+function py_list_remove(xs: any, x: any): any { const i = xs.findIndex((y: any) => py_item_eq(y, x)); if (i < 0) throw ValueError.create("list.remove(x): x not in list"); xs.splice(i, 1); }
+function py_list_count(xs: any, x: any): any { let n = 0n; for (const y of xs) if (py_item_eq(y, x)) n++; return n; }
 function py_vtuple_count(t: any, x: any): any { return py_list_count(t.items, x); }
-function py_list_contains(xs: any, x: any): any { return xs.some((y: any) => py_eq(y, x)); }
+function py_list_contains(xs: any, x: any): any { return xs.some((y: any) => py_item_eq(y, x)); }
 function py_vtuple_contains(t: any, x: any): any { return py_list_contains(t.items, x); }
-function py_iter_contains(items: any, x: any): any { for (const y of items) if (py_eq(y, x)) return true; return false; }
+function py_iter_contains(items: any, x: any): any { for (const y of items) if (py_item_eq(y, x)) return true; return false; }
 function py_list_reverse(xs: any): any { xs.reverse(); }
 function py_list_clear(xs: any): any { xs.length = 0; }
 function py_list_copy(xs: any): any { return xs.slice(); }
@@ -408,17 +413,22 @@ function py_truth(x: any): any {
   if (typeof x === "boolean") return x;
   return py_len(x) !== 0n;
 }
+function py_item_eq(a: any, b: any): any {
+  if (a === b) return true;
+  if (typeof a === "number" && typeof b === "number" && Number.isNaN(a) && Number.isNaN(b)) return true;
+  return py_eq(a, b);
+}
 function py_eq(a: any, b: any): any {
   if (a === b) return true;
   if (a === null || b === null) return false;
   if (typeof a !== "object" || typeof b !== "object") return a == b;
-  if (Array.isArray(a)) return a.length === b.length && a.every((x: any, i: any) => py_eq(x, b[i]));
+  if (Array.isArray(a)) return a.length === b.length && a.every((x: any, i: any) => py_item_eq(x, b[i]));
   if (a instanceof PyTuple || a instanceof PyBytes) return py_eq(a.items, b.items);
   if (a instanceof PyDeque) return py_eq([...a], [...b]);
   if (a instanceof PySet) return a.size() === b.size() && py_set_issubset(a, b);
   if (a instanceof PyDict) {
     if (a.size() !== b.size()) return false;
-    for (const [k, v] of a.entries()) { const e = b.entry(k); if (!e || !py_eq(v, e[1])) return false; }
+    for (const [k, v] of a.entries()) { const e = b.entry(k); if (!e || !py_item_eq(v, e[1])) return false; }
     return true;
   }
   return a.eq_ !== undefined && a.eq_(b);
@@ -585,7 +595,7 @@ function py_round_to(x: any, digits: any): any {
     let q = n / whole;
     const twice = (n % whole as any) * 2n;
     if (twice > whole || twice === whole && q % 2n === 1n) q++;
-    return x < 0 ? -Number(q * p) : Number(q * p);
+    return x < 0 || Object.is(x, -0) ? -Number(q * p) : Number(q * p);
   }
   return Number(py_fixed(x, Number(digits)));
 }
@@ -709,7 +719,7 @@ function py_format(value: any, spec: any): any {
     if (m[5] && !m[1]) fill = "0";
     align = align || "<";
   } else {
-    if (typeof value === "boolean") { if (!kind) return py_format(value ? "True" : "False", spec); value = value ? 1n : 0n; }
+    if (typeof value === "boolean") { if (spec === "") return value ? "True" : "False"; value = value ? 1n : 0n; }
     if (typeof value === "bigint" && /^[eEfFgG%]$/.test(kind)) value = py_int_as_float(value);
     let negative: any;
     if (typeof value === "bigint") {
@@ -775,7 +785,48 @@ function py_chr(n: any): any {
   if (n >= 55296n && n < 57344n) return py_trap("a lone surrogate");
   return String.fromCodePoint(Number(n));
 }
-function py_hash(x: any): any { return 0n; }
+function py_hash(x: any): any {
+  if (x === null || x === undefined) return 0n;
+  if (typeof x === "boolean") return x ? 1n : 0n;
+  if (typeof x === "bigint") {
+    const h = BigInt.asIntN(64, x);
+    return h === -1n ? -2n : h;
+  }
+  if (typeof x === "number") {
+    if (Number.isNaN(x)) return 0n;
+    if (Number.isInteger(x) && Number.isFinite(x)) return py_hash(BigInt(x));
+    const buf = new ArrayBuffer(8);
+    new DataView(buf).setFloat64(0, x === 0 ? 0 : x);
+    const h = BigInt.asIntN(64, new DataView(buf).getBigInt64(0));
+    return h === -1n ? -2n : h;
+  }
+  if (typeof x === "string") {
+    let h = 14695981039346656037n;
+    for (let i = 0; i < x.length; i++) {
+      h = BigInt.asUintN(64, (h ^ BigInt(x.charCodeAt(i))) * 1099511628211n);
+    }
+    const s = BigInt.asIntN(64, h);
+    return s === -1n ? -2n : s;
+  }
+  if (x instanceof PyBytes) {
+    let h = 14695981039346656037n;
+    for (const b of x.items) {
+      h = BigInt.asUintN(64, (h ^ BigInt(b)) * 1099511628211n);
+    }
+    const s = BigInt.asIntN(64, h);
+    return s === -1n ? -2n : s;
+  }
+  if (x instanceof PyTuple) {
+    let h = 0x345678n;
+    for (const item of x.items) {
+      h = BigInt.asUintN(64, (h ^ py_hash(item)) * 1000003n);
+    }
+    const s = BigInt.asIntN(64, h ^ BigInt(x.items.length));
+    return s === -1n ? -2n : s;
+  }
+  if (typeof x === "object" && x.hash_ !== undefined) return x.hash_();
+  return BigInt(py_id(x));
+}
 function py_enum_by_value(members: any, value: any, name: any): any {
   for (const m of members) if (py_eq(m.value, value)) return m;
   throw ValueError.create(py_repr(value) + " is not a valid " + name);
@@ -860,8 +911,11 @@ function py_must_find(i: any): any { if (i < 0) throw ValueError.create("substri
 function py_str_index(s: any, sub: any, a: any, b: any): any { return py_must_find(py_found(s, sub, a, b, false)); }
 function py_str_rindex(s: any, sub: any, a: any, b: any): any { return py_must_find(py_found(s, sub, a, b, true)); }
 function py_str_count(s: any, sub: any, a: any, b: any): any {
-  const part = a === undefined ? s : py_str_slice(s, a, b === undefined ? null : b, null);
-  return sub === "" ? py_len(part) + 1n : BigInt(part.split(sub).length - 1);
+  const wide = py_astral(s) || py_astral(sub), cs: any = wide ? Array.from(s) : s, size = cs.length;
+  const [from, to] = py_cut(size, a === undefined ? null : a, b === undefined ? null : b, null);
+  if (a !== undefined && a > BigInt(size) || to < from) return 0n;
+  const part = a === undefined ? s : (wide ? cs.slice(from, to).join("") : s.slice(from, to));
+  return sub === "" ? BigInt(to - from) + 1n : BigInt(part.split(sub).length - 1);
 }
 function py_str_contains(s: any, sub: any): any { return s.includes(sub); }
 function py_str_startswith(s: any, sub: any, a: any): any { return a === undefined ? s.startsWith(sub) : a <= py_len(s) && py_str_slice(s, a, null, null).startsWith(sub); }
