@@ -156,6 +156,10 @@ public final class CsRuntime {
         public CsArgumentException(String msg, String parameter) { super(about(msg, parameter)); }
         public CsArgumentException(String msg, Throwable cause) { super(msg, cause); }
         @Override protected String standard() { return "Value does not fall within the expected range."; }
+        public String get_ParamName() {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile(".*\\(Parameter '([^']*)'\\)(\\R.*)?", java.util.regex.Pattern.DOTALL).matcher(String.valueOf(getMessage()));
+            return m.matches() ? m.group(1) : null;
+        }
     }
     public static class CsArgumentNullException extends CsArgumentException {
         public CsArgumentNullException() { super("Value cannot be null."); }
@@ -547,6 +551,10 @@ public final class CsRuntime {
                     } else if (spec.startsWith("X") || spec.startsWith("x")) {
                         String w = spec.length() > 1 ? "0" + spec.substring(1) : "";
                         piece = String.format(Locale.ROOT, "%" + w + spec.charAt(0), val);
+                    } else if (spec.matches("[bB]\\d*") && (n instanceof Integer || n instanceof Long)) {
+                        String bits = n instanceof Integer ? Integer.toBinaryString(n.intValue()) : Long.toBinaryString(n.longValue());
+                        int w = spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 0;
+                        piece = "0".repeat(Math.max(0, w - bits.length())) + bits;
                     } else if (spec.startsWith("E") || spec.startsWith("e")) {
                         int d = spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 6;
                         BigDecimal all = n instanceof Double || n instanceof Float ? new BigDecimal(n.doubleValue()) : new BigDecimal(n.toString());
@@ -1037,6 +1045,12 @@ public final class CsRuntime {
                 return groups.values().iterator();
             });
         }
+        public static <T, K> CsLookup<K, T> toLookup(Iterable<T> src, Function<T, K> keyFn) { return toLookup(src, keyFn, x -> x); }
+        public static <T, K, V> CsLookup<K, V> toLookup(Iterable<T> src, Function<T, K> keyFn, Function<T, V> valFn) {
+            CsLookup<K, V> out = new CsLookup<>();
+            for (CsGrouping<K, V> g : groupBy(src, keyFn, valFn)) out.add(g);
+            return out;
+        }
         public static List<Integer> range(int start, int count) {
             if (count < 0) throw new CsArgumentOutOfRangeException("count");
             return new CsQuery<>(() -> IntStream.range(0, count).mapToObj(i -> start + i).iterator());
@@ -1048,14 +1062,14 @@ public final class CsRuntime {
 
         // What follows runs the query.
         public static <T> List<T> toList(Iterable<T> src) { List<T> out = new ArrayList<>(); for (T x : given(src)) out.add(x); return out; }
-        public static <T> Set<T> toHashSet(Iterable<T> src) { Set<T> out = new LinkedHashSet<>(); for (T x : given(src)) out.add(x); return out; }
+        public static <T> Set<T> toHashSet(Iterable<T> src) { Set<T> out = new CsSet<>(); for (T x : given(src)) out.add(x); return out; }
         public static <T> T[] toArray(Iterable<T> src, IntFunction<T[]> make) { return toList(src).toArray(make.apply(0)); }
         public static int[] toIntArray(Iterable<Integer> src) { return toList(src).stream().mapToInt(x -> x).toArray(); }
         public static long[] toLongArray(Iterable<Long> src) { return toList(src).stream().mapToLong(x -> x).toArray(); }
         public static double[] toDoubleArray(Iterable<Double> src) { return toList(src).stream().mapToDouble(x -> x).toArray(); }
         public static char[] toCharArray(Iterable<Character> src) { StringBuilder s = new StringBuilder(); for (char c : src) s.append(c); return s.toString().toCharArray(); }
         public static <T, K, V> Map<K, V> toDictionary(Iterable<T> src, Function<T, K> keyFn, Function<T, V> valFn) {
-            Map<K, V> out = new LinkedHashMap<>();
+            Map<K, V> out = new CsDictionary<>();
             for (T x : given(src)) dictAdd(out, keyFn.apply(x), valFn.apply(x));
             return out;
         }
@@ -1187,6 +1201,15 @@ public final class CsRuntime {
         }
     }
 
+    /** The groups of ToLookup. A key that is not there has an empty group. */
+    public static final class CsLookup<K, T> extends ArrayList<CsGrouping<K, T>> {
+        public List<T> at(K key) { for (CsGrouping<K, T> g : this) if (Objects.equals(g.get_Key(), key)) return g; return Collections.emptyList(); }
+        public boolean contains(Object key) { for (CsGrouping<K, T> g : this) if (Objects.equals(g.get_Key(), key)) return true; return false; }
+    }
+    public interface CsFunc4<A, B, C, R> { R invoke(A a, B b, C c); }
+    public interface CsFunc5<A, B, C, D, R> { R invoke(A a, B b, C c, D d); }
+    public interface CsAction3<A, B, C> { void invoke(A a, B b, C c); }
+    public interface CsAction4<A, B, C, D> { void invoke(A a, B b, C c, D d); }
     public static final class CsGrouping<K, T> extends ArrayList<T> {
         private final K key;
         public CsGrouping(K key, Collection<T> items) { super(items); this.key = key; }
@@ -1427,6 +1450,118 @@ public final class CsRuntime {
         public static java.math.BigInteger gcd(java.math.BigInteger a, java.math.BigInteger b) { return a.gcd(b); }
     }
 
+    /**
+     * The places of the elements of a Dictionary or a HashSet. .NET puts a new element where the last removed one was,
+     * and lists the elements by place. Adding while the elements are listed is an error; removing is not.
+     */
+    private static final class Slots<E> {
+        private Object[] items = new Object[8];
+        private int[] freed = new int[4];
+        private int used, holes, version;
+        int add(E item) {
+            version++;
+            int at = holes > 0 ? freed[--holes] : used++;
+            if (at == items.length) items = Arrays.copyOf(items, at * 2);
+            items[at] = item;
+            return at;
+        }
+        void remove(int at) {
+            items[at] = null;
+            if (holes == freed.length) freed = Arrays.copyOf(freed, holes * 2);
+            freed[holes++] = at;
+        }
+        void clear() { Arrays.fill(items, 0, used, null); used = holes = 0; }
+        <R> Iterator<R> iterator(Function<E, R> read, Consumer<R> drop) {
+            return new Iterator<>() {
+                final int seen = version;
+                int at;
+                R last;
+                public boolean hasNext() {
+                    if (version != seen) throw new CsInvalidOperationException("Collection was modified; enumeration operation may not execute.");
+                    while (at < used && items[at] == null) at++;
+                    return at < used;
+                }
+                @SuppressWarnings("unchecked") public R next() {
+                    if (!hasNext()) throw new NoSuchElementException();
+                    return last = read.apply((E) items[at++]);
+                }
+                public void remove() { drop.accept(last); }
+            };
+        }
+    }
+    private static <K> K key(K key) { if (key == null) throw new CsArgumentNullException("key"); return key; }
+
+    /** Dictionary. */
+    public static final class CsDictionary<K, V> extends AbstractMap<K, V> {
+        private static final class Entry<K, V> { final K key; V value; int at; Entry(K key, V value) { this.key = key; this.value = value; } }
+        private final HashMap<K, Entry<K, V>> found = new HashMap<>();
+        private final Slots<Entry<K, V>> slots = new Slots<>();
+        public CsDictionary() { }
+        public CsDictionary(int capacity) { if (capacity < 0) throw new CsArgumentOutOfRangeException("capacity"); }
+        public CsDictionary(Map<? extends K, ? extends V> from) { if (from == null) throw new CsArgumentNullException("dictionary"); for (Map.Entry<? extends K, ? extends V> e : from.entrySet()) put(e.getKey(), e.getValue()); }
+        @Override public V get(Object key) { Entry<K, V> e = found.get(key(key)); return e == null ? null : e.value; }
+        @Override public boolean containsKey(Object key) { return found.containsKey(key(key)); }
+        @Override public int size() { return found.size(); }
+        @Override public V put(K key, V value) {
+            Entry<K, V> e = found.get(key(key));
+            if (e != null) { V old = e.value; e.value = value; return old; }
+            e = new Entry<>(key, value);
+            found.put(key, e);
+            e.at = slots.add(e);
+            return null;
+        }
+        @Override public V remove(Object key) {
+            Entry<K, V> e = found.remove(key(key));
+            if (e == null) return null;
+            slots.remove(e.at);
+            return e.value;
+        }
+        @Override public void clear() { found.clear(); slots.clear(); }
+        @Override public Set<Map.Entry<K, V>> entrySet() {
+            return new AbstractSet<>() {
+                public int size() { return found.size(); }
+                public Iterator<Map.Entry<K, V>> iterator() { return slots.iterator(e -> new AbstractMap.SimpleImmutableEntry<>(e.key, e.value), e -> CsDictionary.this.remove(e.getKey())); }
+            };
+        }
+    }
+    /** HashSet. */
+    public static final class CsSet<T> extends AbstractSet<T> {
+        private static final class Place<T> { final T item; int at; Place(T item) { this.item = item; } }
+        private final HashMap<T, Place<T>> found = new HashMap<>();
+        private final Slots<Place<T>> slots = new Slots<>();
+        public CsSet() { }
+        public CsSet(int capacity) { if (capacity < 0) throw new CsArgumentOutOfRangeException("capacity"); }
+        public CsSet(Iterable<? extends T> from) { if (from == null) throw new CsArgumentNullException("collection"); for (T x : from) add(x); }
+        @Override public int size() { return found.size(); }
+        @Override public boolean contains(Object item) { return found.containsKey(item); }
+        @Override public boolean add(T item) {
+            if (found.containsKey(item)) return false;
+            Place<T> p = new Place<>(item);
+            found.put(item, p);
+            p.at = slots.add(p);
+            return true;
+        }
+        @Override public boolean remove(Object item) {
+            Place<T> p = found.remove(item);
+            if (p == null) return false;
+            slots.remove(p.at);
+            return true;
+        }
+        @Override public void clear() { found.clear(); slots.clear(); }
+        @Override public Iterator<T> iterator() { return slots.iterator(p -> p.item, this::remove); }
+    }
+
+    public static <K, V> boolean dictRemove(Map<K, V> map, K key) {
+        if (!map.containsKey(key(key))) return false;
+        map.remove(key);
+        return true;
+    }
+    public static <K, V> boolean dictRemove(Map<K, V> map, K key, CsRef<V> out) { return dictTryGetValue(map, key(key), out) && dictRemove(map, key); }
+    public static <K, V> boolean dictTryAdd(Map<K, V> map, K key, V value) {
+        if (map.containsKey(key(key))) return false;
+        map.put(key, value);
+        return true;
+    }
     public static <K, V> boolean dictTryGetValue(Map<K, V> map, K key, CsRef<V> out) {
         if (map.containsKey(key)) {
             out.value = map.get(key);
@@ -1442,7 +1577,7 @@ public final class CsRuntime {
     }
 
     public static <K, V> void dictAdd(Map<K, V> map, K key, V val) {
-        if (map.containsKey(key)) throw new CsArgumentException("An item with the same key has already been added. Key: " + str(key));
+        if (map.containsKey(key)) throw new CsArgumentException("An item with the same key has already been added. Key: " + (map instanceof TreeMap ? "[" + str(key) + ", " + str(val) + "]" : str(key)));
         map.put(key, val);
     }
 

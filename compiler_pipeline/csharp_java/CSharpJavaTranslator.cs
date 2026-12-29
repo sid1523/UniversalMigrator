@@ -413,6 +413,17 @@ static class CSharpJavaTranslator
                     File.WriteAllText(target, code, Utf8NoBom);
                     files.Add(rel);
                 }
+                foreach (var dd in root.DescendantNodes(n => !(n is BaseTypeDeclarationSyntax)).OfType<DelegateDeclarationSyntax>())
+                {
+                    var space = _model.GetDeclaredSymbol(dd).ContainingNamespace;
+                    var pkg = space.IsGlobalNamespace ? null : space.ToDisplayString().ToLowerInvariant();
+                    var rel = (pkg == null ? "" : pkg.Replace('.', '/') + "/") + SafeId(dd.Identifier.Text) + ".java";
+                    if (files.Contains(rel, StringComparer.OrdinalIgnoreCase)) _errors.Add(dd.GetLocation() + ": type " + dd.Identifier.Text + " needs the same Java file as another type: " + rel);
+                    var target = Path.Combine(outDir, rel.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(target));
+                    File.WriteAllText(target, EmitFileHeader(pkg, false) + EmitDelegate(dd, ""), Utf8NoBom);
+                    files.Add(rel);
+                }
             }
 
             if (_errors.Count > 0)
@@ -613,6 +624,14 @@ static class CSharpJavaTranslator
                 if (n == 2) return "BiConsumer<" + JavaType(nt.TypeArguments[0], true) + ", " + JavaType(nt.TypeArguments[1], true) + ">";
             }
             if (full == "System.Action") return "Runnable";
+            if (full.StartsWith("System.Func<") || full.StartsWith("System.Action<"))
+            {
+                var most = full.StartsWith("System.Func<") ? 5 : 4;
+                if (nt.TypeArguments.Length > most) { _errors.Add("unsupported delegate " + full); return "Object"; }
+                return "CsRuntime.Cs" + nt.Name + nt.TypeArguments.Length + "<" + string.Join(", ", nt.TypeArguments.Select(a => JavaType(a, true))) + ">";
+            }
+            if (full.StartsWith("System.Comparison<")) return "Comparator<" + JavaType(nt.TypeArguments[0], true) + ">";
+            if (full.StartsWith("System.Linq.ILookup<") || full == "System.Linq.ILookup<TKey, TElement>") return "CsRuntime.CsLookup<" + string.Join(", ", nt.TypeArguments.Select(a => JavaType(a, true))) + ">";
             if (full.StartsWith("System.Predicate<")) return "Predicate<" + JavaType(nt.TypeArguments[0], true) + ">";
             var all = new List<ITypeSymbol>();   // a class inside a generic one is static in Java, so it has the outer parameters itself
             if (nt.TypeKind != TypeKind.Enum) for (var t0 = nt; t0 != null; t0 = t0.ContainingType) all.InsertRange(0, t0.TypeArguments);
@@ -652,6 +671,18 @@ static class CSharpJavaTranslator
                 return "null";
         }
     }
+
+    /// <summary>A named delegate is an interface with the one method ``invoke``.</summary>
+    static string EmitDelegate(DelegateDeclarationSyntax dd, string ind)
+    {
+        var sym = _model.GetDeclaredSymbol(dd);
+        var invoke = sym.DelegateInvokeMethod;
+        if (invoke.Parameters.Any(p => p.RefKind != RefKind.None || p.IsParams || p.HasExplicitDefaultValue) || AllTypeParameters(sym.ContainingType).Count > 0)
+            _errors.Add(dd.GetLocation() + ": unsupported delegate " + dd.Identifier.Text);
+        return ind + "@FunctionalInterface\n" + ind + "public interface " + SafeId(sym.Name) + (sym.TypeParameters.Length == 0 ? "" : "<" + string.Join(", ", sym.TypeParameters.Select(TypeParameter)) + ">") + " {\n"
+            + ind + "    " + (invoke.ReturnsVoid ? "void" : JavaType(invoke.ReturnType)) + " invoke(" + string.Join(", ", invoke.Parameters.Select(p => JavaType(p.Type) + " " + SafeId(p.Name))) + ");\n" + ind + "}\n";
+    }
+    static bool IsNamedDelegate(ITypeSymbol t) => t is INamedTypeSymbol n && n.TypeKind == TypeKind.Delegate && n.Locations.Any(l => l.IsInSource);
 
     static string EmitType(BaseTypeDeclarationSyntax td, string ind, ref int methodCount, IMethodSymbol entry)
     {
@@ -829,6 +860,7 @@ static class CSharpJavaTranslator
                     sb.Append(ind).Append("    }\n");
                 }
             }
+            else if (mem is DelegateDeclarationSyntax named) sb.Append(EmitDelegate(named, ind + "    "));
             else if (mem is BaseTypeDeclarationSyntax nested)
             {
                 sb.Append(EmitType(nested, ind + "    ", ref methodCount, entry));
@@ -1396,7 +1428,8 @@ static class CSharpJavaTranslator
         if (e is DeclarationExpressionSyntax de && _model.GetDeclaredSymbol(de.Designation) is ILocalSymbol declared)
         {
             // ``out int n`` declares n before the statement.
-            _hoist.Add("CsRuntime.CsRef<" + JavaType(declared.Type, true) + "> " + SafeId(declared.Name) + " = new CsRuntime.CsRef<>(" + BoxedDefault(declared.Type) + ");");
+            var before = "CsRuntime.CsRef<" + JavaType(declared.Type, true) + "> " + SafeId(declared.Name) + " = new CsRuntime.CsRef<>(" + BoxedDefault(declared.Type) + ");";
+            if (!_hoist.Contains(before)) _hoist.Add(before);   // the statement may have been looked at twice
             return SafeId(declared.Name);
         }
         _errors.Add(e.GetLocation().ToString() + ": unsupported expression " + e.Kind());
@@ -1690,7 +1723,7 @@ static class CSharpJavaTranslator
         {
             var ty = _model.GetTypeInfo(ea.Expression).Type as INamedTypeSymbol;
             var full = ty?.ConstructedFrom.ToDisplayString() ?? "";
-            var isDict = full == "System.Collections.Generic.Dictionary<TKey, TValue>" || full == "System.Collections.Generic.SortedDictionary<TKey, TValue>";
+            var isDict = full == "System.Collections.Generic.Dictionary<TKey, TValue>" || full == "System.Collections.Generic.SortedDictionary<TKey, TValue>" || full == "System.Collections.Generic.IDictionary<TKey, TValue>";
             var isList = full == "System.Collections.Generic.List<T>" || full == "System.Collections.Generic.IList<T>";
             if ((isDict || isList) && !asg.IsKind(SyntaxKind.SimpleAssignmentExpression))
                 return EmitCompoundElementAssign(asg, ea, ty.TypeArguments[isDict ? 1 : 0], isDict);
@@ -1795,12 +1828,14 @@ static class CSharpJavaTranslator
         if (nm == "Count" && (ownerName.StartsWith("System.Collections.Generic."))) return obj + ".size()";
         if (nm == "Key" && ownerName.StartsWith("System.Collections.Generic.KeyValuePair<")) return obj + ".getKey()";
         if (nm == "Value" && ownerName.StartsWith("System.Collections.Generic.KeyValuePair<")) return obj + ".getValue()";
-        if (nm == "Keys" && ownerName.StartsWith("System.Collections.Generic.Dictionary<")) return obj + ".keySet()";
-        if (nm == "Values" && ownerName.StartsWith("System.Collections.Generic.Dictionary<")) return obj + ".values()";
+        if (nm == "Keys" && new[] { "Dictionary<", "SortedDictionary<", "IDictionary<", "IReadOnlyDictionary<" }.Any(d => ownerName.StartsWith("System.Collections.Generic." + d))) return obj + ".keySet()";
+        if (nm == "Values" && new[] { "Dictionary<", "SortedDictionary<", "IDictionary<", "IReadOnlyDictionary<" }.Any(d => ownerName.StartsWith("System.Collections.Generic." + d))) return obj + ".values()";
         if (sym is IPropertySymbol up && up.ContainingType != null && _userTypes.Contains(up.ContainingType))
             return (up.IsStatic ? SafeId(up.ContainingType.Name) : obj) + ".get_" + SafeId(nm) + "()";
         if (ownerName == "System.Text.StringBuilder" && nm == "Length") return obj + ".length()";
         if (ownerName == "System.Exception" && nm == "Message") return obj + ".getMessage()";
+        if (ownerName == "System.ArgumentException" && nm == "ParamName") return obj + ".get_ParamName()";
+        if (ownerName.StartsWith("System.Linq.ILookup<") && nm == "Count") return obj + ".size()";
         if (ownerName == "System.Text.Encoding" && nm == "UTF8") return "CsRuntime.CsEncoding.UTF8";
         if (ownerName == "System.Text.Encoding" && nm == "ASCII") return "CsRuntime.CsEncoding.ASCII";
         if (ownerName == "System.Text.Encoding" && nm == "Latin1") return "CsRuntime.CsEncoding.LATIN1";
@@ -1855,9 +1890,10 @@ static class CSharpJavaTranslator
         if (ty?.SpecialType == SpecialType.System_String) return obj + ".charAt(" + idx + ")";
         if (ty != null && ty.ToDisplayString().StartsWith("System.Collections.Generic.List<")) return obj + ".get(" + idx + ")";
         if (ty != null && ty.ToDisplayString().StartsWith("System.Collections.Generic.Dictionary<")) return "CsRuntime.dictGet(" + obj + ", " + idx + ")";
-        if (ty != null && ty.ToDisplayString().StartsWith("System.Collections.Generic.SortedDictionary<")) return "CsRuntime.dictGet(" + obj + ", " + idx + ")";
+        if (ty != null && new[] { "SortedDictionary<", "IDictionary<", "IReadOnlyDictionary<" }.Any(d => ty.ToDisplayString().StartsWith("System.Collections.Generic." + d))) return "CsRuntime.dictGet(" + obj + ", " + idx + ")";
         if (ea.Expression is MemberAccessExpressionSyntax gma && gma.Name.Identifier.Text == "Groups")
             return EmitExpr(gma.Expression) + ".groupAt(" + idx + ")";
+        if (ty != null && ty.ToDisplayString().StartsWith("System.Linq.ILookup<")) return obj + ".at(" + idx + ")";
         if (IsMaybeValue((ty as IArrayTypeSymbol)?.ElementType) && !IsPlace(ea)) return "CsRuntime.item(" + obj + ", " + idx + ")";
         if (ty != null && (ty.ToDisplayString().StartsWith("System.Collections.Generic.IReadOnlyList<") || ty.ToDisplayString().StartsWith("System.Collections.Generic.IList<"))) return obj + ".get(" + idx + ")";
         return (ty as IArrayTypeSymbol)?.ElementType.SpecialType == SpecialType.System_Byte ? "(" + obj + "[" + idx + "] & 0xFF)" : obj + "[" + idx + "]";
@@ -1902,12 +1938,16 @@ static class CSharpJavaTranslator
         var owner = sym.ContainingType?.ToDisplayString() ?? "";
         var mn = sym.Name;
 
+        // Numbers are written for the invariant culture anyway.
+        if (mn == "ToString" && args.Count > 0 && _model.GetSymbolInfo(inv.ArgumentList.Arguments.Last().Expression).Symbol is IPropertySymbol culture && culture.Name == "InvariantCulture") args.RemoveAt(args.Count - 1);
+
         if (sym.MethodKind == MethodKind.LocalFunction) return MethodName(sym) + "(" + string.Join(", ", args) + ")";
         if (sym.MethodKind == MethodKind.DelegateInvoke)
         {
             var on = inv.Expression is MemberBindingExpressionSyntax ? _caVar : inv.Expression is MemberAccessExpressionSyntax dma && dma.Name.Identifier.Text == "Invoke" ? EmitExpr(dma.Expression) : EmitExpr(inv.Expression);
             var type = JavaType(sym.ContainingType);
             var run = type == "Runnable" ? "run" : type.StartsWith("Supplier<") ? "get" : type.StartsWith("Consumer<") || type.StartsWith("BiConsumer<") ? "accept" : type.StartsWith("Predicate<") ? "test"
+                : type.StartsWith("Comparator<") ? "compare" : type.StartsWith("CsRuntime.CsFunc") || type.StartsWith("CsRuntime.CsAction") || IsNamedDelegate(sym.ContainingType) ? "invoke"
                 : type.StartsWith("Function<") || type.StartsWith("BiFunction<") ? "apply" : null;
             if (run != null)
             {
@@ -2043,6 +2083,8 @@ static class CSharpJavaTranslator
         if (owner == "float" && mn == "IsNegativeInfinity") return "(Float.isInfinite(" + args[0] + ") && (" + args[0] + ") < 0)";
         if (owner == "float" && mn == "IsFinite") return "Float.isFinite(" + args[0] + ")";
         if (owner == "bool" && mn == "TryParse") return "CsRuntime.tryParseBool(" + args[0] + ", " + args[1] + ")";
+        if (owner == "decimal" && sym.IsStatic && new[] { "Add", "Subtract", "Multiply", "Divide", "Remainder" }.Contains(mn))
+            return "CsRuntime.CsDecimal." + new Dictionary<string, string> { ["Add"] = "add", ["Subtract"] = "sub", ["Multiply"] = "mul", ["Divide"] = "div", ["Remainder"] = "rem" }[mn] + "(" + EmitExprForType(inv.ArgumentList.Arguments[0].Expression, sym.Parameters[0].Type) + ", " + EmitExprForType(inv.ArgumentList.Arguments[1].Expression, sym.Parameters[1].Type) + ")";
         if (owner == "decimal" && mn == "Parse") return "CsRuntime.CsDecimal.parse(" + args[0] + ")";
         if (mn == "ToString" && args.Count == 0 && owner == "ulong") return "Long.toUnsignedString(" + recvExpr + ")";
         if (mn == "ToString" && args.Count == 1 && recvExpr != null && Kind(sym.Parameters[0].Type) == SpecialType.System_String && (IsNumericSpecial(Kind(sym.ContainingType)) || owner == "decimal"))
@@ -2108,15 +2150,6 @@ static class CSharpJavaTranslator
             if (mn == "Abs") return "CsRuntime.CsBigInt.abs(" + args[0] + ")";
             if (mn == "GreatestCommonDivisor") return "CsRuntime.CsBigInt.gcd(" + string.Join(", ", args) + ")";
         }
-        if (owner.StartsWith("System.Collections.Generic.SortedDictionary<"))
-        {
-            var keyTy = sym.ContainingType.TypeArguments.Length > 0 ? sym.ContainingType.TypeArguments[0] : null;
-            var valTy = sym.ContainingType.TypeArguments.Length > 1 ? sym.ContainingType.TypeArguments[1] : null;
-            var argExprs = inv.ArgumentList.Arguments;
-            if (mn == "Add") return "CsRuntime.dictAdd(" + recvExpr + ", " + EmitExprForType(argExprs[0].Expression, keyTy) + ", " + EmitExprForType(argExprs[1].Expression, valTy) + ")";
-            if (mn == "ContainsKey") return recvExpr + ".containsKey(" + EmitExprForType(argExprs[0].Expression, keyTy) + ")";
-            if (mn == "Remove") return recvExpr + ".remove(" + EmitExprForType(argExprs[0].Expression, keyTy) + ")";
-        }
         if (owner.StartsWith("System.Collections.Generic.List<") || owner.StartsWith("System.Collections.Generic.IList<"))
         {
             var elemTy = sym.ContainingType.TypeArguments.Length > 0 ? sym.ContainingType.TypeArguments[0] : null;
@@ -2139,10 +2172,10 @@ static class CSharpJavaTranslator
             if (mn == "Contains") return recvExpr + ".contains(" + EmitExprForType(argExprs[0].Expression, elemTy) + ")";
             if (mn == "Clear") return recvExpr + ".clear()";
             if (mn == "Sort" && args.Count == 0) return recvExpr + ".sort(CsRuntime.defaultOrder())";
-            if (mn == "Sort" && args.Count == 1 && sym.Parameters[0].Type.TypeKind == TypeKind.Delegate) return recvExpr + ".sort((" + args[0] + ")::apply)";
+            if (mn == "Sort" && args.Count == 1 && sym.Parameters[0].Type.TypeKind == TypeKind.Delegate) return recvExpr + ".sort(" + args[0] + ")";
             if (mn == "Reverse") return "Collections.reverse(" + recvExpr + ")";
         }
-        if (owner.StartsWith("System.Collections.Generic.Dictionary<"))
+        if (owner.StartsWith("System.Collections.Generic.Dictionary<") || owner.StartsWith("System.Collections.Generic.SortedDictionary<") || owner.StartsWith("System.Collections.Generic.IDictionary<") || owner.StartsWith("System.Collections.Generic.IReadOnlyDictionary<"))
         {
             var keyTy = sym.ContainingType.TypeArguments.Length > 0 ? sym.ContainingType.TypeArguments[0] : null;
             var valTy = sym.ContainingType.TypeArguments.Length > 1 ? sym.ContainingType.TypeArguments[1] : null;
@@ -2150,7 +2183,9 @@ static class CSharpJavaTranslator
             if (mn == "Add") return "CsRuntime.dictAdd(" + recvExpr + ", " + EmitExprForType(argExprs[0].Expression, keyTy) + ", " + EmitExprForType(argExprs[1].Expression, valTy) + ")";
             if (mn == "TryGetValue") return "CsRuntime.dictTryGetValue(" + recvExpr + ", " + EmitExprForType(argExprs[0].Expression, keyTy) + ", " + args[1] + ")";
             if (mn == "ContainsKey") return recvExpr + ".containsKey(" + EmitExprForType(argExprs[0].Expression, keyTy) + ")";
-            if (mn == "Remove") return recvExpr + ".remove(" + EmitExprForType(argExprs[0].Expression, keyTy) + ")";
+            if (mn == "Remove") return "CsRuntime.dictRemove(" + recvExpr + ", " + EmitExprForType(argExprs[0].Expression, keyTy) + (args.Count > 1 ? ", " + args[1] : "") + ")";
+            if (mn == "ContainsValue") return recvExpr + ".containsValue(" + EmitExprForType(argExprs[0].Expression, valTy) + ")";
+            if (mn == "TryAdd") return "CsRuntime.dictTryAdd(" + recvExpr + ", " + EmitExprForType(argExprs[0].Expression, keyTy) + ", " + EmitExprForType(argExprs[1].Expression, valTy) + ")";
             if (mn == "Clear") return recvExpr + ".clear()";
         }
         if (owner.StartsWith("System.Collections.Generic.HashSet<"))
@@ -2271,10 +2306,10 @@ static class CSharpJavaTranslator
     {
         var targs = TypeArgList(ty);
         if (full == "System.Collections.Generic.List<T>") return "new ArrayList" + targs + "(" + args + ")";
-        if (full == "System.Collections.Generic.Dictionary<TKey, TValue>") return "new LinkedHashMap" + targs + "(" + args + ")";
+        if (full == "System.Collections.Generic.Dictionary<TKey, TValue>") return "new CsRuntime.CsDictionary" + targs + "(" + args + ")";
         if (full == "System.Collections.Generic.SortedDictionary<TKey, TValue>") return args == "" ? "new TreeMap" + targs + "(CsRuntime.defaultOrder())" : SortedFrom(full);
         if (full == "System.Collections.Generic.SortedSet<T>") return args == "" ? "new TreeSet" + targs + "(CsRuntime.defaultOrder())" : SortedFrom(full);
-        if (full == "System.Collections.Generic.HashSet<T>") return "new LinkedHashSet" + targs + "(" + args + ")";
+        if (full == "System.Collections.Generic.HashSet<T>") return "new CsRuntime.CsSet" + targs + "(" + args + ")";
         if (full == "System.Collections.Generic.Queue<T>") return "new ArrayDeque" + targs + "(" + args + ")";
         if (full == "System.Collections.Generic.Stack<T>") return "new ArrayDeque" + targs + "(" + args + ")";
         return "new " + JavaType(ty) + "(" + args + ")";
@@ -2305,7 +2340,7 @@ static class CSharpJavaTranslator
         if (full == "System.Collections.Generic.HashSet<T>" || full == "System.Collections.Generic.SortedSet<T>")
         {
             var elemTy = ty != null && ty.TypeArguments.Length > 0 ? ty.TypeArguments[0] : null;
-            var impl = full.Contains("Sorted") ? "TreeSet" : "LinkedHashSet";
+            var impl = full.Contains("Sorted") ? "TreeSet" : "CsRuntime.CsSet";
             var items = string.Join(", ", initializer.Expressions.Select(e => EmitExprForType(e, elemTy)));
             if (impl == "TreeSet") return "((Supplier<" + JavaType(ty) + ">)(() -> { var _s" + (++_tmp) + " = new TreeSet" + targs + "(CsRuntime.defaultOrder()); _s" + _tmp + ".addAll(Arrays.asList(" + items + ")); return _s" + _tmp + "; })).get()";
             return "new " + impl + targs + "(Arrays.asList(" + items + "))";
@@ -2314,7 +2349,7 @@ static class CSharpJavaTranslator
         {
             var mv = "_m" + (++_tmp);
             var mType = JavaType(ty);
-            var impl = full.Contains("Sorted") ? "TreeMap" : "LinkedHashMap";
+            var impl = full.Contains("Sorted") ? "TreeMap" : "CsRuntime.CsDictionary";
             var keyTy = ty != null && ty.TypeArguments.Length > 0 ? ty.TypeArguments[0] : null;
             var valTy = ty != null && ty.TypeArguments.Length > 1 ? ty.TypeArguments[1] : null;
             var puts = new List<string>();
@@ -3368,7 +3403,7 @@ static class CSharpJavaTranslator
 
     static readonly HashSet<string> Queries = new HashSet<string>
     {
-        "where", "select", "selectMany", "groupBy", "toDictionary", "zip", "concat", "union", "intersect", "except", "orderBy", "orderByDescending", "thenBy", "thenByDescending",
+        "where", "select", "selectMany", "groupBy", "toLookup", "toDictionary", "zip", "concat", "union", "intersect", "except", "orderBy", "orderByDescending", "thenBy", "thenByDescending",
         "distinct", "take", "skip", "takeWhile", "skipWhile", "toList", "toHashSet", "contains", "count", "any", "all", "elementAt", "aggregate", "reverse", "append", "prepend", "sequenceEqual", "minBy", "maxBy",
     };
 
@@ -3394,6 +3429,7 @@ static class CSharpJavaTranslator
                     return Refuse(inv, "query SelectMany over arrays; use ToList in the selector");
                 break;
             case "groupBy": if (given.Count > 2 || given.Count == 2 && ((INamedTypeSymbol)sym.Parameters[1].Type).DelegateInvokeMethod.Parameters.Length != 1) return Refuse(inv, "query GroupBy with a result selector"); break;
+            case "toLookup": if (given.Count > 2 || given.Count == 2 && ((INamedTypeSymbol)sym.Parameters[1].Type).DelegateInvokeMethod?.Parameters.Length != 1) return Refuse(inv, "query ToLookup with a comparer"); break;
             case "aggregate": if (given.Count > 2) return Refuse(inv, "query Aggregate with a result selector"); break;
             case "toDictionary": if (given.Count == 1) args.Add("_x -> _x"); break;
             case "ofType": case "cast":

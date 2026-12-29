@@ -149,8 +149,8 @@ def test_csharp_number_formats(tmp_path):
     jdk = find_jdk17()[0] / "bin"
     subprocess.run([str(jdk / "javac"), "-encoding", "UTF-8", "-d", str(tmp_path / "bin"), str(folder / "CsRuntime.java"), str(folder / "Check.java")], check=True)
     run = subprocess.run([str(jdk / "java"), "-cp", str(tmp_path / "bin"), f"{package}.Check".lstrip(".")], capture_output=True, text=True, check=True)
-    # The values .NET prints for the same calls.
-    assert run.stdout.split("\n")[:3] == ["-9223372036854775808 FFFFFFFFFFFFFFFF FFFFFFFF NaN 1.235E+003", "0 -1", "error"]
+    # The values .NET 8 prints for the same calls; .NET Framework rounds the tie in 1234.5 up.
+    assert run.stdout.split("\n")[:3] == ["-9223372036854775808 FFFFFFFFFFFFFFFF FFFFFFFF NaN 1.234E+003", "0 -1", "error"]
 
 
 def test_masked_python_expressions_keep_their_mask():

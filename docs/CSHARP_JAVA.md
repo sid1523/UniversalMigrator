@@ -44,13 +44,23 @@ The target is what modern .NET prints under the invariant culture. .NET Framewor
 - **Text comparison:** `CompareOrdinal`, `StringComparison.Ordinal` and `OrdinalIgnoreCase` compare UTF-16 units. `Compare`,
   `CompareTo`, `Sort`, `OrderBy` and the sorted collections use the culture order (lower case before upper case).
 - **Formats:** `D`, `E`, `F`, `G`, `N`, `P`, `R`, `X` and custom patterns like `0.00` and `#,##0.0`. Any other format stops with exit 70.
-- **Refused:** `checked` expressions, arrays of more than one dimension, floating point to `ulong`, collections of `ulong`,
-  the other `StringComparison` values, `StringSplitOptions.TrimEntries`, named arguments out of order, `case` patterns, and types split over several files.
+- **Refused:** events other than `System.Action` ones, removing a delegate with `-=`, `goto`, `yield`, `async`, arithmetic on enums, `is byte` and the like
+  (Java has no such boxed type), floating point to `ulong`, collections of `ulong`, the other `StringComparison` values,
+  `StringSplitOptions.TrimEntries`, named arguments out of order that have effects, and types split over several files.
+- **`Dictionary` and `HashSet`** list their elements in the order of .NET, which reuses the place of a removed element.
+- **Queries** run when they are enumerated, and again each time, as in C#.
+- **`ref a[i]` and `ref x.f`** are accepted where the called method uses only its own parameters and locals.
+- **Known difference:** `List.Sort` of more than 16 elements keeps the order of equal ones; .NET does not promise any order for them.
 - **`AppendLine`** and `Console.WriteLine` end a line as .NET does on Linux.
 - **Crashes:** an uncaught exception counts as the same when its type, its message and everything printed before it agree.
   Exit codes and stack traces always differ between the two platforms.
 
 ## Measured results
 
-Windows 11, Roslyn `csc` 5.0 (.NET Framework 4.8), JDK 17.0.16 (`test_csharp_java_route.py`):
-- **7 / 7 passed live** (`tested-only` differential CLR vs JVM): classes/structs (value-copy)/properties/enums/inheritance, LINQ + `List` + nullable `int?` + `??` + string interpolation, `Math.Round` ties-to-even + `Math.Abs(int.MinValue)` overflow + `Dictionary`/`foreach`, extended LINQ (`GroupBy`/`Union`/`Intersect`/`Except`/`Repeat`/`Aggregate`) + `Regex`/`Match`/`Groups` + `Convert`/Base64/`Encoding.UTF8`/`BitConverter` + `DateTime`/`TimeSpan`/`Path`, `SortedDictionary` + `BigInteger`, exit-70 trap on `Environment.MachineName`, and `source_error` refusal.
+Windows 11, .NET SDK 8.0.428, JDK 17.0.16 (`tests/test_csharp_java_route.py`):
+
+- The 49 programs in `tests/data/csharp_java/` give the same output, exit and uncaught exception as .NET.
+  They are now a regression set: the route was improved until they matched, so this says nothing about new programs.
+- What new programs can expect is the **first run** of each round, before the route was changed for it: 0 of 14, 3 of 8,
+  0 of 5 and 1 of 5 matched. Nearly all others were refused or stopped with exit 70. Two printed different text
+  (`{{x}}` in an interpolated string, and infinity under the culture of the machine); both are fixed.
