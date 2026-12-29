@@ -1834,6 +1834,15 @@ class Walker(Builder):
 
     def method_call(self, node) -> E:
         f = node.func
+        if isinstance(f.value, ast.Call):
+            mod, name = self._origin(f.value.func)
+            if mod == "hashlib" and name in ("sha256", "sha1", "md5"):
+                if f.value.keywords or len(f.value.args) != 1 or node.args or node.keywords:
+                    raise Unsupported(node, f"this use of hashlib.{name}() is not supported")
+                if f.attr not in ("digest", "hexdigest"):
+                    raise Unsupported(node, f"hashlib.{name}.{f.attr}() is not supported")
+                digest = self.prelude_call(f"_py_hashlib_{name}_digest", f.value)
+                return digest if f.attr == "digest" else E("rt", STR, [digest], "bytes_hex")
         any_set = f.attr in ("union", "update", "intersection", "difference", "issubset", "issuperset")
         obj = self.unwrapped(self.expr(f.value))
         t = res(obj.t)
@@ -2514,9 +2523,76 @@ class Walker(Builder):
             if name in ("gcd", "lcm") and len(node.args) != 2:
                 raise Unsupported(node, f"{name}() of this number of arguments is not supported")
             return E("rt", T(gives), self.fitted(want, NONE, [self.expr(a) for a in node.args], node), f"math_{name}")
+        if module == "json" and name == "dumps":
+            return self._json_dumps(node)
+        if module == "base64" and name in ("b64encode", "b64decode", "urlsafe_b64encode", "urlsafe_b64decode"):
+            if node.keywords or len(node.args) != 1:
+                raise Unsupported(node, f"this use of base64.{name}() is not supported")
+            arg = self.unwrapped(self.expr(node.args[0]))
+            if name in ("b64decode", "urlsafe_b64decode") and res(arg.t).k == "str":
+                arg = E("rt", BYTES, [arg], "str_encode_ascii")
+            elif res(arg.t).k != "bytes":
+                raise Unsupported(node, f"base64.{name}() expects bytes")
+            fn = self.function(f"_py_base64_{name}", self.prelude[f"_py_base64_{name}"], node)
+            return E("call", BYTES, [arg], fn)
         if module == "dataclasses":
             raise Unsupported(node, f"dataclasses.{name} is not supported")
         raise Unsupported(node, f"{module}.{name} is not supported")
+
+    def _json_dumps(self, node) -> E:
+        if node.keywords or len(node.args) != 1:
+            raise Unsupported(node, "json.dumps() currently supports a single positional argument")
+        return self._json_value(self.expr(node.args[0]), node)
+
+    def _json_value(self, e: E, node) -> E:
+        t = res(e.t)
+        if t.k == "none":
+            return _const("null")
+        if t.k == "bool":
+            return E("cond", STR, [e, _const("true"), _const("false")])
+        if t.k == "int":
+            return self.show(e, "str", node)
+        if t.k == "float":
+            return self.show(e, "repr", node)
+        if t.k == "str":
+            fn = self.function("_py_json_escape", self.prelude["_py_json_escape"], node)
+            return E("call", STR, [e], fn)
+        if t.k == "opt":
+            held = self.temp()
+            inner = self._json_value(E("unwrap", t.a[0], [self.local(held, t)]), node)
+            return E("block", STR, v=([S("let", [e], (held, t))], E("cond", STR, [E("rt", BOOL, [self.local(held, t)], "is_some"), inner, _const("null")])))
+        if t.k in ("list", "vtuple"):
+            idx = self.temp()
+            parts = self.temp()
+            parts_t = T("list", STR)
+            elem = self.local(idx, t.a[0])
+            _, it = self.iterate(e, node)
+            loop = S("for", [it], (idx, t.a[0]), [S("expr", [E("rt", NONE, [self.local(parts, parts_t), self._json_value(elem, node)], "list_append")])])
+            joined = E("rt", STR, [_const(", "), E("rt", T("iter", STR), [self.local(parts, parts_t)], "iter")], "str_join")
+            return E("block", STR, v=([S("let", [E("list", parts_t, [])], (parts, parts_t)), loop], E("join", STR, [_const("["), joined, _const("]")])))
+        if t.k == "tuple":
+            items: list[E] = [_const("[")]
+            held = self.temp()
+            lets = [S("let", [e], (held, t))]
+            for i, et in enumerate(t.a):
+                if i:
+                    items.append(_const(", "))
+                items.append(self._json_value(E("item", et, [self.local(held, t)], i), node))
+            items.append(_const("]"))
+            return E("block", STR, v=(lets, E("join", STR, items)))
+        if t.k == "dict" and res(t.a[0]).k == "str":
+            pair = self.temp()
+            parts = self.temp()
+            parts_t = T("list", STR)
+            pair_t = T("tuple", STR, t.a[1])
+            kt = self._json_value(E("item", STR, [self.local(pair, pair_t)], 0), node)
+            vt = self._json_value(E("item", t.a[1], [self.local(pair, pair_t)], 1), node)
+            entry = E("join", STR, [kt, _const(": "), vt])
+            it = E("rt", T("iter", pair_t), [e], "dict_items")
+            loop = S("for", [it], (pair, pair_t), [S("expr", [E("rt", NONE, [self.local(parts, parts_t), entry], "list_append")])])
+            joined = E("rt", STR, [_const(", "), E("rt", T("iter", STR), [self.local(parts, parts_t)], "iter")], "str_join")
+            return E("block", STR, v=([S("let", [E("list", parts_t, [])], (parts, parts_t)), loop], E("join", STR, [_const("{"), joined, _const("}")])))
+        raise Unsupported(node, f"json.dumps() does not support {t!r}")
 
     def prelude_call(self, name: str, node) -> E:
         fn = self.function(name, self.prelude[name], node)

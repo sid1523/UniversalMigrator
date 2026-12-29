@@ -127,6 +127,44 @@ print(a < b, a <= b, a <= Version(1), b > a, b >= a, a >= Version(1))
 """
         )
 
+    def test_base64_all_targets(self) -> None:
+        self.assertAllTargetsMatch(
+            """
+import base64
+for s in [b"", b"f", b"fo", b"foo", b"foob", b"fooba", b"foobar", b"hello world!\\n"]:
+    enc = base64.b64encode(s)
+    dec = base64.b64decode(enc)
+    print(enc.decode("ascii"), dec == s)
+raw = bytes([251, 255, 191, 239])
+uenc = base64.urlsafe_b64encode(raw)
+print(uenc.decode("ascii"), base64.urlsafe_b64decode(uenc) == raw)
+"""
+        )
+
+    def test_hashlib_all_targets(self) -> None:
+        self.assertAllTargetsMatch(
+            """
+import hashlib
+for data in [b"", b"abc", b"The quick brown fox jumps over the lazy dog"]:
+    print(hashlib.sha256(data).hexdigest())
+    print(hashlib.sha1(data).hexdigest())
+    print(hashlib.md5(data).hexdigest())
+print(len(hashlib.sha256(b"x").digest()))
+"""
+        )
+
+    def test_json_dumps_all_targets(self) -> None:
+        self.assertAllTargetsMatch(
+            """
+import json
+print(json.dumps("hello \\"world\\"\\n\\t\\\\"))
+print(json.dumps(42), json.dumps(True), json.dumps(False), json.dumps(None))
+print(json.dumps([1, 2, 3]))
+print(json.dumps({"a": 1, "b": 2}))
+print(json.dumps((1, "two", True)))
+"""
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
