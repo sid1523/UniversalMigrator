@@ -594,7 +594,8 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
     roots = sorted({path.parent for path in files})
     import shutil as _shutil
     if frontend == "auto":
-        active_frontend = "clang" if _shutil.which("clang") else "pycparser"
+        # Flat memory has only been checked with pycparser, so there clang must be asked for.
+        active_frontend = "clang" if memory == "typed" and _shutil.which("clang") else "pycparser"
     elif frontend in ("clang", "pycparser"):
         active_frontend = frontend
     else:

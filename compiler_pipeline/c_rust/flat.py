@@ -1707,7 +1707,18 @@ def _declare(flat, unit, tree, bodies, public):
     return later
 
 
-def _emit(flat, trees, public, known=frozenset(), capture=None):
+def _call_typed(thing, name, signature, public):
+    """The flat version of a function that hybrid mode wrote as plain Rust: a call to it."""
+    ret, params = thing.ty.ret, [p.rust for p in thing.ty.params]
+    shown = "()" if isinstance(ret, Void) else ret.rust
+    if (shown, params) != signature or thing.ty.variadic:
+        raise ValueError(f"{name}: typed and flat memory disagree about its signature")
+    given = "".join(f", a{i}: {p}" for i, p in enumerate(params))
+    return (f"{'pub ' if public else ''}fn {thing.at}(_m: &mut Mem{given}){'' if shown == '()' else ' -> ' + shown} {{\n"
+            f"    typed::{name}({', '.join(f'a{i}' for i in range(len(params)))})\n}}\n")
+
+
+def _emit(flat, trees, public, known=frozenset(), capture=None, typed=None):
     """Rust of the functions. ``known`` holds what a library already defines for its test driver."""
     bodies, later = [], []
     for unit, tree in trees:
@@ -1722,7 +1733,8 @@ def _emit(flat, trees, public, known=frozenset(), capture=None):
         Body(flat, unit, Fn(VOID, ())).static(thing.at, thing.ty, decl.init)
     parts, info = [], {}
     for thing, unit, node, visible in bodies:
-        parts.append(Body(flat, unit, thing.ty).emit(node, thing.at, visible))
+        name = node.decl.name
+        parts.append(_call_typed(thing, name, typed[name], visible) if name in (typed or {}) else Body(flat, unit, thing.ty).emit(node, thing.at, visible))
         ret = thing.ty.ret
         info[node.decl.name] = {"return": ret.name if isinstance(ret, Rec) else ret.rust, "parameters": [p.rust for p in thing.ty.params],
                                 "public": visible and node.decl.name != "main", "test": not public}
@@ -1877,8 +1889,10 @@ def _registered(flat, start=0):
     return "".join(f"    m.register(Box::new({rust} as {sig}));\n" for _, rust, sig in items)
 
 
-def translate_flat(files, drivers, read, hashes, cc_flags, *, c_abi=False, long_bytes=None, frontend="pycparser"):
+def translate_flat(files, drivers, read, hashes, cc_flags, *, c_abi=False, long_bytes=None, frontend="pycparser", typed=None):
     long_size = HOST_LONG if long_bytes is None else long_bytes
+    if frontend == "clang" and long_size != HOST_LONG:
+        raise ValueError(f"clang reads this C with a long of {HOST_LONG} bytes; use --frontend pycparser with --long-bytes {long_size}")
     if long_size not in (4, 8):
         raise ValueError("a C long has 4 or 8 bytes")
     roots = sorted({path.parent for path in files})
@@ -1889,7 +1903,7 @@ def translate_flat(files, drivers, read, hashes, cc_flags, *, c_abi=False, long_
 
     trees = load(files)
     captured = [] if c_abi else None
-    parts, functions = _emit(flat, trees, True, capture=captured)
+    parts, functions = _emit(flat, trees, True, capture=captured, typed=typed)
     if not parts:
         raise ValueError("no C function definitions")
     header = "#![forbid(unsafe_code)]\n#![allow(unused, non_snake_case, non_camel_case_types, non_upper_case_globals, unreachable_code, arithmetic_overflow, unconditional_panic)]"

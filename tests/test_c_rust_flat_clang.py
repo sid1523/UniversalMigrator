@@ -10,7 +10,7 @@ from unittest import mock
 import pytest
 from pycparser import c_ast as c
 
-from compiler_pipeline.c_rust import migrate
+from compiler_pipeline.c_rust import HOST_LONG, migrate
 from compiler_pipeline.c_rust.clang_frontend import clang_json_to_pycparser
 from compiler_pipeline.native_tools import msvc_rust_env
 
@@ -178,7 +178,7 @@ def test_flat_memory_accepts_clang_frontend_and_compile_commands(tmp_path: Path)
             memory="flat",
             frontend="clang",
             compile_commands=cc_db,
-            long_bytes=8,
+            long_bytes=HOST_LONG,
             build=False,
         )
 
@@ -204,3 +204,28 @@ def test_flat_memory_accepts_clang_frontend_and_compile_commands(tmp_path: Path)
             check=False,
         )
         assert proc.returncode == 0, proc.stderr
+
+
+def test_flat_memory_uses_pycparser_unless_clang_is_asked_for(tmp_path: Path) -> None:
+    src = tmp_path / "one.c"
+    src.write_text("int one(void) { return 1; }\n", encoding="utf-8")
+    with mock.patch("shutil.which", side_effect=lambda name, *a, **k: "/usr/bin/clang" if name == "clang" else None):
+        for memory in ("flat", "hybrid"):
+            report = migrate(src, tmp_path / memory, memory=memory, build=False)
+            assert report["frontend"] == "pycparser"
+
+
+def test_clang_refuses_a_long_of_another_size(tmp_path: Path) -> None:
+    src = tmp_path / "one.c"
+    src.write_text("int one(void) { return 1; }\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="clang reads this C with a long of"):
+        migrate(src, tmp_path / "out", memory="flat", frontend="clang", long_bytes=12 - HOST_LONG, build=False)
+
+
+@pytest.mark.parametrize("attribute", ["AlignedAttr", "PackedAttr", "MaxFieldAlignmentAttr"])
+@pytest.mark.parametrize("on_field", [False, True])
+def test_clang_refuses_attributes_that_change_a_layout(attribute: str, on_field: bool) -> None:
+    field = {"kind": "FieldDecl", "name": "x", "type": {"qualType": "int"}, "inner": [{"kind": attribute}] if on_field else []}
+    record = {"kind": "RecordDecl", "id": "1", "name": "S", "tagUsed": "struct", "inner": [field] if on_field else [{"kind": attribute}, field]}
+    with pytest.raises(ValueError, match=attribute):
+        clang_json_to_pycparser({"kind": "TranslationUnitDecl", "inner": [record]})

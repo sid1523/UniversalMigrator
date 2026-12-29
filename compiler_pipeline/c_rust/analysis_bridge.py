@@ -735,19 +735,21 @@ def analyze_c_sources(
     *,
     frontend: str = "auto",
     trusted: bool = False,
+    units: list[tuple[Path, c.FileAST]] | None = None,
 ) -> dict[str, object]:
     """Analyze C sources with ``points_to.solve``, ``intervals``, and ``ownership_extract``.
 
     Returns a deterministic JSON-serializable summary classifying each function into
     ``memory_recommendation: "typed" | "flat"`` with explicit reasons and reporting
     conservative integer interval bounds and overflow-free arithmetic operations.
+    ``units`` are the files as the caller already parsed them, with its own macros and flags.
     """
     if isinstance(sources, (str, Path)):
         raw_sources: Sequence[str | Path] = [sources]
     else:
         raw_sources = sources
     files = collect_c_sources(raw_sources)
-    active_frontend, units = _parse_c_files(files, frontend=frontend)
+    active_frontend, units = _parse_c_files(files, frontend=frontend) if units is None else (frontend, units)
 
     typedefs: dict[str, tuple[str, int]] = {}
     globals_info: dict[str, tuple[str, int]] = {}

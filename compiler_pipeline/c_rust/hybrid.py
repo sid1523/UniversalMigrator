@@ -1,255 +1,164 @@
-"""Per-function hybrid memory mode (``--memory hybrid``) for ``umig c-rust``.
+"""Per-function memory mode (``--memory hybrid``) for ``umig c-rust``.
 
-Partitions functions using :func:`compiler_pipeline.c_rust.analysis_bridge.analyze_c_sources`:
-clean functions emit idiomatic safe Rust slices/scalars in ``pub mod typed`` (with safe
-``c_mem::Mem`` bridge wrappers), while union/pointer-cast/pool-allocator functions run on
-``c_mem::Mem`` inside the same ``#![forbid(unsafe_code)]`` crate.
+The program runs on flat memory (``c_mem::Mem``). A function that only computes with numbers is written as
+plain Rust in ``pub mod typed`` instead, and its flat counterpart is nothing but a call to it. A function is
+reported as typed only if the program really runs the typed version.
 """
 from __future__ import annotations
 
+import re
+from collections import Counter
 from pathlib import Path
+
 from pycparser import c_ast as c
 
 from .program import Program, walk
 from .types import _TYPE, Structs, kind, reject
 
-
-_SCALAR_TY_TO_READ = {
-    "i8": "m.ri8",
-    "u8": "m.ru8",
-    "i16": "m.ri16",
-    "u16": "m.ru16",
-    "i32": "m.ri32",
-    "u32": "m.ru32",
-    "i64": "m.ri64",
-    "u64": "m.ru64",
-    "f32": "m.rf32",
-    "f64": "m.rf64",
-    "usize": "m.ru64",
-    "isize": "m.ri64",
-}
+_NUMBERS = {"i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64"}
 
 
-def _collect_typed_subset(
-    units: list[tuple[Path, c.FileAST]],
-    candidate_names: set[str],
-    all_func_names: set[str],
-) -> tuple[dict[str, c.FuncDef], dict[str, str], dict[str, str], Structs, dict[str, dict[str, int]], set[str], dict[str, int]]:
-    """Extract clean standalone typed function definitions and their referenced typedefs/enums."""
-    from .project import _register_enum, _register_struct
+class _Names:
+    """What one C file declares. Files are kept apart: each may give the same name another meaning."""
 
-    typedefs: dict[str, str] = {}
-    structs = Structs()
-    enums: dict[str, dict[str, int]] = {}
-    enum_names: set[str] = set()
-    consts: dict[str, int] = {}
-    scratch_parts: list[str] = []
-    global_names: set[str] = set()
-    defs: dict[str, c.FuncDef] = {}
-    demoted: dict[str, str] = {}
+    def __init__(self, unit: c.FileAST):
+        from .project import _register_enum, _register_struct
 
-    for _path, unit in units:
+        self.typedefs: dict[str, str] = {}
+        self.structs = Structs()
+        self.enums: dict[str, dict[str, int]] = {}
+        self.enum_names: set[str] = set()
+        self.consts: dict[str, int] = {}
+        self.variables: set[str] = set()
+        self.functions: dict[str, c.FuncDef] = {}
+        self.other: set[str] = set()    # names that typed Rust knows with another meaning
+        unused: list[str] = []
         for entry in unit.ext:
-            if isinstance(entry, c.Typedef):
-                if getattr(entry.coord, "line", 0) == 1:
-                    continue
-                inner = entry.type
-                try:
-                    if isinstance(inner, c.TypeDecl) and isinstance(inner.type, c.Struct):
-                        sname = inner.type.name or entry.name
-                        _register_struct(inner.type, sname, structs, typedefs, enums, enum_names, consts, scratch_parts)
-                        typedefs[entry.name] = f"struct:{sname}"
-                    elif isinstance(inner, c.TypeDecl) and isinstance(inner.type, c.Enum):
-                        _register_enum(inner.type, inner.type.name or entry.name, enums, enum_names, consts, scratch_parts)
-                        typedefs[entry.name] = "i32"
-                    elif isinstance(inner, c.TypeDecl) and isinstance(inner.type, c.Union):
-                        typedefs[entry.name] = f"union:{inner.type.name or entry.name}"
-                    else:
-                        typedefs[entry.name] = kind(inner, typedefs=typedefs, structs=structs, enums=enum_names)
-                except ValueError:
-                    continue
-            elif isinstance(entry, c.Decl) and entry.name is None:
-                try:
-                    if isinstance(entry.type, c.Struct) and entry.type.name:
-                        _register_struct(entry.type, entry.type.name, structs, typedefs, enums, enum_names, consts, scratch_parts)
-                    elif isinstance(entry.type, c.Enum) and entry.type.name:
-                        _register_enum(entry.type, entry.type.name, enums, enum_names, consts, scratch_parts)
-                except ValueError:
-                    continue
-            elif isinstance(entry, c.FuncDef):
-                if entry.decl.name in candidate_names:
-                    defs[entry.decl.name] = entry
-            elif isinstance(entry, c.Decl) and entry.name and not isinstance(entry.type, c.FuncDecl):
-                global_names.add(entry.name)
+            if isinstance(entry, c.FuncDef):
+                self.functions[entry.decl.name] = entry
+                continue
+            if isinstance(entry, c.Decl) and entry.name:
+                if not isinstance(entry.type, c.FuncDecl):
+                    self.variables.add(entry.name)
+                continue
+            if not isinstance(entry, (c.Typedef, c.Decl)):
+                continue
+            of = entry.type.type if isinstance(entry.type, c.TypeDecl) else entry.type
+            try:
+                if isinstance(of, c.Enum) and of.values is not None:
+                    _register_enum(of, of.name or entry.name, self.enums, self.enum_names, self.consts, unused)
+                elif isinstance(of, c.Struct) and of.decls is not None:
+                    _register_struct(of, of.name or entry.name, self.structs, self.typedefs, self.enums, self.enum_names, self.consts, unused)
+                if entry.name and not isinstance(of, (c.Struct, c.Union)):
+                    self.typedefs[entry.name] = self.kind(entry.type)
+            except ValueError:
+                self.typedefs.pop(entry.name, None)    # a function that needs this name is refused below and stays flat
+            if entry.name in _TYPE and self.typedefs.get(entry.name) != _TYPE[entry.name]:
+                self.other.add(entry.name)
 
-    # Iteratively demote any candidate referencing globals or flat-only functions.
+    def kind(self, node) -> str:
+        if any(isinstance(n, c.Enum) for n in walk(node)):
+            reject(node, "uses an enum type, whose sign the compiler chooses")
+        if any(isinstance(n, c.IdentifierType) and " ".join(n.names) in self.other for n in walk(node)):
+            reject(node, "uses a type that this file defines in its own way")
+        return kind(node, typedefs=self.typedefs, structs=self.structs, enums=self.enum_names)
+
+    def signature(self, node: c.FuncDef) -> tuple[str, list[str]]:
+        decl = node.decl.type
+        given = decl.args.params if decl.args else []
+        if any(isinstance(p, c.EllipsisParam) for p in given):
+            reject(node, "takes a variable number of arguments")
+        ret, params = self.kind(decl.type), [t for t in (self.kind(p.type) for p in given) if t != "()"]
+        if ret not in _NUMBERS | {"()"} or not set(params) <= _NUMBERS:
+            reject(node, "takes or returns something other than numbers")
+        return ret, params
+
+    def check(self, node: c.FuncDef, typed: set[str], functions: set[str]) -> None:
+        """Refuse what the typed version could not share with the flat program: memory, output and text."""
+        called = {id(n.name) for n in walk(node.body) if isinstance(n, c.FuncCall)}
+        for n in walk(node.body):
+            if isinstance(n, c.FuncCall) and not (isinstance(n.name, c.ID) and n.name.name in typed):
+                reject(n, f"calls {n.name.name if isinstance(n.name, c.ID) else 'a function pointer'}, which is not typed")
+            if isinstance(n, c.ID) and id(n) not in called and n.name in self.variables | functions:
+                reject(n, f"uses {n.name}, which lives in flat memory")
+            if isinstance(n, c.Constant) and n.type == "string":
+                reject(n, "uses text, which lives in flat memory")
+            if isinstance(n, (c.Typedef, c.Struct, c.Union, c.Enum, c.StructRef)):
+                reject(n, "uses a struct, or declares a type of its own")
+            if isinstance(n, c.Decl):
+                if n.storage:
+                    reject(n, f"declares {n.name} as {n.storage[0]}")
+            if isinstance(n, (c.Decl, c.Typename)) and self.kind(n.type).rstrip("*") not in _NUMBERS | {"()"}:
+                reject(n, "uses something other than numbers and arrays of numbers")
+
+
+def _typed_functions(unit: c.FileAST, wanted: set[str], functions: set[str]) -> tuple[list[str], dict[str, tuple[str, list[str]]], dict[str, str]]:
+    """Rust of the functions of one file that can be typed, their signatures, and why the others cannot."""
+    names = _Names(unit)
+    defs = {n: f for n, f in names.functions.items() if n in wanted}
+    signatures: dict[str, tuple[str, list[str]]] = {}
+    refused: dict[str, str] = {}
+
+    def lower(subset: dict[str, c.FuncDef]) -> list[str]:
+        program = Program(names.structs, names.typedefs, names.enums, names.enum_names, names.consts)
+        program.definitions, program.signatures, program.table_functions = dict(subset), {n: signatures[n] for n in subset}, set()
+        program.analyze()
+        for name in sorted(subset):
+            program.function(name)
+        program.finish()
+        if any(program.needs[program.label(key)] for key in program.order):
+            raise ValueError("needs the state of the typed runtime")
+        return [program.fill(program.done[key].text) for key in program.order]
+
+    def callees(name: str, seen: set[str]) -> set[str]:
+        if name not in seen:
+            seen.add(name)
+            for n in walk(defs[name].body):
+                if isinstance(n, c.FuncCall):
+                    callees(n.name.name, seen)
+        return seen
+
     changed = True
     while changed:
         changed = False
-        for name in sorted(list(defs)):
-            defn = defs[name]
-            locals_and_params = {
-                p.name for p in (defn.decl.type.args.params if defn.decl.type.args else []) if getattr(p, "name", None)
-            } | {
-                n.name for n in walk(defn.body) if isinstance(n, c.Decl) and n.name
-            }
-            reason = ""
-            for node in walk(defn.body):
-                if isinstance(node, c.FuncCall) and isinstance(node.name, c.ID):
-                    callee = node.name.name
-                    if callee in all_func_names and callee not in defs:
-                        reason = f"calls flat-partitioned function {callee}"
-                        break
-                if isinstance(node, c.ID) and node.name in global_names and node.name not in locals_and_params:
-                    reason = f"references file-scope global {node.name}"
-                    break
-            if reason:
-                demoted[name] = reason
+        for name in sorted(defs):
+            try:
+                signatures[name] = names.signature(defs[name])
+                names.check(defs[name], set(defs), functions)
+            except ValueError as exc:
+                refused[name] = str(exc)
                 del defs[name]
                 changed = True
-
-    return defs, demoted, typedefs, structs, enums, enum_names, consts
-
-
-def _build_bridge_wrapper(name: str, ret: str, params: list[str], writes: set[str], has_state: bool) -> str | None:
-    """Emit a safe bridge wrapper connecting ``c_mem::Mem`` to a clean ``typed`` function."""
-    if has_state or ret not in (*_SCALAR_TY_TO_READ, "()"):
-        return None
-    if not params:
-        return f"pub fn bridge_{name}(_m: &mut super::c_mem::Mem) -> {ret} {{ {name}() }}"
-
-    # Allow pure scalar functions and single const/mut byte-slice functions (ptr, len).
-    if all(p in _SCALAR_TY_TO_READ for p in params):
-        sig_args = ", ".join(f"a{i}: {p}" for i, p in enumerate(params))
-        call_args = ", ".join(f"a{i}" for i in range(len(params)))
-        return f"pub fn bridge_{name}(_m: &mut super::c_mem::Mem, {sig_args}) -> {ret} {{ {name}({call_args}) }}"
-
-    # Common C pattern: (const uint8_t *p, int/size_t n) -> scalar
-    if (
-        len(params) == 2
-        and params[0] in ("const u8*", "u8*")
-        and params[1] in ("i32", "u32", "i64", "u64", "usize")
-        and 0 not in writes
-    ):
-        len_expr = "n as u64" if params[1] != "u64" else "n"
-        return (
-            f"pub fn bridge_{name}(m: &mut super::c_mem::Mem, p: u64, n: {params[1]}) -> {ret} {{\n"
-            f"    {name}(m.bytes(p, {len_expr}), n)\n"
-            f"}}"
-        )
-    return None
-
-
-def _emit_typed_module(
-    units: list[tuple[Path, c.FileAST]],
-    typed_candidates: list[str],
-    all_func_names: set[str],
-) -> tuple[str, list[str], dict[str, str], list[str]]:
-    """Lower the clean typed subset into a ``pub mod typed { ... }`` Rust module."""
-    from .project import _RUNTIME, _simplify_rust_code, _tree_shake_c_rt
-
-    defs, demoted, typedefs, structs, enums, enum_names, consts = _collect_typed_subset(
-        units, set(typed_candidates), all_func_names
-    )
-    if not defs:
-        return "", [], demoted, []
-
-    verified: list[str] = []
-    bridge_names: list[str] = []
-    mod_parts: list[str] = []
-
-    # Try lowering the clean subset together; if one function fails typed lowering, demote it and retry.
-    while defs:
-        program = Program(structs, typedefs, enums, enum_names, consts)
-        signatures: dict[str, tuple[str, list[str]]] = {}
-        failed_one: tuple[str, str] | None = None
-        for name in sorted(defs):
-            defn = defs[name]
+        for name in [] if changed else sorted(defs):
             try:
-                fdecl = defn.decl.type
-                ret_ty = kind(fdecl.type, typedefs=typedefs, structs=structs, enums=enum_names)
-                param_tys: list[str] = []
-                if fdecl.args:
-                    for p in fdecl.args.params:
-                        if isinstance(p, c.EllipsisParam):
-                            reject(p, "variadic function requires flat memory")
-                        pt = kind(p.type, typedefs=typedefs, structs=structs, enums=enum_names)
-                        if pt != "()":
-                            param_tys.append(pt)
-                if ret_ty.endswith("*") or any(t.endswith("**") or t.startswith(("struct:", "union:", "fn#", "h:")) for t in [ret_ty, *param_tys]):
-                    reject(defn, f"signature of {name} is not a scalar/slice typed hybrid target")
-                signatures[name] = (ret_ty, param_tys)
+                lower({n: defs[n] for n in callees(name, set())})
             except ValueError as exc:
-                failed_one = (name, str(exc))
+                refused[name] = str(exc)
+                del defs[name]
+                changed = True
                 break
-        if failed_one is not None:
-            demoted[failed_one[0]] = failed_one[1]
-            del defs[failed_one[0]]
-            continue
+    return lower(defs) if defs else [], {n: signatures[n] for n in defs}, refused
 
-        program.definitions = dict(defs)
-        program.signatures = signatures
-        program.table_functions = set()
-        try:
-            program.analyze()
-            for name in sorted(defs):
-                program.function(name)
-            program.finish()
-        except ValueError as exc:
-            # Find the single failing function cleanly so we never discard valid typed siblings.
-            prog_single_failed = False
-            for name in sorted(list(defs)):
-                try:
-                    p_one = Program(structs, typedefs, enums, enum_names, consts)
-                    p_one.definitions = {name: defs[name]}
-                    p_one.signatures = {name: signatures[name]}
-                    p_one.table_functions = set()
-                    p_one.analyze()
-                    p_one.function(name)
-                    p_one.finish()
-                except ValueError as single_exc:
-                    demoted[name] = str(single_exc)
-                    del defs[name]
-                    prog_single_failed = True
-            if not prog_single_failed:
-                for name in sorted(list(defs)):
-                    demoted[name] = str(exc)
-                defs.clear()
-            continue
 
-        mod_parts = []
-        for key in program.order:
-            mod_parts.append(_simplify_rust_code(program.fill(program.done[key].text)))
-        if any("c_rt::" in part for part in mod_parts):
-            rt_shaken = _tree_shake_c_rt(_RUNTIME.read_text(encoding="utf-8").rstrip(), mod_parts)
-            if rt_shaken:
-                mod_parts.append(rt_shaken)
+def _typed_module(units: list[c.FileAST], wanted: set[str]) -> tuple[str, dict[str, tuple[str, list[str]]], dict[str, str]]:
+    from .project import _simplify_rust_code
 
-        for name in sorted(defs):
-            verified.append(name)
-            ret_ty, param_tys = signatures[name]
-            has_state = any(program.needs[program.label(k)] for k in program.order if k[0] == name)
-            writes = set(program.writes.get(name, ()))
-            # Rewrite public signature names to avoid colliding with outer crate items.
-            wrapper = _build_bridge_wrapper(name, ret_ty, param_tys, writes, has_state)
-            if wrapper:
-                mod_parts.append(wrapper)
-                bridge_names.append(f"typed::bridge_{name}")
-        break
-
-    if not mod_parts or not verified:
-        return "", [], demoted, []
-
-    indented = "\n\n".join(mod_parts)
-    body = "\n".join(f"    {line}" if line else "" for line in indented.splitlines())
-    code = (
-        "/// Clean scalar/slice functions partitioned to safe typed Rust by `analysis_bridge`.\n"
-        "pub mod typed {\n"
-        "    #![allow(unused, non_snake_case, non_camel_case_types, non_upper_case_globals, arithmetic_overflow, unconditional_panic)]\n"
-        f"{body}\n"
-        "}"
-    )
-    return code, verified, demoted, bridge_names
+    count = Counter(e.decl.name for unit in units for e in unit.ext if isinstance(e, c.FuncDef))
+    refused = {n: "several files define a function of this name" for n in wanted if count[n] > 1}
+    parts: list[str] = []
+    signatures: dict[str, tuple[str, list[str]]] = {}
+    for unit in units:
+        text, found, why = _typed_functions(unit, wanted - set(refused) - {"main"}, set(count))
+        # A static function is private in Rust, but its flat counterpart is outside the module.
+        parts += [re.sub(r"\Afn ", "pub fn ", _simplify_rust_code(t)) for t in text]
+        signatures.update(found)
+        refused.update(why)
+    if not signatures:
+        return "", {}, refused
+    body = "\n".join(f"    {line}" if line else "" for line in "\n\n".join(parts).splitlines())
+    return ("/// The functions that only compute with numbers. The flat functions of the same name call them.\n"
+            "pub mod typed {\n    use super::c_rt;\n\n"
+            f"{body}\n}}"), signatures, refused
 
 
 def translate_hybrid(
@@ -265,73 +174,37 @@ def translate_hybrid(
     translate_typed_fn=None,
 ) -> tuple[dict[str, str], dict]:
     """Translate C sources in per-function ``--memory hybrid`` mode."""
+    from . import HOST_LONG
     from .analysis_bridge import analyze_c_sources
     from .flat import _parse, translate_flat
 
-    analysis = analyze_c_sources(files, frontend=frontend)
-    func_map: dict[str, dict] = analysis["functions"]
-    typed_candidates = sorted(n for n, info in func_map.items() if info["memory_recommendation"] == "typed")
-    flat_candidates = sorted(n for n, info in func_map.items() if info["memory_recommendation"] == "flat")
-    all_func_names = set(func_map)
-
-    if not flat_candidates and translate_typed_fn is not None and long_bytes is None:
+    roots = sorted({p.parent for p in files})
+    size = HOST_LONG if long_bytes is None else long_bytes
+    units = [(p, _parse(p, read, roots, cc_flags.get(p.resolve(), ()), size, frontend=frontend)) for p in files]
+    analysis = analyze_c_sources(files, frontend=frontend, units=units)
+    advice = {name: info["memory_recommendation"] for name, info in analysis["functions"].items()}
+    why_not_whole = ""
+    if set(advice.values()) == {"typed"} and translate_typed_fn is not None and long_bytes is None:
         try:
             result, report = translate_typed_fn()
-            report["memory"] = "hybrid"
-            report["static_analysis"] = analysis
-            report["hybrid_partition"] = {
-                "mode": "typed-only",
-                "typed": typed_candidates,
-                "flat": [],
-                "demoted": {},
-                "bridge_wrappers": [],
-            }
-            return result, report
         except ValueError as exc:
-            result, report = translate_flat(files, drivers, read, hashes, cc_flags, c_abi=c_abi, long_bytes=long_bytes, frontend=frontend)
-            report["memory"] = "hybrid"
-            report["static_analysis"] = analysis
-            report["hybrid_partition"] = {
-                "mode": "flat-fallback",
-                "typed": [],
-                "flat": typed_candidates,
-                "demoted": {n: str(exc) for n in typed_candidates},
-                "bridge_wrappers": [],
-            }
+            why_not_whole = str(exc)
+        else:
+            report.update(memory="hybrid", static_analysis=analysis,
+                          hybrid_partition={"mode": "typed-only", "typed": sorted(advice), "flat": [], "demoted": {}})
             return result, report
 
-    result, report = translate_flat(files, drivers, read, hashes, cc_flags, c_abi=c_abi, long_bytes=long_bytes, frontend=frontend)
-    report["memory"] = "hybrid"
-    report["static_analysis"] = analysis
-
-    if not typed_candidates:
-        report["hybrid_partition"] = {
-            "mode": "flat-only",
-            "typed": [],
-            "flat": flat_candidates,
-            "demoted": {},
-            "bridge_wrappers": [],
-        }
-        return result, report
-
-    roots = sorted({p.parent for p in files})
-    units = [
-        (p, _parse(p, read, roots, cc_flags.get(p.resolve(), ()), report["long_bytes"], frontend=frontend))
-        for p in files
-    ]
-    typed_mod, verified_typed, demoted, bridge_names = _emit_typed_module(units, typed_candidates, all_func_names)
-    final_flat = sorted(set(flat_candidates) | set(demoted))
-    if typed_mod:
-        entry_key = "src/main.rs" if "src/main.rs" in result else "src/lib.rs"
-        result[entry_key] = result[entry_key].rstrip() + "\n\n" + typed_mod + "\n"
-    report["hybrid_partition"] = {
-        "mode": "mixed" if verified_typed else "flat-only",
-        "typed": verified_typed,
-        "flat": final_flat,
-        "demoted": demoted,
-        "bridge_wrappers": bridge_names,
-    }
+    module, typed, refused = _typed_module([unit for _, unit in units], {n for n, a in advice.items() if a == "typed"})
+    result, report = translate_flat(files, drivers, read, hashes, cc_flags, c_abi=c_abi, long_bytes=long_bytes, frontend=frontend, typed=typed)
+    if module:
+        entry = "src/main.rs" if "src/main.rs" in result else "src/lib.rs"
+        result[entry] = result[entry].rstrip() + "\n\n" + module + "\n"
+    report.update(memory="hybrid", static_analysis=analysis,
+                  hybrid_partition={"mode": "mixed" if typed else "flat-only", "typed": sorted(typed),
+                                    "flat": sorted(set(advice) - set(typed)), "demoted": dict(sorted(refused.items()))})
+    if why_not_whole:
+        report["hybrid_partition"]["whole_program_refused"] = why_not_whole
     return result, report
 
 
-__all__ = ["_TYPE", "translate_hybrid"]
+__all__ = ["translate_hybrid"]

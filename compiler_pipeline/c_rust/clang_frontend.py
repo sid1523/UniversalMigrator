@@ -446,6 +446,10 @@ class _CConverter:
 
     def _build_struct_node(self, rec_node: dict, name: str | None, coord: Coord) -> c.Struct:
         fields = []
+        for part in [rec_node, *(f for f in rec_node.get("inner") or [] if f.get("kind") == "FieldDecl")]:
+            for attr in part.get("inner") or []:
+                if attr.get("kind") in ("AlignedAttr", "PackedAttr", "MaxFieldAlignmentAttr", "MSStructAttr"):
+                    raise ValueError(f"{coord}: {attr['kind']} changes the layout of {name or 'a struct'}, which the clang frontend does not support; use --frontend pycparser")
         for f in rec_node.get("inner") or []:
             if f.get("kind") == "FieldDecl":
                 fc = self._coord(f)
