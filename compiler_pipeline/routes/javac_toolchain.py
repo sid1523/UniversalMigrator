@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import uuid
 import zipfile
 from functools import lru_cache
 from pathlib import Path
@@ -152,12 +153,46 @@ def javac_binary(jdk_home: Path) -> Path:
     return Path(jdk_home) / "bin" / ("javac.exe" if os.name == "nt" else "javac")
 
 
-def publish_cache(build, target: Path) -> Path:
-    """Build a cache directory once, tolerating concurrent builders."""
+def cache_slot(target: Path) -> Path:
+    """``target``, or a sibling for this user when ``target`` exists but may not be read.
+
+    A cache directory made by another account or by an elevated shell can be closed to this process. That must
+    cost one rebuild, not break every later run.
+    """
+    try:
+        os.scandir(target).close()
+    except PermissionError:
+        user = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
+        return target.with_name(f"{target.name}-{hashlib.sha256(user.encode()).hexdigest()[:8]}")
+    except OSError:
+        pass
+    return target
+
+
+def _work_dir(target: Path) -> Path:
+    # Not mkdtemp: on Windows its directory is closed to everyone but the owner, and a rename keeps that.
+    for _ in range(100):
+        work = target.with_name(f"{target.name}-{uuid.uuid4().hex[:12]}.tmp")
+        try:
+            work.mkdir()
+        except FileExistsError:
+            continue
+        return work
+    raise RouteError(f"cannot create a work directory next to {target}")
+
+
+def publish_cache(build, target: Path, *, needs: str | None = None) -> Path:
+    """Build a cache directory once, tolerating concurrent builders.
+
+    ``needs`` names a file a usable cache must hold; a directory that lost it (cleaned temp folder) is rebuilt.
+    """
+    target = cache_slot(target)
     if target.is_dir():
-        return target
+        if needs is None or (target / needs).is_file():
+            return target
+        shutil.rmtree(target, ignore_errors=True)
     target.parent.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix=target.name + "-", dir=target.parent))
+    work = _work_dir(target)
     try:
         build(work)
         try:
@@ -218,7 +253,7 @@ def _compile_helper_jar_cached(
                 jar.write(item, rel)
                 item.unlink()
 
-    return publish_cache(_build, target_dir) / jar_name
+    return publish_cache(_build, target_dir, needs=jar_name) / jar_name
 
 
 def compile_helper_jar(
@@ -307,6 +342,7 @@ __all__ = [
     "java_binary",
     "java_worker_request",
     "javac_binary",
+    "cache_slot",
     "publish_cache",
     "route_cache_root",
     "run_java",

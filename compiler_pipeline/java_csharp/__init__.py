@@ -7,8 +7,6 @@ runtime code. Nothing is guessed.
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
 import gzip
 import hashlib
 import json
@@ -18,20 +16,23 @@ import subprocess
 import tempfile
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
+from compiler_pipeline.routes.contract import RouteError
 from compiler_pipeline.routes.javac_toolchain import (
     DEFAULT_JVM_FLAGS,
-    JAVAC_JVM_FLAGS,
     JAVAC_EXPORTS,
+    JAVAC_JVM_FLAGS,
+    cache_slot,
     java_worker_request,
 )
 from compiler_pipeline.routes.javac_toolchain import (
     publish_cache as _publish,
 )
-from compiler_pipeline.routes.contract import RouteError
 from compiler_pipeline.routes.roslyn_toolchain import (
     dotnet_reference_dlls,
     find_csc,
@@ -157,7 +158,7 @@ def _jdk() -> tuple[Path, str]:
 
 def _date_tables(version: str) -> Path:
     """Where the date names, zone names and time zones of this JDK are kept."""
-    return cache_root() / ("dates-" + hashlib.sha256(version.encode() + (HERE / "TimeData.java").read_bytes()).hexdigest()[:16])
+    return cache_slot(cache_root() / ("dates-" + hashlib.sha256(version.encode() + (HERE / "TimeData.java").read_bytes()).hexdigest()[:16]))
 
 
 @lru_cache(maxsize=8)
@@ -206,7 +207,8 @@ def _toolchain_cached(
             shutil.copyfile(home / "lib" / name, work / name)
 
     root = cache_root()
-    tool = _publish(compile_tool, root / ("tool-" + digest.hexdigest()[:16]))
+    tool_dir = root / ("tool-" + digest.hexdigest()[:16])
+    tool = _publish(compile_tool, tool_dir, needs="translator.jar")
     for old in root.glob("tool-*"):   # earlier engine versions; a week leaves running migrations alone
         if old != tool and time.time() - old.stat().st_mtime > 7 * 86400:
             shutil.rmtree(old, ignore_errors=True)
@@ -542,6 +544,7 @@ def compare(sources, destination, *, main, runs=({},), classpath=(), libraries=(
         def on_jvm(trace, *, extra=extra, run=run):
             return subprocess.run([str(home / "bin" / "java"), "-Dfile.encoding=UTF-8", "-Duser.language=en", "-Duser.country=US", "-Xss16m", "-XX:+UseSerialGC", *_AGENT_EXPORTS, f"-javaagent:{tool / 'translator.jar'}={methods}|{trace}", "-cp", path, main, *extra], input=run.get("stdin", b""), capture_output=True, timeout=timeout)
 
+        # One after the other: both run in the caller's directory, where a program may write files the other would see.
         java = on_jvm(java_trace)
         csharp = subprocess.run([*cs_cmd, *extra], input=run.get("stdin", b""), capture_output=True, timeout=timeout, env={**os.environ, "UMIG_TRACE_OUT": str(cs_trace)})
         same = java.returncode == csharp.returncode and java.stdout.replace(b"\r\n", b"\n") == csharp.stdout.replace(b"\r\n", b"\n")

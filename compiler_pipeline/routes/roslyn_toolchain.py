@@ -493,7 +493,7 @@ def _compile_roslyn_tool_cached(
                     shutil.copyfile(dll, dest)
             write_runtimeconfig(out_dll.with_suffix(".runtimeconfig.json"), tfm)
 
-        built = publish_cache(_build_dotnet, target_dir)
+        built = publish_cache(_build_dotnet, target_dir, needs=dll_name)
         return compile_prefix, roslyn_dir, (dotnet_exe, str(built / dll_name)), tfm
 
     if fw is None:
@@ -541,7 +541,7 @@ def _compile_roslyn_tool_cached(
         if cfg_file.is_file():
             shutil.copyfile(cfg_file, work / f"{name}.config")
 
-    built = publish_cache(_build_fw, target_dir)
+    built = publish_cache(_build_fw, target_dir, needs=name)
     return (csc_exe,), roslyn_dir, (str(built / name),), "net48"
 
 
