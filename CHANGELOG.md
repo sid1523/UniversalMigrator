@@ -25,9 +25,11 @@ Phases 7–12 completed on branch `feat/v1.0-complete` across all eight frozen l
 - **3-Tier CLI Help & `umig lab <cmd>`:** Organized `umig --help` into *Core*, *Direct Routes*, and *Lab / Deprecated* while keeping all existing top-level aliases working.
 - **Legacy Audit (`docs/LEGACY_AUDIT.md`):** Audited all 16 `universal_migrator/legacy/*.py` modules; all 16 retain active callers, so 0 were removed and `LEGACY_PORTABLE_MAX_LINES` remains frozen.
 
-**Host Toolchain Caveats**
+**Host Toolchain Verification Update**
 
-- `clang`/`clang++`, `.NET 8 SDK` (`dotnet`), and `pyright` CLI are not installed on the local Windows dev host; C++/`csc` ran via `gcc`/`g++` and .NET Framework 4.8 `csc.exe`, and `py_direct` used its deterministic local bidirectional type inferencer.
+- All previously missing host toolchains and upstream checkouts are now installed and verified locally: `clang`/`clang++ 23.1.7`, `.NET 8 SDK 8.0.428`, `pyright 1.1.414`, `cython 3.3.2`, `wasmtime 51.0.0`, `llvmlite 0.50.0`, `setuptools 84.2.1`, `wheel 0.48.0`, `build 1.6.1`, plus `nothings/stb` and `richgel999/miniz` (3.0.2).
+- `tests/test_c_rust_upstream.py` now passes **6/6** (`tiny-regex-c`, `cJSON`, `parson`, `xxHash`, `stb`, `miniz`); `tests/test_c_rust_flat_clang.py` + `tests/test_py_direct_phase7.py` pass **23/23**; `java-csharp --tfm net8.0` matches JVM (`NET8_COMPARE: match`); offline wheel `universal_migrator-1.0.0-py3-none-any.whl` builds and smoke-tests cleanly in a fresh venv (`umig 1.0.0`, `umig lab --help`).
+- Remaining optional tools not installed locally: `opt`/`llvm-as`/`lli`/`alive-tv`/`FileCheck`/`lit` (Alive2 translation validation only).
 
 ## v0.18.0 (29 December 2026)
 
