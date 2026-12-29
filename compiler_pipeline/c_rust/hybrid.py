@@ -54,20 +54,28 @@ def _collect_typed_subset(
                 if getattr(entry.coord, "line", 0) == 1:
                     continue
                 inner = entry.type
-                if isinstance(inner, c.TypeDecl) and isinstance(inner.type, c.Struct):
-                    sname = inner.type.name or entry.name
-                    _register_struct(inner.type, sname, structs, typedefs, enums, enum_names, consts, scratch_parts)
-                    typedefs[entry.name] = f"struct:{sname}"
-                elif isinstance(inner, c.TypeDecl) and isinstance(inner.type, c.Enum):
-                    _register_enum(inner.type, inner.type.name or entry.name, enums, enum_names, consts, scratch_parts)
-                    typedefs[entry.name] = "i32"
-                elif isinstance(inner, c.TypeDecl) and isinstance(inner.type, c.Union):
-                    typedefs[entry.name] = f"union:{inner.type.name or entry.name}"
-                else:
-                    try:
+                try:
+                    if isinstance(inner, c.TypeDecl) and isinstance(inner.type, c.Struct):
+                        sname = inner.type.name or entry.name
+                        _register_struct(inner.type, sname, structs, typedefs, enums, enum_names, consts, scratch_parts)
+                        typedefs[entry.name] = f"struct:{sname}"
+                    elif isinstance(inner, c.TypeDecl) and isinstance(inner.type, c.Enum):
+                        _register_enum(inner.type, inner.type.name or entry.name, enums, enum_names, consts, scratch_parts)
+                        typedefs[entry.name] = "i32"
+                    elif isinstance(inner, c.TypeDecl) and isinstance(inner.type, c.Union):
+                        typedefs[entry.name] = f"union:{inner.type.name or entry.name}"
+                    else:
                         typedefs[entry.name] = kind(inner, typedefs=typedefs, structs=structs, enums=enum_names)
-                    except ValueError:
-                        continue
+                except ValueError:
+                    continue
+            elif isinstance(entry, c.Decl) and entry.name is None:
+                try:
+                    if isinstance(entry.type, c.Struct) and entry.type.name:
+                        _register_struct(entry.type, entry.type.name, structs, typedefs, enums, enum_names, consts, scratch_parts)
+                    elif isinstance(entry.type, c.Enum) and entry.type.name:
+                        _register_enum(entry.type, entry.type.name, enums, enum_names, consts, scratch_parts)
+                except ValueError:
+                    continue
             elif isinstance(entry, c.FuncDef):
                 if entry.decl.name in candidate_names:
                     defs[entry.decl.name] = entry

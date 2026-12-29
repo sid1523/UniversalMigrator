@@ -350,9 +350,20 @@ class Flat:
                 if isinstance(d, c.Pragma):
                     reject(d, "a pragma inside a struct is not supported")
                 continue
-            if getattr(d, "align", None):
-                reject(d, "_Alignas is not supported")
             ty = self.record(d.type, unit, scope) if isinstance(d.type, (c.Struct, c.Union)) else self.type(d.type, unit, scope)
+            field_align = ty.align
+            if getattr(d, "align", None):
+                for al in d.align:
+                    spec = getattr(al, "alignment", al)
+                    if isinstance(spec, c.Typename):
+                        req = self.type(spec.type, unit, scope).align
+                    else:
+                        req = self.constant(spec, unit, scope)[0]
+                    if req == 0:
+                        continue
+                    if req < 0 or (req & (req - 1)) != 0:
+                        reject(d, f"invalid _Alignas alignment {req}")
+                    field_align = max(field_align, req)
             if d.bitsize is not None:
                 width = self.constant(d.bitsize, unit, scope)[0]
                 if not isinstance(ty, Num) or ty.real or ty.boolean or not 0 < width <= ty.bits or found.union:
@@ -375,12 +386,12 @@ class Flat:
             unit_at = None
             if isinstance(ty, (Void, Fn)) or isinstance(ty, Rec) and not ty.complete:
                 reject(d, "field of an incomplete type")
-            at = 0 if found.union else -(-size // ty.align) * ty.align
+            at = 0 if found.union else -(-size // field_align) * field_align
             inner = {d.name: (at, ty)} if d.name else {n: (at + o, t) for n, (o, t) in ty.fields.items()} if isinstance(ty, Rec) else {}
             if inner:
                 fields.update(inner)
                 found.members.append((at, ty, set(inner)))
-            found.align = max(found.align, ty.align)
+            found.align = max(found.align, field_align)
             size = max(size, at + ty.size)
         found.fields, found.size, found.complete = fields, -(-size // found.align) * found.align, True
         return found
