@@ -232,6 +232,37 @@ class CSharpJavaRouteTests(unittest.TestCase):
             self.assertEqual(res.returncode, TRAP_EXIT_CODE)
             self.assertIn(b"TRAP:", res.stderr)
 
+    def test_collections_store_struct_copies_and_compound_assignment(self):
+        self._diff({"Program.cs": """
+            using System;
+            using System.Collections.Generic;
+            struct P { public int X; public P(int x) { X = x; } }
+            class Program {
+                static void Main() {
+                    P a = new P(1);
+                    var l = new List<P>(); l.Add(a); a.X = 2; Console.WriteLine(l[0].X);
+                    var d = new Dictionary<string, P>(); d.Add("k", a); a.X = 3; Console.WriteLine(d["k"].X);
+                    l.Insert(0, a); a.X = 4; Console.WriteLine(l[0].X);
+                    l[0] = a; a.X = 5; Console.WriteLine(l[0].X);
+                    d["k"] = a; a.X = 6; Console.WriteLine(d["k"].X);
+                    var q = new List<P> { a }; a.X = 7; Console.WriteLine(q[0].X);
+                    var xs = new List<int> { 1, 20 }; int i = 1;
+                    xs[0] += 5; xs[i] /= 3; xs[i - 1] *= 2; Console.WriteLine(xs[0] + " " + xs[1]);
+                    var m = new Dictionary<string, long>(); m["a"] = 1; m["a"] += 4; m["a"] -= i; Console.WriteLine(m["a"]);
+                    var s = new List<string> { "x" }; s[0] += "y"; Console.WriteLine(s[0]);
+                }
+            }
+        """})
+
+    def test_compound_assignment_with_repeated_side_effect_is_refused(self):
+        with TemporaryDirectory() as tmp:
+            src = Path(tmp) / "Program.cs"
+            src.write_text("using System.Collections.Generic; class Program { static int n; static int F() { return n++; } "
+                           "static void Main() { var xs = new List<int> { 1, 2 }; xs[F()] += 5; } }", encoding="utf-8")
+            with self.assertRaises(RouteError) as ctx:
+                migrate([src], Path(tmp) / "out")
+            self.assertIn("compound assignment", str(ctx.exception))
+
     def test_source_error_refused(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

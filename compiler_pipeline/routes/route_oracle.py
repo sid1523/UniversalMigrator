@@ -70,6 +70,11 @@ _MISSING_TOOL_TOKENS = (
 )
 _DIFF_LIST_RE = re.compile(r"diffs=\[([^\]]*)\]")
 _QUOTED_TOKEN_RE = re.compile(r"['\"]([a-z_]+)['\"]")
+_DIFFER_RE = re.compile(r"\b(?:differ|mismatch)\b", re.IGNORECASE)
+_DIFFER_IN_RE = re.compile(r"\bdiffer in ([a-z, ]+)$")
+_FIELD_LINE_RE = re.compile(r"^\s*(exit|stdout|stderr): ", re.MULTILINE)
+# ``actual={'exit': 70`` (compare_outputs) or ``exit: rust=0 target=70`` (native and engine routes).
+_TARGET_TRAP_RE = re.compile(rf"actual=\{{['\"]exit['\"]: {TRAP_EXIT_CODE}\b|^\s*exit: \S+ \S+={TRAP_EXIT_CODE}\s*$", re.MULTILINE)
 
 _NATIVE_LLVM_LANGS = frozenset({"c", "cpp", "rust"})
 _HELPER_FUNC_RE = re.compile(r"\b(?:int64_t|fn)\s+(fn\d+|f\d+)\s*\(")
@@ -198,27 +203,33 @@ def _compare_observations(
     return "matched", ""
 
 
-def _classify_diff_exception(full_low: str) -> str:
-    """Classify a differential comparison exception without hiding real mismatches."""
-    if (
-        "'exit': 70" in full_low
-        or '"exit": 70' in full_low
-        or "exit 70" in full_low
-        or "exit_code=70" in full_low
-        or f"status {TRAP_EXIT_CODE}" in full_low
-        or "trapped" in full_low
-    ):
-        return "trap"
-    m = _DIFF_LIST_RE.search(full_low)
+def _diff_fields(text: str) -> set[str]:
+    """Names of the observations a route's compare gate reported as different."""
+    m = _DIFF_LIST_RE.search(text)
     if m:
-        tokens = set(_QUOTED_TOKEN_RE.findall(m.group(1)))
-        if tokens and tokens <= {"stderr", "error"}:
-            return "error_text_diff"
-        if "exit" in tokens and "stdout" not in tokens:
-            return "wrong_exit_code"
-    if ("stderr differ" in full_low or "only stderr" in full_low) and "stdout" not in full_low and "exit" not in full_low:
-        return "error_text_diff"
-    return "silent_mismatch"
+        return set(_QUOTED_TOKEN_RE.findall(m.group(1)))
+    headline, _, rest = text.partition("\n")
+    m = _DIFFER_IN_RE.search(headline)
+    if m:
+        return set(re.findall(r"exit|stdout|stderr", m.group(1)))
+    return set(_FIELD_LINE_RE.findall(rest))
+
+
+def _classify_diff_exception(text: str) -> str:
+    """Classify a differential comparison failure from its structure, never from program output."""
+    fields = _diff_fields(text)
+    if _TARGET_TRAP_RE.search(text):
+        return "trap"
+    if not fields:
+        low = text.lower()
+        if any(tok in low for tok in ("exit 70", "exit_code=70", f"status {TRAP_EXIT_CODE}", "trapped")):
+            return "trap"
+        return "silent_mismatch"
+    if "exit" in fields:
+        return "wrong_exit_code"
+    if "stdout" in fields:
+        return "wrong_stdout"
+    return "error_text_diff"
 
 
 def _classify_route_exception(route: CompilerRoute, exc: Exception) -> str:
@@ -228,7 +239,13 @@ def _classify_route_exception(route: CompilerRoute, exc: Exception) -> str:
 
     msg = str(exc)
     details = getattr(exc, "details", ()) or ()
-    full_low = (msg + "\n" + "\n".join(str(d) for d in details)).lower()
+    full = msg + "\n" + "\n".join(str(d) for d in details)
+    full_low = full.lower()
+
+    # Differential comparison failure raised by a route's compare gate. The headline decides:
+    # the details quote program output, which may contain any word, "timeout" included.
+    if _DIFFER_RE.search(msg.partition("\n")[0]):
+        return _classify_diff_exception(full)
 
     # Source baseline, missing tool, or harness timeout failures.
     source_failed = any(
@@ -249,10 +266,6 @@ def _classify_route_exception(route: CompilerRoute, exc: Exception) -> str:
     )
     if source_failed:
         return "harness_error"
-
-    # Differential comparison failure raised directly by a route's compare gate.
-    if any(tok in full_low for tok in ("differ", "mismatch", "output mismatch", "stdout differ")):
-        return _classify_diff_exception(full_low)
 
     # Target compiler / syntax check failure.
     target_build_failed = any(
@@ -554,7 +567,7 @@ class RouteOracle:
             except (RouteError, CRustError, JavaCSharpError, ValueError) as exc:
                 status = _classify_route_exception(self.route, exc)
                 # For c-rust differential failures, disambiguate exit-70 trap vs silent_mismatch.
-                if status == "silent_mismatch" and self.trusted and self.route.name == "c-rust":
+                if status in _SILENT_MISMATCH_BUCKETS and self.trusted and self.route.name == "c-rust":
                     disamb = self._disambiguate_trap(source, src_path, base_dir / "probe_out")
                     if disamb is not None:
                         status = disamb

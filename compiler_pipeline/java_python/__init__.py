@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from compiler_pipeline.routes.conformance import compare_outputs
+from compiler_pipeline.routes.conformance import compare_outputs, utf8_env
 from compiler_pipeline.routes.contract import (
     RouteError,
     build_report,
@@ -223,6 +223,7 @@ def migrate(
                 ),
                 lambda args, stdin: subprocess.run(
                     [sys.executable, str(gen_dir / "migrated.py"), *args],
+                    env=utf8_env(),
                     input=stdin,
                     capture_output=True,
                     timeout=timeout,

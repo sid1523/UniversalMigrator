@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from compiler_pipeline.routes.conformance import compare_outputs
+from compiler_pipeline.routes.conformance import compare_outputs, utf8_env
 from compiler_pipeline.routes.contract import (
     RouteError,
     build_report,
@@ -162,6 +162,7 @@ def migrate(
                 py_fut = pool.submit(
                     subprocess.run,
                     [sys.executable, str(gen_dir / "migrated.py")],
+                    env=utf8_env(),
                     capture_output=True,
                     timeout=timeout,
                     check=False,

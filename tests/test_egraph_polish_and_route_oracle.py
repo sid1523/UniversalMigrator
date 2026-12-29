@@ -406,11 +406,11 @@ class RouteOracleTests(unittest.TestCase):
 
         with patch.object(ro_mod, "_invoke_route", side_effect=fake_invoke):
             rep = fuzz_route("c-rust", [1], trusted=True, shrink=True, max_shrink_steps=80)
-        self.assertEqual(rep["counts"]["silent_mismatch"], 1)
+        self.assertEqual(rep["counts"]["wrong_stdout"], 1)
         self.assertFalse(rep["zero_silent_mismatch"])
         self.assertEqual(len(rep["reproducers"]), 1)
         repro = rep["reproducers"][0]
-        self.assertEqual(repro["status"], "silent_mismatch")
+        self.assertEqual(repro["status"], "wrong_stdout")
         self.assertIsNotNone(repro["shrunk_source"])
         self.assertIn("printf(", repro["shrunk_source"])
         self.assertLess(rep["results"][0]["shrunk_lines"], rep["results"][0]["source_lines"])
@@ -490,6 +490,17 @@ class RouteOracleTests(unittest.TestCase):
             cls(route, RouteError("outputs differ", ["generic mismatch"])),
             "silent_mismatch",
         )
+        # Program output quoted in the details never decides the bucket.
+        shown = "diffs=['stdout'] expected={'exit': 0, 'stdout': '%s'} actual={'exit': 0, 'stdout': 'x'}"
+        for text in ("timeout=30", "timed out", "missing java", "3 mice trapped", "exit 70"):
+            with self.subTest(output=text):
+                self.assertEqual(cls(route, RouteError("JVM and Python differ (0/1 matched)", [shown % text])), "wrong_stdout")
+        differ = "Rust and target outputs differ"
+        self.assertEqual(cls(route, RouteError(differ, ["stderr: rust='a' target='b'"])), "error_text_diff")
+        self.assertEqual(cls(route, RouteError(differ, ["stdout: rust='a' target='b'", "stderr: rust='a' target='b'"])), "wrong_stdout")
+        self.assertEqual(cls(route, RouteError(differ, ["exit: rust=0 target=70", "stderr: rust='' target='b'"])), "trap")
+        self.assertEqual(cls(route, RouteError("C and Rust differ in exit, stdout")), "wrong_exit_code")
+        self.assertEqual(cls(route, RouteError("missing rustc for differential comparison")), "harness_error")
         self.assertEqual(cls(route, RouteError("rustc compilation failed")), "build_error")
         self.assertEqual(cls(route, RouteError("unsupported construct")), "clean_refusal")
 

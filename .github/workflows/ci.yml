@@ -145,6 +145,7 @@ jobs:
           rustc "$env:TEMP\probe.rs" -o "$env:TEMP\probe.exe"
           python -m pytest -ra -n auto --dist worksteal --junitxml=ci-results/windows.xml --cov=compiler_pipeline/java_csharp --cov-report=json:ci-results/coverage.json
           python ci/test_report.py ci-results/windows.xml --max-skips 35 --require-zero-tool-skips
+          python ci/determinism_check.py --routes java-csharp,csharp-java --fail-on-skip --json-out ci-results/determinism-windows.json
           if ($env:BASE_SHA) { python ci/changed_coverage.py ci-results/coverage.json $env:BASE_SHA --minimum 80 --only compiler_pipeline/java_csharp/ }
           python ci/uir_bounds.py
           python ci/uir_matrix.py --require-all -o ci-results/windows-uir-matrix.json

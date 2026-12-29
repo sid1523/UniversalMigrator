@@ -224,3 +224,33 @@ def test_determinism_check_on_runnable_subset() -> None:
     for r in results:
         assert r.status in ("passed", "skipped"), f"{r.route} failed: {r.status}: {r.reason} {r.diffs}"
     assert by_name["c-rust"].status == "passed"
+
+
+def test_compiler_errors_are_not_mistaken_for_missing_tools():
+    from ci.determinism_check import _MISSING_TOOL_MARKERS
+
+    def skipped(text):
+        return any(marker.lower() in text.lower() for marker in _MISSING_TOOL_MARKERS)
+
+    assert not skipped("Main.java:3: error: cannot find symbol")
+    assert not skipped("RouteError: source file not found: a.c")
+    assert skipped("RouteError: Node.js is required for ts-python (node is not on PATH)")
+    assert skipped("JavaCSharpError: JDK 17 with lib/src.zip is required")
+
+
+def test_response_file_paths_outside_the_output_are_absolute(tmp_path, monkeypatch):
+    from compiler_pipeline.java_csharp import _rsp_path
+
+    monkeypatch.chdir(tmp_path)
+    assert _rsp_path(Path("gen/src/A.cs"), Path("gen")) == "src/A.cs"
+    assert Path(_rsp_path(Path("bin/x.dll"), Path("gen"))) == (tmp_path / "bin/x.dll").resolve()
+
+
+def test_js_runtime_numbers_match_node():
+    from compiler_pipeline.ts_python.runtime import js_rt
+
+    assert js_rt.js_num_str(2.0**63) == "9223372036854776000"
+    assert js_rt.js_num_str(-12.0) == "-12"
+    for fn in (js_rt.JSMath.trunc, js_rt.JSMath.floor, js_rt.JSMath.ceil):
+        assert fn(float("inf")) == float("inf") and fn(float("nan")) != fn(float("nan"))
+    assert (js_rt.JSMath.trunc(-1.5), js_rt.JSMath.floor(-1.5), js_rt.JSMath.ceil(1.2)) == (-1.0, -2.0, 2.0)

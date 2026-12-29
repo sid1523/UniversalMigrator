@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import datetime
+import decimal
 import functools
 import hashlib
 import hmac
@@ -121,7 +122,8 @@ def js_num_str(x: float | int) -> str:
     if x == 0.0:
         return "0"
     if x.is_integer() and abs(x) < 1e21:
-        return str(int(x))
+        # Shortest digits that identify the number, then zeros: 9223372036854776000, not ...775808.
+        return str(int(decimal.Decimal(repr(x))))
     s = repr(x)
     s = s.replace("e+", "e")
     return s
@@ -905,12 +907,18 @@ def js_str_char_code_at(s: str, idx: int) -> float:
     return float(ord(text[i]))
 
 
+def _js_integral(fn: Any, x: Any) -> float:
+    """Math.floor/ceil/trunc: NaN, the infinities and signed zero pass through."""
+    n = float(js_num(x))
+    return math.copysign(float(fn(n)), n) if math.isfinite(n) else n
+
+
 class JSMath:
     PI = math.pi
     E = math.e
-    floor = staticmethod(lambda x: float(math.floor(js_num(x))))
-    ceil = staticmethod(lambda x: float(math.ceil(js_num(x))))
-    trunc = staticmethod(lambda x: float(math.trunc(js_num(x))))
+    floor = staticmethod(lambda x: _js_integral(math.floor, x))
+    ceil = staticmethod(lambda x: _js_integral(math.ceil, x))
+    trunc = staticmethod(lambda x: _js_integral(math.trunc, x))
     round = staticmethod(js_round)
     fround = staticmethod(js_fround)
     abs = staticmethod(lambda x: abs(js_num(x)))

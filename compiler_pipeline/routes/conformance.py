@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 import importlib
 import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -196,8 +197,13 @@ def find_tool(*names: str) -> str | None:
     return next(filter(None, map(shutil.which, names)), None)
 
 
+def utf8_env() -> dict[str, str]:
+    """This environment, with any Python child writing UTF-8 instead of the Windows code page."""
+    return {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+
+
 def observe(command: list[str], cwd: Path) -> tuple[int, bytes, bytes]:
-    proc = run(command, cwd=cwd, timeout=20, max_output=4 * 1024 * 1024)
+    proc = run(command, cwd=cwd, env=utf8_env(), timeout=20, max_output=4 * 1024 * 1024)
     return proc.returncode, proc.stdout.replace(b"\r\n", b"\n"), proc.stderr.replace(b"\r\n", b"\n")
 
 

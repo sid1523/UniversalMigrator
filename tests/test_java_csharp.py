@@ -66,7 +66,7 @@ class JavaCSharp(unittest.TestCase):
         if idiomatic:
             self.assertIn('idiomatic_rewrites', result['migration'])
         else:
-            self.assertGreaterEqual(sum(f['status'] == 'tested-only' for f in result['functions'].values()), 20)
+            self.assertGreaterEqual(sum(f['status'] == 'tested-only' for f in result['functions'].values()), 30)
 
     def test_conformance_programs_agree_call_by_call_0(self):
         self._check_conformance_shard(0, 4)

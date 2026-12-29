@@ -354,11 +354,14 @@ def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep
 
 
 def _rsp_path(path: Path, base: Path) -> str:
-    """Format a path relative to ``base`` as POSIX when contained, else absolute."""
+    """Format a path relative to ``base`` as POSIX when contained, else absolute.
+
+    The compiler runs inside ``base``, so a path relative to the caller must not be passed on.
+    """
     try:
         return path.resolve().relative_to(base.resolve()).as_posix()
     except ValueError:
-        return str(path)
+        return str(path.resolve())
 
 
 def build(migration: Migration, *, output=None, library=False, tfm=None, timeout=300) -> Path:

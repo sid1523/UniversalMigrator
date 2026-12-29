@@ -1158,9 +1158,13 @@ static class CSharpJavaTranslator
         {
             var ty = _model.GetTypeInfo(ea.Expression).Type as INamedTypeSymbol;
             var full = ty?.ConstructedFrom.ToDisplayString() ?? "";
-            if (full == "System.Collections.Generic.Dictionary<TKey, TValue>" || full == "System.Collections.Generic.SortedDictionary<TKey, TValue>")
+            var isDict = full == "System.Collections.Generic.Dictionary<TKey, TValue>" || full == "System.Collections.Generic.SortedDictionary<TKey, TValue>";
+            var isList = full == "System.Collections.Generic.List<T>" || full == "System.Collections.Generic.IList<T>";
+            if ((isDict || isList) && !asg.IsKind(SyntaxKind.SimpleAssignmentExpression))
+                return EmitCompoundElementAssign(asg, ea, ty.TypeArguments[isDict ? 1 : 0], isDict);
+            if (isDict)
                 return EmitExpr(ea.Expression) + ".put(" + EmitExprForType(ea.ArgumentList.Arguments[0].Expression, ty.TypeArguments[0]) + ", " + EmitExprForType(asg.Right, ty.TypeArguments[1]) + ")";
-            if (full == "System.Collections.Generic.List<T>" || full == "System.Collections.Generic.IList<T>")
+            if (isList)
                 return EmitExpr(ea.Expression) + ".set(" + EmitExpr(ea.ArgumentList.Arguments[0].Expression) + ", " + EmitExprForType(asg.Right, ty.TypeArguments[0]) + ")";
         }
         var lhsTy = _model.GetTypeInfo(asg.Left).Type;
@@ -1173,6 +1177,49 @@ static class CSharpJavaTranslator
             rhs = rhs + ".copy()";
         }
         return EmitExpr(asg.Left) + " " + asg.OperatorToken.Text + " " + rhs;
+    }
+
+    // ``xs[i] op= v`` on a List or Dictionary reads, computes and stores. The receiver and index
+    // are written twice, so only forms without side effects are accepted; others are rejected.
+    static string EmitCompoundElementAssign(AssignmentExpressionSyntax asg, ElementAccessExpressionSyntax ea, ITypeSymbol elemTy, bool isDict)
+    {
+        var index = ea.ArgumentList.Arguments[0].Expression;
+        var op = asg.OperatorToken.Text.Substring(0, asg.OperatorToken.Text.Length - 1);
+        var st = elemTy.SpecialType;
+        var integral = st == SpecialType.System_Int32 || st == SpecialType.System_Int64;
+        var numeric = integral || st == SpecialType.System_Double;
+        var text = st == SpecialType.System_String && op == "+";
+        if (!IsRepeatable(ea.Expression) || !IsRepeatable(index) ||
+            !(text || (numeric && (op == "+" || op == "-" || op == "*" || op == "/" || op == "%"))))
+        {
+            _errors.Add(asg.GetLocation().ToString() + ": unsupported compound assignment to a collection element " + asg);
+            return "null";
+        }
+        var recv = EmitExpr(ea.Expression);
+        var key = isDict
+            ? EmitExprForType(index, ((INamedTypeSymbol)_model.GetTypeInfo(ea.Expression).Type).TypeArguments[0])
+            : EmitExpr(index);
+        var old = isDict ? "CsRuntime.dictGet(" + recv + ", " + key + ")" : recv + ".get(" + key + ")";
+        string value;
+        if (text) value = "(CsRuntime.str(" + old + ") + CsRuntime.str(" + EmitExpr(asg.Right) + "))";
+        else
+        {
+            var rhs = EmitExprForType(asg.Right, elemTy);
+            if (integral && op == "/") value = "CsRuntime.idiv(" + old + ", " + rhs + ")";
+            else if (integral && op == "%") value = "CsRuntime.irem(" + old + ", " + rhs + ")";
+            else value = "(" + old + " " + op + " (" + rhs + "))";
+        }
+        return recv + (isDict ? ".put(" : ".set(") + key + ", " + value + ")";
+    }
+
+    static bool IsRepeatable(ExpressionSyntax e)
+    {
+        if (e is ParenthesizedExpressionSyntax p) return IsRepeatable(p.Expression);
+        if (e is LiteralExpressionSyntax || e is ThisExpressionSyntax) return true;
+        if (e is BinaryExpressionSyntax b) return IsRepeatable(b.Left) && IsRepeatable(b.Right);
+        var sym = _model.GetSymbolInfo(e).Symbol;
+        if (e is IdentifierNameSyntax) return sym is ILocalSymbol || sym is IParameterSymbol || sym is IFieldSymbol;
+        return e is MemberAccessExpressionSyntax m && sym is IFieldSymbol && (sym.IsStatic || IsRepeatable(m.Expression));
     }
 
     static string EmitMemberAccess(MemberAccessExpressionSyntax ma)
@@ -1570,8 +1617,15 @@ static class CSharpJavaTranslator
     static string EmitExprForType(ExpressionSyntax expr, ITypeSymbol targetType)
     {
         var emitted = EmitExpr(expr);
-        if (targetType == null) return emitted;
         var srcType = _model.GetTypeInfo(expr).Type;
+        // Storing a struct stores a copy; a new value needs none.
+        if (srcType != null && _structs.Contains(srcType) &&
+            !(expr is ObjectCreationExpressionSyntax) &&
+            !(expr is ImplicitObjectCreationExpressionSyntax) &&
+            !(expr is DefaultExpressionSyntax) &&
+            !(expr is InvocationExpressionSyntax))
+            return emitted + ".copy()";
+        if (targetType == null) return emitted;
         if (srcType == null || SymbolEqualityComparer.Default.Equals(srcType, targetType)) return emitted;
         if (expr is LiteralExpressionSyntax lit && lit.IsKind(SyntaxKind.NullLiteralExpression)) return emitted;
         if (targetType is INamedTypeSymbol tnt && tnt.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)

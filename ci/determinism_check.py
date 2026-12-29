@@ -200,15 +200,15 @@ console.log(add(3, 4), sumTo(10));
     ),
 }
 
+# Only messages that name a missing tool. Loose words such as "not found" or "cannot find" also
+# appear in real compiler errors ("cannot find symbol"), which must fail the check.
 _MISSING_TOOL_MARKERS: tuple[str, ...] = (
-    "is required",
-    "not found",
     "not on PATH",
-    "is not installed",
+    "not installed on PATH",
+    "TypeScript compiler API not found",
     "no .NET",
     "no Roslyn",
-    "lib/src.zip",
-    "cannot find",
+    "with lib/src.zip is required",
 )
 
 
@@ -596,6 +596,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Compare only generated source files (skip report.json).",
     )
+    parser.add_argument(
+        "--fail-on-skip",
+        action="store_true",
+        help="Fail when a selected route is skipped (for CI jobs whose toolchain is known).",
+    )
     args = parser.parse_args(args_list)
 
     selected = None if args.routes.strip().lower() == "all" else [r.strip() for r in args.routes.split(",") if r.strip()]
@@ -645,11 +650,11 @@ def main(argv: list[str] | None = None) -> int:
                 "error": len(errored),
             },
             "results": [r.to_dict() for r in results],
-            "ok": not drifted and not errored,
+            "ok": not drifted and not errored and not (args.fail_on_skip and skipped),
         }
         args.json_out.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-    return 1 if (drifted or errored) else 0
+    return 1 if (drifted or errored or (args.fail_on_skip and skipped)) else 0
 
 
 if __name__ == "__main__":
