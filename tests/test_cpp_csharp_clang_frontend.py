@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -25,7 +26,14 @@ from compiler_pipeline.cpp_csharp.clang_frontend import (
 from compiler_pipeline.cpp_csharp.cli import main as cli_main
 from compiler_pipeline.cpp_csharp.lower import Translator
 from compiler_pipeline.cpp_csharp.parser import Unsupported
-from compiler_pipeline.routes.roslyn_toolchain import find_csc
+from compiler_pipeline.routes.roslyn_toolchain import (
+    dotnet_reference_dlls,
+    find_csc,
+    find_dotnet_roslyn,
+    find_framework_csc,
+    run_managed_cmd,
+    write_runtimeconfig,
+)
 
 GXX = shutil.which("g++")
 CSC = find_csc()
@@ -40,14 +48,36 @@ def _compile_and_compare(cpp_source: str, ast_json: dict, work: Path, stem: str)
     cs_file = work / f"{stem}.cs"
     cs_file.write_text(f"{USINGS}\n{cs_body}\n{RUNTIME.read_text(encoding='utf-8')}", encoding="utf-8")
     cpp_exe = work / f"{stem}_cpp.exe"
-    cs_exe = work / f"{stem}_cs.exe"
     subprocess.run([GXX, "-std=c++17", str(src), "-o", str(cpp_exe)], check=True, capture_output=True, timeout=60)
-    built = subprocess.run([*CSC, "-nologo", "-langversion:latest", "-warn:0", f"-out:{cs_exe}", str(cs_file)],
-                           capture_output=True, text=True, timeout=60)
-    if built.returncode:
-        raise AssertionError(f"csc failed:\n{built.stdout}\n{built.stderr}")
+    dn = None if os.environ.get("UMIG_CSC") else find_dotnet_roslyn()
+    if dn is not None:
+        dotnet_exe, roslyn_dir, tfm, ref_dir = dn
+        cs_out = work / f"{stem}_cs.dll"
+        refs = [f"-r:{dll}" for dll in dotnet_reference_dlls(ref_dir)]
+        built = subprocess.run(
+            [dotnet_exe, str(roslyn_dir / "csc.dll"), "-nologo", "-langversion:latest", "-warn:0",
+             "-target:exe", *refs, f"-out:{cs_out}", str(cs_file)],
+            capture_output=True, text=True, timeout=60,
+        )
+        if built.returncode:
+            raise AssertionError(f"csc failed:\n{built.stdout}\n{built.stderr}")
+        write_runtimeconfig(cs_out.with_suffix(".runtimeconfig.json"), tfm)
+        cs_cmd = run_managed_cmd(cs_out, dotnet_exe=dotnet_exe)
+    else:
+        fw = find_framework_csc()
+        if not fw:
+            raise AssertionError("no Roslyn compiler found")
+        cs_out = work / f"{stem}_cs.exe"
+        built = subprocess.run(
+            [*fw, "-nologo", "-noconfig", "-langversion:latest", "-warn:0",
+             "-r:System.dll", "-r:System.Core.dll", f"-out:{cs_out}", str(cs_file)],
+            capture_output=True, text=True, timeout=60,
+        )
+        if built.returncode:
+            raise AssertionError(f"csc failed:\n{built.stdout}\n{built.stderr}")
+        cs_cmd = [str(cs_out)]
     want = subprocess.run([str(cpp_exe)], capture_output=True, timeout=30)
-    got = subprocess.run([str(cs_exe)], capture_output=True, timeout=30)
+    got = subprocess.run(cs_cmd, capture_output=True, timeout=30)
     return (want.returncode, want.stdout.replace(b"\r\n", b"\n")), (got.returncode, got.stdout.replace(b"\r\n", b"\n"))
 
 
@@ -736,6 +766,184 @@ int main() {
             self.assertIn(f"-I{inc_dir.resolve()}", flags)
             self.assertIn(f"-I{inc_spaced.resolve()}", flags)
             self.assertTrue(any(f.startswith("-DFOO=") for f in flags))
+
+    def test_virtual_call_from_ctor_and_object_slicing_refused(self):
+        # Clang emits an implicit CXXThisExpr MemberExpr for unqualified virtual calls inside a ctor.
+        ast_virt = {
+            "kind": "TranslationUnitDecl",
+            "inner": [
+                {
+                    "kind": "CXXRecordDecl", "tagUsed": "struct", "name": "A", "completeDefinition": True,
+                    "loc": {"file": "/tmp/bad.cpp", "line": 2, "col": 1},
+                    "inner": [
+                        {
+                            "kind": "CXXConstructorDecl", "name": "A",
+                            "type": {"qualType": "void ()"},
+                            "inner": [{
+                                "kind": "CompoundStmt",
+                                "inner": [{
+                                    "kind": "CXXMemberCallExpr",
+                                    "type": {"qualType": "void"},
+                                    "inner": [{
+                                        "kind": "MemberExpr", "name": "f", "isArrow": True,
+                                        "inner": [{"kind": "CXXThisExpr", "isImplicit": True, "type": {"qualType": "A *"}}],
+                                    }],
+                                }],
+                            }],
+                        },
+                        {
+                            "kind": "CXXMethodDecl", "name": "f", "virtual": True,
+                            "type": {"qualType": "void ()"},
+                            "inner": [{"kind": "CompoundStmt", "inner": []}],
+                        },
+                    ],
+                },
+                {
+                    "kind": "CXXRecordDecl", "tagUsed": "struct", "name": "B", "completeDefinition": True,
+                    "bases": [{"type": {"qualType": "A"}}],
+                    "inner": [{
+                        "kind": "CXXMethodDecl", "name": "f",
+                        "type": {"qualType": "void ()"},
+                        "inner": [{"kind": "OverrideAttr"}, {"kind": "CompoundStmt", "inner": []}],
+                    }],
+                },
+                {
+                    "kind": "FunctionDecl", "name": "main", "type": {"qualType": "int ()"},
+                    "inner": [{"kind": "CompoundStmt", "inner": [
+                        {"kind": "DeclStmt", "inner": [{"kind": "VarDecl", "name": "b", "type": {"qualType": "B"}}]},
+                    ]}],
+                },
+            ],
+        }
+        with self.assertRaisesRegex(ValueError, r"bad\.cpp:2:\d+: .*virtual function from a constructor"):
+            Translator(clang_json_to_ast(ast_virt, "/tmp/bad.cpp"), library=False).translate()
+
+        # Clang wraps derived-to-base slicing copies in CXXConstructExpr -> ImplicitCastExpr(DerivedToBase).
+        ast_slice = {
+            "kind": "TranslationUnitDecl",
+            "inner": [
+                {
+                    "kind": "CXXRecordDecl", "tagUsed": "struct", "name": "A", "completeDefinition": True,
+                    "loc": {"file": "/tmp/bad.cpp", "line": 2, "col": 1},
+                    "inner": [
+                        {"kind": "FieldDecl", "name": "a", "type": {"qualType": "int"}},
+                        {
+                            "kind": "CXXMethodDecl", "name": "f", "virtual": True, "type": {"qualType": "int ()"},
+                            "inner": [{"kind": "CompoundStmt", "inner": [
+                                {"kind": "ReturnStmt", "inner": [{"kind": "IntegerLiteral", "value": "1", "type": {"qualType": "int"}}]},
+                            ]}],
+                        },
+                    ],
+                },
+                {
+                    "kind": "CXXRecordDecl", "tagUsed": "struct", "name": "B", "completeDefinition": True,
+                    "bases": [{"type": {"qualType": "A"}}],
+                    "inner": [{
+                        "kind": "CXXMethodDecl", "name": "f", "type": {"qualType": "int ()"},
+                        "inner": [{"kind": "OverrideAttr"}, {"kind": "CompoundStmt", "inner": [
+                            {"kind": "ReturnStmt", "inner": [{"kind": "IntegerLiteral", "value": "2", "type": {"qualType": "int"}}]},
+                        ]}],
+                    }],
+                },
+                {
+                    "kind": "FunctionDecl", "name": "main", "type": {"qualType": "int ()"},
+                    "inner": [{"kind": "CompoundStmt", "inner": [
+                        {"kind": "DeclStmt", "inner": [{"kind": "VarDecl", "name": "b", "type": {"qualType": "B"}}]},
+                        {
+                            "kind": "DeclStmt",
+                            "inner": [{
+                                "kind": "VarDecl", "name": "a", "init": "copy", "type": {"qualType": "A"},
+                                "inner": [{
+                                    "kind": "CXXConstructExpr", "type": {"qualType": "A"},
+                                    "inner": [{
+                                        "kind": "ImplicitCastExpr", "castKind": "NoOp", "type": {"qualType": "const A"},
+                                        "inner": [{
+                                            "kind": "ImplicitCastExpr", "castKind": "DerivedToBase", "type": {"qualType": "A"},
+                                            "inner": [{"kind": "DeclRefExpr", "referencedDecl": {"name": "b"}}],
+                                        }],
+                                    }],
+                                }],
+                            }],
+                        },
+                        {
+                            "kind": "ReturnStmt",
+                            "inner": [{"kind": "CXXMemberCallExpr", "inner": [
+                                {"kind": "MemberExpr", "name": "f", "inner": [{"kind": "DeclRefExpr", "referencedDecl": {"name": "a"}}]},
+                            ]}],
+                        },
+                    ]}],
+                },
+            ],
+        }
+        with self.assertRaisesRegex(ValueError, r"bad\.cpp:2:\d+: .*part of a derived object"):
+            Translator(clang_json_to_ast(ast_slice, "/tmp/bad.cpp"), library=False).translate()
+
+    def test_libstdcxx_namespaces_floats_std_function_iter_and_stream_bool(self):
+        from compiler_pipeline.cpp_csharp.clang_frontend import _extract_method_ret_and_params, _parse_type_str
+
+        ret, params = _extract_method_ret_and_params("std::function<int ()> ()", "t.cpp:2:1")
+        self.assertEqual(ret.name, "fn")
+        self.assertEqual(params, [])
+
+        self.assertEqual(
+            _parse_type_str("__gnu_cxx::__normal_iterator<int *, std::vector<int>>", "t.cpp:2:1").name,
+            "auto",
+        )
+
+        ast_fl = {
+            "kind": "TranslationUnitDecl",
+            "inner": [{
+                "kind": "FunctionDecl", "name": "f", "type": {"qualType": "double ()"},
+                "inner": [{"kind": "CompoundStmt", "inner": [{
+                    "kind": "ReturnStmt",
+                    "inner": [{
+                        "kind": "BinaryOperator", "opcode": "/", "type": {"qualType": "double"},
+                        "inner": [
+                            {"kind": "FloatingLiteral", "value": "100", "type": {"qualType": "double"}},
+                            {"kind": "IntegerLiteral", "value": "3", "type": {"qualType": "int"}},
+                        ],
+                    }],
+                }]}],
+            }],
+        }
+        cs = Translator(clang_json_to_ast(ast_fl, "/tmp/t.cpp"), library=True).translate()
+        self.assertIn("100.0", cs)
+
+        ast_ns = {
+            "kind": "TranslationUnitDecl",
+            "inner": [
+                {"kind": "NamespaceDecl", "name": "std", "inner": [
+                    {"kind": "LinkageSpecDecl", "inner": [
+                        {"kind": "NamespaceDecl", "name": "__cxx11", "isInline": True, "inner": [
+                            {"kind": "FunctionDecl", "id": "0xts", "name": "to_string", "type": {"qualType": "std::string (int)"}},
+                        ]},
+                    ]},
+                ]},
+                {"kind": "CXXRecordDecl", "tagUsed": "class", "name": "Account", "completeDefinition": True, "inner": [
+                    {"kind": "EnumDecl", "name": "Type", "inner": [
+                        {"kind": "EnumConstantDecl", "id": "0xchk", "name": "Checking"},
+                    ]},
+                ]},
+                {"kind": "FunctionDecl", "name": "g", "type": {"qualType": "void ()"}, "inner": [
+                    {"kind": "CompoundStmt", "inner": [
+                        {"kind": "CallExpr", "inner": [
+                            {"kind": "DeclRefExpr", "referencedDecl": {"id": "0xts", "name": "to_string", "kind": "FunctionDecl"}},
+                            {"kind": "IntegerLiteral", "value": "5", "type": {"qualType": "int"}},
+                        ]},
+                        {"kind": "DeclRefExpr", "referencedDecl": {"id": "0xchk", "name": "Checking", "kind": "EnumConstantDecl"}},
+                        {"kind": "CXXMemberCallExpr", "inner": [
+                            {"kind": "MemberExpr", "name": "operator bool", "inner": [
+                                {"kind": "DeclRefExpr", "referencedDecl": {"name": "iss"}},
+                            ]},
+                        ]},
+                    ]},
+                ]},
+            ],
+        }
+        g_body = clang_json_to_ast(ast_ns, "/tmp/t.cpp")[-1].body.items
+        self.assertEqual(g_body[0].e.f.path, [("std", None), ("to_string", None)])
+        self.assertEqual(g_body[1].e.path, [("Account", None), ("Checking", None)])
+        self.assertEqual((g_body[2].e.kind, g_body[2].e.path), ("name", [("iss", None)]))
 
 
 if __name__ == "__main__":

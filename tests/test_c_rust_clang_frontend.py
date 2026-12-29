@@ -416,6 +416,41 @@ class ClangFrontendTests(unittest.TestCase):
         self.assertEqual(literal(items[0].init), b"\x00\xffab")
         self.assertEqual(items[1].name, "done")
 
+    def test_goto_target_label_decl_id_and_typedef_anon_struct_desugared(self):
+        src = "/project/unit.c"
+        ast_json = {
+            "kind": "TranslationUnitDecl",
+            "inner": [
+                {
+                    "kind": "RecordDecl", "id": "0xr1", "tagUsed": "struct", "completeDefinition": True,
+                    "loc": {"file": src, "line": 5, "col": 9},
+                    "inner": [{"kind": "FieldDecl", "name": "mean", "type": {"qualType": "double"}}],
+                },
+                {
+                    "kind": "TypedefDecl", "id": "0xt1", "name": "Stats",
+                    "type": {"qualType": "struct Stats", "desugaredQualType": "struct Stats"},
+                },
+                {
+                    "kind": "FunctionDecl", "name": "main", "type": {"qualType": "int ()"},
+                    "inner": [{
+                        "kind": "CompoundStmt",
+                        "inner": [
+                            {"kind": "GotoStmt", "targetLabelDeclId": "0xl1"},
+                            {
+                                "kind": "LabelStmt", "name": "found", "declId": "0xl1",
+                                "inner": [{"kind": "ReturnStmt", "inner": [{"kind": "IntegerLiteral", "value": "0", "type": {"qualType": "int"}}]}],
+                            },
+                        ],
+                    }],
+                },
+            ],
+        }
+        unit = clang_json_to_pycparser(ast_json, source_file=src)
+        self.assertEqual(len(unit.ext), 2)
+        self.assertIsInstance(unit.ext[0], c.Typedef)
+        self.assertEqual(unit.ext[0].name, "Stats")
+        self.assertEqual(unit.ext[1].body.block_items[0].name, "found")
+
     def test_escaping_include_validation_and_error_formatting(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp) / "src"

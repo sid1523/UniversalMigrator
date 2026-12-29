@@ -1293,7 +1293,7 @@ class Expressions:
             cls = ty.args[0]
             if len(items) == 1 and not (not isinstance(items[0], X) and items[0].kind in ("list", "field")):
                 x = self.xs(items)[0]
-                if same(x.ty, ty):
+                if same(x.ty, ty) or (x.ty.name == "class" and x.ty.args[0].derives(cls) and not cls.ctors):
                     return X(self.init(x, ty, node), ty)
             if self.abstract(cls):
                 reject(node, "an abstract class cannot be built")
@@ -1482,7 +1482,7 @@ class Expressions:
             return self.result(f"{self.outside_name(fn.cs)}({codes})", fn, node)
         if fn.static:
             return self.result(f"{fn.cls.cs}.{fn.cs}({codes})", fn, node)
-        if fn.virtual and fn.cls is not None and self.fn is not None and obj is None and self.fn.node.name in ("()", "~"):
+        if fn.virtual and fn.cls is not None and self.fn is not None and (obj is None or obj.code == "this") and self.fn.node.name in ("()", "~"):
             if any(c is not fn.cls and fn.cls in c.chain() and any(m.cs == fn.cs for g in c.methods.values() for m in g) for c in self.classes.values()):
                 reject(node, "calling a virtual function from a constructor or destructor is not supported when a class overrides it")
         if obj is None:
