@@ -132,6 +132,7 @@ def generate(seed: int, lang: str, *, size: int = 5, adversarial: bool = False) 
     """
     rng = random.Random(f"{lang}:{seed}:adv" if adversarial else f"{lang}:{seed}")
     wild_numbers = adversarial and lang not in ("c", "cpp")   # overflow is undefined there, so nothing could be compared
+    one_call, called = lang in ("c", "cpp"), []
     word_pool = (*WORDS, *ADVERSARIAL_WORDS) if adversarial else WORDS
     ops = {name: op for name, op in OPS.items() if lang in op[2]}
     families = rng.sample(("strs", "ints", "map", "obj"), rng.choice((1, 2, 3) if adversarial else (0, 1, 1, 2)))
@@ -160,8 +161,9 @@ def generate(seed: int, lang: str, *, size: int = 5, adversarial: bool = False) 
             return ("lit", ty, {"int": _pick_int(), "str": rng.choice(word_pool), "bool": rng.random() < 0.5}[ty])
         choices = [n for n, op in ops.items() if op[0] == ty and usable(n, scope)]
         calls = [f for f in funcs if f[2] == ty and all(t not in ("ints", "strs", "map", "obj") or t in scope.values() for _, t in f[1])]
-        if calls and rng.random() < 0.3:
+        if calls and rng.random() < 0.3 and not (one_call and called):   # C++ leaves the order of two calls in one expression open
             func = rng.choice(calls)
+            called.append(func[0])
             return ("call", ty, func[0], tuple(expr(t, scope, depth - 1) for _, t in func[1]))
         name = rng.choice(choices)
         return ("op", ty, name, tuple(expr(t, scope, depth - 1) for t in ops[name][1]))
@@ -173,6 +175,7 @@ def generate(seed: int, lang: str, *, size: int = 5, adversarial: bool = False) 
         return value
 
     def statement(scope: dict, depth: int, loop: bool, readonly: frozenset = frozenset()) -> tuple:
+        called.clear()
         types = set(scope.values())
         mut_ints = any(t == "ints" and n not in readonly for n, t in scope.items())
         mut_strs = any(t == "strs" and n not in readonly for n, t in scope.items())
