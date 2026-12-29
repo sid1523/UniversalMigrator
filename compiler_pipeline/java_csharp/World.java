@@ -37,6 +37,12 @@ final class World {
     final Set<String> sections = new LinkedHashSet<>();
     final Map<Symbol, Symbol> why = new HashMap<>();
     Symbol current;
+    boolean blameEnabled;
+    String currentNode = "R:init";
+    record BlameEdge(String from, String kind) {}
+    final Map<String, BlameEdge> blame = new TreeMap<>();
+    final Map<String, BlameEdge> reflectionTriggers = new TreeMap<>();
+    final Map<String, Integer> edgeKindCounts = new TreeMap<>();
     final ArrayDeque<Runnable> queue = new ArrayDeque<>();
     final Map<String, String> traps = new TreeMap<>();
     final Set<String> errors = new LinkedHashSet<>();
@@ -118,36 +124,91 @@ final class World {
     }
 
     // ---- reachability --------------------------------------------------------------------------
+    static String nodeOf(Symbol s) {
+        if (s == null) return "R:init";
+        if (s instanceof ClassSymbol c) return "C:" + flat(c);
+        if (s instanceof MethodSymbol m) return "M:" + (m.owner instanceof ClassSymbol c ? flat(c) : qn(m.owner)) + "#" + m.name + "(" + m.type.getParameterTypes().toString() + ")";
+        if (s instanceof VarSymbol v) return "F:" + (v.owner instanceof ClassSymbol c ? flat(c) : qn(v.owner)) + "#" + v.name;
+        return "X:" + qn(s);
+    }
+    String mNode(MethodSymbol m) {
+        return "M:" + (m.owner instanceof ClassSymbol c ? flat(c) : qn(m.owner)) + "#" + sig(m);
+    }
+    String fNode(VarSymbol v) {
+        return "F:" + (v.owner instanceof ClassSymbol c ? flat(c) : qn(v.owner)) + "#" + v.name;
+    }
+    String cNode(ClassSymbol c) { return "C:" + flat(c); }
+    void recordBlame(String target, String kind) {
+        if (!blameEnabled || target == null) return;
+        String from = currentNode == null ? "R:init" : currentNode;
+        if (target.equals(from)) return;
+        if (blame.putIfAbsent(target, new BlameEdge(from, kind)) == null) {
+            edgeKindCounts.merge(kind, 1, Integer::sum);
+        }
+    }
+    void recordReflection(String flag, String triggerNode) {
+        if (!blameEnabled) return;
+        reflectionTriggers.putIfAbsent(flag, new BlameEdge(currentNode == null ? "R:init" : currentNode, triggerNode));
+        recordBlame("T:" + flag, "reflect");
+    }
+    List<String> blameChain(String start, int maxDepth) {
+        List<String> chain = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        String cur = start;
+        while (cur != null && seen.add(cur) && chain.size() < maxDepth) {
+            BlameEdge e = blame.get(cur);
+            if (e == null) { chain.add(cur); break; }
+            chain.add(cur + " <-[" + e.kind + "]");
+            cur = e.from;
+        }
+        return chain;
+    }
     void work(Symbol cause, Runnable r) {
-        Symbol from = current; if (cause != null) why.putIfAbsent(cause, from);
-        queue.add(() -> { current = cause; r.run(); });
+        Symbol from = current; String fromNode = currentNode;
+        String causeNode = cause == null ? fromNode : (cause instanceof MethodSymbol m ? mNode(m) : cause instanceof VarSymbol v ? fNode(v) : nodeOf(cause));
+        if (cause != null) why.putIfAbsent(cause, from);
+        queue.add(() -> {
+            Symbol prevSym = current; String prevNode = currentNode;
+            current = cause; currentNode = causeNode;
+            try { r.run(); } finally { current = prevSym; currentNode = prevNode; }
+        });
+    }
+    void withBlameNode(String node, Runnable r) {
+        if (!blameEnabled) { r.run(); return; }
+        String prev = currentNode; currentNode = node;
+        try { r.run(); } finally { currentNode = prev; }
     }
     void drain() { while (!queue.isEmpty()) queue.poll().run(); }
 
-    void useType(Type t) {
+    void useType(Type t) { useType(t, "type"); }
+    void useType(Type t, String kind) {
         if (frozen || t == null) return;
         while (t.hasTag(TypeTag.ARRAY)) t = types.elemtype(t);
-        if (t.tsym instanceof ClassSymbol c && t.hasTag(TypeTag.CLASS)) useClass(c);
+        if (t.tsym instanceof ClassSymbol c && t.hasTag(TypeTag.CLASS)) useClass(c, kind);
     }
-    void useClass(ClassSymbol c) {
-        if (frozen || c == syms.objectType.tsym || c == syms.noSymbol || c.type.isErroneous() || !live.add(c)) return;
-        if (!serializes && STREAMS.contains(flat(c))) { serializes = readsModifiers = readsInterfaces = true; for (ClassSymbol k : new ArrayList<>(live)) keepSerial(k); }
+    void useClass(ClassSymbol c) { useClass(c, "type"); }
+    void useClass(ClassSymbol c, String kind) {
+        if (frozen || c == syms.objectType.tsym || c == syms.noSymbol || c.type.isErroneous()) return;
+        if (!live.add(c)) return;
+        recordBlame(cNode(c), kind);
         work(c, () -> {
             tree(c); keepFields(c); keepMethods(c); keepGenerics(c); keepSerial(c); keepAnnotations(c);
-            if (c.owner.kind != Kinds.Kind.PCK) useClass(c.owner.enclClass());
+            if (c.owner.kind != Kinds.Kind.PCK) useClass(c.owner.enclClass(), "enclosing");
             if (isNative(c)) {
                 sections(nativeText(c));
                 for (Symbol s : c.members().getSymbols()) if (s instanceof MethodSymbol m && isVirtual(m) && emits(m)) callVirtual(m);
                 return;
             }
-            Type sup = types.supertype(c.type); if (sup.hasTag(TypeTag.CLASS)) useClass((ClassSymbol) sup.tsym);
-            for (Type i : types.interfaces(c.type)) useClass((ClassSymbol) i.tsym);
+            Type sup = types.supertype(c.type); if (sup.hasTag(TypeTag.CLASS)) useClass((ClassSymbol) sup.tsym, "super");
+            for (Type i : types.interfaces(c.type)) useClass((ClassSymbol) i.tsym, "interface");
             for (Overrides.Section s : overrides.adds.getOrDefault(flat(c), List.of())) sections(s);
         });
     }
     void sections(Overrides.Section s) {
         if (s == null || frozen || !sections.add(s.key)) return;
-        for (String u : s.uses) useNamed(u);
+        String sn = "S:" + s.key;
+        recordBlame(sn, "native-section");
+        withBlameNode(sn, () -> { for (String u : s.uses) useNamed(u, "native-section"); });
     }
     /** {@code [Ljava.lang.String;}, as reflection and the traps spell it, becomes {@code java.lang.String[]}. */
     static String plain(String type) {
@@ -157,25 +218,28 @@ final class World {
         return e + "[]".repeat(d);
     }
     /** Marks {@code a.b.C}, {@code a.b.C#field} or {@code a.b.C#m(sig)} reachable. */
-    void useNamed(String spec) {
+    void useNamed(String spec) { useNamed(spec, "keep"); }
+    void useNamed(String spec, String kind) {
         if (spec.startsWith("umig.")) { Overrides.Section x = overrides.natives.get(spec); if (x == null) throw new IllegalStateException(spec); sections(x); return; }
         int hash = spec.indexOf('#');
         ClassSymbol c = find(hash < 0 ? spec : spec.substring(0, hash));
         if (c == null) throw new IllegalStateException("override refers to missing class: " + spec);
-        useClass(c);
+        useClass(c, kind);
         if (hash < 0) return;
         String member = spec.substring(hash + 1);
         if (member.contains("[")) { StringJoiner ps = new StringJoiner(",", member.substring(0, member.indexOf('(') + 1), ")"); for (String t : member.substring(member.indexOf('(') + 1, member.length() - 1).split(",")) ps.add(plain(t)); member = ps.toString(); }
         for (Symbol s : c.members().getSymbols()) {
             if (s instanceof MethodSymbol m && sig(m).equals(member)) {
-                if (m.isConstructor()) useNew(c, m); else useMethod(m, isVirtual(m));
+                if (m.isConstructor()) useNew(c, m); else useMethod(m, isVirtual(m), kind);
                 return;
             }
-            if (s instanceof VarSymbol v && v.name.contentEquals(member)) { useField(v); return; }
+            if (s instanceof VarSymbol v && v.name.contentEquals(member)) { useField(v, kind); return; }
         }
         throw new IllegalStateException("override refers to missing member: " + spec);
     }
     boolean inProgram(String method) {
+        if (method.contains(" && ")) { for (String part : method.split(" && ")) if (!inProgram(part.trim())) return false; return true; }
+        if (method.startsWith("umig.")) return sections.contains("native " + method);
         int hash = method.indexOf('#'); if (hash < 0) return live.contains(find(method));
         ClassSymbol c = find(method.substring(0, hash)); if (c == null) throw new IllegalStateException("override refers to missing class: " + method);
         for (Symbol s : c.members().getSymbols()) if (s instanceof MethodSymbol m && sig(m).equals(method.substring(hash + 1))) return reached.contains(m) || !isNative(c) && called.contains(m);   // a hand-written class counts all its methods as called
@@ -197,74 +261,84 @@ final class World {
         }
         return c;
     }
-    void useInit(ClassSymbol c) {
+    void useInit(ClassSymbol c) { useInit(c, "static-init"); }
+    void useInit(ClassSymbol c, String kind) {
         if (frozen || c == syms.objectType.tsym) return;
-        useClass(c);
+        useClass(c, kind);
         if (!initialized.add(c)) return;
-        Type sup = types.supertype(c.type); if (sup.hasTag(TypeTag.CLASS)) useInit((ClassSymbol) sup.tsym);
+        recordBlame(cNode(c) + "#<clinit>", kind);
+        Type sup = types.supertype(c.type); if (sup.hasTag(TypeTag.CLASS)) useInit((ClassSymbol) sup.tsym, "super");
         if (!isNative(c)) work(c, () -> {
             if (tree(c) == null) return;
             // values(), EnumMap and ordinals see every constant, named by the program or not
-            if (isEnum(c) && !isTrap(c)) for (Symbol s : c.members().getSymbols()) if (s instanceof VarSymbol v && (v.flags() & Flags.ENUM) != 0) useField(v);
-            emitter.scanStaticBlocks(c);
+            if (isEnum(c) && !isTrap(c)) for (Symbol s : c.members().getSymbols()) if (s instanceof VarSymbol v && (v.flags() & Flags.ENUM) != 0) useField(v, "static-init");
+            withBlameNode(cNode(c) + "#<clinit>", () -> emitter.scanStaticBlocks(c));
         });
     }
     void useNew(ClassSymbol c, MethodSymbol ctor) {
         if (frozen || c == syms.objectType.tsym) return;
-        if (ctor != null) useMethod(ctor, false);
+        if (ctor != null) useMethod(ctor, false, "method");
         instantiate(c);
     }
     void instantiate(ClassSymbol c) {
         if (frozen || c == syms.objectType.tsym) return;
-        useInit(c);
+        useInit(c, "static-init");
         if (!inst.add(c)) return;
+        recordBlame(cNode(c) + "#<new>", "type");
+        if (STREAMS.contains(flat(c))) enableSerial(cNode(c) + "#<new>");
         Type sup = types.supertype(c.type); if (sup.hasTag(TypeTag.CLASS)) instantiate((ClassSymbol) sup.tsym);
         // a caller outside the migrated sources may use any method of a user object, anonymous classes included
-        if (isUser(c) && !(c.owner instanceof ClassSymbol) && c.owner.kind != Kinds.Kind.PCK || isUser(c) && c.name.isEmpty()) for (Symbol k : c.members().getSymbols()) if (k instanceof MethodSymbol m && !m.isConstructor() && (m.flags() & Flags.SYNTHETIC) == 0) useMethod(m, isVirtual(m));
+        if (isUser(c) && !(c.owner instanceof ClassSymbol) && c.owner.kind != Kinds.Kind.PCK || isUser(c) && c.name.isEmpty()) for (Symbol k : c.members().getSymbols()) if (k instanceof MethodSymbol m && !m.isConstructor() && (m.flags() & Flags.SYNTHETIC) == 0) useMethod(m, isVirtual(m), "root");
         work(c, () -> {
             if (!isNative(c)) emitter.scanInstanceInit(c);
-            for (MethodSymbol m : new ArrayList<>(called)) if (c.isSubClass(m.owner, types)) reachImpl(m, c);
+            for (MethodSymbol m : new ArrayList<>(called)) if (c.isSubClass(m.owner, types)) withBlameNode(mNode(m), () -> reachImpl(m, c));
             // hashing, comparison and printing reach every object without a visible call
             for (String n : new String[]{"toString", "hashCode", "equals"}) for (Symbol k : syms.objectType.tsym.members().getSymbolsByName(names.fromString(n)))
-                if (k instanceof MethodSymbol m) { MethodSymbol i = m.implementation(c, types, false); if (i != null && i.owner != syms.objectType.tsym) reach(i); }
+                if (k instanceof MethodSymbol m) { MethodSymbol i = m.implementation(c, types, false); if (i != null && i.owner != syms.objectType.tsym) reach(i, "override"); }
         });
     }
     void useLambda(ClassSymbol fi) {
         if (frozen) return;
-        useClass(fi);
+        useClass(fi, "type");
         if (lambdas.add(fi)) work(fi, () -> {
-            for (MethodSymbol m : new ArrayList<>(called)) if (fi.isSubClass(m.owner, types)) reachImpl(m, fi);
+            for (MethodSymbol m : new ArrayList<>(called)) if (fi.isSubClass(m.owner, types)) withBlameNode(mNode(m), () -> reachImpl(m, fi));
         });
     }
     static boolean isVirtual(MethodSymbol m) { return !m.isConstructor() && (m.flags() & (Flags.STATIC | Flags.PRIVATE)) == 0 && !m.name.toString().startsWith("<"); }
-    void useMethod(MethodSymbol m, boolean virtual) {
+    void useMethod(MethodSymbol m, boolean virtual) { useMethod(m, virtual, "method"); }
+    void useMethod(MethodSymbol m, boolean virtual, String kind) {
         if (frozen) return;
         if (m.owner == syms.objectType.tsym || m.owner == syms.arrayClass) return;
-        if (m.owner instanceof ClassSymbol c && !(m.isConstructor())) { if ((m.flags() & Flags.STATIC) != 0) useInit(c); else useClass(c); }
-        reach(m);
+        if (m.owner instanceof ClassSymbol c && !(m.isConstructor())) { if ((m.flags() & Flags.STATIC) != 0) useInit(c, "static-init"); else useClass(c, kind); }
+        reach(m, kind);
         if (virtual) callVirtual(m);
     }
     void callVirtual(MethodSymbol m) {
         if (!called.add(m)) return;
-        for (ClassSymbol c : new ArrayList<>(inst)) if (c.isSubClass(m.owner, types)) reachImpl(m, c);
-        for (ClassSymbol c : new ArrayList<>(lambdas)) if (c.isSubClass(m.owner, types)) reachImpl(m, c);
+        withBlameNode(mNode(m), () -> {
+            for (ClassSymbol c : new ArrayList<>(inst)) if (c.isSubClass(m.owner, types)) reachImpl(m, c);
+            for (ClassSymbol c : new ArrayList<>(lambdas)) if (c.isSubClass(m.owner, types)) reachImpl(m, c);
+        });
     }
-    void reachImpl(MethodSymbol m, ClassSymbol c) { MethodSymbol i = impl(m, c); if (i != null) reach(i); }
+    void reachImpl(MethodSymbol m, ClassSymbol c) { MethodSymbol i = impl(m, c); if (i != null) reach(i, "override"); }
     boolean adaptsHandles, readsGenerics, listsMethods, listsFields, findsConstructors, readsModifiers, readsInterfaces;   // some code asks a class for its fields or for a constructor
-    void reach(MethodSymbol m) {
-        if (m.name.toString().matches("get(Declared)?Fields?") && flat((ClassSymbol) m.owner).equals("java.lang.Class") && !listsFields) { listsFields = true; for (ClassSymbol k : new ArrayList<>(live)) keepFields(k); }
-        if (m.name.toString().matches("get(Declared)?Methods?") && flat((ClassSymbol) m.owner).equals("java.lang.Class") && !listsMethods) { listsMethods = readsInterfaces = readsModifiers = true; for (ClassSymbol k : new ArrayList<>(live)) keepMethods(k); }
-        if (m.name.contentEquals("asInterfaceInstance") && flat((ClassSymbol) m.owner).equals("java.lang.invoke.MethodHandleProxies") && !adaptsHandles) { adaptsHandles = true; for (ClassSymbol k : new ArrayList<>(live)) keepMethods(k); }   // the interface is known only when the program runs
-        if (m.name.toString().matches("getTypeParameters|getGeneric(Superclass|Interfaces|Type|ReturnType|ParameterTypes)") && flat((ClassSymbol) m.owner).matches("java\\.lang\\.(Class|reflect\\..*)") && !readsGenerics) { readsGenerics = readsInterfaces = readsModifiers = true; useNamed("java.lang.Class#getTypeParameters()"); for (ClassSymbol k : new ArrayList<>(live)) keepGenerics(k); }
-        if (m.name.contentEquals("getInterfaces") && flat((ClassSymbol) m.owner).equals("java.lang.Class")) readsInterfaces = true;
-        if (m.name.toString().matches("getModifiers|isAnnotation") && flat((ClassSymbol) m.owner).equals("java.lang.Class")) readsModifiers = true;
+    void reach(MethodSymbol m) { reach(m, "method"); }
+    void reach(MethodSymbol m, String kind) {
+        if (m.name.toString().matches("get(Declared)?Fields?") && flat((ClassSymbol) m.owner).equals("java.lang.Class") && !listsFields) { listsFields = true; recordReflection("listsFields", mNode(m)); withBlameNode("T:listsFields", () -> { for (ClassSymbol k : new ArrayList<>(live)) keepFields(k); }); }
+        if (m.name.toString().matches("get(Declared)?Methods?") && flat((ClassSymbol) m.owner).equals("java.lang.Class") && !listsMethods) { listsMethods = readsInterfaces = readsModifiers = true; recordReflection("listsMethods", mNode(m)); withBlameNode("T:listsMethods", () -> { for (ClassSymbol k : new ArrayList<>(live)) keepMethods(k); }); }
+        if (m.name.contentEquals("asInterfaceInstance") && flat((ClassSymbol) m.owner).equals("java.lang.invoke.MethodHandleProxies") && !adaptsHandles) { adaptsHandles = true; recordReflection("adaptsHandles", mNode(m)); withBlameNode("T:adaptsHandles", () -> { for (ClassSymbol k : new ArrayList<>(live)) keepMethods(k); }); }   // the interface is known only when the program runs
+        if (m.name.toString().matches("getTypeParameters|getGeneric(Superclass|Interfaces|Type|ReturnType|ParameterTypes)") && flat((ClassSymbol) m.owner).matches("java\\.lang\\.(Class|reflect\\..*)") && !readsGenerics) { readsGenerics = readsInterfaces = readsModifiers = true; recordReflection("readsGenerics", mNode(m)); withBlameNode("T:readsGenerics", () -> { useNamed("java.lang.Class#getTypeParameters()", "generics"); for (ClassSymbol k : new ArrayList<>(live)) keepGenerics(k); }); }
+        if (m.name.contentEquals("getInterfaces") && flat((ClassSymbol) m.owner).equals("java.lang.Class")) { if (!readsInterfaces) recordReflection("readsInterfaces", mNode(m)); readsInterfaces = true; }
+        if (m.name.toString().matches("getModifiers|isAnnotation") && flat((ClassSymbol) m.owner).equals("java.lang.Class")) { if (!readsModifiers) recordReflection("readsModifiers", mNode(m)); readsModifiers = true; }
         if (!readsAnnotations && m.name.toString().matches("get(Declared)?Annotations?(ByType)?|getParameterAnnotations|getDefaultValue|isAnnotationPresent") && flat((ClassSymbol) m.owner).matches("java\\.lang\\.(Class|reflect\\.\\w+)") && !flat((ClassSymbol) m.owner).equals("java.lang.reflect.AccessibleObject")) {
-            readsAnnotations = readsInterfaces = readsModifiers = true; useNamed("umig.Annotations"); for (ClassSymbol k : new ArrayList<>(live)) keepAnnotations(k);
+            readsAnnotations = readsInterfaces = readsModifiers = true; recordReflection("readsAnnotations", mNode(m)); withBlameNode("T:readsAnnotations", () -> { useNamed("umig.Annotations", "annotation"); for (ClassSymbol k : new ArrayList<>(live)) keepAnnotations(k); });
         }
-        if (m.name.toString().matches("newInstance|get(Declared)?Constructors?") && flat((ClassSymbol) m.owner).equals("java.lang.Class") && !findsConstructors) { findsConstructors = true; for (ClassSymbol k : new ArrayList<>(literals)) keepConstructor(k); }
+        if (m.name.toString().matches("newInstance|get(Declared)?Constructors?") && flat((ClassSymbol) m.owner).equals("java.lang.Class") && !findsConstructors) { findsConstructors = true; recordReflection("findsConstructors", mNode(m)); withBlameNode("T:findsConstructors", () -> { for (ClassSymbol k : new ArrayList<>(literals)) keepConstructor(k); }); }
         if (m.owner == syms.objectType.tsym || !reached.add(m)) return;
+        recordBlame(mNode(m), kind);
         ClassSymbol c = (ClassSymbol) m.owner;
-        if (isInterface(c) && isVirtual(m)) { MethodSymbol r = interfaceRoot(m); if (r != m) { useClass((ClassSymbol) r.owner); reach(r); callVirtual(r); } }
+        if (STREAMS.contains(flat(c))) enableSerial(mNode(m));
+        if (isInterface(c) && isVirtual(m)) { MethodSymbol r = interfaceRoot(m); if (r != m) { useClass((ClassSymbol) r.owner, "override"); reach(r, "override"); callVirtual(r); } }
         work(m, () -> {
             if (isNative(c)) { sections(overrides.replaces.get(flat(c) + "#" + sig(m))); return; }   // only what this member needs
             tree(c);
@@ -277,12 +351,12 @@ final class World {
     final Set<ClassSymbol> literals = new LinkedHashSet<>();
     void literal(ClassSymbol c) { if (!frozen && c.packge().modle != syms.unnamedModule && literals.add(c) && findsConstructors) keepConstructor(c); }
     void keepConstructor(ClassSymbol c) {
-        if (!isNative(c) && !isTrap(c) && !isInterface(c) && (c.flags() & Flags.ABSTRACT) == 0) for (Symbol s : c.members().getSymbols()) if (s instanceof MethodSymbol m && m.isConstructor() && m.type.getParameterTypes().isEmpty() && (m.flags() & Flags.PUBLIC) != 0) useMethod(m, false);
+        if (!isNative(c) && !isTrap(c) && !isInterface(c) && (c.flags() & Flags.ABSTRACT) == 0) for (Symbol s : c.members().getSymbols()) if (s instanceof MethodSymbol m && m.isConstructor() && m.type.getParameterTypes().isEmpty() && (m.flags() & Flags.PUBLIC) != 0) useMethod(m, false, "keep");
     }
     /** A program that looks for methods by name may call any of a user class's own. */
     void keepMethods(ClassSymbol c) {
-        if (adaptsHandles && isInterface(c) && (c.flags() & (Flags.ANNOTATION | Flags.SEALED)) == 0 && types.isFunctionalInterface(c)) { useMethod((MethodSymbol) types.findDescriptorSymbol(c), true); useLambda(c); }
-        if (listsMethods && c.packge().modle == syms.unnamedModule && (c.flags() & Flags.ANNOTATION) == 0) for (Symbol s : c.members().getSymbols(x -> x instanceof MethodSymbol k && !k.isConstructor() && !k.name.toString().startsWith("<") && (k.flags() & (Flags.SYNTHETIC | Flags.BRIDGE)) == 0)) useMethod((MethodSymbol) s, isInterface(c) && isVirtual((MethodSymbol) s));
+        if (adaptsHandles && isInterface(c) && (c.flags() & (Flags.ANNOTATION | Flags.SEALED)) == 0 && types.isFunctionalInterface(c)) { useMethod((MethodSymbol) types.findDescriptorSymbol(c), true, "keep"); useLambda(c); }
+        if (listsMethods && c.packge().modle == syms.unnamedModule && (c.flags() & Flags.ANNOTATION) == 0) for (Symbol s : c.members().getSymbols(x -> x instanceof MethodSymbol k && !k.isConstructor() && !k.name.toString().startsWith("<") && (k.flags() & (Flags.SYNTHETIC | Flags.BRIDGE)) == 0)) useMethod((MethodSymbol) s, isInterface(c) && isVirtual((MethodSymbol) s), "keep");
     }
     /** The classes that a user class's generic types name, which the program finds by name. */
     void keepGenerics(ClassSymbol c) {
@@ -297,40 +371,47 @@ final class World {
         if (!seenTypes.add(t)) return;
         if (t.hasTag(TypeTag.TYPEVAR)) { for (Type b : types.getBounds((Type.TypeVar) t)) named(b); return; }
         if (!t.hasTag(TypeTag.CLASS) || t.isErroneous()) return;
-        useType(t); for (Type a : t.allparams()) named(a);
+        useType(t, "generics"); for (Type a : t.allparams()) named(a);
     }
     /** A program that lists fields sees all of a user class's fields, also the ones it never names. */
     void keepFields(ClassSymbol c) {
-        if (listsFields && c.packge().modle == syms.unnamedModule) for (Symbol s : c.members().getSymbols(x -> x instanceof VarSymbol)) useField((VarSymbol) s);
+        if (listsFields && c.packge().modle == syms.unnamedModule) for (Symbol s : c.members().getSymbols(x -> x instanceof VarSymbol)) useField((VarSymbol) s, "keep");
     }
     boolean readsAnnotations;
     /** The annotation types and values that a program can find on a class it uses. */
     void keepAnnotations(ClassSymbol c) {
         if (!readsAnnotations || isNative(c) || isTrap(c)) return;
         keepNotes(c);
-        if ((c.flags() & Flags.ANNOTATION) != 0) for (Symbol s : c.members().getSymbols()) if (s instanceof MethodSymbol m && !m.name.toString().startsWith("<")) { useMethod(m, true); if (m.getDefaultValue() != null) keepValue(m.getDefaultValue()); }
+        if ((c.flags() & Flags.ANNOTATION) != 0) for (Symbol s : c.members().getSymbols()) if (s instanceof MethodSymbol m && !m.name.toString().startsWith("<")) { useMethod(m, true, "annotation"); if (m.getDefaultValue() != null) keepValue(m.getDefaultValue()); }
         if (c.packge().modle == syms.unnamedModule) for (Symbol s : c.members().getSymbols()) { keepNotes(s); if (s instanceof MethodSymbol m && m.params != null) for (VarSymbol p : m.params) keepNotes(p); }
     }
     void keepNotes(Symbol s) { for (Attribute.Compound a : s.getDeclarationAttributes()) if (types.getRetention(a) == Attribute.RetentionPolicy.RUNTIME) keepValue(a); }
     void keepValue(Attribute a) {
-        if (a instanceof Attribute.Compound k) { if (isTrap((ClassSymbol) k.type.tsym)) return; useClass((ClassSymbol) k.type.tsym); for (var v : k.values) keepValue(v.snd); }
-        else if (a instanceof Attribute.Array k) { useType(k.type); for (Attribute v : k.values) keepValue(v); }
-        else if (a instanceof Attribute.Enum k) { if (!isTrap((ClassSymbol) k.value.owner)) useInit((ClassSymbol) k.value.owner); }
-        else if (a instanceof Attribute.Class k) useType(k.classType);
+        if (a instanceof Attribute.Compound k) { if (isTrap((ClassSymbol) k.type.tsym)) return; useClass((ClassSymbol) k.type.tsym, "annotation"); for (var v : k.values) keepValue(v.snd); }
+        else if (a instanceof Attribute.Array k) { useType(k.type, "annotation"); for (Attribute v : k.values) keepValue(v); }
+        else if (a instanceof Attribute.Enum k) { if (!isTrap((ClassSymbol) k.value.owner)) useInit((ClassSymbol) k.value.owner, "annotation"); }
+        else if (a instanceof Attribute.Class k) useType(k.classType, "annotation");
     }
     static final Set<String> STREAMS = Set.of("java.io.ObjectInputStream", "java.io.ObjectOutputStream", "java.io.ObjectStreamClass");
     boolean serializes; SerialIds serialIds;
+    void enableSerial(String trigger) {
+        if (serializes) return;
+        serializes = readsModifiers = readsInterfaces = true;
+        recordReflection("serializes", trigger);
+        sections(overrides.natives.get("umig.Serialization"));
+        withBlameNode("T:serializes", () -> { for (ClassSymbol k : new ArrayList<>(live)) keepSerial(k); });
+    }
     boolean isSerial(ClassSymbol c) { return !isInterface(c) && c.isSubClass(syms.serializableType.tsym, types); }
     boolean isExternal(ClassSymbol c) { ClassSymbol x = find("java.io.Externalizable"); return c.isSubClass(x, types); }
     /** What an object stream calls or changes in a class without a visible use: its fields, its hooks and the constructor that reading runs. */
     void keepSerial(ClassSymbol c) {
         if (!serializes || isNative(c) || isTrap(c) || !isSerial(c)) return;
-        if (isEnum(c)) { useInit(c); return; }
+        if (isEnum(c)) { useInit(c, "serial"); return; }
         for (Symbol s : c.members().getSymbols()) {
-            if (s instanceof VarSymbol v && ((v.flags() & (Flags.STATIC | Flags.TRANSIENT)) == 0 || isStatic(v) && v.name.toString().matches("serialVersionUID|serialPersistentFields"))) useField(v);
-            else if (s instanceof MethodSymbol m && isSerialHook(m)) useMethod(m, isVirtual(m));
+            if (s instanceof VarSymbol v && ((v.flags() & (Flags.STATIC | Flags.TRANSIENT)) == 0 || isStatic(v) && v.name.toString().matches("serialVersionUID|serialPersistentFields"))) useField(v, "serial");
+            else if (s instanceof MethodSymbol m && isSerialHook(m)) useMethod(m, isVirtual(m), "serial");
         }
-        MethodSymbol k = serialMaker(c); if (k != null) useMethod(k, false);
+        MethodSymbol k = serialMaker(c); if (k != null) useMethod(k, false, "serial");
     }
     boolean isSerialHook(MethodSymbol m) {
         if ((m.flags() & (Flags.STATIC | Flags.ABSTRACT)) != 0) return false; boolean hidden = (m.flags() & Flags.PRIVATE) != 0, nothing = m.type.getReturnType().hasTag(TypeTag.VOID);
@@ -351,13 +432,16 @@ final class World {
         for (Symbol s : b.members().getSymbols()) if (s instanceof MethodSymbol m && m.isConstructor() && m.type.getParameterTypes().isEmpty()) return m;
         return null;
     }
-    void useField(VarSymbol v) {
+    void useField(VarSymbol v) { useField(v, "field"); }
+    void useField(VarSymbol v, String kind) {
         if (frozen || v.owner.kind != Kinds.Kind.TYP) return;
         ClassSymbol c = (ClassSymbol) v.owner;
         if (c == syms.arrayClass || c == syms.noSymbol) return;
-        if (isStatic(v)) useInit(c); else useClass(c);
+        if (isStatic(v)) useInit(c, "static-init"); else useClass(c, kind);
         if (!fields.add(v)) return;
-        work(v, () -> { if (!isNative(c)) { tree(c); emitter.scanField(v); } });
+        recordBlame(fNode(v), kind);
+        if (STREAMS.contains(flat(c))) enableSerial(fNode(v));
+        work(v, () -> { if (isNative(c)) { sections(overrides.replaces.get(flat(c) + "#" + v.name)); return; } tree(c); emitter.scanField(v); });
     }
     String trail(Symbol s) {
         StringBuilder b = new StringBuilder(); int n = 0;
@@ -368,13 +452,16 @@ final class World {
     /** Library mode: every member of a user class is an entry point. */
     void instantiateUser(ClassSymbol c) {
         if (frozen || (c.flags() & Flags.ANNOTATION) != 0) return;
-        useInit(c); work(c, () -> {
-            tree(c);
-            for (Symbol s : c.members().getSymbols()) {
-                if (s instanceof MethodSymbol m && (m.flags() & (Flags.SYNTHETIC | Flags.BRIDGE)) == 0) { useMethod(m, false); if (!m.isConstructor() && isVirtual(m) && isInterface(c)) callVirtual(m); }
-                else if (s instanceof VarSymbol v) useField(v);
-            }
-            if (!isInterface(c)) instantiate(c);
+        withBlameNode("R:user:" + flat(c), () -> {
+            useInit(c, "static-init");
+            work(c, () -> {
+                tree(c);
+                for (Symbol s : c.members().getSymbols()) {
+                    if (s instanceof MethodSymbol m && (m.flags() & (Flags.SYNTHETIC | Flags.BRIDGE)) == 0) { useMethod(m, false, "keep"); if (!m.isConstructor() && isVirtual(m) && isInterface(c)) callVirtual(m); }
+                    else if (s instanceof VarSymbol v) useField(v, "keep");
+                }
+                if (!isInterface(c)) instantiate(c);
+            });
         });
     }
     boolean traced; final Set<String> tracedMethods = new TreeSet<>(), tracedClasses = new TreeSet<>();   // see TraceAgent

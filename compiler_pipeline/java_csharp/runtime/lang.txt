@@ -87,7 +87,9 @@ public class Throwable : global::System.Exception {
 }
 
 //@replace java.lang.System#getProperties() uses java.util.Properties#<init>() java.util.Properties#setProperty(java.lang.String,java.lang.String) java.util.Properties#getProperty(java.lang.String) java.util.Properties#remove(java.lang.Object)
-//@native java.lang.System uses java.io.PrintStream java.io.InputStream#<init>() java.io.InputStream#read() java.io.InputStream#read(byte[],int,int) java.io.OutputStream#<init>() java.io.OutputStream#write(int) java.io.OutputStream#write(byte[],int,int) java.io.OutputStream#flush() java.lang.ArrayIndexOutOfBoundsException#<init>(java.lang.String) java.lang.ArrayStoreException#<init>(java.lang.String) java.lang.IllegalArgumentException#<init>(java.lang.String)
+//@replace java.lang.System#in uses java.io.InputStream#<init>() java.io.InputStream#read() java.io.InputStream#read(byte[],int,int)
+//@replace java.lang.System#setIn(java.io.InputStream) uses java.io.InputStream#<init>() java.io.InputStream#read() java.io.InputStream#read(byte[],int,int)
+//@native java.lang.System uses java.io.PrintStream java.io.OutputStream#<init>() java.io.OutputStream#write(int) java.io.OutputStream#write(byte[],int,int) java.io.OutputStream#flush() java.lang.ArrayIndexOutOfBoundsException#<init>(java.lang.String) java.lang.ArrayStoreException#<init>(java.lang.String) java.lang.IllegalArgumentException#<init>(java.lang.String)
 public static class JavaSystem {
     sealed class ConsoleOut : java.io.OutputStream {
         readonly global::System.IO.Stream s; public ConsoleOut(global::System.IO.Stream s) { this.s = new global::System.IO.BufferedStream(s, 8192); }
@@ -95,17 +97,17 @@ public static class JavaSystem {
         public override void write(sbyte[] b, int off, int len) { lock (s) s.Write((byte[])(object)b, off, len); }
         public override void flush() { lock (s) s.Flush(); }
     }
-    sealed class ConsoleIn : java.io.InputStream {
-        readonly global::System.IO.Stream s = global::System.Console.OpenStandardInput();
-        public override int read() => s.ReadByte();
-        public override int read(sbyte[] b, int off, int len) { if (len == 0) return 0; int n = s.Read((byte[])(object)b, off, len); return n == 0 ? -1 : n; }
-    }
+/*if java.io.InputStream#read(byte[],int,int)*/    sealed class ConsoleIn : java.io.InputStream {
+/*if java.io.InputStream#read(byte[],int,int)*/        readonly global::System.IO.Stream s = global::System.Console.OpenStandardInput();
+/*if java.io.InputStream#read(byte[],int,int)*/        public override int read() => s.ReadByte();
+/*if java.io.InputStream#read(byte[],int,int)*/        public override int read(sbyte[] b, int off, int len) { if (len == 0) return 0; int n = s.Read((byte[])(object)b, off, len); return n == 0 ? -1 : n; }
+/*if java.io.InputStream#read(byte[],int,int)*/    }
     public static java.io.PrintStream @out = new java.io.PrintStream(new ConsoleOut(global::System.Console.OpenStandardOutput()));
     public static java.io.PrintStream err = new java.io.PrintStream(new ConsoleOut(global::System.Console.OpenStandardError()));
-    public static java.io.InputStream @in = new ConsoleIn();
+/*if java.io.InputStream#read(byte[],int,int)*/    public static java.io.InputStream @in = new ConsoleIn();
     public static void setOut(java.io.PrintStream p) { @out = p; }
     public static void setErr(java.io.PrintStream p) { err = p; }
-    public static void setIn(java.io.InputStream p) { @in = p; }
+/*if java.io.InputStream#read(byte[],int,int)*/    public static void setIn(java.io.InputStream p) { @in = p; }
     public static long currentTimeMillis() => (global::System.DateTime.UtcNow.Ticks - 621355968000000000L) / 10000;
     public static long nanoTime() => (long)(global::System.Diagnostics.Stopwatch.GetTimestamp() * (1e9 / global::System.Diagnostics.Stopwatch.Frequency));
     public static int identityHashCode(object o) => JRT.identityHash(o);
@@ -198,15 +200,28 @@ public static class JavaSystem {
     }
 }
 
-//@native java.io.PrintStream uses java.lang.Appendable#append(char) java.lang.Appendable#append(java.lang.CharSequence) java.lang.Appendable#append(java.lang.CharSequence,int,int) java.lang.String#substring(int,int) java.nio.charset.StandardCharsets java.io.UnsupportedEncodingException#<init>(java.lang.String) java.lang.NullPointerException#<init>(java.lang.String) java.lang.IllegalArgumentException java.io.FilterOutputStream#<init>(java.io.OutputStream) java.io.FilterOutputStream#write(int) java.io.FilterOutputStream#write(byte[],int,int) java.io.FilterOutputStream#flush() java.io.FilterOutputStream#close() java.io.OutputStream#write(int) java.io.OutputStream#write(byte[],int,int) java.io.OutputStream#flush() java.io.OutputStream#close() java.lang.Double#toString(double) java.lang.Float#toString(float) java.lang.CharSequence java.lang.Appendable java.io.IOException java.util.Locale java.util.Formatter#<init>(java.lang.Appendable) java.util.Formatter#<init>(java.lang.Appendable,java.util.Locale) java.util.Formatter#format(java.util.Locale,java.lang.String,java.lang.Object[]) java.util.Formatter#format(java.lang.String,java.lang.Object[])
+//@replace java.io.PrintStream#<init>(java.io.OutputStream,boolean,java.lang.String) uses java.nio.charset.StandardCharsets java.nio.charset.Charset#forName(java.lang.String) java.io.UnsupportedEncodingException#<init>(java.lang.String) java.lang.IllegalArgumentException
+//@replace java.io.PrintStream#<init>(java.io.OutputStream,boolean,java.nio.charset.Charset) uses java.nio.charset.Charset
+//@replace java.io.PrintStream#print(float) uses java.lang.Float#toString(float)
+//@replace java.io.PrintStream#println(float) uses java.lang.Float#toString(float) java.io.PrintStream#print(float)
+//@replace java.io.PrintStream#print(double) uses java.lang.Double#toString(double)
+//@replace java.io.PrintStream#println(double) uses java.lang.Double#toString(double) java.io.PrintStream#print(double)
+//@replace java.io.PrintStream#printf(java.lang.String,java.lang.Object[]) uses java.io.PrintStream#format(java.lang.String,java.lang.Object[])
+//@replace java.io.PrintStream#format(java.lang.String,java.lang.Object[]) uses java.util.Formatter#<init>(java.lang.Appendable) java.util.Formatter#format(java.lang.String,java.lang.Object[])
+//@replace java.io.PrintStream#printf(java.util.Locale,java.lang.String,java.lang.Object[]) uses java.util.Locale java.io.PrintStream#format(java.util.Locale,java.lang.String,java.lang.Object[])
+//@replace java.io.PrintStream#format(java.util.Locale,java.lang.String,java.lang.Object[]) uses java.util.Locale java.util.Formatter#<init>(java.lang.Appendable,java.util.Locale) java.util.Formatter#format(java.util.Locale,java.lang.String,java.lang.Object[])
+//@native java.io.PrintStream uses java.lang.Appendable#append(char) java.lang.Appendable#append(java.lang.CharSequence) java.lang.Appendable#append(java.lang.CharSequence,int,int) java.lang.String#substring(int,int) java.lang.NullPointerException#<init>(java.lang.String) java.io.FilterOutputStream#<init>(java.io.OutputStream) java.io.FilterOutputStream#write(int) java.io.FilterOutputStream#write(byte[],int,int) java.io.FilterOutputStream#flush() java.io.FilterOutputStream#close() java.io.OutputStream#write(int) java.io.OutputStream#write(byte[],int,int) java.io.OutputStream#flush() java.io.OutputStream#close() java.lang.CharSequence java.lang.Appendable java.io.IOException
 public class PrintStream : FilterOutputStream, java.lang.Appendable {
-    private readonly OutputStream sink; private readonly bool auto; private bool trouble, closed, began; private readonly java.nio.charset.Charset set = java.nio.charset.StandardCharsets.UTF_8;
+    private readonly OutputStream sink; private readonly bool auto; private bool trouble, closed, began;
+/*if java.nio.charset.Charset*/    private readonly java.nio.charset.Charset set = java.nio.charset.Charset.utf8;
     static OutputStream some(OutputStream o) => o ?? throw new java.lang.NullPointerException("Null output stream");
-    static java.nio.charset.Charset named(string n) { try { return java.nio.charset.Charset.forName(n ?? throw new java.lang.NullPointerException("charsetName")); } catch (java.lang.IllegalArgumentException) { throw new UnsupportedEncodingException(n); } }
+/*if java.io.PrintStream#<init>(java.io.OutputStream,boolean,java.lang.String)*/    static java.nio.charset.Charset named(string n) { try { return java.nio.charset.Charset.forName(n ?? throw new java.lang.NullPointerException("charsetName")); } catch (java.lang.IllegalArgumentException) { throw new UnsupportedEncodingException(n); } }
     public PrintStream(OutputStream o) : base(some(o)) { sink = o; }
     public PrintStream(OutputStream o, bool autoFlush) : base(some(o)) { sink = o; auto = autoFlush; }
-    public PrintStream(OutputStream o, bool autoFlush, string encoding) : base(some(o)) { sink = o; auto = autoFlush; set = named(encoding); }
-    public PrintStream(OutputStream o, bool autoFlush, java.nio.charset.Charset c) : base(o) { sink = o; auto = autoFlush; set = JRT.nonNull(c); }
+/*if java.io.PrintStream#<init>(java.io.OutputStream,boolean,java.lang.String)*/    public PrintStream(OutputStream o, bool autoFlush, string encoding) : base(some(o)) { sink = o; auto = autoFlush; set = named(encoding); }
+/*if java.nio.charset.Charset*/    public PrintStream(OutputStream o, bool autoFlush, java.nio.charset.Charset c) : base(o) { sink = o; auto = autoFlush; set = JRT.nonNull(c); }
+    static bool LoneSurrogate(string s) { for (int i = 0; i < s.Length; i++) if (char.IsSurrogate(s[i])) { if (char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) i++; else return true; } return false; }
+    static sbyte[] Utf8Bytes(string s) { if (s.IndexOf('\uD800') >= 0 || LoneSurrogate(s)) { var c = s.ToCharArray(); for (int i = 0; i < c.Length; i++) if (char.IsSurrogate(c[i])) { if (char.IsHighSurrogate(c[i]) && i + 1 < c.Length && char.IsLowSurrogate(c[i + 1])) i++; else c[i] = '?'; } s = new string(c); } return JRT.bytes(new global::System.Text.UTF8Encoding(false).GetBytes(s)); }
     private char high;   // half of a surrogate pair waits for the next call, as in Java's encoder
     private void put(string s) {
         lock (this) {
@@ -222,7 +237,10 @@ public class PrintStream : FilterOutputStream, java.lang.Appendable {
         if (filled > 0) { int n = filled; filled = 0; write(buffer, 0, n); }
     }
     private void add(string s) {
-        sbyte[] b = set.raw(s); int skip = began && set == java.nio.charset.StandardCharsets.UTF_16 ? 2 : 0; int n = b.Length - skip; if (n <= 0) return; began = true;
+        sbyte[] b = null; int skip = 0;
+/*if java.nio.charset.Charset*/    b = set.raw(s); skip = began && set == java.nio.charset.Charset.utf16 ? 2 : 0;
+        if (b == null) b = Utf8Bytes(s);
+        int n = b.Length - skip; if (n <= 0) return; began = true;
         if (filled + n > 8192) { int k = filled; filled = 0; write(buffer, 0, k); }
         global::System.Array.Copy(b, skip, buffer, filled, n); filled += n;
     }
@@ -234,7 +252,15 @@ public class PrintStream : FilterOutputStream, java.lang.Appendable {
     public override void close() { lock (this) { if (closed) return; if (high != 0) { string s = high.ToString(); high = '\0'; encode(s); } flush(); try { sink.close(); } catch (IOException) { trouble = true; } closed = true; } }
     public virtual bool checkError() { if (!closed) flush(); return !closed && sink is PrintStream p ? p.checkError() : trouble; }
     public virtual void print(string s) => put(JRT.str(s)); public virtual void print(object s) => put(JRT.str(s)); public virtual void print(bool b) => put(JRT.str(b)); public virtual void print(char c) => put(JRT.str(c));
-    public virtual void print(int i) => put(JRT.str(i)); public virtual void print(long i) => put(JRT.str(i)); public virtual void print(float i) => put(java.lang.Float.toString(i)); public virtual void print(double i) => put(java.lang.Double.toString(i));
+    public virtual void print(int i) => put(JRT.str(i)); public virtual void print(long i) => put(JRT.str(i));
+    public virtual void print(float i) {
+/*if java.io.PrintStream#print(float)*/    put(java.lang.Float.toString(i)); return;
+        throw JRT.Trap("java.io.PrintStream#print(float)");
+    }
+    public virtual void print(double i) {
+/*if java.io.PrintStream#print(double)*/    put(java.lang.Double.toString(i)); return;
+        throw JRT.Trap("java.io.PrintStream#print(double)");
+    }
     public virtual void print(char[] s) => put(new string(s));
     // Java's println asks a subclass's print first
     private bool Plain => GetType() == typeof(PrintStream);
@@ -246,14 +272,26 @@ public class PrintStream : FilterOutputStream, java.lang.Appendable {
     public virtual void println(char c) { if (Plain) nl(JRT.str(c)); else lock (this) { print(c); nl(""); } }
     public virtual void println(int i) { if (Plain) nl(JRT.str(i)); else lock (this) { print(i); nl(""); } }
     public virtual void println(long i) { if (Plain) nl(JRT.str(i)); else lock (this) { print(i); nl(""); } }
-    public virtual void println(float i) { if (Plain) nl(java.lang.Float.toString(i)); else lock (this) { print(i); nl(""); } }
-    public virtual void println(double i) { if (Plain) nl(java.lang.Double.toString(i)); else lock (this) { print(i); nl(""); } }
+    public virtual void println(float i) {
+/*if java.io.PrintStream#println(float)*/    if (Plain) nl(java.lang.Float.toString(i)); else lock (this) { print(i); nl(""); } return;
+        throw JRT.Trap("java.io.PrintStream#println(float)");
+    }
+    public virtual void println(double i) {
+/*if java.io.PrintStream#println(double)*/    if (Plain) nl(java.lang.Double.toString(i)); else lock (this) { print(i); nl(""); } return;
+        throw JRT.Trap("java.io.PrintStream#println(double)");
+    }
     public virtual void println(char[] s) { if (Plain) nl(new string(s)); else lock (this) { print(s); nl(""); } }
     public virtual PrintStream printf(string f, object[] a) => format(f, a);
-    public virtual PrintStream format(string f, object[] a) { lock (this) { if (closed) trouble = true; else new java.util.Formatter((java.lang.Appendable)this).format(f, a); return this; } }
+    public virtual PrintStream format(string f, object[] a) {
+/*if java.io.PrintStream#format(java.lang.String,java.lang.Object[])*/    lock (this) { if (closed) trouble = true; else new java.util.Formatter((java.lang.Appendable)this).format(f, a); return this; }
+        throw JRT.Trap("java.io.PrintStream#format(java.lang.String,java.lang.Object[])");
+    }
     public virtual PrintStream append_CharSequence(object s) => append(s);
-    public virtual PrintStream printf(java.util.Locale l, string f, object[] a) => format(l, f, a);
-    public virtual PrintStream format(java.util.Locale l, string f, object[] a) { lock (this) { if (closed) trouble = true; else new java.util.Formatter((java.lang.Appendable)this, l).format(l, f, a); return this; } }
+/*if java.util.Locale*/    public virtual PrintStream printf(java.util.Locale l, string f, object[] a) => format(l, f, a);
+/*if java.util.Locale*/    public virtual PrintStream format(java.util.Locale l, string f, object[] a) {
+/*if java.util.Locale && java.io.PrintStream#format(java.util.Locale,java.lang.String,java.lang.Object[])*/    lock (this) { if (closed) trouble = true; else new java.util.Formatter((java.lang.Appendable)this, l).format(l, f, a); return this; }
+/*if java.util.Locale*/    throw JRT.Trap("java.io.PrintStream#format(java.util.Locale,java.lang.String,java.lang.Object[])");
+/*if java.util.Locale*/    }
     public virtual PrintStream append(object s) { print(JRT.str(s)); return this; }
     public virtual PrintStream append(char c) { print(c); return this; }
     public virtual PrintStream append(object s, int a, int b) => append((object)JRT.str(s).substring(a, b));
@@ -262,7 +300,7 @@ public class PrintStream : FilterOutputStream, java.lang.Appendable {
     java.lang.Appendable java.lang.Appendable.append(object s, int a, int b) => append(s, a, b);
 }
 
-//@native java.lang.Class uses java.lang.InstantiationException#<init>(java.lang.String) java.lang.NoSuchMethodException#<init>(java.lang.String) java.lang.ClassNotFoundException#<init>(java.lang.String) java.lang.reflect.Constructor java.lang.reflect.Field java.lang.NoSuchFieldException#<init>(java.lang.String) java.lang.ClassLoader java.lang.ClassCastException#<init>(java.lang.String)
+//@native java.lang.Class uses java.lang.InstantiationException#<init>(java.lang.String) java.lang.NoSuchMethodException#<init>(java.lang.String) java.lang.ClassNotFoundException#<init>(java.lang.String) java.lang.reflect.Constructor java.lang.reflect.Field java.lang.NoSuchFieldException#<init>(java.lang.String) java.lang.ClassCastException#<init>(java.lang.String)
 /// <summary>The part of java.lang.Class that does not need member reflection.</summary>
 /*if java.lang.reflect.Type*/public partial class Class : global::java.lang.reflect.Type { }
 /*if java.lang.reflect.GenericDeclaration*/public partial class Class : global::java.lang.reflect.GenericDeclaration { }
@@ -389,8 +427,8 @@ public sealed partial class Class : JavaObject {
     public global::java.lang.reflect.Field getDeclaredField(string n) { foreach (var f in getDeclaredFields()) if (f.getName() == JRT.nonNull(n)) return f; throw new NoSuchFieldException(n); }
 /*if java.lang.Class#getResource(java.lang.String)*/    public java.net.URL getResource(string n) => getClassLoader().getResource(resource(n));
     string resource(string n) { if (n.StartsWith("/")) return n.Substring(1); string p = getName(); int i = p.LastIndexOf('.'); return i < 0 ? n : p.Substring(0, i + 1).Replace('.', '/') + n; }
-    public java.io.InputStream getResourceAsStream(string n) => getClassLoader().getResourceAsStream(resource(n));
-    public static Class forName(string n, bool init, ClassLoader l) => forName(n);
+/*if java.lang.ClassLoader*/    public java.io.InputStream getResourceAsStream(string n) => getClassLoader().getResourceAsStream(resource(n));
+/*if java.lang.ClassLoader*/    public static Class forName(string n, bool init, ClassLoader l) => forName(n);
     public global::java.lang.reflect.Constructor getDeclaredConstructor(Class[] ps) => findConstructor(ps ?? new Class[0], false);
     public global::java.lang.reflect.Constructor getConstructor(Class[] ps) => findConstructor(ps ?? new Class[0], true);
     global::System.Reflection.ConstructorInfo declared(global::System.Type[] ts) => type.GetConstructor(global::System.Reflection.BindingFlags.Instance | global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.NonPublic, null, ts, null);
@@ -424,7 +462,7 @@ public sealed partial class Class : JavaObject {
         try { return global::System.Activator.CreateInstance(type, true); } catch (global::System.Reflection.TargetInvocationException e) { global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e.InnerException).Throw(); throw; }
     }
 /*if java.lang.Class#getPackage()*/    public Package getPackage() { if (type.IsPrimitive || type == typeof(void) || type.IsArray) return null; string s = getName(); int i = s.LastIndexOf('.'); return Package.of(i < 0 ? "" : s.Substring(0, i)); }
-    public ClassLoader getClassLoader() => ClassLoader.getSystemClassLoader();
+/*if java.lang.ClassLoader*/    public ClassLoader getClassLoader() => ClassLoader.getSystemClassLoader();
     public string getTypeName() => type.IsArray ? of(type.GetElementType()).getTypeName() + "[]" : getName();
     public string getSimpleName() {
         if (type.IsArray) return of(type.GetElementType()).getSimpleName() + "[]";
@@ -972,6 +1010,7 @@ public class ThreadGroup : JavaObject, Thread.UncaughtExceptionHandler {
     public virtual void uncaughtException(Thread t, Throwable e) { if (parent != null) parent.uncaughtException(t, e); else if (Thread.getDefaultUncaughtExceptionHandler() is Thread.UncaughtExceptionHandler h) h.uncaughtException(t, e); else JavaSystem.err.println("Exception in thread \"" + t.getName() + "\" " + e); }
     public override string ToString() => JRT.javaName(GetType()) + "[name=" + name + ",maxpri=" + max + "]";
 }
+//@replace java.lang.Thread#getContextClassLoader() uses java.lang.ClassLoader
 //@native java.lang.Thread uses java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.ThreadGroup java.lang.IllegalArgumentException#<init>() java.lang.NullPointerException#<init>(java.lang.String) java.lang.Enum#<init>(java.lang.String,int) java.lang.Runnable#run() java.lang.InterruptedException#<init>() java.lang.InterruptedException#<init>(java.lang.String) java.lang.IllegalThreadStateException#<init>() java.lang.System umig.Exceptions
 public class Thread : JavaObject, Runnable {
     public interface UncaughtExceptionHandler { void uncaughtException(Thread t, Throwable e); }
@@ -1000,9 +1039,10 @@ public class Thread : JavaObject, Runnable {
     public Thread() : this(null, null, fresh()) { } public Thread(Runnable r) : this(null, r, fresh()) { } public Thread(string n) : this(null, null, n) { } public Thread(Runnable r, string n) : this(null, r, n) { }
     static string fresh() => "Thread-" + (global::System.Threading.Interlocked.Increment(ref count) - 1);
     public Thread(ThreadGroup g, Runnable r, string n) {
-        if (n == null) throw new NullPointerException("name cannot be null"); var p = currentThread(); group = g ?? p.group; group.made(); target = r; name = n; daemon = p.daemon; priority = global::System.Math.Min(p.priority, group.getMaxPriority()); loader = p.loader;
+        if (n == null) throw new NullPointerException("name cannot be null"); var p = currentThread(); group = g ?? p.group; group.made(); target = r; name = n; daemon = p.daemon; priority = global::System.Math.Min(p.priority, group.getMaxPriority());
+/*if java.lang.ClassLoader*/        loader = p.loader;
     }
-    ClassLoader loader; public virtual ClassLoader getContextClassLoader() => loader ?? ClassLoader.getSystemClassLoader(); public virtual void setContextClassLoader(ClassLoader l) => loader = l ?? throw JRT.Trap("a thread without a class loader");
+/*if java.lang.ClassLoader*/    ClassLoader loader; public virtual ClassLoader getContextClassLoader() => loader ?? ClassLoader.getSystemClassLoader(); public virtual void setContextClassLoader(ClassLoader l) => loader = l ?? throw JRT.Trap("a thread without a class loader");
     public static Thread currentThread() { if (current == null) { current = mainThread(); current.t = global::System.Threading.Thread.CurrentThread; } return current; }
     public virtual void run() { if (target != null) target.run(); }
     public virtual void start() {
@@ -1348,6 +1388,7 @@ public sealed class Constructor : Executable {
 //@replace java.lang.reflect.Method#getTypeParameters() uses sun.reflect.generics.repository.MethodRepository#make(java.lang.String,sun.reflect.generics.factory.GenericsFactory) sun.reflect.generics.repository.GenericDeclRepository#getTypeParameters() sun.reflect.generics.factory.CoreReflectionFactory#make(java.lang.reflect.GenericDeclaration,sun.reflect.generics.scope.Scope) sun.reflect.generics.scope.MethodScope#make(java.lang.reflect.Method) java.lang.reflect.Type java.lang.reflect.TypeVariable java.lang.reflect.GenericDeclaration
 //@replace java.lang.reflect.Method#getGenericReturnType() uses sun.reflect.generics.repository.MethodRepository#make(java.lang.String,sun.reflect.generics.factory.GenericsFactory) sun.reflect.generics.repository.GenericDeclRepository#getTypeParameters() sun.reflect.generics.factory.CoreReflectionFactory#make(java.lang.reflect.GenericDeclaration,sun.reflect.generics.scope.Scope) sun.reflect.generics.scope.MethodScope#make(java.lang.reflect.Method) java.lang.reflect.Type java.lang.reflect.TypeVariable java.lang.reflect.GenericDeclaration sun.reflect.generics.repository.MethodRepository#getReturnType()
 //@replace java.lang.reflect.Method#getGenericParameterTypes() uses sun.reflect.generics.repository.MethodRepository#make(java.lang.String,sun.reflect.generics.factory.GenericsFactory) sun.reflect.generics.repository.GenericDeclRepository#getTypeParameters() sun.reflect.generics.factory.CoreReflectionFactory#make(java.lang.reflect.GenericDeclaration,sun.reflect.generics.scope.Scope) sun.reflect.generics.scope.MethodScope#make(java.lang.reflect.Method) java.lang.reflect.Type java.lang.reflect.TypeVariable java.lang.reflect.GenericDeclaration sun.reflect.generics.repository.ConstructorRepository#getParameterTypes()
+//@replace java.lang.reflect.Method#getGenericExceptionTypes() uses sun.reflect.generics.repository.MethodRepository#make(java.lang.String,sun.reflect.generics.factory.GenericsFactory) sun.reflect.generics.repository.GenericDeclRepository#getTypeParameters() sun.reflect.generics.factory.CoreReflectionFactory#make(java.lang.reflect.GenericDeclaration,sun.reflect.generics.scope.Scope) sun.reflect.generics.scope.MethodScope#make(java.lang.reflect.Method) java.lang.reflect.Type java.lang.reflect.TypeVariable java.lang.reflect.GenericDeclaration sun.reflect.generics.repository.ConstructorRepository#getExceptionTypes()
 //@replace java.lang.reflect.Field#getGenericType() uses sun.reflect.generics.repository.FieldRepository#make(java.lang.String,sun.reflect.generics.factory.GenericsFactory) sun.reflect.generics.repository.FieldRepository#getGenericType() sun.reflect.generics.factory.CoreReflectionFactory#make(java.lang.reflect.GenericDeclaration,sun.reflect.generics.scope.Scope) sun.reflect.generics.scope.ClassScope#make(java.lang.Class)
 //@replace sun.reflect.generics.reflectiveObjects.TypeVariableImpl#getGenericDeclaration()
     public java.lang.reflect.GenericDeclaration getGenericDeclaration() => _genericDeclaration;
@@ -1376,6 +1417,7 @@ public sealed class Method : Executable {
 /*if java.lang.reflect.Method#getTypeParameters()*/    public TypeVariable[] getTypeParameters() => typeParameters();
 /*if java.lang.reflect.Method#getGenericReturnType()*/    public Type getGenericReturnType() => generic()?.getReturnType() ?? getReturnType();
 /*if java.lang.reflect.Method#getGenericParameterTypes()*/    public Type[] getGenericParameterTypes() => generic()?.getParameterTypes() ?? getParameterTypes();
+/*if java.lang.reflect.Method#getGenericExceptionTypes()*/    public Type[] getGenericExceptionTypes() { var r = generic()?.getExceptionTypes(); return r != null && r.Length > 0 ? r : getExceptionTypes(); }
     public override bool Equals(object o) => o is Method m && m.owner == owner && alike(m); public override int GetHashCode() => JRT.stringHash(getDeclaringClass().getName()) ^ JRT.stringHash(p[2]);
     static string typeName(string n) { int d = n.LastIndexOf('[') + 1; if (d == 0) return n; string e = n.Substring(d); switch (e[0]) { case 'I': e = "int"; break; case 'J': e = "long"; break; case 'S': e = "short"; break; case 'B': e = "byte"; break; case 'C': e = "char"; break; case 'Z': e = "boolean"; break; case 'F': e = "float"; break; case 'D': e = "double"; break; default: e = e.Substring(1, e.Length - 2); break; } while (d-- > 0) e += "[]"; return e; }
     public override string ToString() { int m = getModifiers() & 0xD3F; string s = m == 0 ? "" : isDefault() ? java.lang.reflect.Modifier.toString(m & 7) + " default " : java.lang.reflect.Modifier.toString(m) + " "; return s + typeName(p[4]) + " " + getDeclaringClass().getTypeName() + "." + p[2] + "(" + string.Join(",", System.Array.ConvertAll(split(p[5]), typeName)) + ")" + (p[6].Length > 0 ? " throws " + p[6] : ""); }
@@ -1441,12 +1483,27 @@ public sealed class Method : Executable {
 }
 //@replace java.util.HashMap#comparableClassFor(java.lang.Object)
     internal static java.lang.Class comparableClassFor(object x) => x is string || x != null && System.Attribute.IsDefined(x.GetType(), typeof(JavaSelfComparableAttribute), false) ? java.lang.Class.of(x.GetType()) : null;
+//@replace java.util.concurrent.ConcurrentHashMap#comparableClassFor(java.lang.Object)
+    internal static java.lang.Class comparableClassFor(object x) => x is string || x != null && System.Attribute.IsDefined(x.GetType(), typeof(JavaSelfComparableAttribute), false) ? java.lang.Class.of(x.GetType()) : null;
+//@replace jdk.internal.util.Preconditions#outOfBoundsMessage(java.lang.String,java.util.List) uses java.util.List#size() java.util.List#get(int)
+    private static string outOfBoundsMessage(string checkKind, java.util.List args) {
+        if (checkKind == null && args == null) return "Range check failed";
+        if (checkKind == null) return "Range check failed: " + JRT.str(args);
+        if (args == null) return "Range check failed: " + checkKind;
+        int n = args.size();
+        if (checkKind == "checkIndex" && n == 2) return "Index " + JRT.str(args.get(0)) + " out of bounds for length " + JRT.str(args.get(1));
+        if (checkKind == "checkFromToIndex" && n == 3) return "Range [" + JRT.str(args.get(0)) + ", " + JRT.str(args.get(1)) + ") out of bounds for length " + JRT.str(args.get(2));
+        if (checkKind == "checkFromIndexSize" && n == 3) return "Range [" + JRT.str(args.get(0)) + ", " + JRT.str(args.get(0)) + " + " + JRT.str(args.get(1)) + ") out of bounds for length " + JRT.str(args.get(2));
+        return "Range check failed: " + checkKind + " " + JRT.str(args);
+    }
 //@replace java.lang.NullPointerException#getExtendedNPEMessage()
     private string getExtendedNPEMessage() => null;
 //@replace java.lang.Class#getPackage() uses java.lang.Package
+//@replace java.lang.Class#getClassLoader() uses java.lang.ClassLoader
+//@replace java.lang.Class#getResourceAsStream(java.lang.String) uses java.lang.ClassLoader#getResourceAsStream(java.lang.String)
 //@replace java.lang.Class#getResource(java.lang.String) uses java.lang.ClassLoader#getResource(java.lang.String)
-//@replace java.lang.ClassLoader#getResource(java.lang.String) uses java.io.File#<init>(java.lang.String) java.io.File#toURI() java.net.URI#toURL()
-//@native java.lang.ClassLoader uses java.io.ByteArrayInputStream#<init>(byte[]) java.io.InputStream java.lang.Class java.net.URL
+//@replace java.lang.ClassLoader#getResource(java.lang.String) uses java.io.File#<init>(java.lang.String) java.io.File#toURI() java.net.URI#toURL() java.net.URL
+//@native java.lang.ClassLoader uses java.io.ByteArrayInputStream#<init>(byte[]) java.io.InputStream java.lang.Class
 /// <summary>The one loader of a migrated program. Resources are files that lay beside the Java sources, embedded in the assembly.</summary>
 public class ClassLoader : JavaObject {
     static readonly ClassLoader one = new ClassLoader(); internal ClassLoader() { } public static ClassLoader getSystemClassLoader() => one; public Class loadClass(string n) => Class.forName(n);
@@ -1467,7 +1524,7 @@ public class ClassLoader : JavaObject {
 public class URLClassLoader : java.lang.ClassLoader {
     public URLClassLoader(java.net.URL[] u) { throw JRT.Trap("java.net.URLClassLoader"); } public void close() { }
 }
-//@native java.lang.reflect.Field uses java.lang.reflect.Modifier#toString(int) java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.IllegalAccessException#<init>(java.lang.String) java.lang.reflect.AccessibleObject java.lang.Class java.lang.Integer#valueOf(int) java.lang.Long#valueOf(long) java.lang.Short#valueOf(short) java.lang.Byte#valueOf(byte) java.lang.Character#valueOf(char) java.lang.Boolean#valueOf(boolean) java.lang.Float#valueOf(float) java.lang.Double#valueOf(double)
+//@native java.lang.reflect.Field uses java.lang.reflect.Modifier#toString(int) java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.IllegalAccessException#<init>(java.lang.String) java.lang.reflect.AccessibleObject java.lang.Class java.lang.Integer#valueOf(int) java.lang.Long#valueOf(long) java.lang.Short#valueOf(short) java.lang.Byte#valueOf(byte) java.lang.Character#valueOf(char) java.lang.Boolean#valueOf(boolean) java.lang.Float#valueOf(float) java.lang.Double#valueOf(double) java.lang.Integer#intValue() java.lang.Long#longValue() java.lang.Short#shortValue() java.lang.Byte#byteValue() java.lang.Character#charValue() java.lang.Boolean#booleanValue() java.lang.Float#floatValue() java.lang.Double#doubleValue() java.lang.Float#toString(float) java.lang.Double#toString(double)
 /// <summary>A field of a migrated class. What Java's access checks might refuse is a trap.</summary>
 /*if java.lang.reflect.Member*/public partial class Field : Member { }
 public sealed partial class Field : AccessibleObject {

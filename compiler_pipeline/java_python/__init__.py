@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -28,6 +27,8 @@ from compiler_pipeline.routes.javac_toolchain import (
     route_cache_root,
     run_java,
 )
+
+from .cleanup import cleanup_python, referenced_runtime_names, treeshake_runtime
 
 HERE = Path(__file__).resolve().parent
 RUNTIME_PY = HERE / "runtime" / "java_rt.py"
@@ -109,6 +110,7 @@ def migrate(
     trusted: bool = False,
     timeout: int = 180,
     use_daemon: bool = True,
+    clean: bool = True,
 ) -> dict[str, object]:
     """Translate Java sources to Python 3.12+ using ``javac 17``'s attributed AST."""
     if isinstance(sources, (str, Path)):
@@ -174,7 +176,21 @@ def migrate(
                 extra_jvm_flags=(*DEFAULT_JVM_FLAGS, *JAVAC_EXPORTS),
             )
         raw, files = read_translation(gen_dir, proc, route="java-python", tool="JavaPythonTranslator")
-        outputs = {"java_rt.py": RUNTIME_PY.read_bytes(), **files}
+        rt_source = RUNTIME_PY.read_text(encoding="utf-8")
+        if clean:
+            cleaned_files: dict[str, bytes] = {}
+            used_rt_names: set[str] = set()
+            for rel, data in sorted(files.items()):
+                if rel.endswith(".py"):
+                    cleaned_src, _ = cleanup_python(data.decode("utf-8"))
+                    used_rt_names.update(referenced_runtime_names(cleaned_src))
+                    cleaned_files[rel] = cleaned_src.encode("utf-8")
+                else:
+                    cleaned_files[rel] = data
+            rt_out = treeshake_runtime(rt_source, used_rt_names).encode("utf-8")
+            outputs = {"java_rt.py": rt_out, **cleaned_files}
+        else:
+            outputs = {"java_rt.py": rt_source.encode("utf-8"), **files}
 
         # Bytecode compile check for all emitted Python files.
         for rel, data in outputs.items():
@@ -184,7 +200,10 @@ def migrate(
         status = "compiled"
         comparison = None
         if compare_runs:
-            shutil.copyfile(RUNTIME_PY, gen_dir / "java_rt.py")
+            for rel, data in outputs.items():
+                target = gen_dir / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
             if raw.get("classes_emitted") and classes_dir.is_dir() and any(classes_dir.rglob("*.class")):
                 classes = classes_dir
             else:

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -24,6 +23,7 @@ from compiler_pipeline.routes.contract import (
     source_files,
 )
 from compiler_pipeline.routes.node_toolchain import find_node_and_typescript, node_worker_request
+from .cleanup import clean_python_layer2
 
 HERE = Path(__file__).resolve().parent
 COMPILER_CJS = HERE / "ts_compiler.cjs"
@@ -78,6 +78,8 @@ def migrate(
     trusted: bool = False,
     timeout: int = 120,
     use_daemon: bool = True,
+    clean: bool = False,
+    require_smt: bool = False,
 ) -> dict[str, object]:
     """Translate TypeScript/JavaScript sources to Python 3.12+ using ``ts.createProgram``."""
     if isinstance(sources, (str, Path)):
@@ -128,13 +130,24 @@ def migrate(
         for rel, data in outputs.items():
             if rel.endswith(".py"):
                 compile(data.decode("utf-8"), rel, "exec")
+        outputs, _clean_stats = clean_python_layer2(
+            outputs,
+            use_egraph=clean,
+            require_smt=require_smt,
+        )
+        for rel, data in outputs.items():
+            if rel.endswith(".py"):
+                compile(data.decode("utf-8"), rel, "exec")
 
         status = "compiled"
         comparison = None
         if compare:
             if raw.get("baseline_error"):
                 raise RouteError("TypeScript baseline compilation failed", [str(raw["baseline_error"])[-2000:]])
-            shutil.copyfile(RUNTIME_PY, gen_dir / "js_rt.py")
+            for rel, data in outputs.items():
+                target_path = gen_dir / rel
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                target_path.write_bytes(data)
             pre_emitted = bool(raw.get("baseline_emitted"))
             with ThreadPoolExecutor(max_workers=2) as pool:
                 node_fut = pool.submit(

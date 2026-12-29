@@ -7,7 +7,9 @@ types, purity, and scope now run directly in ``Emitter.java`` when
 - ``#11`` ``redundant_boxing_unboxing`` (``Box.valueOf(prim).<prim>Value()``)
 - ``#13`` ``null_coalescing_ternary`` (``(x ?? (def))``)
 - ``#14`` ``redundant_double_cast`` (``(T)(T)expr`` -> ``(T)expr``)
+- ``#14b`` ``redundant_typed_cast`` (unambiguous redundant casts proved by ``javac`` types)
 - ``#15`` ``redundant_boolean_return`` (``return cond;`` / ``return !(cond);``)
+- ``#15b`` ``redundant_boolean_ternary`` (``cond ? true : false`` -> ``cond``, ``cond ? false : true`` -> ``!cond``)
 
 This module keeps only the remaining structural ``proved`` rewrites (``#6``
 indexed array ``foreach``, ``#10`` constant-returning ``switch`` expression)
@@ -81,6 +83,11 @@ AST_REWRITES: tuple[str, ...] = (
     "redundant_boolean_return",
 )
 
+OPTIONAL_AST_REWRITES: tuple[str, ...] = (
+    "redundant_typed_cast",
+    "redundant_boolean_ternary",
+)
+
 TEXT_REWRITE_LEVELS: dict[str, str] = {
     "indexed_array_foreach": "proved",
     "constant_switch_expression": "proved",
@@ -100,7 +107,9 @@ REWRITE_LEVELS: dict[str, str] = {
     "redundant_boxing_unboxing": "proved",
     "null_coalescing_ternary": "proved",
     "redundant_double_cast": "proved",
+    "redundant_typed_cast": "proved",
     "redundant_boolean_return": "proved",
+    "redundant_boolean_ternary": "proved",
     "local_stringbuilder_concat": "bounded",
     "ordinal_string_calls": "bounded",
     "nonempty_string_replace": "bounded",
@@ -547,9 +556,11 @@ def rewrite_files(root: Path, relative_files: list[str], *, include_bounded: boo
 def merge_ast_counts(text_summary: dict[str, object], ast_counts: dict[str, int]) -> dict[str, object]:
     """Merge AST-level counts from ``Emitter.java`` with post-emission text counts."""
     raw_rewrites = dict(text_summary["rewrites"])
+    ast_names = set(AST_REWRITES) | set(OPTIONAL_AST_REWRITES)
     merged: dict[str, dict[str, object]] = {}
-    for name, level in REWRITE_LEVELS.items():
-        if name in AST_REWRITES:
+    for name in sorted(REWRITE_LEVELS):
+        level = REWRITE_LEVELS[name]
+        if name in ast_names:
             merged[name] = {
                 "count": int(ast_counts.get(name, 0)),
                 "level": level,

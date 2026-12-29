@@ -227,6 +227,8 @@ public final class Translator {
         List<JCCompilationUnit> units = new ArrayList<>(); for (var u : task.parse()) units.add((JCCompilationUnit) u);
         task.enter();
         World w = new World(context, Overrides.load(overrides)); Emitter e = new Emitter(w); e.idiomatic = idiomatic; w.accepted.addAll(accepted); w.serialIds = new SerialIds(all, cp);
+        String blamePath = System.getenv("UMIG_BLAME");
+        w.blameEnabled = blamePath != null && !blamePath.isBlank();
         List<ClassSymbol> tops = new ArrayList<>();
         for (JCCompilationUnit u : units) if (own.contains(Path.of(u.sourcefile.getName()).toAbsolutePath().normalize().toString()))
             for (var d : u.defs) if (d instanceof JCClassDecl c && c.sym != null) { w.user.add(c.sym); tops.add(c.sym); }
@@ -243,7 +245,14 @@ public final class Translator {
         Overrides.Section system = w.overrides.natives.get("java.lang.System");
         String filled = system.text.toString().replace("\"$PROPERTIES$\"", cachedProperties()); system.text.setLength(0); system.text.append(filled);
 
-        w.useNamed("java.lang.String"); for (String r : w.overrides.roots) w.useNamed(r); for (String r : keep) w.useNamed(r); if (main != null) { w.useNamed("umig.Program"); w.useNamed(main + "#main(java.lang.String[])"); } w.traced = trace != null; if (w.traced) w.useNamed("umig.Trace");
+        w.withBlameNode("R:builtin:java.lang.String", () -> w.useNamed("java.lang.String", "keep"));
+        for (String r : w.overrides.roots) w.withBlameNode("R:override-root:" + r, () -> w.useNamed(r, "keep"));
+        for (String r : keep) w.withBlameNode("R:keep:" + r, () -> w.useNamed(r, "keep"));
+        if (main != null) {
+            String mainClass = main;
+            w.withBlameNode("R:main:" + mainClass, () -> { w.useNamed("umig.Program", "keep"); w.useNamed(mainClass + "#main(java.lang.String[])", "keep"); });
+        }
+        w.traced = trace != null; if (w.traced) w.withBlameNode("R:trace", () -> w.useNamed("umig.Trace", "keep"));
         Deque<ClassSymbol> todo = new ArrayDeque<>(tops);
         while (!todo.isEmpty()) { ClassSymbol c = todo.poll(); w.instantiateUser(c); for (Symbol s : c.members().getSymbols()) if (s instanceof ClassSymbol k) todo.add(k); }
         w.drain(); long scanned = System.nanoTime(); w.freeze();
@@ -287,8 +296,106 @@ public final class Translator {
         Files.writeString(dir.resolve("report.json"), report);
         String timings = "{\n\"ms\":{\"scan\":" + ((scanned - start) / 1_000_000) + ",\"total\":" + ((System.nanoTime() - start) / 1_000_000) + "}\n}\n";
         Files.writeString(dir.resolve("timings.json"), timings);
+        if (w.blameEnabled) writeBlame(Path.of(blamePath), w, files, userTypes, um, lines1, jdkTypes, jm, lines2);
         return w.errors.isEmpty() ? 0 : 1;
         }
+    }
+    static void writeBlame(Path out, World w, Map<String, String> files, int userTypes, int userMethods, long userLines, int runtimeTypes, int runtimeMethods, long runtimeLines) throws IOException {
+        Map<String, Integer> methodsByClass = new TreeMap<>();
+        for (MethodSymbol m : w.reached) {
+            ClassSymbol owner = m.owner instanceof ClassSymbol c ? c.outermostClass() : null;
+            if (owner != null) methodsByClass.merge(World.flat(owner), 1, Integer::sum);
+        }
+        Map<String, Integer> methodsByExactClass = new TreeMap<>();
+        for (MethodSymbol m : w.reached) {
+            if (m.owner instanceof ClassSymbol c) methodsByExactClass.merge(World.flat(c), 1, Integer::sum);
+        }
+        Map<String, long[]> pkgStats = new TreeMap<>(); // [files, lines, methods]
+        List<Map.Entry<String, Long>> fileEntries = new ArrayList<>();
+        Map<String, String> fileToClass = new TreeMap<>();
+        for (var f : files.entrySet()) {
+            String path = f.getKey();
+            long n = f.getValue().lines().count();
+            fileEntries.add(Map.entry(path, n));
+            if (path.startsWith("jdk/") && path.endsWith(".cs")) {
+                String cls = path.substring(4, path.length() - 3).replace('/', '.');
+                fileToClass.put(path, cls);
+                int dot = cls.lastIndexOf('.');
+                String pkg = dot < 0 ? "<default>" : cls.substring(0, dot);
+                long[] st = pkgStats.computeIfAbsent(pkg, k -> new long[3]);
+                st[0]++; st[1] += n; st[2] += methodsByClass.getOrDefault(cls, 0);
+            }
+        }
+        Map<String, Integer> typesByPkg = new TreeMap<>();
+        for (ClassSymbol c : w.live) if (!w.isUser(c)) {
+            String pkg = c.packge().fullname.toString();
+            if (pkg.isEmpty()) pkg = "<default>";
+            typesByPkg.merge(pkg, 1, Integer::sum);
+        }
+        fileEntries.sort((a, b) -> {
+            int cmp = Long.compare(b.getValue(), a.getValue());
+            return cmp != 0 ? cmp : a.getKey().compareTo(b.getKey());
+        });
+        List<Map.Entry<String, long[]>> pkgEntries = new ArrayList<>(pkgStats.entrySet());
+        pkgEntries.sort((a, b) -> {
+            int cmp = Long.compare(b.getValue()[1], a.getValue()[1]);
+            return cmp != 0 ? cmp : a.getKey().compareTo(b.getKey());
+        });
+
+        StringBuilder sb = new StringBuilder("{\n\"version\":1,\n\"counts\":{\"user_types\":")
+            .append(userTypes).append(",\"user_methods\":").append(userMethods).append(",\"user_lines\":").append(userLines)
+            .append(",\"runtime_types\":").append(runtimeTypes).append(",\"runtime_methods\":").append(runtimeMethods).append(",\"runtime_lines\":").append(runtimeLines)
+            .append("},\n\"edge_kind_counts\":{");
+        boolean first = true;
+        for (var e : w.edgeKindCounts.entrySet()) {
+            sb.append(first ? "" : ",").append(json(e.getKey())).append(":").append(e.getValue());
+            first = false;
+        }
+        sb.append("},\n\"reflection_triggers\":{");
+        first = true;
+        for (var e : w.reflectionTriggers.entrySet()) {
+            sb.append(first ? "\n" : ",\n").append("  ").append(json(e.getKey())).append(":{\"from\":").append(json(e.getValue().from()))
+                .append(",\"trigger\":").append(json(e.getValue().kind()))
+                .append(",\"chain\":").append(strings(w.blameChain("T:" + e.getKey(), 20))).append("}");
+            first = false;
+        }
+        sb.append("\n},\n\"packages\":[");
+        first = true;
+        for (var e : pkgEntries) {
+            String pkg = e.getKey(); long[] st = e.getValue();
+            sb.append(first ? "\n" : ",\n").append("  {\"package\":").append(json(pkg))
+                .append(",\"files\":").append(st[0])
+                .append(",\"types\":").append(typesByPkg.getOrDefault(pkg, 0))
+                .append(",\"methods\":").append(st[2])
+                .append(",\"lines\":").append(st[1]).append("}");
+            first = false;
+        }
+        sb.append("\n],\n\"top_files\":[");
+        first = true;
+        int limit = 0;
+        for (var e : fileEntries) {
+            if (!e.getKey().startsWith("jdk/")) continue;
+            if (limit++ >= 40) break;
+            String cls = fileToClass.getOrDefault(e.getKey(), "");
+            String node = cls.startsWith("umig.") ? "S:native " + cls : "C:" + cls;
+            sb.append(first ? "\n" : ",\n").append("  {\"file\":").append(json(e.getKey()))
+                .append(",\"class\":").append(json(cls))
+                .append(",\"lines\":").append(e.getValue())
+                .append(",\"methods\":").append(methodsByClass.getOrDefault(cls, 0))
+                .append(",\"blame_chain\":").append(strings(w.blameChain(node, 20))).append("}");
+            first = false;
+        }
+        sb.append("\n],\n\"blame\":{");
+        first = true;
+        for (var e : w.blame.entrySet()) {
+            sb.append(first ? "\n" : ",\n").append("  ").append(json(e.getKey()))
+                .append(":{\"from\":").append(json(e.getValue().from()))
+                .append(",\"kind\":").append(json(e.getValue().kind())).append("}");
+            first = false;
+        }
+        sb.append("\n}\n}\n");
+        if (out.getParent() != null) Files.createDirectories(out.getParent());
+        Files.writeString(out, sb.toString(), StandardCharsets.UTF_8);
     }
     /** A class and its member classes; javac numbers the local ones later. */
     static void named(JCClassDecl c, Set<String> all) { all.add(World.flat(c.sym)); for (var t : c.defs) if (t instanceof JCClassDecl m && m.sym != null) named(m, all); }

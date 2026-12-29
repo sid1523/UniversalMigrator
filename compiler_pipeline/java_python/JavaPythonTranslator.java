@@ -837,7 +837,7 @@ public final class JavaPythonTranslator {
             String pn = safeId(p.name.toString());
             localNames.put(p.sym, pn);
             boolean isVarArg = (m.sym.flags() & Flags.VARARGS) != 0 && pi == m.params.size() - 1;
-            ps.add(isVarArg ? "*" + pn : pn);
+            ps.add(isVarArg ? "*" + pn : (isIntegral(p.type) ? pn + ": int" : pn));
             pi++;
         }
         sb.append("    def ").append(mn).append("(").append(String.join(", ", ps)).append("):\n");

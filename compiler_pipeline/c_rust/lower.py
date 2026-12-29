@@ -26,6 +26,29 @@ from .types import (
 _ANY_NULL = "\x02"  # a returned NULL, written before the kind of pointer is known
 
 
+def _unwrap_outer_parens(expr):
+    """Strip balanced outer ``(...)`` when safe for ``if``/``while``/``return``."""
+    text = expr.strip()
+    while len(text) >= 2 and text[0] == "(" and text[-1] == ")":
+        depth = 0
+        matches_end = True
+        for i, ch in enumerate(text):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and i < len(text) - 1:
+                    matches_end = False
+                    break
+        if not matches_end or depth != 0:
+            break
+        inner = text[1:-1].strip()
+        if not inner or inner.startswith("{"):
+            break
+        text = inner
+    return text
+
+
 def _may_be_read_uninitialized(body):
     """Forward definite-assignment analysis over a C function body.
 
@@ -826,7 +849,7 @@ class Function(Expressions):
         endless = node.cond is None or isinstance(node, c.DoWhile) or (
             isinstance(node.cond, c.Constant) and node.cond.type == "int" and not is_null(node.cond))
         loop_label, label = f"loop_{len(self.loops)}", f"step_{len(self.loops)}"
-        self.line(f"'{loop_label}: " + ("loop {" if endless else f"while {self.truth(node.cond)} {{"))
+        self.line(f"'{loop_label}: " + ("loop {" if endless else f"while {_unwrap_outer_parens(self.truth(node.cond))} {{"))
         self.indent += 1
         self.loops.append(label)
         self.break_targets.append(loop_label)
@@ -868,7 +891,7 @@ class Function(Expressions):
             self.block(node)
             self.line("}")
         elif isinstance(node, (c.If, c.TernaryOp)):
-            self.line(f"if {self.truth(node.cond)} {{")
+            self.line(f"if {_unwrap_outer_parens(self.truth(node.cond))} {{")
             self.block(node.iftrue or c.EmptyStatement())
             if node.iffalse:
                 self.line("} else {")
@@ -905,7 +928,7 @@ class Function(Expressions):
         if node.expr is None:
             return "return;"
         if not self.ret.endswith("*"):
-            return f"return {self.convert(node.expr, self.ret, moving=True)};"
+            return f"return {_unwrap_outer_parens(self.convert(node.expr, self.ret, moving=True))};"
         if is_null(node.expr):
             return f"return {_ANY_NULL};"
         inner = unwrap(node.expr)

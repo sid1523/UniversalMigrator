@@ -31,6 +31,283 @@ from .types import (
 
 _RUNTIME = Path(__file__).with_name("runtime") / "c_rt.rs"
 
+_RUST_INT_MAX = {
+    "i8": (1 << 7) - 1,
+    "i16": (1 << 15) - 1,
+    "i32": (1 << 31) - 1,
+    "i64": (1 << 63) - 1,
+    "i128": (1 << 127) - 1,
+    "isize": (1 << 31) - 1,
+    "u8": (1 << 8) - 1,
+    "u16": (1 << 16) - 1,
+    "u32": (1 << 32) - 1,
+    "u64": (1 << 64) - 1,
+    "u128": (1 << 128) - 1,
+    "usize": (1 << 32) - 1,
+}
+
+_RUST_LIT_CAST_RE = re.compile(r"(?<![A-Za-z0-9_!])\((\d+)(?:i32|i64)\s+as\s+(i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize)\)")
+_RUST_RECV_PAREN_RE = re.compile(r"(?<![A-Za-z0-9_!])\(([A-Za-z_][A-Za-z0-9_]*)\)\.(wrapping_add|wrapping_sub|wrapping_mul)\(")
+_RUST_DOUBLE_CAST_RE = re.compile(
+    r"\(\(\s*([A-Za-z_][A-Za-z0-9_]*)\s+as\s+(i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize)\s*\)\s+as\s+\2\s*\)"
+)
+
+
+def _rust_code_segments(source):
+    """Split Rust source into ``(is_code, text)`` segments preserving strings/comments."""
+    out = []
+    i, n, start = 0, len(source), 0
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            if i > start:
+                out.append((True, source[start:i]))
+            j = source.find("\n", i + 2)
+            end = n if j < 0 else j
+            out.append((False, source[i:end]))
+            i = start = end
+            continue
+        if ch == "/" and nxt == "*":
+            if i > start:
+                out.append((True, source[start:i]))
+            j = source.find("*/", i + 2)
+            end = n if j < 0 else j + 2
+            out.append((False, source[i:end]))
+            i = start = end
+            continue
+        if ch == '"':
+            if i > start:
+                out.append((True, source[start:i]))
+            j = i + 1
+            while j < n:
+                if source[j] == "\\":
+                    j += 2
+                    continue
+                if source[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            out.append((False, source[i:j]))
+            i = start = j
+            continue
+        if ch == "'":
+            m_char = re.match(r"'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^'\\])'", source[i:])
+            if m_char:
+                if i > start:
+                    out.append((True, source[start:i]))
+                end = i + m_char.end()
+                out.append((False, source[i:end]))
+                i = start = end
+                continue
+        i += 1
+    if start < n:
+        out.append((True, source[start:n]))
+    return out
+
+
+def _simplify_rust_code(source):
+    """Apply provably safe Rust readability cleanups strictly on code segments."""
+    def _clean_chunk(chunk):
+        def _sub_lit_cast(m):
+            val = int(m.group(1))
+            ty = m.group(2)
+            if val > _RUST_INT_MAX[ty]:
+                return m.group(0)
+            if m.start() > 0 and (chunk[m.start() - 1].isalnum() or chunk[m.start() - 1] in "_!"):
+                return m.group(0)
+            before = chunk[:m.start()].rstrip()
+            if before and before[-1] in ("-", "!"):
+                return m.group(0)
+            after = chunk[m.end():].lstrip()
+            if after.startswith("as "):
+                return m.group(0)
+            return f"{val}{ty}"
+
+        chunk = _RUST_LIT_CAST_RE.sub(_sub_lit_cast, chunk)
+        chunk = _RUST_RECV_PAREN_RE.sub(r"\1.\2(", chunk)
+        chunk = _RUST_DOUBLE_CAST_RE.sub(r"(\1 as \2)", chunk)
+        return chunk
+
+    return "".join(_clean_chunk(txt) if is_code else txt for is_code, txt in _rust_code_segments(source))
+
+
+def _use_imported_names(use_line):
+    """Extract leaf identifier names brought into scope by a Rust ``use`` item."""
+    m = re.match(r"^\s*use\s+([^;]+);", use_line)
+    if not m:
+        return set()
+    body = m.group(1)
+    if "{" in body:
+        inner = body[body.find("{") + 1:body.rfind("}")]
+        return {part.strip().split(" as ")[-1].strip() for part in inner.split(",") if part.strip()}
+    return {body.strip().split(" as ")[-1].rsplit("::", 1)[-1].strip()}
+
+
+def _tree_shake_c_rt(runtime_source, user_parts):
+    """Emit only transitively reachable items inside ``pub mod c_rt { ... }``."""
+    roots = set(re.findall(r"\bc_rt::([A-Za-z_][A-Za-z0-9_]*)\b", "\n".join(user_parts)))
+    if not roots:
+        return ""
+    brace_open = runtime_source.find("{")
+    brace_close = runtime_source.rfind("}")
+    if brace_open < 0 or brace_close <= brace_open:
+        return runtime_source
+    header = runtime_source[:brace_open + 1]
+    body = runtime_source[brace_open + 1:brace_close]
+
+    # Split body into top-level items tracking brace depth and comments/strings.
+    raw_lines = body.splitlines(keepends=True)
+    doc_header = []
+    use_items = []
+    items = []  # dicts: text, kind, defs, impl_for, refs
+    pending_docs = []
+    buf = []
+    depth = 0
+    in_block_comment = False
+
+    def _flush_item(lines_buf):
+        text = "".join(lines_buf).rstrip("\n")
+        if not text.strip():
+            return
+        stripped = text.lstrip()
+        if stripped.startswith("use ") and stripped.endswith(";"):
+            use_items.append((text, _use_imported_names(stripped)))
+            return
+        # Drop leading doc/attribute lines only for classification.
+        code_lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith(("///", "#["))]
+        first = code_lines[0].lstrip() if code_lines else stripped
+        defs = set()
+        impl_for = None
+        if m := re.match(r"impl(?:<[^>]*>)?\s+(?:[A-Za-z_][A-Za-z0-9_]*(?:<[^>]*>)?\s+for\s+)?([A-Za-z_][A-Za-z0-9_]*)", first):
+            impl_for = m.group(1)
+            # Detect private helper methods defined inside specialized impl blocks (e.g. HeapBuf<u8>::filled).
+            for fm in re.finditer(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\b", text):
+                if fm.group(1) not in {"default", "null", "alloc", "at", "take", "resized", "free", "deref", "deref_mut", "new", "index", "index_mut"}:
+                    defs.add(fm.group(1))
+        elif m := re.match(r"(?:pub\s+)?(?:enum|struct|fn)\s+([A-Za-z_][A-Za-z0-9_]*)", first):
+            defs.add(m.group(1))
+        elif first.startswith("thread_local!"):
+            for sm in re.finditer(r"\bstatic\s+([A-Za-z_][A-Za-z0-9_]*)\b", text):
+                defs.add(sm.group(1))
+        refs = set(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", text)) - defs
+        items.append({"text": text, "defs": defs, "impl_for": impl_for, "refs": refs})
+
+    for ln in raw_lines:
+        stripped = ln.strip()
+        if depth == 0 and not buf:
+            if not stripped:
+                continue
+            if stripped.startswith("//!"):
+                doc_header.append(ln.rstrip("\n"))
+                continue
+            if stripped.startswith("///"):
+                pending_docs.append(ln)
+                continue
+        if pending_docs and not buf:
+            buf.extend(pending_docs)
+            pending_docs = []
+        buf.append(ln)
+        # Update brace depth ignoring string literals and line comments.
+        j = 0
+        while j < len(ln):
+            ch = ln[j]
+            nxt = ln[j + 1] if j + 1 < len(ln) else ""
+            if in_block_comment:
+                if ch == "*" and nxt == "/":
+                    in_block_comment = False
+                    j += 2
+                    continue
+                j += 1
+                continue
+            if ch == "/" and nxt == "/":
+                break
+            if ch == "/" and nxt == "*":
+                in_block_comment = True
+                j += 2
+                continue
+            if ch == '"':
+                j += 1
+                while j < len(ln):
+                    if ln[j] == "\\":
+                        j += 2
+                        continue
+                    if ln[j] == '"':
+                        j += 1
+                        break
+                    j += 1
+                continue
+            if ch == "'":
+                m_c = re.match(r"'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^'\\])'", ln[j:])
+                if m_c:
+                    j += m_c.end()
+                    continue
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            j += 1
+        if depth == 0:
+            if stripped.endswith(";") or stripped.endswith("}"):
+                _flush_item(buf)
+                buf = []
+    if buf:
+        _flush_item(buf)
+    if not items:
+        return runtime_source
+
+    name_to_idx = {}
+    impls_for = {}
+    for idx, it in enumerate(items):
+        for name in it["defs"]:
+            name_to_idx.setdefault(name, set()).add(idx)
+        # Specialized impl blocks (like `impl HeapBuf<u8>` defining private `filled`)
+        # are pulled in by the private helper name they define, not eagerly with every HeapBuf user.
+        if it["impl_for"] and not it["defs"]:
+            impls_for.setdefault(it["impl_for"], set()).add(idx)
+
+    kept = set()
+    queue = sorted({idx for r in roots for idx in name_to_idx.get(r, ())})
+    while queue:
+        cur = queue.pop(0)
+        if cur in kept:
+            continue
+        kept.add(cur)
+        it = items[cur]
+        nxt = set()
+        for name in it["defs"]:
+            nxt.update(impls_for.get(name, ()))
+        if it["impl_for"]:
+            nxt.update(name_to_idx.get(it["impl_for"], ()))
+        for ref in it["refs"]:
+            nxt.update(name_to_idx.get(ref, ()))
+        queue.extend(sorted(nxt - kept))
+
+    if not kept:
+        return runtime_source
+
+    kept_refs = set()
+    for idx in kept:
+        kept_refs.update(items[idx]["refs"])
+
+    _TRAIT_METHODS = {"Write": {"write_all", "flush"}}
+    out_lines = [header]
+    out_lines.extend(doc_header)
+    for use_text, names in use_items:
+        needed = names & kept_refs
+        if not needed:
+            for nm in names:
+                if _TRAIT_METHODS.get(nm, set()) & kept_refs:
+                    needed = {nm}
+                    break
+        if needed:
+            out_lines.append(use_text)
+    for idx in sorted(kept):
+        out_lines.append("")
+        out_lines.append(items[idx]["text"])
+    out_lines.append("}")
+    return "\n".join(out_lines)
+
 _PRELUDE = (
     "typedef unsigned long long size_t; typedef signed char int8_t; typedef unsigned char uint8_t; "
     "typedef short int16_t; typedef unsigned short uint16_t; typedef int int32_t; "
@@ -471,11 +748,13 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
             program.function(name)
     program.finish()
     for key in program.order:
-        (test_parts if owners[key[0]] in drivers else parts).append(program.fill(program.done[key].text))
+        (test_parts if owners[key[0]] in drivers else parts).append(_simplify_rust_code(program.fill(program.done[key].text)))
     aliases = program.fn_aliases()
     parts[1:1] = aliases
     if any("c_rt::" in part for part in parts + test_parts):
-        parts.append(_RUNTIME.read_text(encoding="utf-8").rstrip())
+        rt_shaken = _tree_shake_c_rt(_RUNTIME.read_text(encoding="utf-8").rstrip(), parts + test_parts)
+        if rt_shaken:
+            parts.append(rt_shaken)
 
     binary = "main" in signatures and not drivers
     if "main" in signatures:

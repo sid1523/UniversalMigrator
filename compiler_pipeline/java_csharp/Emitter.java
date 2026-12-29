@@ -50,7 +50,8 @@ final class Emitter {
         if (arg.type == null || !arg.type.isPrimitive() || !arg.type.hasTag(prim.getTag())) return null;
         countIdiomatic("redundant_boxing_unboxing");
         Code innerCode = gen(arg);
-        return new Code("(" + innerCode.s + ")", PRIMARY, prim.baseType());
+        String innerText = innerCode.p == PRIMARY && !innerCode.s.startsWith("(") ? innerCode.s : (innerCode.p == PRIMARY ? innerCode.s : "(" + innerCode.s + ")");
+        return new Code(innerText, PRIMARY, prim.baseType());
     }
 
     Code nullCoalesce(JCConditional c) {
@@ -75,14 +76,29 @@ final class Emitter {
         return new Code("(" + x.s + " ?? (" + fb.s + "))", PRIMARY, r);
     }
 
-    Boolean boolReturnValue(JCStatement s) {
-        if (s instanceof JCBlock b) return b.stats.size() == 1 ? boolReturnValue(b.stats.head) : null;
-        if (!(s instanceof JCReturn r) || r.expr == null) return null;
-        JCTree e = TreeInfo.skipParens(r.expr);
+    Boolean boolConst(JCTree t) {
+        JCTree e = TreeInfo.skipParens(t);
         if (e instanceof JCLiteral lit && lit.type != null && lit.type.hasTag(TypeTag.BOOLEAN) && lit.value != null) {
             return ((Number) (lit.value instanceof Boolean b ? (b ? 1 : 0) : lit.value)).intValue() != 0;
         }
         return null;
+    }
+
+    Code boolTernary(JCConditional c) {
+        Type r = w.er(c.type);
+        if (!r.hasTag(TypeTag.BOOLEAN) || c.cond.type == null || !c.cond.type.hasTag(TypeTag.BOOLEAN)) return null;
+        if (c.truepart.type == null || !c.truepart.type.hasTag(TypeTag.BOOLEAN) || c.falsepart.type == null || !c.falsepart.type.hasTag(TypeTag.BOOLEAN)) return null;
+        Boolean a = boolConst(c.truepart), b = boolConst(c.falsepart);
+        if (a == null || b == null || a.equals(b)) return null;
+        Code cond = expr(c.cond, syms.booleanType);
+        countIdiomatic("redundant_boolean_ternary");
+        return a ? cond : new Code("!" + par(cond, UNARY), UNARY, syms.booleanType);
+    }
+
+    Boolean boolReturnValue(JCStatement s) {
+        if (s instanceof JCBlock b) return b.stats.size() == 1 ? boolReturnValue(b.stats.head) : null;
+        if (!(s instanceof JCReturn r) || r.expr == null) return null;
+        return boolConst(r.expr);
     }
 
     boolean strictBoolReturn() {
@@ -471,6 +487,8 @@ final class Emitter {
             case TYPETEST -> instanceOf((JCInstanceOf) t);
             case CONDEXPR -> {
                 if (idiomatic && !dependency()) {
+                    Code boolTern = boolTernary((JCConditional) t);
+                    if (boolTern != null) yield boolTern;
                     Code coalesced = nullCoalesce((JCConditional) t);
                     if (coalesced != null) yield coalesced;
                 }
@@ -637,7 +655,12 @@ final class Emitter {
         Code x = gen(c.expr);
         if (to.isPrimitive()) {
             if (from.isPrimitive() && !widens(from, to)) return narrow(x, from, to);
-            Code r = coerce(x, from, to); return r.t.hasTag(to.getTag()) ? r : cast(r, to);
+            Code r = coerce(x, from, to);
+            if (r.t.hasTag(to.getTag())) {
+                if (from.isPrimitive() && from.hasTag(to.getTag()) && r == x) countIdiomatic("redundant_typed_cast");
+                return r;
+            }
+            return cast(r, to);
         }
         if (from.isPrimitive()) return coerce(x, from, to);
         Type e = w.er(to);
@@ -646,7 +669,9 @@ final class Emitter {
         if (!assignable(x.t, e) || x.t.hasTag(TypeTag.BOT)) return cast(x, e);
         boolean wider = e.hasTag(TypeTag.CLASS) && w.isMapped(e.tsym) || objectLike(x.t);
         // the cast may be what chooses an overload, so the code must have the type it claims
-        return wider && !cs(x.t).equals(cs(e)) ? cast(x, e) : new Code(x.s, x.p, wider ? e : x.t);
+        if (wider && !cs(x.t).equals(cs(e))) return cast(x, e);
+        if (!x.t.hasTag(TypeTag.BOT) && cs(x.t).equals(cs(e))) countIdiomatic("redundant_typed_cast");
+        return new Code(x.s, x.p, wider ? e : x.t);
     }
     String stringIs(Type mapped) { return types.isSubtype(syms.stringType, mapped) ? "true" : "false"; }
     Code instanceOf(JCInstanceOf i) {
@@ -688,7 +713,7 @@ final class Emitter {
         int n = varargs == null ? as.size() : ps.size() - 1, k = 0;
         for (JCExpression a : as) {
             if (varargs != null && k == n) break;
-            Code c = expr(a, ps.get(k)); r.add(strict ? exact(c, ps.get(k)).s : c.s); k++;
+            Code c = expr(a, ps.get(k)); r.add(strict ? exact(c, ps.get(k), m, k).s : c.s); k++;
         }
         if (varargs != null) {
             Type el = w.er(varargs); StringBuilder b = new StringBuilder("new " + cs(new Type.ArrayType(el, syms.arrayClass)) + " {"); boolean f = true;   // a T... that is known to be String... here makes a String[]
@@ -697,9 +722,36 @@ final class Emitter {
         }
         return r;
     }
-    Code exact(Code c, Type p) {
+    Code exact(Code c, Type p, MethodSymbol m, int idx) {
         boolean same = !c.t.hasTag(TypeTag.BOT) && (p.isPrimitive() ? c.t.hasTag(p.getTag()) && !(c.t.hasTag(TypeTag.BYTE) || c.t.hasTag(TypeTag.SHORT)) : cs(c.t).equals(cs(p)));
-        return same ? c : cast(c, p);
+        if (same) return c;
+        if (idiomatic && !dependency() && unambiguousArgCast(c, p, m, idx)) {
+            countIdiomatic("redundant_typed_cast");
+            return c;
+        }
+        return cast(c, p);
+    }
+    /** True when omitting a widening reference cast on arg {@code idx} of {@code m} cannot match any other same-arity overload in C#. */
+    boolean unambiguousArgCast(Code c, Type p, MethodSymbol m, int idx) {
+        if (c.t == null || c.t.hasTag(TypeTag.BOT) || p.isPrimitive() || c.t.isPrimitive()) return false;
+        if (objectLike(c.t) || !assignable(c.t, p)) return false;
+        ClassSymbol o = (ClassSymbol) m.owner;
+        List<ClassSymbol> scope = new ArrayList<>(); scope.add(o); if (!m.isConstructor()) scope.addAll(w.supers(o));
+        String name = m.isConstructor() ? null : w.methodName(m);
+        int arity = m.type.getParameterTypes().size();
+        List<String> mine = w.params(m);
+        for (ClassSymbol s : scope) for (Symbol sym : s.members().getSymbolsByName(m.name)) {
+            if (!(sym instanceof MethodSymbol k)) continue;
+            if (k.type.getParameterTypes().size() != arity) continue;
+            if (name != null && !w.methodName(k).equals(name)) continue;
+            if (w.params(k).equals(mine)) continue;
+            Type q = w.er(k.type).getParameterTypes().get(idx);
+            if (q.isPrimitive()) continue;
+            if (objectLike(q)) return false;
+            if (!q.hasTag(TypeTag.CLASS) && !q.hasTag(TypeTag.ARRAY)) return false;
+            if (assignable(c.t, q)) return false;
+        }
+        return true;
     }
     boolean overloaded(MethodSymbol m) {
         int n = 0; ClassSymbol o = (ClassSymbol) m.owner;
@@ -983,7 +1035,7 @@ final class Emitter {
     List<String> refArgs(MethodSymbol m, List<Code> vals, List<Type> pts, int skip, Type varargs) {
         List<Type> ps = new ArrayList<>(w.er(m.type).getParameterTypes()); List<String> r = new ArrayList<>(); boolean strict = overloaded(m);
         int n = varargs == null ? vals.size() - skip : ps.size() - 1;
-        for (int i = 0; i < n; i++) { Code c = coerce(coerceParam(vals.get(i + skip), pts.get(i + skip)), pts.get(i + skip), ps.get(i)); r.add(strict ? exact(c, ps.get(i)).s : c.s); }
+        for (int i = 0; i < n; i++) { Code c = coerce(coerceParam(vals.get(i + skip), pts.get(i + skip)), pts.get(i + skip), ps.get(i)); r.add(strict ? exact(c, ps.get(i), m, i).s : c.s); }
         if (varargs != null) {
             Type el = types.elemtype(ps.get(n)); StringBuilder b = new StringBuilder("new " + cs(ps.get(n)) + " { ");
             for (int i = n + skip; i < vals.size(); i++) b.append(i > n + skip ? ", " : "").append(coerce(coerceParam(vals.get(i), pts.get(i)), pts.get(i), el).s);
@@ -1647,10 +1699,11 @@ final class Emitter {
         b.append(quote(g.take()));
         if (c.packge().modle == syms.unnamedModule) for (Symbol s : c.members().getSymbols()) {
             if (s instanceof VarSymbol v && w.listsFields && !types.isSameType(v.type, types.erasure(v.type))) { g.assembleSig(v.type); b.append(", ").append(quote(v.name + " " + g.take())); }
-            else if (s instanceof MethodSymbol m && w.listsMethods && !m.isConstructor() && !types.isSameType(m.type, m.erasure(types))) { g.assembleSig(m.type); b.append(", ").append(quote(m.name + "(" + params(m) + ")" + javaName(w.er(m.type.getReturnType())) + " " + g.take())); }
+            else if (s instanceof MethodSymbol m && w.listsMethods && !m.isConstructor() && (!types.isSameType(m.type, m.erasure(types)) || hasGenericThrown(m))) { g.assembleSig(m.type); b.append(", ").append(quote(m.name + "(" + params(m) + ")" + javaName(w.er(m.type.getReturnType())) + " " + g.take())); }
         }
         line(o, "[JavaSignatures(" + b + ")]");
     }
+    boolean hasGenericThrown(MethodSymbol m) { for (Type t : m.type.getThrownTypes()) if (t.hasTag(TypeTag.TYPEVAR)) return true; return false; }
     final class Signatures extends Types.SignatureGenerator {
         StringBuilder text = new StringBuilder(); Signatures() { super(types); }
         @Override protected void append(char c) { text.append(c); } @Override protected void append(byte[] b) { text.append(new String(b, java.nio.charset.StandardCharsets.UTF_8)); } @Override protected void append(com.sun.tools.javac.util.Name n) { text.append(n); }
