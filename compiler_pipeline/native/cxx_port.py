@@ -1,19 +1,17 @@
 """Clang-checked compatibility lowering from a C translation unit to C++17."""
 
+import hashlib
 import json
 import re
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from adapter_catalogs.cpp import KEYWORDS
-from universal_migrator.frontends.brace import c_include_guard
-from universal_migrator.io import json_bytes, source_path, write_new_directory
-from universal_migrator.legacy.frontend import Unsupported
-from universal_migrator.legacy.project import sha
-from universal_migrator.legacy.workspace import native_include_dirs
+from universal_migrator.io import is_linked, json_bytes, source_path, write_new_directory
 
 QUOTED_INCLUDE = re.compile(rb'[ \t]*#[ \t]*include[ \t]*"([^"\r\n]+)"[ \t\r\n]*')
 ANGLE_INCLUDE = re.compile(rb'[ \t]*#[ \t]*include[ \t]*<([^>\r\n]+)>[ \t\r\n]*')
@@ -33,6 +31,82 @@ C_VALUE_DECLARATIONS = {'FunctionDecl', 'ParmVarDecl', 'VarDecl'}
 C_TYPE_DECLARATIONS = {'RecordDecl', 'TypedefDecl', 'FieldDecl'}
 PROMOTING_BINARY = {'+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '<', '<=', '>', '>=', '==', '!=', '&&', '||'}
 C_STANDARDS = {'c99', 'c11', 'c17', 'gnu99', 'gnu11', 'gnu17'}
+_C_GUARD_RE = re.compile(r'#\s*ifndef\s+([A-Za-z_][A-Za-z_0-9]*)')
+_C_DEFINED_GUARD_RE = re.compile(r'#\s*if\s+!\s*defined\s*\(\s*([A-Za-z_][A-Za-z_0-9]*)\s*\)')
+_C_DIRECTIVE_RE = re.compile(r'#\s*([A-Za-z_][A-Za-z_0-9]*)\b.*')
+_C_ENDIF_RE = re.compile(r'#\s*endif')
+_COMPAT_ERROR_CLS: type[ValueError] | None = None
+
+
+class CxxPortError(ValueError):
+    """Error raised when a C translation unit cannot be safely ported to C++."""
+
+    def __new__(cls, *args):
+        if cls is CxxPortError:
+            # Preserve isinstance(..., legacy.frontend.Unsupported) for existing
+            # callers/tests when that module is already loaded, without importing it.
+            legacy_mod = sys.modules.get('universal_migrator.legacy.frontend')
+            legacy_exc = getattr(legacy_mod, 'Unsupported', None) if legacy_mod is not None else None
+            if (isinstance(legacy_exc, type) and issubclass(legacy_exc, ValueError)
+                    and not issubclass(cls, legacy_exc)):
+                global _COMPAT_ERROR_CLS
+                if _COMPAT_ERROR_CLS is None or not issubclass(_COMPAT_ERROR_CLS, legacy_exc):
+                    _COMPAT_ERROR_CLS = type('CxxPortError', (CxxPortError, legacy_exc), {})
+                return ValueError.__new__(_COMPAT_ERROR_CLS, *args)
+        return ValueError.__new__(cls, *args)
+
+
+Unsupported = CxxPortError
+
+
+def _sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _c_include_guard(lines):
+    """Recognize a whole-header include guard while preserving line numbers."""
+    if not lines:
+        return None
+    visible = [(number, raw) for number, raw in lines if raw.strip()]
+    if len(visible) < 3:
+        return None
+    start = visible[0][1].strip()
+    guard = _C_GUARD_RE.fullmatch(start) or _C_DEFINED_GUARD_RE.fullmatch(start)
+    if not guard or not re.fullmatch(r'#\s*define\s+' + re.escape(guard[1]), visible[1][1].strip()):
+        return None
+    depth = 1
+    for line, raw in visible[2:]:
+        raw = raw.strip()
+        directive = _C_DIRECTIVE_RE.fullmatch(raw)
+        if not directive:
+            continue
+        kind = directive[1]
+        if kind in ('if', 'ifdef', 'ifndef'):
+            depth += 1
+        elif kind == 'endif':
+            depth -= 1
+            if depth == 0:
+                if line == visible[-1][0] and _C_ENDIF_RE.fullmatch(raw):
+                    return guard[1], {visible[0][0], visible[1][0], line}
+                return None
+        elif depth == 1 and kind in ('else', 'elif', 'elifdef', 'elifndef'):
+            return None
+    return None
+
+
+def _native_include_dirs(root: Path, names):
+    """Validate and resolve project-relative include directories under ``root``."""
+    if not isinstance(names, (tuple, list)):
+        raise CxxPortError('include_dirs must be an array of relative paths')
+    directories = []
+    for name in names:
+        if not isinstance(name, str) or not name or Path(name).anchor:
+            raise CxxPortError('include directory must be project-relative')
+        directory = (root / name).resolve()
+        if not directory.is_relative_to(root) or not directory.is_dir():
+            raise CxxPortError(f'missing or outside include directory: {name}')
+        directories.append(directory)
+    return tuple(directories)
 
 
 @dataclass(frozen=True)
@@ -74,7 +148,6 @@ _MAX_EXPANDED_BYTES = 16 * 1024 * 1024
 
 
 def _with_local_headers(path, root, snapshots, include_dirs, parents=(), _budget=None):
-    from universal_migrator.io import is_linked
     if _budget is None:
         _budget = [0]
     if path not in snapshots:
@@ -95,9 +168,9 @@ def _with_local_headers(path, root, snapshots, include_dirs, parents=(), _budget
     label = path.relative_to(root).as_posix()
     if once and (len(once) != 1 or significant[0][0] != once[0]):
         raise Unsupported(f'{label}: #pragma once must precede the header body')
-    sentinel = ('UM_CPORT_HEADER_' + sha(label.encode('utf-8'))).encode('ascii') if once else None
+    sentinel = ('UM_CPORT_HEADER_' + _sha256_hex(label.encode('utf-8'))).encode('ascii') if once else None
     if path in parents:
-        guard = c_include_guard([(i, line.decode('ascii', errors='replace')) for i, line in significant])
+        guard = _c_include_guard([(i, line.decode('ascii', errors='replace')) for i, line in significant])
         condition = sentinel or (guard[0].encode('ascii') if guard else None)
         message = b'#error active recursive project include\n'
         # Clang evaluates the surrounding condition. A guarded back edge is
@@ -591,7 +664,7 @@ def render_cxx_units(root, sources, *, cxx_standard=17):
         unit = source_path(root, name, {'.c'}, seen)
         if options.standard not in C_STANDARDS:
             raise Unsupported(f'{name}: unsupported C standard {options.standard}')
-        directories = native_include_dirs(root, options.include_dirs)
+        directories = _native_include_dirs(root, options.include_dirs)
         definitions = project_definitions(options.defines)
         preamble = ''.join(f'#define {symbol} {value}\n' for symbol, value in definitions.items()).encode('ascii')
         try:
@@ -619,7 +692,7 @@ def render_cxx_units(root, sources, *, cxx_standard=17):
         if projected:
             macro_projected.append(name)
     report = {'format': 'cxx-port-workspace-v1', 'cxx_standard': cxx_standard,
-              'inputs': {path.relative_to(root).as_posix(): sha(data) for path, data in sorted(snapshots.items())},
-              'outputs': {path: sha(data) for path, data in artifacts.items()}, 'renamed_identifiers': renamed,
+              'inputs': {path.relative_to(root).as_posix(): _sha256_hex(data) for path, data in sorted(snapshots.items())},
+              'outputs': {path: _sha256_hex(data) for path, data in artifacts.items()}, 'renamed_identifiers': renamed,
               'macro_projected_units': macro_projected}
     return artifacts, report

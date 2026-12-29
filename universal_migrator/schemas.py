@@ -160,6 +160,7 @@ SCHEMAS: dict[str, dict] = {schema["title"]: schema for schema in (
             "status": "string", "step_count": "integer", "steps": "array", "proof": "boolean",
         },
     ),
+    _route("c-cpp-v1", "c", "cpp"),
     _route("java-python-v1", "java", "python"),
     _route("ts-python-v1", None, "python"),
     _route("csharp-java-v1", "csharp", "java"),

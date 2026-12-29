@@ -25,6 +25,9 @@ _COMMAND_MODULES = {
     'cycle': 'compiler_pipeline.polyglot_cycle',
     'pyo3': 'universal_migrator.bridges.pyo3_backend',
     'managed': 'universal_migrator.bridges.managed_bridge',
+    'migrate': 'compiler_pipeline.routes.migrate_cli',
+    'chained': 'compiler_pipeline.routes.chained',
+    'c-cpp': 'compiler_pipeline.routes.c_cpp',
     'java-csharp': 'compiler_pipeline.java_csharp.cli',
     'java-python': 'compiler_pipeline.java_python.cli',
     'ts-python': 'compiler_pipeline.ts_python.cli',
@@ -233,18 +236,20 @@ def main(argv=None):
         prog='umig',
         description=(
             'Universal Migrator (`umig`) — compiler-backed source-to-source migration.\n'
-            'Recommended flagship routes:\n'
-            '  java-csharp, c-rust, java-python, ts-python, csharp-java,\n'
-            '  cpp-csharp, rust-c, rust-cpp (and opt-in --chained pivots via umig strangle).\n'
+            'Unified front door:\n'
+            '  umig migrate <sources...> --from <lang> --to <lang> -o <out>\n'
+            'Recommended flagship & direct compiler routes:\n'
+            '  java-csharp, c-rust, c-cpp, java-python, ts-python, csharp-java,\n'
+            '  cpp-csharp, rust-c, rust-cpp (and opt-in --chained pivots via umig chained / umig migrate --chained).\n'
             'Frozen / deprecated tiers:\n'
             '  "umig universal" (UIR) and --legacy-portable are frozen and retained for compatibility only.'
         ),
         epilog=(
             'Subcommands (run "umig <command> --help"):\n  '
             + ', '.join(_SUBCOMMANDS)
-            + '\nPrefer compiler-backed routes (e.g. "umig java-csharp --help", "umig c-rust --help",\n'
-            '  "umig java-python --help", "umig ts-python --help", "umig csharp-java --help",\n'
-            '  "umig cpp-csharp --help", "umig rust-c --help", "umig rust-cpp --help").\n'
+            + '\nPrefer "umig migrate --help" or compiler-backed routes (e.g. "umig java-csharp --help",\n'
+            '  "umig c-rust --help", "umig c-cpp --help", "umig java-python --help", "umig ts-python --help",\n'
+            '  "umig csharp-java --help", "umig cpp-csharp --help", "umig rust-c --help", "umig rust-cpp --help").\n'
             'Use "umig polish --help" for test-gated Stage-2 idiomatic cleanup.'
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
