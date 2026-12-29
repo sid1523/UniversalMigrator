@@ -27,3 +27,7 @@ host.xml
 *.rmeta
 hs_err_pid*.log
 replay_pid*.log
+
+# Local agent notes and nightly results
+.claude/
+oracle-history/

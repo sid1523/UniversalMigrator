@@ -221,7 +221,7 @@ public final class Translator {
         };
         List<String> all = new ArrayList<>(sources); all.addAll(libraries);
         List<String> options = new ArrayList<>(List.of("-proc:none", "-implicit:none", "-Xprefer:source", "-Xmaxerrs", "100000", "-Xlint:none", "-classpath", cp));
-        try (var jars = Files.newDirectoryStream(Path.of(jdk), "*.jar")) { for (Path p : jars) { String n = p.getFileName().toString(); options.add("--patch-module"); options.add(n.substring(0, n.length() - 4) + "=" + p); } }
+        try (var jars = Files.list(Path.of(jdk))) { for (Path p : jars.filter(f -> f.toString().endsWith(".jar")).sorted().toList()) { String n = p.getFileName().toString(); options.add("--patch-module"); options.add(n.substring(0, n.length() - 4) + "=" + p); } }
         JavacTaskImpl task = (JavacTaskImpl) tool.getTask(null, fm, listener, options, null, fm.getJavaFileObjectsFromStrings(all));
         Context context = task.getContext(); JavaCompiler compiler = JavaCompiler.instance(context); compiler.keepComments = true;
         List<JCCompilationUnit> units = new ArrayList<>(); for (var u : task.parse()) units.add((JCCompilationUnit) u);

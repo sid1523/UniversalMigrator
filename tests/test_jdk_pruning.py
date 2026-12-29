@@ -20,7 +20,7 @@ if java_csharp.csc() is None:
     raise unittest.SkipTest("no Roslyn csc compiler")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-INTERVAL_MERGER = REPO_ROOT / "benchmarks" / "holdout" / "java" / "IntervalMerger.java"
+INTERVAL_MERGER = REPO_ROOT / "benchmarks" / "regression_holdout_v1" / "java" / "IntervalMerger.java"
 BASELINE_JDK_LOC = 67_790
 BASELINE_JDK_FILES = 511
 

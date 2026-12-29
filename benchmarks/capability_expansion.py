@@ -20,7 +20,7 @@ from test_capability_expansion import ARRAY_SOURCES, COLLECTION_SOURCE, java_mai
 
 RUN_TRANSLATE = '''import json,sys
 from migrator import translate, translate_legacy
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 record=json.load(sys.stdin)
 try:
     fn=translate if record['strict'] else translate_legacy

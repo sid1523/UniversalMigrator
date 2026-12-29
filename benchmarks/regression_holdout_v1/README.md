@@ -1,4 +1,6 @@
-# Blind Holdout Benchmark Suite
+# Regression Holdout v1
+
+> **No longer blind.** Its programs have been read and the routes fixed against them, so since v0.18 this is a regression suite. A good score here says nothing about unseen code. The rules below still apply: no special cases for these files.
 
 > **STRICT GOVERNANCE RULE:**
 > **DO NOT tune compiler, frontend, emitter, or runtime code to individual holdout files.**
@@ -12,7 +14,7 @@ Earlier benchmark suites (`benchmarks/unseen/`, `benchmarks/routes/`) became dev
 
 1. **No overfitting:** Never add pattern matches, special cases, or helper shims keyed to a holdout program's name, structure, or sample inputs.
 2. **No weakening:** Never simplify, rewrite, or delete a holdout program to make a route pass. If a program exposes a bug, keep it untouched and fix the underlying general compiler semantics on the relevant route track.
-3. **Cold baseline first:** Whenever a new benchmark is added, run `python benchmarks/holdout/runner.py` and record the cold first-pass scorecard before modifying any translator code.
+3. **Cold baseline first:** Whenever a new benchmark is added, run `python benchmarks/regression_holdout_v1/runner.py` and record the cold first-pass scorecard before modifying any translator code.
 4. **Silent mismatch is P0:** A `clean_refusal` (fail-closed rejection) or `trap` (exit 70) is vastly safer than a `silent_mismatch` (wrong output with exit 0). Never hide or downgrade a `silent_mismatch`.
 5. **Reproducible toolchains:** Every scorecard records the host toolchain availability and exact route invocation.
 
@@ -57,6 +59,6 @@ Earlier benchmark suites (`benchmarks/unseen/`, `benchmarks/routes/`) became dev
 ## Running
 
 ```powershell
-python benchmarks/holdout/runner.py
-python benchmarks/holdout/runner.py --json-out benchmarks/holdout/baseline_scorecard.json --md-out benchmarks/holdout/BASELINE.md
+python benchmarks/regression_holdout_v1/runner.py
+python benchmarks/regression_holdout_v1/runner.py --json-out benchmarks/regression_holdout_v1/baseline_scorecard.json --md-out benchmarks/regression_holdout_v1/BASELINE.md
 ```

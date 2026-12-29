@@ -109,7 +109,7 @@
 ## Post-Fix Run (v0.17)
 
 - **Timestamp (UTC):** 2026-12-28T16:15:34.800943+00:00
-- **Command:** `python benchmarks/holdout/runner.py --fail-on-silent` (exit 0)
+- **Command:** `python benchmarks/regression_holdout_v1/runner.py --fail-on-silent` (exit 0)
 - **Holdout Programs:** 20 (47 runs)
 - **Elapsed:** 82.785s
 - **Toolchains:** python=True, c=True, cpp=True, java=True, rust=True, csharp=True, javascript=True, typescript=True
@@ -155,7 +155,7 @@
 ## Cold 32-Program Expansion Scorecard (Pre-Fix for 12 New Unseen Programs)
 
 - **Timestamp (UTC):** 2026-12-28T19:35:33.916109+00:00
-- **Command:** `python benchmarks/holdout/runner.py --fail-on-silent --json-out build/holdout_32_scorecard.json --md-out build/holdout_32_scorecard.md` (exit 1 due to 1 new P0 `silent_mismatch`)
+- **Command:** `python benchmarks/regression_holdout_v1/runner.py --fail-on-silent --json-out build/holdout_32_scorecard.json --md-out build/holdout_32_scorecard.md` (exit 1 due to 1 new P0 `silent_mismatch`)
 - **Holdout Programs:** 32 (original 20 + 12 newly salvaged unseen programs)
 - **Total (program, route, target) Runs:** 68
 - **Elapsed:** 105.835s
@@ -214,7 +214,7 @@
 ## Post-Fix 32-Program Scorecard
 
 - **Timestamp (UTC):** 2026-12-28T19:43:35.367250+00:00
-- **Command:** `python benchmarks/holdout/runner.py --fail-on-silent --json-out build/holdout_32_postfix.json --md-out build/holdout_32_postfix.md` (exit 0)
+- **Command:** `python benchmarks/regression_holdout_v1/runner.py --fail-on-silent --json-out build/holdout_32_postfix.json --md-out build/holdout_32_postfix.md` (exit 0)
 - **Holdout Programs:** 32 (68 runs)
 - **Elapsed:** 108.338s
 - **Toolchains:** python=True, c=True, cpp=True, java=True, rust=True, csharp=True, javascript=True, typescript=True
@@ -258,7 +258,7 @@
 ## Phase 3 Re-Verification Scorecard (32 Programs)
 
 - **Timestamp (UTC):** 2026-12-28T20:12:00.957158+00:00
-- **Command:** `python benchmarks/holdout/runner.py --fail-on-silent --json-out build/holdout_32_phase3_final.json --md-out build/holdout_32_phase3_final.md` (exit 0)
+- **Command:** `python benchmarks/regression_holdout_v1/runner.py --fail-on-silent --json-out build/holdout_32_phase3_final.json --md-out build/holdout_32_phase3_final.md` (exit 0)
 - **Holdout Programs:** 32 (68 runs)
 - **Elapsed:** 114.271s
 - **Toolchains:** python=True, c=True, cpp=True, java=True, rust=True, csharp=True, javascript=True, typescript=True

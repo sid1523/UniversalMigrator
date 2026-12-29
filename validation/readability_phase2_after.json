@@ -13,7 +13,7 @@
         "user_loc": 178
       },
       "route": "java-csharp",
-      "source": "benchmarks/holdout/java/IntervalMerger.java",
+      "source": "benchmarks/regression_holdout_v1/java/IntervalMerger.java",
       "status": "ok",
       "target_lang": "csharp"
     },
@@ -29,7 +29,7 @@
         "user_loc": 203
       },
       "route": "java-csharp",
-      "source": "benchmarks/holdout/java/LruCache.java",
+      "source": "benchmarks/regression_holdout_v1/java/LruCache.java",
       "status": "ok",
       "target_lang": "csharp"
     },
@@ -45,7 +45,7 @@
         "user_loc": 60
       },
       "route": "java-python",
-      "source": "benchmarks/holdout/java/IntervalMerger.java",
+      "source": "benchmarks/regression_holdout_v1/java/IntervalMerger.java",
       "status": "ok",
       "target_lang": "python"
     },
@@ -61,7 +61,7 @@
         "user_loc": 84
       },
       "route": "java-python",
-      "source": "benchmarks/holdout/java/LruCache.java",
+      "source": "benchmarks/regression_holdout_v1/java/LruCache.java",
       "status": "ok",
       "target_lang": "python"
     },
@@ -77,7 +77,7 @@
         "user_loc": 45
       },
       "route": "ts-python",
-      "source": "benchmarks/holdout/typescript/roman_numerals.ts",
+      "source": "benchmarks/regression_holdout_v1/typescript/roman_numerals.ts",
       "status": "ok",
       "target_lang": "python"
     },
@@ -93,7 +93,7 @@
         "user_loc": 59
       },
       "route": "ts-python",
-      "source": "benchmarks/holdout/typescript/event_scheduler.ts",
+      "source": "benchmarks/regression_holdout_v1/typescript/event_scheduler.ts",
       "status": "ok",
       "target_lang": "python"
     },
@@ -109,7 +109,7 @@
         "user_loc": 64
       },
       "route": "c-rust",
-      "source": "benchmarks/holdout/c/crc32_fnv.c",
+      "source": "benchmarks/regression_holdout_v1/c/crc32_fnv.c",
       "status": "ok",
       "target_lang": "rust"
     },
@@ -125,7 +125,7 @@
         "user_loc": 88
       },
       "route": "c-rust",
-      "source": "benchmarks/holdout/c/ring_buffer.c",
+      "source": "benchmarks/regression_holdout_v1/c/ring_buffer.c",
       "status": "ok",
       "target_lang": "rust"
     },
@@ -141,7 +141,7 @@
         "user_loc": 1252
       },
       "route": "rust-c",
-      "source": "benchmarks/holdout/rust/siphash.rs",
+      "source": "benchmarks/regression_holdout_v1/rust/siphash.rs",
       "status": "ok",
       "target_lang": "c"
     },
@@ -157,7 +157,7 @@
         "user_loc": 122
       },
       "route": "csharp-java",
-      "source": "benchmarks/holdout/csharp/StateMachine.cs",
+      "source": "benchmarks/regression_holdout_v1/csharp/StateMachine.cs",
       "status": "ok",
       "target_lang": "java"
     }

@@ -5,13 +5,13 @@ import json
 import unittest
 from unittest.mock import patch
 
-from benchmarks.holdout import runner
+from benchmarks.regression_holdout_v1 import runner
 
 
 class HoldoutHarnessTests(unittest.TestCase):
     def test_governance_readme_exists(self):
         readme = runner.HOLDOUT_DIR / "README.md"
-        self.assertTrue(readme.is_file(), "benchmarks/holdout/README.md must exist")
+        self.assertTrue(readme.is_file(), "benchmarks/regression_holdout_v1/README.md must exist")
         text = readme.read_text(encoding="utf-8")
         self.assertIn("DO NOT tune", text)
         self.assertIn("cold first-pass", text)

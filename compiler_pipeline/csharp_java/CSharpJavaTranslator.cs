@@ -374,32 +374,29 @@ static class CSharpJavaTranslator
             {
                 _model = comp.GetSemanticModel(tree);
                 var root = tree.GetCompilationUnitRoot();
-                var nsList = root.Members.OfType<BaseNamespaceDeclarationSyntax>().ToList();
-                var topTypes = root.Members.OfType<BaseTypeDeclarationSyntax>().ToList();
-
-                foreach (var td in topTypes)
+                foreach (var global in root.Members.OfType<GlobalStatementSyntax>().Take(1))
+                    _errors.Add(global.GetLocation() + ": unsupported top-level statements; put them in a Main method");
+                // Types of every namespace, nested ones too. Java wants one file per top-level type.
+                foreach (var td in root.DescendantNodes(n => !(n is BaseTypeDeclarationSyntax)).OfType<BaseTypeDeclarationSyntax>())
                 {
-                    var fname = SafeId(td.Identifier.Text) + ".java";
-                    var code = EmitFileHeader(null, entry != null && entry.ContainingType.Name == td.Identifier.Text)
-                             + EmitType(td, "", ref methodCount, entry);
-                    File.WriteAllText(Path.Combine(outDir, fname), code, Utf8NoBom);
-                    files.Add(fname);
-                }
-                foreach (var ns in nsList)
-                {
-                    var pkg = ns.Name.ToString().ToLowerInvariant();
-                    var pkgDir = Path.Combine(outDir, pkg.Replace('.', Path.DirectorySeparatorChar));
-                    Directory.CreateDirectory(pkgDir);
-                    foreach (var td in ns.Members.OfType<BaseTypeDeclarationSyntax>())
+                    var sym = (INamedTypeSymbol)_model.GetDeclaredSymbol(td);
+                    var name = SafeId(td.Identifier.Text);
+                    var pkg = sym.ContainingNamespace.IsGlobalNamespace ? null : sym.ContainingNamespace.ToDisplayString().ToLowerInvariant();
+                    var rel = (pkg == null ? "" : pkg.Replace('.', '/') + "/") + name + ".java";
+                    if (files.Contains(rel, StringComparer.OrdinalIgnoreCase))
                     {
-                        var rel = pkg.Replace('.', '/') + "/" + SafeId(td.Identifier.Text) + ".java";
-                        var isEntry = entry != null && entry.ContainingType.Name == td.Identifier.Text &&
-                                      entry.ContainingType.ContainingNamespace.ToDisplayString() == ns.Name.ToString();
-                        if (isEntry) entryClass = pkg + "." + SafeId(td.Identifier.Text);
-                        var code = EmitFileHeader(pkg, isEntry) + EmitType(td, "", ref methodCount, entry);
-                        File.WriteAllText(Path.Combine(outDir, rel.Replace('/', Path.DirectorySeparatorChar)), code, Utf8NoBom);
-                        files.Add(rel);
+                        _errors.Add(td.GetLocation() + (sym.DeclaringSyntaxReferences.Length > 1
+                            ? ": unsupported partial type " + td.Identifier.Text + " declared in several parts"
+                            : ": type " + td.Identifier.Text + " needs the same Java file as another type: " + rel));
+                        continue;
                     }
+                    var isEntry = entry != null && SymbolEqualityComparer.Default.Equals(entry.ContainingType, sym);
+                    if (isEntry && pkg != null) entryClass = pkg + "." + name;
+                    var code = EmitFileHeader(pkg, isEntry) + EmitType(td, "", ref methodCount, entry);
+                    var target = Path.Combine(outDir, rel.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(target));
+                    File.WriteAllText(target, code, Utf8NoBom);
+                    files.Add(rel);
                 }
             }
 

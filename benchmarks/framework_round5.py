@@ -17,7 +17,7 @@ from test_framework_migration import SOURCE
 from test_framework_round5 import DYNAMIC
 
 RUN='''import json,sys,hashlib
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from universal_migrator.frameworks.migration import lower
 from universal_migrator.frameworks.web import lower_web
 try:

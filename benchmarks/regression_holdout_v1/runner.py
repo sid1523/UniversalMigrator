@@ -89,7 +89,7 @@ def classify_outcome(status: str) -> str:
 
 
 def discover_holdout_programs(root: Path = HOLDOUT_DIR) -> list[dict[str, Any]]:
-    """Discover all holdout source files under ``benchmarks/holdout/<lang>/``."""
+    """Discover all holdout source files under ``benchmarks/regression_holdout_v1/<lang>/``."""
     programs: list[dict[str, Any]] = []
     for lang_dir in sorted(p for p in root.iterdir() if p.is_dir() and p.name in LANGUAGE_ROUTES):
         for path in sorted(lang_dir.iterdir()):

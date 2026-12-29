@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from benchmarks.holdout import runner as holdout_runner
+from benchmarks.regression_holdout_v1 import runner as holdout_runner
 from compiler_pipeline.routes import route_oracle as ro_mod
 from compiler_pipeline.routes.route_oracle import RouteOracle, fuzz_route
 from repository_engine import engine as repo_engine

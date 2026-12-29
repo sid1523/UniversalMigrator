@@ -1,11 +1,11 @@
 # JDK Reachability Audit (`java-csharp`) — Ticket 2.5a
 
-> **Audit target:** `benchmarks/holdout/java/IntervalMerger.java` (60 source lines)
+> **Audit target:** `benchmarks/regression_holdout_v1/java/IntervalMerger.java` (60 source lines)
 > **Instrumentation:** `UMIG_BLAME=<path>` in `World.java` + `Translator.java` (zero impact on canonical `report.json` or generated `.cs` files when unset)
 > **Reproduce:**
 > ```powershell
 > $env:UMIG_BLAME = "C:\path\to\blame.json"
-> python -c "from pathlib import Path; from compiler_pipeline import java_csharp; java_csharp.migrate([Path('benchmarks/holdout/java/IntervalMerger.java')], Path('out'), main='IntervalMerger', use_daemon=False)"
+> python -c "from pathlib import Path; from compiler_pipeline import java_csharp; java_csharp.migrate([Path('benchmarks/regression_holdout_v1/java/IntervalMerger.java')], Path('out'), main='IntervalMerger', use_daemon=False)"
 > ```
 
 ---

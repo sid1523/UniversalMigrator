@@ -189,7 +189,7 @@ def test_ts_python_live_tree_shaking_and_layer2_clean(tmp_path):
 
     full_rt_loc = sum(1 for ln in JS_RT_SRC.splitlines() if ln.strip())
     for name in ("roman_numerals.ts", "event_scheduler.ts"):
-        src = REPO_ROOT / "benchmarks" / "holdout" / "typescript" / name
+        src = REPO_ROOT / "benchmarks" / "regression_holdout_v1" / "typescript" / name
         out = tmp_path / name.replace(".ts", "")
         rep = migrate([src], out, compare=True, trusted=True, use_daemon=False)
         assert rep["status"] == "tested-only"

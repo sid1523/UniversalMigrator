@@ -40,6 +40,27 @@ class CSharpJavaRouteTests(unittest.TestCase):
             self.assertFalse(rep["proof"])
             return rep
 
+    def test_types_of_nested_namespaces_are_migrated(self):
+        self._diff({"Program.cs": """
+            using System;
+            namespace Outer {
+                namespace Inner { public class Greeter { public string Hi() { return "hi"; } } }
+                class Program { static void Main() { Console.WriteLine(new Inner.Greeter().Hi()); } }
+            }
+        """})
+
+    def test_partial_types_and_top_level_statements_are_refused(self):
+        cases = {
+            "partial type P": "partial class P { static void Main() { A(); } }\npartial class P { static void A() { System.Console.WriteLine(1); } }\n",
+            "same Java file": "class A {}\nclass A<T> {}\nclass P { static void Main() { System.Console.WriteLine(1); } }\n",
+        }
+        for message, code in cases.items():
+            with self.subTest(message), TemporaryDirectory() as tmp:
+                source = Path(tmp) / "P.cs"
+                source.write_text(code, encoding="utf-8")
+                with self.assertRaisesRegex(RouteError, message):
+                    migrate([source], Path(tmp) / "out")
+
     def test_classes_structs_properties_enums_inheritance(self):
         self._diff(
             {
