@@ -199,33 +199,39 @@ def _find_ref_dir(dotnet_root: Path, tfm: str) -> Path | None:
 
 
 def _sdk_tfm_candidates(sdks: list[tuple[str, Path]]) -> list[str]:
+    supported_majors = {
+        int(m.group(1))
+        for item in SUPPORTED_TFMS
+        if (m := _CROSS_PLATFORM_TFM_RE.match(item))
+    }
     majors: list[int] = []
     for ver, _ in sdks:
         raw_major = ver.split(".", 1)[0]
         if raw_major.isdigit():
             major = int(raw_major)
-            if major >= 8 and major not in majors:
+            if major in supported_majors and major not in majors:
                 majors.append(major)
     majors.sort(reverse=True)
     return [f"net{m}.0" for m in majors]
 
 
 def highest_dotnet_tfm(sdks: list[tuple[str, Path]] | None = None, dotnet_exe: str | None = None) -> str | None:
-    """Return the highest installed cross-platform .NET TFM supported by ``dotnet``."""
+    """Return the highest installed cross-platform .NET TFM in ``SUPPORTED_TFMS``."""
     dotnet_exe = dotnet_exe or find_dotnet()
     if not dotnet_exe:
         return None
     sdks = sdks if sdks is not None else list_dotnet_sdks(dotnet_exe)
-    for tfm in _sdk_tfm_candidates(sdks):
+    candidates = _sdk_tfm_candidates(sdks)
+    for tfm in candidates:
         for ver, sdk_parent in sdks:
             roslyn_dir = sdk_parent / ver / "Roslyn" / "bincore"
             if (roslyn_dir / "csc.dll").is_file() and _find_ref_dir(_dotnet_root(dotnet_exe, sdk_parent), tfm):
                 return tfm
     # Prefer net10.0 / net8.0 even if ref pack is discovered under the first SDK with csc.dll.
-    for ver, sdk_parent in sdks:
-        major = ver.split(".", 1)[0]
-        if major.isdigit() and int(major) >= 8 and (sdk_parent / ver / "Roslyn" / "bincore" / "csc.dll").is_file():
-            return f"net{major}.0"
+    if candidates:
+        for ver, sdk_parent in sdks:
+            if (sdk_parent / ver / "Roslyn" / "bincore" / "csc.dll").is_file():
+                return candidates[0]
     return None
 
 

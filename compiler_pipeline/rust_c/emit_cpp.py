@@ -20,6 +20,7 @@ from .types import (
     TY_STRING,
     TY_UNIT,
     TY_UNKNOWN,
+    TY_USIZE,
     Program,
     Ty,
 )
@@ -250,8 +251,6 @@ class CppEmitter(Emitter):
             return TY_UNKNOWN
         if k == "call" and d["callee"].kind == "path" and d["callee"].data["name"] in ("HashSet::new", "BTreeSet::new"):
             return Ty("set", args=(TY_I64,))
-        if k == "if" and d["then"].tail is None and d["else"] is not None:
-            return self._infer(d["else"])
         return super()._infer(e)
 
     def _infer_method(self, ot: Ty, mn: str, d: dict) -> Ty:
@@ -354,7 +353,15 @@ class CppEmitter(Emitter):
         return lines
 
     # ---- Statements & Blocks ----
-    def _emit_block_body(self, blk: Block, out: list[str], indent: str, return_tail: bool) -> None:
+    def _emit_block_body(
+        self,
+        blk: Block,
+        out: list[str],
+        indent: str,
+        return_tail: bool,
+        ret_ty: Ty | None = None,
+    ) -> None:
+        eff_ret = self._cur_fn_ret if ret_ty is None else ret_ty
         self._push_scope()
         for stmt in blk.stmts:
             if stmt.kind == "let":
@@ -378,7 +385,7 @@ class CppEmitter(Emitter):
                 elif t.kind == "macro" and t.data["name"] in _PANIC_MACROS:
                     out.append(f"{indent}{self._emit_expr(t)};")
                 else:
-                    out.append(f"{indent}return {self._emit_expr(t, self._cur_fn_ret)};")
+                    out.append(f"{indent}return {self._emit_expr(t, eff_ret)};")
             elif t.kind in _CTRL_KINDS:
                 self._emit_ctrl_stmt(t, out, indent)
             else:
@@ -526,6 +533,55 @@ class CppEmitter(Emitter):
                 out.append(f"{indent}for (std::int64_t {vn} = {lo}; {vn} {op} {end_tmp}; ++{vn}) {{")
                 self._emit_block_body(d["body"], out, indent + "    ", return_tail=False)
                 out.append(f"{indent}}} }}")
+            elif (
+                it.kind == "method"
+                and it.data["name"] == "step_by"
+                and it.data["obj"].kind == "range"
+                and len(it.data["args"]) == 1
+            ):
+                rng = it.data["obj"]
+                lo = self._emit_expr(rng.data["start"], TY_I64) if rng.data["start"] else "0"
+                hi = self._emit_expr(rng.data["end"], TY_I64) if rng.data["end"] else "0"
+                step_s = self._emit_expr(it.data["args"][0], TY_USIZE)
+                inc = bool(rng.data["inclusive"])
+                cmp_op = "<=" if inc else "<"
+                done_op = "<" if inc else "<="
+                raw_name = _unwrap_pat_ident(pat)
+                vn = self._bind(raw_name, TY_I64) if raw_name is not None else self._fresh_tmp("_i")
+                cur_t = self._fresh_tmp("_cur")
+                end_t = self._fresh_tmp("_end")
+                step_t = self._fresh_tmp("_step")
+                done_t = self._fresh_tmp("_done")
+                out.append(f"{indent}{{ std::int64_t {cur_t} = {lo}; std::int64_t {end_t} = {hi}; std::size_t {step_t} = static_cast<std::size_t>({step_s});")
+                out.append(f'{indent}if ({step_t} == 0) umig_rs::trap("step_by(0)");')
+                out.append(
+                    f"{indent}for (bool {done_t} = !({cur_t} {cmp_op} {end_t}); !{done_t}; "
+                    f"{done_t} = ((static_cast<std::uint64_t>({end_t}) - static_cast<std::uint64_t>({cur_t})) {done_op} static_cast<std::uint64_t>({step_t})), "
+                    f"{cur_t} = {done_t} ? {cur_t} : static_cast<std::int64_t>(static_cast<std::uint64_t>({cur_t}) + static_cast<std::uint64_t>({step_t}))) {{"
+                )
+                out.append(f"{indent}    std::int64_t {vn} = {cur_t};")
+                self._emit_block_body(d["body"], out, indent + "    ", return_tail=False)
+                out.append(f"{indent}}} }}")
+            elif (
+                it.kind == "method"
+                and it.data["name"] in ("values", "keys")
+                and not it.data["args"]
+                and self._infer(it.data["obj"]).kind == "map"
+            ):
+                map_e = it.data["obj"]
+                map_ty = self._infer(map_e)
+                is_vals = it.data["name"] == "values"
+                et = (map_ty.args[1] if len(map_ty.args) > 1 else TY_I64) if is_vals else (map_ty.args[0] if map_ty.args else TY_STRING)
+                member = "second" if is_vals else "first"
+                mv = self._emit_expr(map_e)
+                tmp, kv_t = self._fresh_tmp("_map"), self._fresh_tmp("_kv")
+                raw_name = _unwrap_pat_ident(pat)
+                vn = self._bind(raw_name, et) if raw_name is not None else self._fresh_tmp("_el")
+                out.append(f"{indent}{{ auto {tmp} = {mv};")
+                out.append(f"{indent}for (const auto& {kv_t} : {tmp}) {{")
+                out.append(f"{indent}    {self._cpp_ty(et)} {vn} = {kv_t}.{member};")
+                self._emit_block_body(d["body"], out, indent + "    ", return_tail=False)
+                out.append(f"{indent}}} }}")
             else:
                 it_expr, it_ty = self._emit_expr(it), self._infer(it)
                 elem_ty = it_ty.args[0] if it_ty.args else TY_UNKNOWN
@@ -665,22 +721,27 @@ class CppEmitter(Emitter):
             self._pop_scope()
             return f"[&]({', '.join(pstrs)}) {{ return {body_s}; }}"
         if k == "block":
+            rty = expected if (expected and expected.kind not in ("unknown", "unit")) else self._infer(e)
+            ret_annot = f" -> {self._cpp_ty(rty)}" if rty.kind not in ("unknown", "unit", "never") else ""
             buf: list[str] = []
-            self._emit_block_body(d["block"], buf, indent="", return_tail=True)
-            return f"([&]() {{ {' '.join(buf)} }}())"
+            self._emit_block_body(d["block"], buf, indent="", return_tail=rty.kind not in ("unit", "never"), ret_ty=rty)
+            return f"([&](){ret_annot} {{ {' '.join(buf)} }}())"
         if k == "if":
             rty = expected if (expected and expected.kind not in ("unknown", "unit")) else self._infer(e)
             ret_annot = f" -> {self._cpp_ty(rty)}" if rty.kind not in ("unknown", "unit", "never") else ""
+            want_ret = rty.kind not in ("unit", "never")
             buf = [f"if ({self._emit_expr(d['cond'], TY_BOOL)}) {{"]
-            self._emit_block_body(d["then"], buf, indent="", return_tail=rty.kind not in ("unit", "never"))
+            self._emit_block_body(d["then"], buf, indent="", return_tail=want_ret, ret_ty=rty)
             buf.append("}")
             if d["else"] is not None:
                 buf.append("else {")
                 el = d["else"]
                 if el.kind == "block":
-                    self._emit_block_body(el.data["block"], buf, indent="", return_tail=rty.kind not in ("unit", "never"))
-                else:
+                    self._emit_block_body(el.data["block"], buf, indent="", return_tail=want_ret, ret_ty=rty)
+                elif want_ret:
                     buf.append(f"return {self._emit_expr(el, rty)};")
+                else:
+                    buf.append(f"{self._emit_expr(el, rty)};")
                 buf.append("}")
             return f"([&](){ret_annot} {{ {' '.join(buf)} }}())"
         if k == "match":
@@ -715,7 +776,7 @@ class CppEmitter(Emitter):
             for bn, be, bty in binds:
                 parts.append(f"auto {self._bind(bn, bty)} = {be};")
             if arm.body.kind == "block":
-                self._emit_block_body(arm.body.data["block"], parts, indent="", return_tail=rty.kind not in ("unit", "never"))
+                self._emit_block_body(arm.body.data["block"], parts, indent="", return_tail=rty.kind not in ("unit", "never"), ret_ty=rty)
             elif arm.body.kind == "macro" and arm.body.data["name"] in _PANIC_MACROS:
                 parts.append(f"{self._emit_expr(arm.body)};")
             else:

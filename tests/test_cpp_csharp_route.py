@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -11,7 +12,14 @@ import unittest
 
 from compiler_pipeline.cpp_csharp import RUNTIME, USINGS, RouteError, migrate, to_csharp
 from compiler_pipeline.cpp_csharp.cli import main as cli_main
-from compiler_pipeline.routes.roslyn_toolchain import find_csc
+from compiler_pipeline.routes.roslyn_toolchain import (
+    dotnet_reference_dlls,
+    find_csc,
+    find_dotnet_roslyn,
+    find_framework_csc,
+    run_managed_cmd,
+    write_runtimeconfig,
+)
 from universal_migrator.schemas import validate_against_schema
 from universal_migrator.strangle_exec import execute_strangle_plan
 from universal_migrator.strangle_plan import build_strangle_plan
@@ -42,6 +50,55 @@ REFUSED = {  # program -> words of the reason
 }
 
 
+def _compile_cs(
+    source: Path,
+    out_stem: Path,
+    *,
+    library: bool = False,
+    refs: tuple[Path, ...] = (),
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    dn = None if os.environ.get("UMIG_CSC") else find_dotnet_roslyn()
+    if dn is not None:
+        dotnet_exe, roslyn_dir, tfm, ref_dir = dn
+        out_bin = out_stem.with_suffix(".dll")
+        ref_args = [f"-r:{dll}" for dll in dotnet_reference_dlls(ref_dir)]
+        ref_args += [f"-r:{ref}" for ref in refs]
+        cmd = [
+            dotnet_exe,
+            str(roslyn_dir / "csc.dll"),
+            "-nologo",
+            "-langversion:latest",
+            "-warn:0",
+            "-target:library" if library else "-target:exe",
+            *ref_args,
+            f"-out:{out_bin}",
+            str(source),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        if proc.returncode == 0 and not library:
+            write_runtimeconfig(out_bin.with_suffix(".runtimeconfig.json"), tfm)
+        return proc, [] if library else run_managed_cmd(out_bin, dotnet_exe=dotnet_exe)
+    csc_cmd = find_framework_csc()
+    if not csc_cmd:
+        raise RuntimeError("no Roslyn compiler found")
+    out_bin = out_stem.with_suffix(".dll" if library else ".exe")
+    cmd = [
+        *csc_cmd,
+        "-nologo",
+        "-noconfig",
+        "-langversion:latest",
+        "-warn:0",
+        "-r:System.dll",
+        "-r:System.Core.dll",
+        *(f"-r:{ref}" for ref in refs),
+        "-target:library" if library else "-target:exe",
+        f"-out:{out_bin}",
+        str(source),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    return proc, [] if library else [str(out_bin)]
+
+
 def prepare(work: Path) -> None:
     """Build what every program shares once: the C++ standard headers and the C# runtime."""
     (work / "bits").mkdir()
@@ -49,8 +106,9 @@ def prepare(work: Path) -> None:
     header = ["-std=c++17", "-x", "c++-header", str(work / "bits" / "stdc++.h"), "-o", str(work / "bits" / "stdc++.h.gch")]
     subprocess.run([GXX, *header], check=True, capture_output=True, timeout=120)
     (work / "Std.cs").write_text(USINGS.replace("using Std;", "") + RUNTIME.read_text(encoding="utf-8"), encoding="utf-8")
-    subprocess.run([*find_csc(), "-nologo", "-langversion:latest", "-warn:0", "-target:library", f"-out:{work / 'Std.dll'}", str(work / "Std.cs")],
-                   check=True, capture_output=True, timeout=120)
+    built_std, _ = _compile_cs(work / "Std.cs", work / "Std", library=True)
+    if built_std.returncode:
+        raise subprocess.CalledProcessError(built_std.returncode, "csc", built_std.stdout, built_std.stderr)
 
 
 def compare(source: Path, work: Path) -> str | None:
@@ -58,13 +116,12 @@ def compare(source: Path, work: Path) -> str | None:
     base = work / source.stem
     subprocess.run([GXX, "-std=c++17", f"-I{work}", str(source), "-o", f"{base}_cpp.exe"], check=True, capture_output=True, timeout=120)
     Path(f"{base}.cs").write_text(to_csharp([source], "csharp", False, []).split("\nnamespace Std\n")[0], encoding="utf-8")
-    built = subprocess.run([*find_csc(), "-nologo", "-langversion:latest", "-warn:0", f"-r:{work / 'Std.dll'}", f"-out:{base}_cs.exe", f"{base}.cs"],
-                           capture_output=True, text=True, timeout=120)
+    built, cs_cmd = _compile_cs(Path(f"{base}.cs"), Path(f"{base}_cs"), refs=(work / "Std.dll",))
     if built.returncode:
-        return "csc: " + "\n".join(line for line in built.stdout.splitlines() if "error" in line)[:600]
+        return "csc: " + "\n".join(line for line in (built.stdout + "\n" + built.stderr).splitlines() if "error" in line)[:600]
     given = source.with_suffix(".in")
     data = given.read_bytes().replace(b"\r\n", b"\n") if given.exists() else b""
-    runs = [subprocess.run([f"{base}_{kind}.exe"], input=data, capture_output=True, timeout=60) for kind in ("cpp", "cs")]
+    runs = [subprocess.run(cmd, input=data, capture_output=True, timeout=60) for cmd in ([f"{base}_cpp.exe"], cs_cmd)]
     want, got = ((r.returncode, r.stdout.replace(b"\r\n", b"\n")) for r in runs)
     return None if want == got else f"wanted {want}, got {got}"
 
@@ -121,18 +178,19 @@ class CppCsharpRouteTests(unittest.TestCase):
                 with self.subTest(reason):
                     source.write_text("#include <bits/stdc++.h>\n" + program + "\n", encoding="utf-8")
                     with self.assertRaisesRegex(ValueError, rf"bad\.cpp:2:\d+: .*{reason}"):
-                        to_csharp([source], "csharp", False, [])
+                        to_csharp([source], "csharp", False, [], frontend="builtin")
 
     def test_undefined_behaviour_stops_with_70(self):
         with TemporaryDirectory() as tmp:
             for name, body in {"index": "std::vector<int> v(2); std::size_t i=v.size(); std::cout<<\"a\"; return v[i];",
                                "overflow": "int x=2147483647; std::cout<<\"a\"; x=x+std::cin.get()+2; return x;",
                                "empty": "std::optional<int> o; std::cout<<\"a\"; return *o;"}.items():
-                source, exe = Path(tmp) / f"{name}.cpp", Path(tmp) / f"{name}.exe"
+                source = Path(tmp) / f"{name}.cpp"
                 source.write_text("#include <bits/stdc++.h>\nint main(){" + body + "}\n", encoding="utf-8")
                 source.with_suffix(".cs").write_text(to_csharp([source], "csharp", False, []), encoding="utf-8")
-                subprocess.run([*find_csc(), "-nologo", "-langversion:latest", "-warn:0", f"-out:{exe}", str(source.with_suffix(".cs"))], check=True, capture_output=True)
-                ran = subprocess.run([str(exe)], input=b"\x05", capture_output=True, timeout=30)
+                built, cs_cmd = _compile_cs(source.with_suffix(".cs"), Path(tmp) / name)
+                self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+                ran = subprocess.run(cs_cmd, input=b"\x05", capture_output=True, timeout=30)
                 self.assertEqual((ran.returncode, ran.stdout), (70, b"a"), name)
 
     def test_files_library_cli_and_source_errors(self):

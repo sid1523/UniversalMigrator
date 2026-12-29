@@ -1023,6 +1023,10 @@ class BraceBaseParser:
             self.pop()
             val, hint = parse_int_literal(t.text)
             ty = {"u8": T_U8, "u16": T_U16, "i32": T_I32, "u32": T_U32, "i64": T_I64, "u64": T_U64}.get(hint, T_I64)
+            if self.lang in ("c", "cpp") and getattr(self, "long_bytes", 4) >= 8:
+                low_suf = t.text.lower()
+                if low_suf.endswith(("ul", "lu")) and not low_suf.endswith(("ull", "llu")):
+                    ty = T_U64
             if self.lang == "java":
                 width = 64 if t.text.endswith(("L", "l")) else 32
                 ty = T_I64 if width == 64 else T_I32
