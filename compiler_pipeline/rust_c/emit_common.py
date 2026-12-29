@@ -874,7 +874,9 @@ class Emitter:
             ls = self._emit_expr(d["lhs"], eff, pre)
             rs = self._emit_expr(d["rhs"], eff, pre)
             return self._checked_arith(_ARITH_OP_NAMES[op], eff, ls, rs)
-        if op in ("<<", ">>"):
+        if op in ("<<", ">>"):   # the amount has a type of its own and says nothing about the value
+            open_literal = d["lhs"].kind == "int" and not d["lhs"].data.get("suffix")
+            eff = expected if open_literal and expected and expected.is_int() else lt
             ls = self._emit_expr(d["lhs"], eff if eff.is_int() else None, pre)
             rs = self._emit_expr(d["rhs"], None, pre)
             return self._checked_shift("shl" if op == "<<" else "shr", eff, ls, rs)

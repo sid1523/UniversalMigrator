@@ -684,21 +684,34 @@ inline void vec_copy_from_slice(std::vector<T> &dst, const std::vector<T> &src) 
 }
 
 // ---- String helpers ----
-inline std::string str_trim(const std::string &s) {
-    std::size_t i = 0, j = s.size();
-    while (i < j && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
-    while (j > i && std::isspace(static_cast<unsigned char>(s[j - 1]))) --j;
-    return s.substr(i, j - i);
+// The number of bytes of the white space character that starts at p, 0 if there is none (Unicode White_Space).
+inline std::size_t space_at(const char *p, std::size_t n) {
+    const auto *u = reinterpret_cast<const unsigned char *>(p);
+    if (n && (u[0] == 32 || (u[0] >= 9 && u[0] <= 13))) return 1;
+    if (n > 1 && u[0] == 0xC2 && (u[1] == 0x85 || u[1] == 0xA0)) return 2;
+    if (n > 2) {
+        const unsigned c = (static_cast<unsigned>(u[0]) << 16) | (static_cast<unsigned>(u[1]) << 8) | u[2];
+        if (c == 0xE19A80 || (c >= 0xE28080 && c <= 0xE2808A) || c == 0xE280A8 || c == 0xE280A9 || c == 0xE280AF || c == 0xE2819F || c == 0xE38080) return 3;
+    }
+    return 0;
 }
 inline std::string str_trim_start(const std::string &s) {
     std::size_t i = 0;
-    while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+    while (const std::size_t k = space_at(s.data() + i, s.size() - i)) i += k;
     return s.substr(i);
 }
 inline std::string str_trim_end(const std::string &s) {
     std::size_t j = s.size();
-    while (j > 0 && std::isspace(static_cast<unsigned char>(s[j - 1]))) --j;
+    for (bool more = true; more;) {
+        more = false;
+        for (std::size_t k = 1; k <= 3 && k <= j && !more; ++k)
+            if (space_at(s.data() + j - k, k) == k) { j -= k; more = true; }
+    }
     return s.substr(0, j);
+}
+inline std::string str_trim(const std::string &s) { return str_trim_end(str_trim_start(s)); }
+inline void ascii_only(const std::string &s, const char *what) {
+    for (const char c : s) if (static_cast<unsigned char>(c) >= 0x80) trap(what);
 }
 inline std::optional<std::string> str_strip_prefix(const std::string &s, const std::string &p) {
     if (p.size() <= s.size() && s.compare(0, p.size(), p) == 0) return s.substr(p.size());
@@ -714,10 +727,12 @@ inline std::size_t str_chars_count(const std::string &s) {
     return c;
 }
 inline std::string str_to_upper(std::string s) {
+    ascii_only(s, "to_uppercase of text that is not ASCII");
     for (char &c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     return s;
 }
 inline std::string str_to_lower(std::string s) {
+    ascii_only(s, "to_lowercase of text that is not ASCII");
     for (char &c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
 }

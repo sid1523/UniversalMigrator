@@ -599,20 +599,47 @@ static inline int64_t umig_str_find_idx(UmigStr s, UmigStr p) {
     return -1;
 }
 
+/* The number of bytes of the white space character that starts at p, 0 if there is none (Unicode White_Space). */
+static inline size_t umig_space_at(const char *p, size_t n) {
+    const unsigned char *u = (const unsigned char *)p;
+    if (n && (u[0] == 32 || (u[0] >= 9 && u[0] <= 13))) return 1;
+    if (n > 1 && u[0] == 0xC2 && (u[1] == 0x85 || u[1] == 0xA0)) return 2;
+    if (n > 2) {
+        unsigned c = ((unsigned)u[0] << 16) | ((unsigned)u[1] << 8) | u[2];
+        if (c == 0xE19A80 || (c >= 0xE28080 && c <= 0xE2808A) || c == 0xE280A8 || c == 0xE280A9 || c == 0xE280AF || c == 0xE2819F || c == 0xE38080) return 3;
+    }
+    return 0;
+}
+static inline size_t umig_trim_from(UmigStr s) {
+    size_t i = 0, k;
+    while ((k = umig_space_at(s.data + i, s.len - i)) != 0) i += k;
+    return i;
+}
+static inline size_t umig_trim_to(UmigStr s, size_t from) {
+    size_t j = s.len, k;
+    for (;;) {
+        for (k = 1; k <= 3 && k <= j - from; ++k) if (umig_space_at(s.data + j - k, k) == k) break;
+        if (k > 3 || k > j - from) return j;
+        j -= k;
+    }
+}
 static inline UmigStr umig_str_trim(UmigStr s) {
-    size_t i = 0, j = s.len;
-    while (i < j && isspace((unsigned char)s.data[i])) ++i;
-    while (j > i && isspace((unsigned char)s.data[j - 1])) --j;
-    return umig_str_from_len(s.data + i, j - i);
+    size_t i = umig_trim_from(s);
+    return umig_str_from_len(s.data + i, umig_trim_to(s, i) - i);
+}
+static inline void umig_ascii_only(UmigStr s, const char *what) {
+    for (size_t i = 0; i < s.len; ++i) if ((unsigned char)s.data[i] >= 0x80) umig_trap(what);
 }
 
 static inline UmigStr umig_str_to_uppercase(UmigStr s) {
+    umig_ascii_only(s, "to_uppercase of text that is not ASCII");
     UmigStr out = umig_str_from_len(s.data, s.len);
     for (size_t i = 0; i < out.len; ++i) out.data[i] = (char)toupper((unsigned char)out.data[i]);
     return out;
 }
 
 static inline UmigStr umig_str_to_lowercase(UmigStr s) {
+    umig_ascii_only(s, "to_lowercase of text that is not ASCII");
     UmigStr out = umig_str_from_len(s.data, s.len);
     for (size_t i = 0; i < out.len; ++i) out.data[i] = (char)tolower((unsigned char)out.data[i]);
     return out;
@@ -1059,12 +1086,11 @@ static inline int64_t umig_from_be_bytes_i64(UmigVecU8 v) { return (int64_t)umig
 
 /* ---- Additional String & Vec helpers (Eurydice-inspired) ---- */
 static inline UmigStr umig_str_trim_start(UmigStr s) {
-    size_t i = 0; while (i < s.len && isspace((unsigned char)s.data[i])) ++i;
+    size_t i = umig_trim_from(s);
     return umig_str_from_len(s.data + i, s.len - i);
 }
 static inline UmigStr umig_str_trim_end(UmigStr s) {
-    size_t j = s.len; while (j > 0 && isspace((unsigned char)s.data[j - 1])) --j;
-    return umig_str_from_len(s.data, j);
+    return umig_str_from_len(s.data, umig_trim_to(s, 0));
 }
 static inline UmigOptStr umig_str_strip_prefix(UmigStr s, UmigStr p) {
     if (!umig_str_starts_with(s, p)) return UmigOptStr_none();

@@ -236,4 +236,6 @@ def load_program(sources: list[Path]) -> Program:
         prog.source_files.append(str(p))
         cf = parse_rust(p.read_text(encoding="utf-8-sig"), str(p))
         _flatten_items(cf, p.parent, seen, prog)
+    from .literals import settle_literals
+    settle_literals(prog)
     return prog

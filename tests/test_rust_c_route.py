@@ -55,6 +55,63 @@ class _RustTargetTestMixin:
     def _run_diff(self, source: str, extra_files: dict[str, str] | None = None) -> dict[str, object]:
         return _run_diff_case(self, source, self.TARGET, extra_files=extra_files)
 
+    def test_integer_literals_take_the_type_their_use_gives_them(self):
+        self._run_diff(r'''
+fn half(x: i64) -> i64 { x / 2 }
+fn pick(b: bool) -> u64 { if b { 3 } else { 4_000_000_000 } }
+struct P { a: i64, b: u8 }
+fn total(xs: &[i64]) -> i64 { let mut t = 0; for x in xs { t += x; } t }
+fn main() {
+    let big: i64 = 3_000_000_000;
+    let mut s = 0;
+    s += big;
+    s += big;
+    println!("{}", s);
+    let mut i = 0;
+    while i < big { i += 1_500_000_000; }
+    println!("{}", i);
+    let mut n = 1;
+    for _ in 0..40 { n = n * 2; }
+    println!("{}", half(n));
+    let m = 2_000_000_000;
+    println!("{}", half(m + m));
+    let k = 5;
+    let v: Vec<i64> = vec![k * 1_000_000_000, 7];
+    println!("{} {}", v[0], total(&v));
+    let q = 1 << 40;
+    println!("{}", half(q));
+    let p = P { a: 1 << 35, b: 200 };
+    println!("{} {}", p.a * 2, p.b);
+    println!("{}", (if big > 0 { -20 } else { -2147483648i64 }) * 1_000_000_000 % 7);
+    let w: i64 = 0 >> 63;
+    println!("{}", w + (1 << 33));
+    println!("{}", pick(false) + 1);
+    let a = 1; let b = 2;
+    let c: i64 = a + 3_000_000_000;
+    println!("{} {}", c, b);
+    let z = big.max(1) + 2;
+    println!("{}", z.pow(2) / 3);
+    println!("{}", -5 / 2 * 3 + 7 % 4);
+    let mut arr = [0; 3];
+    arr[1] = big;
+    println!("{}", arr[1] + arr[0]);
+    println!("{}", (big as i32).wrapping_add(1));
+    println!("{}", !0 & big);
+    match big { 3_000_000_000 => println!("yes"), _ => println!("no") }
+}
+''')
+
+    def test_trim_removes_every_unicode_space(self):
+        self._run_diff(r'''
+fn main() {
+    for s in ["\u{a0} x y\u{3000}\n", "\u{2003}\u{85}", "é \t", "", "à"] {
+        let t = String::from(s);
+        println!("[{}] [{}] [{}]", t.trim(), t.trim_start(), t.trim_end());
+    }
+    println!("{}", String::from("abZ").to_uppercase());
+}
+''')
+
     def test_nul_characters_and_methods_on_statement_blocks(self):
         code = """
 fn pick(a: i32) -> i32 {
