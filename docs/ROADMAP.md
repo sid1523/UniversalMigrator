@@ -14,7 +14,7 @@ This is the only roadmap of the repository. Finished milestones are in [HISTORY.
 
 | Goal | Status |
 | --- | --- |
-| No known silent mismatch; 200 matched random programs on each compiler-backed route | Met on Windows for the routes in [ROUTE_FUZZ.md](../validation/ROUTE_FUZZ.md) |
+| No known silent mismatch; 200 matched random programs on each compiler-backed route | Partly met: six routes on Windows have 200 or more, `cpp-csharp` has 199; four more and the clang routes are not measured ([ROUTE_FUZZ.md](../validation/ROUTE_FUZZ.md)) |
 | 35% fewer helper calls and casts in generated code | **Missed: 15%** ([gallery](READABILITY_GALLERY.md)) |
 | `java-csharp` output at most half as large | Met: 81% fewer lines of runtime and JDK code |
 | `node-semver` and Commons Codec 34 of 34 on their routes | Met |

@@ -4,7 +4,7 @@ Release history from v0.6 on. See [docs/HISTORY.md](docs/HISTORY.md) for the v0.
 
 ## v0.18.0 (29 December 2026)
 
-A release about correctness: an audit and 3,000 random programs looked for output that is wrong without a warning. What they found is fixed, and what could not be translated faithfully is now refused.
+A release about correctness: an audit and 1,950 random programs on seven routes looked for output that is wrong without a warning. What they found is fixed, and what could not be translated faithfully is now refused.
 
 **New since v0.17**
 
