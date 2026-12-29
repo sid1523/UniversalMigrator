@@ -97,8 +97,8 @@ def _compare(root, files, drivers, binary, flags=(), *, original=None, compiler=
     if actual != expected:
         fields = [name for name, a, b in zip(("exit", "stdout", "stderr"), expected, actual) if a != b]
         raise CRustError("C and Rust differ in " + ", ".join(fields))
-    if rc:
-        raise CRustError(f"both programs exited with status {rc}, expected success")
+    if not 0 <= rc < 0xC0000000:   # killed by a signal, or by an exception of Windows
+        raise CRustError(f"both programs crashed with status {rc}")
     return {"status": "tested-only", "compiler": Path(compiler).stem, "exit": rc,
             "stdout_sha256": hashlib.sha256(stdout).hexdigest(), "stderr_sha256": hashlib.sha256(stderr).hexdigest()}
 

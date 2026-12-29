@@ -72,7 +72,7 @@ def test_trust_and_publication_gates(tmp_path):
     ("int f(void){return external(42);}", "unsupported call"),
     ("int f(void){again: goto again;}", "forward jump"),
     ("int f(int n){switch(n){while(n>0){case 1: n--;}}}", "switch"),
-    ("#include <unknown.h>\nint f(void){return 1;}", "system header"),
+    ("#include <no_such_header_anywhere.h>\nint f(void){return 1;}", "system header"),
     ("int f(int x){return x;} int f(int x){return 1;}", "duplicate function"),
     ("int f(int); unsigned f(int x){return 1;}", "incompatible declaration"),
     ("int f(void){char a[4000000];return 0;}", "stack budget"),
@@ -156,16 +156,19 @@ def test_original_test_driver_and_cargo(tmp_path):
 
 
 @LIVE
-def test_mismatch_and_equal_failures_cannot_pass(tmp_path):
+def test_mismatches_and_equal_crashes_cannot_pass(tmp_path):
     unit = source(tmp_path, 'int main(void){return 0;}')
     out = tmp_path / "out"
     with patch("compiler_pipeline.c_rust.observe", side_effect=[(0, b"one", b""), (0, b"two", b"")]):
         with pytest.raises(CRustError, match="stdout"):
             migrate(unit, out, trusted=True, compare=True)
     assert not out.exists()
-    with pytest.raises(CRustError, match="expected success"):
-        migrate(source(tmp_path, "int main(void){return 3;}"), out, trusted=True, compare=True)
+    with patch("compiler_pipeline.c_rust.observe", return_value=(0xC0000005, b"", b"")):
+        with pytest.raises(CRustError, match="crashed"):
+            migrate(unit, out, trusted=True, compare=True)
     assert not out.exists()
+    report = migrate(source(tmp_path, "int main(void){return 3;}"), out, trusted=True, compare=True)
+    assert report["comparison"]["exit"] == 3
 
 
 @LIVE

@@ -179,7 +179,7 @@ def _refuse(node, fallback_file: str, reason: str) -> None:
 def _is_null_expr(node, null_ptrs: set[str], c_ast) -> bool:
     while isinstance(node, c_ast.Cast):
         node = node.expr
-    if isinstance(node, c_ast.Constant) and node.type == "int":
+    if isinstance(node, c_ast.Constant) and node.type.endswith("int"):
         return node.value.rstrip("uUlL") in ("0", "0x0", "0X0")
     if isinstance(node, c_ast.ID):
         return node.name == "NULL" or node.name in null_ptrs
@@ -204,7 +204,7 @@ def _expr_int_type(
     if isinstance(node, c_ast.Constant):
         if node.type == "char":
             return "i32"
-        if node.type != "int":
+        if not node.type.endswith("int"):   # also "long long int" and the like, for a suffix
             return None
         try:
             num = c_types.magnitude(node)

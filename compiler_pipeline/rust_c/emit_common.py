@@ -850,12 +850,12 @@ class Emitter:
             return f"((bool){expr})" if self.BOOL_NOT_SIGNBIT else expr
         if mn == "is_sign_positive" and ot.is_float():
             return f"(!{self.MATH_PREFIX}signbit({os_s}))"
-        if mn == "min":
+        if mn == "min" and len(args) == 1:
             if ot.is_str_like() or (ot.kind == "unknown" and self._infer(args[0]).is_str_like()):
                 return self._emit_minmax_str("min", os_s, args[0], ot, pre)
             a0 = self._emit_expr(args[0], ot, pre)
             return f"{self.MATH_PREFIX}fmin({os_s}, {a0})" if ot.is_float() else self._call_minmax_int("min", ot, os_s, a0)
-        if mn == "max":
+        if mn == "max" and len(args) == 1:
             if ot.is_str_like() or (ot.kind == "unknown" and self._infer(args[0]).is_str_like()):
                 return self._emit_minmax_str("max", os_s, args[0], ot, pre)
             a0 = self._emit_expr(args[0], ot, pre)
