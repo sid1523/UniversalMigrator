@@ -52,7 +52,7 @@ _TABLES = ("dates", "more-dates", "locales")   # what TimeData.java writes
 _LOCALE_EXPORTS = ["--add-exports", "java.base/sun.util.locale.provider=ALL-UNNAMED"]
 _AGENT_EXPORTS = ["--add-exports", "java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED"]
 _JVM = list(DEFAULT_JVM_FLAGS)
-_SERVER_JVM = ["-Xss16m", "-Xshare:auto", "-XX:+UseSerialGC"]   # the default collector takes twice the memory and is no faster here
+_SERVER_JVM = ["-Xss16m", "-Xshare:auto", "-XX:+UseSerialGC", "-Xmn200m"]   # the default collector takes twice the memory and is no faster here
 _CSC_FLAGS = ["-nologo", "-deterministic", "-langversion:latest", "-platform:x64", "-optimize+", "-debug-", "-warn:0", "-nullable:disable"]
 _DOTNET_CSC_FLAGS = ["-nologo", "-deterministic", "-langversion:latest", "-optimize+", "-debug-", "-warn:0", "-nullable:disable"]
 NATIVE_BCL_SAFE_TYPES: tuple[str, ...] = (

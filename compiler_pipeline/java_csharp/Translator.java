@@ -25,10 +25,10 @@ public final class Translator {
             StringBuilder row = new StringBuilder(c.name()).append('\t').append(old).append('\t').append(String.join(" ", c.aliases()));
             byte[] none = c.canEncode() ? c.newEncoder().replacement() : new byte[0]; String read = new String(every, c); byte[] written = none.length == 1 && read.length() == 256 ? text.getBytes(c) : new byte[0];
             if (written.length == text.length() && Arrays.equals((pair + "a" + pair.charAt(0)).getBytes(c), new byte[] {none[0], "a".getBytes(c)[0], none[0]})) {
-                Map<Character, Byte> back = new HashMap<>(); for (int i = 0; i < 256; i++) if (read.charAt(i) != '\ufffd') back.putIfAbsent(read.charAt(i), (byte) i);
+                byte[] back = new byte[65536]; Arrays.fill(back, none[0]); for (int i = 255; i >= 0; i--) if (read.charAt(i) != '\ufffd') back[read.charAt(i)] = (byte) i;
                 int low = 0; while (low < 256 && read.charAt(low) == low) low++;
                 row.append('\t').append(none[0] & 255).append('\t').append(low).append('\t').append(read, low, 256);
-                for (int i = 0; i < written.length; i++) if (written[i] != back.getOrDefault(text.charAt(i), none[0])) row.append(text.charAt(i)).append((char) (written[i] & 255));
+                for (int i = 0; i < written.length; i++) if (written[i] != back[text.charAt(i)]) row.append(text.charAt(i)).append((char) (written[i] & 255));
             }
             rows.add(Emitter.quote(row.toString()));
         }
@@ -225,6 +225,7 @@ public final class Translator {
         JavacTaskImpl task = (JavacTaskImpl) tool.getTask(null, fm, listener, options, null, fm.getJavaFileObjectsFromStrings(all));
         Context context = task.getContext(); JavaCompiler compiler = JavaCompiler.instance(context); compiler.keepComments = true;
         List<JCCompilationUnit> units = new ArrayList<>(); for (var u : task.parse()) units.add((JCCompilationUnit) u);
+        compiler.keepComments = false;   // only the program's own comments are copied; those of the JDK are a quarter of the work
         task.enter();
         World w = new World(context, Overrides.load(overrides)); Emitter e = new Emitter(w); e.idiomatic = idiomatic; w.accepted.addAll(accepted); w.serialIds = new SerialIds(all, cp);
         String blamePath = System.getenv("UMIG_BLAME");
@@ -264,15 +265,18 @@ public final class Translator {
         }
         Map<String, String> files = new TreeMap<>(); int userTypes = 0, jdkTypes = 0;
         List<ClassSymbol> emitted = w.errors.isEmpty() ? new ArrayList<>(w.live) : List.of();   // rejected: the reasons are complete
+        Set<Symbol> known1 = new HashSet<>(w.crossPrivate); known1.addAll(e.dispatchers); int failed1 = e.failures.size();
         for (ClassSymbol c : emitted) {
             if (w.isUser(c)) userTypes++; else jdkTypes++;
             if (c.owner.kind != Kinds.Kind.PCK) continue;
             boolean user = w.isUser(c), lib = !user && w.units.get(c) != null && libraries.contains(w.units.get(c).sourcefile.getName());
             files.put((user ? "src/" : lib ? "lib/" : "jdk/") + World.flat(c).replace('.', '/') + ".cs", e.file(c));
         }
-        // private members reached across nested classes are only known after emission, so emit twice
+        // What emission itself found out about a member changes the file that declares it, and only that one: write it again.
+        Set<ClassSymbol> stale = new HashSet<>(); boolean everything = idiomatic || e.failures.size() != failed1;
+        for (Set<? extends Symbol> found : List.of(w.crossPrivate, e.dispatchers)) for (Symbol s : found) if (!known1.contains(s)) stale.add(s.outermostClass());
         e.idiomaticCounts.clear();
-        for (ClassSymbol c : emitted) if (c.owner.kind == Kinds.Kind.PCK) {
+        for (ClassSymbol c : emitted) if (c.owner.kind == Kinds.Kind.PCK && (everything || stale.contains(c))) {
             boolean user = w.isUser(c), lib = !user && w.units.get(c) != null && libraries.contains(w.units.get(c).sourcefile.getName());
             files.put((user ? "src/" : lib ? "lib/" : "jdk/") + World.flat(c).replace('.', '/') + ".cs", e.file(c));
         }
@@ -295,7 +299,7 @@ public final class Translator {
         report.append(",\n\"files\":").append(strings(files.keySet())).append(",\n\"counts\":{\"user_types\":").append(userTypes).append(",\"user_methods\":").append(um).append(",\"user_lines\":").append(lines1)
             .append(",\"runtime_types\":").append(jdkTypes).append(",\"runtime_methods\":").append(jm).append(",\"runtime_lines\":").append(lines2).append("}\n}\n");
         Files.writeString(dir.resolve("report.json"), report);
-        String timings = "{\n\"ms\":{\"scan\":" + ((scanned - start) / 1_000_000) + ",\"total\":" + ((System.nanoTime() - start) / 1_000_000) + "}\n}\n";
+        String timings = "{\n\"again\":" + stale.size() + ",\"ms\":{\"scan\":" + ((scanned - start) / 1_000_000) + ",\"total\":" + ((System.nanoTime() - start) / 1_000_000) + "}\n}\n";
         Files.writeString(dir.resolve("timings.json"), timings);
         if (w.blameEnabled) writeBlame(Path.of(blamePath), w, files, userTypes, um, lines1, jdkTypes, jm, lines2);
         return w.errors.isEmpty() ? 0 : 1;
