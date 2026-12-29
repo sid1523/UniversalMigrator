@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from compiler_pipeline.routes.javac_toolchain import JAVAC_JVM_FLAGS
 from repository_engine.trusted_tools import run
 
 
@@ -88,7 +89,7 @@ def _commands(root, lang, *, code: str = ""):
         m = _JAVA_PUBLIC_TYPE.search(code) if code else None
         cls_name = m.group(1) if m else "Main"
         java_file = f"{cls_name}.java"
-        return (java_file, [javac, "-J-Dfile.encoding=UTF-8", "-proc:none", "-encoding", "UTF-8", "-cp", ".", java_file], 45,
+        return (java_file, [javac, *JAVAC_JVM_FLAGS, "-J-Dfile.encoding=UTF-8", "-proc:none", "-encoding", "UTF-8", "-cp", ".", java_file], 45,
                 [java, "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-cp", ".", cls_name])
     if lang == "rust":
         return "main.rs", ["rustc", "--edition=2021", "main.rs", "-o", exe], 60, [binary]
@@ -188,7 +189,7 @@ def _dir_commands(root: Path, lang: str, entry: str | None) -> tuple[list[str] |
         classes = root / "classes"
         classes.mkdir(parents=True, exist_ok=True)
         main_cls = entry or "Main"
-        build = [javac, "-J-Dfile.encoding=UTF-8", "-proc:none", "-encoding", "UTF-8", "-d", str(classes), *java_files]
+        build = [javac, *JAVAC_JVM_FLAGS, "-J-Dfile.encoding=UTF-8", "-proc:none", "-encoding", "UTF-8", "-d", str(classes), *java_files]
         run_cmd = [java, "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-cp", str(classes), main_cls]
         return build, 60, run_cmd
     if lang == "rust":

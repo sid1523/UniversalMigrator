@@ -5,6 +5,7 @@ import pytest
 
 from compiler_pipeline import oracle
 from universal_migrator.uir.pipeline import migrate_source
+from pools import pool_size
 
 
 def java(body, rest=""):
@@ -51,7 +52,7 @@ def test_prints_the_same(name):
     want = oracle.observe_program(source, lang)
     assert want[0] == 0 and want[1], want
     targets = [t for t in oracle.ALL_LANGS if ready[t] and t != lang and not (t == "c" and "grid" in name)]
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(pool_size(4)) as pool:
         got = list(pool.map(lambda t: oracle.observe_program(migrate_source(source, lang, t, use_cache=False), t)[:2], targets))
     assert dict(zip(targets, got)) == dict.fromkeys(targets, want[:2])
 

@@ -7,6 +7,7 @@ from universal_migrator.errors import Unsupported
 from migrator import LANGS, translate, translate_legacy
 from universal_migrator.portable import translate_modules
 from test_migrator import available, execute, execute_many
+from pools import pool_size
 
 
 def java_main(body):
@@ -47,7 +48,7 @@ class StrictJavaIntegerExpansion(unittest.TestCase):
             start, source = item
             generated = translate(source, 'java', 'python')
             return start, generated, translate(source, 'java', 'python'), execute('python', generated), execute('java', source)
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        with ThreadPoolExecutor(max_workers=pool_size(6)) as pool:
             for start, gen1, gen2, py_out, java_out in pool.map(_run_batch, batches):
                 with self.subTest(batch=start):
                     self.assertEqual(gen1, gen2)

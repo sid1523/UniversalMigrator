@@ -5,6 +5,7 @@ import pytest
 
 from compiler_pipeline import oracle, oracle_data
 from universal_migrator.uir.pipeline import migrate_source
+from pools import pool_size
 
 LANGS = oracle.ALL_LANGS
 
@@ -108,7 +109,7 @@ def test_a_program_prints_the_same_everywhere(name):
         return outcome(code, target) if ready[target] else expected
 
     targets = [t for t in LANGS if t != lang]
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(pool_size(4)) as pool:
         got = dict(zip(targets, pool.map(one, targets)))
     assert got == {t: None if t in refusing else expected for t in targets}
 
@@ -143,5 +144,5 @@ def test_generated_data_programs_print_the_same_in_python_and_javascript():
             if target != lang:
                 assert outcome(migrate_source(source, lang, target, use_cache=False), target) == expected, (seed, lang, target)
 
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(pool_size(4)) as pool:
         list(pool.map(one, [(seed, lang) for seed in (30, 32) for lang in ready]))

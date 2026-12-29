@@ -17,6 +17,7 @@ from universal_migrator.uir.frontends import parse_to_uir
 from universal_migrator.uir.optimizer import optimize_uir
 from universal_migrator.uir.pipeline import main as uir_main, merge_modules, migrate_files, migrate_source
 from universal_migrator.uir.typecheck import infer_types
+from pools import pool_size
 
 _SOURCES = {
     "python": (
@@ -286,7 +287,7 @@ class UIRSmokeAndRegressionTests(unittest.TestCase):
                 jobs.append((src_lang, "cpp", migrate_source(src, src_lang, "cpp", use_cache=False)))
             if has_java:
                 jobs.append((src_lang, "java", migrate_source(src, src_lang, "java", use_cache=False)))
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        with ThreadPoolExecutor(max_workers=pool_size(8)) as pool:
             for src_lang, dst, res in pool.map(_run_pair, jobs):
                 self.assertEqual(res.returncode, 0, res.stderr)
                 self.assertEqual(res.stdout.strip(), "42", f"{src_lang}->{dst}")
@@ -333,7 +334,7 @@ class UIRSmokeAndRegressionTests(unittest.TestCase):
         if shutil.which("g++"): targets.append("cpp")
         if shutil.which("javac") and shutil.which("java"): targets.append("java")
         if shutil.which("rustc"): targets.append("rust")
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=pool_size(4)) as pool:
             for dst, got, exp, err in pool.map(_check, targets):
                 self.assertEqual(got, exp, f"{dst}: {err}")
 

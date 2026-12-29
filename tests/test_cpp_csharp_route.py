@@ -23,6 +23,7 @@ from compiler_pipeline.routes.roslyn_toolchain import (
 from universal_migrator.schemas import validate_against_schema
 from universal_migrator.strangle_exec import execute_strangle_plan
 from universal_migrator.strangle_plan import build_strangle_plan
+from pools import pool_size
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "cpp_csharp"
@@ -133,7 +134,7 @@ class CppCsharpRouteTests(unittest.TestCase):
         self.assertGreaterEqual(len(all_programs), 40)
         programs = [p for idx, p in enumerate(all_programs) if idx % total == shard]
         self.assertTrue(programs)
-        with TemporaryDirectory() as tmp, ThreadPoolExecutor(4) as pool:
+        with TemporaryDirectory() as tmp, ThreadPoolExecutor(pool_size(4)) as pool:
             prepare(Path(tmp))
             for source, problem in zip(programs, pool.map(lambda p: compare(p, Path(tmp)), programs)):
                 with self.subTest(source.stem):
@@ -155,7 +156,7 @@ class CppCsharpRouteTests(unittest.TestCase):
         all_programs = sorted((ROOT / "benchmarks" / "cpp_csharp_new").glob("*.cpp"))
         self.assertEqual(len(all_programs), 10)
         programs = [p for idx, p in enumerate(all_programs) if idx % total == shard]
-        with TemporaryDirectory() as tmp, ThreadPoolExecutor(3) as pool:
+        with TemporaryDirectory() as tmp, ThreadPoolExecutor(pool_size(3)) as pool:
             reports = pool.map(lambda p: migrate([p], Path(tmp) / p.stem, compare=True, trusted=True), programs)
             for source, report in zip(programs, reports):
                 with self.subTest(source.stem):

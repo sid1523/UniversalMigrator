@@ -39,7 +39,7 @@ from compiler_pipeline.routes.contract import (
     publish_outputs,
     sha256_bytes,
 )
-from compiler_pipeline.routes.javac_toolchain import find_jdk17, java_binary, javac_binary
+from compiler_pipeline.routes.javac_toolchain import JAVAC_JVM_FLAGS, find_jdk17, java_binary, javac_binary
 from compiler_pipeline.routes.node_toolchain import find_node, find_typescript
 from compiler_pipeline.routes.roslyn_toolchain import (
     dotnet_reference_dlls,
@@ -299,7 +299,7 @@ def build_target(work: Path, target: str, main_rel: str, *, library: bool) -> tu
         return "rustc", [str(exe)]
     if target == "java":
         jdk, _ = find_jdk17()
-        res = run([str(javac_binary(jdk)), "-proc:none", "-encoding", "UTF-8", "--release", "17", str(src)], cwd=work, timeout=120)
+        res = run([str(javac_binary(jdk)), *JAVAC_JVM_FLAGS, "-proc:none", "-encoding", "UTF-8", "--release", "17", str(src)], cwd=work, timeout=120)
         if res.returncode:
             raise RouteError("javac failed", [(res.stderr or res.stdout).decode(errors="replace")[:4000]])
         return "javac17", None if library else [str(java_binary(jdk)), "-cp", str(work), "Main"]
