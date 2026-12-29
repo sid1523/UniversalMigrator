@@ -6,8 +6,10 @@ returned for undefined, trapping, implementation-defined or unsupported nodes.
 import ctypes as C
 import ctypes.util
 import sys
+from functools import lru_cache
 from importlib.util import find_spec
 from pathlib import Path
+from typing import NamedTuple
 
 import compiler_pipeline.native.semantic_core as core
 
@@ -118,6 +120,30 @@ def term(e, profile, symbols, *, defined=None):
     raise UnsupportedModel(e.kind)
 
 
+_Z3_ERROR_HANDLER_TYPE = C.CFUNCTYPE(None, C.c_void_p, C.c_uint)
+
+
+class _Z3Api(NamedTuple):
+    lib: C.CDLL
+    mk_config: object
+    del_config: object
+    set_param_value: object
+    mk_context: object
+    del_context: object
+    set_error_handler: object
+    mk_string_symbol: object
+    mk_solver_for_logic: object
+    solver_inc_ref: object
+    solver_dec_ref: object
+    solver_from_string: object
+    solver_check: object
+    solver_get_model: object
+    model_inc_ref: object
+    model_dec_ref: object
+    model_to_string: object
+
+
+@lru_cache(maxsize=1)
 def find_z3_library():
     system_library = ctypes.util.find_library('z3') or ctypes.util.find_library('libz3')
     if system_library:
@@ -130,60 +156,88 @@ def find_z3_library():
     return str(library) if library.is_file() else None
 
 
+@lru_cache(maxsize=4)
+def _z3_api(name: str) -> _Z3Api:
+    lib = C.CDLL(name)
+    ptr = C.c_void_p
+
+    def bind(fn_name, result, *args):
+        f = getattr(lib, fn_name)
+        f.restype, f.argtypes = result, args
+        return f
+
+    return _Z3Api(
+        lib=lib,
+        mk_config=bind('Z3_mk_config', ptr),
+        del_config=bind('Z3_del_config', None, ptr),
+        set_param_value=bind('Z3_set_param_value', None, ptr, C.c_char_p, C.c_char_p),
+        mk_context=bind('Z3_mk_context', ptr, ptr),
+        del_context=bind('Z3_del_context', None, ptr),
+        set_error_handler=bind('Z3_set_error_handler', None, ptr, _Z3_ERROR_HANDLER_TYPE),
+        mk_string_symbol=bind('Z3_mk_string_symbol', ptr, ptr, C.c_char_p),
+        mk_solver_for_logic=bind('Z3_mk_solver_for_logic', ptr, ptr, ptr),
+        solver_inc_ref=bind('Z3_solver_inc_ref', None, ptr, ptr),
+        solver_dec_ref=bind('Z3_solver_dec_ref', None, ptr, ptr),
+        solver_from_string=bind('Z3_solver_from_string', None, ptr, ptr, C.c_char_p),
+        solver_check=bind('Z3_solver_check', C.c_int, ptr, ptr),
+        solver_get_model=bind('Z3_solver_get_model', ptr, ptr, ptr),
+        model_inc_ref=bind('Z3_model_inc_ref', None, ptr, ptr),
+        model_dec_ref=bind('Z3_model_dec_ref', None, ptr, ptr),
+        model_to_string=bind('Z3_model_to_string', C.c_char_p, ptr, ptr),
+    )
+
+
+@lru_cache(maxsize=2048)
+def _run_z3_cached(name: str, script: str):
+    api = _z3_api(name)
+    option, _, assertions = script.partition('\n(set-logic QF_BV)\n')
+    timeout = option.removeprefix('(set-option :timeout ').removesuffix(')')
+    if not assertions.endswith('\n(check-sat)') or not timeout.isdecimal():
+        return 'error'
+    config = api.mk_config()
+    api.set_param_value(config, b'timeout', timeout.encode())
+    context = api.mk_context(config)
+    api.del_config(config)
+    # Avoid the default native fatal error handler; malformed queries are not proofs.
+    errors = []
+    handler = _Z3_ERROR_HANDLER_TYPE(lambda _, code: errors.append(code))
+    api.set_error_handler(context, handler)
+    try:
+        solver = api.mk_solver_for_logic(context, api.mk_string_symbol(context, b'QF_BV'))
+        api.solver_inc_ref(context, solver)
+        try:
+            api.solver_from_string(context, solver, assertions.removesuffix('\n(check-sat)').encode())
+            if errors:
+                return 'error'
+            result = api.solver_check(context, solver)
+            if result != 1:
+                return {-1: 'unsat', 0: 'unknown'}.get(result, 'error') if not errors else 'error'
+            model = api.solver_get_model(context, solver)
+            if not model:
+                return 'error'
+            api.model_inc_ref(context, model)
+            try:
+                value = api.model_to_string(context, model)
+                return ('sat\n' + value.decode()) if value is not None and not errors else 'error'
+            finally:
+                api.model_dec_ref(context, model)
+        finally:
+            api.solver_dec_ref(context, solver)
+    finally:
+        api.del_context(context)
+
+
 def run_z3(script):
     name = find_z3_library()
     if not name:
         return None
-    lib = C.CDLL(name)
-    def bind(n, result, *args):
-        f = getattr(lib, n)
-        f.restype, f.argtypes = result, args
-        return f
-    ptr = C.c_void_p
-    config = bind('Z3_mk_config', ptr)()
-    option, _, assertions = script.partition('\n(set-logic QF_BV)\n')
-    timeout = option.removeprefix('(set-option :timeout ').removesuffix(')')
-    if not assertions.endswith('\n(check-sat)') or not timeout.isdecimal():
-        bind('Z3_del_config', None, ptr)(config)
-        return 'error'
-    bind('Z3_set_param_value', None, ptr, C.c_char_p, C.c_char_p)(config, b'timeout', timeout.encode())
-    destroy_config = bind('Z3_del_config', None, ptr)
-    create = bind('Z3_mk_context', ptr, ptr)
-    context = create(config)
-    destroy_config(config)
-    destroy = bind('Z3_del_context', None, ptr)
-    # Avoid the default native fatal error handler; malformed queries are not proofs.
-    handler_type = C.CFUNCTYPE(None, ptr, C.c_uint)
-    errors = []
-    handler = handler_type(lambda _, code: errors.append(code))
-    bind('Z3_set_error_handler', None, ptr, handler_type)(context, handler)
-    try:
-        solver = bind('Z3_mk_solver_for_logic', ptr, ptr, ptr)(
-            context, bind('Z3_mk_string_symbol', ptr, ptr, C.c_char_p)(context, b'QF_BV'))
-        bind('Z3_solver_inc_ref', None, ptr, ptr)(context, solver)
-        release = bind('Z3_solver_dec_ref', None, ptr, ptr)
-        try:
-            bind('Z3_solver_from_string', None, ptr, ptr, C.c_char_p)(
-                context, solver, assertions.removesuffix('\n(check-sat)').encode())
-            if errors:
-                return 'error'
-            result = bind('Z3_solver_check', C.c_int, ptr, ptr)(context, solver)
-            if result != 1:
-                return {-1:'unsat',0:'unknown'}.get(result,'error') if not errors else 'error'
-            model = bind('Z3_solver_get_model', ptr, ptr, ptr)(context, solver)
-            if not model:
-                return 'error'
-            bind('Z3_model_inc_ref', None, ptr, ptr)(context, model)
-            release_model = bind('Z3_model_dec_ref', None, ptr, ptr)
-            try:
-                value = bind('Z3_model_to_string', C.c_char_p, ptr, ptr)(context, model)
-                return ('sat\n' + value.decode()) if value is not None and not errors else 'error'
-            finally:
-                release_model(context, model)
-        finally:
-            release(context, solver)
-    finally:
-        destroy(context)
+    return _run_z3_cached(name, script)
+
+
+def clear_z3_cache():
+    find_z3_library.cache_clear()
+    _z3_api.cache_clear()
+    _run_z3_cached.cache_clear()
 
 
 def verify(before, after, parameters, profile, *, timeout_ms=1000, prove_defined=False):

@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 from .contract import RouteError
@@ -71,20 +72,26 @@ def _version_key(ver: str) -> tuple[int, int, int, int, str]:
     return (parts[0], parts[1], parts[2], 0 if pre else 1, ver)
 
 
-def find_dotnet() -> str | None:
-    """Locate a ``dotnet`` host executable (or ``UMIG_DOTNET``)."""
-    configured = os.environ.get("UMIG_DOTNET")
+@lru_cache(maxsize=16)
+def _find_dotnet_cached(
+    configured: str | None,
+    which_dotnet: str | None,
+    path_env: str,
+    prog_files: str,
+    prog_files_x86: str,
+    home_str: str,
+) -> str | None:
+    del path_env
     if configured:
         return configured if Path(configured).is_file() else None
-    found = shutil.which("dotnet")
-    if found:
-        return found
-    home = Path.home()
+    if which_dotnet:
+        return which_dotnet
+    home = Path(home_str)
     if sys.platform == "win32":
         candidates = [
-            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "dotnet" / "dotnet.exe",
+            Path(prog_files or r"C:\Program Files") / "dotnet" / "dotnet.exe",
             home / ".dotnet" / "dotnet.exe",
-            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "dotnet" / "dotnet.exe",
+            Path(prog_files_x86 or r"C:\Program Files (x86)") / "dotnet" / "dotnet.exe",
         ]
     else:
         candidates = [
@@ -99,11 +106,28 @@ def find_dotnet() -> str | None:
     return None
 
 
-def list_dotnet_sdks(dotnet_exe: str | None = None) -> list[tuple[str, Path]]:
-    """Return installed .NET SDKs as ``(version, sdk_parent_dir)``, newest first."""
-    dotnet_exe = dotnet_exe or find_dotnet()
-    if not dotnet_exe:
-        return []
+def find_dotnet() -> str | None:
+    """Locate a ``dotnet`` host executable (or ``UMIG_DOTNET``)."""
+    configured = os.environ.get("UMIG_DOTNET")
+    if configured:
+        return configured if Path(configured).is_file() else None
+    which_dotnet = shutil.which("dotnet")
+    return _find_dotnet_cached(
+        configured,
+        which_dotnet,
+        os.environ.get("PATH", ""),
+        os.environ.get("ProgramFiles", ""),
+        os.environ.get("ProgramFiles(x86)", ""),
+        str(Path.home()),
+    )
+
+
+@lru_cache(maxsize=32)
+def _list_dotnet_sdks_cached(
+    dotnet_exe: str,
+    stat_key: tuple[int, int] | None,
+) -> tuple[tuple[str, Path], ...]:
+    del stat_key
     try:
         done = subprocess.run(
             [dotnet_exe, "--list-sdks"],
@@ -113,16 +137,29 @@ def list_dotnet_sdks(dotnet_exe: str | None = None) -> list[tuple[str, Path]]:
             check=False,
         )
     except OSError:
-        return []
+        return ()
     if done.returncode != 0:
-        return []
+        return ()
     sdks: list[tuple[str, Path]] = []
     for line in done.stdout.splitlines():
         m = _SDK_LINE_RE.match(line.strip())
         if m:
             sdks.append((m.group(1), Path(m.group(2))))
     sdks.sort(key=lambda item: _version_key(item[0]), reverse=True)
-    return sdks
+    return tuple(sdks)
+
+
+def list_dotnet_sdks(dotnet_exe: str | None = None) -> list[tuple[str, Path]]:
+    """Return installed .NET SDKs as ``(version, sdk_parent_dir)``, newest first."""
+    dotnet_exe = dotnet_exe or find_dotnet()
+    if not dotnet_exe:
+        return []
+    try:
+        st = Path(dotnet_exe).stat()
+        stat_key: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        stat_key = None
+    return list(_list_dotnet_sdks_cached(dotnet_exe, stat_key))
 
 
 def _dotnet_root(dotnet_exe: str, sdk_parent: Path) -> Path:
@@ -192,19 +229,13 @@ def highest_dotnet_tfm(sdks: list[tuple[str, Path]] | None = None, dotnet_exe: s
     return None
 
 
-def find_dotnet_roslyn(
-    dotnet_exe: str | None = None,
-    *,
-    preferred_tfm: str | None = None,
+@lru_cache(maxsize=32)
+def _find_dotnet_roslyn_cached(
+    dotnet_exe: str,
+    sdks: tuple[tuple[str, Path], ...],
+    preferred_tfm: str | None,
 ) -> tuple[str, Path, str, Path] | None:
-    """Return ``(dotnet_exe, roslyn_bincore_dir, tfm, ref_dir)`` for a .NET SDK, or ``None``."""
-    dotnet_exe = dotnet_exe or find_dotnet()
-    if not dotnet_exe:
-        return None
-    sdks = list_dotnet_sdks(dotnet_exe)
-    if not sdks:
-        return None
-    tfms = [preferred_tfm] if preferred_tfm and preferred_tfm != "auto" else _sdk_tfm_candidates(sdks)
+    tfms = [preferred_tfm] if preferred_tfm and preferred_tfm != "auto" else _sdk_tfm_candidates(list(sdks))
     for tfm in tfms:
         if not tfm or not _CROSS_PLATFORM_TFM_RE.match(tfm):
             continue
@@ -218,31 +249,82 @@ def find_dotnet_roslyn(
     return None
 
 
-def find_framework_csc() -> list[str] | None:
-    """Locate a Windows Visual Studio Roslyn ``csc.exe`` targeting .NET Framework (or ``UMIG_CSC``)."""
-    configured = os.environ.get("UMIG_CSC")
+def find_dotnet_roslyn(
+    dotnet_exe: str | None = None,
+    *,
+    preferred_tfm: str | None = None,
+) -> tuple[str, Path, str, Path] | None:
+    """Return ``(dotnet_exe, roslyn_bincore_dir, tfm, ref_dir)`` for a .NET SDK, or ``None``."""
+    dotnet_exe = dotnet_exe or find_dotnet()
+    if not dotnet_exe:
+        return None
+    sdks = tuple(list_dotnet_sdks(dotnet_exe))
+    if not sdks:
+        return None
+    return _find_dotnet_roslyn_cached(dotnet_exe, sdks, preferred_tfm)
+
+
+@lru_cache(maxsize=16)
+def _find_framework_csc_cached(
+    configured: str | None,
+    prog_files: str,
+    prog_files_x86: str,
+) -> tuple[str, ...] | None:
     if configured:
-        return [configured]
-    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
+        return (configured,)
+    for base in (prog_files, prog_files_x86):
         if base:
             for found in sorted(
                 Path(base).glob("Microsoft Visual Studio/*/*/MSBuild/Current/Bin/Roslyn/csc.exe"),
                 reverse=True,
             ):
-                return [str(found)]
+                return (str(found),)
+    return None
+
+
+def find_framework_csc() -> list[str] | None:
+    """Locate a Windows Visual Studio Roslyn ``csc.exe`` targeting .NET Framework (or ``UMIG_CSC``)."""
+    configured = os.environ.get("UMIG_CSC")
+    if configured:
+        return [configured]
+    res = _find_framework_csc_cached(
+        configured,
+        os.environ.get("ProgramFiles", ""),
+        os.environ.get("ProgramFiles(x86)", ""),
+    )
+    return list(res) if res is not None else None
+
+
+@lru_cache(maxsize=16)
+def _find_csc_cached(
+    fw: tuple[str, ...] | None,
+    dn: tuple[str, Path, str, Path] | None,
+    umig_csc: str,
+    umig_dotnet: str,
+    path_env: str,
+) -> tuple[str, ...] | None:
+    del umig_csc, umig_dotnet, path_env
+    if fw:
+        return fw
+    if dn:
+        dotnet_exe, roslyn_dir, _, _ = dn
+        return (dotnet_exe, str(roslyn_dir / "csc.dll"))
     return None
 
 
 def find_csc() -> list[str] | None:
     """Locate a Roslyn compiler command: Windows ``csc.exe`` if present, else ``dotnet csc.dll``."""
     fw = find_framework_csc()
-    if fw:
-        return fw
-    dn = find_dotnet_roslyn()
-    if dn:
-        dotnet_exe, roslyn_dir, _, _ = dn
-        return [dotnet_exe, str(roslyn_dir / "csc.dll")]
-    return None
+    fw_key = tuple(fw) if fw else None
+    dn = None if fw_key else find_dotnet_roslyn()
+    res = _find_csc_cached(
+        fw_key,
+        dn,
+        os.environ.get("UMIG_CSC", ""),
+        os.environ.get("UMIG_DOTNET", ""),
+        os.environ.get("PATH", ""),
+    )
+    return list(res) if res is not None else None
 
 
 def resolve_tfm(requested: str = "auto") -> str:
@@ -262,15 +344,30 @@ def resolve_tfm(requested: str = "auto") -> str:
     )
 
 
-def dotnet_reference_dlls(ref_dir: Path) -> list[Path]:
-    """Return managed reference DLLs from a ``packs/.../ref/<tfm>`` or ``shared/...`` directory."""
+@lru_cache(maxsize=32)
+def _dotnet_reference_dlls_cached(
+    ref_dir_str: str,
+    dir_mtime_ns: int | None,
+) -> tuple[Path, ...]:
+    del dir_mtime_ns
+    ref_dir = Path(ref_dir_str)
     is_ref_pack = "Microsoft.NETCore.App.Ref" in ref_dir.parts
     dlls: list[Path] = []
     for dll in sorted(ref_dir.glob("*.dll")):
         if not is_ref_pack and any(dll.name.startswith(prefix) for prefix in _NATIVE_DLL_PREFIXES):
             continue
         dlls.append(dll)
-    return dlls
+    return tuple(dlls)
+
+
+def dotnet_reference_dlls(ref_dir: Path) -> list[Path]:
+    """Return managed reference DLLs from a ``packs/.../ref/<tfm>`` or ``shared/...`` directory."""
+    resolved = Path(ref_dir)
+    try:
+        mtime_ns: int | None = resolved.stat().st_mtime_ns
+    except OSError:
+        mtime_ns = None
+    return list(_dotnet_reference_dlls_cached(str(resolved), mtime_ns))
 
 
 def write_runtimeconfig(path: Path, tfm: str, *, runtime_version: str | None = None) -> Path:
@@ -330,23 +427,25 @@ def find_roslyn_dir(*, require_analysis_dlls: bool = True) -> tuple[str, Path]:
     return csc_exe, roslyn_dir
 
 
-def compile_roslyn_tool(
-    source_cs: Path,
-    cache_dir: Path,
-    *,
-    exe_name: str | None = None,
-    cache_tag: str = "umig-roslyn-v2",
-    timeout: int = 120,
-) -> tuple[list[str], Path, list[str], str]:
-    """Compile a Roslyn helper once into a content-addressed cache directory.
-
-    Returns ``(compile_prefix, roslyn_dir, run_prefix, tfm)`` supporting both
-    cross-platform ``dotnet`` SDKs and Windows Visual Studio ``csc.exe``.
-    """
-    src_path = Path(source_cs).resolve()
-    configured_csc = os.environ.get("UMIG_CSC")
-    dn = None if configured_csc else find_dotnet_roslyn()
-    fw = find_framework_csc()
+@lru_cache(maxsize=64)
+def _compile_roslyn_tool_cached(
+    src_path_str: str,
+    src_mtime_ns: int,
+    src_size: int,
+    cache_dir_str: str,
+    exe_name: str | None,
+    cache_tag: str,
+    timeout: int,
+    dn: tuple[str, Path, str, Path] | None,
+    fw: tuple[str, ...] | None,
+    umig_csc: str,
+    umig_dotnet: str,
+    umig_cache: str,
+    path_env: str,
+) -> tuple[tuple[str, ...], Path, tuple[str, ...], str]:
+    del src_mtime_ns, src_size, umig_csc, umig_dotnet, umig_cache, path_env
+    src_path = Path(src_path_str)
+    cache_dir = Path(cache_dir_str)
 
     if dn is not None:
         dotnet_exe, roslyn_dir, tfm, ref_dir = dn
@@ -360,8 +459,8 @@ def compile_roslyn_tool(
         digest = hashlib.sha256(
             cache_tag.encode("utf-8") + b" " + tfm.encode("utf-8") + b" " + str(roslyn_dir).encode("utf-8") + src_path.read_bytes()
         ).hexdigest()[:16]
-        target_dir = Path(cache_dir) / f"tool-{digest}"
-        compile_prefix = [dotnet_exe, str(roslyn_dir / "csc.dll")]
+        target_dir = cache_dir / f"tool-{digest}"
+        compile_prefix = (dotnet_exe, str(roslyn_dir / "csc.dll"))
         major = tfm.removeprefix("net").split(".")[0]
 
         def _build_dotnet(work: Path) -> None:
@@ -389,7 +488,7 @@ def compile_roslyn_tool(
             write_runtimeconfig(out_dll.with_suffix(".runtimeconfig.json"), tfm)
 
         built = publish_cache(_build_dotnet, target_dir)
-        return compile_prefix, roslyn_dir, [dotnet_exe, str(built / dll_name)], tfm
+        return compile_prefix, roslyn_dir, (dotnet_exe, str(built / dll_name)), tfm
 
     if fw is None:
         raise RouteError(
@@ -407,7 +506,7 @@ def compile_roslyn_tool(
     digest = hashlib.sha256(
         cache_tag.encode("utf-8") + b" net48 " + str(roslyn_dir).encode("utf-8") + src_path.read_bytes()
     ).hexdigest()[:16]
-    target_dir = Path(cache_dir) / f"tool-{digest}"
+    target_dir = cache_dir / f"tool-{digest}"
 
     def _build_fw(work: Path) -> None:
         exe = work / name
@@ -437,7 +536,59 @@ def compile_roslyn_tool(
             shutil.copyfile(cfg_file, work / f"{name}.config")
 
     built = publish_cache(_build_fw, target_dir)
-    return [csc_exe], roslyn_dir, [str(built / name)], "net48"
+    return (csc_exe,), roslyn_dir, (str(built / name),), "net48"
+
+
+def compile_roslyn_tool(
+    source_cs: Path,
+    cache_dir: Path,
+    *,
+    exe_name: str | None = None,
+    cache_tag: str = "umig-roslyn-v2",
+    timeout: int = 120,
+) -> tuple[list[str], Path, list[str], str]:
+    """Compile a Roslyn helper once into a content-addressed cache directory.
+
+    Returns ``(compile_prefix, roslyn_dir, run_prefix, tfm)`` supporting both
+    cross-platform ``dotnet`` SDKs and Windows Visual Studio ``csc.exe``.
+    """
+    src_path = Path(source_cs).resolve()
+    st = src_path.stat()
+    configured_csc = os.environ.get("UMIG_CSC")
+    dn = None if configured_csc else find_dotnet_roslyn()
+    fw = None if dn is not None else find_framework_csc()
+    fw_key = tuple(fw) if fw else None
+    key = (
+        str(src_path),
+        st.st_mtime_ns,
+        st.st_size,
+        str(Path(cache_dir)),
+        exe_name,
+        cache_tag,
+        timeout,
+        dn,
+        fw_key,
+        configured_csc or "",
+        os.environ.get("UMIG_DOTNET", ""),
+        os.environ.get("UMIG_CACHE", ""),
+        os.environ.get("PATH", ""),
+    )
+    compile_prefix, roslyn_dir, run_prefix, tfm = _compile_roslyn_tool_cached(*key)
+    if not Path(run_prefix[-1]).is_file():
+        _compile_roslyn_tool_cached.cache_clear()
+        compile_prefix, roslyn_dir, run_prefix, tfm = _compile_roslyn_tool_cached(*key)
+    return list(compile_prefix), roslyn_dir, list(run_prefix), tfm
+
+
+def clear_roslyn_cache() -> None:
+    """Clear all in-process Roslyn toolchain discovery and helper compilation caches."""
+    _find_dotnet_cached.cache_clear()
+    _list_dotnet_sdks_cached.cache_clear()
+    _find_framework_csc_cached.cache_clear()
+    _find_dotnet_roslyn_cached.cache_clear()
+    _find_csc_cached.cache_clear()
+    _dotnet_reference_dlls_cached.cache_clear()
+    _compile_roslyn_tool_cached.cache_clear()
 
 
 def compile_roslyn_exe(
@@ -462,6 +613,7 @@ def compile_roslyn_exe(
 __all__ = [
     "ROSLYN_REFS",
     "SUPPORTED_TFMS",
+    "clear_roslyn_cache",
     "compile_roslyn_exe",
     "compile_roslyn_tool",
     "dotnet_reference_dlls",

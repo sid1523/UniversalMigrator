@@ -22,7 +22,7 @@ llvm = ["llvmlite>=0.43"]
 smt = ["z3-solver>=4.12"]
 wasm = ["wasmtime>=25"]
 cython = ["cython>=3.0"]
-dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.16", "pyright>=1.1"]
+dev = ["pytest>=8", "pytest-cov>=5", "pytest-xdist>=3.6", "ruff>=0.16", "pyright>=1.1"]
 all = [
     "pycparser>=3.0,<4",
     "cryptography>=46,<47",

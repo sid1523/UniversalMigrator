@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+from functools import lru_cache
 from pathlib import Path
 
 from .contract import RouteError
@@ -96,12 +97,15 @@ def route_cache_root(name: str = "routes") -> Path:
     return Path(tempfile.gettempdir()) / f"umig-{name}"
 
 
-def find_jdk17(*, require_src_zip: bool = False) -> tuple[Path, str]:
-    """Return ``(jdk_home, version_line)`` for JDK 17+, using sibling ``bin/java``."""
-    javac = shutil.which("javac")
-    if not javac:
-        raise RouteError("JDK 17+ is required (javac is not on PATH)")
-    home = Path(javac).resolve().parent.parent
+@lru_cache(maxsize=32)
+def _find_jdk17_cached(
+    require_src_zip: bool,
+    resolved_javac: str,
+    path_env: str,
+    java_home_env: str,
+) -> tuple[Path, str]:
+    del path_env, java_home_env
+    home = Path(resolved_javac).parent.parent
     java_exe = home / "bin" / ("java.exe" if os.name == "nt" else "java")
     if not java_exe.is_file():
         raise RouteError(f"JDK sibling java binary not found at {java_exe}")
@@ -109,7 +113,7 @@ def find_jdk17(*, require_src_zip: bool = False) -> tuple[Path, str]:
     version = ((proc.stderr or proc.stdout).splitlines() or [""])[0].strip()
     if '"17' not in version:
         # Accept newer JDKs if javac is 17+ when checking, reject <17.
-        javac_proc = subprocess.run([str(javac), "-version"], capture_output=True, text=True, timeout=60, check=False)
+        javac_proc = subprocess.run([resolved_javac, "-version"], capture_output=True, text=True, timeout=60, check=False)
         jver = ((javac_proc.stdout or javac_proc.stderr).splitlines() or [""])[0].strip()
         major = 0
         for token in jver.split():
@@ -123,6 +127,20 @@ def find_jdk17(*, require_src_zip: bool = False) -> tuple[Path, str]:
     if require_src_zip and not (home / "lib" / "src.zip").is_file():
         raise RouteError(f"{home} has no lib/src.zip; install the JDK sources")
     return home, version
+
+
+def find_jdk17(*, require_src_zip: bool = False) -> tuple[Path, str]:
+    """Return ``(jdk_home, version_line)`` for JDK 17+, using sibling ``bin/java``."""
+    javac = shutil.which("javac")
+    if not javac:
+        raise RouteError("JDK 17+ is required (javac is not on PATH)")
+    resolved_javac = str(Path(javac).resolve())
+    return _find_jdk17_cached(
+        bool(require_src_zip),
+        resolved_javac,
+        os.environ.get("PATH", ""),
+        os.environ.get("JAVA_HOME", ""),
+    )
 
 
 def java_binary(jdk_home: Path) -> Path:
@@ -151,19 +169,20 @@ def publish_cache(build, target: Path) -> Path:
     return target
 
 
-def compile_helper_jar(
-    jdk_home: Path,
-    sources: list[Path] | tuple[Path, ...],
-    cache_dir: Path,
-    *,
-    jar_name: str = "translator.jar",
-    extra_exports: list[str] | tuple[str, ...] = (),
-    main_class: str | None = None,
-    timeout: int = 180,
+@lru_cache(maxsize=64)
+def _compile_helper_jar_cached(
+    jdk_home_str: str,
+    source_stats: tuple[tuple[str, int, int], ...],
+    cache_dir_str: str,
+    jar_name: str,
+    extra_exports: tuple[str, ...],
+    main_class: str | None,
+    timeout: int,
 ) -> Path:
-    """Compile Java helper sources into a content-addressed cached JAR."""
-    ordered = sorted(Path(s) for s in sources)
-    digest = hashlib.sha256(b"umig-jar-v1 " + str(jdk_home).encode("utf-8"))
+    jdk_home = Path(jdk_home_str)
+    ordered = tuple(Path(s) for s, _, _ in source_stats)
+    cache_dir = Path(cache_dir_str)
+    digest = hashlib.sha256(b"umig-jar-v1 " + jdk_home_str.encode("utf-8"))
     for src in ordered:
         digest.update(src.name.encode("utf-8"))
         digest.update(b"\0")
@@ -201,6 +220,51 @@ def compile_helper_jar(
     return publish_cache(_build, target_dir) / jar_name
 
 
+def compile_helper_jar(
+    jdk_home: Path,
+    sources: list[Path] | tuple[Path, ...],
+    cache_dir: Path,
+    *,
+    jar_name: str = "translator.jar",
+    extra_exports: list[str] | tuple[str, ...] = (),
+    main_class: str | None = None,
+    timeout: int = 180,
+) -> Path:
+    """Compile Java helper sources into a content-addressed cached JAR."""
+    ordered = tuple(sorted(Path(s) for s in sources))
+    source_stats = tuple((str(s), s.stat().st_mtime_ns, s.stat().st_size) for s in ordered)
+    key_exports = tuple(extra_exports)
+    jdk_home_str = str(jdk_home)
+    cache_dir_str = str(cache_dir)
+    jar_path = _compile_helper_jar_cached(
+        jdk_home_str,
+        source_stats,
+        cache_dir_str,
+        jar_name,
+        key_exports,
+        main_class,
+        timeout,
+    )
+    if not jar_path.is_file():
+        _compile_helper_jar_cached.cache_clear()
+        jar_path = _compile_helper_jar_cached(
+            jdk_home_str,
+            source_stats,
+            cache_dir_str,
+            jar_name,
+            key_exports,
+            main_class,
+            timeout,
+        )
+    return jar_path
+
+
+def clear_toolchain_cache() -> None:
+    """Clear in-process JDK discovery and helper JAR caches."""
+    _find_jdk17_cached.cache_clear()
+    _compile_helper_jar_cached.cache_clear()
+
+
 def run_java(
     jdk_home: Path,
     classpath: str | Path,
@@ -233,6 +297,7 @@ __all__ = [
     "MAX_WORKER_RESPONSE_BYTES",
     "PersistentJavaWorker",
     "active_java_worker_pids",
+    "clear_toolchain_cache",
     "compile_helper_jar",
     "evict_java_worker",
     "find_jdk17",

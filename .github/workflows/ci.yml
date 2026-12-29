@@ -24,7 +24,7 @@ jobs:
             XDG_RUNTIME_DIR=$(mktemp -d)
             HOME=$(mktemp -d)
             export XDG_RUNTIME_DIR HOME
-            python -m pytest -ra --junitxml=ci-results/linux.xml \
+            python -m pytest -ra -n auto --dist loadscope --junitxml=ci-results/linux.xml \
               --cov=. --cov-report=json:ci-results/coverage.json
             python ci/test_report.py ci-results/linux.xml --max-skips 5 --require-zero-tool-skips
             python ci/uir_bounds.py --sanitize
@@ -142,7 +142,7 @@ jobs:
           javac -version
           Set-Content -Path "$env:TEMP\probe.rs" -Value 'fn main() {}'
           rustc "$env:TEMP\probe.rs" -o "$env:TEMP\probe.exe"
-          python -m pytest -ra --junitxml=ci-results/windows.xml --cov=compiler_pipeline/java_csharp --cov-report=json:ci-results/coverage.json
+          python -m pytest -ra -n auto --dist loadscope --junitxml=ci-results/windows.xml --cov=compiler_pipeline/java_csharp --cov-report=json:ci-results/coverage.json
           python ci/test_report.py ci-results/windows.xml --max-skips 35 --require-zero-tool-skips
           if ($env:BASE_SHA) { python ci/changed_coverage.py ci-results/coverage.json $env:BASE_SHA --minimum 80 --only compiler_pipeline/java_csharp/ }
           python ci/uir_bounds.py
@@ -175,7 +175,7 @@ jobs:
           clang --version
           dotnet --version
           javac -version
-          python -m pytest -ra --junitxml=ci-results/macos.xml
+          python -m pytest -ra -n auto --dist loadscope --junitxml=ci-results/macos.xml
           python ci/test_report.py ci-results/macos.xml --max-skips 25 --require-zero-tool-skips
           python ci/uir_bounds.py
           python ci/uir_matrix.py --require-all -o ci-results/macos-uir-matrix.json
