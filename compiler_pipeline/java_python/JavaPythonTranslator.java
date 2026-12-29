@@ -50,6 +50,13 @@ public final class JavaPythonTranslator {
         "java.lang.ClassCastException", "java.lang.AssertionError", "java.lang.OutOfMemoryError", "java.io.IOException"
     );
 
+    static final Set<String> RUNTIME_SUPERCLASSES = Set.of(
+        "java.io.InputStream", "java.io.FilterInputStream",
+        "java.io.OutputStream", "java.io.FilterOutputStream"
+    );
+
+    record AdapterRule(String id, String symbol, String template, List<String> params, boolean positional, List<String> imports, int arity) {}
+
     final Types types;
     final Symtab syms;
     final Enter enter;
@@ -63,6 +70,9 @@ public final class JavaPythonTranslator {
     final Map<VarSymbol, String> localNames = new HashMap<>();
     final Map<ClassSymbol, Integer> anonCounters = new HashMap<>();
     final List<String> deferredClasses = new ArrayList<>();
+    final Map<String, List<AdapterRule>> adapterRules = new LinkedHashMap<>();
+    final Set<String> appliedAdapters = new TreeSet<>();
+    final Set<String> extraImports = new LinkedHashSet<>();
     int tmpCounter = 0;
     int loopDepth = 0;
     Map<VarSymbol, String> capturedFields = new HashMap<>();
@@ -206,8 +216,133 @@ public final class JavaPythonTranslator {
         }
     }
 
+    static List<String> jsonStringArrayField(String obj, String field) {
+        List<String> out = new ArrayList<>();
+        int n = obj.length();
+        int i = 0;
+        while (i < n && Character.isWhitespace(obj.charAt(i))) i++;
+        if (i >= n || obj.charAt(i) != '{') return out;
+        i++;
+        while (i < n) {
+            while (i < n && (Character.isWhitespace(obj.charAt(i)) || obj.charAt(i) == ',')) i++;
+            if (i >= n || obj.charAt(i) == '}') return out;
+            if (obj.charAt(i) != '"') return out;
+            int[] pos = {i};
+            String key = readJsonString(obj, pos);
+            if (key == null) return out;
+            i = pos[0];
+            while (i < n && Character.isWhitespace(obj.charAt(i))) i++;
+            if (i >= n || obj.charAt(i) != ':') return out;
+            i++;
+            while (i < n && Character.isWhitespace(obj.charAt(i))) i++;
+            if (i >= n) return out;
+            if (obj.charAt(i) == '[') {
+                i++;
+                while (i < n) {
+                    while (i < n && (Character.isWhitespace(obj.charAt(i)) || obj.charAt(i) == ',')) i++;
+                    if (i >= n || obj.charAt(i) == ']') { i++; break; }
+                    if (obj.charAt(i) == '"') {
+                        pos[0] = i;
+                        String item = readJsonString(obj, pos);
+                        if (item == null) return out;
+                        if (field.equals(key)) out.add(item);
+                        i = pos[0];
+                    } else {
+                        while (i < n && obj.charAt(i) != ',' && obj.charAt(i) != ']') i++;
+                    }
+                }
+                if (field.equals(key)) return out;
+            } else if (obj.charAt(i) == '"') {
+                pos[0] = i;
+                if (readJsonString(obj, pos) == null) return out;
+                i = pos[0];
+            } else {
+                while (i < n && obj.charAt(i) != ',' && obj.charAt(i) != '}') i++;
+            }
+        }
+        return out;
+    }
+
+    static boolean jsonBoolField(String obj, String field) {
+        int idx = obj.indexOf("\"" + field + "\"");
+        if (idx < 0) return false;
+        int colon = obj.indexOf(':', idx);
+        if (colon < 0) return false;
+        int i = colon + 1;
+        while (i < obj.length() && Character.isWhitespace(obj.charAt(i))) i++;
+        return obj.startsWith("true", i);
+    }
+
+    static int jsonIntField(String obj, String field, int defaultVal) {
+        int idx = obj.indexOf("\"" + field + "\"");
+        if (idx < 0) return defaultVal;
+        int colon = obj.indexOf(':', idx);
+        if (colon < 0) return defaultVal;
+        int i = colon + 1;
+        while (i < obj.length() && Character.isWhitespace(obj.charAt(i))) i++;
+        if (i >= obj.length() || obj.startsWith("null", i)) return defaultVal;
+        int start = i;
+        if (obj.charAt(i) == '-') i++;
+        while (i < obj.length() && Character.isDigit(obj.charAt(i))) i++;
+        if (i == start) return defaultVal;
+        try {
+            return Integer.parseInt(obj.substring(start, i));
+        } catch (NumberFormatException ignored) {
+            return defaultVal;
+        }
+    }
+
+    void loadAdapters(Path file) throws IOException {
+        if (!Files.isRegularFile(file)) return;
+        for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+            if (line.isBlank()) continue;
+            String id = jsonStringField(line, "id");
+            String symbol = jsonStringField(line, "symbol");
+            String template = jsonStringField(line, "template");
+            if (id == null || symbol == null || template == null) continue;
+            List<String> params = jsonStringArrayField(line, "params");
+            boolean positional = jsonBoolField(line, "positional");
+            List<String> imports = jsonStringArrayField(line, "imports");
+            int arity = jsonIntField(line, "arity", params.size());
+            adapterRules.computeIfAbsent(symbol, k -> new ArrayList<>())
+                .add(new AdapterRule(id, symbol, template, params, positional, imports, arity));
+        }
+    }
+
+    String matchAdapter(List<String> candidates, List<String> args) {
+        if (adapterRules.isEmpty()) return null;
+        for (String key : candidates) {
+            List<AdapterRule> list = adapterRules.get(key);
+            if (list == null) continue;
+            for (AdapterRule rule : list) {
+                if (rule.arity() >= 0 && rule.arity() != args.size()) continue;
+                String rendered = renderAdapter(rule, args);
+                if (rendered != null) {
+                    appliedAdapters.add(rule.id());
+                    extraImports.addAll(rule.imports());
+                    return rendered;
+                }
+            }
+        }
+        return null;
+    }
+
+    static String renderAdapter(AdapterRule rule, List<String> args) {
+        String out = rule.template();
+        if (rule.positional()) {
+            for (int i = 0; i < args.size(); i++) {
+                out = out.replace("{" + i + "}", args.get(i));
+            }
+        } else {
+            for (int i = 0; i < rule.params().size() && i < args.size(); i++) {
+                out = out.replace("{" + rule.params().get(i) + "}", args.get(i));
+            }
+        }
+        return out;
+    }
+
     static int run(List<String> lines) throws Exception {
-        String out = null, main = null, cp = "", emitClasses = null;
+        String out = null, main = null, cp = "", emitClasses = null, adaptersFile = null;
         List<String> sources = new ArrayList<>(), libraries = new ArrayList<>();
         for (String l : lines) {
             int k = l.indexOf(' ');
@@ -218,6 +353,7 @@ public final class JavaPythonTranslator {
                 case "main" -> main = val;
                 case "classpath" -> cp = val;
                 case "emitClasses" -> emitClasses = val;
+                case "adapters" -> adaptersFile = val;
                 case "source" -> sources.add(val);
                 case "library" -> libraries.add(val);
                 default -> throw new IllegalArgumentException("unknown directive: " + key);
@@ -259,6 +395,9 @@ public final class JavaPythonTranslator {
         }
 
         JavaPythonTranslator tr = new JavaPythonTranslator(context);
+        if (adaptersFile != null && !adaptersFile.isBlank()) {
+            tr.loadAdapters(Path.of(adaptersFile));
+        }
         for (JCCompilationUnit u : parsed) {
             new TreeScanner() {
                 @Override public void visitClassDef(JCClassDecl c) {
@@ -286,10 +425,12 @@ public final class JavaPythonTranslator {
         py.append("    _jstr_trim, _jstr_strip, _jstr_strip_leading, _jstr_strip_trailing, _jstr_is_blank,\n");
         py.append("    _jstr_code_point_count, _jcs_len, _jcs_char_at, _jstr_region_matches, _jstr_replace, _jstr_split, _jstr_cmp, _jstr_cmp_ic, _jstr_format,\n");
         py.append("    _jstr_get_bytes, _jstr_from_bytes, _jstr_from_chars, _nvl_check,\n");
-        py.append("    _jset_attr, _jset_idx, _jupd_attr, _jupd_idx,\n");
+        py.append("    _jset_attr, _jset_idx, _jupd_attr, _jupd_idx, _JClass, _jclass,\n");
         py.append("    JObject, JEnum, JArray, JStringBuilder, JList, JDeque, JMap, JMapEntry, JSet,\n");
         py.append("    JOptional, JMath, JCharacter, JInteger, JLong, JDouble, JArrays, JCollections,\n");
-        py.append("    JObjects, JComparator, JPattern, JMatcher, JByteArrayOutputStream, JByteArrayInputStream,\n");
+        py.append("    JObjects, JComparator, JPattern, JMatcher, JClassLoader,\n");
+        py.append("    JInputStream, JFilterInputStream, JOutputStream, JFilterOutputStream,\n");
+        py.append("    JByteArrayOutputStream, JByteArrayInputStream,\n");
         py.append("    JBigInteger, JSystem, JStream, JIntStream, JCollectors, JByteOrder, JByteBuffer, JCharset,\n");
         py.append("    JMessageDigest, JBase64, JCRC32, JAdler32, JLocalDate, JInstant, JDuration,\n");
         py.append("    JRoundingMode, JBigDecimal, JDataOutputStream, JDataInputStream,\n");
@@ -300,6 +441,7 @@ public final class JavaPythonTranslator {
         py.append("    JNoSuchElementException, JClassCastException, JAssertionError, JOutOfMemoryError, JIOException,\n");
         py.append(")\n\n");
 
+        StringBuilder bodyPy = new StringBuilder();
         List<ClassSymbol> ordered = tr.topologicalOrder();
         List<String> enumClinitCalls = new ArrayList<>();
         List<String> clinitCalls = new ArrayList<>();
@@ -310,12 +452,21 @@ public final class JavaPythonTranslator {
             try {
                 List<String> targetClinit = (cls.flags() & Flags.ENUM) != 0 ? enumClinitCalls : clinitCalls;
                 String code = tr.emitClass(cls, decl, targetClinit);
-                py.append(code).append("\n");
+                bodyPy.append(code).append("\n");
                 for (JCTree def : decl.defs) if (def instanceof JCMethodDecl) methodCount++;
             } catch (Unsupported u) {
                 tr.errors.add(tr.loc(cls, u.at) + ": " + u.getMessage());
             }
         }
+        for (String imp : tr.extraImports) {
+            if (!imp.startsWith("import ") && !imp.startsWith("from ")) {
+                py.append("import ").append(imp).append("\n");
+            } else {
+                py.append(imp).append("\n");
+            }
+        }
+        if (!tr.extraImports.isEmpty()) py.append("\n");
+        py.append(bodyPy);
         for (String extra : tr.deferredClasses) {
             py.append(extra).append("\n");
         }
@@ -374,18 +525,19 @@ public final class JavaPythonTranslator {
                 }
             }
         }
-        writeReport(outDir, "translated", List.of(), tr.traps, List.of("migrated.py"), ordered.size(), methodCount, classesEmitted);
+        writeReport(outDir, "translated", List.of(), tr.traps, List.of("migrated.py"), ordered.size(), methodCount, classesEmitted, new ArrayList<>(tr.appliedAdapters));
         return 0;
         }
     }
 
     static void writeReport(Path outDir, String status, List<String> errors, Map<String, String> traps,
                             List<String> files, int classes, int methods) throws IOException {
-        writeReport(outDir, status, errors, traps, files, classes, methods, false);
+        writeReport(outDir, status, errors, traps, files, classes, methods, false, List.of());
     }
 
     static void writeReport(Path outDir, String status, List<String> errors, Map<String, String> traps,
-                            List<String> files, int classes, int methods, boolean classesEmitted) throws IOException {
+                            List<String> files, int classes, int methods, boolean classesEmitted,
+                            List<String> appliedAdapters) throws IOException {
         StringBuilder sb = new StringBuilder("{\n");
         sb.append("  \"status\": ").append(json(status)).append(",\n");
         sb.append("  \"errors\": ").append(jsonList(errors)).append(",\n");
@@ -398,6 +550,9 @@ public final class JavaPythonTranslator {
         sb.append(first ? "},\n" : "\n  },\n");
         sb.append("  \"files\": ").append(jsonList(files)).append(",\n");
         sb.append("  \"counts\": {\"classes\": ").append(classes).append(", \"methods\": ").append(methods).append("},\n");
+        if (!appliedAdapters.isEmpty()) {
+            sb.append("  \"applied_adapters\": ").append(jsonList(appliedAdapters)).append(",\n");
+        }
         sb.append("  \"classes_emitted\": ").append(classesEmitted).append("\n");
         sb.append("}\n");
         Files.writeString(outDir.resolve("report.json"), sb.toString(), StandardCharsets.UTF_8);
@@ -446,6 +601,11 @@ public final class JavaPythonTranslator {
             case "java.lang.ClassCastException" -> "JClassCastException";
             case "java.lang.AssertionError" -> "JAssertionError";
             case "java.lang.OutOfMemoryError" -> "JOutOfMemoryError";
+            case "java.lang.ClassLoader" -> "JClassLoader";
+            case "java.io.InputStream" -> "JInputStream";
+            case "java.io.FilterInputStream" -> "JFilterInputStream";
+            case "java.io.OutputStream" -> "JOutputStream";
+            case "java.io.FilterOutputStream" -> "JFilterOutputStream";
             case "java.io.IOException" -> "JIOException";
             default -> {
                 String s = qn.replace('.', '_').replace('$', '_');
@@ -677,8 +837,11 @@ public final class JavaPythonTranslator {
         sb.append("    def _init_fields(self):\n");
         curStatic = false;
         curSelf = "self";
-        boolean hasSuper = decl.extending != null && decl.extending.type != null
+        boolean hasUserSuper = decl.extending != null && decl.extending.type != null
             && userClasses.contains((ClassSymbol) types.erasure(decl.extending.type).tsym);
+        boolean hasRuntimeSuper = decl.extending != null && decl.extending.type != null
+            && RUNTIME_SUPERCLASSES.contains(types.erasure(decl.extending.type).tsym.flatName().toString());
+        boolean hasSuper = hasUserSuper || hasRuntimeSuper;
         boolean isStdExcSuper = decl.extending != null && decl.extending.type != null
             && STD_EXCEPTIONS.contains(types.erasure(decl.extending.type).tsym.flatName().toString());
         if (hasSuper) {
@@ -782,8 +945,7 @@ public final class JavaPythonTranslator {
         List<String> ps = new ArrayList<>();
         ps.add("self");
         for (JCVariableDecl p : m.params) {
-            String pn = safeId(p.name.toString());
-            localNames.put(p.sym, pn);
+            String pn = allocLocal(p.sym);
             ps.add(pn);
         }
         sb.append("    def ").append(cn).append("(").append(String.join(", ", ps)).append("):\n");
@@ -837,8 +999,7 @@ public final class JavaPythonTranslator {
         if (!isStatic) ps.add("self");
         int pi = 0;
         for (JCVariableDecl p : m.params) {
-            String pn = safeId(p.name.toString());
-            localNames.put(p.sym, pn);
+            String pn = allocLocal(p.sym);
             boolean isVarArg = (m.sym.flags() & Flags.VARARGS) != 0 && pi == m.params.size() - 1;
             ps.add(isVarArg ? "*" + pn : (isIntegral(p.type) ? pn + ": int" : pn));
             pi++;
@@ -850,7 +1011,7 @@ public final class JavaPythonTranslator {
         }
         // Convert varargs tuple to JArray
         if ((m.sym.flags() & Flags.VARARGS) != 0 && !m.params.isEmpty()) {
-            String last = safeId(m.params.get(m.params.size() - 1).name.toString());
+            String last = localNames.get(m.params.get(m.params.size() - 1).sym);
             sb.append("        if len(").append(last).append(") == 1 and isinstance(").append(last).append("[0], JArray):\n");
             sb.append("            ").append(last).append(" = ").append(last).append("[0]\n");
             sb.append("        else:\n");
@@ -1421,6 +1582,12 @@ public final class JavaPythonTranslator {
 
     String emitFieldAccess(JCFieldAccess fa) {
         String n = fa.name.toString();
+        if (n.equals("class") && fa.selected.type != null && fa.selected.type.tsym instanceof ClassSymbol cs) {
+            if (userClasses.contains(cs)) {
+                return "_JClass(" + clsName(cs) + ")";
+            }
+            return "_jclass(" + json(cs.flatname.toString()) + ")";
+        }
         if (fa.selected.type != null && fa.selected.type.getTag() == TypeTag.ARRAY && n.equals("length")) {
             return "len(" + emitExpr(fa.selected) + ")";
         }
@@ -1431,6 +1598,8 @@ public final class JavaPythonTranslator {
             if (userClasses.contains(vs.enclClass())) {
                 return clsName(vs.enclClass()) + "." + safeId(n);
             }
+            String adapted = matchAdapter(List.of(owner + "#" + n, owner + "." + n), List.of());
+            if (adapted != null) return adapted;
             traps.put(owner + "#" + n, "unmapped static field");
             return "_trap(" + json(owner + "#" + n) + ")";
         }
@@ -1609,7 +1778,26 @@ public final class JavaPythonTranslator {
         String mapped = mapJdkCall(ownerName, mn, ms, recv, args);
         if (mapped != null) return mapped;
 
+        List<String> ea = new ArrayList<>();
+        for (JCExpression a : args) ea.add(emitExpr(a));
         String trapKey = ownerName + "#" + mn + "(" + args.size() + ")";
+        List<String> adapterKeys = new ArrayList<>(List.of(
+            trapKey,
+            ownerName + "#" + mn,
+            ownerName + "." + mn,
+            mn
+        ));
+        if (!ms.isStatic() && recv != null) {
+            String r = emitExpr(recv);
+            List<String> recvArgs = new ArrayList<>(ea.size() + 1);
+            recvArgs.add(r);
+            recvArgs.addAll(ea);
+            String adaptedWithRecv = matchAdapter(List.of(trapKey, ownerName + "#" + mn, ownerName + "." + mn), recvArgs);
+            if (adaptedWithRecv != null) return adaptedWithRecv;
+        }
+        String adapted = matchAdapter(adapterKeys, ea);
+        if (adapted != null) return adapted;
+
         traps.put(trapKey, "unmapped JDK method");
         return "_trap(" + json(trapKey) + ")";
     }
@@ -1721,8 +1909,11 @@ public final class JavaPythonTranslator {
         if (owner.equals("java.lang.Comparable") && mn.equals("compareTo") && args.size() == 1 && r != null) {
             return "_jcmp(" + r + ", " + ea.get(0) + ")";
         }
-        if (owner.equals("java.lang.Class") && (mn.equals("getSimpleName") || mn.equals("getName")) && args.isEmpty() && r != null) {
+        if (owner.equals("java.lang.Class") && (mn.equals("getSimpleName") || mn.equals("getName") || mn.equals("getClassLoader")) && args.isEmpty() && r != null) {
             return r + "." + mn + "()";
+        }
+        if (owner.equals("java.lang.ClassLoader") && mn.equals("getResourceAsStream") && args.size() == 1 && r != null) {
+            return r + ".getResourceAsStream(" + ea.get(0) + ")";
         }
         // Integer / Long / Double / Float / Short / Byte / Boolean
         if (owner.equals("java.lang.Integer")) {
@@ -1847,12 +2038,26 @@ public final class JavaPythonTranslator {
         if (owner.equals("java.util.regex.Matcher") && Set.of("matches", "find", "group", "start", "end", "replaceAll", "replaceFirst").contains(mn)) {
             return r + "." + mn + "(" + String.join(", ", ea) + ")";
         }
-        // ByteArrayOutputStream / InputStream
-        if (owner.equals("java.io.ByteArrayOutputStream") && Set.of("write", "toByteArray", "toString", "size", "reset").contains(mn)) {
+        // ByteArrayOutputStream / InputStream / FilterInputStream / OutputStream / FilterOutputStream
+        if (owner.equals("java.io.ByteArrayOutputStream") && Set.of("write", "toByteArray", "toString", "size", "reset", "flush", "close").contains(mn)) {
             return r + "." + mn + "(" + String.join(", ", ea) + ")";
         }
-        if (owner.equals("java.io.ByteArrayInputStream") && Set.of("read", "available").contains(mn)) {
+        if (owner.equals("java.io.ByteArrayInputStream") && Set.of("read", "available", "skip", "mark", "reset", "markSupported", "close").contains(mn)) {
             return r + "." + mn + "(" + String.join(", ", ea) + ")";
+        }
+        if ((owner.equals("java.io.InputStream") || owner.equals("java.io.FilterInputStream"))
+                && Set.of("read", "readAllBytes", "readNBytes", "available", "skip", "mark", "reset", "markSupported", "close").contains(mn) && r != null) {
+            return r + "." + mn + "(" + String.join(", ", ea) + ")";
+        }
+        if ((owner.equals("java.io.OutputStream") || owner.equals("java.io.FilterOutputStream"))
+                && Set.of("write", "flush", "close").contains(mn) && r != null) {
+            return r + "." + mn + "(" + String.join(", ", ea) + ")";
+        }
+        if (owner.equals("java.io.Closeable") && mn.equals("close") && args.isEmpty() && r != null) {
+            return r + ".close()";
+        }
+        if (owner.equals("java.io.Flushable") && mn.equals("flush") && args.isEmpty() && r != null) {
+            return r + ".flush()";
         }
         // BigInteger
         if (owner.equals("java.math.BigInteger")) {
@@ -2050,6 +2255,10 @@ public final class JavaPythonTranslator {
             case "java.util.zip.Adler32" -> "JAdler32" + args;
             default -> {
                 if (STD_EXCEPTIONS.contains(qn)) yield clsName(cs) + args;
+                List<String> ctorArgs = new ArrayList<>();
+                for (JCExpression a : nc.args) ctorArgs.add(emitExpr(a));
+                String adapted = matchAdapter(List.of(qn + "#<init>(" + nc.args.size() + ")", qn + "#<init>", qn + ".<init>"), ctorArgs);
+                if (adapted != null) yield adapted;
                 traps.put(qn + "#<init>", "unmapped JDK constructor");
                 yield "_trap(" + json(qn + "#<init>") + ")";
             }

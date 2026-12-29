@@ -13,6 +13,7 @@ import shlex
 import shutil
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from pycparser import c_ast as c
 from pycparser.c_parser import Coord
@@ -426,8 +427,10 @@ class _CConverter:
             self.tag_decls_by_id[str(nid)] = node
         if nid and kind == "LabelDecl" and node.get("name"):
             self.labels_by_id[str(nid)] = str(node["name"])
-        if kind == "LabelStmt" and node.get("name") and node.get("declId"):
-            self.labels_by_id[str(node["declId"])] = str(node["name"])
+        if kind == "LabelStmt" and node.get("name"):
+            for key in ("declId", "labelDeclId"):
+                if node.get(key):
+                    self.labels_by_id[str(node[key])] = str(node["name"])
         if kind == "TypedefDecl" and node.get("name"):
             self.typedef_names.add(str(node["name"]))
         for ch in node.get("inner") or []:
@@ -726,8 +729,9 @@ class _CConverter:
             return c.Continue(coord)
         if kind == "GotoStmt":
             target = str(node.get("targetLabelDeclName") or "")
-            if not target and node.get("labelDeclId"):
-                target = self.labels_by_id.get(str(node["labelDeclId"]), "")
+            label_id = node.get("targetLabelDeclId") or node.get("labelDeclId")
+            if not target and label_id:
+                target = self.labels_by_id.get(str(label_id), "")
             return c.Goto(target, coord)
         if kind == "LabelStmt":
             return c.Label(str(node.get("name", "")), self._conv_stmt(inner[0]) if inner else c.EmptyStatement(coord), coord)
@@ -843,8 +847,20 @@ class _CConverter:
                 if isinstance(owned, dict) and owned.get("id") in self.tag_decls_by_id:
                     tag = self.tag_decls_by_id[str(owned["id"])]
                 elif pending_anon is not None:
-                    desugared = str((node.get("type") or {}).get("desugaredQualType") or "")
-                    if "(unnamed" in desugared or "(anonymous" in desugared or not desugared:
+                    tinfo = node.get("type") or {}
+                    qt = str(tinfo.get("qualType") or "")
+                    desugared = str(tinfo.get("desugaredQualType") or "")
+                    tname = str(node.get("name") or "")
+                    tag_used = str(pending_anon.get("tagUsed") or "struct")
+                    if (
+                        "(unnamed" in qt
+                        or "(anonymous" in qt
+                        or "(unnamed" in desugared
+                        or "(anonymous" in desugared
+                        or not desugared
+                        or desugared in (f"{tag_used} {tname}", tname)
+                        or qt in (f"{tag_used} {tname}", tname)
+                    ):
                         tag = pending_anon
                         pending_anon = None
                 if pending_anon is not None and tag is pending_anon:
@@ -924,23 +940,35 @@ def parse_c_with_clang(
             extra_inc_dirs.append(Path(tok[2:]))
         i += 1
     _validate_local_includes(src, [src.parent, *include_dirs, *extra_inc_dirs])
-    cmd = [
-        clang,
-        "-x", "c",
-        "-std=c11",
-        "-D_GNU_SOURCE",
-        "-D_USE_MATH_DEFINES",
-        "-fsigned-char",
-        "-fsyntax-only",
-        "-Xclang", "-ast-dump=json",
-    ]
-    for d in include_dirs:
-        cmd += ["-I", str(d)]
-    for df in defines:
-        cmd += [f"-D{df}"]
-    cmd += ef
-    cmd.append(str(src))
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False)
+    with TemporaryDirectory(prefix="umig-clang-inc-") as stub_dir:
+        # Provide a minimal C11 <ctype.h> so glibc's macro expansions (__ctype_b_loc) do not leak into the AST.
+        (Path(stub_dir) / "ctype.h").write_text(
+            "#ifndef _UMIG_CTYPE_H\n#define _UMIG_CTYPE_H\n"
+            "int isalnum(int);\nint isalpha(int);\nint isblank(int);\nint iscntrl(int);\n"
+            "int isdigit(int);\nint isgraph(int);\nint islower(int);\nint isprint(int);\n"
+            "int ispunct(int);\nint isspace(int);\nint isupper(int);\nint isxdigit(int);\n"
+            "int tolower(int);\nint toupper(int);\n"
+            "#endif\n",
+            encoding="utf-8",
+        )
+        cmd = [
+            clang,
+            "-x", "c",
+            "-std=c11",
+            "-D_GNU_SOURCE",
+            "-D_USE_MATH_DEFINES",
+            "-fsigned-char",
+            "-fsyntax-only",
+            "-isystem", stub_dir,
+            "-Xclang", "-ast-dump=json",
+        ]
+        for d in include_dirs:
+            cmd += ["-I", str(d)]
+        for df in defines:
+            cmd += [f"-D{df}"]
+        cmd += ef
+        cmd.append(str(src))
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False)
     if proc.returncode:
         raise ValueError(_format_clang_error(src, proc.stderr or proc.stdout))
     data = json.loads(proc.stdout)

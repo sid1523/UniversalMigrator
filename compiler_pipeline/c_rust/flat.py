@@ -1692,7 +1692,7 @@ def _declare(flat, unit, tree, bodies, public):
     return later
 
 
-def _emit(flat, trees, public, known=frozenset()):
+def _emit(flat, trees, public, known=frozenset(), capture=None):
     """Rust of the functions. ``known`` holds what a library already defines for its test driver."""
     bodies, later = [], []
     for unit, tree in trees:
@@ -1711,6 +1711,8 @@ def _emit(flat, trees, public, known=frozenset()):
         ret = thing.ty.ret
         info[node.decl.name] = {"return": ret.name if isinstance(ret, Rec) else ret.rust, "parameters": [p.rust for p in thing.ty.params],
                                 "public": visible and node.decl.name != "main", "test": not public}
+        if capture is not None:
+            capture.append((thing, unit, node, visible))
     text = "\n".join(parts)
     for unit, _ in trees:
         for name, thing in unit.names.items():
@@ -1718,6 +1720,98 @@ def _emit(flat, trees, public, known=frozenset()):
             if missing:
                 raise ValueError(f"{unit.path.name}: {name} is used but not defined in these files")
     return parts, info
+
+
+def _flat_const_params(node):
+    """Indices of pointer/array parameters whose immediate pointee is const-qualified."""
+    result = set()
+    params = node.decl.type.args.params if node.decl.type.args else []
+    for idx, p in enumerate(params):
+        if not isinstance(p, c.Decl):
+            continue
+        ty = p.type
+        if isinstance(ty, (c.PtrDecl, c.ArrayDecl)):
+            quals = getattr(ty.type, "quals", None) or ()
+            if "const" in quals:
+                result.add(idx)
+    return result
+
+
+def _flat_single_struct_params(captured):
+    """Return ``{fn_name: set[param_idx]}`` for ``Ptr(Rec)`` params never indexed or pointer-arithmetic'd."""
+    defs = {}
+    for thing, _, node, _ in captured:
+        params = [p for p in (node.decl.type.args.params if node.decl.type.args else []) if isinstance(p, c.Decl)]
+        names = [p.name for p in params]
+        defs[node.decl.name] = (thing, node, names)
+
+    non_single = {name: set() for name in defs}
+    call_edges = []  # (caller_name, caller_param_idx, callee_name, callee_param_idx)
+
+    for name, (thing, node, names) in defs.items():
+        ptr_rec = {
+            idx: pname
+            for idx, (pname, pty) in enumerate(zip(names, thing.ty.params))
+            if isinstance(pty, Ptr) and isinstance(pty.to, Rec)
+        }
+        if not ptr_rec:
+            continue
+        by_name = {pname: idx for idx, pname in ptr_rec.items()}
+        for sub in walk(node.body):
+            if isinstance(sub, c.ArrayRef) and isinstance(sub.name, c.ID) and sub.name.name in by_name:
+                non_single[name].add(by_name[sub.name.name])
+            elif isinstance(sub, c.BinaryOp) and sub.op in ("+", "-"):
+                for side in (sub.left, sub.right):
+                    if isinstance(side, c.ID) and side.name in by_name:
+                        non_single[name].add(by_name[side.name])
+            elif isinstance(sub, c.UnaryOp) and sub.op in ("++", "--", "p++", "p--", "&"):
+                if isinstance(sub.expr, c.ID) and sub.expr.name in by_name:
+                    non_single[name].add(by_name[sub.expr.name])
+            elif isinstance(sub, c.Assignment):
+                if isinstance(sub.lvalue, c.ID) and sub.lvalue.name in by_name:
+                    non_single[name].add(by_name[sub.lvalue.name])
+                if isinstance(sub.rvalue, c.ID) and sub.rvalue.name in by_name:
+                    non_single[name].add(by_name[sub.rvalue.name])
+            elif isinstance(sub, c.Return) and isinstance(sub.expr, c.ID) and sub.expr.name in by_name:
+                non_single[name].add(by_name[sub.expr.name])
+            elif isinstance(sub, c.FuncCall) and sub.args:
+                callee = sub.name.name if isinstance(sub.name, c.ID) else None
+                for aidx, arg in enumerate(sub.args.exprs):
+                    if isinstance(arg, c.ID) and arg.name in by_name:
+                        if callee in defs:
+                            call_edges.append((name, by_name[arg.name], callee, aidx))
+                        elif callee not in ("memcpy", "memmove", "memset", "memcmp"):
+                            non_single[name].add(by_name[arg.name])
+
+    changed = True
+    while changed:
+        changed = False
+        for caller, cidx, callee, kidx in call_edges:
+            if kidx in non_single[callee] and cidx not in non_single[caller]:
+                non_single[caller].add(cidx)
+                changed = True
+
+    return {
+        name: {
+            idx
+            for idx, pty in enumerate(thing.ty.params)
+            if isinstance(pty, Ptr) and isinstance(pty.to, Rec) and idx not in non_single[name]
+        }
+        for name, (thing, _, _) in defs.items()
+    }
+
+
+def _flat_rec_names(trees):
+    """Map ``id(Rec) -> name`` preferring struct tag name, then typedef name."""
+    names = {}
+    for unit, _ in trees:
+        for td_name, ty in unit.typedefs.items():
+            if isinstance(ty, Rec):
+                if ty.name:
+                    names.setdefault(id(ty), ty.name)
+                else:
+                    names.setdefault(id(ty), td_name)
+    return names
 
 
 def _image(name, data):
@@ -1745,7 +1839,7 @@ def _registered(flat, start=0):
     return "".join(f"    m.register(Box::new({rust} as {sig}));\n" for _, rust, sig in items)
 
 
-def translate_flat(files, drivers, read, hashes, cc_flags):
+def translate_flat(files, drivers, read, hashes, cc_flags, *, c_abi=False):
     long_size = 4 if os.name == "nt" else 8
     roots = sorted({path.parent for path in files})
     flat = Flat(long_size)
@@ -1754,7 +1848,8 @@ def translate_flat(files, drivers, read, hashes, cc_flags):
         return [(Unit(p), _parse(p, read, roots, cc_flags.get(p.resolve(), ()), long_size)) for p in paths]
 
     trees = load(files)
-    parts, functions = _emit(flat, trees, True)
+    captured = [] if c_abi else None
+    parts, functions = _emit(flat, trees, True, capture=captured)
     if not parts:
         raise ValueError("no C function definitions")
     header = "#![forbid(unsafe_code)]\n#![allow(unused, non_snake_case, non_camel_case_types, non_upper_case_globals, unreachable_code, arithmetic_overflow)]"
@@ -1792,9 +1887,30 @@ def translate_flat(files, drivers, read, hashes, cc_flags):
         begin_fn = f"fn with_tests() -> Mem {{\n    let mut m = start();\n    m.extend({first}, IMAGE, {len(test.image)});\n{_registered(test, known)}    m\n}}"
         result["tests/original.rs"] = "\n\n".join([header, "use migrated::*;\nuse migrated::c_rt;\nuse migrated::c_mem;", _image("IMAGE", test.image), begin_fn, *own, *test_parts, entry(info["main"], begin)]) + "\n"
         functions.update(info)
+    exported_structs = []
+    if c_abi:
+        if main:
+            raise ValueError("--c-abi is only supported for library crates")
+        singles_map = _flat_single_struct_params(captured)
+        public_entries = [
+            {
+                "name": node.decl.name,
+                "rust": thing.at,
+                "ret": thing.ty.ret,
+                "params": thing.ty.params,
+                "const_params": _flat_const_params(node),
+                "single_params": singles_map.get(node.decl.name, set()),
+                "variadic": thing.ty.variadic,
+            }
+            for thing, _, node, visible in captured
+            if visible and node.decl.name != "main"
+        ]
+        from .ffi import generate_flat_bridge
+        ffi_files, exported_structs = generate_flat_bridge(public_entries, _flat_rec_names(trees))
+        result.update(ffi_files)
     report = {
         "schema": "c-rust-v1", "kind": "binary" if main else "library", "memory": "flat", "long_bytes": long_size,
         "inputs": [{"file": path.name, "sha256": digest} for path, digest in hashes.items()],
-        "functions": functions, "tables": [], "globals": [], "structs": [], "enums": [], "c_abi": False, "frontend": "pycparser", "proof": False,
+        "functions": functions, "tables": [], "globals": [], "structs": exported_structs, "enums": [], "c_abi": bool(c_abi), "frontend": "pycparser", "proof": False,
     }
     return result, report

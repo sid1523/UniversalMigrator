@@ -318,6 +318,10 @@ def _parse_type_str(qual: str, at: str) -> Ty:
     if q in _BUILTIN_MAP:
         return Ty(_BUILTIN_MAP[q], (), const)
 
+    # Map libstdc++ internal iterator desugaring back to auto so lower.py deduces it.
+    if q.startswith("__gnu_cxx::__normal_iterator<"):
+        return Ty("auto", (), const)
+
     # Function-like std::function<R(A...)>
     fn_wrap = re.match(r"^std::function<(.+)>$", q)
     if fn_wrap:
@@ -369,13 +373,18 @@ def _extract_method_ret_and_params(qual: str, at: str) -> tuple[Ty, list[Ty]]:
     """Parse ``R (A1, A2) const`` into ``(ret_ty, [param_tys])``."""
     q = qual.strip()
     depth = 0
+    angle = 0
     open_idx = -1
     for i, ch in enumerate(q):
-        if ch == "(":
+        if ch == "<" and depth == 0:
+            angle += 1
+        elif ch == ">" and depth == 0 and angle > 0:
+            angle -= 1
+        elif ch == "(" and angle == 0:
             if depth == 0:
                 open_idx = i
             depth += 1
-        elif ch == ")":
+        elif ch == ")" and angle == 0:
             depth -= 1
             if depth == 0 and open_idx >= 0:
                 ret_s = q[:open_idx].strip()
@@ -525,12 +534,24 @@ class _Converter:
         kind = node.get("kind")
         if kind == "NamespaceDecl":
             name = node.get("name")
-            sub = ns + ([name] if name else [])
+            skip_inline = bool(node.get("isInline")) and name == "__cxx11"
+            sub = ns + ([name] if name and not skip_inline else [])
             for ch in node.get("inner") or []:
                 self._index_decl(ch, sub)
-        elif kind in ("CXXRecordDecl", "ClassTemplateDecl"):
+        elif kind == "LinkageSpecDecl":
             for ch in node.get("inner") or []:
                 self._index_decl(ch, ns)
+        elif kind in ("CXXRecordDecl", "ClassTemplateDecl"):
+            cls_name = node.get("name")
+            enum_ns = ns + ([cls_name] if cls_name else [])
+            for ch in node.get("inner") or []:
+                ck = ch.get("kind")
+                self._index_decl(ch, enum_ns if ck == "EnumDecl" else ns)
+        elif kind == "EnumDecl":
+            ename = node.get("name")
+            sub = ns + ([ename] if ename and node.get("scopedEnumTag") else [])
+            for ch in node.get("inner") or []:
+                self._index_decl(ch, sub)
 
     def convert_tu(self, ast_json: dict) -> list[N]:
         if ast_json.get("kind") != "TranslationUnitDecl":
@@ -1061,6 +1082,8 @@ class _Converter:
         if kind == "FloatingLiteral":
             qt = _qual_type(node)
             val = str(node.get("value", "0.0"))
+            if not val.lower().startswith("0x") and not any(ch in val for ch in ".eE"):
+                val += ".0"
             if qt == "float" and not val.endswith(("f", "F")):
                 val += "f"
             return N("num", at, text=val)
@@ -1095,6 +1118,14 @@ class _Converter:
         if kind == "ConditionalOperator":
             return N("cond", at, c=self.conv_expr(inner[0]), a=self.conv_expr(inner[1]), b=self.conv_expr(inner[2]))
         if kind == "CXXMemberCallExpr":
+            if (
+                inner
+                and inner[0].get("kind") == "MemberExpr"
+                and str(inner[0].get("name") or "") in ("operator bool", "operator _Bool")
+                and (inner[0].get("inner") or [])
+                and len(inner) == 1
+            ):
+                return self.conv_expr(inner[0]["inner"][0])
             callee = self.conv_expr(inner[0])
             args = [self.conv_expr(a) for a in inner[1:] if a.get("kind") != "CXXDefaultArgExpr"]
             return N("call", at, f=callee, args=args)
@@ -1123,6 +1154,12 @@ class _Converter:
             return N("cast", at, how=how_map[kind], type=ty, e=self.conv_expr(inner[0]))
         if kind == "CXXConstructExpr":
             ty = _parse_type_str(_qual_type(node), at)
+            if len(inner) == 1:
+                cur = inner[0]
+                while cur.get("kind") == "ImplicitCastExpr" and (cur.get("inner") or []):
+                    if cur.get("castKind") == "DerivedToBase":
+                        return self.conv_expr(cur)
+                    cur = cur["inner"][0]
             args = [self.conv_expr(a) for a in inner if a.get("kind") != "CXXDefaultArgExpr"]
             if len(args) == 1 and ty.name == args[0].kind:
                 return args[0]

@@ -23,6 +23,7 @@ from compiler_pipeline.routes.contract import (
     source_files,
 )
 from compiler_pipeline.routes.node_toolchain import find_node_and_typescript, node_worker_request
+from compiler_pipeline.routes.stdlib_bridge import AdapterRuleSet, AdapterValidationError
 from .cleanup import clean_python_layer2
 
 HERE = Path(__file__).resolve().parent
@@ -69,6 +70,36 @@ def _run_node_baseline(
     return subprocess.run([node, str(out_entry)], cwd=js_out, capture_output=True, timeout=timeout, check=False)
 
 
+def _resolve_adapter_set(adapters: AdapterRuleSet | str | Path | None) -> AdapterRuleSet | None:
+    if adapters is None:
+        return None
+    if isinstance(adapters, AdapterRuleSet):
+        return adapters
+    try:
+        return AdapterRuleSet.from_file(adapters)
+    except AdapterValidationError as exc:
+        raise RouteError(f"invalid adapter rules: {exc}") from exc
+
+
+def _serialize_adapter_rules(adapter_set: AdapterRuleSet | None, src_lang: str) -> list[dict[str, object]]:
+    if adapter_set is None:
+        return []
+    out: list[dict[str, object]] = []
+    for rule in adapter_set.rules_for_pair(src_lang, "python"):
+        if rule.review_required or not rule.target_template:
+            continue
+        out.append({
+            "rule_id": rule.rule_id,
+            "source_symbol": rule.source_symbol,
+            "op_id": rule.op_id,
+            "target_template": rule.target_template,
+            "parameters": list(rule.parameters),
+            "positional": bool(rule.positional),
+            "imports": list(rule.imports),
+        })
+    return out
+
+
 def migrate(
     sources,
     destination,
@@ -80,6 +111,7 @@ def migrate(
     use_daemon: bool = True,
     clean: bool = False,
     require_smt: bool = False,
+    adapters: AdapterRuleSet | str | Path | None = None,
 ) -> dict[str, object]:
     """Translate TypeScript/JavaScript sources to Python 3.12+ using ``ts.createProgram``."""
     if isinstance(sources, (str, Path)):
@@ -88,12 +120,14 @@ def migrate(
         raise RouteError("running Node and generated Python requires --trusted for trusted inputs")
 
     dest = new_destination(destination)
+    adapter_set = _resolve_adapter_set(adapters)
 
     src_files = source_files(sources, SUFFIXES, skip_dirs=("node_modules",))
     if not src_files:
         raise RouteError("no TypeScript/JavaScript source files found")
     entry_file = Path(entry).resolve() if entry else src_files[0]
     src_lang = "javascript" if entry_file.suffix.lower() in (".js", ".mjs", ".cjs") else "typescript"
+    adapter_rules = _serialize_adapter_rules(adapter_set, src_lang)
 
     node, ts_js = find_node_and_typescript()
     with TemporaryDirectory(prefix="umig-tsp-") as tmp:
@@ -108,6 +142,8 @@ def migrate(
             "entry": str(entry_file),
             "outDir": str(gen_dir),
         }
+        if adapter_rules:
+            cfg_data["adapterRules"] = adapter_rules
         if compare and use_daemon and is_ts_entry:
             cfg_data["emitBaselineDir"] = str(work / "node-out")
         cfg.write_text(json.dumps(cfg_data), encoding="utf-8")
@@ -181,6 +217,13 @@ def migrate(
             comparison = {"runs": 1, "matched": 1, "cases": [cmp_res]}
             status = "tested-only"
 
+        extra: dict[str, object] = {}
+        if adapter_set is not None:
+            extra["adapters"] = adapter_set.metadata(src_lang, "python")
+            extra["adapters_applied"] = list(raw.get("adapters_applied", []))
+        elif raw.get("adapters_applied"):
+            extra["adapters_applied"] = list(raw.get("adapters_applied", []))
+
         report = build_report(
             SCHEMA,
             status=status,
@@ -192,6 +235,7 @@ def migrate(
             errors=raw.get("errors", []),
             counts=raw.get("counts", {}),
             comparison=comparison,
+            extra=extra or None,
         )
         publish_outputs(dest, outputs, report)
         return report
