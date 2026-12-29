@@ -109,3 +109,13 @@ def test_ts_python_cold_warm_byte_identical(tmp_path: Path, monkeypatch) -> None
     assert r1 == r2
     assert (out1 / "migrated.py").read_bytes() == (out2 / "migrated.py").read_bytes()
     assert (out1 / "js_rt.py").read_bytes() == (out2 / "js_rt.py").read_bytes()
+
+
+def test_key_changes_with_the_engine(monkeypatch):
+    """Output of an older translator must not be served after an upgrade."""
+    from universal_migrator import cache
+
+    monkeypatch.setattr(cache, "engine_fingerprint", lambda: "one")
+    before = DiskIncrementalCache.key_for("r", "t", {}, {"x": "abc"})
+    monkeypatch.setattr(cache, "engine_fingerprint", lambda: "two")
+    assert DiskIncrementalCache.key_for("r", "t", {}, {"x": "abc"}) != before

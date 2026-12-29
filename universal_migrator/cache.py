@@ -7,6 +7,7 @@ emissions while remaining strictly in-process, thread-safe, collision-resistant
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import json
 import os
@@ -18,6 +19,25 @@ from pathlib import Path
 from typing import Any, Callable, TypeVar
 
 T = TypeVar("T")
+
+_ENGINE_SUFFIXES = frozenset({".py", ".java", ".cs", ".cjs", ".mjs", ".js", ".ts", ".rs", ".h", ".hpp", ".txt", ".json", ".toml", ".lock"})
+_ENGINE_SKIP = frozenset({"__pycache__", "node_modules", "target", "build", "bin", "obj"})
+
+
+@functools.lru_cache(maxsize=1)
+def engine_fingerprint() -> str:
+    """Hash the text of the engine itself, so that output of another version is never reused."""
+    root = Path(__file__).resolve().parent.parent
+    digest = hashlib.blake2b(digest_size=16)
+    for package in ("compiler_pipeline", "universal_migrator", "adapters"):
+        for folder, folders, names in os.walk(root / package):
+            folders[:] = sorted(name for name in folders if name not in _ENGINE_SKIP)
+            for name in sorted(names):
+                path = Path(folder) / name
+                if path.suffix in _ENGINE_SUFFIXES:
+                    digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+                    digest.update(hashlib.blake2b(path.read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def content_digest(data: str | bytes, *context: str) -> bytes:
@@ -139,6 +159,8 @@ class DiskIncrementalCache:
         payload = json.dumps(
             {
                 "v": 1,
+                "engine": engine_fingerprint(),
+                "jdk": os.environ.get("JAVA_HOME", ""),
                 "route": route,
                 "tool": tool_fingerprint,
                 "options": options,
