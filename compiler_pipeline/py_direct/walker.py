@@ -254,6 +254,12 @@ class Walker(Builder):
             self.assigned.add(target.id)
             return [out]
         if isinstance(target, ast.Attribute):
+            # Python evaluates RHS before target object expression.
+            lets: list[S] = []
+            if not isinstance(target.value, ast.Name) and not _simple(value):
+                name = self.temp()
+                lets.append(S("let", [value], (name, value.t)))
+                value = self.local(name, value.t)
             place = self.place(target)
             text = ast.unparse(target)
             self.facts = {f for f in self.facts if not f.endswith("." + target.attr) and f".{target.attr}." not in f}
@@ -261,10 +267,16 @@ class Walker(Builder):
                 self.facts.add(text)
             if isinstance(target.value, ast.Name):
                 self.assigned.add(text)
-            return [S("assign", [place, self.to(value, place.t, st)])]
+            return [*lets, S("assign", [place, self.to(value, place.t, st)])]
         if isinstance(target, ast.Subscript):
+            # Python evaluates RHS before target container and subscript expressions.
+            lets = []
+            if not _simple(value) and not (isinstance(target.value, ast.Name) and isinstance(target.slice, ast.Constant)):
+                name = self.temp()
+                lets.append(S("let", [value], (name, value.t)))
+                value = self.local(name, value.t)
             box = self.expr(target.value)
-            return [S("expr", [self.set_item(box, target.slice, value, st)])]
+            return [*lets, S("expr", [self.set_item(box, target.slice, value, st)])]
         if isinstance(target, (ast.Tuple, ast.List)):
             return self.unpack(target, value, st)
         raise Unsupported(target, "this assignment is not supported")

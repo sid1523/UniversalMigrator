@@ -230,6 +230,45 @@ print(a, b)
             js = subprocess.run([NODE, str(js_path)], input="hello\nworld\n", capture_output=True, text=True, encoding="utf-8", timeout=15, check=False)
         self.assertEqual((js.returncode, js.stdout, js.stderr), (py.returncode, py.stdout, py.stderr))
 
+    def test_subscript_and_attr_assignment_eval_rhs_first(self) -> None:
+        self.assertMatchesCPython(
+            """
+def trace(label: str, val: int) -> int:
+    print(label)
+    return val
+
+def trace_s(label: str) -> str:
+    print(label)
+    return label
+
+table: dict[str, int] = {}
+table[trace_s("lhs")] = trace("rhs", 42)
+print(table["lhs"])
+
+class Box:
+    def __init__(self) -> None:
+        self.x = 0
+
+def get_box(b: Box) -> Box:
+    print("attr_lhs")
+    return b
+
+box = Box()
+get_box(box).x = trace("attr_rhs", 7)
+print(box.x)
+
+idx = 0
+arr = [0, 0]
+def bump_and_val() -> int:
+    global idx
+    idx = 1
+    return 99
+
+arr[idx] = bump_and_val()
+print(arr)
+"""
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
