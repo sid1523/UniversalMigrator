@@ -22,7 +22,7 @@ def main(argv: list[str] | None = None) -> int:
         "--frontend",
         choices=("auto", "clang", "builtin"),
         default="auto",
-        help="C++ frontend parser: auto prefers Clang JSON AST when clang++ is on PATH (default: auto)",
+        help="C++ frontend parser: auto tries the builtin parser, then Clang when clang++ is on PATH (default: auto)",
     )
     parser.add_argument(
         "--compile-commands",

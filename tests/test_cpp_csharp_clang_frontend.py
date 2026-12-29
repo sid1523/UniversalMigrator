@@ -18,6 +18,7 @@ from compiler_pipeline.cpp_csharp import (
     to_csharp,
 )
 from compiler_pipeline.cpp_csharp.clang_frontend import (
+    BUILTIN_FRONTEND_LABEL,
     CLANG_FRONTEND_LABEL,
     clang_json_to_ast,
     load_compile_commands,
@@ -114,7 +115,7 @@ class CppClangFrontendTests(unittest.TestCase):
 
     def test_frontend_resolution_and_no_silent_fallback_on_refusal(self):
         with patch("compiler_pipeline.cpp_csharp.find_clangxx", return_value="/usr/bin/clang++"):
-            self.assertEqual(resolve_frontend("auto"), "clang")
+            self.assertEqual(resolve_frontend("auto"), "builtin")
             self.assertEqual(resolve_frontend("builtin"), "builtin")
         with patch("compiler_pipeline.cpp_csharp.find_clangxx", return_value=None):
             self.assertEqual(resolve_frontend("auto"), "builtin")
@@ -122,7 +123,7 @@ class CppClangFrontendTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve_frontend("bogus")
 
-        # Under --frontend auto when clang++ is available, a semantic refusal MUST propagate!
+        # A frontend that was asked for by name is the only one tried: its refusal MUST propagate!
         with TemporaryDirectory() as tmp:
             src = Path(tmp) / "refuse.cpp"
             src.write_text("int main() { return 0; }\n", encoding="utf-8")
@@ -134,7 +135,12 @@ class CppClangFrontendTests(unittest.TestCase):
                 ),
             ):
                 with self.assertRaisesRegex(Unsupported, "reinterpret_cast is not supported"):
-                    to_csharp([src], "csharp", False, [], frontend="auto")
+                    to_csharp([src], "csharp", False, [], frontend="clang")
+                # auto needs clang only for what the builtin parser refuses, whose reason it then gives
+                self.assertIn("Main", to_csharp([src], "csharp", False, [], frontend="auto"))
+                with patch("compiler_pipeline.cpp_csharp.parse", side_effect=Unsupported("refuse.cpp:1:1: builtin says no")):
+                    with self.assertRaisesRegex(Unsupported, "builtin says no"):
+                        to_csharp([src], "csharp", False, [], frontend="auto")
 
         # Under --frontend clang without clang++ installed, fail loudly.
         with TemporaryDirectory() as tmp:
@@ -690,7 +696,10 @@ int main() {
                 self.assertEqual(rep["frontend"], CLANG_FRONTEND_LABEL)
                 self.assertEqual(cli_main([str(src), "--out", str(root / "out2"), "--frontend", "auto", "--no-build"]), 0)
                 rep2 = json.loads((root / "out2" / "report.json").read_text(encoding="utf-8"))
-                self.assertEqual(rep2["frontend"], CLANG_FRONTEND_LABEL)
+                self.assertEqual(rep2["frontend"], BUILTIN_FRONTEND_LABEL)
+                with patch("compiler_pipeline.cpp_csharp.parse", side_effect=Unsupported("no")):
+                    rep3 = migrate([src], root / "out3", build=False)
+                self.assertEqual(rep3["frontend"], CLANG_FRONTEND_LABEL)
 
     @unittest.skipUnless(shutil.which("clang++") and CAN_RUN_BOTH, "requires clang++, g++, and Roslyn csc")
     def test_live_clangxx_complex_cpp17_matches_gxx(self):

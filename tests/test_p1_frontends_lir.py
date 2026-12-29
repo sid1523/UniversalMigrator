@@ -9,9 +9,17 @@ import subprocess
 import tempfile
 import unittest
 
-from compiler_pipeline.native import flow_engine
+from test_migrator import csharp_sdk_available
+
 import compiler_pipeline.native.semantic_core as core
-from compiler_pipeline import csharp_scalar_frontend, java_scalar_frontend, lir, mir, pipeline
+from compiler_pipeline import (
+    csharp_scalar_frontend,
+    java_scalar_frontend,
+    lir,
+    mir,
+    pipeline,
+)
+from compiler_pipeline.native import flow_engine
 
 
 def _make_sample_flow_program():
@@ -173,7 +181,7 @@ class StrictCSharpLIRFrontendTests(unittest.TestCase):
             exec(compile(code, "<csharp-synth>", "exec"), {"__name__": "__main__"})
         self.assertEqual(buf.getvalue().strip(), "42")
 
-    @unittest.skipUnless(shutil.which("dotnet"), "requires .NET SDK")
+    @unittest.skipUnless(csharp_sdk_available(), ".NET 10 SDK unavailable")
     def test_live_roslyn_lower_to_lir_and_translate(self):
         lir_mod = csharp_scalar_frontend.lower_to_lir(self.SAMPLE_CS)
         lir.validate_lir_module(lir_mod)

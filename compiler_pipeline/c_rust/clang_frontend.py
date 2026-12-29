@@ -18,6 +18,8 @@ from tempfile import TemporaryDirectory
 from pycparser import c_ast as c
 from pycparser.c_parser import Coord
 
+from compiler_pipeline.routes.conformance import clang_target
+
 _TYPE_TOKEN_RE = re.compile(r"\s+|\*|const\b|volatile\b|restrict\b|_Atomic\b|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_]*")
 _LOCAL_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.MULTILINE)
 _SYSTEM_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*<([^>]+)>', re.MULTILINE)
@@ -968,6 +970,7 @@ def parse_c_with_clang(
         )
         cmd = [
             clang,
+            *clang_target("gcc"),
             "-x", "c",
             "-std=c11",
             "-D_GNU_SOURCE",

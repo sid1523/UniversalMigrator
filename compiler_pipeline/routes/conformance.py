@@ -1,12 +1,14 @@
 """Zero-waste loaders for existing differential probes and cross-language library mappings."""
 from __future__ import annotations
 
-from collections import Counter
 import importlib
 import json
 import os
 import re
 import shutil
+import subprocess
+from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Mapping
@@ -14,7 +16,7 @@ from typing import Mapping
 from repository_engine.trusted_tools import run
 from universal_migrator.languages import SOURCE_SUFFIXES
 
-from .contract import RouteError, TRAP_EXIT_CODE, sha256_file
+from .contract import TRAP_EXIT_CODE, RouteError, sha256_file
 from .stdlib_bridge import (
     AdapterRuleSet,
     lookup_stdlib_op,
@@ -182,9 +184,30 @@ def compare_runs(runs, original, translated, *, label: str) -> dict[str, object]
     return {"runs": len(cases), "matched": matched, "cases": cases}
 
 
+@lru_cache(maxsize=64)
+def _find_tool_cached(names: tuple[str, ...], path_env: str) -> str | None:
+    del path_env
+    return next(filter(None, map(shutil.which, names)), None)
+
+
 def find_tool(*names: str) -> str | None:
     """The first of ``names`` that is on PATH."""
-    return next(filter(None, map(shutil.which, names)), None)
+    return _find_tool_cached(tuple(names), os.environ.get("PATH", ""))
+
+
+@lru_cache(maxsize=8)
+def _gnu_target(gcc: str) -> tuple[str, ...]:
+    machine = subprocess.run([gcc, "-dumpmachine"], capture_output=True, text=True, timeout=20, check=False).stdout.strip()
+    return (f"--target={machine.split('-')[0]}-w64-windows-gnu",) if "mingw" in machine else ()
+
+
+def clang_target(*compilers: str) -> tuple[str, ...]:
+    """What makes clang read the headers of the first of ``compilers`` found, which builds and runs the program.
+
+    On Windows clang otherwise takes Microsoft's library, whose names and declarations are not those the program meets.
+    """
+    gcc = find_tool(*compilers) if os.name == "nt" else None
+    return _gnu_target(gcc) if gcc else ()
 
 
 def utf8_env() -> dict[str, str]:

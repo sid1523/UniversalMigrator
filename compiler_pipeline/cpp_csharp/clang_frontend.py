@@ -7,19 +7,20 @@ and typed expressions) directly into ``cpp_csharp.parser``'s ``N`` / ``Ty`` node
 the existing typed lowering (``lower.py``, ``expressions.py``, ``library.py``) runs
 without the hand-rolled parser.
 
-Semantic refusals (``Unsupported``) always propagate loudly — callers under
-``--frontend auto`` must only fall back to the builtin parser when ``clang++`` is
-absent from ``PATH``.
+Semantic refusals (``Unsupported``) always propagate. Under ``--frontend auto`` this
+parser gets the programs that the builtin one refuses.
 """
 from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import shutil
 import subprocess
+from pathlib import Path
+
+from compiler_pipeline.routes.conformance import clang_target
 
 from .parser import N, Ty, reject
 
@@ -1326,6 +1327,7 @@ def parse_cpp_with_clang(
         src = Path(raw_path).resolve()
         cmd = [
             clangxx,
+            *clang_target("g++"),
             "-std=c++17",
             "-fsyntax-only",
             "-Xclang", "-ast-dump=json",

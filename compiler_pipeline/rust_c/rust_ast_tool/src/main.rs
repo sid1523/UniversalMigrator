@@ -12,6 +12,7 @@ use quote::ToTokens;
 use std::env;
 use std::fs;
 use std::process;
+use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Expr, ExprMacro, File, Item, ItemMacro, Type};
 
@@ -34,54 +35,54 @@ fn json_escape(s: &str) -> String {
 }
 
 struct SafetyChecker {
-    errors: Vec<String>,
+    errors: Vec<(String, usize)>,
 }
 
 impl<'ast> Visit<'ast> for SafetyChecker {
     fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
         if i.sig.unsafety.is_some() {
-            self.errors.push(format!("unsupported Rust construct: unsafe fn {}", i.sig.ident));
+            self.errors.push((format!("unsupported Rust construct: unsafe fn {}", i.sig.ident), i.sig.unsafety.span().start().line));
         }
         if i.sig.asyncness.is_some() {
-            self.errors.push(format!("unsupported Rust construct: async fn {}", i.sig.ident));
+            self.errors.push((format!("unsupported Rust construct: async fn {}", i.sig.ident), i.sig.asyncness.span().start().line));
         }
         if i.sig.abi.is_some() {
-            self.errors.push(format!("unsupported Rust construct: extern fn {}", i.sig.ident));
+            self.errors.push((format!("unsupported Rust construct: extern fn {}", i.sig.ident), i.sig.abi.span().start().line));
         }
         visit::visit_item_fn(self, i);
     }
 
-    fn visit_item_foreign_mod(&mut self, _: &'ast syn::ItemForeignMod) {
-        self.errors.push("unsupported Rust construct: extern block".to_string());
+    fn visit_item_foreign_mod(&mut self, i: &'ast syn::ItemForeignMod) {
+        self.errors.push(("unsupported Rust construct: extern block".to_string(), i.span().start().line));
     }
 
     fn visit_item_macro(&mut self, i: &'ast ItemMacro) {
         if i.mac.path.is_ident("macro_rules") {
-            self.errors.push("unsupported Rust construct: macro_rules!".to_string());
+            self.errors.push(("unsupported Rust construct: macro_rules!".to_string(), i.span().start().line));
         }
         visit::visit_item_macro(self, i);
     }
 
-    fn visit_expr_unsafe(&mut self, _: &'ast syn::ExprUnsafe) {
-        self.errors.push("unsupported Rust construct: unsafe block".to_string());
+    fn visit_expr_unsafe(&mut self, e: &'ast syn::ExprUnsafe) {
+        self.errors.push(("unsupported Rust construct: unsafe block".to_string(), e.span().start().line));
     }
 
-    fn visit_expr_async(&mut self, _: &'ast syn::ExprAsync) {
-        self.errors.push("unsupported Rust construct: async block".to_string());
+    fn visit_expr_async(&mut self, e: &'ast syn::ExprAsync) {
+        self.errors.push(("unsupported Rust construct: async block".to_string(), e.span().start().line));
     }
 
-    fn visit_expr_await(&mut self, _: &'ast syn::ExprAwait) {
-        self.errors.push("unsupported Rust construct: await expression".to_string());
+    fn visit_expr_await(&mut self, e: &'ast syn::ExprAwait) {
+        self.errors.push(("unsupported Rust construct: await expression".to_string(), e.await_token.span().start().line));
     }
 
-    fn visit_type_trait_object(&mut self, _: &'ast syn::TypeTraitObject) {
-        self.errors.push("unsupported Rust construct: dyn Trait".to_string());
+    fn visit_type_trait_object(&mut self, t: &'ast syn::TypeTraitObject) {
+        self.errors.push(("unsupported Rust construct: dyn Trait".to_string(), t.span().start().line));
     }
 
     fn visit_expr_macro(&mut self, m: &'ast ExprMacro) {
         let name = m.mac.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
         if name == "asm" || name == "global_asm" {
-            self.errors.push("unsupported Rust construct: asm!".to_string());
+            self.errors.push(("unsupported Rust construct: asm!".to_string(), m.span().start().line));
         }
         visit::visit_expr_macro(self, m);
     }
@@ -210,8 +211,9 @@ fn main() {
         Ok(f) => f,
         Err(e) => {
             println!(
-                "{{\"ok\":false,\"error\":{}}}",
-                json_escape(&format!("syn parse error: {e}"))
+                "{{\"ok\":false,\"error\":{},\"line\":{}}}",
+                json_escape(&format!("syn parse error: {e}")),
+                e.span().start().line
             );
             return;
         }
@@ -221,8 +223,9 @@ fn main() {
     checker.visit_file(&file);
     if !checker.errors.is_empty() {
         println!(
-            "{{\"ok\":false,\"error\":{}}}",
-            json_escape(&checker.errors[0])
+            "{{\"ok\":false,\"error\":{},\"line\":{}}}",
+            json_escape(&checker.errors[0].0),
+            checker.errors[0].1
         );
         return;
     }

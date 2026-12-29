@@ -273,7 +273,21 @@ def test_a_variable_set_on_one_path_is_rejected_only_when_read():
 def test_python_float_under_an_int_annotation_is_refused(source, tmp_path):
     (tmp_path / "p.py").write_text(source, encoding="utf-8")
     with pytest.raises(RouteError, match="a float"):
-        py_target.migrate([tmp_path / "p.py"], tmp_path / "out", target="cpp", build=False)
+        py_target.migrate([tmp_path / "p.py"], tmp_path / "out", target="c", build=False)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js required")
+@pytest.mark.parametrize(("source", "expected"), [
+    ("def f(a: int) -> int:\n    return a + 1\nprint(f(5.5))\n", "6.5\n"),
+    ("def f(a: int) -> int:\n    return 1.5\nprint(f(5))\n", "1.5\n"),
+    ("x: int = 5.5\nprint(x)\n", "5.5\n"),
+    ("t = divmod(5.5, 2.0)\nprint(t[1])\n", "1.5\n"),
+])
+def test_the_direct_compiler_keeps_a_float_under_an_int_annotation(source, expected, tmp_path):
+    (tmp_path / "p.py").write_text(source, encoding="utf-8")
+    py_target.migrate([tmp_path / "p.py"], tmp_path / "out", target="javascript", build=False)
+    run = subprocess.run(["node", str(tmp_path / "out/migrated.mjs")], capture_output=True, text=True, check=True)
+    assert run.stdout == expected
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js required")

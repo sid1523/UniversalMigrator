@@ -9,10 +9,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from functools import lru_cache
+from pathlib import Path
 
 from compiler_pipeline.native_tools import msvc_rust_env
 
@@ -37,8 +38,13 @@ def _source_digest() -> str:
     return h.hexdigest()[:16]
 
 
-def ensure_tool_binary() -> Path | None:
-    """Return the cached ``umig-rust-ast-tool`` binary path, building offline if needed."""
+@lru_cache(maxsize=4)
+def _ensure_tool_binary_cached(
+    cache_env: str,
+    cargo_mtime_ns: int,
+    main_mtime_ns: int,
+) -> Path | None:
+    del cache_env, cargo_mtime_ns, main_mtime_ns
     exe_name = "umig-rust-ast-tool.exe" if os.name == "nt" else "umig-rust-ast-tool"
     digest = _source_digest()
     target_dir = _cache_dir() / digest
@@ -48,8 +54,9 @@ def ensure_tool_binary() -> Path | None:
     # Also check workspace-local prebuilt target dir (used in offline sandboxes).
     repo_root = Path(__file__).resolve().parents[2]
     local_bin = repo_root / "build" / "rust_ast_tool_test" / "release" / exe_name
-    if local_bin.is_file():
-        return local_bin
+    sources = [TOOL_DIR / "Cargo.toml", TOOL_DIR / "src" / "main.rs"]
+    if local_bin.is_file() and local_bin.stat().st_mtime >= max(p.stat().st_mtime for p in sources):
+        return local_bin   # but not one of older sources
     cargo = shutil.which("cargo")
     if cargo is None or not (TOOL_DIR / "Cargo.toml").is_file():
         return None
@@ -67,6 +74,29 @@ def ensure_tool_binary() -> Path | None:
     if proc.returncode != 0 or not bin_path.is_file():
         return None
     return bin_path
+
+
+def ensure_tool_binary() -> Path | None:
+    """Return the cached ``umig-rust-ast-tool`` binary path, building offline if needed."""
+    cargo_toml = TOOL_DIR / "Cargo.toml"
+    main_rs = TOOL_DIR / "src" / "main.rs"
+    if not cargo_toml.is_file() or not main_rs.is_file():
+        return None
+    res = _ensure_tool_binary_cached(
+        os.environ.get("UMIG_CACHE", ""),
+        cargo_toml.stat().st_mtime_ns,
+        main_rs.stat().st_mtime_ns,
+    )
+    if res is None:
+        _ensure_tool_binary_cached.cache_clear()   # a failed build may succeed the next time
+    elif not res.is_file():
+        _ensure_tool_binary_cached.cache_clear()
+        return _ensure_tool_binary_cached(
+            os.environ.get("UMIG_CACHE", ""),
+            cargo_toml.stat().st_mtime_ns,
+            main_rs.stat().st_mtime_ns,
+        )
+    return res
 
 
 def parse_rust_with_syn(source: str, filename: str = "<input>") -> tuple[CrateFile, dict[str, object]]:
@@ -93,7 +123,7 @@ def parse_rust_with_syn(source: str, filename: str = "<input>") -> tuple[CrateFi
     except ValueError as exc:
         raise RustParseError(f"invalid JSON from umig-rust-ast-tool: {exc}", filename, 1) from exc
     if not payload.get("ok"):
-        raise RustParseError(str(payload.get("error") or "syn frontend rejected input"), filename, 1)
+        raise RustParseError(str(payload.get("error") or "syn frontend rejected input"), filename, int(payload.get("line") or 1))
     expanded = str(payload.get("expanded") or source)
     # Note: quote renders token streams without preserving original line breaks; parse cleanly.
     crate = parse_rust(expanded, filename=filename)

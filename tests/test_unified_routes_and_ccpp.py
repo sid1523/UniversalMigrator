@@ -88,11 +88,7 @@ class RouteRegistryTierAndDocsTests(unittest.TestCase):
             "rust-java",
             "python-java",
             "py-c",
-            "py-cpp",
-            "py-rust",
             "py-csharp",
-            "py-javascript",
-            "py-typescript",
         }
         for route in COMPILER_ROUTES:
             expected_tier = "uir-engine" if route.name in uir_names else "direct-compiler"
