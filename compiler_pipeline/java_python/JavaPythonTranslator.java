@@ -64,6 +64,9 @@ public final class JavaPythonTranslator {
     final Map<ClassSymbol, Integer> anonCounters = new HashMap<>();
     final List<String> deferredClasses = new ArrayList<>();
     int tmpCounter = 0;
+    int loopDepth = 0;
+    Map<VarSymbol, String> capturedFields = new HashMap<>();
+    final ArrayDeque<ClassSymbol> anonymous = new ArrayDeque<>();
 
     JavaPythonTranslator(Context ctx) {
         types = Types.instance(ctx);
@@ -278,7 +281,7 @@ public final class JavaPythonTranslator {
         py.append("from java_rt import (\n");
         py.append("    _Break, _Continue, _trap, _i8, _i16, _i32, _i64, _u16, _f32, _f2i, _f2l,\n");
         py.append("    _idiv, _irem, _ldiv, _lrem, _ishl, _ishr, _iushr, _lshl, _lshr, _lushr,\n");
-        py.append("    _jdiv_f, _jrem_f, _chr, _jstr, _jeq, _jhash, _jcmp, _new_array,\n");
+        py.append("    _jdiv_f, _jrem_f, _chr, _jstr, _jeq, _jhash, _jcmp, _new_array, _sam, _invoke, _anon,\n");
         py.append("    _jstr_len, _jstr_char_at, _jstr_substring, _jstr_index_of, _jstr_last_index_of,\n");
         py.append("    _jstr_trim, _jstr_strip, _jstr_strip_leading, _jstr_strip_trailing, _jstr_is_blank,\n");
         py.append("    _jstr_code_point_count, _jcs_len, _jcs_char_at, _jstr_region_matches, _jstr_replace, _jstr_split, _jstr_cmp, _jstr_cmp_ic, _jstr_format,\n");
@@ -1047,7 +1050,8 @@ public final class JavaPythonTranslator {
 
     String emitLoop(Jumps j, String head, JCStatement body, String step, String ind) {
         loopSteps.put(j.target, step);
-        return catchBreak(j, ind, bi -> {
+        loopDepth++;
+        String loop = catchBreak(j, ind, bi -> {
             StringBuilder sb = new StringBuilder(bi).append(head);
             String in = bi + "    ";
             if (j.farContinue) {
@@ -1059,6 +1063,8 @@ public final class JavaPythonTranslator {
             }
             return sb.append(indent(step, in)).toString();
         });
+        loopDepth--;
+        return loop;
     }
 
     String emitStmtAsBlock(JCStatement st, String ind) {
@@ -1378,6 +1384,16 @@ public final class JavaPythonTranslator {
         return 0;
     }
 
+    /** The object an unqualified member of `owner` belongs to: this one, or one that an anonymous class was made in. */
+    String selfFor(ClassSymbol owner) {
+        String self = curSelf;
+        for (ClassSymbol c : anonymous) {
+            if (c.isSubClass(owner, types)) break;
+            self += "._outer";
+        }
+        return self;
+    }
+
     String emitIdent(JCIdent id) {
         String n = id.name.toString();
         if (n.equals("this")) return curSelf;
@@ -1395,8 +1411,9 @@ public final class JavaPythonTranslator {
                     return clsName(owner) + "." + safeId(n);
                 }
                 boolean inRec = (owner.flags() & Flags.RECORD) != 0;
-                return curSelf + "." + (inRec ? "_rec_" : "") + safeId(n);
+                return selfFor(owner) + "." + (inRec ? "_rec_" : "") + safeId(n);
             }
+            if (capturedFields.containsKey(vs) && !localNames.containsKey(vs)) return curSelf + "." + capturedFields.get(vs);
             return localNames.getOrDefault(vs, safeId(n));
         }
         return safeId(n);
@@ -1580,7 +1597,7 @@ public final class JavaPythonTranslator {
                 return clsName(owner) + "." + targetName + a;
             }
             if (recv == null) {
-                return curSelf + "." + targetName + a;
+                return selfFor(owner) + "." + targetName + a;
             }
             if (recv instanceof JCIdent id && id.name.toString().equals("super")) {
                 return "super()." + targetName + a;
@@ -1761,6 +1778,13 @@ public final class JavaPythonTranslator {
         }
         if (owner.equals("java.util.Objects") && Set.of("equals", "hashCode", "hash", "requireNonNull", "toString", "isNull", "nonNull").contains(mn)) {
             return "JObjects." + mn + "(" + String.join(", ", ea) + ")";
+        }
+        // The one abstract method of a library functional interface: the object may be a plain function.
+        if (r != null && (ms.flags() & Flags.ABSTRACT) != 0 && (owner.startsWith("java.util.function.")
+                || Set.of("java.lang.Runnable", "java.util.concurrent.Callable", "java.util.Comparator").contains(owner))) {
+            ea.add(0, r);
+            ea.add(1, json(mn));
+            return "_invoke(" + String.join(", ", ea) + ")";
         }
         // Comparator
         if (owner.equals("java.util.Comparator")) {
@@ -1952,18 +1976,45 @@ public final class JavaPythonTranslator {
             String baseName = userClasses.contains(base) ? clsName(base) : "JObject";
             StringBuilder sb = new StringBuilder("class ").append(name).append("(").append(baseName).append("):\n");
             boolean wrote = false;
+            if (!nc.args.isEmpty()) throw new Unsupported(nc, "anonymous class with constructor arguments");
+            // The new object keeps the locals it uses, and the object that made it.
+            Map<VarSymbol, String> fields = new HashMap<>(capturedFields);
+            StringBuilder made = new StringBuilder("_anon(").append(name).append("(), ").append(curStatic ? "None" : curSelf);
+            for (var c : capturedLocals(nc.def).entrySet()) {
+                made.append(", _cap_").append(c.getValue()).append("=").append(c.getValue());
+                fields.put(c.getKey(), "_cap_" + c.getValue());
+            }
+            for (var c : capturedFields.entrySet()) made.append(", ").append(c.getValue()).append("=").append(curSelf).append(".").append(c.getValue());
+            made.append(")");
+            Map<VarSymbol, String> prevFields = capturedFields, prevLocals = new HashMap<>(localNames);
+            String prevSelf = curSelf;
+            boolean prevStatic = curStatic;
+            Type prevRet = curRet;
+            int prevDepth = loopDepth;
+            capturedFields = fields;
+            loopDepth = 0;
             ClassSymbol prev = curClass;
             curClass = nc.def.sym != null ? nc.def.sym : curClass;
+            anonymous.push(curClass);
             for (JCTree def : nc.def.defs) {
+                if (!(def instanceof JCMethodDecl)) throw new Unsupported(def, "anonymous class member that is not a method");
                 if (def instanceof JCMethodDecl m && !m.sym.isConstructor()) {
                     sb.append(emitMethod(curClass, m));
                     wrote = true;
                 }
             }
+            anonymous.pop();
             curClass = prev;
+            capturedFields = prevFields;
+            localNames.clear();
+            localNames.putAll(prevLocals);
+            curSelf = prevSelf;
+            curStatic = prevStatic;
+            curRet = prevRet;
+            loopDepth = prevDepth;
             if (!wrote) sb.append("    pass\n");
             deferredClasses.add(sb.toString());
-            return name + "()";
+            return made.toString();
         }
         String qn = cs.flatname.toString();
         MethodSymbol ctor = nc.constructor instanceof MethodSymbol ms ? ms : null;
@@ -2022,13 +2073,46 @@ public final class JavaPythonTranslator {
         StringJoiner ps = new StringJoiner(", ");
         for (JCVariableDecl p : lam.params) ps.add(allocLocal(p.sym));
         if (lam.body instanceof JCExpression expr) {
-            return "(lambda " + ps + ": " + emitExpr(expr) + ")";
+            // Java copies a captured variable into the lambda; Python would read its latest value.
+            Collection<String> captured = loopDepth > 0 ? new TreeSet<>(capturedLocals(lam).values()) : Set.of();
+            if (!captured.isEmpty()) ps.add("*");
+            for (String c : captured) ps.add(c + "=" + c);
+            return asInterface(lam.type, "(lambda " + ps + ": " + emitExpr(expr) + ")");
         }
         // Statement block lambda -> emit helper def in deferredClasses? Use a closure via local exec helper or fail-closed.
         throw new Unsupported(lam, "block lambda not yet lowered in java-python");
     }
 
+    Map<VarSymbol, String> capturedLocals(JCTree body) {
+        Set<VarSymbol> own = new HashSet<>();
+        Map<VarSymbol, String> names = new LinkedHashMap<>();
+        new TreeScanner() {
+            @Override public void visitVarDef(JCVariableDecl v) {
+                own.add(v.sym);
+                super.visitVarDef(v);
+            }
+        }.scan(body);
+        new TreeScanner() {
+            @Override public void visitIdent(JCIdent id) {
+                if (id.sym instanceof VarSymbol v && !own.contains(v) && localNames.containsKey(v)) names.put(v, localNames.get(v));
+            }
+        }.scan(body);
+        return names;
+    }
+
+    /** Makes a function an object of the user's own functional interface, so its methods can be called on it. */
+    String asInterface(Type target, String fn) {
+        if (target == null || !(target.tsym instanceof ClassSymbol iface) || !userClasses.contains(iface)) return fn;
+        MethodSymbol m = (MethodSymbol) types.findDescriptorSymbol(iface);
+        String name = userClasses.contains(m.enclClass()) ? methodName(m) : m.name.toString();
+        return "_sam(" + clsName(iface) + ", " + json(name) + ", " + fn + ")";
+    }
+
     String emitMemberRef(JCMemberReference mr) {
+        return asInterface(mr.type, emitMemberFunction(mr));
+    }
+
+    String emitMemberFunction(JCMemberReference mr) {
         if (!(mr.sym instanceof MethodSymbol ms)) {
             throw new Unsupported(mr, "unresolved member reference");
         }

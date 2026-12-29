@@ -1,6 +1,7 @@
 """Live differential tests for compiler-backed `umig ts-python` (Node.js vs Python 3)."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -423,6 +424,78 @@ o2: for (const [a, c] of [[1, 2], [3, 4], [5, 6]]) { let w = 0; while (w < 3) { 
 console.log("u3", n);
 """
         self._diff({"jumps.ts": code}, entry="jumps.ts")
+
+    def test_functions_made_in_loops_keep_the_values_of_their_iteration(self):
+        code = """
+const fs: any[] = [];
+for (let i = 0; i < 3; i++) { fs.push(() => i); }
+for (const v of [7, 8]) { fs.push(() => v); }
+for (let i = 0; i < 2; i++) { const j = i * 10; fs.push(() => { const q = j + 1; return q; }); }
+let w = 0; while (w < 2) { const k = w; w++; fs.push(function () { return k; }); }
+console.log(fs.map((f) => f()).join(","));
+function mk() { const r: any[] = []; for (let i = 0; i < 2; i++) { r.push((x: number) => x + i); } return r.map((f) => f(10)); }
+console.log(mk().join(","));
+let z = 0; const setz = () => (z = 5); setz(); console.log(z);
+function outer() { let y = 1; const s = () => { y = y + 1; }; s(); s(); const t = () => (y = y * 10); t(); return y; }
+console.log(outer());
+for (let i = 0; i < 2; i++) { function nm() { return i; } fs.push(nm); }
+console.log(fs[fs.length - 2](), fs[fs.length - 1]());
+for (const k in { a: 1, b: 2 }) fs.push(() => k); console.log(fs[fs.length - 2]());
+var vf: any[] = []; for (var q = 0; q < 2; q++) vf.push(() => q); console.log(vf.map((f) => f()).join(","));
+"""
+        self._diff({"clos.ts": code}, entry="clos.ts")
+
+    def test_function_made_in_a_loop_over_a_changing_variable_is_refused(self):
+        code = """
+const fs: any[] = [];
+for (let i = 0; i < 2; i++) { let c = 0; fs.push(() => { c++; return c; }); }
+"""
+        with TemporaryDirectory(prefix="umig-ts-refuse-") as tmp:
+            src = Path(tmp) / "app.ts"
+            src.write_text(code, encoding="utf-8")
+            with self.assertRaisesRegex(RouteError, "function made in a loop: it keeps 'c'"):
+                migrate([src], Path(tmp) / "out", entry=src)
+
+    def test_functions_that_assign_outer_variables_and_object_methods(self):
+        code = """
+let count = 0;
+function inc() { count++; return count; }
+inc(); inc(); console.log(count);
+function counter() { let n = 0; return { up() { n += 1; return n; }, get: () => n }; }
+const c = counter(); c.up(); c.up(); console.log(c.get());
+class A { m() { count += 10; return count; } static s = 0; }
+console.log(new A().m());
+"""
+        self._diff({"cnt.ts": code}, entry="cnt.ts")
+
+    def test_large_numbers_assignments_and_rest_parameters(self):
+        code = """
+let a = 0, b = 1; for (let i = 0; i < 90; i++) { const t = a + b; a = b; b = t; } console.log(a, b);
+console.log(9007199254740991 + 1 + 1, 9223372036854775807, 1099511627776, 1e21, 0.1 + 0.2);
+let calls = 0; const arr = [1, 2, 3]; const idx = () => { calls++; return 1; };
+arr[idx()] += 5; arr[idx()]++; console.log(arr.join(","), calls);
+let e = 2; e **= 3; let f: any = 0; f ||= 7; let g: any = 1; g &&= 9; console.log(e, f, g);
+let x = 1, y = 2; [x, y] = [y, x]; console.log(x, y); [arr[0], arr[1]] = [arr[1], arr[0]]; console.log(arr.join(","));
+function outer() { return helper(3); function helper(n: number) { return n + base; } }
+const base = 10; console.log(outer());
+function shadow() { const v = 1; { const v = 2; const h = () => use(); function use() { return v; } console.log(h()); } return v; }
+console.log(shadow());
+let total = 0; for (let i = 0; i < 3; i++) { [1, 2].forEach((q) => { total += q * i; }); } console.log(total);
+const ms: any = {}; for (const n of ["p", "q"]) { ms[n] = (s: string, ...rest: number[]) => n + s + rest.length; } console.log(ms.p("1", 2, 3), ms.q("2"));
+for (let i = 0; i < 2; i++) { const sq = [1, 2].map((v) => v * i); console.log(sq.join("|")); }
+const o = { add(p: number, q: number) { return p + q; } }; console.log(o.add(1, 2));
+console.log(1e21,1.5e300,1e-7,1.5e-10,0.00001,0.000001234,-0.00002,123456789012345680000,1e-100);const h={items(){return 4;},get:(k:string)=>k+"!"};console.log(h.items(),h.get("a"));const mm=new Map([["a",1]]);console.log(mm.get("a"));const an:any=new Map([["b",2]]);console.log(an.get("b"));let big=2**53;big+=1;console.log(big, 5+3);
+"""
+        self._diff({"mix.ts": code}, entry="mix.ts")
+
+    def test_text_outside_the_console_code_page_is_printed(self):
+        with TemporaryDirectory(prefix="umig-ts-utf8-") as tmp:
+            src = Path(tmp) / "app.ts"
+            src.write_text('console.log("h\u00e9llo \U0001f600");', encoding="utf-8")
+            migrate([src], Path(tmp) / "out", entry=src)
+            env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+            done = subprocess.run([sys.executable, str(Path(tmp) / "out" / "migrated.py")], capture_output=True, env=env, timeout=60)
+            self.assertEqual((done.returncode, done.stdout.decode("utf-8").strip()), (0, "h\u00e9llo \U0001f600"), done.stderr)
 
 
 if __name__ == "__main__":

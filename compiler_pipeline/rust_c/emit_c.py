@@ -230,6 +230,8 @@ class CEmitter(Emitter):
         return lo if bound == "MIN" else hi
 
     def _str_lit_expr(self, text: str) -> str:
+        if "\0" in text:
+            return f"umig_str_from_len({_escape_str(text)}, {len(text.encode('utf-8'))})"
         return f"umig_str_new({_escape_str(text)})"
 
     def _pat_enum_unit(self, en: str, vn: str, is_c_enum: bool, scrut: str) -> str:
@@ -237,8 +239,8 @@ class CEmitter(Emitter):
             return f"({scrut} == {self._ident(en)}__{self._ident(vn)})"
         return f"({scrut}.tag == {self._ident(en)}Tag__{self._ident(vn)})"
 
-    def _pat_str_eq(self, scrut: str, escaped: str) -> str:
-        return f"umig_str_eq({scrut}, umig_str_new({escaped}))"
+    def _pat_str_eq(self, scrut: str, text: str) -> str:
+        return f"umig_str_eq({scrut}, {self._str_lit_expr(text)})"
 
     def _pat_opt_has(self, scrut: str) -> str:
         return f"{scrut}.is_some"
@@ -864,7 +866,7 @@ class CEmitter(Emitter):
             cv = d["value"]
             return f"((uint32_t){cv if isinstance(cv, int) else ord(cv)}u)"
         if k == "str":
-            return f"umig_str_new({_escape_str(d['value'])})"
+            return self._str_lit_expr(d["value"])
         if k == "bytes":
             tmp = self._fresh_tmp("_bytes")
             pre.append(f"UmigVecU8 {tmp} = UmigVecU8_new();")

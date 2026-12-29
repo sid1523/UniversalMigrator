@@ -272,7 +272,7 @@ function translateConfig(cfg, ts) {
 
   function pushScope(isFuncScope) {
     const used = isFuncScope || scopeStack.length === 0 ? new Set() : curFuncScope().used;
-    scopeStack.push({ bindings: new Map(), isFuncScope, used });
+    scopeStack.push({ bindings: new Map(), early: new Map(), isFuncScope, used });
   }
 
   function popScope() {
@@ -282,6 +282,11 @@ function translateConfig(cfg, ts) {
   function declareVar(rawName, isBlockScoped = true) {
     const target = isBlockScoped ? scopeStack[scopeStack.length - 1] : curFuncScope();
     if (!target) return safeId(rawName);
+    if (isBlockScoped && target.early.has(rawName)) {
+      const name = target.early.get(rawName);
+      target.early.delete(rawName);
+      return name;
+    }
     if (!isBlockScoped && target.bindings.has(rawName)) {
       return target.bindings.get(rawName);
     }
@@ -316,6 +321,14 @@ function translateConfig(cfg, ts) {
         }
       }
     }
+    // functions come first in Python, so the variables they use need their final names now
+    if (stmts.some((st) => ts.isFunctionDeclaration(st) && st.body)) for (const st of stmts) {
+      if (!ts.isVariableStatement(st) || !(st.declarationList.flags & ts.NodeFlags.BlockScoped)) continue;
+      for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name)) {
+        const name = declareVar(d.name.text, true);
+        scopeStack[scopeStack.length - 1].early.set(d.name.text, name);
+      }
+    }
   }
 
   function emitParamList(params, defaults) {
@@ -326,6 +339,7 @@ function translateConfig(cfg, ts) {
         const pn = declareVar(p.name.text, true);
         if (p.dotDotDotToken) {
           out.push("*" + pn);
+          defaults.push(`${pn} = JSArray(${pn})`);
         } else if (initExpr !== null) {
           out.push(`${pn}=${initExpr}`);
         } else {
@@ -479,9 +493,11 @@ function translateConfig(cfg, ts) {
       const nm = node.name ? (scopeStack[scopeStack.length - 1].bindings.get(node.name.text) || declareVar(node.name.text, false)) : "_default_fn";
       const isAsync = hasAsyncFlag(node);
       if (isAsync) usesAsync = true;
+      const outer = outerWrites(node);
+      const captures = iterationCaptures(node);
       pushScope(true);
       const prelude = [];
-      const params = emitParamList(node.parameters, prelude);
+      const params = withCaptures(emitParamList(node.parameters, prelude), captures);
       hoistFunctions(node.body.statements);
       const prevInFunc = inFunc;
       inFunc = true;
@@ -489,7 +505,7 @@ function translateConfig(cfg, ts) {
       inFunc = prevInFunc;
       popScope();
       let res = `${ind}${isAsync ? "async " : ""}def ${nm}(${params.join(", ")}):\n`;
-      if (prelude.length) res += prelude.map((l) => `${ind}    ${l}\n`).join("");
+      res += [...outer, ...prelude].map((l) => `${ind}    ${l}\n`).join("");
       res += body;
       return res;
     }
@@ -772,7 +788,188 @@ function translateConfig(cfg, ts) {
     return s;
   }
 
+  // ---- captured variables -----------------------------------------------------------------
+  function functionAround(node) {
+    let p = node.parent;
+    while (p && !ts.isFunctionLike(p) && !ts.isSourceFile(p)) p = p.parent;
+    return p;
+  }
+  const inside = (node, outer) => node.pos >= outer.pos && node.end <= outer.end && node.getSourceFile() === outer.getSourceFile();
+  function symbolOf(id) {
+    if (id.parent && ts.isShorthandPropertyAssignment(id.parent) && id.parent.name === id) return checker.getShorthandAssignmentValueSymbol(id.parent);
+    return checker.getSymbolAtLocation(id);
+  }
+  function eachIdentifier(node, visit) {
+    if (ts.isTypeNode(node)) return;
+    if (ts.isIdentifier(node)) visit(node);
+    ts.forEachChild(node, (c) => eachIdentifier(c, visit));
+  }
+  /** The identifiers that a statement or expression directly inside `node` assigns. */
+  function eachWrite(node, visit) {
+    const targets = (t) => {
+      if (ts.isIdentifier(t)) visit(t);
+      else if (ts.isParenthesizedExpression(t) || ts.isSpreadElement(t) || ts.isSpreadAssignment(t)) targets(t.expression);
+      else if (ts.isArrayLiteralExpression(t)) t.elements.forEach(targets);
+      else if (ts.isObjectLiteralExpression(t)) t.properties.forEach(targets);
+      else if (ts.isShorthandPropertyAssignment(t)) targets(t.name);
+      else if (ts.isPropertyAssignment(t)) targets(t.initializer);
+      else if (ts.isBinaryExpression(t)) targets(t.left);
+    };
+    const walk = (n) => {
+      if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) targets(n.left);
+      if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) targets(n.operand);
+      if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) targets(n.initializer);
+      ts.forEachChild(n, walk);
+    };
+    walk(node);
+  }
+  /** `global` and `nonlocal` lines for the outer variables that `fn` assigns. */
+  function outerWrites(fn) {
+    const globals = new Set(), nonlocals = new Set();
+    eachWrite(fn, (id) => {
+      const d = symbolOf(id)?.valueDeclaration;
+      if (!d || inside(d, fn)) return;
+      (ts.isSourceFile(functionAround(d)) ? globals : nonlocals).add(resolveVar(id.text));
+    });
+    const line = (word, names) => (names.size ? [`${word} ${[...names].sort().join(", ")}`] : []);
+    return [...line("global", globals), ...line("nonlocal", nonlocals)];
+  }
+  const ARRAY_CALLBACKS = new Set(["forEach", "map", "filter", "reduce", "reduceRight", "some", "every", "find", "findIndex", "findLast", "findLastIndex", "flatMap", "sort", "toSorted", "replace", "replaceAll"]);
+  /** Whether `fn` can still be called after the loop iteration that made it. */
+  function outlivesIteration(fn) {
+    let nested = false;
+    const look = (n) => { if (n !== fn && ts.isFunctionLike(n)) nested = true; else ts.forEachChild(n, look); };
+    look(fn);
+    if (nested || ts.isClassLike(fn)) return true;
+    let use = fn;
+    while (ts.isParenthesizedExpression(use.parent)) use = use.parent;
+    const at = use.parent;
+    if (ts.isCallExpression(at)) {
+      if (at.expression === use) return false;
+      if (!ts.isPropertyAccessExpression(at.expression) || !ARRAY_CALLBACKS.has(at.expression.name.text)) return true;
+      const t = checker.getTypeAtLocation(at.expression.expression);
+      return !(isStringType(at.expression.expression) || ["Array", "ReadonlyArray", "Map", "Set"].includes(t.symbol?.name));
+    }
+    const named = ts.isFunctionDeclaration(fn) ? fn.name : ts.isVariableDeclaration(at) && ts.isIdentifier(at.name) && at.initializer === use ? at.name : null;
+    if (!named) return true;
+    const sym = symbolOf(named), home = functionAround(fn);
+    let escapes = false;
+    eachIdentifier(home, (id) => {
+      if (id === named || id.text !== named.text || symbolOf(id) !== sym) return;
+      const called = ts.isCallExpression(id.parent) && id.parent.expression === id;
+      if (!called || (functionAround(id) !== home && !inside(id, fn))) escapes = true;
+    });
+    return escapes;
+  }
+  function loopOf(decl) {
+    for (let p = decl.parent; p && !ts.isFunctionLike(p) && !ts.isSourceFile(p); p = p.parent) if (isLoop(p)) return p;
+    return undefined;
+  }
+  /**
+   * JavaScript makes a new variable for each loop iteration and Python does not. Returns the names that
+   * a function made in a loop has to keep the current value of, and refuses the ones it cannot keep.
+   */
+  function iterationCaptures(fn) {
+    const home = functionAround(fn), found = new Map();
+    eachIdentifier(fn, (id) => {
+      const sym = symbolOf(id), d = sym?.valueDeclaration;
+      if (!d || found.has(sym) || inside(d, fn) || functionAround(d) !== home) return;
+      const blockScoped = ts.isClassDeclaration(d) || ts.isFunctionDeclaration(d) || Boolean(ts.getCombinedNodeFlags(d) & ts.NodeFlags.BlockScoped) || ts.isCatchClause(d.parent);
+      if (blockScoped && loopOf(d)) found.set(sym, { id, d });
+    });
+    if (!found.size || !outlivesIteration(fn)) return [];
+    const names = new Set();
+    for (const [sym, { id, d }] of found) {
+      const loop = loopOf(d);
+      let changes = false;
+      eachWrite(home, (w) => {
+        if (w.text === id.text && symbolOf(w) === sym && !(ts.isForStatement(loop) && loop.incrementor && inside(w, loop.incrementor))) changes = true;
+      });
+      const start = ts.isFunctionDeclaration(fn) ? fn.parent : fn;
+      const statement = ts.findAncestor(d, (n) => ts.isStatement(n));
+      const ready = d.end <= start.pos && (isLoop(statement) ? !loop.initializer || !inside(fn, loop.initializer) : !inside(fn, statement));
+      if (changes || !ready || ts.isClassLike(fn)) {
+        errors.push(`${loc(curSf, fn)}: unsupported function made in a loop: it keeps '${id.text}', which ${changes ? "changes" : "is not a plain earlier variable"}`);
+      } else names.add(resolveVar(id.text));
+    }
+    return [...names].sort();
+  }
+  function withCaptures(params, captures) {
+    if (!captures.length) return params;
+    const star = params.some((p) => p.startsWith("*")) ? [] : ["*"];
+    return [...params, ...star, ...captures.map((n) => `${n}=${n}`)];
+  }
+
+  function emitFunctionExpr(node) {
+    const isAsync = hasAsyncFlag(node);
+    if (isAsync) usesAsync = true;
+    const outer = outerWrites(node);
+    const captures = iterationCaptures(node);
+    pushScope(true);
+    const prelude = [];
+    const paramNames = withCaptures(emitParamList(node.parameters, prelude), captures).join(", ");
+    const block = ts.isBlock(node.body);
+    const stmts = block ? node.body.statements : [];
+    const plain = prelude.length === 0 && outer.length === 0 && !isAsync;
+    const single = !block ? node.body : stmts.length === 1 && ts.isReturnStatement(stmts[0]) ? stmts[0].expression : undefined;
+    let exprOut;
+    if (plain && block && stmts.length === 0) {
+      exprOut = `(lambda ${paramNames}: UNDEFINED)`;
+    } else if (single || (plain && stmts.length === 1 && ts.isReturnStatement(stmts[0]))) {
+      const prev = hoistedDefs;
+      hoistedDefs = [];
+      const retExpr = single ? emitExpr(single) : "UNDEFINED";
+      const mine = hoistedDefs;
+      hoistedDefs = prev;
+      if (plain && mine.length === 0) {
+        exprOut = `(lambda ${paramNames}: ${retExpr})`;
+      } else {
+        const fnName = `_fn_${++tmp}`;
+        hoistedDefs.push((targetInd) => {
+          const head = [...outer, ...prelude].map((l) => `${targetInd}    ${l}\n`).join("");
+          const nested = mine.map((fn) => fn(targetInd + "    ")).join("");
+          return `${targetInd}${isAsync ? "async " : ""}def ${fnName}(${paramNames}):\n${head}${nested}${targetInd}    return ${retExpr}\n`;
+        });
+        exprOut = fnName;
+      }
+    } else {
+      const fnName = `_fn_${++tmp}`;
+      hoistFunctions(stmts);
+      const prevInFunc = inFunc;
+      inFunc = true;
+      const bodyRel = emitStmtList(stmts, "    ");
+      inFunc = prevInFunc;
+      hoistedDefs.push((targetInd) => {
+        const preLines = [...outer, ...prelude].map((l) => `${targetInd}    ${l}\n`).join("");
+        const indentedBody = bodyRel.split("\n").map((l) => (l ? targetInd + l : "")).join("\n");
+        return `${targetInd}${isAsync ? "async " : ""}def ${fnName}(${paramNames}):\n${preLines}${indentedBody}`;
+      });
+      exprOut = fnName;
+    }
+    popScope();
+    return exprOut;
+  }
+  // a JavaScript object is a Python dict here, and these names already mean something on a dict
+  const DICT_METHODS = new Set(["clear", "copy", "fromkeys", "get", "items", "keys", "pop", "popitem", "setdefault", "update", "values"]);
+  function fromLibrary(id) {
+    const d = symbolOf(id)?.declarations?.[0];
+    return Boolean(d) && d.getSourceFile().isDeclarationFile;
+  }
+  function usesThis(node) {
+    if (node.kind === ts.SyntaxKind.ThisKeyword) return true;
+    return Boolean(ts.forEachChild(node, (c) => (ts.isClassLike(c) || ts.isFunctionExpression(c) || ts.isFunctionDeclaration(c) ? undefined : usesThis(c) || undefined)));
+  }
+  /** Whether evaluating `node` twice could differ from evaluating it once. */
+  function hasEffects(node) {
+    if (ts.isCallExpression(node) || ts.isNewExpression(node) || ts.isAwaitExpression(node) || ts.isYieldExpression(node)) return true;
+    let writes = false;
+    eachWrite(node, () => { writes = true; });
+    if (writes || ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && node.operator <= ts.SyntaxKind.MinusMinusToken && node.operator >= ts.SyntaxKind.PlusPlusToken)) return true;
+    return Boolean(ts.forEachChild(node, (c) => hasEffects(c) || undefined));
+  }
+
   function emitClass(node, ind) {
+    iterationCaptures(node);
     const nm = node.name ? declareVar(node.name.text, true) : "_AnonClass";
     let base = "";
     if (node.heritageClauses) {
@@ -806,7 +1003,7 @@ function translateConfig(cfg, ts) {
 
     // Emit __init__
     const paramPropInits = [];
-    const ctorPrelude = [];
+    const ctorPrelude = ctorNode ? outerWrites(ctorNode) : [];
     let ctorParams = [];
     pushScope(true);
     if (ctorNode) {
@@ -858,8 +1055,8 @@ function translateConfig(cfg, ts) {
       const isAsync = hasAsyncFlag(m);
       if (isAsync) usesAsync = true;
       const mn = ts.isPrivateIdentifier(m.name) ? "_priv_" + m.name.text.slice(1) : safeId(m.name.text);
+      const prelude = outerWrites(m);
       pushScope(true);
-      const prelude = [];
       const params = emitParamList(m.parameters, prelude);
       hoistFunctions(m.body.statements);
       if (ts.isGetAccessorDeclaration(m)) {
@@ -891,7 +1088,8 @@ function translateConfig(cfg, ts) {
       ts.SyntaxKind.BarEqualsToken, ts.SyntaxKind.CaretEqualsToken,
       ts.SyntaxKind.LessThanLessThanEqualsToken, ts.SyntaxKind.GreaterThanGreaterThanEqualsToken,
       ts.SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken,
-      ts.SyntaxKind.QuestionQuestionEqualsToken,
+      ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.AsteriskAsteriskEqualsToken,
+      ts.SyntaxKind.AmpersandAmpersandEqualsToken, ts.SyntaxKind.BarBarEqualsToken,
     ].includes(kind);
   }
 
@@ -918,14 +1116,30 @@ function translateConfig(cfg, ts) {
     const lines = [];
     if (ts.isArrayLiteralExpression(left)) {
       left.elements.forEach((el, i) => {
+        if (ts.isOmittedExpression(el)) return;
         if (ts.isIdentifier(el)) lines.push(`${ind}${resolveVar(el.text)} = js_get(${src}, ${i})\n`);
+        else if (ts.isPropertyAccessExpression(el) && !ts.isPrivateIdentifier(el.name)) lines.push(`${ind}js_set(${emitExpr(el.expression)}, ${pyStr(el.name.text)}, js_get(${src}, ${i}))\n`);
+        else if (ts.isElementAccessExpression(el)) lines.push(`${ind}js_set(${emitExpr(el.expression)}, ${emitExpr(el.argumentExpression)}, js_get(${src}, ${i}))\n`);
+        else errors.push(`${loc(curSf, el)}: unsupported destructuring target ${ts.SyntaxKind[el.kind]}`);
       });
+    } else {
+      errors.push(`${loc(curSf, left)}: unsupported destructuring assignment to an object pattern`);
     }
     return lines.join("");
   }
 
+  /** Emits the object and key of `left` once, before a statement that both reads and writes it. */
+  function onceOnly(left, ind) {
+    if (!(ts.isElementAccessExpression(left) || ts.isPropertyAccessExpression(left)) || !hasEffects(left)) return undefined;
+    const obj = `_obj_${++tmp}`, key = `_key_${tmp}`;
+    const prop = ts.isElementAccessExpression(left) ? emitExpr(left.argumentExpression)
+      : pyStr(ts.isPrivateIdentifier(left.name) ? "_priv_" + left.name.text.slice(1) : left.name.text);
+    return { lines: `${ind}${obj} = ${emitExpr(left.expression)}\n${ind}${key} = ${prop}\n`, obj, key, read: `js_get(${obj}, ${key})` };
+  }
+
   function emitCompoundAssignStmt(left, kind, right, ind) {
-    const lv = emitExpr(left);
+    const once = onceOnly(left, ind);
+    const lv = once ? once.read : emitExpr(left);
     const rv = emitExpr(right);
     const big = isBigIntType(left) || isBigIntType(right);
     let rhs;
@@ -942,8 +1156,14 @@ function translateConfig(cfg, ts) {
       case ts.SyntaxKind.GreaterThanGreaterThanEqualsToken: rhs = big ? `js_bigint_shr(${lv}, ${rv})` : `js_i32(js_i32(${lv}) >> (js_u32(${rv}) & 31))`; break;
       case ts.SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken: rhs = `(js_u32(${lv}) >> (js_u32(${rv}) & 31))`; break;
       case ts.SyntaxKind.QuestionQuestionEqualsToken: rhs = `(${rv} if (${lv} is None or ${lv} is UNDEFINED) else ${lv})`; break;
-      default: rhs = rv;
+      case ts.SyntaxKind.AsteriskAsteriskEqualsToken: rhs = big ? `(${lv} ** ${rv})` : `(js_num(${lv}) ** js_num(${rv}))`; break;
+      case ts.SyntaxKind.AmpersandAmpersandEqualsToken: rhs = `(${rv} if js_truthy(${lv}) else ${lv})`; break;
+      case ts.SyntaxKind.BarBarEqualsToken: rhs = `(${lv} if js_truthy(${lv}) else ${rv})`; break;
+      default:
+        errors.push(`${loc(curSf, left)}: unsupported assignment ${ts.SyntaxKind[kind]}`);
+        rhs = rv;
     }
+    if (once) return `${once.lines}${ind}js_set(${once.obj}, ${once.key}, ${rhs})\n`;
     if (ts.isElementAccessExpression(left)) {
       return `${ind}js_set(${emitExpr(left.expression)}, ${emitExpr(left.argumentExpression)}, ${rhs})\n`;
     }
@@ -955,6 +1175,8 @@ function translateConfig(cfg, ts) {
   }
 
   function emitUpdateStmt(operand, delta, ind) {
+    const once = onceOnly(operand, ind);
+    if (once) return `${once.lines}${ind}js_set(${once.obj}, ${once.key}, (js_num(${once.read})${delta}))\n`;
     const lv = emitExpr(operand);
     if (ts.isElementAccessExpression(operand)) {
       return `${ind}js_set(${emitExpr(operand.expression)}, ${emitExpr(operand.argumentExpression)}, (js_num(${lv})${delta}))\n`;
@@ -1008,7 +1230,8 @@ function translateConfig(cfg, ts) {
     }
     if (ts.isNumericLiteral(node)) {
       const txt = node.text.replace(/_/g, "");
-      return txt;
+      // above this Python's exact integers and JavaScript's doubles would part
+      return /^\d+$/.test(txt) && Number(txt) >= 2 ** 40 ? `${BigInt(Number(txt))}.0` : txt;
     }
     if (ts.isBigIntLiteral(node)) {
       return node.text.replace(/n$/i, "").replace(/_/g, "");
@@ -1048,6 +1271,10 @@ function translateConfig(cfg, ts) {
         } else if (ts.isPropertyAssignment(p)) {
           const k = ts.isComputedPropertyName(p.name) ? emitExpr(p.name.expression) : (ts.isIdentifier(p.name) ? pyStr(p.name.text) : pyStr(p.name.text));
           entries.push(`${k}: ${emitExpr(p.initializer)}`);
+        } else if (ts.isMethodDeclaration(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && !p.asteriskToken && !usesThis(p.body)) {
+          entries.push(`${pyStr(p.name.text)}: ${emitFunctionExpr(p)}`);
+        } else {
+          errors.push(`${loc(curSf, p)}: unsupported object literal member ${ts.SyntaxKind[p.kind]}`);
         }
       }
       return `JSObj({${entries.join(", ")}})`;
@@ -1103,54 +1330,7 @@ function translateConfig(cfg, ts) {
       usesAsync = true;
       return `(await ${emitExpr(node.expression)})`;
     }
-    if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
-      const isAsync = hasAsyncFlag(node);
-      if (isAsync) usesAsync = true;
-      pushScope(true);
-      const prelude = [];
-      const paramList = emitParamList(node.parameters, prelude);
-      const paramNames = paramList.join(", ");
-      let exprOut;
-      if (ts.isBlock(node.body)) {
-        const stmts = node.body.statements;
-        if (stmts.length === 0 && prelude.length === 0 && !isAsync) {
-          exprOut = `(lambda ${paramNames}: UNDEFINED)`;
-        } else if (stmts.length === 1 && ts.isReturnStatement(stmts[0]) && prelude.length === 0 && !isAsync) {
-          const prev = hoistedDefs;
-          hoistedDefs = [];
-          const retExpr = stmts[0].expression ? emitExpr(stmts[0].expression) : "UNDEFINED";
-          const mine = hoistedDefs;
-          hoistedDefs = prev;
-          if (mine.length === 0) {
-            exprOut = `(lambda ${paramNames}: ${retExpr})`;
-          } else {
-            const fnName = `_fn_${++tmp}`;
-            hoistedDefs.push((targetInd) => {
-              const nested = mine.map((fn) => fn(targetInd + "    ")).join("");
-              return `${targetInd}def ${fnName}(${paramNames}):\n${nested}${targetInd}    return ${retExpr}\n`;
-            });
-            exprOut = fnName;
-          }
-        } else {
-          const fnName = `_fn_${++tmp}`;
-          hoistFunctions(stmts);
-          const prevInFunc = inFunc;
-          inFunc = true;
-          const bodyRel = emitStmtList(stmts, "    ");
-          inFunc = prevInFunc;
-          hoistedDefs.push((targetInd) => {
-            const preLines = prelude.map((l) => `${targetInd}    ${l}\n`).join("");
-            const indentedBody = bodyRel.split("\n").map((l) => (l ? targetInd + l : "")).join("\n");
-            return `${targetInd}${isAsync ? "async " : ""}def ${fnName}(${paramNames}):\n${preLines}${indentedBody}`;
-          });
-          exprOut = fnName;
-        }
-      } else {
-        exprOut = `(lambda ${paramNames}: ${emitExpr(node.body)})`;
-      }
-      popScope();
-      return exprOut;
-    }
+    if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) return emitFunctionExpr(node);
     if (ts.isConditionalExpression(node)) {
       return `(${emitExpr(node.whenTrue)} if js_truthy(${emitExpr(node.condition)}) else ${emitExpr(node.whenFalse)})`;
     }
@@ -1163,6 +1343,10 @@ function translateConfig(cfg, ts) {
         }
         if (ts.isElementAccessExpression(node.operand)) {
           return `js_update_prop(${emitExpr(node.operand.expression)}, ${emitExpr(node.operand.argumentExpression)}, ${delta}, False)`;
+        }
+        if (!ts.isIdentifier(node.operand)) {
+          errors.push(`${loc(curSf, node)}: the operand of ${op === ts.SyntaxKind.PlusPlusToken ? "++" : "--"} is not a variable`);
+          return "UNDEFINED";
         }
         const a = emitExpr(node.operand);
         return `(${a} := js_num(${a}) + (${delta}))`;
@@ -1198,6 +1382,11 @@ function translateConfig(cfg, ts) {
     return "UNDEFINED";
   }
 
+  /** A literal too small for repeated additions of it to reach 2 ** 53. */
+  function smallNumber(node) {
+    while (ts.isParenthesizedExpression(node) || (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.MinusToken)) node = node.expression || node.operand;
+    return ts.isNumericLiteral(node) && Math.abs(Number(node.text)) < 2 ** 20;
+  }
   function emitBinary(node) {
     const l = emitExpr(node.left), r = emitExpr(node.right);
     const k = node.operatorToken.kind;
@@ -1205,7 +1394,7 @@ function translateConfig(cfg, ts) {
     switch (k) {
       case ts.SyntaxKind.PlusToken:
         if (big && !isStringType(node.left) && !isStringType(node.right)) return `(${l} + ${r})`;
-        if (isNumericType(node.left) && isNumericType(node.right)) return `(${l} + ${r})`;
+        if (isNumericType(node.left) && isNumericType(node.right)) return smallNumber(node.left) || smallNumber(node.right) ? `(${l} + ${r})` : `js_add(${l}, ${r})`;
         if (isStringType(node.left) || isStringType(node.right)) return `(js_str(${l}) + js_str(${r}))`;
         return `js_add(${l}, ${r})`;
       case ts.SyntaxKind.MinusToken: return big ? `(${l} - ${r})` : `(js_num(${l}) - js_num(${r}))`;
@@ -1338,6 +1527,7 @@ function translateConfig(cfg, ts) {
 
       // General method call (supports optional chaining ?.)
       const meth = safeId(mn);
+      if (DICT_METHODS.has(mn) && !node.questionDotToken && !fromLibrary(node.expression.name)) return `js_method(${obj}, ${pyStr(mn)})(${args.join(", ")})`;
       if (node.questionDotToken) {
         const tv = `_opt_${++tmp}`;
         return `(UNDEFINED if ((${tv} := ${obj}) is None or ${tv} is UNDEFINED) else ${tv}.${meth}(${args.join(", ")}))`;
@@ -1386,7 +1576,7 @@ function translateConfig(cfg, ts) {
     // Wrap top-level statements containing `await` inside `async def __main__():`
     const hasTopAwait = /\(await /.test(body) && !/^async def/m.test(body);
     if (hasTopAwait) {
-      body = "async def __umig_main__():\n" + body.split("\n").map((l) => l ? "    " + l : "").join("\n") + "\nasyncio.run(__umig_main__())\n";
+      body = "async def __umig_main__():\n" + body.split("\n").map((l) => l ? "    " + l.replace(/^( *)global /, "$1nonlocal ") : "").join("\n") + "\nasyncio.run(__umig_main__())\n";
     }
   }
 
@@ -1404,7 +1594,7 @@ function translateConfig(cfg, ts) {
     "    js_truthy, js_typeof, js_strict_eq, js_eq, js_add, js_div, js_mod,",
     "    js_bigint_div, js_bigint_mod, js_bigint_shl, js_bigint_shr,",
     "    js_to_fixed, js_parse_int, js_parse_float, js_get, js_set, js_update_prop,",
-    "    js_str_split, js_str_replace, js_str_replace_all, js_str_slice, js_slice, js_includes, js_index_of, js_at,",
+    "    js_str_split, js_str_replace, js_str_replace_all, js_str_slice, js_slice, js_includes, js_index_of, js_method, js_at,",
     "    js_str_substring, js_str_match, js_str_char_code_at, js_promise_then,",
     "    JSDate, JSURL, JSURLSearchParams, JSBuffer, JSTextEncoder, JSTextDecoder,",
     "    JSNodeCrypto, JSNodePath, JSNodePathPosix,",

@@ -22,7 +22,7 @@ TRAP_EXIT_CODE = 70
 
 
 def _trap(member: str) -> Any:
-    sys.stderr.write(f"TRAP: unmapped JS/TS runtime member: {member}\n")
+    _utf8(sys.stderr).write(f"TRAP: unmapped JS/TS runtime member: {member}\n")
     sys.stderr.flush()
     raise SystemExit(TRAP_EXIT_CODE)
 
@@ -90,6 +90,13 @@ def js_u32(x: Any) -> int:
     return js_i32(x) & 0xFFFFFFFF
 
 
+def _utf8(stream: Any) -> Any:
+    """Node.js always writes UTF-8; a Windows console page or a C locale cannot print most text."""
+    if hasattr(stream, "reconfigure") and stream.encoding.lower() != "utf-8":
+        stream.reconfigure(encoding="utf-8")
+    return stream
+
+
 def js_num(x: Any) -> float:
     if x is UNDEFINED:
         return math.nan
@@ -125,8 +132,9 @@ def js_num_str(x: float | int) -> str:
         # Shortest digits that identify the number, then zeros: 9223372036854776000, not ...775808.
         return str(int(decimal.Decimal(repr(x))))
     s = repr(x)
-    s = s.replace("e+", "e")
-    return s
+    if "e-" in s and abs(x) >= 1e-6:
+        return format(decimal.Decimal(s), "f")
+    return s.replace("e-0", "e-")
 
 
 def js_str(x: Any) -> str:
@@ -172,12 +180,12 @@ def js_log_val(x: Any) -> str:
 
 
 def js_console_log(*args: Any) -> None:
-    sys.stdout.write(" ".join(js_log_val(a) for a in args) + "\n")
+    _utf8(sys.stdout).write(" ".join(js_log_val(a) for a in args) + "\n")
     sys.stdout.flush()
 
 
 def js_console_error(*args: Any) -> None:
-    sys.stderr.write(" ".join(js_log_val(a) for a in args) + "\n")
+    _utf8(sys.stderr).write(" ".join(js_log_val(a) for a in args) + "\n")
     sys.stderr.flush()
 
 
@@ -243,7 +251,8 @@ def js_add(a: Any, b: Any) -> Any:
     if isinstance(a, str) or isinstance(b, str):
         return js_str(a) + js_str(b)
     if isinstance(a, int) and not isinstance(a, bool) and isinstance(b, int) and not isinstance(b, bool):
-        return a + b
+        total = a + b
+        return total if -(2**53) <= total <= 2**53 else float(total)
     return js_num(a) + js_num(b)
 
 
@@ -376,6 +385,13 @@ class JSObj(dict):
         self.pop(key, None)
 
 
+def js_method(obj: Any, name: str) -> Any:
+    """The method `name` of `obj`, where a plain object's own member wins over the dict method."""
+    if type(obj) is JSObj and name in obj:
+        return obj[name]
+    return getattr(obj, name)
+
+
 def js_get(obj: Any, key: Any) -> Any:
     if obj is None or obj is UNDEFINED:
         raise JSTypeError(f"Cannot read properties of {obj} (reading {key!r})")
@@ -431,7 +447,7 @@ def _call_cb(fn: Callable, *args: Any) -> Any:
         params = list(sig.parameters.values())
         if any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params):
             return fn(*args)
-        return fn(*args[:len(params)])
+        return fn(*args[:sum(p.kind != inspect.Parameter.KEYWORD_ONLY for p in params)])
     except (TypeError, ValueError):
         return fn(*args)
 

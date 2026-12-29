@@ -1195,6 +1195,9 @@ class Parser:
                 expr = self._parse_primary()
             else:
                 expr = self._parse_expr()
+            # `match x { .. }.method()` is one statement, unlike `match x { .. } (y)` or `match x { .. } -1`.
+            if expr.kind in _BLOCK_EXPR_KINDS and (self.at("SYM", ".") or self.at("SYM", "?")):
+                expr = self._parse_postfix_ops(expr)
             if self.match("SYM", ";"):
                 stmts.append(Stmt("semi", expr.line, {"expr": expr}))
             elif self.at("SYM", "}"):
@@ -1349,7 +1352,9 @@ class Parser:
 
     def _parse_postfix(self) -> Expr:
         starts_paren = self.at("SYM", "(")
-        expr = self._parse_primary()
+        return self._parse_postfix_ops(self._parse_primary(), starts_paren)
+
+    def _parse_postfix_ops(self, expr: Expr, starts_paren: bool = False) -> Expr:
         while True:
             if self.match("SYM", "?"):
                 expr = Expr("try", expr.line, {"expr": expr})

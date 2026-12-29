@@ -422,6 +422,28 @@ class JObject:
         return _JClass(type(self))
 
 
+def _sam(iface: type, name: str, fn: Any) -> Any:
+    """An object of the functional interface `iface` whose one abstract method is `fn`."""
+    obj = iface.__new__(iface)
+    setattr(obj, name, fn)
+    return obj
+
+
+def _anon(obj: Any, outer: Any, **kept: Any) -> Any:
+    """Give an anonymous object the object it was made in and the local variables it uses."""
+    obj._outer = outer
+    obj.__dict__.update(kept)
+    return obj
+
+
+def _invoke(fn: Any, name: str, *args: Any) -> Any:
+    """Call the abstract method `name` of a functional object, which may be a plain function."""
+    if fn is None:
+        raise JNullPointerException(None)
+    method = getattr(fn, name, None)
+    return fn(*args) if method is None else method(*args)
+
+
 class _JClass:
     def __init__(self, cls: type):
         self._cls = cls
@@ -2103,6 +2125,9 @@ JBigInteger.TEN = JBigInteger(10)
 
 class _PrintStream:
     def __init__(self, stream):
+        # A Windows console page or a C locale cannot print most text.
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
         self._stream = stream
 
     def println(self, x: Any = "") -> None:

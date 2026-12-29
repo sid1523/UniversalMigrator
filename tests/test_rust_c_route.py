@@ -55,6 +55,24 @@ class _RustTargetTestMixin:
     def _run_diff(self, source: str, extra_files: dict[str, str] | None = None) -> dict[str, object]:
         return _run_diff_case(self, source, self.TARGET, extra_files=extra_files)
 
+    def test_nul_characters_and_methods_on_statement_blocks(self):
+        code = """
+fn pick(a: i32) -> i32 {
+    if a > 1 { 1 } else { 2 }.max(5);
+    match a { 0 => 10, _ => 20 }.min(15)
+}
+fn main() {
+    println!("{}", pick(3));
+    let s = "a\\0b";
+    println!("{} {}", s.len(), "x\\01y".len());
+    println!("{}", s == "a\\0c");
+    println!("[{}] a\\0z", s);
+    let t = String::from("q\\0");
+    println!("{}", t.len());
+}
+"""
+        self._run_diff(code)
+
     def test_checked_wrapping_saturating_and_bitwise_intrinsics(self):
         code = """
 fn main() {

@@ -105,6 +105,23 @@ class CSharpJavaRouteTests(unittest.TestCase):
             }
         )
 
+    def test_integer_literals_of_every_size(self):
+        self._diff(
+            {
+                "U.cs": """
+                using System;
+                class U {
+                    static void Main() {
+                        uint big = 4000000000; uint h = 0xFFFFFFFF; long l = 5000000000; long m = -9223372036854775808; int mi = -2147483648;
+                        ulong q = 18446744073709551615; uint five = 5u; long sum = big + 5L; int hx = 0x7F; long k = 1_000_000_000_000;
+                        Console.WriteLine(big); Console.WriteLine(h); Console.WriteLine(l); Console.WriteLine(m); Console.WriteLine(mi);
+                        Console.WriteLine(five); Console.WriteLine(sum); Console.WriteLine(hx); Console.WriteLine(k); Console.WriteLine(q == 18446744073709551615UL);
+                    }
+                }
+                """
+            }
+        )
+
     def test_math_round_ties_to_even_and_abs_overflow(self):
         self._diff(
             {

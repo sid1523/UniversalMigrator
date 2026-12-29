@@ -1022,6 +1022,14 @@ static class CSharpJavaTranslator
         if (lit.IsKind(SyntaxKind.DefaultLiteralExpression)) return DefaultVal(_model.GetTypeInfo(lit).ConvertedType);
         if (lit.IsKind(SyntaxKind.NumericLiteralExpression) && (lit.Token.Text.EndsWith("m") || lit.Token.Text.EndsWith("M")))
             return "CsRuntime.CsDecimal.of(" + Json(lit.Token.Text.Substring(0, lit.Token.Text.Length - 1).Replace("_", "")) + ")";
+        // C# picks the type of an integer literal from its size; Java needs an L for anything above int.
+        var negated = lit.Parent is PrefixUnaryExpressionSyntax u && u.IsKind(SyntaxKind.UnaryMinusExpression) ? _model.GetTypeInfo(u).Type?.SpecialType : null;
+        switch (lit.Token.Value)
+        {
+            case uint v: return v + (negated == SpecialType.System_Int32 ? "" : "L");
+            case long v: return v + "L";
+            case ulong v: return negated == SpecialType.System_Int64 ? v + "L" : unchecked((long)v) + "L";
+        }
         return lit.Token.Text.Replace("_", "");
     }
 

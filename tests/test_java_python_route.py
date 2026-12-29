@@ -574,6 +574,47 @@ class JavaPythonRouteTests(unittest.TestCase):
             main="Jumps",
         )
 
+    def test_lambdas_functional_interfaces_and_anonymous_classes(self):
+        self._diff(
+            {
+                "M.java": r"""
+                import java.util.*;
+                import java.util.function.*;
+                public class M {
+                    interface Op { int run(int a); default int twice(int a) { return run(run(a)); } }
+                    interface Src<T> extends Supplier<T> { }
+                    static class Add implements Function<Integer, Integer> { public Integer apply(Integer x) { return x + 100; } }
+                    static int dbl(int x) { return x * 2; }
+                    static int use(Op o, int v) { return o.twice(v); }
+                    interface Shape { int area(); }
+                    int base = 7; int bump(int d) { base += d; return base; }
+                    Shape make(int w) { int h = w + 1; Shape s = new Shape() { public int area() { Shape in = new Shape() { public int area() { return w * h + base; } }; return in.area() + bump(1); } }; int z = h * 2; System.out.println(z); return s; }
+                    public static void main(String[] args) {
+                        List<Supplier<Integer>> s = new ArrayList<>();
+                        List<Op> ops = new ArrayList<>();
+                        for (int i = 0; i < 3; i++) { final int j = i; s.add(() -> j * 10); ops.add(x -> x + j); }
+                        for (int v : new int[]{7, 8}) s.add(() -> v);
+                        for (int i = 0; i < s.size(); i++) System.out.println(s.get(i).get());
+                        for (Op o : ops) System.out.println(o.run(5) + " " + o.twice(5));
+                        System.out.println(use(M::dbl, 3) + " " + use(x -> x - 1, 3));
+                        Function<Integer, Integer> f = new Add(); System.out.println(f.apply(1));
+                        BiFunction<Integer, Integer, Integer> g = (a, b) -> a * b; System.out.println(g.apply(6, 7));
+                        Predicate<String> p = t -> t.length() > 2; System.out.println(p.test("abc") + " " + p.test("a"));
+                        Src<String> src = () -> "héllo 😀"; System.out.println(src.get());
+                        Comparator<Integer> c = (a, b) -> b - a; System.out.println(c.compare(1, 5));
+                        Runnable r = () -> System.out.println("ran"); r.run();
+                        IntBinaryOperator ib = (a, b) -> a + b; System.out.println(ib.applyAsInt(2, 3));
+                        List<Op> an = new ArrayList<>();
+                        for (int i = 0; i < 2; i++) { final int k = i; an.add(new Op() { public int run(int a) { return a + k; } }); }
+                        for (Op o : an) System.out.println(o.run(1));
+                        M m = new M(); System.out.println(m.make(3).area() + " " + m.base);
+                    }
+                }
+                """,
+            },
+            main="M",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

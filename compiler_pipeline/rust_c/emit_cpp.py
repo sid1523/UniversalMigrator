@@ -146,14 +146,16 @@ class CppEmitter(Emitter):
         return f"std::numeric_limits<{cpp_ty}>::{'min' if bound == 'MIN' else 'max'}()"
 
     def _str_lit_expr(self, text: str) -> str:
+        if "\0" in text:
+            return f"std::string({_escape_str(text)}, {len(text.encode('utf-8'))})"
         return f"std::string({_escape_str(text)})"
 
     def _pat_enum_unit(self, en: str, vn: str, is_c_enum: bool, scrut: str) -> str:
         sep = "::" if is_c_enum else "::Tag::"
         return f"({scrut}{'.tag' if not is_c_enum else ''} == {self._ident(en)}{sep}{self._ident(vn)})"
 
-    def _pat_str_eq(self, scrut: str, escaped: str) -> str:
-        return f"({scrut} == {escaped})"
+    def _pat_str_eq(self, scrut: str, text: str) -> str:
+        return f"({scrut} == {self._str_lit_expr(text) if chr(0) in text else _escape_str(text)})"
 
     def _pat_tuple_get(self, scrut: str, idx: int) -> str:
         return f"std::get<{idx}>({scrut})"
@@ -631,7 +633,7 @@ class CppEmitter(Emitter):
             cv = d["value"]
             return f"static_cast<char32_t>({cv if isinstance(cv, int) else ord(cv)}u)"
         if k == "str":
-            return f"std::string({_escape_str(d['value'])})"
+            return self._str_lit_expr(d["value"])
         if k == "bytes":
             return f"std::vector<std::uint8_t>{{{', '.join(str(b) for b in d['value'].encode('latin-1', errors='replace'))}}}"
         if k == "unit":

@@ -121,7 +121,7 @@ def _escape_str(s: str) -> str:
         elif ch == "\t":
             out.append("\\t")
         elif ch == "\0":
-            out.append("\\0")
+            out.append("\\000")  # three digits, so that a digit after it stays a separate character
         elif 32 <= o < 127:
             out.append(ch)
         else:
@@ -655,7 +655,7 @@ class Emitter:
             if isinstance(v, bool):
                 return f"({scrut} == {'true' if v else 'false'})", binds
             if isinstance(v, str):
-                return self._pat_str_eq(scrut, _escape_str(v)), binds
+                return self._pat_str_eq(scrut, v), binds
             if isinstance(v, float):
                 return f"({scrut} == {v!r})", binds
             return f"({scrut} == {v})", binds
@@ -937,7 +937,7 @@ class Emitter:
     def _str_lit_expr(self, text: str) -> str: raise NotImplementedError
     def _fmt_single_arg(self, expr: Expr, spec: str, pre: list[str]) -> str: raise NotImplementedError
     def _pat_enum_unit(self, en: str, vn: str, is_c_enum: bool, scrut: str) -> str: raise NotImplementedError
-    def _pat_str_eq(self, scrut: str, escaped: str) -> str: raise NotImplementedError
+    def _pat_str_eq(self, scrut: str, text: str) -> str: raise NotImplementedError
     def _pat_tuple_get(self, scrut: str, idx: int) -> str: return f"{scrut}._{idx}"
     def _pat_opt_has(self, scrut: str) -> str: raise NotImplementedError
     def _pat_opt_val(self, scrut: str) -> str: raise NotImplementedError
