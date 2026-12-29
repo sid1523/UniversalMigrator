@@ -724,6 +724,8 @@ function translateConfig(cfg, ts) {
   function emitBindingPatternLines(pat, srcExpr, isBlockScoped = true) {
     const lines = [];
     if (ts.isArrayBindingPattern(pat)) {
+      const rest = pat.elements.some((el) => el.dotDotDotToken);
+      lines.push(`${srcExpr} = js_parts(${srcExpr}, ${rest ? "None" : pat.elements.length})`);
       pat.elements.forEach((el, idx) => {
         if (ts.isOmittedExpression(el)) return;
         if (el.dotDotDotToken) {
@@ -974,7 +976,7 @@ function translateConfig(cfg, ts) {
       inCtorNew = prevInCtorNew;
       const fScope = popScope();
       const decls = formatScopeDecls(fScope, ind + "    ");
-      let res = `${ind}${isAsync ? "async " : ""}def ${nm}(${params.join(", ")}):\n`;
+      let res = `${generatorMark(node, ind)}${ind}${isAsync ? "async " : ""}def ${nm}(${params.join(", ")}):\n`;
       if (decls) res += decls;
       if (prelude.length) res += prelude.map((l) => `${ind}    ${l}\n`).join("");
       res += body;
@@ -1401,6 +1403,32 @@ function translateConfig(cfg, ts) {
     return [...params, ...star, ...captures.map((n) => `${n}=${n}`)];
   }
 
+  /** The decorator that makes a Python generator act like a JavaScript one. */
+  function generatorMark(node, ind) {
+    if (!node.asteriskToken) return "";
+    if (hasAsyncFlag(node)) errors.push(`${loc(curSf, node)}: unsupported async generator`);
+    const visit = (n) => {
+      if (n !== node && ts.isFunctionLike(n)) return;
+      if (ts.isReturnStatement(n) && n.expression) errors.push(`${loc(curSf, n)}: unsupported return of a value from a generator`);
+      ts.forEachChild(n, visit);
+    };
+    visit(node.body);
+    return `${ind}@js_generator\n`;
+  }
+
+  function emitYield(node) {
+    // Elsewhere the expression may end up inside a lambda, which would become the generator.
+    let at = node;
+    while (ts.isParenthesizedExpression(at.parent)) at = at.parent;
+    const up = at.parent;
+    const plain = ts.isExpressionStatement(up) || ts.isVariableDeclaration(up) && ts.isIdentifier(up.name)
+      || ts.isBinaryExpression(up) && up.operatorToken.kind === ts.SyntaxKind.EqualsToken && up.right === at && ts.isIdentifier(up.left) && ts.isExpressionStatement(up.parent);
+    if (!plain) errors.push(`${loc(curSf, node)}: unsupported yield inside a larger expression`);
+    const value = node.expression ? emitExpr(node.expression) : "UNDEFINED";
+    if (node.asteriskToken && !ts.isExpressionStatement(up)) errors.push(`${loc(curSf, node)}: unsupported value of yield*`);
+    return node.asteriskToken ? `(yield from js_delegate(${value}))` : `(yield ${value})`;
+  }
+
   function emitFunctionExpr(node) {
     const isAsync = hasAsyncFlag(node);
     if (isAsync) usesAsync = true;
@@ -1441,6 +1469,7 @@ function translateConfig(cfg, ts) {
       inFunc = true;
       const prevInCtorNew = inCtorNew;
       inCtorNew = false;
+      const mark = generatorMark(node, "");
       const bodyRel = emitStmtList(stmts, "    ");
       inFunc = prevInFunc;
       inCtorNew = prevInCtorNew;
@@ -1448,7 +1477,7 @@ function translateConfig(cfg, ts) {
       hoistedDefs.push((targetInd) => {
         const preLines = [...decls, ...prelude].map((l) => `${targetInd}    ${l}\n`).join("");
         const indentedBody = bodyRel.split("\n").map((l) => (l ? targetInd + l : "")).join("\n");
-        return `${targetInd}${isAsync ? "async " : ""}def ${fnName}(${paramNames}):\n${preLines}${indentedBody}`;
+        return `${mark ? targetInd + mark : ""}${targetInd}${isAsync ? "async " : ""}def ${fnName}(${paramNames}):\n${preLines}${indentedBody}`;
       });
       exprOut = fnName;
     }
@@ -1581,7 +1610,9 @@ function translateConfig(cfg, ts) {
       const isStatic = hasModifier(m, ts.SyntaxKind.StaticKeyword);
       const isAsync = hasAsyncFlag(m);
       if (isAsync) usesAsync = true;
-      const mn = ts.isPrivateIdentifier(m.name) ? "_priv_" + m.name.text.slice(1) : safeId(m.name.text);
+      const mn = ts.isPrivateIdentifier(m.name) ? "_priv_" + m.name.text.slice(1)
+        : m.asteriskToken && ts.isComputedPropertyName(m.name) && m.name.expression.getText() === "Symbol.iterator" ? "__iter__" : safeId(m.name.text);
+      if (ts.isComputedPropertyName(m.name) && mn !== "__iter__") errors.push(`${loc(curSf, m)}: unsupported computed name of a method`);
       pushScope(true);
       const prelude = [];
       const params = emitParamList(m.parameters, prelude, !ts.isSetAccessorDeclaration(m));
@@ -1600,9 +1631,9 @@ function translateConfig(cfg, ts) {
         lines.push(`${ind}    def ${mn}(self, ${params.join(", ")}):\n`);
       } else if (isStatic) {
         lines.push(`${ind}    @staticmethod\n`);
-        lines.push(`${ind}    ${isAsync ? "async " : ""}def ${mn}(${params.join(", ")}):\n`);
+        lines.push(`${generatorMark(m, ind + "    ")}${ind}    ${isAsync ? "async " : ""}def ${mn}(${params.join(", ")}):\n`);
       } else {
-        lines.push(`${ind}    ${isAsync ? "async " : ""}def ${mn}(self${params.length ? ", " + params.join(", ") : ""}):\n`);
+        lines.push(`${generatorMark(m, ind + "    ")}${ind}    ${isAsync ? "async " : ""}def ${mn}(self${params.length ? ", " + params.join(", ") : ""}):\n`);
       }
       if (mDecls) lines.push(mDecls);
       if (prelude.length) lines.push(...prelude.map((l) => `${ind}        ${l}\n`));
@@ -1649,6 +1680,7 @@ function translateConfig(cfg, ts) {
   function emitAssignDestructure(left, src, ind) {
     const lines = [];
     if (ts.isArrayLiteralExpression(left)) {
+      lines.push(`${ind}${src} = js_parts(${src}, ${left.elements.length})\n`);
       left.elements.forEach((el, i) => {
         if (ts.isOmittedExpression(el)) return;
         if (ts.isIdentifier(el)) {
@@ -1764,6 +1796,7 @@ function translateConfig(cfg, ts) {
       if (node.text === "Error") return "JSError";
       if (node.text === "TypeError") return "JSTypeError";
       if (node.text === "RangeError") return "JSRangeError";
+      if ((node.text === "SyntaxError" || node.text === "ReferenceError") && !scopeStack.some((sc) => sc.bindings.has(node.text))) return "JS" + node.text;
       return resolveVar(node.text);
     }
     if (ts.isNumericLiteral(node)) {
@@ -1863,6 +1896,7 @@ function translateConfig(cfg, ts) {
         if (ctor.text === "Error") return `JSError(${args.join(", ")})`;
         if (ctor.text === "TypeError") return `JSTypeError(${args.join(", ")})`;
         if (ctor.text === "RangeError") return `JSRangeError(${args.join(", ")})`;
+        if (ctor.text === "SyntaxError" || ctor.text === "ReferenceError") return `${emitExpr(ctor)}(${args.join(", ")})`;
       }
       return `${emitExpr(ctor)}(${args.join(", ")})`;
     }
@@ -1871,6 +1905,7 @@ function translateConfig(cfg, ts) {
       usesAsync = true;
       return `(await ${emitExpr(node.expression)})`;
     }
+    if (ts.isYieldExpression(node)) return emitYield(node);
     if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) return emitFunctionExpr(node);
     if (ts.isConditionalExpression(node)) {
       return `(${emitExpr(node.whenTrue)} if js_truthy(${emitExpr(node.condition)}) else ${emitExpr(node.whenFalse)})`;
@@ -2248,7 +2283,7 @@ function translateConfig(cfg, ts) {
     ...extraImpLines,
     "from js_rt import (",
     "    UNDEFINED, _Break, _Continue, _trap, JSSymbol, _StaticProperty, js_process_env,",
-    "    JSError, JSTypeError, JSRangeError,",
+    "    js_generator, js_delegate, js_parts, JSError, JSTypeError, JSRangeError, JSSyntaxError, JSReferenceError,",
     "    js_str_trim, js_str_starts_with, js_str_char_at, js_str_last_index_of,",
     "    JSObj, JSArray, JSArrayStatic, JSMap, JSSet, JSRegExp,",
     "    JSMath, JSObject, JSNumber, JSJSON, JSPromise,",

@@ -27,6 +27,14 @@ def _has_node_ts() -> bool:
 
 @unittest.skipUnless(_has_node_ts(), "Node.js + TypeScript required")
 class TsPythonRouteTests(unittest.TestCase):
+    def test_whole_programs_match(self):
+        """Classes, generators, errors and what console.log writes for nested objects."""
+        programs = sorted((Path(__file__).parent / "data" / "ts_python").glob("*.ts"))
+        self.assertTrue(programs)
+        for program in programs:
+            with self.subTest(program=program.name):
+                self._diff({program.name: program.read_text(encoding="utf-8")}, program.name)
+
     def _diff(self, files: dict[str, str], entry: str):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

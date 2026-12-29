@@ -108,6 +108,16 @@ class JSRangeError(JSError):
         super().__init__(message, "RangeError")
 
 
+class JSSyntaxError(JSError):
+    def __init__(self, message: Any = ""):
+        super().__init__(message, "SyntaxError")
+
+
+class JSReferenceError(JSError):
+    def __init__(self, message: Any = ""):
+        super().__init__(message, "ReferenceError")
+
+
 def js_i32(x: Any) -> int:
     n = js_num(x)
     if math.isnan(n) or math.isinf(n) or n == 0:
@@ -233,20 +243,172 @@ def js_log_val(x: Any) -> str:
         return js_num_str(x)
     if isinstance(x, str):
         return x
-    if isinstance(x, JSArray):
-        return "[ " + ", ".join(repr(el) if isinstance(el, str) else js_log_val(el) for el in x) + " ]"
-    if isinstance(x, JSError):
-        return x.toString()
-    return str(x)
+    return _Inspect().value(x, 0)
+
+
+def _js_quote(text: str) -> str:
+    mark = "'" if "'" not in text else '"' if '"' not in text else "`" if "`" not in text and "${" not in text else "'"
+    named = {"\\": "\\\\", "\n": "\\n", "\t": "\\t", "\r": "\\r", "\b": "\\b", "\f": "\\f", "\v": "\\v", mark: "\\" + mark}
+    return mark + "".join(named.get(c) or (f"\\x{ord(c):02X}" if c < " " or "\x7f" <= c <= "\x9f" else c) for c in text) + mark
+
+
+class _Inspect:
+    """What console.log writes for an object: util.inspect of Node with its default options."""
+
+    WIDTH = 80
+    DEPTH = 2
+    COMPACT = 3
+    MOST = 100
+
+    def __init__(self) -> None:
+        self.indent = 0
+        self.deepest = 0
+        self.open: list[int] = []
+
+    def value(self, x: Any, depth: int) -> str:
+        if isinstance(x, str):
+            quoted = _js_quote(x)
+            room = self.WIDTH - self.indent - 4
+            if len(x) > 16 and len(x) > room and "\n" in x[:-1]:
+                return (" +\n" + " " * (self.indent + 2)).join(_js_quote(line) for line in x.splitlines(keepends=True))
+            return quoted
+        if isinstance(x, JSError):
+            return x.toString() if depth == 0 else f"[{x.toString()}]"
+        if x is None or x is UNDEFINED or isinstance(x, (int, float)):
+            return js_log_val(x)
+        name = type(x).__name__
+        own = type(x).__module__ == JSObj.__module__
+        if isinstance(x, (JSArray, JSMap, JSSet)):
+            kind = "Array" if isinstance(x, JSArray) else "Map" if isinstance(x, JSMap) else "Set"
+        elif isinstance(x, dict):
+            kind = "Object"
+        elif isinstance(x, JSGenerator):
+            kind = "Generator"
+        elif own or isinstance(x, type) or callable(x) or not hasattr(x, "__dict__"):
+            return _trap(f"console.log of {name}") if callable(x) else js_str(x)
+        else:
+            kind = name
+        if isinstance(x, JSGenerator):
+            return "Object [Generator] {}"
+        if id(x) in self.open:
+            return _trap("console.log of an object that contains itself")
+        if kind == "Array" and not x:
+            return "[]"
+        if kind in ("Map", "Set") and not x._data:
+            return f"{kind}(0) {{}}"
+        if kind not in ("Array", "Map", "Set") and not (x if kind == "Object" else vars(x)):
+            return "{}" if kind == "Object" else f"{kind} {{}}"
+        if depth > self.DEPTH:
+            return f"[{kind}]"
+        self.open.append(id(x))
+        self.deepest = depth
+        prefix = ""
+        self.indent += 2
+        if kind == "Array":
+            parts = [self.value(e, depth + 1) for e in x[: self.MOST]]
+            size = len(x)
+        elif kind == "Map":
+            parts = [f"{self.value(k, depth + 1)} => {self.value(v, depth + 1)}" for k, v in x._data.values()]
+            prefix, size = f"Map({len(parts)}) ", 0
+        elif kind == "Set":
+            parts = [self.value(v, depth + 1) for v in x]
+            prefix, size = f"Set({len(parts)}) ", 0
+        else:
+            fields = x if kind == "Object" else vars(x)
+            if kind != "Object":
+                prefix = f"{kind} "
+                if any(k.startswith("_") or k.endswith("_") for k in fields):
+                    return _trap(f"console.log of a {kind}")
+            size = 0
+            parts = [f"{k if re.fullmatch('[a-zA-Z_][a-zA-Z_0-9]*', k) else _js_quote(k)}: {self.value(v, depth + 1)}" for k, v in _own_fields(fields)]
+        self.indent -= 2
+        self.open.pop()
+        left, right = ("[", "]") if kind == "Array" else ("{", "}")
+        left = prefix + left
+        if not parts:
+            return left + right
+        count = len(parts)
+        if size > self.MOST:
+            more = size - self.MOST
+            parts.append(f"... {more} more item{'s' if more > 1 else ''}")
+        if kind == "Array" and len(parts) > 6:
+            count = len(parts)
+            parts = self.columns(parts, x)
+        else:
+            count = len(parts)
+        if self.deepest - depth < self.COMPACT and count == len(parts):
+            start = len(parts) + self.indent + len(left) + 10
+            if sum(map(len, parts)) + len(parts) + start <= self.WIDTH and not any("\n" in p for p in parts):
+                return f"{left} {', '.join(parts)} {right}"
+        line = "\n" + " " * self.indent
+        return f"{left}{line}  {f',{line}  '.join(parts)}{line}{right}"
+
+    def columns(self, parts: list[str], values: Any) -> list[str]:
+        """Long arrays are written as a table."""
+        extra = parts[-1:] if len(values) > self.MOST else []
+        shown = parts[: len(parts) - len(extra)]
+        sizes = [len(p) for p in shown]
+        total = sum(sizes) + 2 * len(sizes)
+        widest = max(sizes) + 2
+        if not (widest * 3 + self.indent < self.WIDTH and (total / widest > 5 or widest - 2 <= 6)):
+            return parts
+        biased = max(widest - 3 - math.sqrt(widest - total / len(parts)), 1)
+        columns = min(
+            math.floor(math.sqrt(2.5 * biased * len(shown)) / biased + 0.5),
+            (self.WIDTH - self.indent) // widest,
+            self.COMPACT * 4,
+            15,
+        )
+        if columns <= 1:
+            return parts
+        widths = [max(sizes[c::columns]) + 2 for c in range(columns)]
+        numbers = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values[: len(parts)])
+        rows = []
+        for i in range(0, len(shown), columns):
+            row = shown[i : i + columns]
+            if numbers:
+                rows.append("".join(f"{p}, ".rjust(w) for p, w in zip(row[:-1], widths)) + row[-1].rjust(widths[len(row) - 1] - 2))
+            else:
+                rows.append("".join(f"{p}, ".ljust(w) for p, w in zip(row[:-1], widths)) + row[-1])
+        return rows + extra
+
+
+def _own_fields(fields: Any) -> list[tuple[str, Any]]:
+    """The properties in the order of JavaScript: whole numbers first, in ascending order."""
+    items = [(str(k), v) for k, v in fields.items()]
+    whole = [e for e in items if e[0].isascii() and e[0].isdigit() and str(int(e[0])) == e[0] and int(e[0]) < 2**32 - 1]
+    return sorted(whole, key=lambda e: int(e[0])) + [e for e in items if e not in whole] if whole else items
+
+
+def _log_line(args: tuple[Any, ...]) -> str:
+    if len(args) > 1 and isinstance(args[0], str) and "%" in args[0]:
+        rest = list(args[1:])
+
+        def fill(m: re.Match[str]) -> str:
+            what = m[1]
+            if what == "%":
+                return "%"
+            if not rest:
+                return m[0]
+            x = rest.pop(0)
+            if what == "s" and (x is None or x is UNDEFINED or isinstance(x, (str, int, float))):
+                return js_log_val(x)
+            if what in "dif" and isinstance(x, (str, int, float)):
+                return js_log_val(js_num(x) if what == "d" else js_parse_int(x) if what == "i" else js_parse_float(x))
+            return _trap(f"console.log with %{what} of {type(x).__name__}")
+
+        first = re.sub("%([sdifjoOc%])", fill, args[0])
+        return " ".join([first, *(js_log_val(a) for a in rest)])
+    return " ".join(js_log_val(a) for a in args)
 
 
 def js_console_log(*args: Any) -> None:
-    _utf8(sys.stdout).write(_shown(" ".join(js_log_val(a) for a in args)) + "\n")
+    _utf8(sys.stdout).write(_shown(_log_line(args)) + "\n")
     sys.stdout.flush()
 
 
 def js_console_error(*args: Any) -> None:
-    _utf8(sys.stderr).write(_shown(" ".join(js_log_val(a) for a in args)) + "\n")
+    _utf8(sys.stderr).write(_shown(_log_line(args)) + "\n")
     sys.stderr.flush()
 
 
@@ -838,6 +1000,100 @@ class JSIterator(JSArray):
             self._iter_pos += 1
             return JSObj({"value": val, "done": False})
         return JSObj({"value": UNDEFINED, "done": True})
+
+
+class JSGenerator:
+    """The object that a call of ``function*`` gives."""
+
+    def __init__(self, run: Any) -> None:
+        self._run = run
+        self._started = False
+
+    def next(self, value: Any = UNDEFINED) -> JSObj:
+        try:
+            made = self._run.send(value if self._started else None)
+        except StopIteration:
+            return JSObj({"value": UNDEFINED, "done": True})
+        finally:
+            self._started = True
+        return JSObj({"value": made, "done": False})
+
+    def toString(self) -> str:
+        return "[object Generator]"
+
+    def __next__(self) -> Any:
+        step = self.next()
+        if step["done"]:
+            raise StopIteration
+        return step["value"]
+
+    def __iter__(self) -> Any:
+        # A loop that is left early ends the generator, as in JavaScript.
+        try:
+            while True:
+                step = self.next()
+                if step["done"]:
+                    return
+                yield step["value"]
+        finally:
+            self._run.close()
+
+
+def js_parts(items: Any, count: int | None) -> JSArray:
+    """What ``[a, b] = items`` takes: an array as it is, and the first elements of anything else."""
+    if isinstance(items, JSArray):
+        return items
+    if items is None or items is UNDEFINED or isinstance(items, (int, float, dict)) or not hasattr(items, "__iter__"):
+        raise JSTypeError(f"{js_str(items) if items is None or items is UNDEFINED else 'object'} is not iterable")
+    if count is None:
+        return JSArray(items)
+    taken = JSArray()
+    source = iter(items)
+    while len(taken) < count:
+        try:
+            taken.append(next(source))
+        except StopIteration:
+            break
+    if hasattr(source, "close"):
+        source.close()
+    return taken
+
+
+def js_delegate(items: Any) -> Any:
+    """``yield* items``: what the caller sends goes to the inner generator."""
+    inner = items if isinstance(items, JSGenerator) else iter(items)
+    sent = UNDEFINED
+    try:
+        while True:
+            if isinstance(inner, JSGenerator):
+                step = inner.next(sent)
+                if step["done"]:
+                    return
+                sent = yield step["value"]
+            else:
+                try:
+                    value = next(inner)
+                except StopIteration:
+                    return
+                sent = yield value
+    finally:
+        if isinstance(inner, JSGenerator):
+            inner._run.close()
+
+
+def js_generator(fn: Callable[..., Any]) -> Callable[..., JSGenerator]:
+    if not fn.__code__.co_flags & 0x20:  # it has no yield, so for Python it is a plain function
+        plain = fn
+
+        def fn(*args: Any) -> Any:
+            plain(*args)
+            yield from ()
+
+    @functools.wraps(fn)
+    def start(*args: Any) -> JSGenerator:
+        return JSGenerator(fn(*args))
+
+    return start
 
 
 _NAN_KEY = object()

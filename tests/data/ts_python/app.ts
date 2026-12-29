@@ -1,0 +1,9 @@
+interface Task { id: number; title: string; done: boolean; tags?: string[] }
+type Filter = "all" | "done" | "open";
+class Store { private items: Task[] = []; private next = 1; static made = 0; constructor(public readonly name: string) { Store.made++; } add(title: string, ...tags: string[]): Task { const t: Task = { id: this.next++, title, done: false, tags }; this.items.push(t); return t; } get size(): number { return this.items.length; } toggle(id: number): boolean { const t = this.items.find(x => x.id === id); if (!t) return false; t.done = !t.done; return true; } list(f: Filter = "all"): Task[] { return this.items.filter(t => f === "all" || t.done === (f === "done")); } }
+function* ids(n: number) { for (let i = 0; i < n; i++) yield i * i; }
+const s = new Store("main"); s.add("write", "a", "b"); s.add("test"); s.add("ship", "z"); s.toggle(2); console.log(s.toggle(99), s.size, Store.made);
+for (const t of s.list("open")) console.log(`${t.id}: ${t.title} [${(t.tags ?? []).join("|")}]`);
+const m = new Map<string, number>(); for (const w of "to be or not to be".split(" ")) m.set(w, (m.get(w) ?? 0) + 1); console.log([...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k, v]) => k + v).join(","));
+const { title, ...rest } = s.list()[0]; console.log(title, Object.keys(rest).length, JSON.stringify(rest)); console.log([3, 10, 2].sort(), [3, 10, 2].sort((a, b) => a - b), 7 / 2, 7 % -3, 1 / 0, 0.1 + 0.2, 1e21, (25).toString(2), (3.14159).toFixed(2)); console.log([...ids(4)]);
+try { throw new TypeError("bad"); } catch (e) { console.log(e instanceof TypeError, (e as Error).message); } finally { console.log("fin"); } console.log(parseInt("42px"), Number("x"), "abc".padStart(5, "*"), "a-b".replace("-", "+"), [1, [2, [3]]].flat().length, undefined ?? "d", typeof null, [..."héy"].length); label: for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { if (j === 1) continue label; if (i === 2) break label; console.log(i, j); }
