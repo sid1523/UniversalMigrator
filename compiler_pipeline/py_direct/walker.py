@@ -269,16 +269,22 @@ class Walker(Builder):
             return self.unpack(target, value, st)
         raise Unsupported(target, "this assignment is not supported")
 
+    _DYNAMIC_BUILTINS = frozenset({"eval", "exec", "compile", "__import__", "setattr", "delattr", "getattr", "globals", "locals", "vars"})
+
     def place(self, target: ast.Attribute) -> E:
         if isinstance(target.value, ast.Name) and target.value.id in self.classes and self.variable(target.value.id, target) is None:
-            return self.static(self.classes[target.value.id], target.attr)
+            cls = self.classes[target.value.id]
+            self._check_class_attr_store(cls, target.attr, target)
+            return self.static(cls, target.attr)
         obj = self.unwrapped(self.expr(target.value))
         t = res(obj.t)
         if t.k == "var":
             self.pending(target)
             return E("pending", self.here(target))
         if t.k == "cls":
-            return self.static(self.classes[t.n], target.attr)
+            cls = self.classes[t.n]
+            self._check_class_attr_store(cls, target.attr, target)
+            return self.static(cls, target.attr)
         if t.k != "class":
             raise Unsupported(target, f"{t!r} has no attribute that can be set")
         cls = self.classes[t.n]
@@ -288,6 +294,15 @@ class Walker(Builder):
         if ft is None:
             raise Unsupported(target, f"{t.n} has no attribute {target.attr} set in its own methods")
         return E("field", ft, [obj], target.attr)
+
+    @staticmethod
+    def _check_class_attr_store(cls: Class, attr: str, node) -> None:
+        if any(attr in c.methods or attr in c.kinds for c in cls.mro):
+            raise Unsupported(node, f"monkey-patching method {cls.name}.{attr} is not supported")
+        if attr.startswith("__") and attr.endswith("__"):
+            raise Unsupported(node, f"monkey-patching dunder attribute {cls.name}.{attr} is not supported")
+        if not any(attr in c.statics for c in cls.mro):
+            raise Unsupported(node, f"monkey-patching new class attribute {cls.name}.{attr} outside its class body is not supported")
 
     def set_item(self, box: E, index: ast.expr, value: E, st) -> E:
         box = self.unwrapped(box)
@@ -1687,6 +1702,8 @@ class Walker(Builder):
                 return self.call_method(E("cls", T("class", n=cls.name), v=cls.name), f.attr, node.args, node, node.keywords)
             return self.method_call(node)
         if isinstance(f, ast.Name) and module == "" and self.variable(f.id, f) is None:
+            if f.id in self._DYNAMIC_BUILTINS:
+                raise Unsupported(node, f"dynamic {f.id}() is not supported")
             raise Unsupported(node, f"{f.id} is not defined or not supported")
         target = self.unwrapped(self.expr(f))
         return self.invoke(target, node, f)
