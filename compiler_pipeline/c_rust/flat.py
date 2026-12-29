@@ -1623,7 +1623,10 @@ def _attributes(source, path):
     return "".join(out) + source[at:]
 
 
-def _parse(path, read, include_dirs, flags, long_size):
+def _parse(path, read, include_dirs, flags, long_size, *, frontend="pycparser"):
+    if frontend == "clang":
+        from .clang_frontend import parse_c_with_clang
+        return parse_c_with_clang(path, include_dirs=include_dirs, extra_flags=flags)
     from .project import Preprocessor
 
     defines = dict(f[2:].partition("=")[::2] if "=" in f else (f[2:], "1") for f in flags if f.startswith("-D"))
@@ -1863,7 +1866,7 @@ def _registered(flat, start=0):
     return "".join(f"    m.register(Box::new({rust} as {sig}));\n" for _, rust, sig in items)
 
 
-def translate_flat(files, drivers, read, hashes, cc_flags, *, c_abi=False, long_bytes=None):
+def translate_flat(files, drivers, read, hashes, cc_flags, *, c_abi=False, long_bytes=None, frontend="pycparser"):
     long_size = HOST_LONG if long_bytes is None else long_bytes
     if long_size not in (4, 8):
         raise ValueError("a C long has 4 or 8 bytes")
@@ -1871,7 +1874,7 @@ def translate_flat(files, drivers, read, hashes, cc_flags, *, c_abi=False, long_
     flat = Flat(long_size)
 
     def load(paths):
-        return [(Unit(p), _parse(p, read, roots, cc_flags.get(p.resolve(), ()), long_size)) for p in paths]
+        return [(Unit(p), _parse(p, read, roots, cc_flags.get(p.resolve(), ()), long_size, frontend=frontend)) for p in paths]
 
     trees = load(files)
     captured = [] if c_abi else None
@@ -1938,6 +1941,6 @@ def translate_flat(files, drivers, read, hashes, cc_flags, *, c_abi=False, long_
     report = {
         "schema": "c-rust-v1", "kind": "binary" if main else "library", "memory": "flat", "long_bytes": long_size,
         "inputs": [{"file": path.name, "sha256": digest} for path, digest in hashes.items()],
-        "functions": functions, "tables": [], "globals": [], "structs": exported_structs, "enums": [], "c_abi": bool(c_abi), "frontend": "pycparser", "proof": False,
+        "functions": functions, "tables": [], "globals": [], "structs": exported_structs, "enums": [], "c_abi": bool(c_abi), "frontend": frontend, "proof": False,
     }
     return result, report

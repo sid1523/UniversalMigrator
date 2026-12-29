@@ -784,6 +784,8 @@ class _CConverter:
             ret_q = qt.split("(", 1)[0].strip() if "(" in qt else qt
             ret_node, _ = _parse_type(ret_q, name, coord)
             params = [self._conv_decl(p) for p in inner if p.get("kind") == "ParmVarDecl"]
+            if re.search(r",\s*\.\.\.\s*\)", qt):
+                params.append(c.EllipsisParam(coord))
             plist = c.ParamList(params, coord) if params else None
             fdecl = c.FuncDecl(plist, ret_node, coord)
             storage = [str(node["storageClass"])] if node.get("storageClass") else []
