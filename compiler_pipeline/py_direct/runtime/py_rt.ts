@@ -266,6 +266,8 @@ function py_set_lt(a: any, b: any): any { return a.size() < b.size() && py_set_i
 function py_set_gt(a: any, b: any): any { return py_set_lt(b, a); }
 function py_iter_any_order(s: any): any { return s instanceof PySet ? py_dict_keys(s) : py_iter(s); }
 function* py_code_points(text: any): any { yield* text; }
+// An iterator that a variable holds: a loop that leaves it early must not close it.
+function py_held(it: any): any { return { [Symbol.iterator]: () => ({ next: () => it[Symbol.iterator]().next() }) }; }
 function py_iter(x: any): any {
   if (x instanceof PyDict) return py_dict_keys(x);
   if (x instanceof PyBytes) return x.items.map(BigInt)[Symbol.iterator]();
@@ -526,7 +528,7 @@ function py_bool_or(a: any, b: any): any { return a || b; }
 function py_bool_xor(a: any, b: any): any { return a !== b; }
 function py_float_truediv(a: any, b: any): any { if (b === 0) throw ZeroDivisionError.create("float division by zero"); return a / b; }
 function py_float_mod(a: any, b: any): any {
-  if (b === 0) throw ZeroDivisionError.create("float modulo");
+  if (b === 0) throw ZeroDivisionError.create("float modulo by zero");
   let r = a % b;
   if (r !== 0) { if ((b < 0) !== (r < 0)) r += b; } else r = b < 0 ? -0 : 0;
   return r;

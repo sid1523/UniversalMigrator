@@ -59,7 +59,7 @@ def _compile_and_run_rust(source: str) -> tuple[str, subprocess.CompletedProcess
 
 def _run_both(source: str) -> tuple[str, subprocess.CompletedProcess[str], subprocess.CompletedProcess[str]]:
     py = subprocess.run(
-        [sys.executable, "-c", source],
+        [sys.executable, "-X", "utf8", "-c", source],
         capture_output=True,
         text=True,
         encoding="utf-8",

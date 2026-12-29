@@ -15,7 +15,7 @@ NODE = shutil.which("node")
 
 def _run_both(source: str) -> tuple[subprocess.CompletedProcess[str], subprocess.CompletedProcess[str]]:
     py = subprocess.run(
-        [sys.executable, "-c", source],
+        [sys.executable, "-X", "utf8", "-c", source],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -222,7 +222,7 @@ a = input("prompt: ")
 b = input("")
 print(a, b)
 """
-        py = subprocess.run([sys.executable, "-c", source], input="hello\nworld\n", capture_output=True, text=True, encoding="utf-8", timeout=15, check=False)
+        py = subprocess.run([sys.executable, "-X", "utf8", "-c", source], input="hello\nworld\n", capture_output=True, text=True, encoding="utf-8", timeout=15, check=False)
         js_code = translate(source, "javascript")
         with tempfile.TemporaryDirectory() as tmp:
             js_path = Path(tmp) / "prog.js"

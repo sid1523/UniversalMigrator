@@ -24,7 +24,7 @@ def _translate_cpp(source: str) -> str:
 
 def _run_both(source: str) -> tuple[subprocess.CompletedProcess[str], subprocess.CompletedProcess[str]]:
     py = subprocess.run(
-        [sys.executable, "-c", source],
+        [sys.executable, "-X", "utf8", "-c", source],
         capture_output=True,
         text=True,
         encoding="utf-8",

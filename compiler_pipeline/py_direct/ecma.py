@@ -155,13 +155,23 @@ class Ecma(Emitter):
         if name == "always":
             return f"({self.x(e.a[0])}, true)"
         if name == "iter":
-            source = e.a[0]
-            return self.x(source) if final(source.t).k in ("list", "bytearray") else self.call_rt("iter", [self.x(source)])
+            return self.call_rt("iter", [self.x(e.a[0])])
         if name == "list_append":
             return f"{self.x(e.a[0])}.push({bare(self.x(e.a[1]))})"
         if name == "len" and kinds[0] in ("list", "bytearray"):
             return f"BigInt({self.x(e.a[0])}.length)"
-        return super().e_rt(e)
+        return self.call_rt(name, [bare(self.source(a)) for a in e.a], e)
+
+    def source(self, e: E) -> str:
+        """A value that is read at once: a list needs no iterator, and an iterator that a variable holds stays open."""
+        if final(e.t).k != "iter":
+            return self.x(e)
+        if e.op == "rt" and e.v == "iter" and final(e.a[0].t).k in ("list", "bytearray"):
+            return self.x(e.a[0])
+        inner = e
+        while inner.op in ("coerce", "unwrap"):
+            inner = inner.a[0]
+        return self.call_rt("held", [self.x(e)]) if inner.op in ("var", "field", "static") else self.x(e)
 
     def e_not(self, e: E) -> str:
         inner = self.x(e.a[0])
@@ -228,7 +238,7 @@ class Ecma(Emitter):
     def s_for(self, s: S) -> list[str]:
         name, _ = s.v
         source = s.a[0]
-        return self.braces(f"for (const {name} of {bare(self.x(source))})", s.body)
+        return self.braces(f"for (const {name} of {bare(self.source(source))})", s.body)
 
     def s_range(self, s: S) -> list[str]:
         name, _ = s.v

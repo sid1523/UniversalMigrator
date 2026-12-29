@@ -7,6 +7,7 @@ subclasses), the slot is widened and everything starts over. Anything else is re
 from __future__ import annotations
 
 import ast
+import copy
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
@@ -84,6 +85,8 @@ OPERATORS = {
 }
 COMPARISONS = {ast.Eq: "eq", ast.NotEq: "ne", ast.Lt: "lt", ast.LtE: "le", ast.Gt: "gt", ast.GtE: "ge"}
 MIRRORED = {"lt": "gt", "gt": "lt", "le": "ge", "ge": "le", "eq": "eq", "ne": "ne"}
+# Calls that read a generator expression to its end before anything else happens.
+USES_ALL = {"list", "tuple", "set", "frozenset", "dict", "sorted", "sum", "min", "max", "any", "all", "join", "extend", "update", "fsum", "prod", "Counter", "deque", "bytes", "bytearray", "reduce", "len"}
 ANY_ORDER = {"sorted", "sum", "len", "min", "max", "set", "frozenset", "any", "all"}
 _LIST_NAMES = {"list", "List", "MutableSequence"}
 _OPEN_NAMES = {"Iterable", "Iterator", "Sequence", "Collection", "Any", "Generator", "Mapping", "object", "Hashable"}
@@ -139,6 +142,42 @@ class Builder:
             self.classes[name] = Class(name, None, self.classes.get(base))
         self._declare()
 
+    @staticmethod
+    def _memoized(body: list[ast.stmt]) -> list[ast.stmt]:
+        """Write out ``functools.cache`` and ``lru_cache`` as a dict and two functions."""
+        direct = {a.asname or a.name for st in body if isinstance(st, ast.ImportFrom) and st.module == "functools" for a in st.names if a.name in ("cache", "lru_cache")}
+        modules = {a.asname or a.name for st in body if isinstance(st, ast.Import) for a in st.names if a.name == "functools"}
+
+        def caches(d: ast.expr) -> bool:
+            f = d.func if isinstance(d, ast.Call) else d
+            return isinstance(f, ast.Name) and f.id in direct or isinstance(f, ast.Attribute) and f.attr in ("cache", "lru_cache") and isinstance(f.value, ast.Name) and f.value.id in modules
+
+        out: list[ast.stmt] = []
+        for st in body:
+            if not isinstance(st, ast.FunctionDef) or len(st.decorator_list) != 1 or not caches(st.decorator_list[0]):
+                out.append(st)
+                continue
+            a = st.args
+            if a.vararg or a.kwarg or a.kwonlyargs or a.posonlyargs:
+                raise Unsupported(st, "a cached function with such parameters is not supported")
+            names = [p.arg for p in a.args]
+            memo, plain = f"{st.name}_memo", f"{st.name}_uncached"
+            taken = {n.id for x in body for n in ast.walk(x) if isinstance(n, ast.Name)} | {x.name for x in body if isinstance(x, (ast.FunctionDef, ast.ClassDef))}
+            if {memo, plain} & taken or {"memo_key", "memo_value"} & set(names):
+                raise Unsupported(st, f"the name {memo} or {plain} is needed for the cache")
+            key = names[0] if len(names) == 1 else f"({', '.join(names)})" if names else "0"
+            lines = ast.parse(f"{memo} = {{}}\ndef {st.name}():\n    memo_key = {key}\n    if memo_key in {memo}:\n        return {memo}[memo_key]\n"
+                              f"    memo_value = {plain}({', '.join(names)})\n    {memo}[memo_key] = memo_value\n    return memo_value\n").body
+            for x in (y for line in lines for y in ast.walk(line)):
+                if hasattr(x, "lineno"):
+                    x.lineno = x.end_lineno = st.lineno
+            wrapper = lines[1]
+            wrapper.args, wrapper.returns = copy.deepcopy(a), copy.deepcopy(st.returns)
+            st.decorator_list, st.name = [], plain
+            a.defaults = []
+            out += [lines[0], st, wrapper]
+        return out
+
     # ---- declarations --------------------------------------------------------------------------------------------
 
     def _declare(self) -> None:
@@ -148,7 +187,12 @@ class Builder:
                 body.extend(st.body)
             else:
                 body.append(st)
-        self.tree.body = body
+        self.tree.body = self._memoized(body)
+        self.used_at_once = {
+            id(a) for c in ast.walk(self.tree) if isinstance(c, ast.Call) for a in c.args
+            if (c.func.id if isinstance(c.func, ast.Name) else c.func.attr if isinstance(c.func, ast.Attribute) else "") in USES_ALL
+        }
+        self.looped_over = {id(n.iter) for n in ast.walk(self.tree) if isinstance(n, (ast.For, ast.comprehension))}
         for number, node in enumerate(ast.walk(self.tree)):
             self.order[id(node)] = f"n{number}"
         for name, fn in self.prelude.items():

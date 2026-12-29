@@ -866,6 +866,8 @@ class Cpp(Emitter):
             return f"py_enum_by_name(*({bare(self.x(e.a[0]))}), {bare(self.x(e.a[1]))}, {bare(self.x(e.a[2]))})"
         if name == "sum_int":
             return f"py_sum_int({bare(self.x(e.a[0]))}, {bare(self.x(e.a[1]))})"
+        if name == "sum_float" and final(e.t).k == "num":
+            return f"py_sum_real({bare(self.x(e.a[0]))}, {bare(self.x(e.a[1]))})"
         if name == "sum_float":
             return f"py_sum_float({bare(self.x(e.a[0]))}, {bare(self.x(E('coerce', FLOAT, [e.a[1]])))})"
         if name == "sum_bool":
@@ -920,17 +922,13 @@ class Cpp(Emitter):
             if k == 0:
                 return ['throw std::static_pointer_cast<BaseException>(ValueError::create("range() arg 3 must not be zero"));']
             op = "<" if k > 0 else ">"
-            adv = (
-                f"if ({name} <= std::numeric_limits<int64_t>::max() - {k}LL) {name} += {k}LL; else break;"
-                if k > 0
-                else f"if ({name} >= std::numeric_limits<int64_t>::min() - ({k}LL)) {name} += ({k}LL); else break;"
-            )
+            # The step belongs in the head, where `continue` reaches it; a step past the last int ends the loop.
+            room = f"{name} <= std::numeric_limits<int64_t>::max() - {k}LL" if k > 0 else f"{name} >= std::numeric_limits<int64_t>::min() - ({k}LL)"
             if stop.op == "const" and isinstance(stop.v, int) and abs(stop.v) < (1 << 62) and abs(k) < (1 << 30):
                 head = f"for (int64_t {name} = {bare(self.x(start))}; {name} {op} {bare(self.x(stop))}; {name} += {k}LL)"
                 return self.braces(head, s.body)
-            head = f"for (int64_t {name} = {bare(self.x(start))}, {sv} = {bare(self.x(stop))}; {name} {op} {sv}; )"
-            body_lines = self.block(s.body, 1)
-            return [f"{head} {{", *body_lines, f"{self.indent}{adv}", "}"]
+            head = f"for (int64_t {name} = {bare(self.x(start))}, {sv} = {bare(self.x(stop))}; {name} {op} {sv}; {name} = {room} ? {name} + ({k}LL) : {sv})"
+            return self.braces(head, s.body)
         return [
             f"for (int64_t {name} : py_range({bare(self.x(start))}, {bare(self.x(stop))}, {bare(self.x(step))})) {{",
             *self.block(s.body, 1),
@@ -963,7 +961,7 @@ class Cpp(Emitter):
             guard = self._fresh("_fin")
             fin_struct = self._fresh("_PyFinally")
             out.append("{")
-            out.append(f"{self.indent}struct {fin_struct} {{ std::function<void()> fn; ~{fin_struct}() {{ fn(); }} }};")
+            out.append(f"{self.indent}struct {fin_struct} {{ std::function<void()> fn; ~{fin_struct}() noexcept(false) {{ fn(); }} }};")
             fin_lines = self.block(s.other, 2)
             out.append(f"{self.indent}{fin_struct} {guard}{{[&]() {{")
             out.extend(fin_lines)

@@ -837,7 +837,7 @@ fn py_float_truediv(a: f64, b: f64) -> Result<f64, PyErr> {
 }
 fn py_float_mod(a: f64, b: f64) -> Result<f64, PyErr> {
     if b == 0.0 {
-        return Err(PyErr::new("ZeroDivisionError", "float modulo"));
+        return Err(PyErr::new("ZeroDivisionError", "float modulo by zero"));
     }
     let mut r = a % b;
     if r != 0.0 {
@@ -1773,6 +1773,13 @@ fn py_str_to_float(s: &str) -> Result<f64, PyErr> {
     })
 }
 
+// Whether repr() shows a character as it is. Characters outside both tables stop the program: their class depends on the Unicode version.
+fn py_shown(n: u32) -> bool {
+    const SHOWN: &[(u32, u32)] = &[(0xA1, 0xAC), (0xAE, 0x377), (0x37A, 0x37F), (0x384, 0x38A), (0x38E, 0x3A1), (0x3A3, 0x52F), (0x5D0, 0x5EA), (0x620, 0x6DC), (0x904, 0x939), (0x1E00, 0x1F15), (0x2010, 0x2027), (0x2030, 0x205E), (0x20A0, 0x20BF), (0x2100, 0x218B), (0x2190, 0x2426), (0x2460, 0x2B73), (0x3001, 0x303F), (0x3041, 0x3096), (0x3099, 0x30FF), (0x4E00, 0x9FFC), (0xAC00, 0xD7A3), (0xFF01, 0xFFBE), (0x1D400, 0x1D454), (0x1F300, 0x1F6D7), (0x1F900, 0x1F978), (0x1F980, 0x1F9CB), (0x20000, 0x2A6DD)];
+    const ESCAPED: &[(u32, u32)] = &[(0x80, 0xA0), (0xAD, 0xAD), (0x2000, 0x200F), (0x2028, 0x202F), (0x205F, 0x206F), (0x3000, 0x3000), (0xE000, 0xF8FF), (0xFEFF, 0xFEFF)];
+    let within = |table: &[(u32, u32)]| table.iter().any(|r| r.0 <= n && n <= r.1);
+    within(SHOWN) || !within(ESCAPED) && py_trap("the repr of this character")
+}
 fn py_text_repr(s: &str) -> String {
     let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
     let mut out = String::with_capacity(s.len() + 2);
@@ -1790,7 +1797,7 @@ fn py_text_repr(s: &str) -> String {
             out.push_str("\\t");
         } else if n < 32 || n == 127 {
             out.push_str(&format!("\\x{:02x}", n));
-        } else if n < 127 || (!c.is_control() && !py_is_py_space(c)) {
+        } else if n < 127 || py_shown(n) {
             out.push(c);
         } else if n < 256 {
             out.push_str(&format!("\\x{:02x}", n));
@@ -3444,6 +3451,20 @@ fn py_sum_float(it: PyIter<f64>, start: f64) -> Result<f64, PyErr> {
     }
     Ok(if lost != 0.0 && lost.is_finite() { total + lost } else { total })
 }
+// The sum of no floats is the int it starts from.
+fn py_sum_real(it: PyIter<f64>, start: PyNum) -> Result<PyNum, PyErr> {
+    let first = match it.py_next_raw() { Some(step) => step?, None => return Ok(start) };
+    let begin = match start { PyNum::Int(i) => i as f64, PyNum::Float(f) => f };
+    let mut total = begin + first;
+    let mut lost = if begin.abs() >= first.abs() { (begin - total) + first } else { (first - total) + begin };
+    while let Some(step) = it.py_next_raw() {
+        let v = step?;
+        let t = total + v;
+        lost += if total.abs() >= v.abs() { (total - t) + v } else { (v - t) + total };
+        total = t;
+    }
+    Ok(PyNum::Float(if lost != 0.0 && lost.is_finite() { total + lost } else { total }))
+}
 fn py_sum_num(it: PyIter<PyNum>, start: PyNum) -> Result<PyNum, PyErr> {
     let mut whole: i64 = match start { PyNum::Int(i) => i, PyNum::Float(_) => 0 };
     let mut total: f64 = match start { PyNum::Int(_) => 0.0, PyNum::Float(f) => f };
@@ -3803,6 +3824,7 @@ fn py_str_capitalize(s: &str) -> String {
     }
 }
 fn py_str_title(s: &str) -> String {
+    if s.chars().any(|c| c == '\u{df}' || c as u32 > 0xff) { py_trap("this text method on text that is not ASCII"); }
     let mut out = String::with_capacity(s.len());
     let mut prev_cased = false;
     for c in s.chars() {

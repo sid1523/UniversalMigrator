@@ -62,7 +62,7 @@ def _enabled_targets() -> tuple[str, ...]:
 
 class TestPyDirectStdlib(unittest.TestCase):
     def assertAllTargetsMatch(self, source: str) -> None:  # noqa: N802
-        py = subprocess.run([sys.executable, "-c", source], capture_output=True, text=True, encoding="utf-8", timeout=15, check=False)
+        py = subprocess.run([sys.executable, "-X", "utf8", "-c", source], capture_output=True, text=True, encoding="utf-8", timeout=15, check=False)
         self.assertEqual(py.returncode, 0, f"CPython failed:\n{py.stderr}")
         targets = _enabled_targets()
         self.assertTrue(targets, "at least one target runtime is required")

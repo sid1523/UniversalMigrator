@@ -169,6 +169,10 @@ class Walker(Builder):
     def pure_generator(self, node) -> None:
         """Without coroutines a generator runs to its end first; that must not be observable."""
         if self.target in ("javascript", "typescript", "csharp"):
+            cleans_up = any(isinstance(n, ast.Try) and n.finalbody for n in _own_nodes(self.fn.node))
+            held = [c for c in ast.walk(self.tree) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == self.fn.node.name and id(c) not in self.used_at_once | self.looped_over]
+            if cleans_up and held:
+                raise Unsupported(held[0], "a generator with a finally block can only be used directly in a for loop")
             return
         for n in _own_nodes(self.fn.node):
             endless = isinstance(n, ast.While) and isinstance(n.test, ast.Constant) and not any(isinstance(b, (ast.Break, ast.Return)) for b in ast.walk(n))
@@ -656,6 +660,8 @@ class Walker(Builder):
             for x in types:
                 if not (isinstance(x, ast.Name) and x.id in self.classes and self.classes[x.id].is_error):
                     raise Unsupported(h, f"except {ast.unparse(x)} is not supported")
+                if x.id == "RecursionError" and self.target in ("rust", "cpp"):
+                    raise Unsupported(h, "the limit on nested calls does not exist in this target, so RecursionError cannot be caught")
                 names.append(x.id)
             names = names or ["BaseException"]
             caught = self.temp()
@@ -1472,6 +1478,8 @@ class Walker(Builder):
         return self.comprehension(node, t, lambda held: [S("expr", [E("rt", NONE, [held, self.to(self.expr(node.elt), elem, node)], "list_append")])], E("list", t, []))
 
     def x_GeneratorExp(self, node):  # noqa: N802
+        if id(node) not in self.used_at_once:
+            raise Unsupported(node, "a generator expression that is not used up at once is not supported; write a list")
         whole = self.x_ListComp(node)
         for n in ast.walk(node):
             if isinstance(n, ast.Call) and self._origin(n.func)[1] in ("print", "input", "next", "count"):
@@ -1578,6 +1586,10 @@ class Walker(Builder):
             self.pending(node)
             return E("pending", self.here(node))
         if t.k == "cls":
+            if any(node.attr in c.statics for c in self.below(self.classes[t.n])):
+                raise Unsupported(node, f"{node.attr} of a class that is only known when the program runs is not supported")
+            if node.attr == "__name__":
+                self.no_subclass(self.classes[t.n], node)
             return self.of_class(self.classes[t.n], node)
         if t.k != "class":
             raise Unsupported(node, f"attribute {node.attr} of {t!r} is not supported")
@@ -1598,9 +1610,28 @@ class Walker(Builder):
             return self.narrowed(E("field", ft, [e], node.attr), node)
         for c in cls.mro:
             if node.attr in c.statics:
-                return self.static(c, node.attr)
+                return self.of_instance(c, cls, e, node)
         below = [c for c in self.classes.values() if cls in c.mro and c.node is not None and (node.attr in self._assigned_fields(c) or node.attr in c.statics)]
         raise Unsupported(node, f"{cls.name} has no attribute {node.attr}" + (" (only a subclass has it)" if below else ""))
+
+    def no_subclass(self, cls: Class, node) -> None:
+        if self.below(cls):
+            raise Unsupported(node, f"which subclass of {cls.name} this is, is only known when the program runs; that is not supported")
+
+    def below(self, cls: Class) -> list[Class]:
+        """The subclasses of a class, the most derived first."""
+        return sorted((c for c in self.classes.values() if c is not cls and cls in c.mro), key=lambda c: -len(c.mro))
+
+    def of_instance(self, owner: Class, cls: Class, e: E, node) -> E:
+        """A class attribute read from an object: a subclass may have its own."""
+        out = self.static(owner, node.attr)
+        for c in reversed([c for c in self.below(cls) if node.attr in c.statics]):
+            if not _simple(e):
+                raise Unsupported(node, f"{node.attr}, which subclasses replace, can only be read from a variable")
+            mine = self.static(c, node.attr)
+            self.unify(mine.t, out.t, node)
+            out = E("cond", out.t, [E("isinstance", BOOL, [e], [c.name]), mine, out])
+        return out
 
     def of_class(self, cls: Class, node) -> E:
         for c in cls.mro:
@@ -1676,11 +1707,13 @@ class Walker(Builder):
     def main_counts(self) -> dict[str, int]:
         return self.main.counts  # type: ignore[attr-defined]
 
-    def call_method(self, obj: E, name: str, given: list, node, named=(), above: Class | None = None) -> E:
+    def call_method(self, obj: E, name: str, given: list, node, named=(), above: Class | None = None, known: bool = False) -> E:
         cls = above or self.classes[res(obj.t).n]
         if cls.find(name) is None:
             raise Unsupported(node, f"{cls.name} has no method {name}")
         fn = self.method(cls, name)
+        if fn.static and not known and any(name in c.methods for c in self.below(cls)):
+            raise Unsupported(node, f"{name}, which subclasses replace, can only be called on a class named here")
         args = self.arguments(fn, node, given, list(named), 0 if fn.cls.kinds.get(name) == "staticmethod" else 1)
         if fn.static:
             return E("call", fn.ret, args if fn.cls.kinds.get(name) == "staticmethod" else [E("cls", T("cls", n=cls.name), v=cls.name), *args], fn)
@@ -1711,7 +1744,7 @@ class Walker(Builder):
                     if not (node.args and isinstance(node.args[0], ast.Name) and self.fn.cls and self.fn.params and node.args[0].id == self.fn.params[0][0] and cls in self.fn.cls.mro):
                         raise Unsupported(node, "calling a method through its class is only supported for a base class")
                     return self.call_method(self.expr(node.args[0]), f.attr, node.args[1:], node, node.keywords, above=cls)
-                return self.call_method(E("cls", T("class", n=cls.name), v=cls.name), f.attr, node.args, node, node.keywords)
+                return self.call_method(E("cls", T("class", n=cls.name), v=cls.name), f.attr, node.args, node, node.keywords, known=True)
             return self.method_call(node)
         if isinstance(f, ast.Name) and module == "" and self.variable(f.id, f) is None:
             if f.id in self._DYNAMIC_BUILTINS:
@@ -1723,6 +1756,7 @@ class Walker(Builder):
     def invoke(self, target: E, node, f=None) -> E:
         t = res(target.t)
         if t.k == "cls":
+            self.no_subclass(self.classes[t.n], node)
             return self.new(self.classes[t.n], node)
         if t.k == "class":
             return self.call_method(target, "__call__", node.args, node, node.keywords)
@@ -2432,9 +2466,18 @@ class Walker(Builder):
         elem, it = self.iterate(self.expr(node.args[0]), node)
         return it
 
+    def first_of(self, node: ast.GeneratorExp) -> E:
+        """An iterator over the first value only: the rest of the expression must not run."""
+        elem = self.here(node, "e")
+        t = T("list", elem)
+        held = self.temp()
+        e = self.comprehension(node, t, lambda out: [S("expr", [E("rt", NONE, [out, self.to(self.expr(node.elt), elem, node)], "list_append")]), S("leave", v=held)], E("list", t, []))
+        lines, result = e.v
+        return E("rt", T("iter", elem), [E("block", t, v=([lines[0], S("scope", [], held, lines[1:])], result))], "iter")
+
     def b_next(self, node):
         self.only(node, 1, 2)
-        e = self.unwrapped(self.expr(node.args[0]))
+        e = self.first_of(node.args[0]) if isinstance(node.args[0], ast.GeneratorExp) else self.unwrapped(self.expr(node.args[0]))
         t = res(e.t)
         if t.k == "var":
             self.pending(node)

@@ -456,7 +456,7 @@ inline double py_float_truediv(double a, double b) {
 }
 
 inline double py_float_mod(double a, double b) {
-    if (b == 0.0) throw std::static_pointer_cast<BaseException>(ZeroDivisionError::create("float modulo"));
+    if (b == 0.0) throw std::static_pointer_cast<BaseException>(ZeroDivisionError::create("float modulo by zero"));
     double r = std::fmod(a, b);
     if (r != 0.0) {
         if ((b < 0.0) != (r < 0.0)) r += b;
@@ -961,6 +961,14 @@ inline std::string py_chr(int64_t n) {
 
 // ---- repr & str ------------------------------------------------------------
 
+// Whether repr() shows a character as it is. Characters outside both tables stop the program: their class depends on the Unicode version.
+inline bool py_shown(char32_t n) {
+    static const char32_t shown[][2] = {{0xA1, 0xAC}, {0xAE, 0x377}, {0x37A, 0x37F}, {0x384, 0x38A}, {0x38E, 0x3A1}, {0x3A3, 0x52F}, {0x5D0, 0x5EA}, {0x620, 0x6DC}, {0x904, 0x939}, {0x1E00, 0x1F15}, {0x2010, 0x2027}, {0x2030, 0x205E}, {0x20A0, 0x20BF}, {0x2100, 0x218B}, {0x2190, 0x2426}, {0x2460, 0x2B73}, {0x3001, 0x303F}, {0x3041, 0x3096}, {0x3099, 0x30FF}, {0x4E00, 0x9FFC}, {0xAC00, 0xD7A3}, {0xFF01, 0xFFBE}, {0x1D400, 0x1D454}, {0x1F300, 0x1F6D7}, {0x1F900, 0x1F978}, {0x1F980, 0x1F9CB}, {0x20000, 0x2A6DD}};
+    static const char32_t escaped[][2] = {{0x80, 0xA0}, {0xAD, 0xAD}, {0x2000, 0x200F}, {0x2028, 0x202F}, {0x205F, 0x206F}, {0x3000, 0x3000}, {0xE000, 0xF8FF}, {0xFEFF, 0xFEFF}};
+    for (auto& r : shown) if (r[0] <= n && n <= r[1]) return true;
+    for (auto& r : escaped) if (r[0] <= n && n <= r[1]) return false;
+    py_trap("the repr of this character");
+}
 inline std::string py_text_repr(const std::string& s) {
     bool has_single = s.find('\'') != std::string::npos;
     bool has_double = s.find('"') != std::string::npos;
@@ -979,7 +987,7 @@ inline std::string py_text_repr(const std::string& s) {
             out += hexbuf;
         } else if (cp < 127) {
             out.push_back(static_cast<char>(cp));
-        } else if (py_is_space_cp(cp) || cp == 0xAD || (cp >= 0x7F && cp <= 0x9F)) {
+        } else if (!py_shown(cp)) {
             if (cp < 256) std::snprintf(hexbuf, sizeof(hexbuf), "\\x%02x", static_cast<unsigned>(cp));
             else if (cp < 65536) std::snprintf(hexbuf, sizeof(hexbuf), "\\u%04x", static_cast<unsigned>(cp));
             else std::snprintf(hexbuf, sizeof(hexbuf), "\\U%08x", static_cast<unsigned>(cp));
@@ -2634,6 +2642,19 @@ inline double py_sum_float(PyIter<double> items, double start) {
         total = t;
     }
     return (lost != 0.0 && std::isfinite(lost)) ? total + lost : total;
+}
+// The sum of no floats is the int it starts from.
+inline PyNum py_sum_real(PyIter<double> items, const PyNum& start) {
+    auto x = items.next_opt();
+    if (!x) return start;
+    double begin = start.as_float(), total = begin + *x;
+    double lost = std::fabs(begin) >= std::fabs(*x) ? (begin - total) + *x : (*x - total) + begin;
+    while ((x = items.next_opt())) {
+        double v = *x, t = total + v;
+        lost += std::fabs(total) >= std::fabs(v) ? (total - t) + v : (v - t) + total;
+        total = t;
+    }
+    return PyNum((lost != 0.0 && std::isfinite(lost)) ? total + lost : total);
 }
 inline PyNum py_sum_num(PyIter<PyNum> items, const PyNum& start) {
     int64_t whole = start.is_int() ? std::get<int64_t>(start.v) : 0;

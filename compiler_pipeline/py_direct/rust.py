@@ -5,6 +5,7 @@ with zero external crates and 100% deterministic output.
 """
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 from .builder import Class, E, Function, S
@@ -547,6 +548,8 @@ class Rust(Emitter):
         return f"{tup}.{e.v}.clone()"
 
     def e_tuple(self, e: E) -> str:
+        if not e.a:
+            raise Unsupported(self.fn.node, "an empty tuple is not supported for Rust")
         return self.tuple([self.x(a) for a in e.a], final(e.t))
 
     def e_vtuple(self, e: E) -> str:
@@ -827,6 +830,9 @@ class Rust(Emitter):
         a = e.a
         if name.startswith("bytearray_") and name in ("bytearray_get", "bytearray_slice", "bytearray_clear", "bytearray_pop", "bytearray_reverse"):
             name = name.replace("bytearray_", "list_")
+
+        if name == "sum_float" and final(e.t).k == "num":
+            return f"py_sum_real({bare(self.x(a[0]))}, {bare(self.x(a[1]))})?"
 
         # Unary / special ops
         if name == "unwrap":
@@ -1693,6 +1699,10 @@ class Rust(Emitter):
         for cls_name, attr, _t in statics:
             self._static_field(cls_name, attr)
 
+        for c in self.p.classes.values():
+            if c.is_error and c.node is not None and any(not isinstance(st, (ast.Pass, ast.Expr)) for st in c.node.body):
+                raise Unsupported(c.node, f"exception {c.name} with methods or attributes of its own is not supported for Rust")
+
         parts: list[str] = []
 
         # Exception hierarchy matcher
@@ -1735,7 +1745,8 @@ class Rust(Emitter):
         parts.extend(self.emit_function(self.p.main, "py_main"))
         parts.append("")
         parts.append("fn main() {")
-        parts.append("    py_run(py_main);")
+        parts.append("    // Python allows 1000 nested calls whatever their size; the default main stack does not.")
+        parts.append("    let _ = std::thread::Builder::new().stack_size(256 << 20).spawn(|| py_run(py_main)).unwrap().join();")
         parts.append("}")
         parts.append("")
 
