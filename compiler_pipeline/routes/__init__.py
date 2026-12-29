@@ -30,6 +30,7 @@ class CompilerRoute:
     schema: str
     module: str
     description: str
+    tier: str = "direct-compiler"  # "direct-compiler" | "uir-engine"
 
 
 COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
@@ -42,7 +43,8 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
         status="flagship",
         schema="java-csharp-v1",
         module="compiler_pipeline.java_csharp",
-        description="Whole-program Java to C# (.NET Framework 4.8) with translated JDK reachability and JUnit differential gate.",
+        description="Whole-program Java to C# (cross-platform .NET 8/10 and .NET Framework 4.8) with translated JDK reachability and JUnit differential gate.",
+        tier="direct-compiler",
     ),
     CompilerRoute(
         name="c-rust",
@@ -54,6 +56,19 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
         schema="c-rust-v1",
         module="compiler_pipeline.c_rust",
         description="C11 to safe Rust (#![forbid(unsafe_code)]) Cargo crate with optional --c-abi strangler bridge.",
+        tier="direct-compiler",
+    ),
+    CompilerRoute(
+        name="c-cpp",
+        source="c",
+        target="cpp",
+        command="umig c-cpp",
+        frontend="clang JSON AST + clang++ C++17/20 compatibility lowering",
+        status="compiler-backed",
+        schema="c-cpp-v1",
+        module="compiler_pipeline.routes.c_cpp",
+        description='C11 to Clang-checked C++17/20 with extern "C" linkage preservation, macro projection, keyword renaming, and optional differential gate.',
+        tier="direct-compiler",
     ),
     CompilerRoute(
         name="c-python",
@@ -65,6 +80,7 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
         schema="c-python-v1",
         module="compiler_pipeline.c_python",
         description="C11 to standalone Python 3 via GCC syntax check, UIR/LIR fixed-width helpers, and UB/data-model refusals.",
+        tier="uir-engine",
     ),
     CompilerRoute(
         name="java-python",
@@ -76,6 +92,7 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
         schema="java-python-v1",
         module="compiler_pipeline.java_python",
         description="Java to Python 3.12+ using javac symbol/overload resolution, faithful Java arithmetic runtime, and JVM differential gate.",
+        tier="direct-compiler",
     ),
     CompilerRoute(
         name="ts-python",
@@ -87,6 +104,7 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
         schema="ts-python-v1",
         module="compiler_pipeline.ts_python",
         description="TypeScript/JavaScript to Python 3.12+ with real floats, ES modules, async/await, classes, and Node differential gate.",
+        tier="direct-compiler",
     ),
     CompilerRoute(
         name="ts-python-js",
@@ -98,6 +116,7 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
         schema="ts-python-v1",
         module="compiler_pipeline.ts_python",
         description="JavaScript (ES modules) to Python 3.12+ via TypeScript's allowJs program and TypeChecker.",
+        tier="direct-compiler",
     ),
     CompilerRoute(
         name="csharp-java",
@@ -109,17 +128,19 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
         schema="csharp-java-v1",
         module="compiler_pipeline.csharp_java",
         description="C# to Java 17 using Roslyn semantic analysis (via Visual Studio csc.exe), LINQ/value-type runtime, and CLR differential gate.",
+        tier="direct-compiler",
     ),
     CompilerRoute(
         name="cpp-csharp",
         source="cpp",
         target="csharp",
         command="umig cpp-csharp",
-        frontend="g++ -std=c++17 -fsyntax-only (no compiler syntax tree) + own C++ parser and typed lowering",
+        frontend="clang++ -Xclang -ast-dump=json (--frontend auto) with builtin C++17 parser fallback + g++ syntax gate",
         status="compiler-backed",
         schema="cpp-csharp-v1",
         module="compiler_pipeline.cpp_csharp",
-        description="C++17 to C# with C++ value semantics, monomorphized templates, a checked runtime, and a g++/csc differential gate.",
+        description="C++17 to C# via Clang JSON AST (--frontend auto, with builtin parser fallback), C++ value semantics, monomorphized templates, a checked runtime, and a g++/csc differential gate.",
+        tier="direct-compiler",
     ),
     CompilerRoute(
         name="rust-c",
@@ -131,6 +152,7 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
         schema="rust-c-v1",
         module="compiler_pipeline.rust_c",
         description="Safe Rust 2021 to standalone ISO C11 with checked/wrapping/exact-width runtime and rustc differential gate.",
+        tier="direct-compiler",
     ),
     CompilerRoute(
         name="rust-cpp",
@@ -142,6 +164,7 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
         schema="rust-cpp-v1",
         module="compiler_pipeline.rust_c",
         description="Safe Rust 2021 to standalone C++17 with checked/wrapping/exact-width runtime and rustc differential gate.",
+        tier="direct-compiler",
     ),
     CompilerRoute(
         name="rust-java",
@@ -153,6 +176,7 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
         schema="rust-java-v1",
         module="compiler_pipeline.rust_java",
         description="Safe Rust 2021 to standalone Java 17 via UIR+LIR with rustc validation and JVM differential gate.",
+        tier="uir-engine",
     ),
     *(
         CompilerRoute(
@@ -165,6 +189,7 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
             schema="py-target-v1",
             module="compiler_pipeline.py_target",
             description=f"Python 3 to {label} via shared UIR+LIR pipeline with modern Python desugaring and CPython differential gate.",
+            tier="uir-engine",
         )
         for t, label in (
             ("c", "ISO C11"),
@@ -185,6 +210,7 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
         schema="python-java-v1",
         module="compiler_pipeline.python_java",
         description="Python 3 to Java 17 on the shared engine harness with modern Python desugaring and CPython differential gate.",
+        tier="uir-engine",
     ),
 )
 
@@ -273,6 +299,7 @@ def describe_route(source: str, target: str) -> dict[str, object]:
                 "name": direct.name,
                 "command": direct.command,
                 "status": direct.status,
+                "tier": direct.tier,
                 "schema": direct.schema,
                 "frontend": direct.frontend,
             }

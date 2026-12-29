@@ -239,13 +239,41 @@ def _handle_python_rust(ctx: dict) -> dict:
 
 
 def _handle_c_cpp(ctx: dict) -> dict:
+    c_sources = [p for p in ctx["main_srcs"] if p.suffix.lower() == ".c"]
+    if not c_sources:
+        raise ValueError(f"no C source files found for step {ctx['num']}")
+    step_dir = ctx["step_dir"]
+
+    if shutil.which("clang") and shutil.which("clang++"):
+        from compiler_pipeline.routes import c_cpp
+
+        rep = c_cpp.migrate(c_sources, step_dir, build=True, library=True)
+        # Preserve legacy migrated.cpp filename expectation when porting a single unit.
+        cpp_files = [step_dir / rel for rel in rep.get("files", []) if str(rel).endswith(".cpp")]
+        if not (step_dir / "migrated.cpp").is_file() and len(cpp_files) == 1 and cpp_files[0].is_file():
+            write_new_file(step_dir / "migrated.cpp", cpp_files[0].read_bytes())
+        manifest = manifest_from_route_report(
+            ctx["slug"],
+            rep,
+            step_dir,
+            toolchains={
+                "python": sys.version.split()[0],
+                **{t: p for t in ("clang", "clang++", "g++") if (p := shutil.which(t))},
+            },
+        )
+        manifest_path = _write_manifest(step_dir, manifest)
+        return {
+            "status": "migrated",
+            "verification": rep["status"],
+            "artifacts": manifest["artifacts"],
+            "certificate_manifest": str(manifest_path),
+        }
+
+    # Safe fallback when clang/clang++ are unavailable on PATH.
     from universal_migrator.uir.check import check_target
     from universal_migrator.uir.frontends import parse_to_uir
     from universal_migrator.uir.pipeline import _finish, merge_modules, migrate_source
 
-    c_sources = [p for p in ctx["main_srcs"] if p.suffix.lower() == ".c"]
-    if not c_sources:
-        raise ValueError(f"no C source files found for step {ctx['num']}")
     if len(c_sources) == 1:
         src = c_sources[0]
         cpp_code = migrate_source(
@@ -265,16 +293,15 @@ def _handle_c_cpp(ctx: dict) -> dict:
         merged = merge_modules(mods, ctx["slug"], "c")
         cpp_code = _finish(merged, "cpp", include_main=False, optimize=True)
     check_target(cpp_code, "cpp", library=True)
-    step_dir = ctx["step_dir"]
     step_dir.mkdir(parents=True, exist_ok=True)
     write_new_file(step_dir / "migrated.cpp", cpp_code.encode("utf-8"))
     manifest = build_flagship_manifest(
         ctx["slug"],
-        functions={ctx["slug"]: {"status": "unverified", "evidence": "UIR C-to-C++17 translation passed compiler syntax check"}},
+        functions={ctx["slug"]: {"status": "unverified", "evidence": "UIR C-to-C++17 fallback passed compiler syntax check (clang unavailable)"}},
         artifact_root=step_dir,
         artifact_names=["migrated.cpp"],
         toolchains={"python": sys.version.split()[0], **({"g++": p} if (p := shutil.which("g++")) else {})},
-        provenance_inputs={"route": "uir-c-cpp"},
+        provenance_inputs={"route": "uir-c-cpp-fallback", "fallback_reason": "clang/clang++ unavailable"},
     )
     manifest_path = _write_manifest(step_dir, manifest)
     return {

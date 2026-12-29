@@ -13,15 +13,17 @@ The target remains lossless source -> HIR -> MIR -> LIR -> target lowering -> ve
 
 ## Java to C#
 
-`compiler_pipeline/java_csharp/` is a separate closed-world translator written against javac's own tree and symbols. It does not use LIR: it keeps classes, dispatch and exceptions as they are, because C# has them too. `Translator.java` drives it, `World.java` decides what is reachable, `Emitter.java` writes C#, and `runtime/` holds the hand-written bottom layer. See [docs/JAVA_CSHARP.md](docs/JAVA_CSHARP.md).
+`compiler_pipeline/java_csharp/` is a separate closed-world translator written against javac's own tree and symbols. It does not use LIR: it keeps classes, dispatch and exceptions as they are, because C# has them too. `Translator.java` drives it, `World.java` decides what is reachable, `Emitter.java` writes C#, and `runtime/` holds the hand-written bottom layer. It supports cross-platform `.NET 8`/`10` SDK builds (`--tfm auto|net8.0|net10.0|net48`) alongside `.NET Framework 4.8` on Windows. See [docs/JAVA_CSHARP.md](docs/JAVA_CSHARP.md).
 
 ## Compiler-backed route framework
 
-`compiler_pipeline/routes/` formalizes the `java-csharp` contract for all real-compiler routes (`CompilerRoute` registry, `RouteError`, exit-70 traps, honest `proof: false` reports, atomic `publish_outputs`, shared toolchain discovery in `javac_toolchain.py` / `roslyn_toolchain.py` / `node_toolchain.py`, and zero-waste loaders for `validation/probes/cases/` and `validation/library_mappings/`):
+`compiler_pipeline/routes/` formalizes the `java-csharp` contract for all real-compiler routes (`CompilerRoute` registry with explicit `tier` metadata distinguishing `direct-compiler` vs `uir-engine`, `RouteError`, exit-70 traps, honest `proof: false` reports, atomic `publish_outputs`, shared toolchain discovery in `javac_toolchain.py` / `roslyn_toolchain.py` / `node_toolchain.py`, unified front door `migrate_cli.py`, opt-in 2-hop `chained.py`, and zero-waste loaders for `validation/probes/cases/` and `validation/library_mappings/`):
 
+- `compiler_pipeline/routes/migrate_cli.py` — unified `umig migrate` front door dispatching to registered `CompilerRoute` modules, opt-in `chained` 2-hop pivots, or explicit `--fallback uir` (`tier: "uir-fallback"`).
+- `compiler_pipeline/routes/c_cpp.py` — Clang JSON AST + `clang++` C++17/20 compatibility lowering (`compiler_pipeline/native/cxx_port.py`, schema `c-cpp-v1`, `umig c-cpp`).
 - `compiler_pipeline/java_python/` — `javac 17` attributed AST → Python 3.12+ (`java_rt.py`, schema `java-python-v1`). See [docs/JAVA_PYTHON.md](docs/JAVA_PYTHON.md).
 - `compiler_pipeline/ts_python/` — TypeScript `ts.createProgram` + `TypeChecker` → Python 3.12+ (`js_rt.py`, schema `ts-python-v1`). See [docs/TS_PYTHON.md](docs/TS_PYTHON.md).
-- `compiler_pipeline/cpp_csharp/` — own C++17 parser and typed lowering → C# (`runtime/Std.cs`, schema `cpp-csharp-v1`). See [docs/CPP_CSHARP.md](docs/CPP_CSHARP.md).
+- `compiler_pipeline/cpp_csharp/` — Clang JSON AST (`--frontend auto|clang|builtin`, preferring `clang++ -Xclang -ast-dump=json` with builtin C++17 parser fallback) and typed lowering → C# (`runtime/Std.cs`, schema `cpp-csharp-v1`). See [docs/CPP_CSHARP.md](docs/CPP_CSHARP.md).
 - `compiler_pipeline/csharp_java/` — Roslyn `CSharpCompilation` + `SemanticModel` (via Visual Studio `csc.exe`) → Java 17 (`CsRuntime.java`, schema `csharp-java-v1`). See [docs/CSHARP_JAVA.md](docs/CSHARP_JAVA.md).
 - `compiler_pipeline/c_rust/clang_frontend.py` — optional Clang JSON AST → `pycparser.c_ast` frontend with `compile_commands.json` support (`--frontend auto|clang|pycparser`). See [docs/C_RUST.md](docs/C_RUST.md).
 - `compiler_pipeline/rust_c/` — `rustc --edition=2021 --emit=metadata` source gate + Rust 2021 AST parser/type resolver → standalone ISO C11 (`umig_rust_rt.h`, schema `rust-c-v1`) and C++17 (`umig_rust_rt.hpp`, schema `rust-cpp-v1`), with exit-70 traps for unmapped `std::*` and live `rustc` differential checks. See [docs/RUST_C.md](docs/RUST_C.md).

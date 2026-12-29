@@ -6,6 +6,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+from compiler_pipeline.routes import COMPILER_ROUTES, FROZEN_LANGUAGES, get_route
 from repository_engine.engine import analyze
 from repository_engine.inventory import Limits
 from repository_engine.schedule import schedule
@@ -23,31 +24,44 @@ _MANIFEST_LANGUAGES = (
     ((".cs",), "csharp"),
 )
 _LANGUAGE_NAMES = {"c#": "csharp", "c++": "cpp", "cxx": "cpp", "cplusplus": "cpp"}
-# Every pair names a command that accepts it. A pair that is absent has no incremental route.
-_ROUTES = {
-    ("java", "csharp"): "umig java-csharp",
-    ("java", "python"): "umig java-python / umig managed",
-    ("java", "java"): None,
-    ("csharp", "java"): "umig csharp-java / umig managed",
+# Extra strangler-only bridges that are not standalone direct routes in COMPILER_ROUTES,
+# plus incremental strangler annotations for registered routes that also offer a bridge mode.
+_STRANGLER_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ("csharp", "python"): "umig managed (strict single-file frontend)",
-    ("typescript", "python"): "umig ts-python",
-    ("javascript", "python"): "umig ts-python",
-    ("c", "rust"): "umig c-rust --c-abi (safe Rust crate + C-ABI bridge) / umig strangle",
-    ("c", "python"): "umig c-python",
-    ("rust", "c"): "umig rust-c",
-    ("rust", "cpp"): "umig rust-cpp",
-    ("rust", "java"): "umig rust-java",
-    ("cpp", "csharp"): "umig cpp-csharp",
     ("cpp", "rust"): "umig strangle (C/C++ SCC incremental bridge)",
-    ("c", "cpp"): "umig strangle --to cpp",
     ("python", "rust"): "umig pyo3",
-    ("python", "c"): "umig py-migrate --to c",
-    ("python", "cpp"): "umig py-migrate --to cpp",
-    ("python", "java"): "umig python-java / umig py-migrate --to java",
-    ("python", "csharp"): "umig py-migrate --to csharp",
-    ("python", "javascript"): "umig py-migrate --to javascript",
-    ("python", "typescript"): "umig py-migrate --to typescript",
 }
+_STRANGLER_ANNOTATIONS: dict[tuple[str, str], str] = {
+    ("c", "rust"): "umig c-rust --c-abi (safe Rust crate + C-ABI bridge) / umig strangle",
+    ("c", "cpp"): "umig c-cpp / umig strangle --to cpp",
+    ("java", "python"): "umig java-python / umig managed",
+    ("csharp", "java"): "umig csharp-java / umig managed",
+    ("python", "java"): "umig python-java / umig py-migrate --to java",
+}
+
+
+def _route_suggestion(source: str, target: str) -> str | None:
+    """Derive the incremental route command from COMPILER_ROUTES + strangler bridges."""
+    pair = (source.lower(), target.lower())
+    if pair in _STRANGLER_ONLY_ROUTES:
+        return _STRANGLER_ONLY_ROUTES[pair]
+    if pair in _STRANGLER_ANNOTATIONS:
+        return _STRANGLER_ANNOTATIONS[pair]
+    route = get_route(pair[0], pair[1])
+    return route.command if route is not None else None
+
+
+def _build_routes_table() -> dict[tuple[str, str], str]:
+    table: dict[tuple[str, str], str] = {
+        (route.source.lower(), route.target.lower()): route.command
+        for route in COMPILER_ROUTES
+    }
+    table.update(_STRANGLER_ANNOTATIONS)
+    table.update(_STRANGLER_ONLY_ROUTES)
+    return table
+
+
+_ROUTES: dict[tuple[str, str], str] = _build_routes_table()
 
 
 def _language(graph, target: str, sources: set[str]) -> str | None:
@@ -75,7 +89,7 @@ def _suggest_route(languages: set[str | None], target_language: str) -> tuple[st
         if language is None:
             missing.append("source language could not be determined from the build model")
         elif language != target_language:
-            route = _ROUTES.get((language, target_language))
+            route = _route_suggestion(language, target_language)
             if route:
                 routes.add(route)
             else:
@@ -258,7 +272,7 @@ def format_text(plan_doc: dict[str, object]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="umig strangle-plan", description=__doc__)
     parser.add_argument("root", type=Path, help="Repository root directory")
-    parser.add_argument("--to", default="rust", choices=("python", "c", "cpp", "java", "rust", "csharp"))
+    parser.add_argument("--to", default="rust", choices=FROZEN_LANGUAGES)
     parser.add_argument("-o", "--output", type=Path, help="Write JSON strangle plan to a new file")
     parser.add_argument("--json", action="store_true", help="Emit JSON output to stdout")
     args = parser.parse_args(argv)

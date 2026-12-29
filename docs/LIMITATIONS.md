@@ -40,7 +40,7 @@ All statements below are consolidated strictly from the existing repository docu
 
 ## `umig java-csharp` (`docs/JAVA_CSHARP.md`)
 
-- **Platform:** Windows only; requires JDK 17 with `lib/src.zip` and Roslyn `csc`; targets `.NET Framework 4.8`.
+- **Platform:** Cross-platform via JDK 17 (with `lib/src.zip`) and `.NET 8`/`10` SDK (`--tfm auto|net8.0|net10.0|net48`), plus Roslyn `csc` targeting `.NET Framework 4.8` on Windows.
 - **Style:** Output is correct on tested programs but reads like translated Java (`README.md`, `docs/ROADMAP.md`).
 - **Measured gaps / traps (exit code `70`):** Object streams of exceptions, `StringBuilder`, atomic classes and lambdas, annotations of hand-written library classes, a `super` call that C# would give to another overload (refused when translating), and reflection calls that access checks might refuse.
 - **Charsets:** UTF-8, UTF-16 (3 forms) and the JDK's one-byte charsets; the others, such as Shift_JIS, are a trap.
@@ -55,9 +55,10 @@ All statements below are consolidated strictly from the existing repository docu
   - `assertTimeout` in the bundled JUnit stand-in does not measure time.
 - **Licence note (`docs/JAVA_CSHARP.md`):** Generated output contains translations of the parts of your own JDK's `src.zip` your program uses (OpenJDK is under GPLv2 with the Classpath Exception). Distribution impact is a question for you and your counsel.
 
-## C → Safe Rust (`docs/C_RUST.md`)
+## C → Safe Rust, C → C++, and C++ → C# (`docs/C_RUST.md`, `docs/CPP_CSHARP.md`)
 
-- `umig cpp-csharp` has no compiler syntax tree behind it, and refuses what [CPP_CSHARP.md](CPP_CSHARP.md) lists (multiple inheritance, object slicing, template specialization, unordered iteration, and more).
+- `umig cpp-csharp` defaults to `--frontend auto`, using Clang JSON AST (`clang++ -Xclang -ast-dump=json`) when `clang++` is installed and falling back to its builtin C++17 parser only when `clang++` is absent; it refuses what [CPP_CSHARP.md](CPP_CSHARP.md) lists (multiple inheritance, object slicing, template specialization, unordered iteration, and more).
+- `umig c-cpp` requires `clang` and `clang++` on `PATH` for Clang JSON AST analysis and C++17/20 compatibility lowering (`c-cpp-v1`, `proof: false`); when `clang` is absent it fails closed via `RouteError` rather than silently rewriting C as C++.
 - `umig c-rust` offers two `#![forbid(unsafe_code)]` memory modes (`--memory typed|flat`):
   - `--memory typed` (default) turns pointers into slices, references, and owned blocks (`HeapBuf<T>` / `Heap<T>`), covering scalar and struct slices, `struct`/`enum`/`typedef`, file-scope and `static` variables (passed as parameters), function pointers with known targets, `switch` fallthrough, recursion, standard `<string.h>`/`<ctype.h>`/`<math.h>`/`<stdlib.h>`/`<stdio.h>` helpers (including `qsort` and `bsearch` with a named comparison function; equal elements keep their order), and `void*` (unified to one pointee type when all connected uses agree, or kept as bytes and reported under `opaque_pointers` when only passed around; conflicting types are refused by name).
   - `--memory flat` keeps C memory as one byte array (`c_mem::Mem`) and pointers as byte addresses, adding arbitrary pointer depth, unions, anonymous members, bit fields, pointer casts, custom allocators/pools, variadic functions, any `goto`/`switch` (including Duff's device), `long` (host gcc layout, `long_bytes` in `report.json`), and `FILE*` stdio helpers. Null pointers, out-of-range addresses, invalid frees, mismatched function pointers, signed overflow, division by zero, and stacks over 16 MiB exit with code `101`; cross-object bounds and use-after-free are not caught in `flat` mode. `--c-abi` and the Clang frontend are not supported with `--memory flat`.
@@ -67,8 +68,9 @@ All statements below are consolidated strictly from the existing repository docu
 - Where C leaves argument evaluation order open, the Rust program evaluates left to right and gcc may not; `--compare` shows the difference.
 - Escaping pointers and general lifetimes remain open on the separate native scalar MIR path (`README.md`).
 
-## Opt-In Chained Pivots (`compiler_pipeline/routes/chained.py`)
+## Unified Front Door (`umig migrate`) & Opt-In Chained Pivots (`compiler_pipeline/routes/chained.py`)
 
+- `umig migrate` dispatches to registered direct routes by default; when no direct route exists it fails closed unless the caller explicitly passes `--chained` (or `--pivot` / `--auto-pivot`) or `--fallback uir` (`tier: "uir-fallback"`, experimental/unverified).
 - Chained pivots (`source -> pivot -> target`) are strictly opt-in; direct routes remain the default whenever registered, and `report.json` records `direct_route_available` when a caller bypasses one.
 - Chaining **compounds** the subset limits of both hops (and any unmapped stdlib/runtime helper from hop 1 can cause hop 2 to refuse or exit with trap code `70`, e.g., `c-rust`'s `std::process::exit(c_main())` wrapper trapping under `rust-cpp` on full programs while library targets compile cleanly).
 - Reports always record `chained: true`, `pivot: <lang>`, and `proof: false` (`tested-only` only when `--compare --trusted` matches every run vector).
