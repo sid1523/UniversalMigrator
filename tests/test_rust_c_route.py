@@ -18,46 +18,42 @@ from universal_migrator.strangle_plan import build_strangle_plan
 
 HAS_RUST_C = bool(shutil.which("rustc") and (shutil.which("gcc") or shutil.which("clang")))
 HAS_RUST_CPP = bool(shutil.which("rustc") and (shutil.which("g++") or shutil.which("clang++")))
+_RUST_PROBES = load_probe_cases("rust")
 
 
-def _both_targets() -> list[str]:
-    targets = []
-    if HAS_RUST_C:
-        targets.append("c")
-    if HAS_RUST_CPP:
-        targets.append("cpp")
-    return targets
+def _run_diff_case(
+    test_case: unittest.TestCase,
+    source: str,
+    target: str,
+    extra_files: dict[str, str] | None = None,
+) -> dict[str, object]:
+    with TemporaryDirectory(prefix=f"umig-rust-test-{target}-") as tmp:
+        root = Path(tmp)
+        src = root / "main.rs"
+        src.write_text(source, encoding="utf-8")
+        for rel, content in (extra_files or {}).items():
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content, encoding="utf-8")
+        out = root / "out"
+        rep = migrate([src], out, target=target, build=True, compare=True, trusted=True)
+        schema = "rust-c-v1" if target == "c" else "rust-cpp-v1"
+        test_case.assertEqual(validate_against_schema(rep, schema), [])
+        test_case.assertEqual(rep["status"], "tested-only")
+        test_case.assertFalse(rep["proof"])
+        test_case.assertTrue(rep["comparison"]["matched"])
+        test_case.assertTrue((out / "report.json").is_file())
+        test_case.assertTrue((out / "CMakeLists.txt").is_file())
+        return rep
 
 
-@unittest.skipUnless(HAS_RUST_C or HAS_RUST_CPP, "requires rustc and gcc/g++")
-class RustCRouteTests(unittest.TestCase):
-    def _run_diff(self, source: str, target: str, extra_files: dict[str, str] | None = None) -> dict[str, object]:
-        with TemporaryDirectory(prefix=f"umig-rust-test-{target}-") as tmp:
-            root = Path(tmp)
-            src = root / "main.rs"
-            src.write_text(source, encoding="utf-8")
-            for rel, content in (extra_files or {}).items():
-                p = root / rel
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(content, encoding="utf-8")
-            out = root / "out"
-            rep = migrate([src], out, target=target, build=True, compare=True, trusted=True)
-            schema = "rust-c-v1" if target == "c" else "rust-cpp-v1"
-            self.assertEqual(validate_against_schema(rep, schema), [])
-            self.assertEqual(rep["status"], "tested-only")
-            self.assertFalse(rep["proof"])
-            self.assertTrue(rep["comparison"]["matched"])
-            self.assertTrue((out / "report.json").is_file())
-            self.assertTrue((out / "CMakeLists.txt").is_file())
-            return rep
+class _RustTargetTestMixin:
+    """Shared dual-target test methods inherited by C and C++ TestCase subclasses."""
 
-    def test_validation_probes_match_rustc_for_c_and_cpp(self):
-        probes = load_probe_cases("rust")
-        self.assertGreaterEqual(len(probes), 3)
-        for target in _both_targets():
-            for probe in probes:
-                with self.subTest(target=target, probe=probe.name):
-                    self._run_diff(probe.read_text(encoding="utf-8"), target)
+    TARGET: str = ""
+
+    def _run_diff(self, source: str, extra_files: dict[str, str] | None = None) -> dict[str, object]:
+        return _run_diff_case(self, source, self.TARGET, extra_files=extra_files)
 
     def test_checked_wrapping_saturating_and_bitwise_intrinsics(self):
         code = """
@@ -75,9 +71,7 @@ fn main() {
     println!("{}", (-7i32) % 3);
 }
 """
-        for target in _both_targets():
-            with self.subTest(target=target):
-                self._run_diff(code, target)
+        self._run_diff(code)
 
     def test_structs_impl_traits_enums_and_match(self):
         code = """
@@ -133,9 +127,7 @@ fn main() {
     println!("{} {} {} {}", classify(0), classify(2), classify(4), classify(9));
 }
 """
-        for target in _both_targets():
-            with self.subTest(target=target):
-                self._run_diff(code, target)
+        self._run_diff(code)
 
     def test_collections_strings_option_result_and_loops(self):
         code = """
@@ -175,11 +167,9 @@ fn main() {
     println!("{:x} {:b}", 255u32, 13u32);
 }
 """
-        for target in _both_targets():
-            with self.subTest(target=target):
-                self._run_diff(code, target)
+        self._run_diff(code)
 
-    def test_multifile_mod_and_library_mode(self):
+    def test_multifile_mod(self):
         main_src = """
 mod math;
 fn main() {
@@ -191,76 +181,36 @@ pub fn add_scaled(a: i32, b: i32, k: i32) -> i32 {
     (a + b) * k
 }
 """
-        for target in _both_targets():
-            with self.subTest(target=target):
-                self._run_diff(main_src, target, extra_files={"math.rs": mod_src})
+        self._run_diff(main_src, extra_files={"math.rs": mod_src})
 
-        # Library crate without main()
-        with TemporaryDirectory(prefix="umig-rust-lib-") as tmp:
+    def test_library_mode(self):
+        with TemporaryDirectory(prefix=f"umig-rust-lib-{self.TARGET}-") as tmp:
             lib = Path(tmp) / "lib.rs"
             lib.write_text("pub fn triple(x: i32) -> i32 { x * 3 }\n", encoding="utf-8")
-            for target in _both_targets():
-                out = Path(tmp) / f"out_{target}"
-                rep = migrate([lib], out, target=target, build=True, compare=False)
-                self.assertEqual(rep["status"], "compiled")
-                self.assertFalse(rep["proof"])
+            out = Path(tmp) / f"out_{self.TARGET}"
+            rep = migrate([lib], out, target=self.TARGET, build=True, compare=False)
+            self.assertEqual(rep["status"], "compiled")
+            self.assertFalse(rep["proof"])
 
-    def test_negative_and_trap_contracts(self):
-        with TemporaryDirectory(prefix="umig-rust-neg-") as tmp:
-            root = Path(tmp)
-            # 1. Source error rejected by rustc
-            bad = root / "bad.rs"
-            bad.write_text("fn main() { let x: i32 = \"oops\"; }\n", encoding="utf-8")
-            out_bad = root / "out_bad"
-            with self.assertRaises(RouteError):
-                migrate([bad], out_bad, target="c", build=True)
-            rep_bad = json.loads((out_bad / "report.json").read_text(encoding="utf-8"))
-            self.assertEqual(rep_bad["status"], "source_error")
-
-            # 2. Unsafe rejected with file:line
-            uns = root / "uns.rs"
-            uns.write_text("fn main() {\n    unsafe { }\n}\n", encoding="utf-8")
-            out_uns = root / "out_uns"
-            with self.assertRaises(RouteError) as ctx:
-                migrate([uns], out_uns, target="cpp", build=True)
-            self.assertIn(":2:", str(ctx.exception))
-            self.assertIn("unsafe", str(ctx.exception))
-
-            # 3. Unmapped stdlib emits explicit exit-70 trap
-            trp = root / "trp.rs"
-            trp.write_text('fn main() { let _ = std::env::var("HOME"); }\n', encoding="utf-8")
-            out_trp = root / "out_trp"
-            rep_trp = migrate([trp], out_trp, target="cpp", build=True, compare=False)
-            self.assertIn("std::env::var", rep_trp["traps"])
-            if HAS_RUST_CPP:
-                exe = root / "trap_bin.exe"
-                subprocess.run(
-                    ["g++", "-std=c++17", "-O1", f"-I{out_trp / 'include'}", str(out_trp / "src/migrated.cpp"), "-o", str(exe)],
-                    check=True, capture_output=True, timeout=60,
-                )
-                proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
-                self.assertEqual(proc.returncode, 70)
-
-    def test_cli_random_differential_c_and_cpp(self):
-        if HAS_RUST_C:
+    def test_cli_random_differential(self):
+        if self.TARGET == "c":
             self.assertEqual(rust_c_main(["--target", "c", "--random", "0:5", "--trusted"]), 0)
-        if HAS_RUST_CPP:
+        else:
             self.assertEqual(rust_cpp_main(["--random", "0:5", "--trusted"]), 0)
 
-    def test_strangle_plan_and_exec_cargo_to_c_and_cpp(self):
-        with TemporaryDirectory(prefix="umig-rust-strangle-") as tmp:
+    def test_strangle_plan_and_exec_cargo(self):
+        with TemporaryDirectory(prefix=f"umig-rust-strangle-{self.TARGET}-") as tmp:
             repo = Path(tmp) / "crate"
             (repo / "src").mkdir(parents=True)
             (repo / "Cargo.toml").write_text('[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n', encoding="utf-8")
             (repo / "src/lib.rs").write_text("pub fn inc(x: i32) -> i32 { x + 1 }\n", encoding="utf-8")
-            for target in _both_targets():
-                plan = build_strangle_plan(repo, target_language=target)
-                self.assertTrue(plan["steps"])
-                self.assertIn(f"umig rust-{target}", plan["steps"][0]["suggested_route"])
-                out = Path(tmp) / f"out_{target}"
-                rep = execute_strangle_plan(repo, out, target_language=target)
-                self.assertEqual(rep["status"], "completed", rep)
-                self.assertEqual(rep["steps"][0]["status"], "migrated")
+            plan = build_strangle_plan(repo, target_language=self.TARGET)
+            self.assertTrue(plan["steps"])
+            self.assertIn(f"umig rust-{self.TARGET}", plan["steps"][0]["suggested_route"])
+            out = Path(tmp) / f"out_{self.TARGET}"
+            rep = execute_strangle_plan(repo, out, target_language=self.TARGET)
+            self.assertEqual(rep["status"], "completed", rep)
+            self.assertEqual(rep["steps"][0]["status"], "migrated")
 
     def test_endian_bytes_euclid_checked_float_nan_and_match_guards(self):
         code = """
@@ -300,10 +250,7 @@ fn main() {
     println!("{} {} {}", parts.len(), parts.join("-"), String::from("  hi  ").trim_start());
 }
 """
-        for target in _both_targets():
-            with self.subTest(target=target):
-                self._run_diff(code, target)
-
+        self._run_diff(code)
 
     def test_char_byte_literals_and_unseen_closure_parse(self):
         from compiler_pipeline.rust_c.parser import parse_rust
@@ -318,9 +265,7 @@ fn main() {
     println!("{} {} {}", c, b, nl == '\\n');
 }
 """
-        for target in _both_targets():
-            with self.subTest(target=target):
-                self._run_diff(code, target)
+        self._run_diff(code)
 
     def test_mut_ref_params_padded_hex_vec_mutation_and_for_ref_pat(self):
         code = """
@@ -364,10 +309,117 @@ fn main() {
     println!("items={} {}", items.len(), items[1].val);
 }
 """
-        for target in _both_targets():
-            with self.subTest(target=target):
-                self._run_diff(code, target)
+        self._run_diff(code)
 
+    def test_self_return_user_insert_and_early_return_in_loop(self):
+        code = """
+struct Bag {
+    items: Vec<i64>,
+}
+impl Bag {
+    fn new() -> Self {
+        Bag { items: Vec::new() }
+    }
+    fn insert(&mut self, v: i64) {
+        self.items.push(v);
+    }
+    fn has(&self, target: i64) -> bool {
+        for &x in &self.items {
+            if x == target {
+                return true;
+            }
+        }
+        false
+    }
+}
+fn main() {
+    let mut b = Bag::new();
+    b.insert(10);
+    b.insert(20);
+    println!("{} {}", b.has(10), b.has(99));
+}
+"""
+        self._run_diff(code)
+
+
+def _make_probe_test(probe_path: Path):
+    def _test(self):
+        self._run_diff(probe_path.read_text(encoding="utf-8"))
+
+    _test.__name__ = f"test_validation_probe_{probe_path.stem}"
+    return _test
+
+
+for _probe in _RUST_PROBES:
+    setattr(_RustTargetTestMixin, f"test_validation_probe_{_probe.stem}", _make_probe_test(_probe))
+
+
+@unittest.skipUnless(HAS_RUST_C, "requires rustc and gcc/clang")
+class RustCTargetTests(_RustTargetTestMixin, unittest.TestCase):
+    TARGET = "c"
+
+
+@unittest.skipUnless(HAS_RUST_CPP, "requires rustc and g++/clang++")
+class RustCppTargetTests(_RustTargetTestMixin, unittest.TestCase):
+    TARGET = "cpp"
+
+
+@unittest.skipUnless(HAS_RUST_C or HAS_RUST_CPP, "requires rustc and gcc/g++")
+class RustCRouteTests(unittest.TestCase):
+    def test_validation_probes_available(self):
+        self.assertGreaterEqual(len(_RUST_PROBES), 3)
+
+    def test_negative_source_error_contract(self):
+        with TemporaryDirectory(prefix="umig-rust-neg-src-") as tmp:
+            root = Path(tmp)
+            bad = root / "bad.rs"
+            bad.write_text("fn main() { let x: i32 = \"oops\"; }\n", encoding="utf-8")
+            out_bad = root / "out_bad"
+            with self.assertRaises(RouteError):
+                migrate([bad], out_bad, target="c", build=True)
+            rep_bad = json.loads((out_bad / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(rep_bad["status"], "source_error")
+
+    def test_negative_source_error_contract_with_compare(self):
+        with TemporaryDirectory(prefix="umig-rust-neg-src-cmp-") as tmp:
+            root = Path(tmp)
+            bad = root / "bad.rs"
+            bad.write_text("fn main() { let x: i32 = \"oops\"; }\n", encoding="utf-8")
+            out_bad = root / "out_bad"
+            with self.assertRaises(RouteError):
+                migrate([bad], out_bad, target="c", build=True, compare=True, trusted=True)
+            rep_bad = json.loads((out_bad / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(rep_bad["status"], "source_error")
+
+    def test_negative_unsafe_rejected_with_file_line(self):
+        with TemporaryDirectory(prefix="umig-rust-neg-unsafe-") as tmp:
+            root = Path(tmp)
+            uns = root / "uns.rs"
+            uns.write_text("fn main() {\n    unsafe { }\n}\n", encoding="utf-8")
+            out_uns = root / "out_uns"
+            with self.assertRaises(RouteError) as ctx:
+                migrate([uns], out_uns, target="cpp", build=True)
+            self.assertIn(":2:", str(ctx.exception))
+            self.assertIn("unsafe", str(ctx.exception))
+
+    def test_negative_unmapped_stdlib_trap_exits_70(self):
+        with TemporaryDirectory(prefix="umig-rust-neg-trap-") as tmp:
+            root = Path(tmp)
+            trp = root / "trp.rs"
+            trp.write_text('fn main() { let _ = std::env::var("HOME"); }\n', encoding="utf-8")
+            out_trp = root / "out_trp"
+            rep_trp = migrate([trp], out_trp, target="cpp", build=True, compare=False)
+            self.assertIn("std::env::var", rep_trp["traps"])
+            if HAS_RUST_CPP:
+                exe = root / "trap_bin.exe"
+                subprocess.run(
+                    ["g++", "-std=c++17", "-O0", f"-I{out_trp / 'include'}", str(out_trp / "src/migrated.cpp"), "-o", str(exe)],
+                    check=True, capture_output=True, timeout=60,
+                )
+                proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
+                self.assertEqual(proc.returncode, 70)
+
+    @unittest.skipUnless(HAS_RUST_CPP, "requires rustc and g++/clang++")
     def test_cpp_as_bytes_slice_sort_by_key_and_result_vec(self):
         code = """
 #[derive(Clone)]
@@ -404,11 +456,10 @@ fn main() {
     println!("first={} second={}", ps[0].key, ps[1].key);
 }
 """
-        self._run_diff(code, "cpp")
+        _run_diff_case(self, code, "cpp")
 
+    @unittest.skipUnless(HAS_RUST_CPP, "requires g++")
     def test_cpp_unmapped_method_traps_compile_and_exit_70(self):
-        if not HAS_RUST_CPP:
-            self.skipTest("requires g++")
         code = """
 fn main() {
     let s = "\\u{00a0}ab\\u{00a0}";
@@ -427,42 +478,10 @@ fn main() {
                 # Build with g++ directly if cmake/ninja wasn't invoked by migrate(build=True).
                 cxx = shutil.which("g++") or shutil.which("clang++")
                 exe = root / "prog.exe"
-                subprocess.run([cxx, "-std=c++17", f"-I{out / 'include'}", str(out / "src" / "migrated.cpp"), "-o", str(exe)], check=True)
+                subprocess.run([cxx, "-std=c++17", "-O0", f"-I{out / 'include'}", str(out / "src" / "migrated.cpp"), "-o", str(exe)], check=True)
             res = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
             self.assertEqual(res.returncode, 70)
             self.assertIn("umig trap", res.stderr)
-
-    def test_self_return_user_insert_and_early_return_in_loop(self):
-        code = """
-struct Bag {
-    items: Vec<i64>,
-}
-impl Bag {
-    fn new() -> Self {
-        Bag { items: Vec::new() }
-    }
-    fn insert(&mut self, v: i64) {
-        self.items.push(v);
-    }
-    fn has(&self, target: i64) -> bool {
-        for &x in &self.items {
-            if x == target {
-                return true;
-            }
-        }
-        false
-    }
-}
-fn main() {
-    let mut b = Bag::new();
-    b.insert(10);
-    b.insert(20);
-    println!("{} {}", b.has(10), b.has(99));
-}
-"""
-        for target in _both_targets():
-            with self.subTest(target=target):
-                self._run_diff(code, target)
 
 
 if __name__ == "__main__":

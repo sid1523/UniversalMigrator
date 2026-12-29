@@ -8,6 +8,7 @@ and optionally executes live differential checks against ``rustc``.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -74,13 +75,13 @@ def _build_native(root: Path, target: str, *, is_lib: bool) -> tuple[str, Path |
         inc = root / "include"
         if is_lib:
             obj = root / "migrated.o"
-            cmd = [cc, "-std=c11", "-O1", "-c", f"-I{inc}", str(src), "-o", str(obj)]
+            cmd = [cc, "-std=c11", "-O0", "-c", f"-I{inc}", str(src), "-o", str(obj)]
             res = run(cmd, cwd=root, timeout=120)
             if res.returncode != 0:
                 raise RouteError(f"{Path(cc).stem} compilation failed", [(res.stderr or res.stdout).decode(errors="replace")[:4000]])
             return Path(cc).stem, obj
         exe = root / ("migrated.exe" if os.name == "nt" else "migrated")
-        cmd = [cc, "-std=c11", "-O1", f"-I{inc}", str(src), "-lm", "-o", str(exe)]
+        cmd = [cc, "-std=c11", "-O0", f"-I{inc}", str(src), "-lm", "-o", str(exe)]
         res = run(cmd, cwd=root, timeout=120)
         if res.returncode != 0:
             raise RouteError(f"{Path(cc).stem} compilation failed", [(res.stderr or res.stdout).decode(errors="replace")[:4000]])
@@ -92,38 +93,56 @@ def _build_native(root: Path, target: str, *, is_lib: bool) -> tuple[str, Path |
     inc = root / "include"
     if is_lib:
         obj = root / "migrated.o"
-        cmd = [cxx, "-std=c++17", "-O1", "-c", f"-I{inc}", str(src), "-o", str(obj)]
+        cmd = [cxx, "-std=c++17", "-O0", "-c", f"-I{inc}", str(src), "-o", str(obj)]
         res = run(cmd, cwd=root, timeout=120)
         if res.returncode != 0:
             raise RouteError(f"{Path(cxx).stem} compilation failed", [(res.stderr or res.stdout).decode(errors="replace")[:4000]])
         return Path(cxx).stem, obj
     exe = root / ("migrated.exe" if os.name == "nt" else "migrated")
-    cmd = [cxx, "-std=c++17", "-O1", f"-I{inc}", str(src), "-o", str(exe)]
+    cmd = [cxx, "-std=c++17", "-O0", f"-I{inc}", str(src), "-o", str(exe)]
     res = run(cmd, cwd=root, timeout=120)
     if res.returncode != 0:
         raise RouteError(f"{Path(cxx).stem} compilation failed", [(res.stderr or res.stdout).decode(errors="replace")[:4000]])
     return Path(cxx).stem, exe
 
 
-def _compare_with_rustc(root: Path, entry: Path, target_exe: Path, compiler: str) -> dict[str, object]:
+def _compile_rustc_baseline(root: Path, entry: Path) -> tuple[bool, Path | None, str]:
     rustc = find_tool("rustc")
     if rustc is None:
         raise RouteError("missing rustc for differential comparison")
     rs_exe = root / ("original_rs.exe" if os.name == "nt" else "original_rs")
     res = run(
-        [rustc, "--edition=2021", "-C", "overflow-checks=yes", str(entry), "-o", str(rs_exe)],
+        [rustc, "--edition=2021", "-C", "overflow-checks=yes", "-C", "debuginfo=0", str(entry), "-o", str(rs_exe)],
         cwd=entry.parent,
         env=msvc_rust_env(),
         timeout=120,
     )
     if res.returncode != 0:
-        raise RouteError("rustc build failed during comparison", [(res.stderr or res.stdout).decode(errors="replace")[:4000]])
-    runs = []
-    for idx, exe in enumerate((rs_exe, target_exe)):
-        wdir = root / f"cmp-{idx}"
-        wdir.mkdir()
-        runs.append(observe([str(exe)], wdir))
-    (rc_rs, out_rs, err_rs), (rc_tg, out_tg, err_tg) = runs
+        return False, None, (res.stderr or res.stdout).decode(errors="replace")[:4000]
+    return True, rs_exe, ""
+
+
+def _compare_with_rustc(
+    root: Path,
+    entry: Path,
+    target_exe: Path,
+    compiler: str,
+    *,
+    rs_exe: Path | None = None,
+) -> dict[str, object]:
+    if rs_exe is None:
+        ok_rs, rs_exe, rs_err = _compile_rustc_baseline(root, entry)
+        if not ok_rs or rs_exe is None:
+            raise RouteError("rustc build failed during comparison", [rs_err])
+    wdir_0 = root / "cmp-0"
+    wdir_1 = root / "cmp-1"
+    wdir_0.mkdir()
+    wdir_1.mkdir()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        rs_fut = pool.submit(observe, [str(rs_exe)], wdir_0)
+        tg_fut = pool.submit(observe, [str(target_exe)], wdir_1)
+        rc_rs, out_rs, err_rs = rs_fut.result()
+        rc_tg, out_tg, err_tg = tg_fut.result()
     matched = (rc_rs, out_rs, err_rs) == (rc_tg, out_tg, err_tg)
     if not matched:
         diffs = []
@@ -141,6 +160,55 @@ def _compare_with_rustc(root: Path, entry: Path, target_exe: Path, compiler: str
         "stdout_sha256": sha256_bytes(out_rs),
         "stderr_sha256": sha256_bytes(err_rs),
     }
+
+
+def _emit_outputs(
+    prog,
+    target: str,
+    *,
+    is_lib: bool,
+    elide_proved_checks: bool,
+) -> tuple[dict[str, str | bytes], CEmitter | CppEmitter]:
+    if target == "c":
+        emitter: CEmitter | CppEmitter = CEmitter(prog, elide_proved_checks=elide_proved_checks)
+        hdr, src = emitter.emit()
+        cmake_target = "add_library(migrated STATIC src/migrated.c)" if is_lib else "add_executable(migrated src/migrated.c)"
+        outputs: dict[str, str | bytes] = {
+            "include/migrated.h": hdr,
+            "src/migrated.c": src,
+            "include/umig_rust_rt.h": _RT_C.read_text(encoding="utf-8"),
+            "CMakeLists.txt": _CMAKE_C.format(target_line=cmake_target),
+        }
+        return outputs, emitter
+    emitter = CppEmitter(prog, elide_proved_checks=elide_proved_checks)
+    hdr, src = emitter.emit()
+    cmake_target = "add_library(migrated STATIC src/migrated.cpp)" if is_lib else "add_executable(migrated src/migrated.cpp)"
+    outputs = {
+        "include/migrated.hpp": hdr,
+        "src/migrated.cpp": src,
+        "include/umig_rust_rt.hpp": _RT_CPP.read_text(encoding="utf-8"),
+        "CMakeLists.txt": _CMAKE_CPP.format(target_line=cmake_target),
+    }
+    return outputs, emitter
+
+
+def _publish_source_error(
+    destination: str | Path,
+    schema: str,
+    target: str,
+    frontend: str,
+    rs_err: str,
+) -> None:
+    report = build_report(
+        schema,
+        status="source_error",
+        source_language="rust",
+        target_language=target,
+        frontend=frontend,
+        errors=[rs_err],
+    )
+    publish_outputs(Path(destination), {}, report)
+    raise RouteError("rustc rejected source", [rs_err])
 
 
 def migrate(
@@ -188,56 +256,67 @@ def migrate(
         raise RouteError(str(exc)) from exc
 
     is_lib = not prog.has_main()
-    ok_rs, rs_err = _check_rust_source(entry, is_lib=is_lib)
-    if not ok_rs:
-        report = build_report(
-            schema,
-            status="source_error",
-            source_language="rust",
-            target_language=target,
-            frontend=frontend,
-            errors=[rs_err],
-        )
-        publish_outputs(Path(destination), {}, report)
-        raise RouteError("rustc rejected source", [rs_err])
-
-    if target == "c":
-        emitter = CEmitter(prog, elide_proved_checks=elide_proved_checks)
-        hdr, src = emitter.emit()
-        cmake_target = "add_library(migrated STATIC src/migrated.c)" if is_lib else "add_executable(migrated src/migrated.c)"
-        outputs: dict[str, str | bytes] = {
-            "include/migrated.h": hdr,
-            "src/migrated.c": src,
-            "include/umig_rust_rt.h": _RT_C.read_text(encoding="utf-8"),
-            "CMakeLists.txt": _CMAKE_C.format(target_line=cmake_target),
-        }
-    else:
-        emitter = CppEmitter(prog, elide_proved_checks=elide_proved_checks)
-        hdr, src = emitter.emit()
-        cmake_target = "add_library(migrated STATIC src/migrated.cpp)" if is_lib else "add_executable(migrated src/migrated.cpp)"
-        outputs = {
-            "include/migrated.hpp": hdr,
-            "src/migrated.cpp": src,
-            "include/umig_rust_rt.hpp": _RT_CPP.read_text(encoding="utf-8"),
-            "CMakeLists.txt": _CMAKE_CPP.format(target_line=cmake_target),
-        }
-
     status = "generated"
     comparison: dict[str, object] | None = None
-    if build or compare:
+
+    if not (build or compare):
+        ok_rs, rs_err = _check_rust_source(entry, is_lib=is_lib)
+        if not ok_rs:
+            _publish_source_error(destination, schema, target, frontend, rs_err)
+        outputs, emitter = _emit_outputs(
+            prog, target, is_lib=is_lib, elide_proved_checks=elide_proved_checks
+        )
+    else:
+        try:
+            outputs, emitter = _emit_outputs(
+                prog, target, is_lib=is_lib, elide_proved_checks=elide_proved_checks
+            )
+        except Exception:
+            ok_rs, rs_err = _check_rust_source(entry, is_lib=is_lib)
+            if not ok_rs:
+                _publish_source_error(destination, schema, target, frontend, rs_err)
+            raise
+
         with TemporaryDirectory(prefix=f"umig-rust-{target}-") as tmp:
             work = Path(tmp)
             for rel, content in outputs.items():
                 p = work / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text(content if isinstance(content, str) else content.decode("utf-8"), encoding="utf-8")
-            compiler, artifact = _build_native(work, target, is_lib=is_lib)
-            status = "compiled"
-            if compare:
-                if is_lib or artifact is None:
+
+            if compare and not is_lib:
+                compiler = ""
+                artifact: Path | None = None
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    rs_fut = pool.submit(_compile_rustc_baseline, work, entry)
+                    native_fut = pool.submit(_build_native, work, target, is_lib=False)
+                    ok_rs, rs_exe, rs_err = rs_fut.result()
+                    if ok_rs:
+                        compiler, artifact = native_fut.result()
+                if not ok_rs:
+                    _publish_source_error(destination, schema, target, frontend, rs_err)
+                status = "compiled"
+                if artifact is None or rs_exe is None:
                     raise RouteError("cannot run --compare on a library crate without fn main()")
-                comparison = _compare_with_rustc(work, entry, artifact, compiler)
+                comparison = _compare_with_rustc(work, entry, artifact, compiler, rs_exe=rs_exe)
                 status = "tested-only"
+            else:
+                compiler = ""
+                artifact = None
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    rs_fut = pool.submit(_check_rust_source, entry, is_lib=is_lib)
+                    native_fut = pool.submit(_build_native, work, target, is_lib=is_lib)
+                    ok_rs, rs_err = rs_fut.result()
+                    if ok_rs:
+                        compiler, artifact = native_fut.result()
+                if not ok_rs:
+                    _publish_source_error(destination, schema, target, frontend, rs_err)
+                status = "compiled"
+                if compare:
+                    if is_lib or artifact is None:
+                        raise RouteError("cannot run --compare on a library crate without fn main()")
+                    comparison = _compare_with_rustc(work, entry, artifact, compiler)
+                    status = "tested-only"
 
     report = build_report(
         schema,
