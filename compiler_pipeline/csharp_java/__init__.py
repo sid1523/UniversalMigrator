@@ -177,7 +177,24 @@ def _compile_java_outputs(
     return classes
 
 
+# On Windows a redirected .NET console writes in the console's code page, which loses every character outside it.
+_UTF8_CONSOLE = """[System.Runtime.CompilerServices.ModuleInitializer]
+    internal static void Start() {
+        var utf8 = new System.Text.UTF8Encoding(false);
+        System.Console.SetOut(new System.IO.StreamWriter(System.Console.OpenStandardOutput(), utf8) { AutoFlush = true });
+        System.Console.SetError(new System.IO.StreamWriter(System.Console.OpenStandardError(), utf8) { AutoFlush = true });
+    }"""
+
+
+def _write_console_setup(folder: Path, tfm: str) -> Path:
+    path = folder / "Utf8Console.cs"
+    attribute = "namespace System.Runtime.CompilerServices { internal sealed class ModuleInitializerAttribute : System.Attribute { } }\n"
+    path.write_text((attribute if tfm == "net48" else "") + f"internal static class UmigUtf8Console {{\n    {_UTF8_CONSOLE}\n}}\n", encoding="utf-8")
+    return path
+
+
 def _compile_csharp_baseline(compile_prefix: list[str], tfm: str, cs_files: list[Path], out_dir: Path, timeout: int) -> list[str]:
+    cs_files = [*cs_files, _write_console_setup(out_dir, tfm)]
     if tfm != "net48":
         dn = find_dotnet_roslyn(preferred_tfm=tfm)
         if dn is None:
@@ -262,6 +279,7 @@ def migrate(
             lines.append(f"main {main}")
         if baseline_path is not None:
             lines.append(f"emit_baseline {baseline_path}")
+            lines.append(f"baseline_source {_write_console_setup(work, tfm)}")
         for p in src_files:
             lines.append(f"source {p}")
         cfg.write_text("\n".join(lines) + "\n", encoding="utf-8")

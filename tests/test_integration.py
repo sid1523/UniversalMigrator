@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 from universal_migrator.legacy.discover import migrate_discovered
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from migrator import LANGS, main, translate_legacy
 from repository_engine.engine import analyze, plan
 from test_migrator import available, execute

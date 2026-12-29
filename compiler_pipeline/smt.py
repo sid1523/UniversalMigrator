@@ -76,7 +76,10 @@ def term(e, profile, symbols, *, defined=None):
     if e.kind in core.SHIFTS:
         a, b = args
         width = e.args[1].type.width
+        masks_shift_count = profile.language in ('java', 'csharp')  # every shift has a value there
         if profile.language == 'rust' and profile.rust_overflow_checks is False:
+            b = f'(bvand {b} {bv(w-1,width)})'
+        elif masks_shift_count:
             b = f'(bvand {b} {bv(w-1,width)})'
         else:
             if defined is None:
@@ -88,7 +91,7 @@ def term(e, profile, symbols, *, defined=None):
             b = f'((_ zero_extend {w-width}) {b})'
         op = 'bvshl' if e.kind == 'shl' else 'bvashr' if e.type.signed else 'bvlshr'
         result = f'({op} {a} {b})'
-        if profile.language != 'rust' and e.type.signed:
+        if profile.language != 'rust' and not masks_shift_count and e.type.signed:
             defined.append(f'(bvsge {a} {bv(0,w)})')
             if e.kind == 'shl':
                 defined.extend((f'(bvsge {result} {bv(0,w)})',f'(= (bvlshr {result} {b}) {a})'))
@@ -109,7 +112,7 @@ def term(e, profile, symbols, *, defined=None):
         return f'(ite (distinct {args[0]} {bv(0,e.args[0].type.width)}) {args[1]} {args[2]})'
     if e.kind == 'cast':
         source = e.args[0].type
-        if e.type.signed and profile.language == 'c' and not (e.type.lo <= source.lo and source.hi <= e.type.hi):
+        if e.type.signed and profile.language in ('c', 'cpp') and not (e.type.lo <= source.lo and source.hi <= e.type.hi):
             raise UnsupportedModel('C signed conversion')
         if source.width == w: return args[0]
         if source.width > w: return f'((_ extract {w-1} 0) {args[0]})'

@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from compiler_pipeline.native import proof
 from compiler_pipeline.native import verify_program
 

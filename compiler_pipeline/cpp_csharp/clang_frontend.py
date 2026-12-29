@@ -281,9 +281,13 @@ def _parse_type_str(qual: str, at: str) -> Ty:
         reject(at, "unions are not supported")
 
     # Array type: e.g. "int [16]" or "const char [6]"
-    arr_m = re.match(r"^(.*?)\s*\[(\d*)\]$", q)
+    # "int [2][8]" is 2 arrays of 8, and "int (*)[8]" is a pointer to an array of 8.
+    arr_ptr = re.match(r"^(.*?)\s*\(\*\s*(const)?\)\s*((?:\[\d*\])+)$", q)
+    if arr_ptr:
+        return Ty("ptr", (_parse_type_str(f"{arr_ptr.group(1)} {arr_ptr.group(3)}", at),), bool(arr_ptr.group(2)))
+    arr_m = re.match(r"^(.*?)\s*\[(\d*)\]((?:\[\d*\])*)$", q)
     if arr_m and not arr_m.group(1).endswith("("):
-        elem = _parse_type_str(arr_m.group(1), at)
+        elem = _parse_type_str(f"{arr_m.group(1)} {arr_m.group(3)}", at)
         size_s = arr_m.group(2)
         dim = int(size_s) if size_s else None
         return Ty("carray", (elem, dim))

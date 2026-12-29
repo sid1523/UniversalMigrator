@@ -15,9 +15,12 @@ from compiler_pipeline.flagship_cert import (
     manifest_from_c_rust_report,
     manifest_from_route_report,
 )
+from compiler_pipeline.routes import get_route
+from compiler_pipeline.routes.dispatch import invoke_route
 from repository_engine import engine as _repo_engine
 from repository_engine.inventory import Limits
 from universal_migrator.io import json_bytes, write_new_directory, write_new_file
+from universal_migrator.languages import HEADER_SUFFIXES, SOURCE_SUFFIXES, has_suffix
 from universal_migrator.strangle_plan import build_strangle_plan
 
 
@@ -105,16 +108,17 @@ def _write_cmake_strangle_shim(step_dir: Path, target_name: str) -> Path:
         f")\n"
     )
     out = step_dir / "CMakeLists.strangle.cmake"
-    out.write_text(shim, encoding="utf-8")
+    write_new_file(out, shim.encode("utf-8"))
     return out
 
 
 def _java_toolchains() -> dict[str, str]:
-    found = {"python": sys.version.split()[0]}
-    for tool in ("javac", "java", "csc"):
-        if path := shutil.which(tool):
-            found[tool] = path
-    return found
+    return _toolchains("javac", "java", "csc")
+
+
+def _toolchains(*tools: str) -> dict[str, str]:
+    """This Python and the named tools that are on PATH."""
+    return {"python": sys.version.split()[0], **{tool: path for tool in tools if (path := shutil.which(tool))}}
 
 
 def _write_manifest(step_dir: Path, manifest: dict) -> Path:
@@ -123,80 +127,64 @@ def _write_manifest(step_dir: Path, manifest: dict) -> Path:
     return manifest_path
 
 
-def _handle_c_rust(ctx: dict) -> dict:
-    c_sources = [p for p in ctx["main_srcs"] if p.suffix.lower() == ".c"]
-    if not c_sources:
-        raise ValueError(f"no C source files found for step {ctx['num']}")
-    step_dir = ctx["step_dir"]
-    rep = c_rust.migrate(c_sources, step_dir, build=True, c_abi=ctx["c_abi"])
-    extra = {}
-    if ctx["c_abi"]:
-        extra["cmake_shim"] = str(_write_cmake_strangle_shim(step_dir, ctx["slug"]))
-    manifest = manifest_from_c_rust_report(rep, step_dir)
-    manifest_path = _write_manifest(step_dir, manifest)
+def _migrated(ctx: dict, manifest: dict, verification: str, **extra: object) -> dict:
+    """Write the certificate manifest of a finished step and describe the step."""
+    path = _write_manifest(ctx["step_dir"], manifest)
     return {
         "status": "migrated",
-        "verification": rep["status"],
+        "verification": verification,
         "artifacts": manifest["artifacts"],
-        "certificate_manifest": str(manifest_path),
+        "certificate_manifest": str(path),
         **extra,
     }
 
 
-def _handle_java_csharp(ctx: dict) -> dict:
-    from compiler_pipeline import java_csharp
+def _step_sources(ctx: dict, language: str) -> list[Path]:
+    """The implementation files of a step in one language. A step without any fails."""
+    sources = [p for p in ctx["main_srcs"] if has_suffix(p, SOURCE_SUFFIXES[language])]
+    if not sources:
+        raise ValueError(f"no {language} source files found for step {ctx['num']}")
+    return sources
 
-    java_sources = [p for p in ctx["main_srcs"] if p.suffix.lower() == ".java"]
-    if not java_sources:
-        raise ValueError(f"no Java source files found for step {ctx['num']}")
-    dep_java = [p for p in ctx["dep_srcs"] if p.suffix.lower() == ".java"]
-    resources = _collect_java_resources(ctx["proj_roots"])
+
+def _route_handler(source: str, target: str, *tools: str, library: bool = False):
+    """A step that is one registered compiler-backed route and nothing else."""
+    def handle(ctx: dict) -> dict:
+        route = get_route(source, target)
+        assert route is not None
+        rep = invoke_route(route, _step_sources(ctx, source), ctx["step_dir"], library=library)
+        manifest = manifest_from_route_report(ctx["slug"], rep, ctx["step_dir"], toolchains=_toolchains(*tools))
+        return _migrated(ctx, manifest, str(rep["status"]))
+    return handle
+
+
+def _handle_c_rust(ctx: dict) -> dict:
     step_dir = ctx["step_dir"]
-    mig = java_csharp.migrate(
-        java_sources,
-        step_dir,
-        libraries=dep_java,
-        resources=resources or None,
+    rep = c_rust.migrate(_step_sources(ctx, "c"), step_dir, build=True, c_abi=ctx["c_abi"])
+    extra = {"cmake_shim": str(_write_cmake_strangle_shim(step_dir, ctx["slug"]))} if ctx["c_abi"] else {}
+    return _migrated(ctx, manifest_from_c_rust_report(rep, step_dir), rep["status"], **extra)
+
+
+def _handle_java_csharp(ctx: dict) -> dict:
+    route = get_route("java", "csharp")
+    rep = invoke_route(
+        route,
+        _step_sources(ctx, "java"),
+        ctx["step_dir"],
+        library=True,
+        libraries=[p for p in ctx["dep_srcs"] if has_suffix(p, (".java",))],
+        resources=_collect_java_resources(ctx["proj_roots"]) or None,
         idiomatic=ctx["idiomatic"],
     )
-    dll = java_csharp.build(mig, library=True)
-    route_rep = {
-        "schema": "java-csharp-v1",
-        "status": "compiled",
-        "source_language": "java",
-        "target_language": "csharp",
-        "frontend": "javac 17 attributed AST + JDK src.zip",
-        "files": list(mig.report.get("files", [])),
-        "traps": mig.report.get("traps", {}),
-    }
-    manifest = manifest_from_route_report(ctx["slug"], route_rep, step_dir, toolchains=_java_toolchains())
-    manifest_path = _write_manifest(step_dir, manifest)
-    return {
-        "status": "migrated",
-        "verification": "compiled",
-        "binary": str(dll),
-        "artifacts": manifest["artifacts"],
-        "certificate_manifest": str(manifest_path),
-    }
+    manifest = manifest_from_route_report(ctx["slug"], rep, ctx["step_dir"], toolchains=_java_toolchains())
+    return _migrated(ctx, manifest, "compiled", binary=rep["binary"])
 
 
 def _handle_java_python(ctx: dict) -> dict:
-    from compiler_pipeline import java_python
-
-    java_sources = [p for p in ctx["main_srcs"] if p.suffix.lower() == ".java"]
-    if not java_sources:
-        raise ValueError(f"no Java source files found for step {ctx['num']}")
-    dep_java = [p for p in ctx["dep_srcs"] if p.suffix.lower() == ".java"]
-    step_dir = ctx["step_dir"]
-    rep = java_python.migrate(java_sources, step_dir, libraries=dep_java, compare_runs=())
-    manifest = manifest_from_route_report(ctx["slug"], rep, step_dir, toolchains=_java_toolchains())
-    manifest_path = _write_manifest(step_dir, manifest)
-    return {
-        "status": "migrated",
-        "verification": rep["status"],
-        "artifacts": manifest["artifacts"],
-        "certificate_manifest": str(manifest_path),
-    }
+    libraries = [p for p in ctx["dep_srcs"] if has_suffix(p, (".java",))]
+    rep = invoke_route(get_route("java", "python"), _step_sources(ctx, "java"), ctx["step_dir"], libraries=libraries)
+    manifest = manifest_from_route_report(ctx["slug"], rep, ctx["step_dir"], toolchains=_java_toolchains())
+    return _migrated(ctx, manifest, str(rep["status"]))
 
 
 def _handle_python_rust(ctx: dict) -> dict:
@@ -226,23 +214,14 @@ def _handle_python_rust(ctx: dict) -> dict:
         functions={fn: {"status": "unverified", "evidence": "Generated PyO3 extension crate (uncompiled)"} for fn in chosen_fns},
         artifact_root=step_dir,
         artifact_names=art_names,
-        toolchains={"python": sys.version.split()[0], **({"rustc": p} if (p := shutil.which("rustc")) else {})},
+        toolchains=_toolchains("rustc"),
         provenance_inputs={"route": "pyo3", "source_file": chosen_file.name},
     )
-    manifest_path = _write_manifest(step_dir, manifest)
-    return {
-        "status": "migrated",
-        "verification": "generated",
-        "functions": chosen_fns,
-        "artifacts": manifest["artifacts"],
-        "certificate_manifest": str(manifest_path),
-    }
+    return _migrated(ctx, manifest, "generated", functions=chosen_fns)
 
 
 def _handle_c_cpp(ctx: dict) -> dict:
-    c_sources = [p for p in ctx["main_srcs"] if p.suffix.lower() == ".c"]
-    if not c_sources:
-        raise ValueError(f"no C source files found for step {ctx['num']}")
+    c_sources = _step_sources(ctx, "c")
     step_dir = ctx["step_dir"]
 
     if shutil.which("clang") and shutil.which("clang++"):
@@ -257,18 +236,9 @@ def _handle_c_cpp(ctx: dict) -> dict:
             ctx["slug"],
             rep,
             step_dir,
-            toolchains={
-                "python": sys.version.split()[0],
-                **{t: p for t in ("clang", "clang++", "g++") if (p := shutil.which(t))},
-            },
+            toolchains=_toolchains("clang", "clang++", "g++"),
         )
-        manifest_path = _write_manifest(step_dir, manifest)
-        return {
-            "status": "migrated",
-            "verification": rep["status"],
-            "artifacts": manifest["artifacts"],
-            "certificate_manifest": str(manifest_path),
-        }
+        return _migrated(ctx, manifest, rep["status"])
 
     # Safe fallback when clang/clang++ are unavailable on PATH.
     from universal_migrator.uir.check import check_target
@@ -301,77 +271,27 @@ def _handle_c_cpp(ctx: dict) -> dict:
         functions={ctx["slug"]: {"status": "unverified", "evidence": "UIR C-to-C++17 fallback passed compiler syntax check (clang unavailable)"}},
         artifact_root=step_dir,
         artifact_names=["migrated.cpp"],
-        toolchains={"python": sys.version.split()[0], **({"g++": p} if (p := shutil.which("g++")) else {})},
+        toolchains=_toolchains("g++"),
         provenance_inputs={"route": "uir-c-cpp-fallback", "fallback_reason": "clang/clang++ unavailable"},
     )
-    manifest_path = _write_manifest(step_dir, manifest)
-    return {
-        "status": "migrated",
-        "verification": "compiled",
-        "artifacts": manifest["artifacts"],
-        "certificate_manifest": str(manifest_path),
-    }
-
-
-def _handle_csharp_java(ctx: dict) -> dict:
-    from compiler_pipeline import csharp_java
-
-    cs_sources = [p for p in ctx["main_srcs"] if p.suffix.lower() == ".cs"]
-    if not cs_sources:
-        raise ValueError(f"no C# source files found for step {ctx['num']}")
-    step_dir = ctx["step_dir"]
-    rep = csharp_java.migrate(cs_sources, step_dir, build=True)
-    manifest = manifest_from_route_report(ctx["slug"], rep, step_dir, toolchains=_java_toolchains())
-    manifest_path = _write_manifest(step_dir, manifest)
-    return {
-        "status": "migrated",
-        "verification": rep["status"],
-        "artifacts": manifest["artifacts"],
-        "certificate_manifest": str(manifest_path),
-    }
+    return _migrated(ctx, manifest, "compiled")
 
 
 def _handle_cpp_csharp(ctx: dict) -> dict:
-    from compiler_pipeline import cpp_csharp
-
-    sources = [p for p in ctx["main_srcs"] if p.suffix.lower() in (".cpp", ".cc", ".cxx", ".h", ".hh", ".hpp", ".hxx")]
-    units = [p for p in sources if p.suffix.lower() in (".cpp", ".cc", ".cxx")]
-    if not units:
-        raise ValueError(f"no C++ source files found for step {ctx['num']}")
-    step_dir = ctx["step_dir"]
+    units = _step_sources(ctx, "cpp")
+    headers = [p for p in ctx["main_srcs"] if has_suffix(p, HEADER_SUFFIXES["cpp"])]
     library = not any(re.search(r"\bmain\s*\(", p.read_text(encoding="utf-8-sig", errors="replace")) for p in units)
-    rep = cpp_csharp.migrate(units + [p for p in sources if p not in units], step_dir, library=library)
-    manifest = manifest_from_route_report(ctx["slug"], rep, step_dir)
-    manifest_path = _write_manifest(step_dir, manifest)
-    return {
-        "status": "migrated",
-        "verification": rep["status"],
-        "artifacts": manifest["artifacts"],
-        "certificate_manifest": str(manifest_path),
-    }
+    rep = invoke_route(get_route("cpp", "csharp"), units + headers, ctx["step_dir"], library=library)
+    return _migrated(ctx, manifest_from_route_report(ctx["slug"], rep, ctx["step_dir"]), str(rep["status"]))
 
 
 def _handle_ts_python(ctx: dict) -> dict:
-    from compiler_pipeline import ts_python
-
-    ts_sources = [p for p in ctx["main_srcs"] if p.suffix.lower() in (".ts", ".tsx", ".js", ".mjs", ".cjs")]
-    if not ts_sources:
+    sources = [p for p in ctx["main_srcs"] if has_suffix(p, SOURCE_SUFFIXES["typescript"] + SOURCE_SUFFIXES["javascript"])]
+    if not sources:
         raise ValueError(f"no TypeScript/JavaScript source files found for step {ctx['num']}")
-    step_dir = ctx["step_dir"]
-    rep = ts_python.migrate(ts_sources, step_dir, compare=False)
-    manifest = manifest_from_route_report(
-        ctx["slug"],
-        rep,
-        step_dir,
-        toolchains={"python": sys.version.split()[0], **({"node": p} if (p := shutil.which("node")) else {})},
-    )
-    manifest_path = _write_manifest(step_dir, manifest)
-    return {
-        "status": "migrated",
-        "verification": rep["status"],
-        "artifacts": manifest["artifacts"],
-        "certificate_manifest": str(manifest_path),
-    }
+    rep = invoke_route(get_route("typescript", "python"), sources, ctx["step_dir"])
+    manifest = manifest_from_route_report(ctx["slug"], rep, ctx["step_dir"], toolchains=_toolchains("node"))
+    return _migrated(ctx, manifest, str(rep["status"]))
 
 
 def _handle_csharp_python(ctx: dict) -> dict:
@@ -392,176 +312,37 @@ def _handle_csharp_python(ctx: dict) -> dict:
         functions={ctx["slug"]: {"status": "unverified", "evidence": "Compiler-backed csharp-to-python managed migration"}},
         artifact_root=step_dir,
         artifact_names=["migrated.py", "migration.json"],
-        toolchains=_java_toolchains(),
+        toolchains=_toolchains("dotnet", "csc"),
         provenance_inputs={"route": "managed-csharp-python"},
     )
-    manifest_path = _write_manifest(step_dir, manifest)
-    return {
-        "status": "migrated",
-        "verification": "compiled",
-        "artifacts": manifest["artifacts"],
-        "certificate_manifest": str(manifest_path),
-    }
-
-
-def _handle_rust_c(ctx: dict) -> dict:
-    from compiler_pipeline import rust_c
-
-    rs_sources = [p for p in ctx["main_srcs"] if p.suffix.lower() == ".rs"]
-    if not rs_sources:
-        raise ValueError(f"no Rust source files found for step {ctx['num']}")
-    step_dir = ctx["step_dir"]
-    rep = rust_c.migrate(rs_sources, step_dir, target="c", build=True)
-    manifest = manifest_from_route_report(
-        ctx["slug"],
-        rep,
-        step_dir,
-        toolchains={"python": sys.version.split()[0], **{t: p for t in ("rustc", "gcc", "clang") if (p := shutil.which(t))}},
-    )
-    manifest_path = _write_manifest(step_dir, manifest)
-    return {
-        "status": "migrated",
-        "verification": rep["status"],
-        "artifacts": manifest["artifacts"],
-        "certificate_manifest": str(manifest_path),
-    }
-
-
-def _handle_rust_cpp(ctx: dict) -> dict:
-    from compiler_pipeline import rust_c
-
-    rs_sources = [p for p in ctx["main_srcs"] if p.suffix.lower() == ".rs"]
-    if not rs_sources:
-        raise ValueError(f"no Rust source files found for step {ctx['num']}")
-    step_dir = ctx["step_dir"]
-    rep = rust_c.migrate(rs_sources, step_dir, target="cpp", build=True)
-    manifest = manifest_from_route_report(
-        ctx["slug"],
-        rep,
-        step_dir,
-        toolchains={"python": sys.version.split()[0], **{t: p for t in ("rustc", "g++", "clang++") if (p := shutil.which(t))}},
-    )
-    manifest_path = _write_manifest(step_dir, manifest)
-    return {
-        "status": "migrated",
-        "verification": rep["status"],
-        "artifacts": manifest["artifacts"],
-        "certificate_manifest": str(manifest_path),
-    }
+    return _migrated(ctx, manifest, "compiled")
 
 
 def _handle_c_python(ctx: dict) -> dict:
-    from compiler_pipeline import c_python
-
-    c_sources = [p for p in ctx["main_srcs"] if p.suffix.lower() in (".c", ".h")]
-    impls = [p for p in c_sources if p.suffix.lower() == ".c"]
-    if not impls:
-        raise ValueError(f"no C source files found for step {ctx['num']}")
-    step_dir = ctx["step_dir"]
-    rep = c_python.migrate(c_sources, step_dir, build=True, library=True)
-    manifest = manifest_from_route_report(
-        ctx["slug"],
-        rep,
-        step_dir,
-        toolchains={"python": sys.version.split()[0], **({"gcc": p} if (p := shutil.which("gcc")) else {})},
-    )
-    manifest_path = _write_manifest(step_dir, manifest)
-    return {
-        "status": "migrated",
-        "verification": rep["status"],
-        "artifacts": manifest["artifacts"],
-        "certificate_manifest": str(manifest_path),
-    }
-
-
-def _handle_rust_java(ctx: dict) -> dict:
-    from compiler_pipeline import rust_java
-
-    rs_sources = [p for p in ctx["main_srcs"] if p.suffix.lower() == ".rs"]
-    if not rs_sources:
-        raise ValueError(f"no Rust source files found for step {ctx['num']}")
-    step_dir = ctx["step_dir"]
-    rep = rust_java.migrate(rs_sources, step_dir, build=True, library=True)
-    manifest = manifest_from_route_report(
-        ctx["slug"],
-        rep,
-        step_dir,
-        toolchains={"python": sys.version.split()[0], **{t: p for t in ("rustc", "javac", "java") if (p := shutil.which(t))}},
-    )
-    manifest_path = _write_manifest(step_dir, manifest)
-    return {
-        "status": "migrated",
-        "verification": rep["status"],
-        "artifacts": manifest["artifacts"],
-        "certificate_manifest": str(manifest_path),
-    }
-
-
-def _handle_python_java(ctx: dict) -> dict:
-    from compiler_pipeline import python_java
-
-    py_sources = [p for p in ctx["main_srcs"] if p.suffix.lower() == ".py"]
-    if not py_sources:
-        raise ValueError(f"no Python source files found for step {ctx['num']}")
-    step_dir = ctx["step_dir"]
-    rep = python_java.migrate(py_sources, step_dir, build=True, library=True)
-    manifest = manifest_from_route_report(
-        ctx["slug"],
-        rep,
-        step_dir,
-        toolchains=_java_toolchains(),
-    )
-    manifest_path = _write_manifest(step_dir, manifest)
-    return {
-        "status": "migrated",
-        "verification": rep["status"],
-        "artifacts": manifest["artifacts"],
-        "certificate_manifest": str(manifest_path),
-    }
-
-
-def _handle_python_target(ctx: dict) -> dict:
-    from compiler_pipeline import py_target
-
-    py_sources = [p for p in ctx["main_srcs"] if p.suffix.lower() == ".py"]
-    if not py_sources:
-        raise ValueError(f"no Python source files found for step {ctx['num']}")
-    target_lang = ctx["target_language"]
-    step_dir = ctx["step_dir"]
-    rep = py_target.migrate(py_sources, step_dir, target=target_lang, build=True, library=True)
-    manifest = manifest_from_route_report(
-        ctx["slug"],
-        rep,
-        step_dir,
-        toolchains={"python": sys.version.split()[0]},
-    )
-    manifest_path = _write_manifest(step_dir, manifest)
-    return {
-        "status": "migrated",
-        "verification": rep["status"],
-        "artifacts": manifest["artifacts"],
-        "certificate_manifest": str(manifest_path),
-    }
+    units = _step_sources(ctx, "c")
+    sources = units + [p for p in ctx["main_srcs"] if has_suffix(p, HEADER_SUFFIXES["c"])]
+    rep = invoke_route(get_route("c", "python"), sources, ctx["step_dir"], library=True)
+    manifest = manifest_from_route_report(ctx["slug"], rep, ctx["step_dir"], toolchains=_toolchains("gcc"))
+    return _migrated(ctx, manifest, str(rep["status"]))
 
 
 _ROUTE_HANDLERS = {
     ("c", "rust"): _handle_c_rust,
-    ("rust", "c"): _handle_rust_c,
-    ("rust", "cpp"): _handle_rust_cpp,
+    ("rust", "c"): _route_handler("rust", "c", "rustc", "gcc", "clang"),
+    ("rust", "cpp"): _route_handler("rust", "cpp", "rustc", "g++", "clang++"),
     ("java", "csharp"): _handle_java_csharp,
     ("java", "python"): _handle_java_python,
     ("python", "rust"): _handle_python_rust,  # incremental PyO3 bridge; standalone uses `umig py-migrate --to rust`
-    ("python", "c"): _handle_python_target,
-    ("python", "cpp"): _handle_python_target,
-    ("python", "java"): _handle_python_java,
-    ("python", "csharp"): _handle_python_target,
-    ("python", "javascript"): _handle_python_target,
-    ("python", "typescript"): _handle_python_target,
+    ("python", "java"): _route_handler("python", "java", "javac", "java", library=True),
+    **{
+        ("python", target): _route_handler("python", target, library=True)
+        for target in ("c", "cpp", "csharp", "javascript", "typescript")
+    },
     ("c", "cpp"): _handle_c_cpp,
     ("c", "python"): _handle_c_python,
-    ("rust", "java"): _handle_rust_java,
+    ("rust", "java"): _route_handler("rust", "java", "rustc", "javac", "java", library=True),
     ("cpp", "csharp"): _handle_cpp_csharp,
-    ("csharp", "java"): _handle_csharp_java,
+    ("csharp", "java"): _route_handler("csharp", "java", "javac", "java", "csc"),
     ("typescript", "python"): _handle_ts_python,
     ("javascript", "python"): _handle_ts_python,
     ("csharp", "python"): _handle_csharp_python,
@@ -635,6 +416,11 @@ def execute_strangle_plan(
     """Execute a dependency-ordered strangler migration plan across repository components."""
     root_path = Path(root).resolve()
     out_path = Path(output).resolve()
+    if not dry_run:
+        if out_path == root_path or root_path.is_relative_to(out_path) or out_path.is_relative_to(root_path):
+            raise ValueError(f"output directory must not overlap the repository: {out_path}")
+        if out_path.exists() and (not out_path.is_dir() or any(out_path.iterdir())):
+            raise ValueError(f"output directory already has files: {out_path}")
     graph = _repo_engine.analyze(root_path, limits=Limits())
     plan = build_strangle_plan(root_path, target_language=target_language, graph=graph)
 

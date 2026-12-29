@@ -702,13 +702,16 @@ function translateConfig(cfg, ts) {
           out.push("*" + pn);
           defaults.push(`${pn} = JSArray(${pn})`);
         } else if (initExpr !== null) {
-          out.push(`${pn}=${initExpr}`);
+          // JavaScript evaluates a default on each call, and also for an explicit undefined
+          out.push(`${pn}=UNDEFINED`);
+          defaults.push(`${pn} = ${initExpr} if ${pn} is UNDEFINED else ${pn}`);
         } else {
           out.push(`${pn}=UNDEFINED`);
         }
       } else if (ts.isObjectBindingPattern(p.name) || ts.isArrayBindingPattern(p.name)) {
         const tn = `_p_${++tmp}`;
-        out.push(tn + (p.initializer ? `=${emitExpr(p.initializer)}` : "=UNDEFINED"));
+        out.push(`${tn}=UNDEFINED`);
+        if (p.initializer) defaults.push(`${tn} = ${emitExpr(p.initializer)} if ${tn} is UNDEFINED else ${tn}`);
         defaults.push(...emitBindingPatternLines(p.name, tn, true));
       }
     }
@@ -1330,6 +1333,8 @@ function translateConfig(cfg, ts) {
     walk(node);
   }
   const ARRAY_CALLBACKS = new Set(["forEach", "map", "filter", "reduce", "reduceRight", "some", "every", "find", "findIndex", "findLast", "findLastIndex", "flatMap", "sort", "toSorted", "replace", "replaceAll"]);
+  /** Calls whose receiver has no static type: the output checks that it is a built-in that calls back at once. */
+  const checkedReceivers = new Set();
   /** Whether `fn` can still be called after the loop iteration that made it. */
   function outlivesIteration(fn) {
     let nested = false;
@@ -1343,6 +1348,7 @@ function translateConfig(cfg, ts) {
       if (at.expression === use) return false;
       if (!ts.isPropertyAccessExpression(at.expression) || !ARRAY_CALLBACKS.has(at.expression.name.text)) return true;
       const t = checker.getTypeAtLocation(at.expression.expression);
+      if (t.flags & ts.TypeFlags.Any) { checkedReceivers.add(at); return false; }  // js_builtin checks it when it runs
       return !(isStringType(at.expression.expression) || ["Array", "ReadonlyArray", "Map", "Set"].includes(t.symbol?.name));
     }
     const named = ts.isFunctionDeclaration(fn) ? fn.name : ts.isVariableDeclaration(at) && ts.isIdentifier(at.name) && at.initializer === use ? at.name : null;
@@ -2011,7 +2017,7 @@ function translateConfig(cfg, ts) {
     if (ts.isPropertyAccessExpression(node.expression)) {
       const objNode = node.expression.expression;
       const mn = node.expression.name.text;
-      const obj = emitExpr(objNode);
+      const obj = checkedReceivers.has(node) ? `js_builtin(${emitExpr(objNode)})` : emitExpr(objNode);
 
       if (ts.isIdentifier(objNode) && objNode.text === "console") {
         if (mn === "log") return `js_console_log(${args.join(", ")})`;
@@ -2045,7 +2051,9 @@ function translateConfig(cfg, ts) {
         if (mn === "from") return `JSArrayStatic.from_(${args.join(", ")})`;
         if (mn === "isArray") return `JSArrayStatic.isArray(${args.join(", ")})`;
       }
-      // String methods
+      // String and number methods, unless the program declares a method of this name for this object
+      const declared = symbolOf(node.expression.name)?.declarations?.[0];
+      if (!declared || declared.getSourceFile().isDeclarationFile) {
       if (mn === "toFixed") return `js_to_fixed(${obj}, ${args.join(", ")})`;
       if (mn === "toUpperCase") return `js_str(${obj}).upper()`;
       if (mn === "toLowerCase") return `js_str(${obj}).lower()`;
@@ -2053,7 +2061,7 @@ function translateConfig(cfg, ts) {
       if (mn === "trimStart") return `js_str(${obj}).lstrip()`;
       if (mn === "trimEnd") return `js_str(${obj}).rstrip()`;
       if (mn === "startsWith") return `js_str(${obj}).startswith(${args.join(", ")})`;
-      if (mn === "endsWith") return `js_str(${obj}).endswith(${args.join(", ")})`;
+      if (mn === "endsWith") return args.length > 1 ? `js_str_ends_with(${obj}, ${args.join(", ")})` : `js_str(${obj}).endswith(${args.join(", ")})`;
       if (mn === "split") return `js_str_split(${obj}, ${args.join(", ")})`;
       if (mn === "replace") return `js_str_replace(${obj}, ${args.join(", ")})`;
       if (mn === "replaceAll") return `js_str_replace_all(${obj}, ${args.join(", ")})`;
@@ -2062,8 +2070,8 @@ function translateConfig(cfg, ts) {
       if (mn === "charCodeAt") return `js_str_char_code_at(${obj}, ${args.join(", ")})`;
       if (mn === "charAt") return `(js_str(${obj})[int(${args[0]})] if 0 <= int(${args[0]}) < len(js_str(${obj})) else '')`;
       if (mn === "repeat") return `(js_str(${obj}) * int(${args[0]}))`;
-      if (mn === "padStart") return `js_str(${obj}).rjust(int(${args[0]}), ${args[1] || "' '"})`;
-      if (mn === "padEnd") return `js_str(${obj}).ljust(int(${args[0]}), ${args[1] || "' '"})`;
+      if (mn === "padStart") return `js_str_pad(${obj}, True, ${args.join(", ")})`;
+      if (mn === "padEnd") return `js_str_pad(${obj}, False, ${args.join(", ")})`;
       if (mn === "slice") return `js_slice(${obj}${args.length ? ", " + args.join(", ") : ""})`;
       if (mn === "includes") return `js_includes(${obj}, ${args.join(", ")})`;
       if (mn === "indexOf") return `js_index_of(${obj}, ${args.join(", ")})`;
@@ -2074,6 +2082,7 @@ function translateConfig(cfg, ts) {
       if (mn === "normalize") return `js_str_normalize(${obj}, ${args.join(", ")})`;
       if (mn === "localeCompare") return `js_str_locale_compare(${obj}, ${args.join(", ")})`;
       if (mn === "at") return `js_at(${obj}, ${args.join(", ")})`;
+      }
       if (mn === "toString" && args.length === 1 && isNumericType(objNode)) return `js_num_to_radix(${obj}, ${args[0]})`;
       if (mn === "toString" && args.length === 0) return `js_str(${obj})`;
 
@@ -2246,6 +2255,7 @@ function translateConfig(cfg, ts) {
     "    js_bigint_div, js_bigint_mod, js_bigint_shl, js_bigint_shr,",
     "    js_to_fixed, js_parse_int, js_parse_float, js_get, js_set, js_update_prop,",
     "    js_str_split, js_str_replace, js_str_replace_all, js_str_slice, js_slice, js_includes, js_index_of, js_method, JSNamespace, js_at,",
+    "    js_builtin, js_str_ends_with, js_str_pad,",
     "    js_str_substring, js_str_match, js_str_char_code_at, js_promise_then,",
     "    JSDate, JSURL, JSURLSearchParams, JSBuffer, JSTextEncoder, JSTextDecoder,",
     "    JSNodeCrypto, JSNodePath, JSNodePathPosix,",

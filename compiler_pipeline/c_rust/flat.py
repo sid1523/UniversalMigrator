@@ -13,6 +13,7 @@ from pathlib import Path
 from pycparser import c_ast as c
 from pycparser import c_parser
 
+from . import HOST_LONG
 from .program import walk
 from .types import literal, reject, rust_ident
 
@@ -623,7 +624,7 @@ class Flat:
         if plain in ("fmod",):
             return f"({a[0]} % {a[1]})"
         if name == "ldexp":
-            return f"({a[0]} * 2f64.powi({a[1]}))"
+            return f"c_mem::ldexp({a[0]}, {a[1]})"
         if set(spec) <= set("df:"):
             code = f"({a[0]}).{_REAL.get(plain, plain)}({', '.join(a[1:])})"
             return f"c_mem::checked({code}, &[{', '.join(a)}])" if self.reads_errno and spec[0] == "d" and plain in _SETS_ERRNO else code
@@ -1862,8 +1863,10 @@ def _registered(flat, start=0):
     return "".join(f"    m.register(Box::new({rust} as {sig}));\n" for _, rust, sig in items)
 
 
-def translate_flat(files, drivers, read, hashes, cc_flags, *, c_abi=False):
-    long_size = 4 if os.name == "nt" else 8
+def translate_flat(files, drivers, read, hashes, cc_flags, *, c_abi=False, long_bytes=None):
+    long_size = HOST_LONG if long_bytes is None else long_bytes
+    if long_size not in (4, 8):
+        raise ValueError("a C long has 4 or 8 bytes")
     roots = sorted({path.parent for path in files})
     flat = Flat(long_size)
 

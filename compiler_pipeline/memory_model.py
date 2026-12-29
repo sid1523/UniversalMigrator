@@ -395,9 +395,12 @@ def analyze_lir_memory(lir_fn: dict[str, Any], *, state_limit: int = 10000) -> d
         sites = dict(sites_init)
         for phi in block['phis']:
             if phi['id'] in handle_ids and pred_b is not None:
+                # Every phi reads the state on the edge, not what an earlier phi of this block just wrote.
                 src_id = phi['inputs'].get(pred_b)
-                if src_id in handles:
-                    handles[phi['id']] = handles[src_id]
+                if src_id in handles_init:
+                    handles[phi['id']] = handles_init[src_id]
+                else:
+                    handles.pop(phi['id'], None)
 
         states: list[tuple[dict[str, _HandleState], dict[str, _SiteState]]] = [(handles, sites)]
 
@@ -710,6 +713,8 @@ def analyze_lir_memory(lir_fn: dict[str, Any], *, state_limit: int = 10000) -> d
                             st = s.get(hs.site)
                             if st is not None and st.status == 'freed':
                                 add_diag(bname, idx, 'USE_AFTER_FREE', f'call arg {hs.site}')
+                            elif st is not None and st.status == 'moved':
+                                add_diag(bname, idx, 'USE_AFTER_MOVE', f'call arg {hs.site}')
                     if iid is not None and iid in handle_ids:
                         rsite = f'call_ret:{bname}:{idx}'
                         s[rsite] = _SiteState(status='escaped', region='external', family='call', ownership='raw')

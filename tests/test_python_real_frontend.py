@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from universal_migrator.bridges.cython_backend import translate_script
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from migrator import translate_legacy as translate
 from universal_migrator.frontends.python import RichParser
 from universal_migrator.portable import translate_modules

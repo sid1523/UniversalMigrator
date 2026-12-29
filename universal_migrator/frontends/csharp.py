@@ -25,7 +25,7 @@ from universal_migrator.frontends.csharp_lexer import (
 )
 from universal_migrator.frontends.python import always_returns, has_declaration
 from universal_migrator.ir.portable import TypedIR
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 _STANDARD_NAMESPACES = {'System', 'System.Globalization', 'System.IO', 'System.Text', 'System.Threading', 'System.Threading.Tasks'}
 _CLASS_MODIFIERS = {'partial', 'sealed', 'static'}

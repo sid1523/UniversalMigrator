@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from typing import Mapping
 
 from repository_engine.trusted_tools import run
+from universal_migrator.languages import SOURCE_SUFFIXES
 
 from .contract import RouteError, TRAP_EXIT_CODE, sha256_file
 from .stdlib_bridge import (
@@ -25,19 +26,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 PROBES_DIR = REPO_ROOT / "validation" / "probes" / "cases"
 LIBRARY_MAPPINGS_DIR = REPO_ROOT / "validation" / "library_mappings"
 
-_LANG_EXTS: dict[str, tuple[str, ...]] = {
-    "java": (".java",),
-    "python": (".py",),
-    "csharp": (".cs",),
-    "c": (".c",),
-    "cpp": (".cpp", ".cc", ".cxx"),
-    "rust": (".rs",),
-    "javascript": (".js", ".mjs"),
-    "typescript": (".ts",),
-}
-
 PROBE_LANGUAGE_BY_SUFFIX: dict[str, str] = {
-    ext: lang for lang, exts in _LANG_EXTS.items() for ext in exts
+    ext: lang for lang, exts in SOURCE_SUFFIXES.items() for ext in exts
 }
 
 
@@ -112,7 +102,7 @@ def load_probe_cases(language: str | None = None) -> list[Path]:
         return []
     if language is None:
         return sorted(p for p in PROBES_DIR.iterdir() if p.is_file())
-    exts = _LANG_EXTS.get(language.lower(), ())
+    exts = SOURCE_SUFFIXES.get(language.lower(), ())
     prefix = f"{language.lower()}_"
     return sorted(
         p for p in PROBES_DIR.iterdir()

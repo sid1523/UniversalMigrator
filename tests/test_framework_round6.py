@@ -10,7 +10,7 @@ import tempfile
 import unittest
 import zlib
 from pathlib import Path
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from universal_migrator.frameworks.registry import EXTRA6, EMITTERS6
 from universal_migrator.frameworks.migration import OPERATIONS, lower
 from test_framework_migration import available, pkg, pyfunction

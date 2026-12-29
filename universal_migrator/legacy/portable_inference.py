@@ -1,7 +1,7 @@
 """Resolve monomorphic Python function signatures before typing function bodies."""
 from collections import defaultdict, deque
 
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from universal_migrator.legacy.portable_collections import ARRAY_MUTATIONS, METHODS, STRING_TRIM
 from universal_migrator.legacy.portable_library import SIGNATURES
 

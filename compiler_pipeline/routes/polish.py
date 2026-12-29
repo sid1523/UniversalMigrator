@@ -49,6 +49,7 @@ from compiler_pipeline.java_csharp.idiomatic import (
     apply_rewrites as apply_csharp_rewrites,
 )
 from compiler_pipeline.routes.egraph_polish import polish_expressions_detailed
+from universal_migrator.languages import ALL_SUFFIXES
 
 TRAP_EXIT_CODE = 70
 SCHEMA = "polish-report-v1"
@@ -63,12 +64,7 @@ _IGNORED_DIGEST_FILES = frozenset({PATCH_FILENAME, MANIFEST_FILENAME, REPORT_FIL
 _IGNORED_DIGEST_DIRS = frozenset({"__pycache__", ".pytest_cache", ".ruff_cache"})
 
 _EXT_BY_LANG: dict[str, tuple[str, ...]] = {
-    "python": (".py",),
-    "csharp": (".cs",),
-    "java": (".java",),
-    "rust": (".rs",),
-    "c": (".c", ".h"),
-    "cpp": (".cpp", ".hpp", ".cc", ".cxx"),
+    lang: ALL_SUFFIXES[lang] for lang in ("python", "csharp", "java", "rust", "c", "cpp")
 }
 
 _TRAP_PATTERNS: dict[str, re.Pattern[str]] = {
@@ -88,6 +84,12 @@ _EXIT_70_RE = re.compile(
 )
 
 _FORBIDDEN_NEW_IMPORTS = frozenset({
+    "builtins",
+    "ctypes",
+    "importlib",
+    "marshal",
+    "pickle",
+    "runpy",
     "random",
     "secrets",
     "time",
@@ -184,7 +186,7 @@ def _polish_python_source(source: str) -> tuple[str, dict[str, int]]:
                 kept = [st for st in suite if not isinstance(st, ast.Pass)]
                 if kept:
                     for st in suite:
-                        if isinstance(st, ast.Pass) and st.lineno == st.end_lineno:
+                        if isinstance(st, ast.Pass) and re.fullmatch(r"\s*pass\s*(#.*)?", lines[st.lineno - 1]):
                             drop_lines.add(st.lineno - 1)
                             counts["redundant_pass"] += 1
 
@@ -508,6 +510,9 @@ def compute_dir_digest(root: Path) -> tuple[str, dict[str, str]]:
     return _sha256_bytes(canonical), file_hashes
 
 
+_NO_NEWLINE = "\\ No newline at end of file"
+
+
 def _split_lines_keep_lf(text: str) -> tuple[list[str], bool]:
     norm = _normalize_lf(text)
     if not norm:
@@ -527,24 +532,14 @@ def build_canonical_patch(original_files: dict[str, str], updated_files: dict[st
         new = _normalize_lf(updated_files.get(rel, ""))
         if orig == new:
             continue
-        orig_lines, orig_nl = _split_lines_keep_lf(orig)
-        new_lines, new_nl = _split_lines_keep_lf(new)
-        diff = list(
-            difflib.unified_diff(
-                orig_lines,
-                new_lines,
-                fromfile=f"a/{rel}",
-                tofile=f"b/{rel}",
-                lineterm="",
-            )
-        )
-        if not diff:
-            continue
-        out_lines = list(diff)
-        # Preserve exact no-trailing-newline markers for byte-identical replay.
-        if orig_lines and not orig_nl and not new_nl:
-            out_lines.append("\\ No newline at end of file")
-        chunks.append("\n".join(out_lines) + "\n")
+        # Lines keep their newline, so a last line that gains or loses one is part of the diff.
+        for line in difflib.unified_diff(
+            re.findall(r"[^\n]*\n|[^\n]+", orig),
+            re.findall(r"[^\n]*\n|[^\n]+", new),
+            fromfile=f"a/{rel}",
+            tofile=f"b/{rel}",
+        ):
+            chunks.append(line if line.endswith("\n") else f"{line}\n{_NO_NEWLINE}\n")
     return "".join(chunks)
 
 
@@ -623,10 +618,11 @@ def apply_unified_patch(base_files: dict[str, bytes], patch_text: str) -> tuple[
 
             seen_old = 0
             seen_new = 0
+            tag = " "
             while i < n and (seen_old < old_count or seen_new < new_count):
                 hline = lines[i]
                 if hline.startswith("\\"):
-                    new_ends_nl = False
+                    new_ends_nl = tag == "-"  # the marker describes the line above it
                     i += 1
                     continue
                 if not hline:
@@ -652,7 +648,7 @@ def apply_unified_patch(base_files: dict[str, bytes], patch_text: str) -> tuple[
                 i += 1
 
             if i < n and lines[i].startswith("\\"):
-                new_ends_nl = False
+                new_ends_nl = tag == "-"
                 i += 1
             if seen_old != old_count or seen_new != new_count:
                 raise ValueError(f"patch hunk line count mismatch in {rel}")
@@ -1108,6 +1104,12 @@ def _check_python_function_safety(
     return True, "", ""
 
 
+def _brace_header(src: str) -> str:
+    """The declaration in front of a body, without comments and spacing."""
+    code = "".join(chunk if is_code else (" " if chunk.startswith("/") else chunk) for is_code, chunk in _code_segments(_normalize_lf(src)))
+    return " ".join(re.split(r"\{|=>", code, maxsplit=1)[0].split())
+
+
 def _check_brace_function_safety(orig_src: str, cand_src: str, lang: str) -> tuple[bool, str, str]:
     if _count_traps(cand_src, lang) > _count_traps(orig_src, lang):
         return False, "traps_static", "candidate introduces new trap call"
@@ -1129,6 +1131,8 @@ def _check_brace_function_safety(orig_src: str, cand_src: str, lang: str) -> tup
                     return False, "syntax", "unbalanced closing brace in candidate"
     if depth != 0:
         return False, "syntax", "unbalanced braces in candidate"
+    if _brace_header(orig_src) != _brace_header(cand_src):
+        return False, "signature", "candidate changes the declaration in front of the body"
     return True, "", ""
 
 
@@ -1296,6 +1300,7 @@ def load_fn(path, qualname):
 
 def main():
     spec = json.loads(sys.stdin.read())
+    sys.path[:0] = spec["import_dirs"]
     orig_fn = load_fn(spec["orig_path"], spec["qualname"])
     cand_fn = load_fn(spec["cand_path"], spec["qualname"])
     cases = [decode(c) for c in spec["cases"]]
@@ -1353,6 +1358,7 @@ def _run_python_differential_probes(
     *,
     timeout: int = 30,
     auto_fuzz: bool = True,
+    import_dirs: Sequence[Path] = (),
 ) -> tuple[bool, str, str, int]:
     cases = _expand_probe_cases(probe_cases, auto_fuzz=auto_fuzz)
     with TemporaryDirectory(prefix="umig-probe-") as tmp:
@@ -1367,6 +1373,7 @@ def _run_python_differential_probes(
             "orig_path": str(orig_p),
             "cand_path": str(cand_p),
             "qualname": qualname,
+            "import_dirs": [str(p) for p in import_dirs],
             "cases": [_encode_probe_value(c) for c in cases],
         })
         try:
@@ -1419,7 +1426,7 @@ def tracer(frame, event, arg):
         return None
     code = frame.f_code
     filename = os.path.abspath(code.co_filename)
-    if not filename.startswith(TARGET_ROOT + os.sep):
+    if not os.path.normcase(filename).startswith(os.path.normcase(TARGET_ROOT) + os.sep):
         return None
     rel = os.path.relpath(filename, TARGET_ROOT).replace(os.sep, "/")
     name = code.co_name
@@ -1656,6 +1663,7 @@ def polish_layer3_directory(
 
     base_sha256, base_file_hashes = compute_dir_digest(root)
     orig_sources: dict[str, str] = {}
+    original_bytes: dict[str, bytes] = {}
     final_sources: dict[str, str] = {}
     audit: list[dict[str, Any]] = []
     changed_files: list[str] = []
@@ -1671,7 +1679,8 @@ def polish_layer3_directory(
 
         for rel_posix in target_files:
             file_path = stage / rel_posix
-            original_src = _normalize_lf(file_path.read_text(encoding="utf-8"))
+            original_bytes[rel_posix] = file_path.read_bytes()
+            original_src = _normalize_lf(original_bytes[rel_posix].decode("utf-8"))
             orig_sources[rel_posix] = original_src
             spans = _extract_functions(original_src, resolved_lang)
             if not spans:
@@ -1901,6 +1910,7 @@ def polish_layer3_directory(
                             fn_probes,
                             timeout=timeout,
                             auto_fuzz=auto_fuzz,
+                            import_dirs=(file_path.parent, stage),
                         )
                         if not p_ok:
                             audit.append({
@@ -1916,7 +1926,6 @@ def polish_layer3_directory(
                     # Gate F: Optional Z3 formal equivalence check
                     z3_status = "not_requested"
                     z3_reason = ""
-                    fn_proved = False
                     if verify_functions:
                         z3_status, z3_reason = _verify_function_z3(
                             original_src, cand_file_src, resolved_lang, span.name
@@ -1932,7 +1941,6 @@ def polish_layer3_directory(
                                 "proof": False,
                             })
                             continue
-                        fn_proved = z3_status == "proved"
 
                     accepted_replacements.append((span, cand_fn_src))
                     audit.append({
@@ -1946,11 +1954,20 @@ def polish_layer3_directory(
                         "z3_status": z3_status,
                         "z3_detail": z3_reason,
                         **diff_meta,
-                        "proof": fn_proved,
+                        "proof": False,  # a model wrote it: z3_status records what the solver found
+                    })
+                except subprocess.TimeoutExpired as exc:
+                    audit.append({
+                        "file": rel_posix,
+                        "function": span.qualname,
+                        "status": "reverted",
+                        "gate": "timeout",
+                        "reason": f"a check did not finish within {exc.timeout}s",
+                        "proof": False,
                     })
                 finally:
                     # Restore clean original file before testing the next sibling function.
-                    file_path.write_text(original_src, encoding="utf-8", newline="\n")
+                    file_path.write_bytes(original_bytes[rel_posix])
 
             # Apply all accepted sibling rewrites from bottom to top so line indices never shift.
             if accepted_replacements:
@@ -1967,6 +1984,13 @@ def polish_layer3_directory(
         # Combined post-merge re-verification across all accepted siblings.
         combined_ok = True
         combined_gate = ""
+
+        def checked(cmd: Any) -> subprocess.CompletedProcess[bytes]:
+            try:
+                return _run_cmd(cmd, stage, timeout)
+            except subprocess.TimeoutExpired:
+                return subprocess.CompletedProcess(cmd, -1, b"", b"timed out")
+
         if changed_files:
             if resolved_lang == "python":
                 for rel_posix in changed_files:
@@ -1977,17 +2001,17 @@ def polish_layer3_directory(
                         combined_gate = f"syntax:{exc}"
                         break
             if combined_ok and build_cmd:
-                bproc = _run_cmd(build_cmd, stage, timeout)
+                bproc = checked(build_cmd)
                 if bproc.returncode != 0:
                     combined_ok = False
                     combined_gate = f"build:{bproc.returncode}"
             if combined_ok and test_cmd:
-                tproc = _run_cmd(test_cmd, stage, timeout)
+                tproc = checked(test_cmd)
                 if tproc.returncode != 0:
                     combined_ok = False
                     combined_gate = f"test:{tproc.returncode}"
             if combined_ok and base_oracle_proc is not None and target_cmd:
-                cproc = _run_cmd(target_cmd, stage, timeout)
+                cproc = checked(target_cmd)
                 if (
                     cproc.returncode == TRAP_EXIT_CODE
                     or cproc.returncode != base_oracle_proc.returncode
@@ -2000,7 +2024,7 @@ def polish_layer3_directory(
             if not combined_ok:
                 # Revert entire batch safely rather than leaking an unverified combined file.
                 for rel_posix in changed_files:
-                    (stage / rel_posix).write_text(orig_sources[rel_posix], encoding="utf-8", newline="\n")
+                    (stage / rel_posix).write_bytes(original_bytes[rel_posix])
                     final_sources[rel_posix] = orig_sources[rel_posix]
                 for entry in audit:
                     if entry["status"] == "accepted":
@@ -2017,7 +2041,6 @@ def polish_layer3_directory(
 
         output_sha256, output_file_hashes = compute_dir_digest(stage)
         accepted_entries = [e for e in audit if e["status"] == "accepted"]
-        all_proved = bool(accepted_entries) and all(bool(e.get("proof")) for e in accepted_entries)
 
         manifest = build_polish_manifest(
             language=resolved_lang,
@@ -2029,7 +2052,7 @@ def polish_layer3_directory(
             output_sha256=output_sha256,
             output_files=output_file_hashes,
             changed_files=changed_files,
-            proof=all_proved,
+            proof=False,
         )
 
         (stage / PATCH_FILENAME).write_bytes(patch_bytes)
@@ -2042,10 +2065,10 @@ def polish_layer3_directory(
 
     accepted_count = len(accepted_entries)
     reverted_count = sum(1 for e in audit if e["status"] == "reverted")
-    return {
+    report = {
         "schema": LAYER3_SCHEMA,
         "status": "polished" if accepted_count > 0 else "reverted",
-        "proof": all_proved,
+        "proof": False,
         "language": resolved_lang,
         "provider": prov_obj.spec,
         "model_calls": model_calls,
@@ -2061,6 +2084,8 @@ def polish_layer3_directory(
         "reverted_count": reverted_count,
         "functions": audit,
     }
+    (dest / REPORT_FILENAME).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    return report
 
 
 # ---------------------------------------------------------------------------

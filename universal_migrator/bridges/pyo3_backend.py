@@ -2,6 +2,7 @@
 import argparse
 import ast
 import hashlib
+import io
 import runpy
 import symtable
 import sys
@@ -10,7 +11,7 @@ from collections import Counter
 from pathlib import Path
 
 from universal_migrator.bridges.pyo3_structured import Kernel
-from universal_migrator.io import json_bytes, write_new_directory, write_new_file
+from universal_migrator.io import json_bytes, read_bounded_bytes, write_new_directory, write_new_file
 
 
 def _type_guard(statement, parameters):
@@ -33,11 +34,9 @@ def generate(source, names):
     source = Path(source)
     if source.suffix != '.py' or not source.stem.isidentifier() or len(set(names)) != len(names) or not names:
         raise ValueError('a Python module and distinct function names are required')
-    with tokenize.open(source) as stream:
-        text = stream.read()
-        encoding = stream.encoding
-    if len(text) > 4 * 1024 * 1024:
-        raise ValueError('Python source size budget exceeded')
+    data = read_bounded_bytes(source, 4 * 1024 * 1024, reject_links=True, error_cls=ValueError)
+    encoding = tokenize.detect_encoding(io.BytesIO(data).readline)[0]
+    text = io.TextIOWrapper(io.BytesIO(data), encoding).read()
     tree = ast.parse(text, filename=str(source))
     symbols = symtable.symtable(text, str(source), 'exec')
     digest = hashlib.sha256(text.encode()).hexdigest()

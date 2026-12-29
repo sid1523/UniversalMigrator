@@ -1,12 +1,13 @@
 """Shared input validation and no-overwrite output for the migration commands."""
 
+import hashlib
 import json
 import math
 import os
 import stat
 from pathlib import Path
 
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 WINDOWS_MOUNT_POINT = getattr(stat, 'IO_REPARSE_TAG_MOUNT_POINT', 0xA0000003)
 
@@ -16,6 +17,18 @@ def is_linked(info):
     return stat.S_ISLNK(info.st_mode) or (
         getattr(info, 'st_reparse_tag', 0) == WINDOWS_MOUNT_POINT
     )
+
+
+def source_root(root):
+    """The resolved repository folder, which may not be a link."""
+    path = Path(root)
+    if not path.is_dir() or is_linked(path.lstat()):
+        raise Unsupported('discovery requires a non-linked directory')
+    return path.resolve()
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
 
 
 def _read_file(path, limit, before, reject_links, error_cls):

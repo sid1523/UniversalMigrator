@@ -13,7 +13,7 @@ from unittest.mock import patch
 import zipfile
 
 from compiler_pipeline.native import java_scalar
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from test_migrator import NATIVE_ABI
 import compiler_pipeline.native.semantic_core as core
 from compiler_pipeline import corpus, mir, mixed, collect

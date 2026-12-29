@@ -298,9 +298,15 @@ def _parse_type(qual: str, name: str | None, coord: Coord) -> tuple[object, list
         return c.PtrDecl(ptr_quals, c.FuncDecl(plist, ret_node, coord), coord), ptr_quals
 
     # Array type: e.g. "int [16]", "unsigned char [2][8]", "const unsigned char []"
-    arr_match = re.match(r"^(.*?)\s*\[(\d*)\]$", q)
+    # "int [2][8]" is 2 arrays of 8, and "int (*)[8]" (how a parameter `int a[][8]` prints) is a pointer to 8.
+    arr_ptr = re.match(r"^(.*?)\s*\(\s*\*\s*((?:const|volatile|restrict|\s)*)\)\s*((?:\[\d*\])+)$", q)
+    if arr_ptr:
+        ptr_quals = [tok for tok in arr_ptr.group(2).split() if tok in _QUAL_KEYWORDS]
+        inner, _ = _parse_type(f"{arr_ptr.group(1)} {arr_ptr.group(3)}", name, coord)
+        return c.PtrDecl(ptr_quals, inner, coord), ptr_quals
+    arr_match = re.match(r"^(.*?)\s*\[(\d*)\]((?:\[\d*\])*)$", q)
     if arr_match:
-        elem_q, size_s = arr_match.group(1).strip(), arr_match.group(2)
+        elem_q, size_s = f"{arr_match.group(1)} {arr_match.group(3)}".strip(), arr_match.group(2)
         inner, elem_quals = _parse_type(elem_q, name, coord)
         dim = c.Constant("int", size_s, coord) if size_s else None
         return c.ArrayDecl(inner, dim, [], coord), elem_quals
@@ -320,6 +326,8 @@ def _parse_type(qual: str, name: str | None, coord: Coord) -> tuple[object, list
     if base.startswith("struct "):
         sname = base[len("struct "):].strip()
         return c.TypeDecl(name, quals, None, c.Struct(sname, None, coord), coord), quals
+    if base.startswith("union "):
+        return c.TypeDecl(name, quals, None, c.Union(base[len("union "):].strip(), None, coord), coord), quals
     if base.startswith("enum "):
         ename = base[len("enum "):].strip()
         return c.TypeDecl(name, quals, None, c.Enum(ename, None, coord), coord), quals
@@ -442,8 +450,9 @@ class _CConverter:
             if f.get("kind") == "FieldDecl":
                 fc = self._coord(f)
                 fty, fquals = _parse_type(_qual_type(f, self.typedef_names), f.get("name"), fc)
-                fields.append(c.Decl(f.get("name"), fquals, [], [], [], fty, None, None, fc))
-        return c.Struct(name, fields or None, coord)
+                width = self._conv_expr(f["inner"][0]) if f.get("isBitfield") and f.get("inner") else None
+                fields.append(c.Decl(f.get("name"), fquals, [], [], [], fty, None, width, fc))
+        return (c.Union if rec_node.get("tagUsed") == "union" else c.Struct)(name, fields or None, coord)
 
     def _build_enum_node(self, enum_node: dict, name: str | None, coord: Coord) -> c.Enum:
         vals = []
@@ -457,7 +466,7 @@ class _CConverter:
 
     def _zero_expr(self, qt: str, coord: Coord):
         base, _ = _strip_outer_quals(qt)
-        if "[" in base or base.startswith("struct "):
+        if "[" in base or base.startswith(("struct ", "union ")):
             return c.InitList([], coord)
         if base in ("float",):
             return c.Constant("float", "0.0f", coord)
@@ -555,6 +564,8 @@ class _CConverter:
             if op == "||" and len(inner) == 2 and self._contains_assert_fail(inner[1]):
                 cond_expr = self._strip_bool_cast(self._conv_expr(inner[0]))
                 return c.FuncCall(c.ID("assert", coord), c.ExprList([cond_expr], coord), coord)
+            if op == "=":
+                return c.Assignment("=", self._conv_expr(inner[0]), self._conv_expr(inner[1]), coord)
             if op == ",":
                 return c.ExprList([self._conv_expr(inner[0]), self._conv_expr(inner[1])], coord)
             return c.BinaryOp(op, self._conv_expr(inner[0]), self._conv_expr(inner[1]), coord)
@@ -735,8 +746,6 @@ class _CConverter:
             return c.Goto(target, coord)
         if kind == "LabelStmt":
             return c.Label(str(node.get("name", "")), self._conv_stmt(inner[0]) if inner else c.EmptyStatement(coord), coord)
-        if kind == "BinaryOperator" and node.get("opcode") == "=":
-            return c.Assignment("=", self._conv_expr(inner[0]), self._conv_expr(inner[1]), coord)
         return self._conv_expr(node)
 
     def _conv_decl(self, node: dict, *, owned_tag: dict | None = None):
@@ -754,7 +763,7 @@ class _CConverter:
         if kind == "ParmVarDecl":
             ty_node, decl_quals = _parse_type(_qual_type(node, self.typedef_names), name, coord)
             return c.Decl(name, decl_quals, [], [], [], ty_node, None, None, coord)
-        if kind == "RecordDecl" and node.get("tagUsed") == "struct":
+        if kind == "RecordDecl" and node.get("tagUsed") in ("struct", "union"):
             return c.Decl(None, [], [], [], [], self._build_struct_node(node, name, coord), None, None, coord)
         if kind == "EnumDecl":
             return c.Decl(None, [], [], [], [], self._build_enum_node(node, name, coord), None, None, coord)
@@ -762,7 +771,7 @@ class _CConverter:
             if owned_tag is not None:
                 tag_kind = owned_tag.get("kind")
                 tag_name = owned_tag.get("name") or None
-                if tag_kind == "RecordDecl" and owned_tag.get("tagUsed") == "struct":
+                if tag_kind == "RecordDecl" and owned_tag.get("tagUsed") in ("struct", "union"):
                     s_node = self._build_struct_node(owned_tag, tag_name, coord)
                     return c.Typedef(name, [], [], c.TypeDecl(name, [], None, s_node, coord), coord)
                 if tag_kind == "EnumDecl":

@@ -165,7 +165,10 @@ def _u16(x: int | str) -> int:
 
 
 def _f32(x: int | float) -> float:
-    return struct.unpack("f", struct.pack("f", float(x)))[0]
+    try:
+        return struct.unpack("f", struct.pack("f", float(x)))[0]
+    except OverflowError:
+        return math.copysign(math.inf, x)
 
 
 def _f2i(x: float) -> int:
@@ -372,12 +375,14 @@ def _jhash(x: Any) -> int:
         return 1231 if x else 1237
     if isinstance(x, int):
         v = _i64(x)
+        if _INT_MIN <= v <= _INT_MAX:
+            return v  # Integer.hashCode; a small negative long has no type of its own here
         return _i32(v ^ ((v & 0xFFFFFFFFFFFFFFFF) >> 32))
     if isinstance(x, str):
         h = 0
-        for ch in x:
-            h = _i32(31 * h + ord(ch))
-        return h
+        for unit in memoryview(_u16_units(x)).cast("H"):
+            h = (31 * h + unit) & 0xFFFFFFFF
+        return _i32(h)
     if hasattr(x, "hashCode"):
         return _i32(x.hashCode())
     return _i32(hash(x))
@@ -636,28 +641,43 @@ def _jstr_substring(s: str, start: int, end: int | None = None) -> str:
     return raw[a * 2:b * 2].decode("utf-16-le", errors="surrogatepass")
 
 
+def _needle(needle: Any) -> str | None:
+    """The text to look for. Java also takes a code point, and finds nothing for one that does not exist."""
+    if isinstance(needle, int):
+        return chr(needle) if 0 <= needle <= 0x10FFFF else None
+    return needle
+
+
 def _jstr_index_of(s: str, needle: Any, start: int = 0) -> int:
     if s is None:
         raise JNullPointerException()
-    if isinstance(needle, int):
-        needle = chr(needle & 0xFFFF)
+    needle = _needle(needle)
     st = max(0, _i32(start))
-    if st > len(s):
+    if needle is None:
         return -1
-    return s.find(needle, st)
+    if s.isascii():
+        return min(st, len(s)) if not needle else s.find(needle, st)
+    raw, want = _u16_units(s), _u16_units(needle)
+    at = raw.find(want, min(2 * st, len(raw)))
+    while at % 2 and at >= 0:  # a match has to start on a UTF-16 unit
+        at = raw.find(want, at + 1)
+    return at // 2 if at >= 0 else -1
 
 
 def _jstr_last_index_of(s: str, needle: Any, start: int | None = None) -> int:
     if s is None:
         raise JNullPointerException()
-    if isinstance(needle, int):
-        needle = chr(needle & 0xFFFF)
-    if start is None:
-        return s.rfind(needle)
-    st = _i32(start)
-    if st < 0:
+    needle = _needle(needle)
+    st = len(s) * 2 if start is None else _i32(start)
+    if needle is None or st < 0:
         return -1
-    return s.rfind(needle, 0, min(len(s), st + len(needle)))
+    if s.isascii():
+        return s.rfind(needle, 0, min(len(s), st + len(needle)))
+    raw, want = _u16_units(s), _u16_units(needle)
+    at = raw.rfind(want, 0, min(len(raw), 2 * st + len(want)))
+    while at % 2 and at >= 0:
+        at = raw.rfind(want, 0, at - 1 + len(want))
+    return at // 2 if at >= 0 else -1
 
 
 def _is_java_whitespace(ch: str) -> bool:

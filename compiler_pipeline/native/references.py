@@ -12,7 +12,7 @@ from universal_migrator.ir.object_nodes import B, L, V, require
 from universal_migrator.ir.object_normalization import Normalize
 from universal_migrator.ir.object_typing import pure_functions
 from universal_migrator.ir.portable import TypedIR
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 _FLOAT_LIT_RE = re.compile(r'(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
 

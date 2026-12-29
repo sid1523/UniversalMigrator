@@ -2,7 +2,7 @@
 import json
 
 from universal_migrator.legacy.backend import C_RUNTIME, CSHARP_RUNTIME, JAVA_RUNTIME, PY_RUNTIME, RUST_RUNTIME, Emit
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from universal_migrator.legacy.portable_argparse import decimal_digits, nonprintable_ranges
 from universal_migrator.legacy.portable_collections import RUNTIMES as COLLECTION_RUNTIME
 from universal_migrator.legacy.portable_files import RUNTIMES as FILE_RUNTIME

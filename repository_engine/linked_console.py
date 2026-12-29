@@ -5,7 +5,7 @@ from hashlib import sha256
 from pathlib import Path, PurePosixPath
 
 from universal_migrator.io import json_bytes, write_new_directory
-from universal_migrator.legacy.discover import _source_root
+from universal_migrator.io import source_root as _source_root
 from universal_migrator.uir.check import check_target
 from universal_migrator.uir.pipeline import migrate_project
 

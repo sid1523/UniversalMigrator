@@ -536,6 +536,18 @@ def _format_int_literal(value: int, *, language: str, typ: core.IntegerType | No
     return lit
 
 
+def _stays_in_mask(expr: core.Expr) -> bool:
+    """Whether the Python rendering of ``expr`` is already within the unsigned mask."""
+    if expr.kind in ("literal", "parameter"):
+        return True
+    if expr.kind in ("and", "or", "xor") and len(expr.args) == 2:
+        if expr.kind == "xor" and expr.args[1].kind == "literal" and expr.args[1].value == expr.type.hi:
+            return False  # rendered as ``~x``, which is negative in Python
+        within = [_stays_in_mask(a) for a in expr.args]
+        return any(within) if expr.kind == "and" else all(within)
+    return False
+
+
 def _render_ir_expr(
     expr: core.Expr,
     rev_map: dict[str, str],
@@ -568,6 +580,8 @@ def _render_ir_expr(
                 parent_prec=6,
             )
             op_not = "!" if language == "rust" else "~"
+            if masked_width is not None and parent_prec == 0:
+                return f"{op_not}{inner} & 0x{(1 << masked_width) - 1:X}"
             return f"{op_not}{inner}"
     if expr.kind in _KIND_TO_OP and len(expr.args) == 2:
         prec = _OP_PRECEDENCE[expr.kind]
@@ -589,8 +603,8 @@ def _render_ir_expr(
         )
         text = f"{lhs} {_KIND_TO_OP[expr.kind]} {rhs}"
         if masked_width is not None and parent_prec == 0:
-            # Re-wrap top-level modular arithmetic in the outer bitmask so Python semantics match u<W>.
-            if expr.kind in ("add", "sub", "mul"):
+            # Re-wrap whatever can leave the outer bitmask so Python semantics match u<W>.
+            if not _stays_in_mask(expr):
                 mask_hex = f"0x{(1 << masked_width) - 1:X}"
                 return f"({text}) & {mask_hex}"
         if prec < parent_prec or (is_right and prec == parent_prec and expr.kind in ("sub",)):
@@ -993,8 +1007,9 @@ def _collect_brace_var_types(code_only: str, language: str) -> dict[str, core.In
                 record(name, table.get(raw_ty))
     else:
         # Reject any volatile/pointer/array declarations explicitly.
-        for m in re.finditer(r"\bvolatile\b[^;,\)\{]*\b([A-Za-z_][A-Za-z0-9_]*)\b", code_only):
-            record(m.group(1), None)
+        for m in re.finditer(r"\bvolatile\b[^;\){]*", code_only):
+            for name in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", m.group(0)):
+                record(name, None)
         # Match `<type> <ident>` in params and declarations, rejecting pointers/arrays (`*`, `[`).
         type_alt = "|".join(sorted((re.escape(k) for k in table), key=len, reverse=True))
         decl_re = re.compile(

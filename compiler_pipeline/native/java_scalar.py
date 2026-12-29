@@ -16,7 +16,7 @@ from compiler_pipeline.native.java_integer_ops import (
     _java_integer_api,
     runtime_source,
 )
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 _TOKEN = re.compile(r'[ \t\f\r\n]+|//[^\r\n]*|/\*[\s\S]*?\*/|'
                     r'[0-9][A-Za-z_0-9]*|[A-Za-z_][A-Za-z_0-9]*|'

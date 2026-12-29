@@ -177,7 +177,7 @@ from universal_migrator.emit.advanced import AdvancedEmit
 from universal_migrator.ir.object_nodes import L, V
 from universal_migrator.ir.object_normalization import Normalize
 from universal_migrator.legacy.exception_contract import NAMES
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 PENDING=('exc_pending',)
 CLEAR=('unary','not','bool',PENDING)

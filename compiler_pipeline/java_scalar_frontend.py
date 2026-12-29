@@ -11,7 +11,7 @@ from compiler_pipeline.native.java_integer_ops import (
 )
 from compiler_pipeline.native.java_scalar import Value
 from compiler_pipeline.native.semantic_core import IntegerType
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 _CONSTANTS = {'MIN_VALUE', 'MAX_VALUE', 'SIZE', 'BYTES'}
 

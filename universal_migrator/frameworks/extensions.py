@@ -2,7 +2,7 @@
 from universal_migrator.frameworks.extended import EXTRA as _EXTRA5
 from universal_migrator.frameworks.extended import Operation, cs, java, native, rust
 from universal_migrator.frameworks.versions import PYTHON_WEB_DEPS, VERSIONS
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 # --- Round 6 operations ---
 EXTRA6 = {

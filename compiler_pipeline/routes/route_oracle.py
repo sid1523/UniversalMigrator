@@ -12,7 +12,7 @@ Every seed is classified into one of ten canonical outcomes:
 - ``build_error``     — emitted target code failed syntax check or compilation
 - ``wrong_stdout``    — mismatch: exit codes matched (0) and normalized stdout differed
 - ``wrong_exit_code`` — mismatch: source and target exit codes differed (non-trap)
-- ``error_text_diff`` — exit codes agreed (both 0 or both non-zero) and only stderr/error text differed
+- ``error_text_diff`` — exit codes agreed (equal, or both an uncaught error) and only stderr/error text differed
 - ``harness_error``   — source baseline, tooling, env, timeout, or missing-tool failure
 - ``silent_mismatch`` — mismatch: route compare gate raised a generic mismatch/differ without separated rc/stdout breakdown
 - ``migrator_crash``  — unexpected internal exception inside route implementation
@@ -35,6 +35,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
+import traceback
 from typing import Any
 
 from compiler_pipeline import fuzzing as _fuzzing  # noqa: F401
@@ -151,6 +152,10 @@ def _normalize_text(text: str | bytes) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+# How each runtime ends a program on an uncaught error: Python and Java 1, Rust 101, .NET 0xE0434352.
+_UNCAUGHT_ERROR_CODES = frozenset({1, 101, 0xE0434352, 0xE0434352 - 2**32})
+
+
 def _compare_observations(
     base_rc: int,
     base_out: str | bytes,
@@ -169,7 +174,7 @@ def _compare_observations(
     exp_err = _normalize_text(base_err)
     got_err = _normalize_text(act_err)
 
-    if base_rc == 0 and act_rc == TRAP_EXIT_CODE:
+    if base_rc != TRAP_EXIT_CODE and act_rc == TRAP_EXIT_CODE:
         return "trap", f"target trapped with exit {TRAP_EXIT_CODE}: {got_err[:400]}"
     if base_rc != act_rc:
         if base_rc != 0 and act_rc != 0:
@@ -178,7 +183,7 @@ def _compare_observations(
                     "wrong_stdout",
                     f"rc {base_rc}->{act_rc} stdout expected={exp_out[:180]!r} actual={got_out[:180]!r}",
                 )
-            if exp_err != got_err:
+            if exp_err != got_err and base_rc in _UNCAUGHT_ERROR_CODES and act_rc in _UNCAUGHT_ERROR_CODES:
                 return (
                     "error_text_diff",
                     f"both failed (rc {base_rc}->{act_rc}), stderr differs: expected={exp_err[:140]!r} actual={got_err[:140]!r}",
@@ -230,6 +235,14 @@ def _classify_diff_exception(text: str) -> str:
     if "stdout" in fields:
         return "wrong_stdout"
     return "error_text_diff"
+
+
+def _is_accidental(exc: Exception) -> bool:
+    """A ValueError that no ``raise`` in the engine made, such as ``int("x")``, is a bug and not a refusal."""
+    if type(exc) not in (ValueError, UnicodeDecodeError, UnicodeEncodeError):
+        return False
+    frames = traceback.extract_tb(exc.__traceback__)
+    return bool(frames) and not (frames[-1].line or "raise").startswith("raise")
 
 
 def _classify_route_exception(route: CompilerRoute, exc: Exception) -> str:
@@ -340,6 +353,10 @@ def _invoke_route(
         from compiler_pipeline.c_python import migrate
         report = migrate([src_path], out_dir, build=True, compare=trusted, trusted=trusted)
         return report, "migrated.py"
+    if name == "c-cpp":
+        from compiler_pipeline.routes.c_cpp import migrate
+        report = migrate([src_path], out_dir, build=True, compare=trusted, trusted=trusted)
+        return report, None
     if name == "cpp-csharp":
         from compiler_pipeline.cpp_csharp import migrate
         report = migrate([src_path], out_dir, build=True, compare=trusted, trusted=trusted)
@@ -565,6 +582,13 @@ class RouteOracle:
                     "detail": f"{type(exc).__name__}: {str(exc)[:500]}",
                 }
             except (RouteError, CRustError, JavaCSharpError, ValueError) as exc:
+                if _is_accidental(exc):
+                    return {
+                        "seed": seed,
+                        "route": self.route.name,
+                        "status": "migrator_crash",
+                        "detail": f"{type(exc).__name__}: {str(exc)[:500]}",
+                    }
                 status = _classify_route_exception(self.route, exc)
                 # For c-rust differential failures, disambiguate exit-70 trap vs silent_mismatch.
                 if status in _SILENT_MISMATCH_BUCKETS and self.trusted and self.route.name == "c-rust":

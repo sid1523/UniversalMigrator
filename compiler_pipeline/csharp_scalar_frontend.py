@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 
 from compiler_pipeline.managed_frontend import csharp_ast
 from compiler_pipeline.managed_scalar_ir import ScalarLowering
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 _TYPE = {'bool': 'boolean', 'int': 'int', 'long': 'long'}
 _OPERATORS = {

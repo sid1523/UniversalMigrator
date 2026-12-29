@@ -1,7 +1,7 @@
 """Multi-module portable Python translation entrypoint."""
 import re
 
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from universal_migrator.emit.portable import RichEmit
 from universal_migrator.frontends.python import RichParser
 from universal_migrator.ir.portable import TypedIR

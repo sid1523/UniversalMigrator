@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping, Sequence
-import importlib
 import json
 import os
 from pathlib import Path
@@ -28,6 +27,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from repository_engine.trusted_tools import run
+from universal_migrator.languages import ALL_SUFFIXES
 
 from . import (
     CompilerRoute,
@@ -37,6 +37,7 @@ from . import (
     get_route,
 )
 from . import engine_route
+from .dispatch import invoke_route
 from .conformance import compare_outputs, observe, show
 from .contract import (
     RouteError,
@@ -46,17 +47,6 @@ from .contract import (
     sha256_bytes,
     sha256_file,
 )
-
-_PIVOT_SUFFIXES: dict[str, tuple[str, ...]] = {
-    "c": (".c", ".h"),
-    "cpp": (".cpp", ".cc", ".cxx", ".h", ".hh", ".hpp", ".hxx"),
-    "java": (".java",),
-    "csharp": (".cs",),
-    "python": (".py",),
-    "rust": (".rs",),
-    "javascript": (".mjs", ".js", ".cjs"),
-    "typescript": (".ts", ".tsx"),
-}
 
 _ENTRY_PRIORITY: dict[str, tuple[str, ...]] = {
     "c": ("migrated.c", "main.c"),
@@ -132,7 +122,7 @@ def explain_chained_route(source: str, pivot: str, target: str) -> dict[str, obj
 
 
 def _collect_hop_sources(hop_dir: Path, language: str, *, allow_headers: bool = True) -> list[Path]:
-    suffixes = set(_PIVOT_SUFFIXES.get(language, ()))
+    suffixes = set(ALL_SUFFIXES.get(language, ()))
     if not allow_headers:
         suffixes -= {".h", ".hh", ".hpp", ".hxx"}
     candidates: list[Path] = []
@@ -178,31 +168,8 @@ def _invoke_route(
 ) -> dict[str, object]:
     """Execute one registered compiler-backed hop and wrap failures with hop context."""
     try:
-        mod = importlib.import_module(route.module)
-        name = route.module
-        if name == "compiler_pipeline.java_csharp":
-            mig = mod.migrate(sources, out_dir)
-            raw_rep = getattr(mig, "report", {})
-            return {
-                "status": "generated",
-                "files": list(raw_rep.get("files", [])),
-                "traps": dict(raw_rep.get("traps", {})),
-            }
-        if name == "compiler_pipeline.rust_c":
-            return dict(mod.migrate(sources, out_dir, target=route.target, build=True, compare=False, trusted=False))
-        if name == "compiler_pipeline.py_target":
-            return dict(mod.migrate(sources, out_dir, target=route.target, build=True, compare=False, trusted=False, library=library))
-        if name == "compiler_pipeline.python_java":
-            return dict(mod.migrate(sources, out_dir, build=True, compare=False, trusted=False, library=library))
-        if name == "compiler_pipeline.c_python":
-            return dict(mod.migrate(sources, out_dir, build=True, compare=False, trusted=False, library=library))
-        if name == "compiler_pipeline.java_python":
-            return dict(mod.migrate(sources, out_dir, compare_runs=(), trusted=False))
-        if name == "compiler_pipeline.csharp_java":
-            return dict(mod.migrate(sources, out_dir, build=True, compare_runs=(), trusted=False))
-        if name == "compiler_pipeline.ts_python":
-            return dict(mod.migrate(sources, out_dir, compare=False, trusted=False))
-        return dict(mod.migrate(sources, out_dir, build=True, compare=False, trusted=False))
+        java_csharp = route.module == "compiler_pipeline.java_csharp"  # the next hop reads its C#, so nothing is built
+        return invoke_route(route, sources, out_dir, build=not java_csharp, library=library)
     except RouteError as exc:
         raise RouteError(
             f"chained migration failed at hop {hop_num} ({route.source} -> {route.target} via {route.name}): {exc}",

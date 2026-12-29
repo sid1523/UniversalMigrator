@@ -32,23 +32,10 @@ from compiler_pipeline.routes.verify_sidecar import (
     _serializable_summary,
 )
 from universal_migrator.io import json_bytes
+from universal_migrator.languages import normalize_language
 
 _MAX_CERT_PROOFS = 16
 _SCALAR_LIFTABLE_LANGS = frozenset({"c", "rust", "python"})
-
-
-def _normalize_lang(lang: str) -> str:
-    low = lang.strip().lower()
-    return {
-        "rs": "rust",
-        "py": "python",
-        "c++": "cpp",
-        "cxx": "cpp",
-        "ts": "typescript",
-        "js": "javascript",
-        "cs": "csharp",
-        "c#": "csharp",
-    }.get(low, low)
 
 
 def _find_target_file(out_dir: Path, source_lang: str, target_lang: str) -> Path | None:
@@ -270,8 +257,8 @@ def maybe_verify_and_sign(
     if not root.is_dir():
         raise RouteError(f"output directory not found for verification/signing: {root}")
 
-    src_lang = _normalize_lang(source_lang)
-    tgt_lang = _normalize_lang(target_lang)
+    src_lang = normalize_language(source_lang)
+    tgt_lang = normalize_language(target_lang)
 
     if report is None:
         report_path = root / "report.json"

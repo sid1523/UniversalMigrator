@@ -8,7 +8,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from universal_migrator.frameworks.registry import EXTRA8, EMITTERS8
 from universal_migrator.frameworks.migration import lower, batch, main, OPERATIONS, TYPES
 from universal_migrator.frameworks.functions import lower_function, PARAMETERS, FUNCTION_IMPORTS

@@ -8,10 +8,12 @@ from pathlib import Path
 
 from universal_migrator.io import is_linked, parse_manifest
 from universal_migrator.io import read_regular as read_regular
+from universal_migrator.languages import SOURCE_SUFFIXES
 
 LANG = {'.c':'c','.h':'c-header','.C':'cpp','.cc':'cpp','.cpp':'cpp','.cxx':'cpp',
         '.hpp':'cpp-header','.hh':'cpp-header','.hxx':'cpp-header','.rs':'rust',
-        '.py':'python','.pyi':'python','.java':'java','.cs':'csharp'}
+        '.py':'python','.pyi':'python','.java':'java','.cs':'csharp',
+        **{suffix: lang for lang in ('javascript','typescript') for suffix in SOURCE_SUFFIXES[lang]}}
 EXACT = {'CMakeLists.txt':'cmake','Makefile':'make','makefile':'make','GNUmakefile':'make',
          'meson.build':'meson','meson_options.txt':'meson','meson.options':'meson','build.ninja':'ninja',
          'BUILD':'bazel','BUILD.bazel':'bazel','WORKSPACE':'bazel','WORKSPACE.bazel':'bazel','MODULE.bazel':'bazel',
@@ -20,7 +22,7 @@ EXACT = {'CMakeLists.txt':'cmake','Makefile':'make','makefile':'make','GNUmakefi
          'pyproject.toml':'python-project','setup.py':'setuptools-script','setup.cfg':'setuptools',
          'poetry.lock':'poetry-lock','uv.lock':'uv-lock','pom.xml':'maven','build.gradle':'gradle',
          'build.gradle.kts':'gradle','settings.gradle':'gradle','settings.gradle.kts':'gradle','build.xml':'ant',
-         'Directory.Build.props':'msbuild','Directory.Build.targets':'msbuild','Directory.Packages.props':'msbuild',
+         'package.json':'npm','Directory.Build.props':'msbuild','Directory.Build.targets':'msbuild','Directory.Packages.props':'msbuild',
          'NuGet.Config':'nuget','nuget.config':'nuget','packages.config':'nuget','packages.lock.json':'nuget-lock'}
 SKIP = {'.git','.hg','.svn','__pycache__','.pytest_cache','.mypy_cache','.ruff_cache','.venv','node_modules'}
 
@@ -50,7 +52,7 @@ def role(path, build):
     parts = {p.lower() for p in path.parts[:-1]}; name = path.name.lower()
     if parts & {'vendor','vendored','third_party','third-party','external','deps'}: return 'vendored'
     if parts & {'generated','gen','obj','target','dist'} or name.endswith(('.g.cs','.generated.cs','.designer.cs')): return 'generated-candidate'
-    if parts & {'test','tests','testing','testdata','__tests__'} or name.startswith('test_') or name.endswith(('_test.py','test.java','tests.cs')): return 'test'
+    if parts & {'test','tests','testing','testdata','__tests__'} or name.startswith('test_') or name.endswith(('_test.py','test.java','tests.cs')) or '.test.' in name or '.spec.' in name: return 'test'
     if parts & {'bench','benches','benchmark','benchmarks'} or name.startswith('bench_') or name == 'bench.rs': return 'benchmark'
     if parts & {'example','examples','sample','samples','demo','demos'}: return 'example'
     if parts & {'doc','docs','documentation'}: return 'documentation'

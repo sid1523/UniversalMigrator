@@ -9,7 +9,7 @@ from universal_migrator.frontends.brace import BraceParser, lex
 from universal_migrator.ir.object_nodes import require
 from universal_migrator.ir.object_normalization import Normalize
 from universal_migrator.ir.object_typing import AdvancedIR, pure_functions
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 
 def contains_generics(source,lang):

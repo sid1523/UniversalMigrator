@@ -285,8 +285,8 @@ public class GreetingTest {
         self.assertIn('System.Math.Ceiling(-2.5)', b_out)
         self.assertIn('System.Math.Floor(2.7)', b_out)
         self.assertIn('System.Math.Sqrt(9.0)', b_out)
-        self.assertIn('string.CompareOrdinal(s, "abc")', b_out)
-        self.assertIn('string.Equals(s, "Hello", System.StringComparison.OrdinalIgnoreCase)', b_out)
+        self.assertIn('string.CompareOrdinal(JRT.nonNull(s), "abc")', b_out)
+        self.assertIn('JRT.nonNull(s).Equals("Hello", System.StringComparison.OrdinalIgnoreCase)', b_out)
         self.assertIn('string.Concat("foo", "-", "bar")', b_out)
 
         for unsafe_bounded in (

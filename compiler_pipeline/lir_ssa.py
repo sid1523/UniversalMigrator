@@ -139,13 +139,19 @@ def _finalize_cfg_to_ssa(
     # environment at every block is quadratic for long chains of declarations.
     phi_args = {b: {vn: {} for vn in names} for b, names in phis.items()}
     rename_stack = [(entry, init_env)]
+
+    def value_of(env: dict[str, str], vn: str) -> str:
+        if vn not in env:
+            raise ValueError(f'{name}: {vn!r} may be used before it is assigned')
+        return env[vn]
+
     while rename_stack:
         b, cur = rename_stack.pop()
         cur.update(phis[b])
         counters: dict[str, int] = {}
         blk = blocks[b]
         for index, inst in enumerate(blk.instructions):
-            args = [cur[a[len(var_prefix):]] if a.startswith(var_prefix) else a for a in inst['args']]
+            args = [value_of(cur, a[len(var_prefix):]) if a.startswith(var_prefix) else a for a in inst['args']]
             iid = inst['id']
             if iid and iid.startswith(var_prefix):
                 vn = iid[len(var_prefix):]
@@ -157,19 +163,31 @@ def _finalize_cfg_to_ssa(
         term = blk.terminator
         tval = term.get('value')
         if isinstance(tval, str) and tval.startswith(var_prefix):
-            blk.terminator = dict(term, value=cur[tval[len(var_prefix):]])
+            blk.terminator = dict(term, value=value_of(cur, tval[len(var_prefix):]))
         for succ in _succs(b):
             for vn, values in phi_args[succ].items():
-                values[b] = cur[vn]
+                if vn in cur:
+                    values[b] = cur[vn]
         # Each child needs an independent environment. Transfer this one to
         # the first child, avoiding all copies along straight-line paths.
         for child in reversed(children[b]):
             rename_stack.append((child, cur if child == children[b][0] else cur.copy()))
 
+    # A phi with no value on some path is fine while nothing reads it: the variable is out of use there.
+    unset = {phis[b][vn] for b in blocks for vn, values in phi_args[b].items() if any(p not in values for p in preds[b])}
+    while more := {phis[b][vn] for b in blocks for vn, values in phi_args[b].items() if unset & set(values.values())} - unset:
+        unset |= more
+    for blk in blocks.values():
+        for used in [*(a for inst in blk.instructions for a in inst['args']), blk.terminator.get('value')]:
+            if isinstance(used, str) and used in unset:
+                raise ValueError(f'{name}: {used.rpartition(":")[2]!r} may be used before it is assigned')
+
     out_blocks: dict[str, dict[str, Any]] = {}
     for b, blk in blocks.items():
         phi_list = []
         for vn, pid in phis[b].items():
+            if pid in unset:
+                continue
             phi_inputs = {p: phi_args[b][vn][p] for p in preds[b]}
             phi_list.append({
                 'id': pid,

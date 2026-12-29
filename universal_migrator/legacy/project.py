@@ -1,12 +1,12 @@
 """Explicit Python project manifests and deterministic project output."""
 
-import hashlib
 import re
 from pathlib import Path
 
 from universal_migrator.bridges.dotnet import PROJECT_FILE, PROJECT_TEXT
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from universal_migrator.io import json_bytes, load_manifest, source_path, write_new_directory
+from universal_migrator.io import sha256_bytes as sha
 from universal_migrator.portable import translate_modules
 
 EXT = {'python': 'main.py', 'c': 'main.c', 'cpp': 'main.cpp', 'java': 'Main.java',
@@ -21,10 +21,6 @@ BUILD = {
 }
 MODULE_NAME = re.compile(r'[A-Za-z_][A-Za-z_0-9]*')
 MODULE_PATH = re.compile(r'[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*')
-
-
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 def manifest_modules(data, *, qualified=False, optional=()):

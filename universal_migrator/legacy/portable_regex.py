@@ -8,7 +8,7 @@ migrated code and no exponential backtracking at runtime.
 from collections import deque
 from functools import lru_cache
 import re
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 ALPHABET = ''.join(chr(i) for i in range(1, 128))
 UNIVERSE = frozenset(range(128))  # 0 = non-ASCII (NUL excluded by text domain)

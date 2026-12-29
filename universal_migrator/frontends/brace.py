@@ -26,7 +26,7 @@ from universal_migrator.frontends.python import (
     has_declaration,
 )
 from universal_migrator.ir.portable import TypedIR
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 _IDENT_FULL_RE = re.compile(r'[A-Za-z_][A-Za-z_0-9]*')
 _BASE_RESERVED = frozenset({

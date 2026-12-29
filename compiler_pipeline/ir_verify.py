@@ -192,7 +192,7 @@ def _decode_cast(x: str, attrs: dict[str, Any], ik: str) -> _Step:
 def _decode_overflow_check(x: str, y: str, attrs: dict[str, Any]) -> _Step:
     bop = attrs.get('operator', 'add')
     raw_op = _ARITH.get(bop, operator.mul)
-    lo, hi = int_bounds('i64')
+    lo, hi = int_bounds(attrs.get('int_kind', 'i64'))
 
     def check(env):
         a, b = env[x], env[y]

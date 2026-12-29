@@ -239,7 +239,7 @@ def lower_lir_for_target(
                         fail_mode = 'panic' if tc['runtime_model'] == 'native' else ('trap' if sc['runtime_model'] == 'managed' else 'exception')
                         new_insts.append(make_inst(
                             None, 'overflow_check', scalar_type('void'), list(inst['args']),
-                            {'operator': bop, 'on_fail': fail_mode},
+                            {'operator': bop, 'on_fail': fail_mode, 'int_kind': it['kind']},
                         ))
 
                 elif op == 'alloc':

@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from universal_migrator.legacy import discover
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from universal_migrator.io import parse_manifest, read_bounded_bytes, read_regular, write_new_file
 from universal_migrator.legacy.project import migrate_project
 from compiler_pipeline.native.proof import domains_checked

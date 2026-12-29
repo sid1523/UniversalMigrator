@@ -68,7 +68,6 @@ class CEmitter(Emitter):
     def __init__(self, prog: Program, *, elide_proved_checks: bool = False):
         super().__init__(prog)
         self._cur_self_is_ptr = False
-        self._mut_ref_params: set[str] = set()
         self._extra_vecs: dict[str, str] = {}
         self._extra_results: dict[str, str] = {}
         self.elide_proved_checks = elide_proved_checks
@@ -104,6 +103,11 @@ class CEmitter(Emitter):
     def _emit_assign_maybe_elided(self, e: Expr, pre: list[str]) -> str:
         d = e.data
         op = d["op"]
+        if op == "=" and d["lhs"].kind == "path" and d["lhs"].data["name"] in self._mut_ref_params:
+            place = self._mut_ref_source(d["rhs"])  # `r = &mut y` moves the reference; `*r = y` writes through it
+            if place is None or not self._is_place(place):
+                return self._emit_trap_expr("assignment to a mutable reference", pre)
+            return f"({self._lookup(d['lhs'].data['name'])[0]} = &({self._emit_expr(place, None, pre)}))"
         if op in ("+=", "-=", "*=") and d["lhs"].kind != "index" and self._is_proved_non_overflow(e):
             lt = self._infer(d["lhs"])
             if lt.is_int():
@@ -546,6 +550,17 @@ class CEmitter(Emitter):
                 if ex:
                     out.append(f"{indent}(void)({ex});")
             return
+        if pat.kind == "ident" and (place := self._mut_ref_source(init)) is not None:
+            pre = []
+            use_ty = eff_ty if eff_ty.kind != "unknown" else TY_I64
+            if self._is_place(place):
+                target = f"&({self._emit_expr(place, None, pre)})"
+            else:
+                target = f"&{self._emit_trap_expr('mutable reference to a temporary or an element', pre, use_ty)}"
+            self._flush_pre(pre, out, indent)
+            out.append(f"{indent}{self._c_ty(use_ty)}* {self._bind(pat.name, use_ty)} = {target};")
+            self._mut_ref_params.add(pat.name)
+            return
         if pat.kind == "ident":
             use_ty = eff_ty if eff_ty.kind != "unknown" else TY_I64
             cty = self._c_ty(use_ty)
@@ -766,14 +781,20 @@ class CEmitter(Emitter):
             self._push_scope()
             if it.kind == "range":
                 pre = []
-                lo = self._emit_expr(it.data["start"], TY_I64, pre) if it.data["start"] else "0"
-                hi = self._emit_expr(it.data["end"], TY_I64, pre) if it.data["end"] else "0"
+                rty = self._range_ty(it)
+                cty = self._c_ty(rty)
+                lo = self._emit_expr(it.data["start"], rty, pre) if it.data["start"] else "0"
+                hi = self._emit_expr(it.data["end"], rty, pre) if it.data["end"] else "0"
                 self._flush_pre(pre, out, indent)
-                op = "<=" if it.data["inclusive"] else "<"
-                vn = self._bind(pat.name, TY_I64) if pat.kind == "ident" else self._fresh_tmp("_i")
+                vn = self._bind(pat.name, rty) if pat.kind == "ident" else self._fresh_tmp("_i")
                 end_t = self._fresh_tmp("_end")
-                out.append(f"{indent}{{ int64_t {end_t} = {hi};")
-                out.append(f"{indent}for (int64_t {vn} = {lo}; {vn} {op} {end_t}; ++{vn}) {{")
+                out.append(f"{indent}{{ {cty} {end_t} = {hi};")
+                if it.data["inclusive"]:  # stop before the step that would pass the type's largest value
+                    more = self._fresh_tmp("_more")
+                    out.append(f"{indent}{cty} {vn} = {lo};")
+                    out.append(f"{indent}for (bool {more} = {vn} <= {end_t}; {more}; {more} = {vn} < {end_t}, {vn} = ({cty})({vn} + {more})) {{")
+                else:
+                    out.append(f"{indent}for ({cty} {vn} = {lo}; {vn} < {end_t}; ++{vn}) {{")
                 self._emit_block(d["body"], out, indent + "    ", False)
                 out.append(f"{indent}}} }}")
             elif (
@@ -784,27 +805,29 @@ class CEmitter(Emitter):
             ):
                 rng = it.data["obj"]
                 pre = []
-                lo = self._emit_expr(rng.data["start"], TY_I64, pre) if rng.data["start"] else "0"
-                hi = self._emit_expr(rng.data["end"], TY_I64, pre) if rng.data["end"] else "0"
+                rty = self._range_ty(rng)
+                cty = self._c_ty(rty)
+                lo = self._emit_expr(rng.data["start"], rty, pre) if rng.data["start"] else "0"
+                hi = self._emit_expr(rng.data["end"], rty, pre) if rng.data["end"] else "0"
                 step_s = self._emit_expr(it.data["args"][0], TY_USIZE, pre)
                 self._flush_pre(pre, out, indent)
                 inc = bool(rng.data["inclusive"])
                 cmp_op = "<=" if inc else "<"
                 done_op = "<" if inc else "<="
                 raw_name = _unwrap_pat_ident(pat)
-                vn = self._bind(raw_name, TY_I64) if raw_name is not None else self._fresh_tmp("_i")
+                vn = self._bind(raw_name, rty) if raw_name is not None else self._fresh_tmp("_i")
                 cur_t = self._fresh_tmp("_cur")
                 end_t = self._fresh_tmp("_end")
                 step_t = self._fresh_tmp("_step")
                 done_t = self._fresh_tmp("_done")
-                out.append(f"{indent}{{ int64_t {cur_t} = {lo}; int64_t {end_t} = {hi}; size_t {step_t} = (size_t)({step_s});")
+                out.append(f"{indent}{{ {cty} {cur_t} = {lo}; {cty} {end_t} = {hi}; size_t {step_t} = (size_t)({step_s});")
                 out.append(f'{indent}if ({step_t} == 0) umig_trap("step_by(0)");')
                 out.append(
                     f"{indent}for (bool {done_t} = !({cur_t} {cmp_op} {end_t}); !{done_t}; "
                     f"{done_t} = (((uint64_t){end_t} - (uint64_t){cur_t}) {done_op} (uint64_t){step_t}), "
-                    f"{cur_t} = {done_t} ? {cur_t} : (int64_t)((uint64_t){cur_t} + (uint64_t){step_t})) {{"
+                    f"{cur_t} = {done_t} ? {cur_t} : ({cty})((uint64_t){cur_t} + (uint64_t){step_t})) {{"
                 )
-                out.append(f"{indent}    int64_t {vn} = {cur_t};")
+                out.append(f"{indent}    {cty} {vn} = {cur_t};")
                 self._emit_block(d["body"], out, indent + "    ", False)
                 out.append(f"{indent}}} }}")
             elif (
@@ -891,6 +914,8 @@ class CEmitter(Emitter):
                 if cexpr := self._const_path_expr(nm):
                     return cexpr
             return self._ident(nm.split("::")[-1])
+        if k == "ref" and d.get("mutable"):
+            return self._emit_trap_expr("mutable reference used as a value", pre, self._infer(e))
         if k in ("ref", "deref"):
             return self._emit_expr(d["expr"], expected, pre)
         if k == "cast":
@@ -914,12 +939,12 @@ class CEmitter(Emitter):
                 return self._emit_trap_expr("unmapped slice indexing", pre, ot)
             os_s, idx_s = self._emit_expr(d["obj"], None, pre), self._emit_expr(d["index"], None, pre)
             if ot.kind == "map":
-                return f"{self._c_ty(ot)}_get_or({os_s}, {idx_s}, 0)"
+                return f"{self._c_ty(ot)}_at({os_s}, {idx_s})"
             return f"{self._c_ty(ot)}_get({os_s}, (size_t)({idx_s}))"
         if k == "struct_lit":
             return self._emit_struct_lit(d, pre)
         if k == "macro":
-            return self._emit_macro(d, pre)
+            return self._emit_macro(d, pre, expected)
         if k == "call":
             return self._emit_call(d, expected, pre)
         if k == "method":
@@ -960,7 +985,9 @@ class CEmitter(Emitter):
         val_s, cnt_s = self._emit_expr(val_e, et, pre), self._emit_expr(cnt_e, TY_USIZE, pre)
         ri, rn = self._fresh_tmp("_ri"), self._fresh_tmp("_rn")
         pre.append(f"{vty} {tmp} = {vty}_new();")
-        pre.append(f"for (size_t {ri} = 0, {rn} = (size_t)({cnt_s}); {ri} < {rn}; ++{ri}) {vty}_push(&{tmp}, {val_s});")
+        body: list[str] = []
+        item = self._emit_clone(val_s, et, body)
+        pre.append(f"for (size_t {ri} = 0, {rn} = (size_t)({cnt_s}); {ri} < {rn}; ++{ri}) {{ {' '.join(body)} {vty}_push(&{tmp}, {item}); }}")
         return tmp
 
     def _emit_struct_lit(self, d: dict, pre: list[str]) -> str:
@@ -1033,6 +1060,50 @@ class CEmitter(Emitter):
                 cargs.append(self._emit_expr(a, pty, pre))
         return f"{self._ident(short)}({', '.join(cargs)})"
 
+    def _owns_heap(self, ty: Ty) -> bool:
+        if ty.kind == "struct":
+            return any(self._owns_heap(fty) for _, fty in self._clone_fields(ty))
+        return ty.kind in ("string", "vec", "map", "set", "enum") or any(self._owns_heap(a) for a in ty.args)
+
+    def _clone_fields(self, ty: Ty) -> list[tuple[str, Ty]]:
+        fields = self.prog.structs[ty.name].fields
+        return [(f.name, self.prog.resolve_ty(f.ty)) for f in fields]
+
+    def _emit_clone(self, val: str, ty: Ty, pre: list[str]) -> str:
+        """A copy that shares no buffer with ``val``: a push to one must not move the other's data."""
+        if ty.is_str_like():
+            return f"umig_str_clone({val})"
+        if ty.kind == "enum" and _is_c_enum(self.prog.enums[ty.name]) or not self._owns_heap(ty):
+            return val
+        tmp, src, i = self._fresh_tmp("_cl"), self._fresh_tmp("_src"), self._fresh_tmp("_ci")
+        cty = self._c_ty(ty)
+        if ty.kind == "vec":
+            body: list[str] = []
+            item = self._emit_clone(f"{src}.data[{i}]", ty.args[0], body)
+            pre.append(f"{cty} {src} = {val}; {cty} {tmp} = {cty}_new();")
+            pre.append(f"for (size_t {i} = 0; {i} < {src}.len; ++{i}) {{ {' '.join(body)} {cty}_push(&{tmp}, {item}); }}")
+            return tmp
+        if ty.kind == "map":
+            body = []
+            key = self._emit_clone(f"{src}.entries[{i}].key", ty.args[0], body)
+            item = self._emit_clone(f"{src}.entries[{i}].val", ty.args[1], body)
+            pre.append(f"{cty} {src} = {val}; {cty} {tmp} = {cty}_new();")
+            pre.append(f"for (size_t {i} = 0; {i} < {src}.len; ++{i}) {{ {' '.join(body)} (void){cty}_insert(&{tmp}, {key}, {item}); }}")
+            return tmp
+        if ty.kind == "option":
+            body = []
+            item = self._emit_clone(f"{tmp}.val", ty.args[0], body)
+            pre.append(f"{cty} {tmp} = {val}; if ({tmp}.is_some) {{ {' '.join(body)} {tmp}.val = {item}; }}")
+            return tmp
+        if ty.kind == "struct":
+            pre.append(f"{cty} {tmp} = {val};")
+            for name, fty in self._clone_fields(ty):
+                if self._owns_heap(fty):
+                    at = f"{tmp}.{self._ident(name)}"
+                    pre.append(f"{at} = {self._emit_clone(at, fty, pre)};")
+            return tmp
+        return self._emit_trap_expr(f"clone of {ty.kind}", pre, ty)
+
     def _emit_method(self, d: dict, expected: Ty | None, pre: list[str]) -> str:
         obj_e, mn, args = d["obj"], d["name"], d["args"]
         ot = self._infer(obj_e)
@@ -1049,7 +1120,9 @@ class CEmitter(Emitter):
             return f"{self._ident(ot.name)}__M__{self._ident(mn)}({', '.join([recv, *cargs])})"
         if mn in ("to_string", "to_owned"):
             return self._fmt_single_arg(obj_e, "", pre)
-        if mn in ("as_str", "clone", "copied", "cloned", "collect"):
+        if mn in ("clone", "cloned"):
+            return self._emit_clone(os_s, ot, pre)
+        if mn in ("as_str", "copied", "collect"):
             return os_s
         if mn == "as_bytes":
             return f"umig_str_as_bytes({os_s})"
@@ -1154,7 +1227,7 @@ class CEmitter(Emitter):
             raw = f"umig_fmt_str({val})"
             return f"umig_fmt_pad({raw}, {width}, '{fill}', '{align}')" if width > 0 else raw
         if ty.is_float():
-            raw = f"umig_fmt_f64((double)({val}))"
+            raw = f"umig_fmt_f32({val})" if ty.kind == "f32" else f"umig_fmt_f64({val})"
             return f"umig_fmt_pad({raw}, {width}, '{fill}', '{align}')" if width > 0 else raw
         if ty.is_unsigned():
             return f"umig_fmt_u64_padded((uint64_t)({val}), {width}, {'true' if zero_pad else 'false'})"
@@ -1166,22 +1239,23 @@ class CEmitter(Emitter):
             return "umig_str_empty()"
         return parts[0] if len(parts) == 1 else f"umig_fmt_join({len(parts)}, {', '.join(parts)})"
 
-    def _emit_macro(self, d: dict, pre: list[str]) -> str:
+    def _emit_macro(self, d: dict, pre: list[str], expected: Ty | None = None) -> str:
         mn, args = d["name"], d.get("args") or []
+        vec_elem = expected.args[0] if expected and expected.kind == "vec" and expected.args else None
         if mn in ("println", "print", "eprintln"):
             return f"umig_{mn}_str({self._emit_fmt(args, pre)})"
         if mn == "format":
             return self._emit_fmt(args, pre)
         if mn == "vec":
-            et = self._infer(args[0]) if args else TY_I64
-            vty = _C_VEC_MAP.get(et.kind, "UmigVecI64")
+            et = vec_elem or (self._infer(args[0]) if args else TY_I64)
+            vty = self._vec_name_for(et)
             tmp = self._fresh_tmp("_vec")
             pre.append(f"{vty} {tmp} = {vty}_new();")
             for a in args:
                 pre.append(f"{vty}_push(&{tmp}, {self._emit_expr(a, et, pre)});")
             return tmp
         if mn == "vec_repeat":
-            return self._emit_vec_repeat(args[0], args[1], self._infer(args[0]), pre)
+            return self._emit_vec_repeat(args[0], args[1], vec_elem or self._infer(args[0]), pre)
         if mn == "assert":
             cond = self._emit_expr(args[0], TY_BOOL, pre)
             msg = self._emit_fmt(args[1:], pre) if len(args) > 1 else 'umig_str_new("assertion failed")'

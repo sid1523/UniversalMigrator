@@ -584,7 +584,9 @@ def table(decl, program):
     return f"pub static {name}: [{cell(ty)}; {count}] = {text};"
 
 
-def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands=None, memory="typed"):
+def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands=None, memory="typed", long_bytes=None):
+    if long_bytes is not None and memory != "flat":
+        raise ValueError("--long-bytes needs --memory flat")
     files = sources(paths)
     drivers = sources(tests) if tests else []
     if set(drivers).intersection(files):
@@ -617,7 +619,7 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
         if frontend == "clang":
             raise ValueError("flat memory reads C with pycparser, not with clang")
         from .flat import translate_flat
-        return (*translate_flat(files, drivers, read, hashes, cc_flags, c_abi=c_abi), files, drivers)
+        return (*translate_flat(files, drivers, read, hashes, cc_flags, c_abi=c_abi, long_bytes=long_bytes), files, drivers)
     if memory != "typed":
         raise ValueError(f"unsupported memory {memory!r}; expected typed or flat")
 

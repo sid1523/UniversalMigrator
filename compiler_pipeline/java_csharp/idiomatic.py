@@ -442,7 +442,7 @@ def _rewrite_bounded_chunk(
         if not _is_str_literal(tok, literals):
             return m.group(0)
         counts["j2n_ordinal_string_compare"] += 1
-        return f"string.CompareOrdinal({recv}, {tok})"
+        return f"string.CompareOrdinal(JRT.nonNull({recv}), {tok})"
 
     def repl_eq_ic(m: re.Match[str]) -> str:
         recv, tok = m.groups()
@@ -452,8 +452,10 @@ def _rewrite_bounded_chunk(
         body = raw[2:-1] if raw.startswith('@"') else raw[1:-1]
         if any(ord(ch) < 0x20 or ord(ch) > 0x7E for ch in body):
             return m.group(0)
+        if set(body) & set("iIkKsS"):  # Java also matches dotless i, the Kelvin sign and long s; ordinal .NET does not
+            return m.group(0)
         counts["j2n_ordinal_string_compare"] += 1
-        return f"string.Equals({recv}, {tok}, System.StringComparison.OrdinalIgnoreCase)"
+        return f"JRT.nonNull({recv}).Equals({tok}, System.StringComparison.OrdinalIgnoreCase)"
 
     chunk = _STR_COMPARE_RE.sub(repl_cmp, chunk)
     chunk = _STR_EQ_IC_RE.sub(repl_eq_ic, chunk)

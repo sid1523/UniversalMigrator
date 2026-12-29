@@ -4,7 +4,7 @@ from collections import deque
 from universal_migrator.frontends.python import TYPES, lowercase_boolean
 from universal_migrator.ir.object_nodes import EXCEPTION_NAMES, L, V, require
 from universal_migrator.ir.portable import TypedIR
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 
 class AdvancedIR(TypedIR):

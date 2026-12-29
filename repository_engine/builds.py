@@ -12,6 +12,7 @@ from . import (
     jvm_manifests,
     msbuild_manifests,
     native_manifests,
+    node_manifests,
     package_locks,
     python_manifests,
 )
@@ -29,6 +30,7 @@ READERS = {
     'poetry-lock': package_locks.lock,
     'uv-lock': package_locks.lock,
     'nuget-lock': package_locks.nuget_lock,
+    'npm': node_manifests.npm,
     'maven': jvm_manifests.maven,
     'ant': jvm_manifests.ant,
     'gradle': jvm_manifests.gradle,

@@ -587,6 +587,10 @@ inline Dst float_to_int(Src x) {
     }
 }
 
+/// Thrown by `?` inside an expression and caught by the function that it returns from.
+template <typename T>
+struct EarlyReturn { T value; };
+
 // ---- Result<T, E> ----
 template <typename T, typename E = std::string>
 struct Result {
@@ -733,7 +737,10 @@ inline std::optional<std::size_t> str_find(const std::string &s, const std::stri
 inline std::string str_replace(const std::string &s, const std::string &from, const std::string &to) {
     if (from.empty()) {
         std::string out = to;
-        for (char c : s) { out.push_back(c); out += to; }
+        for (std::size_t i = 0; i < s.size(); ++i) {
+            out.push_back(s[i]);
+            if (i + 1 == s.size() || (static_cast<unsigned char>(s[i + 1]) & 0xC0) != 0x80) out += to;
+        }
         return out;
     }
     std::string out;
@@ -814,15 +821,37 @@ inline std::string fmt_display(const std::string &s) { return s; }
 inline std::string fmt_display(const char *s) { return s ? std::string(s) : std::string(); }
 inline std::string fmt_display(std::string_view s) { return std::string(s); }
 inline std::string fmt_display(char c) { return std::string(1, c); }
-inline std::string fmt_display(double x) {
+inline std::size_t shortest(char *out, double x, bool single) {
+    /* The fewest digits that read back as the same number, written without an exponent, as Rust does. */
+    char e[40], digits[24];
+    int nd = 0;
+    std::size_t n = 0;
+    for (int p = 0; p < 17; ++p) {
+        std::snprintf(e, sizeof(e), "%.*e", p, x);
+        if (single ? std::strtof(e, nullptr) == static_cast<float>(x) : std::strtod(e, nullptr) == x) break;
+    }
+    const char *s = e;
+    if (*s == '-') { out[n++] = '-'; ++s; }
+    for (; *s && *s != 'e'; ++s) if (*s >= '0' && *s <= '9') digits[nd++] = *s;
+    int point = std::atoi(s + 1) + 1;
+    while (nd > 1 && digits[nd - 1] == '0') --nd;
+    if (point <= 0) { out[n++] = '0'; out[n++] = '.'; }
+    for (int i = point; i < 0; ++i) out[n++] = '0';
+    for (int i = 0; i < nd || i < point; ++i) {
+        if (i == point && point > 0) out[n++] = '.';
+        out[n++] = i < nd ? digits[i] : '0';
+    }
+    return n;
+}
+inline std::string fmt_float(double x, bool single) {
     if (std::isnan(x)) return "NaN";
     if (std::isinf(x)) return x > 0 ? "inf" : "-inf";
     if (x == 0.0) return std::signbit(x) ? "-0" : "0";
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%.15g", x);
-    return std::string(buf);
+    char buf[400];
+    return std::string(buf, shortest(buf, x, single));
 }
-inline std::string fmt_display(float x) { return fmt_display(static_cast<double>(x)); }
+inline std::string fmt_display(double x) { return fmt_float(x, false); }
+inline std::string fmt_display(float x) { return fmt_float(static_cast<double>(x), true); }
 template <typename T>
 inline std::enable_if_t<std::is_integral_v<T>, std::string> fmt_display(T v) {
     if constexpr (sizeof(T) == 1 && std::is_signed_v<T>) return std::to_string(static_cast<int>(v));

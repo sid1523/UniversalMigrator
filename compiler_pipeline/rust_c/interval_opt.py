@@ -42,16 +42,18 @@ _CMP_TO_CORE = {
 
 
 def rust_type_bounds(ty_kind: str) -> tuple[int, int] | None:
-    """Return conservative ``(lo, hi)`` bounds for a Rust integer type name."""
+    """Return every value a Rust integer type can hold, on a 32-bit or a 64-bit target."""
     if ty_kind in ("i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"):
         return intervals.type_bounds(ty_kind)
-    # Conservative across both 32-bit and 64-bit targets: any value within i32/u32
-    # cannot overflow isize/usize on any 32-bit or 64-bit host.
-    if ty_kind == "isize":
-        return intervals.type_bounds("i32")
-    if ty_kind == "usize":
-        return intervals.type_bounds("u32")
+    if ty_kind in ("isize", "usize"):
+        return intervals.type_bounds("i64" if ty_kind == "isize" else "u64")
     return None
+
+
+def _fits(ty_kind: str, lo: int, hi: int) -> bool:
+    """Whether a result cannot overflow, also where ``usize`` and ``isize`` have 32 bits."""
+    bounds = intervals.type_bounds({"isize": "i32", "usize": "u32"}.get(ty_kind, ty_kind))
+    return bounds[0] <= lo <= hi <= bounds[1]
 
 
 def _const_int_expr(e: Expr | None, const_env: dict[str, tuple[Ty, tuple[int, int]]]) -> int | None:
@@ -460,6 +462,8 @@ class _FnIntervalAnalyzer:
             if len(parts) >= 2 and parts[-1] in ("MIN", "MAX") and parts[-2] in INT_TYPES:
                 tb = rust_type_bounds(parts[-2])
                 if tb is not None:
+                    if parts[-2] in ("isize", "usize"):
+                        return tb, Ty(parts[-2])  # its value depends on the target
                     v = tb[0] if parts[-1] == "MIN" else tb[1]
                     return (v, v), Ty(parts[-2])
             return None, TY_UNKNOWN
@@ -508,7 +512,7 @@ class _FnIntervalAnalyzer:
                 tb = rust_type_bounds(eff.kind)
                 if tb is not None and liv is not None and riv is not None:
                     r_lo, r_hi = core._range(_ARITH_TO_CORE[op], liv, riv)
-                    safe = tb[0] <= r_lo <= r_hi <= tb[1]
+                    safe = _fits(eff.kind, r_lo, r_hi)
                     if record:
                         self._record_verdict(id(e), safe)
                     return ((r_lo, r_hi) if safe else tb), eff
@@ -540,7 +544,7 @@ class _FnIntervalAnalyzer:
                     tb = rust_type_bounds(lty.kind)
                     if tb is not None and liv is not None and riv is not None:
                         r_lo, r_hi = core._range(_ARITH_TO_CORE[base_op], liv, riv)
-                        safe = tb[0] <= r_lo <= r_hi <= tb[1]
+                        safe = _fits(lty.kind, r_lo, r_hi)
                         if record:
                             self._record_verdict(id(e), safe)
                         new_iv = (r_lo, r_hi) if safe else tb
@@ -748,12 +752,17 @@ class _FnIntervalAnalyzer:
 
         loop_var = pat.name if (pat.kind == "ident" and pat.name and pat.name != "_") else None
         loop_iv: tuple[int, int] | None = None
+        loop_ty = TY_I64
         max_trips: int | None = None
 
         if it.kind == "range":
             start_e, end_e = it.data.get("start"), it.data.get("end")
-            s_iv = self._eval_expr(start_e, env, expected=TY_I64, record=record)[0] if start_e else (0, 0)
-            e_iv = self._eval_expr(end_e, env, expected=TY_I64, record=record)[0] if end_e else None
+            s_iv, s_ty = self._eval_expr(start_e, env, expected=TY_I64, record=record) if start_e else ((0, 0), TY_I64)
+            e_iv, e_ty = self._eval_expr(end_e, env, expected=TY_I64, record=record) if end_e else (None, TY_I64)
+            for bound, ty in ((end_e, e_ty), (start_e, s_ty)):  # the same rule as the emitters' _range_ty
+                if bound is not None and not (bound.kind == "int" and not bound.data.get("suffix")):
+                    loop_ty = ty
+                    break
             if s_iv is not None and e_iv is not None:
                 hi = e_iv[1] if it.data.get("inclusive") else e_iv[1] - 1
                 if s_iv[0] <= hi:
@@ -769,10 +778,12 @@ class _FnIntervalAnalyzer:
         body_env.push()
         if loop_var is not None:
             if it.kind == "range":
-                if loop_iv is not None and loop_var not in mutated:
-                    body_env.bind(loop_var, TY_I64, loop_iv)
+                if not loop_ty.is_int():
+                    body_env.bind(loop_var, TY_UNKNOWN, None)
+                elif loop_iv is not None and loop_var not in mutated:
+                    body_env.bind(loop_var, loop_ty, loop_iv)
                 else:
-                    body_env.bind(loop_var, TY_I64, rust_type_bounds("i64"))
+                    body_env.bind(loop_var, loop_ty, rust_type_bounds(loop_ty.kind))
             else:
                 body_env.bind(loop_var, TY_UNKNOWN, None)
 
@@ -818,7 +829,7 @@ class _FnIntervalAnalyzer:
                         # Sound bound across 0..=max_trips iterations before and after the update.
                         inv_lo = pre_iv[0] + min(0, step_lo * max_trips)
                         inv_hi = pre_iv[1] + max(0, step_hi * max_trips)
-                        if tb[0] <= inv_lo <= inv_hi <= tb[1]:
+                        if _fits(v_ty.kind, inv_lo, inv_hi):
                             body_env.update(v, (inv_lo, inv_hi))
                             post_bounds[v] = (inv_lo, inv_hi)
                             continue

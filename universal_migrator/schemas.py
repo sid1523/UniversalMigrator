@@ -171,6 +171,62 @@ SCHEMAS: dict[str, dict] = {schema["title"]: schema for schema in (
     _route("rust-java-v1", "rust", "java"),
     _route("python-java-v1", "python", "java"),
     _route("py-target-v1", "python", None),
+    _route("java-csharp-v1", "java", "csharp"),
+    _report(
+        "migrate-plan-v1",
+        ["mode", "valid", "source", "target", "tier", "reasons", "proof"],
+        {"mode": "string", "valid": "boolean", "source": "string", "target": "string", "tier": {"type": ["string", "null"]}, "reasons": "array", "proof": "boolean"},
+    ),
+    _report(
+        "chained-plan-v1",
+        ["source", "pivot", "target", "valid", "reasons", "direct_route_available", "alternative_pivots", "hops", "proof"],
+        {"source": "string", "pivot": "string", "target": "string", "valid": "boolean", "reasons": "array", "direct_route_available": "boolean", "alternative_pivots": "array", "hops": "array", "proof": "boolean"},
+    ),
+    _report(
+        "route-oracle-v1",
+        ["route", "source_language", "target_language", "trusted", "mode", "generator", "total_seeds", "counts", "zero_silent_mismatch", "elapsed_s", "reproducers", "results"],
+        {"route": "string", "source_language": "string", "target_language": "string", "trusted": "boolean", "mode": "string", "generator": "string", "total_seeds": "integer", "counts": "object", "zero_silent_mismatch": "boolean", "elapsed_s": "number", "reproducers": "array", "results": "array"},
+    ),
+    _report(
+        "umig-oracle-nightly-v1",
+        ["timestamp", "mode", "engine", "toolchains", "unavailable", "totals", "directions", "total_mismatches"],
+        {"timestamp": "string", "mode": "string", "engine": "string", "toolchains": "object", "unavailable": "array", "totals": "object", "directions": "array", "total_mismatches": "integer"},
+    ),
+    _report(
+        "umig-verify-functions-v1",
+        ["summary"],
+        {"summary": "object"},
+    ),
+    _report(
+        "uir-verification-v1",
+        ["solver", "scope", "functions"],
+        {"solver": "string", "scope": "string", "functions": "object"},
+    ),
+    _report(
+        "c-rust-static-analysis-v1",
+        ["frontend", "memory_recommendation", "flat_reasons", "functions", "summary", "authorization"],
+        {"frontend": "string", "memory_recommendation": "string", "flat_reasons": "array", "functions": "object", "summary": "object", "authorization": "boolean"},
+    ),
+    _report(
+        "polish-report-v1",
+        ["status", "proof", "gate", "dry_run", "published", "files_changed", "gates"],
+        {"status": "string", "proof": "boolean", "gate": {"type": ["string", "null"]}, "dry_run": "boolean", "published": "boolean", "files_changed": "array", "gates": {"type": ["array", "object"]}},
+    ),
+    _report(
+        "polish-layer3-report-v1",
+        ["status", "proof", "language", "provider", "model_calls", "base_sha256", "patch_sha256", "output_sha256", "files_changed", "accepted_count", "reverted_count", "functions"],
+        {"status": "string", "proof": "boolean", "language": "string", "provider": "string", "model_calls": "integer", "base_sha256": "string", "patch_sha256": "string", "output_sha256": "string", "files_changed": "array", "accepted_count": "integer", "reverted_count": "integer", "functions": "array"},
+    ),
+    _report(
+        "polish-manifest-v1",
+        ["language", "provider", "base_sha256", "patch_sha256", "output_sha256", "changed_files", "files", "proof"],
+        {"language": "string", "provider": "string", "base_sha256": "string", "patch_sha256": "string", "output_sha256": "string", "changed_files": "array", "files": {"type": ["array", "object"]}, "proof": "boolean"},
+    ),
+    _report(
+        "polish-replay-report-v1",
+        ["status", "provider", "model_calls", "proof", "manifest_verified", "base_sha256", "patch_sha256", "output_sha256", "files_changed", "output"],
+        {"status": "string", "provider": "string", "model_calls": "integer", "proof": "boolean", "manifest_verified": "boolean", "base_sha256": "string", "patch_sha256": "string", "output_sha256": "string", "files_changed": "array", "output": "string"},
+    ),
 )}
 
 _PY_TYPES = {

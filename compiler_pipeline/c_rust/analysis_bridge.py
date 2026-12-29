@@ -443,6 +443,9 @@ def _analyze_function_intervals(
     env: dict[str, tuple[int, int]] = {}
     arith_ops: list[dict[str, object]] = []
 
+    # A variable whose address is taken can change through a pointer at any time, so it never gets a narrower range.
+    exposed = {n.expr.name for n in walk(defn.body) if isinstance(n, c.UnaryOp) and n.op == "&" and isinstance(n.expr, c.ID)}
+
     fdecl = defn.decl.type
     params = fdecl.args.params if isinstance(fdecl, c.FuncDecl) and fdecl.args else []
     for p in params:
@@ -478,7 +481,10 @@ def _analyze_function_intervals(
                 return (val, val), ty
             return None, None
         if isinstance(node, c.ID):
-            return cur_env.get(node.name), var_ty.get(node.name)
+            ty = var_ty.get(node.name)
+            if ty is not None and node.name in exposed:
+                return intervals.type_bounds(ty), ty
+            return cur_env.get(node.name), ty
         if isinstance(node, c.UnaryOp):
             if node.op == "-":
                 iv, ty = eval_expr(node.expr, cur_env)
@@ -637,7 +643,11 @@ def _analyze_function_intervals(
                         elif stmt.cond.op == "<=":
                             loop_hi = bound_val
 
-            mutated = _collect_c_mutated_vars(stmt.stmt)
+            mutated = _collect_c_mutated_vars(stmt.stmt) | _collect_c_mutated_vars(stmt.cond)
+            stepped = _collect_c_mutated_vars(stmt.next)
+            mutated |= stepped - {loop_var} if step_ok else stepped
+            if stmt.init is not None:
+                mutated |= _collect_c_mutated_vars(stmt.init) - {loop_var}
             for v in mutated:
                 if v in var_ty:
                     loop_env[v] = intervals.type_bounds(var_ty[v])
@@ -653,13 +663,15 @@ def _analyze_function_intervals(
                     post_env[v] = intervals.type_bounds(var_ty[v])
             return post_env
         if isinstance(stmt, (c.While, c.DoWhile)):
-            mutated = _collect_c_mutated_vars(stmt.stmt)
+            mutated = _collect_c_mutated_vars(stmt.stmt) | _collect_c_mutated_vars(stmt.cond)
             loop_env = dict(cur_env)
             for v in mutated:
                 if v in var_ty:
                     loop_env[v] = intervals.type_bounds(var_ty[v])
             eval_expr(stmt.cond, loop_env)
-            body_env = apply_guards(loop_env, _extract_c_guards(stmt.cond, True))
+            # The body of do-while runs once before the condition is tested.
+            guards = [] if isinstance(stmt, c.DoWhile) else _extract_c_guards(stmt.cond, True)
+            body_env = apply_guards(loop_env, guards)
             eval_stmt(stmt.stmt, body_env)
             return loop_env
         if isinstance(stmt, c.Return):
@@ -671,7 +683,10 @@ def _analyze_function_intervals(
     final_env = eval_stmt(defn.body, env)
     overflow_free = sum(1 for item in arith_ops if item["overflow_free"])
     return {
-        "variable_bounds": {k: [v[0], v[1]] for k, v in sorted(final_env.items())},
+        "variable_bounds": {
+            k: list(intervals.type_bounds(var_ty[k]) if k in exposed and k in var_ty else v)
+            for k, v in sorted(final_env.items())
+        },
         "arithmetic_ops": arith_ops,
         "overflow_free_count": overflow_free,
         "checked_required_count": len(arith_ops) - overflow_free,

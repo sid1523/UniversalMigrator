@@ -685,6 +685,8 @@ class TypeInferencer:
                         zero = Lit(ret_ty, 0.0 if ret_ty == T_F64 else 0)
                         st.value = Ternary(st.value, one, zero, ret_ty)
                     elif st.value.ty.is_numeric and ret_ty.is_numeric:
+                        if self.mod.source_lang == "python" and ret_ty.is_int and not st.value.ty.is_int:
+                            raise ValueError("source uses constructs this engine does not model: a float returned by a function that is declared to return an int")
                         st.value = Cast(st.value, ret_ty)
             elif isinstance(st, ExprStmt):
                 st.expr = self._normalize_expr(st.expr)

@@ -269,6 +269,22 @@ def settle_python_rules(mod: N.UIRModule, target: str) -> None:
     from universal_migrator.uir.typecheck import infer_types
     from universal_migrator.uir.whole_numbers import span
 
+    functions = {f.name: f for f in mod.functions}
+    # Python ignores annotations; a target with typed integers would cut the fraction off.
+    floats = ("f64", "f32")
+    for node in walk(mod):
+        if isinstance(node, N.Decl) and node.init is not None and node.ty.is_int and node.init.ty.kind in floats:
+            raise ValueError(f"{_FAIL}a float assigned to {node.name}, which is declared as an int")
+        # An int under a float annotation becomes a float: left as it is, ECMAScript would mix BigInt and number.
+        if target != "python" and isinstance(node, N.Decl) and node.init is not None and node.ty.kind in floats and node.init.ty.is_int:
+            node.init = N.Cast(node.init, node.ty)
+        if isinstance(node, N.Call) and node.callee in functions:
+            for at, (param, arg) in enumerate(zip(functions[node.callee].params, node.args)):
+                if target != "python" and param.ty.kind in floats and arg.ty.is_int:
+                    node.args[at] = N.Cast(arg, param.ty)
+                if param.ty.is_int and arg.ty.kind in floats:
+                    raise ValueError(f"{_FAIL}a float passed to {node.callee}, whose parameter {param.name} is an int")
+
     made: dict[str, str] = {}
     same = target == "python"
     fixed = target in ("c", "cpp", "java", "csharp", "rust")   # whole numbers have 64 bits there

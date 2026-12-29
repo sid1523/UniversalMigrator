@@ -7,7 +7,7 @@ from universal_migrator.frontends.brace import OPS, BraceParser, java_text
 from universal_migrator.ir.object_nodes import B, L, V, require
 from universal_migrator.ir.object_normalization import Normalize
 from universal_migrator.ir.object_typing import AdvancedIR, pure_functions
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 _JAVA_FLOAT_RE = re.compile(r'(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
 _JAVA_IDENT_RE = re.compile(r'[A-Za-z_][A-Za-z_0-9]*')

@@ -9,10 +9,11 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from universal_migrator.io import json_bytes, write_new_directory
-from universal_migrator.legacy.frontend import Unsupported
-from universal_migrator.legacy.project import sha
+from universal_migrator.io import json_bytes, read_bounded_bytes, write_new_directory
+from universal_migrator.io import sha256_bytes as sha
+from universal_migrator.errors import Unsupported
 
+MAX_SOURCE_BYTES = 16 * 1024 * 1024
 MODULE = re.compile(r'[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*')
 
 
@@ -84,7 +85,7 @@ def translate_script(source, target, *, module_name=None):
         # Cython imports the embedded module. Use a distinct registration
         # name so Cython can run the source as __main__.
         module_name = 'um_embedded_main'
-    return compile_source(source.read_bytes(), target, module_name, script=True)
+    return compile_source(read_bounded_bytes(source, MAX_SOURCE_BYTES, reject_links=True), target, module_name, script=True)
 
 
 def require_unlinked(path):
@@ -135,7 +136,7 @@ def migrate_package(source, output, target, *, module_name=None, console_entry=N
                 continue
             relative = path.relative_to(source)
             artifact = package_path / relative
-            data = path.read_bytes()
+            data = read_bounded_bytes(path, MAX_SOURCE_BYTES, reject_links=True)
             if path.suffix == '.py':
                 parts = relative.parts[:-1] if path.stem == '__init__' else relative.with_suffix('').parts
                 module = '.'.join((package, *parts))

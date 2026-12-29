@@ -447,6 +447,39 @@ class _LiveExport:
         self.read = read
 
 
+def js_builtin(obj: Any) -> Any:
+    """`obj`, if its methods call back at once and keep nothing. Stops for any other object."""
+    if obj is None or obj is UNDEFINED or isinstance(obj, (str, list, JSMap, JSSet)):
+        return obj
+    return _trap("callback made in a loop and given to an object of unknown type")
+
+
+def js_str_ends_with(s: Any, sub: Any, end: Any = UNDEFINED) -> bool:
+    txt = js_str(s)
+    return (txt if end is UNDEFINED else txt[:max(0, js_i32(end))]).endswith(js_str(sub))
+
+
+def js_str_pad(s: Any, at_start: bool, width: Any = 0, fill: Any = UNDEFINED) -> str:
+    txt = js_str(s)
+    unit = " " if fill is UNDEFINED else js_str(fill)
+    need = js_i32(width) - len(txt.encode("utf-16-le", "surrogatepass")) // 2
+    if need <= 0 or not unit:
+        return txt
+    pad = (unit * (need // len(unit) + 1))[:need]
+    return pad + txt if at_start else txt + pad
+
+
+def _index_of_key(key: Any) -> int | None:
+    """The element a property key names, or None when it names an ordinary property such as -1 or 1.5."""
+    if isinstance(key, bool):
+        return None
+    if isinstance(key, str):
+        return int(key) if key.isascii() and key.isdigit() and str(int(key)) == key else None
+    if isinstance(key, (int, float)) and key >= 0 and key == key and key != math.inf and int(key) == key:
+        return int(key)
+    return None
+
+
 def js_method(obj: Any, name: str) -> Any:
     """The method `name` of `obj`, where a plain object's own member wins over the dict method."""
     if type(obj) in (JSObj, JSNamespace) and name in obj:
@@ -459,16 +492,21 @@ def js_get(obj: Any, key: Any) -> Any:
         raise JSTypeError(f"Cannot read properties of {obj} (reading {key!r})")
     if isinstance(obj, str):
         if key == "length":
-            return len(obj.encode("utf-16-le")) // 2
-        if isinstance(key, (int, float)):
-            i = int(key)
-            return obj[i] if 0 <= i < len(obj) else UNDEFINED
+            return len(obj.encode("utf-16-le", "surrogatepass")) // 2
+        i = _index_of_key(key)
+        if i is not None:
+            if obj.isascii():
+                return obj[i] if i < len(obj) else UNDEFINED
+            unit = obj.encode("utf-16-le", "surrogatepass")[2 * i:2 * i + 2]
+            return unit.decode("utf-16-le", "surrogatepass") if unit else UNDEFINED
     if isinstance(obj, JSArray):
         if key == "length":
             return len(obj)
-        if isinstance(key, (int, float)):
-            i = int(key)
-            return obj[i] if 0 <= i < len(obj) else UNDEFINED
+        i = _index_of_key(key)
+        if i is not None:
+            return obj[i] if i < len(obj) else UNDEFINED
+        if not isinstance(key, str):
+            return vars(obj).get(js_str(key), UNDEFINED)
     if isinstance(obj, (JSMap, JSSet)):
         if key == "size":
             return len(obj)
@@ -482,12 +520,16 @@ def js_get(obj: Any, key: Any) -> Any:
 def js_set(obj: Any, key: Any, val: Any) -> Any:
     if obj is None or obj is UNDEFINED:
         raise JSTypeError(f"Cannot set properties of {obj} (setting {key!r})")
-    if isinstance(obj, JSArray) and isinstance(key, (int, float)):
-        i = int(key)
-        while len(obj) <= i:
-            obj.append(UNDEFINED)
-        obj[i] = val
-        return val
+    if isinstance(obj, JSArray):
+        i = _index_of_key(key)
+        if i is not None:
+            while len(obj) <= i:
+                obj.append(UNDEFINED)
+            obj[i] = val
+            return val
+        if not isinstance(key, str):
+            setattr(obj, js_str(key), val)
+            return val
     if isinstance(obj, dict):
         obj[str(key) if not isinstance(key, str) else key] = val
         return val
@@ -743,47 +785,63 @@ class JSIterator(JSArray):
         return JSObj({"value": UNDEFINED, "done": True})
 
 
+_NAN_KEY = object()
+
+
+def _map_key(k: Any) -> Any:
+    """A Python key with JavaScript's SameValueZero equality: true is not 1, NaN is itself, objects compare by identity."""
+    if isinstance(k, bool):
+        return (bool, k)
+    if isinstance(k, float) and k != k:
+        return _NAN_KEY
+    if k is None or k is UNDEFINED or isinstance(k, (int, float, str)):
+        return k
+    return (id, id(k))
+
+
 class JSMap:
     def __init__(self, entries=()):
-        self._data: dict[Any, Any] = {}
-        for k, v in entries:
-            self._data[k] = v
+        self._data: dict[Any, tuple[Any, Any]] = {}
+        for k, v in () if entries is None or entries is UNDEFINED else entries:
+            self.set(k, v)
 
     @property
     def size(self) -> int:
         return len(self._data)
 
     def get(self, k: Any) -> Any:
-        return self._data.get(k, UNDEFINED)
+        return self._data.get(_map_key(k), (k, UNDEFINED))[1]
 
     def set(self, k: Any, v: Any) -> JSMap:
-        self._data[k] = v
+        at = _map_key(k)
+        kept = self._data.get(at)
+        self._data[at] = (kept[0] if kept else 0 if at == 0 else k, v)
         return self
 
     def has(self, k: Any) -> bool:
-        return k in self._data
+        return _map_key(k) in self._data
 
     def delete(self, k: Any) -> bool:
-        return self._data.pop(k, None) is not None
+        return self._data.pop(_map_key(k), None) is not None
 
     def clear(self) -> None:
         self._data.clear()
 
     def keys(self) -> JSIterator:
-        return JSIterator(self._data.keys())
+        return JSIterator([k for k, _ in self._data.values()])
 
     def values(self) -> JSIterator:
-        return JSIterator(self._data.values())
+        return JSIterator([v for _, v in self._data.values()])
 
     def entries(self) -> JSIterator:
-        return JSIterator([JSArray([k, v]) for k, v in self._data.items()])
+        return JSIterator([JSArray(pair) for pair in self._data.values()])
 
     def forEach(self, fn: Callable) -> None:
-        for k, v in self._data.items():
+        for k, v in list(self._data.values()):
             _call_cb(fn, v, k, self)
 
     def __iter__(self):
-        return iter([JSArray([k, v]) for k, v in self._data.items()])
+        return iter([JSArray(pair) for pair in self._data.values()])
 
     def __len__(self) -> int:
         return len(self._data)
@@ -791,36 +849,37 @@ class JSMap:
 
 class JSSet:
     def __init__(self, items=()):
-        self._data: dict[Any, None] = {}
-        for x in items:
-            self._data[x] = None
+        self._data: dict[Any, tuple[Any]] = {}
+        for x in () if items is None or items is UNDEFINED else items:
+            self.add(x)
 
     @property
     def size(self) -> int:
         return len(self._data)
 
     def add(self, x: Any) -> JSSet:
-        self._data[x] = None
+        at = _map_key(x)
+        self._data.setdefault(at, (0 if at == 0 else x,))
         return self
 
     def has(self, x: Any) -> bool:
-        return x in self._data
+        return _map_key(x) in self._data
 
     def delete(self, x: Any) -> bool:
-        return self._data.pop(x, None) is not None
+        return self._data.pop(_map_key(x), None) is not None
 
     def clear(self) -> None:
         self._data.clear()
 
     def values(self) -> JSIterator:
-        return JSIterator(self._data.keys())
+        return JSIterator(self)
 
     def forEach(self, fn: Callable) -> None:
-        for x in list(self._data.keys()):
+        for x in self:
             _call_cb(fn, x, x, self)
 
     def __iter__(self):
-        return iter(self._data.keys())
+        return iter([x for x, in self._data.values()])
 
     def __len__(self) -> int:
         return len(self._data)

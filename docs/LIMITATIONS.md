@@ -55,6 +55,11 @@ All statements below are consolidated strictly from the existing repository docu
   - `assertTimeout` in the bundled JUnit stand-in does not measure time.
 - **Licence note (`docs/JAVA_CSHARP.md`):** Generated output contains translations of the parts of your own JDK's `src.zip` your program uses (OpenJDK is under GPLv2 with the Classpath Exception). Distribution impact is a question for you and your counsel.
 
+## Python as a source (`docs/PY_MIGRATE.md`, `docs/PYTHON_JAVA.md`)
+
+- Python does not enforce annotations, but typed targets do. A `float` that is passed, returned or assigned under an `int` annotation is refused.
+- An `int` under a `float` annotation becomes a float. Its value is the same, but it prints as `5.0` where Python prints `5`. Write `5.0` in the source to make both print the same.
+
 ## C → Safe Rust, C → C++, and C++ → C# (`docs/C_RUST.md`, `docs/CPP_CSHARP.md`)
 
 - `umig cpp-csharp` defaults to `--frontend auto`, using Clang JSON AST (`clang++ -Xclang -ast-dump=json`) when `clang++` is installed and falling back to its builtin C++17 parser only when `clang++` is absent; it refuses what [CPP_CSHARP.md](CPP_CSHARP.md) lists (multiple inheritance, object slicing, template specialization, unordered iteration, and more).

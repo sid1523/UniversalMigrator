@@ -593,19 +593,32 @@ namespace Std
         }
         public Stream Get(ref string s) { if (Skip()) { var word = new StringBuilder(); while (Peek() >= 0 && !Space(Peek())) { word.Append((char)Peek()); read++; } if (Peek() < 0) ended = true; s = word.ToString(); } return this; }
         public Stream Get(ref sbyte c) { if (Skip()) { c = (sbyte)Peek(); read++; } return this; }
-        long Whole(long min, long max)
+        static int Digit(int c) => c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 99;
+        /// <summary>Reads an integer in the current base. False when nothing was read and the variable keeps its value.</summary>
+        bool Whole(decimal min, decimal max, out decimal n)
         {
-            if (!Skip()) return long.MinValue;
-            string s = Run((c, so) => (c >= '0' && c <= '9') || (so == "" && (c == '-' || c == '+')));
-            if (s == "" || s == "-" || s == "+") { failed = true; return 0; }
-            if (!decimal.TryParse(s, out var n)) n = s[0] == '-' ? decimal.MinValue : decimal.MaxValue;
-            if (n < min || n > max) { failed = true; return n < min ? min : max; }
-            return (long)n;
+            n = 0;
+            if (!Skip()) return false;
+            string s = Run((c, so) => Digit(c) < radix || (so == "" && (c == '-' || c == '+')) || (radix == 16 && (c == 'x' || c == 'X') && so.TrimStart('-', '+') == "0"));
+            bool negative = s.StartsWith("-");
+            string digits = s.TrimStart('-', '+');
+            if (digits.Length > 1 && (digits[1] == 'x' || digits[1] == 'X')) digits = digits.Substring(2);
+            if (digits == "") { failed = true; return true; }
+            foreach (char c in digits) if (n < 1e26m) n = n * radix + Digit(c);
+            if (min == 0)
+            {
+                // A minus sign before an unsigned number wraps around, as strtoull does.
+                if (n > max) { failed = true; n = max; } else if (negative && n != 0) n = max + 1 - n;
+                return true;
+            }
+            if (negative) n = -n;
+            if (n < min || n > max) { failed = true; n = n < min ? min : max; }
+            return true;
         }
-        public Stream Get(ref int n) { bool any = !failed && !ended; long x = Whole(int.MinValue, int.MaxValue); if (x != long.MinValue) n = (int)x; return this; }
-        public Stream Get(ref uint n) { long x = Whole(0, uint.MaxValue); if (x != long.MinValue) n = (uint)x; return this; }
-        public Stream Get(ref long n) { long x = Whole(long.MinValue + 1, long.MaxValue); if (x != long.MinValue) n = x; return this; }
-        public Stream Get(ref ulong n) { long x = Whole(0, long.MaxValue); if (x != long.MinValue) n = (ulong)x; return this; }
+        public Stream Get(ref int n) { if (Whole(int.MinValue, int.MaxValue, out var x)) n = (int)x; return this; }
+        public Stream Get(ref uint n) { if (Whole(0, uint.MaxValue, out var x)) n = (uint)x; return this; }
+        public Stream Get(ref long n) { if (Whole(long.MinValue, long.MaxValue, out var x)) n = (long)x; return this; }
+        public Stream Get(ref ulong n) { if (Whole(0, ulong.MaxValue, out var x)) n = (ulong)x; return this; }
         public Stream Get(ref double v)
         {
             if (!Skip()) return this;
@@ -694,7 +707,14 @@ namespace Std
         public static string Text(long n) => n < 0 ? "-" + (0UL - (ulong)n).ToString() : n.ToString();
         public static string Text(int n) => Text((long)n);
         public static string Text(double v) => Format("%f", v);
-        public static double Hypot(double a, double b) => Math.Sqrt(a * a + b * b);
+        public static double Hypot(double a, double b)
+        {
+            if (double.IsInfinity(a) || double.IsInfinity(b)) return double.PositiveInfinity;
+            double big = Math.Max(Math.Abs(a), Math.Abs(b));
+            // The squares of very large or very small numbers do not fit a double, so those are scaled first.
+            double scale = big > 1e150 ? 1e-160 : big < 1e-140 ? 1e160 : 1;
+            return Math.Sqrt(a * scale * (a * scale) + b * scale * (b * scale)) / scale;
+        }
         public static double Cbrt(double a) => a < 0 ? -Math.Pow(-a, 1.0 / 3) : Math.Pow(a, 1.0 / 3);
         public static long Gcd(long a, long b) { while (b != 0) { long t = a % b; a = b; b = t; } return Math.Abs(a); }
         public static long Lcm(long a, long b) => a == 0 || b == 0 ? 0 : checked(Math.Abs(a / Gcd(a, b) * b));

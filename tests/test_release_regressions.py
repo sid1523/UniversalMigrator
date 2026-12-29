@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from compiler_pipeline.native import flow_project
 from compiler_pipeline.managed_frontend import jdk_launcher
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from migrator import translate
 from compiler_pipeline.native import rust_frontend
 from test_migrator import NATIVE_ABI, csharp_sdk_available

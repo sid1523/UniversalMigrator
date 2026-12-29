@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from universal_migrator.frameworks.catalog import inventory
 from universal_migrator.frameworks.dynamic_web import lower_dynamic
 from universal_migrator.frameworks.web import lower_web

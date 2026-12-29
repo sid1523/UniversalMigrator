@@ -16,7 +16,8 @@ from universal_migrator.io import (
     parse_manifest,
     read_bounded_bytes,
 )
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.languages import has_suffix
+from universal_migrator.errors import Unsupported
 from universal_migrator.uir.artifacts import check_path, publish, reserve
 from universal_migrator.uir.check import check_target
 from universal_migrator.uir.closure import prune_to_exports, validate_project_calls
@@ -394,7 +395,7 @@ def migrate_project(
         raise ValueError("entry must be a project-relative file")
     path = check_path(root / entry)
     lang = source_lang or _detect([path])
-    if path.suffix not in EXT_BY_LANG.get(lang, ()):
+    if not has_suffix(path, EXT_BY_LANG.get(lang, ())):
         raise ValueError(f"entry extension does not match {lang}: {entry}")
     if lang not in ("c", "cpp") and (defines or include_dirs):
         raise ValueError("preprocessor options require C or C++ input")
@@ -449,7 +450,7 @@ def migrate_project(
 
 
 def _detect(sources: list[pathlib.Path]) -> str:
-    candidates = {lang for lang, exts in EXT_BY_LANG.items() if all(p.suffix in exts for p in sources)}
+    candidates = {lang for lang, exts in EXT_BY_LANG.items() if all(has_suffix(p, exts) for p in sources)}
     if len(candidates) != 1:
         raise ValueError("cannot infer a unique language, specify --from or a project --entry")
     return candidates.pop()
@@ -520,7 +521,7 @@ def _collect_source_files(sources: list[pathlib.Path], source_lang: str) -> list
                 dirnames[:] = kept
                 for name in sorted(filenames):
                     child = folder / name
-                    if child.suffix not in exts:
+                    if not has_suffix(child, exts):
                         continue
                     try:
                         if is_linked(child.lstat()) or not child.is_file():
@@ -747,7 +748,9 @@ def migrate_repository(
     }
     if report_path is not None:
         reserve([report_path], [pathlib.Path(p) for p in digests], overwrite)
-    if report_path is not None and not failed_count:
+    # A failed run publishes no code, but a new report still says which files failed and why. An earlier
+    # report belongs to the output that is kept, so a failed run leaves it alone.
+    if report_path is not None and not (failed_count and report_path.exists()):
         staged.append((report_path, json_bytes(rep_doc)))
     publish(staged, overwrite)
     return rep_doc

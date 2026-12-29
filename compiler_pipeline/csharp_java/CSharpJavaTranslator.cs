@@ -309,7 +309,7 @@ static class CSharpJavaTranslator
         ResetState();
         try
         {
-            string outDir = null, mainArg = null, emitBaseline = null;
+            string outDir = null, mainArg = null, emitBaseline = null, baselineSource = null;
             var sources = new List<string>();
             foreach (var line in lines)
             {
@@ -320,6 +320,7 @@ static class CSharpJavaTranslator
                 if (k == "out") outDir = v;
                 else if (k == "main") mainArg = v;
                 else if (k == "emit_baseline") emitBaseline = v;
+                else if (k == "baseline_source") baselineSource = v;
                 else if (k == "source") sources.Add(v);
             }
             Directory.CreateDirectory(outDir);
@@ -415,7 +416,10 @@ static class CSharpJavaTranslator
                 {
                     var parentDir = Path.GetDirectoryName(emitBaseline);
                     if (!string.IsNullOrEmpty(parentDir)) Directory.CreateDirectory(parentDir);
-                    var emitRes = comp.Emit(emitBaseline);
+                    var original = comp;
+                    if (baselineSource != null)
+                        original = comp.AddSyntaxTrees(CSharpSyntaxTree.ParseText(File.ReadAllText(baselineSource, Encoding.UTF8), parseOpts, baselineSource));
+                    var emitRes = original.Emit(emitBaseline);
                     baselineEmitted = emitRes.Success && File.Exists(emitBaseline);
                 }
                 catch

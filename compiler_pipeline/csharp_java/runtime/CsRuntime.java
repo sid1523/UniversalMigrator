@@ -173,7 +173,10 @@ public final class CsRuntime {
         public static double clamp(double v, double lo, double hi) { return Math.max(lo, Math.min(hi, v)); }
         public static int sign(int x) { return Integer.compare(x, 0); }
         public static int sign(long x) { return Long.compare(x, 0L); }
-        public static int sign(double x) { return Double.isNaN(x) ? 0 : Double.compare(x, 0.0); }
+        public static int sign(double x) {
+            if (Double.isNaN(x)) throw new ArithmeticException("Function does not accept floating point Not-a-Number values.");
+            return x > 0 ? 1 : x < 0 ? -1 : 0;
+        }
         public static int sign(BigDecimal x) { return x.signum(); }
     }
 
@@ -244,7 +247,9 @@ public final class CsRuntime {
                 String piece;
                 if (parts.length == 2 && val instanceof Number n) {
                     String spec = parts[1].trim();
-                    if (spec.startsWith("F") || spec.startsWith("f")) {
+                    if (!(val instanceof BigDecimal) && !Double.isFinite(n.doubleValue())) {
+                        piece = str(val);
+                    } else if (spec.startsWith("F") || spec.startsWith("f")) {
                         int d = spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 2;
                         BigDecimal bd = (val instanceof BigDecimal b) ? b : BigDecimal.valueOf(n.doubleValue());
                         piece = bd.setScale(d, RoundingMode.HALF_EVEN).toPlainString();
@@ -257,15 +262,19 @@ public final class CsRuntime {
                     } else if (spec.startsWith("D") || spec.startsWith("d")) {
                         int w = spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 0;
                         long lv = n.longValue();
-                        String digits = String.valueOf(lv < 0 ? -lv : lv);
+                        String digits = lv < 0 ? Long.toString(lv).substring(1) : Long.toString(lv);
                         String padded = w > digits.length() ? "0".repeat(w - digits.length()) + digits : digits;
                         piece = lv < 0 ? "-" + padded : padded;
                     } else if (spec.startsWith("X") || spec.startsWith("x")) {
                         String w = spec.length() > 1 ? "0" + spec.substring(1) : "";
-                        piece = String.format(Locale.ROOT, "%" + w + spec.charAt(0), n.intValue());
+                        piece = String.format(Locale.ROOT, "%" + w + spec.charAt(0), val);
                     } else if (spec.startsWith("E") || spec.startsWith("e")) {
                         int d = spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 6;
                         piece = String.format(Locale.ROOT, "%." + d + spec.charAt(0), n.doubleValue());
+                        int exponent = piece.length() - 2;
+                        if (piece.charAt(exponent - 1) == '+' || piece.charAt(exponent - 1) == '-') {
+                            piece = piece.substring(0, exponent) + "0" + piece.substring(exponent);  // C# writes three digits
+                        }
                     } else {
                         piece = str(val);
                     }

@@ -16,7 +16,7 @@ from compiler_pipeline import csharp_scalar_frontend, intervals, library, mir, o
 from compiler_pipeline.native.cxx_port import VOID_POINTER, project_definitions
 from compiler_pipeline.native.flow_engine import Function, Statement, Value
 from universal_migrator.frameworks.catalog import FrameworkBudgetError, declarations as fw_declarations, inventory as fw_inventory
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from universal_migrator.io import load_manifest
 import migrator
 from universal_migrator.legacy.optimizer import optimize_typed

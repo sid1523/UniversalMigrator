@@ -1,7 +1,7 @@
 """CRC-32/ISO-HDLC over an explicit bounded byte sequence."""
 from universal_migrator.frameworks.versions import VERSIONS, java_project
 from universal_migrator.frameworks.versions import native_project as native
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 CRC_APIS={
  'zlib':'crc32(0L, values, length)',

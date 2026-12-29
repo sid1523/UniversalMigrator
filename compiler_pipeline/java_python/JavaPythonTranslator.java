@@ -329,17 +329,21 @@ public final class JavaPythonTranslator {
     }
 
     static String renderAdapter(AdapterRule rule, List<String> args) {
-        String out = rule.template();
-        if (rule.positional()) {
-            for (int i = 0; i < args.size(); i++) {
-                out = out.replace("{" + i + "}", args.get(i));
-            }
-        } else {
-            for (int i = 0; i < rule.params().size() && i < args.size(); i++) {
-                out = out.replace("{" + rule.params().get(i) + "}", args.get(i));
-            }
+        // One pass: text that came from an argument is never searched for placeholders again.
+        Map<String, String> byName = new HashMap<>();
+        for (int i = 0; i < args.size(); i++) {
+            if (rule.positional()) byName.put(Integer.toString(i), args.get(i));
+            else if (i < rule.params().size()) byName.put(rule.params().get(i), args.get(i));
         }
-        return out;
+        String t = rule.template();
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < t.length(); ) {
+            int close = t.charAt(i) == '{' ? t.indexOf('}', i) : -1;
+            String arg = close < 0 ? null : byName.get(t.substring(i + 1, close));
+            if (arg == null) out.append(t.charAt(i++));
+            else { out.append(arg); i = close + 1; }
+        }
+        return out.toString();
     }
 
     static int run(List<String> lines) throws Exception {

@@ -149,6 +149,8 @@ class Emitter:
     def __init__(self, prog: Program):
         self.prog = prog
         self._scopes: list[dict[str, tuple[str, Ty]]] = []
+        self._mut_ref_params: set[str] = set()  # names in scope that stand for a `&mut` reference
+        self._outer_mut_refs: list[set[str]] = []
         self._used_names: set[str] = set()
         self._tmp_id = 0
         self._cur_fn_ret: Ty = TY_UNIT
@@ -181,11 +183,15 @@ class Emitter:
 
     def _push_scope(self) -> None:
         self._scopes.append({})
+        self._outer_mut_refs.append(set(self._mut_ref_params))
 
     def _pop_scope(self) -> None:
         self._scopes.pop()
+        self._mut_ref_params = self._outer_mut_refs.pop()
 
     def _bind(self, rs_name: str, ty: Ty) -> str:
+        if self._lookup(rs_name) is not None:
+            self._mut_ref_params.discard(rs_name)  # a new variable hides the reference
         base = self._ident(rs_name)
         name = base
         if name in self._used_names:
@@ -202,6 +208,33 @@ class Emitter:
             if rs_name in sc:
                 return sc[rs_name]
         return None
+
+    def _is_place(self, e: Expr) -> bool:
+        """Whether ``e`` names storage that the output can take the address of."""
+        if e.kind == "path":
+            return self._lookup(e.data["name"]) is not None
+        if e.kind in ("field", "tuple_field"):
+            return self._is_place(e.data["obj"])
+        return e.kind == "deref" and self._is_place(e.data["expr"])
+
+    def _mut_ref_source(self, e: Expr | None) -> Expr | None:
+        """The storage that ``&mut place``, or another `&mut` variable, refers to."""
+        if e is None:
+            return None
+        if e.kind == "ref" and e.data.get("mutable"):
+            return e.data["expr"]
+        return e if e.kind == "path" and e.data["name"] in self._mut_ref_params else None
+
+    def _range_ty(self, rng: Expr) -> Ty:
+        """The type of a range's values, taken from a bound that is not a bare literal."""
+        for side in ("end", "start"):
+            bound = rng.data[side]
+            if bound is None or (bound.kind == "int" and not bound.data.get("suffix")):
+                continue
+            ty = self._infer(bound)
+            if ty.is_int():
+                return ty
+        return TY_I64
 
     # ---- Shared signature builders ----
 

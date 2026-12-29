@@ -7,8 +7,9 @@ import tokenize
 from dataclasses import dataclass
 from io import StringIO
 
+from universal_migrator.errors import Unsupported as Unsupported
 
-class Unsupported(ValueError): pass
+
 @dataclass(frozen=True, slots=True)
 class Token:
     text: str

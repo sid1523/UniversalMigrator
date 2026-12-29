@@ -57,11 +57,7 @@ _MAY_TRAP = frozenset({
     "java_round",
     "c_float",
 })
-_KNOWN_XFAILS = {
-    "python_divmod": (
-        KeyError,
-        "known migrator crash in compiler_pipeline/lir_ssa.py:148 (KeyError: '_um_tp_1') — outside wt1 owned files",
-    ),
+_KNOWN_XFAILS: dict[str, tuple[type[Exception], str]] = {
 }
 
 _TOOLCHAIN_CACHE: dict[str, bool] = {}

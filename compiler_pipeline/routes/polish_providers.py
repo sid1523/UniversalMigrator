@@ -340,7 +340,7 @@ class HostedProvider:
         else:
             body = json.dumps({
                 "model": self.model,
-                "max_tokens": 2048,
+                "max_tokens": 8192,
                 "temperature": 0,
                 "messages": [{"role": "user", "content": prompt}],
             }).encode("utf-8")
@@ -456,7 +456,8 @@ def resolve_provider(spec: str | None, *, timeout: int = 60) -> PolishProvider:
             # Reject sneaky host/path strings like `evil.com:11434/llama3`
             prefix = target.split("/", 1)[0]
             if "." in prefix or ":" in prefix:
-                validate_loopback_url(f"http://{target}")
+                parts = validate_loopback_url(f"http://{target}")
+                return OllamaProvider(model=parts.path.strip("/") or "llama3.2", base_url=f"{parts.scheme}://{parts.netloc}", timeout=timeout)
         # Reject sneaky host:port style like `evil.com:11434`, `10.0.0.1:11434`, `[::1]:11434`, `localhost:11434`
         if ":" in target:
             host_part, port_part = target.rsplit(":", 1)

@@ -58,7 +58,7 @@ def _java_ast_via_server(tool, compiled_dir, path_str, tmp_str, source_text, tim
                 [tool, '-Xmx128m', '-Xss4m', '-cp', str(compiled_dir), 'JavaAst', '--server'],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,  # errors come back on stdout; an unread pipe would fill up and block
                 text=True,
                 encoding='utf-8',
             )

@@ -13,7 +13,7 @@ import zlib
 from universal_migrator.frameworks.catalog import LIBRARIES, inventory
 from universal_migrator.frameworks.migration import OPERATIONS, TYPES, lower
 from universal_migrator.frameworks.web import WEB, SOURCE_WEB, lower_web, recognize_web
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from universal_migrator.io import write_new_directory
 
 

@@ -3,7 +3,7 @@ import contextlib
 import io
 
 from universal_migrator.frontends.csharp import CSharpParser, lex_csharp, translate_csharp
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 
 SOURCE = r'''using System;

@@ -33,7 +33,7 @@ def collect(root, files, *, trusted=False, timeout=30):
     # Empty source/class path; JDK standard modules are the only external types.
     # Do not inherit Java option injection variables or a user's classpath.
     import os
-    env={k:v for k,v in os.environ.items() if k not in ('JAVA_TOOL_OPTIONS','JDK_JAVA_OPTIONS','_JAVA_OPTIONS','CLASSPATH')}
+    env={k:v for k,v in os.environ.items() if k.upper() not in ('JAVA_TOOL_OPTIONS','JDK_JAVA_OPTIONS','_JAVA_OPTIONS','CLASSPATH')}
     with tempfile.TemporaryDirectory() as tmp:
         result=run_tool([java,'-Xmx512m',str(Path(__file__).with_name('RepositoryJava.java')),tmp,*paths],cwd=tmp,env=env,timeout=timeout,max_output=64*1024*1024)
         if result.returncode: raise ValueError('javac attribution rejected: '+result.stderr[:8000].decode(errors='replace'))

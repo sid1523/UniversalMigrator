@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 
 from compiler_pipeline.managed_frontend import jdk_launcher
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from compiler_pipeline.native.java_objects import JavaParser, translate_java_objects
 
 

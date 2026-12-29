@@ -465,7 +465,10 @@ class RouteOracleTests(unittest.TestCase):
         self.assertEqual(ro_mod._compare_observations(1, "", "err", 0, "0\n", "")[0], "wrong_exit_code")
         self.assertEqual(ro_mod._compare_observations(0, "42\n", "w1", 0, "42\n", "w2")[0], "error_text_diff")
         self.assertEqual(ro_mod._compare_observations(1, "", "e1", 1, "", "e2")[0], "error_text_diff")
-        self.assertEqual(ro_mod._compare_observations(1, "", "e1", 2, "", "e2")[0], "error_text_diff")
+        self.assertEqual(ro_mod._compare_observations(1, "", "e1", 101, "", "e2")[0], "error_text_diff")
+        for crash in (2, 139, -11, 0xC0000005):
+            self.assertEqual(ro_mod._compare_observations(1, "", "e1", crash, "", "e2")[0], "wrong_exit_code")
+        self.assertEqual(ro_mod._compare_observations(1, "", "e1", 70, "", "e2")[0], "trap")
 
         # Exception classification buckets.
         route = resolve_compiler_route("c-rust")

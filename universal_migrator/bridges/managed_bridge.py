@@ -15,7 +15,7 @@ def migrate(source, destination, source_language, target_language, *, trusted=Fa
     valid_pairs = {('java', 'csharp'), ('csharp', 'java'), ('java', 'python'), ('csharp', 'python')}
     if not trusted or (source_language, target_language) not in valid_pairs:
         raise ValueError('trusted source and supported Java/C# language pair required')
-    from migrator import translate, translate_legacy
+    from universal_migrator.cli import translate, translate_legacy
 
     analyzers = {'java':(java_ast,'JAVA_TYPED_AST'),'csharp':(csharp_ast,'CSHARP_TYPED_AST')}
     source = Path(source)

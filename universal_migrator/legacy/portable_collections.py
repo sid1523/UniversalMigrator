@@ -4,7 +4,7 @@ These operations are only reachable via the explicitly opted-in legacy IR.
 All string positions are Unicode code-point positions (not UTF-16 or bytes).
 The existing portable domain excludes NUL, surrogates and invalid UTF-8.
 """
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 # Receiver and arguments are uniformly typed; no target-specific pair mappings.
 METHODS = {

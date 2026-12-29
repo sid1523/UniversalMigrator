@@ -2,7 +2,7 @@
 import math
 import re
 
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 from .csharp_grammar import _KEYWORDS, _OPS
 from .csharp_lexer import (

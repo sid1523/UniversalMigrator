@@ -3,7 +3,7 @@ import ast
 import re
 import symtable
 
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 OPERATORS = {ast.Add:'add',ast.Sub:'sub',ast.Mult:'mul',ast.FloorDiv:'div',ast.Mod:'mod'}
 COMPARISONS = {ast.Eq:'==',ast.NotEq:'!=',ast.Lt:'<',ast.LtE:'<=',ast.Gt:'>',ast.GtE:'>='}

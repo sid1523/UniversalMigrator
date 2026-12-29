@@ -7,7 +7,7 @@ from universal_migrator.frontends.python import (
     string,
     with_loop_update,
 )
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 from .brace_grammar import T
 from .brace_lexer import java_text

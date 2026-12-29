@@ -20,7 +20,7 @@ from universal_migrator.frameworks.web import (
     emit_web,
 )
 from universal_migrator.io import json_bytes
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 _DYN_KEY_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}')
 _DYN_ROUTE_RES = {

@@ -1310,6 +1310,14 @@ class _StdlibHelpers(ast.NodeTransformer):
     def __init__(self, state: DesugarState) -> None:
         self.state = state
         self.used_json = False
+        self.unpacked: set[int] = set()
+
+    def visit_Assign(self, node: ast.Assign) -> ast.AST:
+        # The frontend splits ``q, r = divmod(a, b)`` itself, for floats too. The helper has int parameters.
+        if (len(node.targets) == 1 and isinstance(node.targets[0], (ast.Tuple, ast.List)) and len(node.targets[0].elts) == 2
+                and not any(isinstance(e, ast.Starred) for e in node.targets[0].elts)):
+            self.unpacked.add(id(node.value))
+        return self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
         node = self.generic_visit(node)  # type: ignore[assignment]
@@ -1322,7 +1330,7 @@ class _StdlibHelpers(ast.NodeTransformer):
                 return _call_name(_need_helper(self.state, "int_base_prefix"), [node.args[0], ast.Constant(value=8), ast.Constant(value="0o")])
             if node.func.id == "hex" and len(node.args) == 1:
                 return _call_name(_need_helper(self.state, "int_base_prefix"), [node.args[0], ast.Constant(value=16), ast.Constant(value="0x")])
-            if node.func.id == "divmod" and len(node.args) == 2:
+            if node.func.id == "divmod" and len(node.args) == 2 and id(node) not in self.unpacked:
                 return _call_name(_need_helper(self.state, "divmod"), list(node.args))
             if (
                 node.func.id == "list"

@@ -4,7 +4,7 @@ The public surface is deliberately bounded: Unicode scalar strings, signed i64,
 integer lists, explicit POSIX paths, and Boolean full-match regex predicates.
 No target runtime imports the source language or executes its source code.
 """
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 MODULE = '_um_stdlib'
 MODULES = frozenset(('math', 'posixpath', 'calendar', 'json', 're', 'csv', 'bisect', 'builtins'))

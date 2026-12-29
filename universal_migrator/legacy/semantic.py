@@ -1,5 +1,5 @@
 """Type, scope and definite-assignment validation for the shared semantic IR."""
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 
 class IR:

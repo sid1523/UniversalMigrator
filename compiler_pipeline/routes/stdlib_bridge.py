@@ -18,33 +18,13 @@ from string import Formatter
 from typing import Any
 
 from adapter_catalogs import runtime as adapter_runtime
-from universal_migrator import stdlib_registry
+from universal_migrator import languages, stdlib_registry
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_LIBRARY_RULES_PATH = REPO_ROOT / "adapter_catalogs" / "library_rules.json"
 
 FROZEN_LANGUAGES: tuple[str, ...] = tuple(stdlib_registry.LANGUAGES)
 _ADAPTER_CATALOG_LANGUAGES = frozenset({"python", "c", "cpp", "java", "rust", "csharp"})
-
-_LANG_ALIASES: dict[str, str] = {
-    "py": "python",
-    "python": "python",
-    "python3": "python",
-    "c": "c",
-    "cpp": "cpp",
-    "c++": "cpp",
-    "cxx": "cpp",
-    "java": "java",
-    "rs": "rust",
-    "rust": "rust",
-    "cs": "csharp",
-    "c#": "csharp",
-    "csharp": "csharp",
-    "js": "javascript",
-    "javascript": "javascript",
-    "ts": "typescript",
-    "typescript": "typescript",
-}
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _POS_INDEX_RE = re.compile(r"^(?:0|[1-9][0-9]*)$")
@@ -65,8 +45,8 @@ def normalize_language(language: str) -> str:
     """Normalize a language name or common alias (e.g. ``ts`` -> ``typescript``)."""
     if not isinstance(language, str) or not language.strip():
         raise ValueError(f"unsupported language: {language!r}")
-    norm = _LANG_ALIASES.get(language.strip().lower())
-    if norm is None:
+    norm = languages.normalize_language(language)
+    if norm not in languages.LANGUAGES:
         raise ValueError(f"unsupported language: {language!r}")
     return norm
 
@@ -629,7 +609,7 @@ def _entry_from_stdlib_op(
         "ambiguous": len(alternatives) > 1,
         "alternatives": list(alternatives),
         "rule_id": None,
-        "review_required": False,
+        "review_required": bool(library_rule and library_rule.get("review_required")),
         "library_rule": dict(library_rule) if library_rule is not None else None,
     }
 
@@ -642,7 +622,7 @@ def _lookup_stdlib_registry_only(
     arity: int | None = None,
 ) -> dict[str, object] | None:
     lib_rules = library_rules_for_symbol(src, symbol)
-    lib_rule = lib_rules[0] if lib_rules else None
+    lib_rule = next((r for r in lib_rules if r["review_required"]), lib_rules[0] if lib_rules else None)
 
     direct = stdlib_registry.lookup_operation(symbol)
     if direct is not None:

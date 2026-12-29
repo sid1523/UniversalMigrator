@@ -638,8 +638,9 @@ static inline UmigStr umig_str_replace(UmigStr s, UmigStr from, UmigStr to) {
     if (from.len == 0) {
         UmigStr out = umig_str_empty();
         umig_str_push_str(&out, to);
-        for (size_t i = 0; i < s.len; ++i) {
-            UmigStr ch = { s.data + i, 1, 1 };
+        for (size_t i = 0, n; i < s.len; i += n) {
+            for (n = 1; i + n < s.len && ((unsigned char)s.data[i + n] & 0xC0) == 0x80; ++n) {}
+            UmigStr ch = { s.data + i, n, n };
             umig_str_push_str(&out, ch);
             umig_str_push_str(&out, to);
         }
@@ -784,14 +785,37 @@ static inline UmigStr umig_fmt_char(uint32_t ch) {
     umig_str_push_char(&s, ch);
     return s;
 }
-static inline UmigStr umig_fmt_f64(double x) {
+static inline size_t umig_shortest(char *out, double x, bool single) {
+    /* The fewest digits that read back as the same number, written without an exponent, as Rust does. */
+    char e[40], digits[24];
+    int nd = 0;
+    size_t n = 0;
+    for (int p = 0; p < 17; ++p) {
+        snprintf(e, sizeof(e), "%.*e", p, x);
+        if (single ? strtof(e, NULL) == (float)x : strtod(e, NULL) == x) break;
+    }
+    const char *s = e;
+    if (*s == '-') { out[n++] = '-'; ++s; }
+    for (; *s && *s != 'e'; ++s) if (*s >= '0' && *s <= '9') digits[nd++] = *s;
+    int point = atoi(s + 1) + 1;
+    while (nd > 1 && digits[nd - 1] == '0') --nd;
+    if (point <= 0) { out[n++] = '0'; out[n++] = '.'; }
+    for (int i = point; i < 0; ++i) out[n++] = '0';
+    for (int i = 0; i < nd || i < point; ++i) {
+        if (i == point && point > 0) out[n++] = '.';
+        out[n++] = i < nd ? digits[i] : '0';
+    }
+    return n;
+}
+static inline UmigStr umig_fmt_float(double x, bool single) {
     if (isnan(x)) return umig_str_new("NaN");
     if (isinf(x)) return umig_str_new(x > 0 ? "inf" : "-inf");
-    char buf[64];
     if (x == 0.0) return umig_str_new(signbit(x) ? "-0" : "0");
-    int n = snprintf(buf, sizeof(buf), "%.15g", x);
-    return umig_str_from_len(buf, n > 0 ? (size_t)n : 0);
+    char buf[400];
+    return umig_str_from_len(buf, umig_shortest(buf, x, single));
 }
+static inline UmigStr umig_fmt_f64(double x) { return umig_fmt_float(x, false); }
+static inline UmigStr umig_fmt_f32(float x) { return umig_fmt_float((double)x, true); }
 static inline UmigStr umig_fmt_f64_prec(double x, int prec) {
     if (isnan(x)) return umig_str_new("NaN");
     if (isinf(x)) return umig_str_new(x > 0 ? "inf" : "-inf");
@@ -1158,6 +1182,11 @@ static inline UmigResBool umig_str_parse_bool(UmigStr s) {
     static inline OptV Name##_get(Name m, K k) { \
         for (size_t i = 0; i < m.len; ++i) if (EqFn(m.entries[i].key, k)) return OptV##_some(m.entries[i].val); \
         return OptV##_none(); \
+    } \
+    static inline V Name##_at(Name m, K k) { \
+        for (size_t i = 0; i < m.len; ++i) if (EqFn(m.entries[i].key, k)) return m.entries[i].val; \
+        umig_panic("key not found in map"); \
+        V none; memset(&none, 0, sizeof(none)); return none; \
     } \
     static inline V Name##_get_or(Name m, K k, V d) { \
         for (size_t i = 0; i < m.len; ++i) if (EqFn(m.entries[i].key, k)) return m.entries[i].val; \

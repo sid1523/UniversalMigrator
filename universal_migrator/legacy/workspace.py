@@ -9,7 +9,7 @@ from universal_migrator.frontends.brace import BraceParser, lex
 from universal_migrator.emit.portable import RichEmit
 from universal_migrator.frontends.python import RichParser
 from universal_migrator.ir.portable import TypedIR
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from universal_migrator.io import load_manifest, source_path
 from universal_migrator.legacy.project import EXT, MODULE_PATH, manifest_modules, write_project_output
 from universal_migrator.legacy.optimizer import optimize_typed

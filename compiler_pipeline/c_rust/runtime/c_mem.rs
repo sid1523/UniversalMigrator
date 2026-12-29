@@ -14,6 +14,17 @@ pub mod c_mem {
     pub const STDOUT: u64 = FILES + 16;
     pub const STDERR: u64 = FILES + 32;
 
+    /// value * 2^power. In steps, because 2^power alone can be infinite or zero when the product is neither.
+    pub fn ldexp(value: f64, power: i32) -> f64 {
+        let (mut x, mut n) = (value, power);
+        let (up, down) = (f64::from_bits(0x7fe0_0000_0000_0000), f64::from_bits(0x0360_0000_0000_0000));
+        for _ in 0..2 {
+            if n > 1023 { x *= up; n -= 1023; }
+            else if n < -1022 { x *= down; n += 969; }
+        }
+        x * f64::from_bits(((n.clamp(-1022, 1023) + 1023) as u64) << 52)
+    }
+
     /// The result of a math function, with errno set as the C library of this system does.
     pub fn checked(value: f64, args: &[f64]) -> f64 {
         if args.iter().all(|a| a.is_finite()) {
@@ -248,8 +259,9 @@ pub mod c_mem {
         fn sign(order: std::cmp::Ordering) -> i32 { order as i32 }
         pub fn memcmp(&self, a: u64, b: u64, n: u64) -> i32 { Self::sign(self.bytes(a, n).cmp(self.bytes(b, n))) }
         pub fn memchr(&self, p: u64, value: i32, n: u64) -> u64 {
+            if n == 0 { return 0; }
             let at = Self::at(p);
-            let end = (at + n as usize).min(self.data.len());
+            let end = at.saturating_add(usize::try_from(n).unwrap_or(usize::MAX)).min(self.data.len());
             self.data[at..end].iter().position(|&b| b == value as u8).map_or(0, |k| p + k as u64)
         }
         pub fn strlen(&self, p: u64) -> u64 { self.text(p).len() as u64 }
@@ -393,7 +405,7 @@ pub mod c_mem {
         pub fn qsort(&mut self, base: u64, count: u64, size: u64, compare: u64) {
             let call: fn(&mut Mem, u64, u64) -> i32 = self.function(compare);
             // Merge sort on a copy, so that the comparison sees whole elements whatever it does.
-            let total = count * size;
+            let total = count.checked_mul(size).expect("size of an array");
             let frame = self.malloc(total.max(1));
             self.memcpy(frame, base, total);
             let mut order: Vec<u64> = (0..count).map(|i| frame + i * size).collect();
@@ -551,8 +563,9 @@ pub mod c_mem {
             to
         }
         pub fn fread(&mut self, to: u64, size: u64, count: u64, p: u64) -> u64 {
+            let wanted = size.checked_mul(count).expect("size of a read");
             let mut got = Vec::new();
-            while (got.len() as u64) < size * count {
+            while (got.len() as u64) < wanted {
                 let byte = self.fgetc(p);
                 if byte < 0 { break; }
                 got.push(byte as u8);
@@ -561,7 +574,7 @@ pub mod c_mem {
             if size == 0 { 0 } else { got.len() as u64 / size }
         }
         pub fn fwrite(&mut self, from: u64, size: u64, count: u64, p: u64) -> u64 {
-            let bytes = self.bytes(from, size * count).to_vec();
+            let bytes = self.bytes(from, size.checked_mul(count).expect("size of a write")).to_vec();
             if self.file(p).put(&bytes) && size > 0 { count } else { 0 }
         }
         pub fn fseek(&mut self, p: u64, offset: i64, origin: i32) -> i32 {

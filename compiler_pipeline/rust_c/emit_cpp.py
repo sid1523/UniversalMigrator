@@ -64,6 +64,9 @@ class CppEmitter(Emitter):
     # ---- Target hooks ----
     def _on_enter_fn(self, *, is_method: bool, fn: FnDef) -> None:
         self._cur_fn_key = f"{self._cur_self_ty}::{fn.name}" if (is_method and self._cur_self_ty) else fn.name
+        self._mut_ref_params = {p.pattern.name for p in fn.params if not p.is_self and p.pattern.name and _is_mut_ref_param(p)}
+        self._closure_depth = 0
+        self._leaves_early = False
 
     def _is_proved_non_overflow(self, e: Expr) -> bool:
         return self.elide_proved_checks and id(e) in self._proved_non_overflow.get(self._cur_fn_key, ())
@@ -129,7 +132,12 @@ class CppEmitter(Emitter):
         return f"{base}& {name}" if _is_mut_ref_param(p) else f"{base} {name}"
 
     def _emit_fn_body(self, blk: Block, lines: list[str], *, return_tail: bool) -> None:
-        self._emit_block_body(blk, lines, indent="    ", return_tail=return_tail)
+        body: list[str] = []
+        self._emit_block_body(blk, body, indent="    ", return_tail=return_tail)
+        if self._leaves_early:  # `?` inside an expression returns from the function, not from its lambda
+            ret = self._cpp_ty(self._cur_fn_ret)
+            body = ["    try {", *(f"    {ln}" for ln in body), f"    }} catch (umig_rs::EarlyReturn<{ret}> &early) {{ return std::move(early.value); }}"]
+        lines += body
 
     def _cast_val(self, ty_s: str, val_s: str) -> str:
         return f"static_cast<{ty_s}>({val_s})"
@@ -416,6 +424,16 @@ class CppEmitter(Emitter):
                 val = self._emit_expr(init)
                 out.append(f"{indent}{val};" if (inf_ty.kind in ("unit", "never") or "umig_rs::trap(" in val or "umig_rs::trap_val<" in val) else f"{indent}(void)({val});")
             return
+        if pat.kind == "ident" and (place := self._mut_ref_source(init)) is not None:
+            val = self._emit_expr(place)
+            if not self._is_place(place):
+                val = self._emit_trap_expr("mutable reference to a temporary or an element", [], eff_ty)
+                out.append(f"{indent}{val};")
+                out.append(f"{indent}{self._cpp_ty(eff_ty) if eff_ty.kind not in ('unknown', 'unit', 'never') else 'std::int64_t'} {self._bind(pat.name, eff_ty)}{{}};")
+                return
+            out.append(f"{indent}auto &{self._bind(pat.name, eff_ty)} = {val};")
+            self._mut_ref_params.add(pat.name)
+            return
         if pat.kind == "ident":
             vname = self._bind(pat.name, eff_ty)
             if init is None:
@@ -526,13 +544,19 @@ class CppEmitter(Emitter):
             it, pat = d["iter"], d["pattern"]
             self._push_scope()
             if it.kind == "range":
-                lo = self._emit_expr(it.data["start"], TY_I64) if it.data["start"] else "0"
-                hi = self._emit_expr(it.data["end"], TY_I64) if it.data["end"] else "0"
-                op = "<=" if it.data["inclusive"] else "<"
-                vn = self._bind(pat.name, TY_I64) if pat.kind == "ident" else self._fresh_tmp("_i")
+                rty = self._range_ty(it)
+                cty = self._cpp_ty(rty)
+                lo = self._emit_expr(it.data["start"], rty) if it.data["start"] else "0"
+                hi = self._emit_expr(it.data["end"], rty) if it.data["end"] else "0"
+                vn = self._bind(pat.name, rty) if pat.kind == "ident" else self._fresh_tmp("_i")
                 end_tmp = self._fresh_tmp("_end")
-                out.append(f"{indent}{{ auto {end_tmp} = {hi};")
-                out.append(f"{indent}for (std::int64_t {vn} = {lo}; {vn} {op} {end_tmp}; ++{vn}) {{")
+                out.append(f"{indent}{{ {cty} {end_tmp} = {hi};")
+                if it.data["inclusive"]:  # stop before the step that would pass the type's largest value
+                    more = self._fresh_tmp("_more")
+                    out.append(f"{indent}{cty} {vn} = {lo};")
+                    out.append(f"{indent}for (bool {more} = {vn} <= {end_tmp}; {more}; {more} = {vn} < {end_tmp}, {vn} = static_cast<{cty}>({vn} + {more})) {{")
+                else:
+                    out.append(f"{indent}for ({cty} {vn} = {lo}; {vn} < {end_tmp}; ++{vn}) {{")
                 self._emit_block_body(d["body"], out, indent + "    ", return_tail=False)
                 out.append(f"{indent}}} }}")
             elif (
@@ -542,26 +566,28 @@ class CppEmitter(Emitter):
                 and len(it.data["args"]) == 1
             ):
                 rng = it.data["obj"]
-                lo = self._emit_expr(rng.data["start"], TY_I64) if rng.data["start"] else "0"
-                hi = self._emit_expr(rng.data["end"], TY_I64) if rng.data["end"] else "0"
+                rty = self._range_ty(rng)
+                cty = self._cpp_ty(rty)
+                lo = self._emit_expr(rng.data["start"], rty) if rng.data["start"] else "0"
+                hi = self._emit_expr(rng.data["end"], rty) if rng.data["end"] else "0"
                 step_s = self._emit_expr(it.data["args"][0], TY_USIZE)
                 inc = bool(rng.data["inclusive"])
                 cmp_op = "<=" if inc else "<"
                 done_op = "<" if inc else "<="
                 raw_name = _unwrap_pat_ident(pat)
-                vn = self._bind(raw_name, TY_I64) if raw_name is not None else self._fresh_tmp("_i")
+                vn = self._bind(raw_name, rty) if raw_name is not None else self._fresh_tmp("_i")
                 cur_t = self._fresh_tmp("_cur")
                 end_t = self._fresh_tmp("_end")
                 step_t = self._fresh_tmp("_step")
                 done_t = self._fresh_tmp("_done")
-                out.append(f"{indent}{{ std::int64_t {cur_t} = {lo}; std::int64_t {end_t} = {hi}; std::size_t {step_t} = static_cast<std::size_t>({step_s});")
+                out.append(f"{indent}{{ {cty} {cur_t} = {lo}; {cty} {end_t} = {hi}; std::size_t {step_t} = static_cast<std::size_t>({step_s});")
                 out.append(f'{indent}if ({step_t} == 0) umig_rs::trap("step_by(0)");')
                 out.append(
                     f"{indent}for (bool {done_t} = !({cur_t} {cmp_op} {end_t}); !{done_t}; "
                     f"{done_t} = ((static_cast<std::uint64_t>({end_t}) - static_cast<std::uint64_t>({cur_t})) {done_op} static_cast<std::uint64_t>({step_t})), "
-                    f"{cur_t} = {done_t} ? {cur_t} : static_cast<std::int64_t>(static_cast<std::uint64_t>({cur_t}) + static_cast<std::uint64_t>({step_t}))) {{"
+                    f"{cur_t} = {done_t} ? {cur_t} : static_cast<{cty}>(static_cast<std::uint64_t>({cur_t}) + static_cast<std::uint64_t>({step_t}))) {{"
                 )
-                out.append(f"{indent}    std::int64_t {vn} = {cur_t};")
+                out.append(f"{indent}    {cty} {vn} = {cur_t};")
                 self._emit_block_body(d["body"], out, indent + "    ", return_tail=False)
                 out.append(f"{indent}}} }}")
             elif (
@@ -701,7 +727,7 @@ class CppEmitter(Emitter):
         if k == "struct_lit":
             return self._emit_struct_lit(d)
         if k == "macro":
-            return self._emit_macro(d)
+            return self._emit_macro(d, expected)
         if k == "call":
             return self._emit_call(d, expected, pre)
         if k == "method":
@@ -709,8 +735,18 @@ class CppEmitter(Emitter):
         if k == "try":
             inner_e: Expr = d["expr"]
             it, tmp = self._infer(inner_e), self._fresh_tmp("_try")
+            if it.kind == self._cur_fn_ret.kind in ("option", "result"):
+                if self._closure_depth:
+                    return self._emit_trap_expr("? inside a closure", [], it.args[0])
+                self._leaves_early = True
+                ret = self._cpp_ty(self._cur_fn_ret)
+                failed, early, value = (
+                    (f"!{tmp}.has_value()", f"{ret}(std::nullopt)", f"*{tmp}") if it.kind == "option"
+                    else (f"{tmp}.is_err()", f"{ret}::Err({tmp}.err_val)", f"{tmp}.ok_val")
+                )
+                return f"([&]() {{ auto {tmp} = {self._emit_expr(inner_e)}; if ({failed}) throw umig_rs::EarlyReturn<{ret}>{{{early}}}; return {value}; }}())"
             if it.kind == "option":
-                return f"([&]() {{ auto {tmp} = {self._emit_expr(inner_e)}; if (!{tmp}.has_value()) return std::optional<{self._cpp_ty(it.args[0])}>(std::nullopt); return {tmp}; }}())"
+                return f"{self._emit_expr(inner_e)}.value()"
             return f"([&]() {{ auto {tmp} = {self._emit_expr(inner_e)}; if ({tmp}.is_err()) umig_rs::panic({tmp}.err_val); return {tmp}.ok_val; }}())"
         if k == "closure":
             self._push_scope()
@@ -719,7 +755,9 @@ class CppEmitter(Emitter):
                 pty = self.prog.resolve_ty(p.ty)
                 pname = _unwrap_pat_ident(p.pattern) or self._fresh_tmp("_arg")
                 pstrs.append(f"{self._cpp_ty(pty) if pty.kind != 'unknown' else 'auto'} {self._bind(pname, pty)}")
+            self._closure_depth += 1
             body_s = self._emit_expr(d["body"])
+            self._closure_depth -= 1
             self._pop_scope()
             return f"[&]({', '.join(pstrs)}) {{ return {body_s}; }}"
         if k == "block":
@@ -967,8 +1005,9 @@ class CppEmitter(Emitter):
         raw = f"umig_rs::fmt_display({val})"
         return f"umig_rs::fmt_pad({raw}, {width}, '{fill}', '{align}')" if width > 0 else raw
 
-    def _emit_macro(self, d: dict) -> str:
+    def _emit_macro(self, d: dict, expected: Ty | None = None) -> str:
         mn, args = d["name"], d.get("args") or []
+        vec_elem = expected.args[0] if expected and expected.kind == "vec" and expected.args else None
         if mn == "println":
             return f"umig_rs::println({self._emit_format_str(args)})" if args else 'umig_rs::println("")'
         if mn == "print":
@@ -978,10 +1017,10 @@ class CppEmitter(Emitter):
         if mn == "format":
             return self._emit_format_str(args)
         if mn == "vec":
-            et = self._infer(args[0]) if args else TY_I64
+            et = vec_elem or (self._infer(args[0]) if args else TY_I64)
             return f"std::vector<{self._cpp_ty(et)}>{{{', '.join(self._emit_expr(a, et) for a in args)}}}"
         if mn == "vec_repeat":
-            et = self._infer(args[0])
+            et = vec_elem or self._infer(args[0])
             return f"std::vector<{self._cpp_ty(et)}>(static_cast<std::size_t>({self._emit_expr(args[1])}), {self._emit_expr(args[0], et)})"
         if mn == "assert":
             msg = self._emit_format_str(args[1:]) if len(args) > 1 else '"assertion failed"'

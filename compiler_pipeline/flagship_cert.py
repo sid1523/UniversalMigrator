@@ -175,9 +175,11 @@ def manifest_from_c_rust_report(
     """Build a certificate manifest from a ``umig c-rust`` crate and ``report.json``."""
     root = Path(crate_dir)
     candidates = ["Cargo.toml", "report.json"]
-    for rel in ("src/lib.rs", "src/main.rs", "ffi/src/lib.rs", "ffi/Cargo.toml", "include/migrated.h"):
+    for rel in ("build.rs", "ffi/Cargo.toml", "include/migrated.h"):
         if (root / rel).is_file():
             candidates.append(rel)
+    for folder in ("src", "ffi/src"):
+        candidates += (p.relative_to(root).as_posix() for p in sorted((root / folder).rglob("*.rs")))
     status = report.get("status", "unverified")
     default_fn_status = "tested-only" if status == "tested-only" else "unverified"
     functions: dict[str, dict] = {}

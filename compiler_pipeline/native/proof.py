@@ -11,7 +11,7 @@ from pathlib import Path
 
 from universal_migrator.frontends.python import RichParser
 from universal_migrator.io import write_new_file
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 LO, HI = -(1 << 63), (1 << 63) - 1
 CERTIFICATE_FORMAT = 'migrator-affine-v1'

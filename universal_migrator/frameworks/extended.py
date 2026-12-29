@@ -25,7 +25,7 @@ from universal_migrator.frameworks.versions import (
 from universal_migrator.frameworks.versions import (
     maven as maven,
 )
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 
 @dataclass(frozen=True)

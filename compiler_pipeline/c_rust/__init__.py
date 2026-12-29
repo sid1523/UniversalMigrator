@@ -14,6 +14,7 @@ from repository_engine.trusted_tools import run
 from universal_migrator.io import json_bytes, write_new_directory
 from universal_migrator.uir.artifacts import check_path
 
+HOST_LONG = 4 if os.name == "nt" else 8  # bytes of a C long here
 _MANIFEST = """[package]
 name = "migrated"
 version = "0.1.0"
@@ -115,6 +116,7 @@ def migrate(
     memory="typed",
     verify_abi_layout=False,
     analysis=False,
+    long_bytes=None,
 ):
     """Publish a fresh crate only after the requested compilation and comparison gates."""
     if isinstance(sources, (str, Path)):
@@ -124,6 +126,8 @@ def migrate(
     if compare and not build:
         raise CRustError("comparison requires a build")
     execute = compare or (tests and build)
+    if execute and long_bytes is not None and long_bytes != HOST_LONG:
+        raise CRustError(f"a C long has {HOST_LONG} bytes here, so C with {long_bytes} cannot be run for comparison")
     if (execute or verify_abi_layout) and not trusted:
         raise CRustError("running C and Rust requires --trusted for trusted inputs")
     destination = check_path(Path(destination))
@@ -136,7 +140,7 @@ def migrate(
             raise CRustError("install the C parser with python -m pip install '.[c-rust]'") from error
         raise
     try:
-        outputs, report, files, drivers = translate(sources, tests, c_abi=c_abi, frontend=frontend, compile_commands=compile_commands, memory=memory)
+        outputs, report, files, drivers = translate(sources, tests, c_abi=c_abi, frontend=frontend, compile_commands=compile_commands, memory=memory, long_bytes=long_bytes)
         if compare and report["kind"] != "binary" and not drivers:
             raise CRustError("a library needs a C test driver with --tests")
         outputs["Cargo.toml"] = _MANIFEST + (_TEST if drivers else "")

@@ -12,6 +12,7 @@ from repository_engine.inventory import Limits
 from repository_engine.schedule import schedule
 from repository_engine.suite import discover_suite_commands
 from universal_migrator.io import json_bytes, write_new_file
+from universal_migrator.languages import normalize_language
 
 _MANIFEST_LANGUAGES = (
     ((".csproj", ".sln", ".slnx"), "csharp"),
@@ -22,8 +23,9 @@ _MANIFEST_LANGUAGES = (
     ((".c", ".h", "cmakelists.txt", "meson.build", "makefile"), "c"),
     ((".java",), "java"),
     ((".cs",), "csharp"),
+    ((".ts", ".tsx", ".mts", ".cts"), "typescript"),
+    (("package.json", ".js", ".mjs", ".cjs"), "javascript"),
 )
-_LANGUAGE_NAMES = {"c#": "csharp", "c++": "cpp", "cxx": "cpp", "cplusplus": "cpp"}
 # Extra strangler-only bridges that are not standalone direct routes in COMPILER_ROUTES,
 # plus incremental strangler annotations for registered routes that also offer a bridge mode.
 _STRANGLER_ONLY_ROUTES: dict[tuple[str, str], str] = {
@@ -66,13 +68,11 @@ _ROUTES: dict[tuple[str, str], str] = _build_routes_table()
 
 def _language(graph, target: str, sources: set[str]) -> str | None:
     """The language of a target: what the build model says, else its sources, else its manifest."""
-    declared = str(graph.nodes[target].get("language") or "").lower()
-    declared = _LANGUAGE_NAMES.get(declared, declared)
+    declared = normalize_language(str(graph.nodes[target].get("language") or ""))
     if declared in {name for _, name in _MANIFEST_LANGUAGES}:
         return declared
     if len(sources) == 1:
-        language = next(iter(sources)).lower()
-        return _LANGUAGE_NAMES.get(language, language)
+        return normalize_language(next(iter(sources)))
     path = target.strip().lower().removeprefix("target:").partition("#")[0].strip()
     for endings, name in _MANIFEST_LANGUAGES:
         if path.endswith(endings):

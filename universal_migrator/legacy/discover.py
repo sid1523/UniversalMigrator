@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 
 from universal_migrator.ir.object_nodes import require
 from universal_migrator.io import is_linked, source_path
+from universal_migrator.io import source_root as _source_root
 from universal_migrator.legacy.project import MODULE_NAME
 from repository_engine.engine import analyze
 from repository_engine.inventory import SKIP as _INVENTORY_SKIP, Limits, read_regular, role, system
@@ -18,12 +19,6 @@ from universal_migrator.legacy.workspace import (SUFFIX, _migrate_workspace, nat
 
 LANGUAGE_BY_SUFFIX = {suffix: lang for lang, suffixes in SUFFIX.items() for suffix in suffixes}
 _DEFINE_INT_RE = re.compile(r'[+-]?(?:0|[1-9][0-9]*)')
-
-
-def _source_root(root):
-    path = Path(root)
-    require(path.is_dir() and not is_linked(path.lstat()), 'discovery requires a non-linked directory')
-    return path.resolve()
 
 
 def _walk_error(error):

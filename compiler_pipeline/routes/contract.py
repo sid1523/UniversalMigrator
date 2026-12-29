@@ -1,12 +1,12 @@
 """Shared error, trap, report, and atomic publication contract for compiler-backed routes."""
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 from typing import Mapping
 
 from universal_migrator.io import json_bytes, write_new_directory
+from universal_migrator.io import sha256_bytes as sha256_bytes
 from universal_migrator.uir.artifacts import check_path
 
 TRAP_EXIT_CODE = 70
@@ -19,10 +19,6 @@ class RouteError(RuntimeError):
     def __init__(self, message: str, details: list[str] | tuple[str, ...] = ()):
         self.details = list(details)
         super().__init__(message + ("" if not self.details else ":\n  " + "\n  ".join(self.details)))
-
-
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
 
 
 def sha256_file(path: Path) -> str:

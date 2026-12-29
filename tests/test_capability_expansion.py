@@ -3,7 +3,7 @@ import random
 import unittest
 
 from concurrent.futures import ThreadPoolExecutor
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from migrator import LANGS, translate, translate_legacy
 from universal_migrator.portable import translate_modules
 from test_migrator import available, execute, execute_many

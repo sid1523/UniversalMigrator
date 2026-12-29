@@ -19,7 +19,7 @@ from compiler_pipeline.native.cxx_port import (
     render_cxx_units,
 )
 from universal_migrator.io import json_bytes, write_new_directory
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 from .cmake_evidence import attach
 from .inventory import Limits, inventory, read_manifest

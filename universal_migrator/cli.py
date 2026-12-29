@@ -5,7 +5,7 @@ from importlib import import_module as _import_module
 from pathlib import Path
 
 from universal_migrator.io import read_bounded_bytes, write_new_file
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 __version__ = '0.17.0'
 LANGS = ('python', 'c', 'cpp', 'java', 'rust', 'csharp')

@@ -11,7 +11,7 @@ from universal_migrator.legacy.discover import (
     _python_dependencies,
     _source_root,
 )
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 from universal_migrator.legacy.project import EXT, MODULE_NAME
 from universal_migrator.legacy.workspace import _migrate_workspace
 

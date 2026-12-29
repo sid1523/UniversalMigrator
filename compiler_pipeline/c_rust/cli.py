@@ -6,7 +6,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import migrate
+from .project import sources as collect_c_sources
 from compiler_pipeline.routes.cert_hooks import maybe_verify_and_sign
+from compiler_pipeline.routes.contract import RouteError
 
 
 def batch(first, last):
@@ -85,6 +87,8 @@ def main(argv=None):
     parser.add_argument("--compile-commands", type=Path, help="optional compile_commands.json for include/define flags")
     parser.add_argument("--memory", choices=("typed", "flat"), default="typed",
                         help="typed: slices, structs and owned blocks; flat: one checked byte array, for unions, untyped memory and files")
+    parser.add_argument("--long-bytes", type=int, choices=(4, 8),
+                        help="with --memory flat: size of a C long, so that every host writes the same crate (default: as on this host)")
     parser.add_argument("--verify-abi-layout", action="store_true",
                         help="probe C and Rust #[repr(C)] struct layouts with native compilers and fail closed on mismatch")
     parser.add_argument("--analysis", action="store_true",
@@ -121,13 +125,13 @@ def main(argv=None):
             if not args.sources:
                 parser.error("provide at least one C source file or directory")
             report = migrate(args.sources, args.out, tests=args.tests, compare=args.compare,
-                             trusted=args.trusted, build=not args.no_build, c_abi=args.c_abi,
+                             trusted=args.trusted, build=not args.no_build, c_abi=args.c_abi, long_bytes=args.long_bytes,
                              frontend=args.frontend, compile_commands=args.compile_commands, memory=args.memory,
                              verify_abi_layout=args.verify_abi_layout, analysis=args.analysis)
             if args.verify_functions or args.sign_cert:
                 maybe_verify_and_sign(
                     args.out, "c", "rust",
-                    source_files=args.sources,
+                    source_files=collect_c_sources(args.sources),
                     verify_functions=args.verify_functions,
                     sign_cert=args.sign_cert,
                     cert_key=args.cert_key,
@@ -135,6 +139,6 @@ def main(argv=None):
                 )
         print(f"{report['status']} - Cargo {report['kind']}, {len(report['functions'])} functions in {args.out}")
         return 0
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RouteError) as exc:
         print(f"C to Rust migration rejected: {exc}", file=sys.stderr)
         return 1

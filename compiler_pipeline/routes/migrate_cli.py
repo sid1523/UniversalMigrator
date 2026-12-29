@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
-import importlib
 import json
 from pathlib import Path
 import sys
+
+from universal_migrator.languages import ALL_SUFFIXES
 
 from . import (
     CompilerRoute,
@@ -22,6 +23,7 @@ from . import (
     get_route,
 )
 from . import chained as chained_mod
+from .dispatch import invoke_route
 from .contract import (
     RouteError,
     new_destination,
@@ -29,18 +31,6 @@ from .contract import (
     sha256_bytes,
     source_files,
 )
-
-_LANG_SUFFIXES: dict[str, frozenset[str]] = {
-    "c": frozenset({".c", ".h"}),
-    "cpp": frozenset({".cpp", ".cc", ".cxx", ".h", ".hh", ".hpp", ".hxx"}),
-    "java": frozenset({".java"}),
-    "csharp": frozenset({".cs"}),
-    "python": frozenset({".py"}),
-    "rust": frozenset({".rs"}),
-    "javascript": frozenset({".js", ".mjs", ".cjs"}),
-    "typescript": frozenset({".ts", ".tsx", ".mts"}),
-}
-
 
 def plan_migration(
     source: str,
@@ -194,58 +184,7 @@ def _dispatch_direct(
 ) -> dict[str, object]:
     if compare and not trusted:
         raise RouteError("differential verification (--compare) requires --trusted")
-    mod = importlib.import_module(route.module)
-    name = route.module
-
-    if name == "compiler_pipeline.java_csharp":
-        mig = mod.migrate(sources, out_dir)
-        status = "generated"
-        binary: str | None = None
-        if build:
-            binary = str(mod.build(mig, library=library))
-            status = "compiled"
-        raw_rep = getattr(mig, "report", {})
-        return {
-            "schema": route.schema,
-            "status": status,
-            "source_language": route.source,
-            "target_language": route.target,
-            "frontend": route.frontend,
-            "tier": route.tier,
-            "files": list(raw_rep.get("files", [])),
-            "traps": dict(raw_rep.get("traps", {})),
-            "errors": [],
-            "binary": binary,
-            "proof": False,
-        }
-
-    if name == "compiler_pipeline.c_rust":
-        rep = dict(mod.migrate(sources, out_dir, build=build, compare=compare, trusted=trusted))
-    elif name == "compiler_pipeline.rust_c":
-        rep = dict(mod.migrate(sources, out_dir, target=route.target, build=build, compare=compare, trusted=trusted))
-    elif name == "compiler_pipeline.py_target":
-        rep = dict(mod.migrate(sources, out_dir, target=route.target, build=build, compare=compare, trusted=trusted, library=library))
-    elif name == "compiler_pipeline.java_python":
-        compare_runs = [{"args": [], "stdin": b""}] if compare else ()
-        rep = dict(mod.migrate(sources, out_dir, compare_runs=compare_runs, trusted=trusted))
-    elif name == "compiler_pipeline.csharp_java":
-        compare_runs = [{"args": [], "stdin": b""}] if compare else ()
-        rep = dict(mod.migrate(sources, out_dir, build=build, compare_runs=compare_runs, trusted=trusted))
-    elif name == "compiler_pipeline.ts_python":
-        rep = dict(mod.migrate(sources, out_dir, compare=compare, trusted=trusted))
-    elif name in (
-        "compiler_pipeline.c_python",
-        "compiler_pipeline.python_java",
-        "compiler_pipeline.rust_java",
-        "compiler_pipeline.cpp_csharp",
-        "compiler_pipeline.routes.c_cpp",
-    ):
-        rep = dict(mod.migrate(sources, out_dir, build=build, compare=compare, trusted=trusted, library=library))
-    else:
-        rep = dict(mod.migrate(sources, out_dir, build=build, compare=compare, trusted=trusted))
-
-    rep.setdefault("tier", route.tier)
-    return rep
+    return invoke_route(route, sources, out_dir, build=build, compare=compare, trusted=trusted, library=library)
 
 
 def _dispatch_uir_fallback(
@@ -375,7 +314,7 @@ def run_migration(
         rep.setdefault("tier", "chained")
         return rep
 
-    suffixes = _LANG_SUFFIXES.get(src, frozenset())
+    suffixes = ALL_SUFFIXES.get(src, ())
     resolved = source_files(raw, suffixes) if suffixes else [Path(p).resolve() for p in raw]
     if not resolved:
         raise RouteError(f"no {src} source files found in inputs")

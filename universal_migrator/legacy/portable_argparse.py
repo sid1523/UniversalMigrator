@@ -7,7 +7,7 @@ import sys
 from dataclasses import dataclass
 from functools import lru_cache
 
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 
 INTEGER_LIMIT_TEXT = '4300' if sys.version_info < (3, 11) else '4300 digits'

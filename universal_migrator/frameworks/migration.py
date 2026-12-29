@@ -25,7 +25,7 @@ from universal_migrator.io import (
     source_path,
     write_new_directory,
 )
-from universal_migrator.legacy.frontend import Unsupported
+from universal_migrator.errors import Unsupported
 
 # A fragment is an expression with a single pre-bound `value` (or `values`).
 JSON_APIS = {
