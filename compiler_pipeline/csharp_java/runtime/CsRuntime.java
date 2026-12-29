@@ -4,6 +4,7 @@ import java.util.*;
 import java.util.function.*;
 import java.util.stream.*;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.math.MathContext;
 import java.math.RoundingMode;
 
@@ -29,6 +30,20 @@ public final class CsRuntime {
         return target == null ? null : fn.apply(target);
     }
 
+    public static <T> void ifSome(T target, Consumer<T> action) {
+        if (target != null) action.accept(target);
+    }
+    /** ``a += b`` on delegates: calls both in order. */
+    public static Runnable combine(Runnable a, Runnable b) { return a == null ? b : b == null ? a : () -> { a.run(); b.run(); }; }
+    public static <T> Consumer<T> combine(Consumer<T> a, Consumer<T> b) { return a == null ? b : b == null ? a : a.andThen(b); }
+    public static <T, U> BiConsumer<T, U> combine(BiConsumer<T, U> a, BiConsumer<T, U> b) { return a == null ? b : b == null ? a : a.andThen(b); }
+    public static boolean sameNumber(Number a, Number b) {
+        return a == null || b == null ? a == b : a.doubleValue() == b.doubleValue();
+    }
+    /** The text of a record: Point { X = 1, Y = 2 }. */
+    public static String shown(String name, String members) { return name + " { " + members + (members.isEmpty() ? "}" : " }"); }
+    public static String joined(String a, String b) { return a.isEmpty() || b.isEmpty() ? a + b : a + ", " + b; }
+
     public enum CsMidpointRounding {
         ToEven, AwayFromZero, ToZero, ToNegativeInfinity, ToPositiveInfinity
     }
@@ -44,47 +59,273 @@ public final class CsRuntime {
         public CsRef() { this.value = null; }
     }
 
+    /** An exception of .NET. Without a message it has the one .NET gives its class. */
     public static class CsException extends RuntimeException {
         public CsException() { super(); }
         public CsException(String msg) { super(msg); }
         public CsException(String msg, Throwable cause) { super(msg, cause); }
+        protected String standard() { return "Exception of type '" + dotnetName(getClass()) + "' was thrown."; }
+        @Override public String getMessage() { return super.getMessage() != null ? super.getMessage() : standard(); }
         public String get_Message() { return getMessage(); }
+        public CsException get_InnerException() { return getCause() == null ? null : caught(getCause()); }
     }
-    public static class CsInvalidOperationException extends CsException {
+    public static class CsSystemException extends CsException {
+        public CsSystemException() { super(); }
+        public CsSystemException(String msg) { super(msg); }
+        public CsSystemException(String msg, Throwable cause) { super(msg, cause); }
+        @Override protected String standard() { return "System error."; }
+    }
+    public static class CsApplicationException extends CsException {
+        public CsApplicationException() { super(); }
+        public CsApplicationException(String msg) { super(msg); }
+        public CsApplicationException(String msg, Throwable cause) { super(msg, cause); }
+        @Override protected String standard() { return "Error in the application."; }
+    }
+    public static class CsInvalidOperationException extends CsSystemException {
         public CsInvalidOperationException() { super(); }
         public CsInvalidOperationException(String msg) { super(msg); }
+        public CsInvalidOperationException(String msg, Throwable cause) { super(msg, cause); }
+        @Override protected String standard() { return "Operation is not valid due to the current state of the object."; }
     }
-    public static class CsArgumentException extends CsException {
-        public CsArgumentException() { super(); }
-        public CsArgumentException(String msg) { super(msg); }
-    }
-    public static class CsArgumentNullException extends CsArgumentException {
-        public CsArgumentNullException() { super(); }
-        public CsArgumentNullException(String msg) { super(msg); }
-    }
-    public static class CsArgumentOutOfRangeException extends CsArgumentException {
-        public CsArgumentOutOfRangeException() { super(); }
-        public CsArgumentOutOfRangeException(String msg) { super(msg); }
-    }
-    public static class CsKeyNotFoundException extends CsException {
+    public static class CsKeyNotFoundException extends CsSystemException {
         public CsKeyNotFoundException() { super(); }
         public CsKeyNotFoundException(String msg) { super(msg); }
+        public CsKeyNotFoundException(String msg, Throwable cause) { super(msg, cause); }
+        @Override protected String standard() { return "The given key was not present in the dictionary."; }
     }
-    public static class CsOverflowException extends CsException {
-        public CsOverflowException() { super("Arithmetic operation resulted in an overflow."); }
+    public static class CsArithmeticException extends CsSystemException {
+        public CsArithmeticException() { super(); }
+        public CsArithmeticException(String msg) { super(msg); }
+        public CsArithmeticException(String msg, Throwable cause) { super(msg, cause); }
+        @Override protected String standard() { return "Overflow or underflow in the arithmetic operation."; }
+    }
+    public static class CsOverflowException extends CsArithmeticException {
+        public CsOverflowException() { super(); }
         public CsOverflowException(String msg) { super(msg); }
+        public CsOverflowException(String msg, Throwable cause) { super(msg, cause); }
+        @Override protected String standard() { return "Arithmetic operation resulted in an overflow."; }
     }
-    public static class CsDivideByZeroException extends CsException {
-        public CsDivideByZeroException() { super("Attempted to divide by zero."); }
+    public static class CsDivideByZeroException extends CsArithmeticException {
+        public CsDivideByZeroException() { super(); }
         public CsDivideByZeroException(String msg) { super(msg); }
+        public CsDivideByZeroException(String msg, Throwable cause) { super(msg, cause); }
+        @Override protected String standard() { return "Attempted to divide by zero."; }
     }
-    public static class CsFormatException extends CsException {
+    public static class CsFormatException extends CsSystemException {
         public CsFormatException() { super(); }
         public CsFormatException(String msg) { super(msg); }
+        public CsFormatException(String msg, Throwable cause) { super(msg, cause); }
+        @Override protected String standard() { return "One of the identified items was in an invalid format."; }
     }
-    public static class CsNotSupportedException extends CsException {
+    public static class CsNotSupportedException extends CsSystemException {
         public CsNotSupportedException() { super(); }
         public CsNotSupportedException(String msg) { super(msg); }
+        public CsNotSupportedException(String msg, Throwable cause) { super(msg, cause); }
+        @Override protected String standard() { return "Specified method is not supported."; }
+    }
+    public static class CsNotImplementedException extends CsSystemException {
+        public CsNotImplementedException() { super(); }
+        public CsNotImplementedException(String msg) { super(msg); }
+        public CsNotImplementedException(String msg, Throwable cause) { super(msg, cause); }
+        @Override protected String standard() { return "The method or operation is not implemented."; }
+    }
+    public static class CsIndexOutOfRangeException extends CsSystemException {
+        public CsIndexOutOfRangeException() { super(); }
+        public CsIndexOutOfRangeException(String msg) { super(msg); }
+        public CsIndexOutOfRangeException(String msg, Throwable cause) { super(msg, cause); }
+        @Override protected String standard() { return "Index was outside the bounds of the array."; }
+    }
+    public static class CsNullReferenceException extends CsSystemException {
+        public CsNullReferenceException() { super(); }
+        public CsNullReferenceException(String msg) { super(msg); }
+        public CsNullReferenceException(String msg, Throwable cause) { super(msg, cause); }
+        @Override protected String standard() { return "Object reference not set to an instance of an object."; }
+    }
+    public static class CsInvalidCastException extends CsSystemException {
+        public CsInvalidCastException() { super(); }
+        public CsInvalidCastException(String msg) { super(msg); }
+        public CsInvalidCastException(String msg, Throwable cause) { super(msg, cause); }
+        @Override protected String standard() { return "Specified cast is not valid."; }
+    }
+    private static String about(String msg, String parameter) {
+        return parameter == null || parameter.isEmpty() ? msg : msg + " (Parameter '" + parameter + "')";
+    }
+    public static class CsArgumentException extends CsSystemException {
+        public CsArgumentException() { super(); }
+        public CsArgumentException(String msg) { super(msg); }
+        public CsArgumentException(String msg, String parameter) { super(about(msg, parameter)); }
+        public CsArgumentException(String msg, Throwable cause) { super(msg, cause); }
+        @Override protected String standard() { return "Value does not fall within the expected range."; }
+    }
+    public static class CsArgumentNullException extends CsArgumentException {
+        public CsArgumentNullException() { super("Value cannot be null."); }
+        public CsArgumentNullException(String parameter) { super("Value cannot be null.", parameter); }
+        public CsArgumentNullException(String parameter, String msg) { super(msg, parameter); }
+    }
+    public static class CsArgumentOutOfRangeException extends CsArgumentException {
+        public CsArgumentOutOfRangeException() { super("Specified argument was out of the range of valid values."); }
+        public CsArgumentOutOfRangeException(String parameter) { super("Specified argument was out of the range of valid values.", parameter); }
+        public CsArgumentOutOfRangeException(String parameter, String msg) { super(msg, parameter); }
+        public CsArgumentOutOfRangeException(String parameter, Object actual, String msg) {
+            super(about(msg, parameter) + (actual == null ? "" : System.lineSeparator() + "Actual value was " + str(actual) + "."));
+        }
+    }
+
+    static {   // a program that ends with an exception of the JVM reports the one .NET would have
+        Thread.setDefaultUncaughtExceptionHandler((thread, e) -> {
+            System.out.flush();
+            System.err.println("Exception in thread \"" + thread.getName() + "\" " + (e instanceof RuntimeException ? caught(e) : e));
+        });
+    }
+
+    /** The .NET exception for one that Java code raised by itself. */
+    public static CsException caught(Throwable e) {
+        if (e instanceof CsException known) return known;
+        if (e instanceof ArrayIndexOutOfBoundsException || e instanceof StringIndexOutOfBoundsException) return new CsIndexOutOfRangeException();
+        if (e instanceof IndexOutOfBoundsException)
+            return new CsArgumentOutOfRangeException("index", "Index was out of range. Must be non-negative and less than the size of the collection.");
+        if (e instanceof NullPointerException) return new CsNullReferenceException();
+        if (e instanceof ClassCastException) {
+            var m = java.util.regex.Pattern.compile("class (\\S+) cannot be cast to class (\\S+).*", java.util.regex.Pattern.DOTALL).matcher(String.valueOf(e.getMessage()));
+            return m.matches() ? new CsInvalidCastException("Unable to cast object of type '" + dotnetName(m.group(1)) + "' to type '" + dotnetName(m.group(2)) + "'.")
+                : new CsInvalidCastException();
+        }
+        if (e instanceof NegativeArraySizeException) return new CsOverflowException();
+        if (e instanceof ArithmeticException) return "/ by zero".equals(e.getMessage()) ? new CsDivideByZeroException() : new CsOverflowException();
+        if (e instanceof ConcurrentModificationException)
+            return new CsInvalidOperationException("Collection was modified; enumeration operation may not execute.");
+        return new CsException(e.toString(), e);
+    }
+    /** ``throw`` where C# wants a value. */
+    public static <T> T raise(RuntimeException e) { throw e; }
+
+    static String dotnetName(Class<?> type) { return dotnetName(type.getName()); }
+    private static String dotnetName(String type) {
+        switch (type) {
+            case "java.lang.String": return "System.String";
+            case "java.lang.Integer": return "System.Int32";
+            case "java.lang.Long": return "System.Int64";
+            case "java.lang.Double": return "System.Double";
+            case "java.lang.Float": return "System.Single";
+            case "java.lang.Boolean": return "System.Boolean";
+            case "java.lang.Character": return "System.Char";
+            case "java.lang.Short": return "System.Int16";
+            case "java.lang.Byte": return "System.SByte";
+            case "java.math.BigDecimal": return "System.Decimal";
+        }
+        if (type.equals("umig.rt.CsRuntime$CsKeyNotFoundException")) return "System.Collections.Generic.KeyNotFoundException";
+        if (type.startsWith("umig.rt.CsRuntime$Cs")) return "System." + type.substring("umig.rt.CsRuntime$Cs".length());
+        return type.replace('$', '+');
+    }
+    /** ``x.GetType().Name`` of a class of the program or an exception. */
+    public static String typeName(Object x) {
+        String name = dotnetName(x.getClass());
+        return name.substring(Math.max(name.lastIndexOf('.'), name.lastIndexOf('+')) + 1);
+    }
+
+    /** An enum of the program with the numbers it gives its members. */
+    public interface CsValued { long enumValue(); }
+    public static <E extends Enum<E> & CsValued> E enumOf(Class<E> type, long value) {
+        for (E e : type.getEnumConstants()) if (e.enumValue() == value) return e;
+        return trap("the value " + value + " of enum " + type.getSimpleName() + ", which has no member with it");
+    }
+
+    public static <T> T[] fill(T[] array, Supplier<T> value) {
+        for (int i = 0; i < array.length; i++) array[i] = value.get();
+        return array;
+    }
+    /** Keeps v and holds: a step inside a condition. */
+    public static boolean yes(Object v) { return true; }
+    public static <T> T noMatch(Object v) {
+        throw new CsInvalidOperationException("Non-exhaustive switch expression failed to match its input.");
+    }
+
+    public static int addChecked(int a, int b) { return Math.addExact(a, b); }
+    public static long addChecked(long a, long b) { return Math.addExact(a, b); }
+    public static int subChecked(int a, int b) { return Math.subtractExact(a, b); }
+    public static long subChecked(long a, long b) { return Math.subtractExact(a, b); }
+    public static int mulChecked(int a, int b) { return Math.multiplyExact(a, b); }
+    public static long mulChecked(long a, long b) { return Math.multiplyExact(a, b); }
+    public static long inRange(long v, long low, long high) { if (v < low || v > high) throw new CsOverflowException(); return v; }
+
+    // s[1..^1], s[^1]: a negative-less end is counted from the start, `fromEnd` ones from the length.
+    private static int at(int i, boolean fromEnd, int length) { return fromEnd ? length - i : i; }
+    private static void span(int from, int to, int length) {
+        if (from < 0 || from > length) throw new CsArgumentOutOfRangeException("startIndex", "Index was out of range. Must be non-negative and less than or equal to the size of the collection.");
+        if (to < from || to > length) throw new CsArgumentOutOfRangeException("length");
+    }
+    public static String slice(String s, int a, boolean ae, int b, boolean be) { int f = at(a, ae, s.length()), t = at(b, be, s.length()); span(f, t, s.length()); return s.substring(f, t); }
+    public static int[] slice(int[] s, int a, boolean ae, int b, boolean be) { int f = at(a, ae, s.length), t = at(b, be, s.length); span(f, t, s.length); return Arrays.copyOfRange(s, f, t); }
+    public static long[] slice(long[] s, int a, boolean ae, int b, boolean be) { int f = at(a, ae, s.length), t = at(b, be, s.length); span(f, t, s.length); return Arrays.copyOfRange(s, f, t); }
+    public static double[] slice(double[] s, int a, boolean ae, int b, boolean be) { int f = at(a, ae, s.length), t = at(b, be, s.length); span(f, t, s.length); return Arrays.copyOfRange(s, f, t); }
+    public static char[] slice(char[] s, int a, boolean ae, int b, boolean be) { int f = at(a, ae, s.length), t = at(b, be, s.length); span(f, t, s.length); return Arrays.copyOfRange(s, f, t); }
+    public static <T> T[] slice(T[] s, int a, boolean ae, int b, boolean be) { int f = at(a, ae, s.length), t = at(b, be, s.length); span(f, t, s.length); return Arrays.copyOfRange(s, f, t); }
+    public static char last(String s, int n) { return s.charAt(s.length() - n); }
+    public static int last(int[] s, int n) { return s[s.length - n]; }
+    public static long last(long[] s, int n) { return s[s.length - n]; }
+    public static double last(double[] s, int n) { return s[s.length - n]; }
+    public static char last(char[] s, int n) { return s[s.length - n]; }
+    public static <T> T last(T[] s, int n) { return s[s.length - n]; }
+    public static <T> T last(List<T> s, int n) { return s.get(s.size() - n); }
+    /** The length of one dimension of a rectangular array. */
+    public static int dimension(Object array, int dimension) {
+        if (dimension == 0) return java.lang.reflect.Array.getLength(array);
+        if (java.lang.reflect.Array.getLength(array) == 0) return trap("GetLength(" + dimension + ") of an array without rows");
+        return dimension(java.lang.reflect.Array.get(array, 0), dimension - 1);
+    }
+
+    public static <T> T first(Deque<T> d, String kind, boolean remove) {
+        if (d.isEmpty()) throw new CsInvalidOperationException(kind + " empty.");
+        return remove ? d.removeFirst() : d.peekFirst();
+    }
+
+    public static final class CsTuple2<T1, T2> implements Comparable<CsTuple2<T1, T2>> {
+        public T1 Item1; public T2 Item2;
+        public CsTuple2(T1 v1, T2 v2) { Item1 = v1; Item2 = v2; }
+        public CsTuple2<T1, T2> copy() { return new CsTuple2<>(Item1, Item2); }
+        @Override public boolean equals(Object o) { return o instanceof CsTuple2<?, ?> t && Objects.equals(Item1, t.Item1) && Objects.equals(Item2, t.Item2); }
+        @Override public int hashCode() { return Objects.hash(Item1, Item2); }
+        @Override public String toString() { return "(" + str(Item1) + ", " + str(Item2) + ")"; }
+        @Override public int compareTo(CsTuple2<T1, T2> t) {
+            Comparator<Object> order = defaultOrder();
+            int c = 0;
+            if (c == 0) c = order.compare(Item1, t.Item1);
+            if (c == 0) c = order.compare(Item2, t.Item2);
+            return c;
+        }
+    }
+    public static final class CsTuple3<T1, T2, T3> implements Comparable<CsTuple3<T1, T2, T3>> {
+        public T1 Item1; public T2 Item2; public T3 Item3;
+        public CsTuple3(T1 v1, T2 v2, T3 v3) { Item1 = v1; Item2 = v2; Item3 = v3; }
+        public CsTuple3<T1, T2, T3> copy() { return new CsTuple3<>(Item1, Item2, Item3); }
+        @Override public boolean equals(Object o) { return o instanceof CsTuple3<?, ?, ?> t && Objects.equals(Item1, t.Item1) && Objects.equals(Item2, t.Item2) && Objects.equals(Item3, t.Item3); }
+        @Override public int hashCode() { return Objects.hash(Item1, Item2, Item3); }
+        @Override public String toString() { return "(" + str(Item1) + ", " + str(Item2) + ", " + str(Item3) + ")"; }
+        @Override public int compareTo(CsTuple3<T1, T2, T3> t) {
+            Comparator<Object> order = defaultOrder();
+            int c = 0;
+            if (c == 0) c = order.compare(Item1, t.Item1);
+            if (c == 0) c = order.compare(Item2, t.Item2);
+            if (c == 0) c = order.compare(Item3, t.Item3);
+            return c;
+        }
+    }
+    public static final class CsTuple4<T1, T2, T3, T4> implements Comparable<CsTuple4<T1, T2, T3, T4>> {
+        public T1 Item1; public T2 Item2; public T3 Item3; public T4 Item4;
+        public CsTuple4(T1 v1, T2 v2, T3 v3, T4 v4) { Item1 = v1; Item2 = v2; Item3 = v3; Item4 = v4; }
+        public CsTuple4<T1, T2, T3, T4> copy() { return new CsTuple4<>(Item1, Item2, Item3, Item4); }
+        @Override public boolean equals(Object o) { return o instanceof CsTuple4<?, ?, ?, ?> t && Objects.equals(Item1, t.Item1) && Objects.equals(Item2, t.Item2) && Objects.equals(Item3, t.Item3) && Objects.equals(Item4, t.Item4); }
+        @Override public int hashCode() { return Objects.hash(Item1, Item2, Item3, Item4); }
+        @Override public String toString() { return "(" + str(Item1) + ", " + str(Item2) + ", " + str(Item3) + ", " + str(Item4) + ")"; }
+        @Override public int compareTo(CsTuple4<T1, T2, T3, T4> t) {
+            Comparator<Object> order = defaultOrder();
+            int c = 0;
+            if (c == 0) c = order.compare(Item1, t.Item1);
+            if (c == 0) c = order.compare(Item2, t.Item2);
+            if (c == 0) c = order.compare(Item3, t.Item3);
+            if (c == 0) c = order.compare(Item4, t.Item4);
+            return c;
+        }
     }
 
     public static final class CsMath {
@@ -508,7 +749,15 @@ public final class CsRuntime {
         if (count > 0 && (!omit || at < s.length())) out.add(s.substring(at));
         return out.toArray(new String[0]);
     }
+    public static String strSubstring(String s, int start) {
+        if (start < 0) throw new CsArgumentOutOfRangeException("startIndex", "StartIndex cannot be less than zero.");
+        if (start > s.length()) throw new CsArgumentOutOfRangeException("startIndex", "startIndex cannot be larger than length of string.");
+        return s.substring(start);
+    }
     public static String strSubstring(String s, int start, int length) {
+        if (start < 0 || start > s.length()) return strSubstring(s, start);
+        if (length < 0) throw new CsArgumentOutOfRangeException("length", "Length cannot be less than zero.");
+        if (start > s.length() - length) throw new CsArgumentOutOfRangeException("length", "Index and length must refer to a location within the string.");
         return s.substring(start, start + length);
     }
     public static boolean strIsNullOrEmpty(String s) { return s == null || s.isEmpty(); }
@@ -539,14 +788,13 @@ public final class CsRuntime {
     public static final class CsEnum {
         // Adapted from twiglet/cs2j EnumSupport.java (Apache-2.0)
         public static boolean isDefined(Class<?> e, int v) {
-            Object[] cs = e.getEnumConstants();
-            return cs != null && v >= 0 && v < cs.length;
+            for (Object member : e.getEnumConstants()) if (member instanceof CsValued known ? known.enumValue() == v : ((Enum<?>) member).ordinal() == v) return true;
+            return false;
         }
         public static <E extends Enum<E>> E parse(Class<E> e, String name) { return parse(e, name, false); }
         public static <E extends Enum<E>> E parse(Class<E> e, String name, boolean ignoreCase) {
-            if (!ignoreCase) return Enum.valueOf(e, name);
             for (E val : e.getEnumConstants()) {
-                if (val.name().equalsIgnoreCase(name)) return val;
+                if (ignoreCase ? val.name().equalsIgnoreCase(name.trim()) : val.name().equals(name.trim())) return val;
             }
             throw new CsArgumentException("Requested value '" + name + "' was not found.");
         }
@@ -558,29 +806,50 @@ public final class CsRuntime {
         }
     }
 
+    private static final java.util.regex.Pattern WHOLE = java.util.regex.Pattern.compile("[ \\t-\\r]*([+-]?[0-9]+)[ \\t-\\r]*\u0000*");
+    private static final java.util.regex.Pattern REAL = java.util.regex.Pattern.compile("[ \\t-\\r]*([+-]?(?:[0-9][0-9,]*(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?)[ \\t-\\r]*");
+    /** The number in s, or null where .NET reports a wrong format. */
+    private static BigInteger whole(String s) { var m = WHOLE.matcher(s); return m.matches() ? new BigInteger(m.group(1)) : null; }
+    private static Double real(String s) {
+        var m = REAL.matcher(s);
+        if (m.matches()) return Double.parseDouble(m.group(1).replace(",", ""));
+        switch (s.trim().toLowerCase(Locale.ROOT)) {
+            case "nan": case "-nan": case "+nan": return Double.NaN;
+            case "infinity": case "+infinity": case "\u221e": return Double.POSITIVE_INFINITY;
+            case "-infinity": case "-\u221e": return Double.NEGATIVE_INFINITY;
+        }
+        return null;
+    }
+    private static <T> T parsed(String s, T value) {
+        if (value == null) throw new CsFormatException("The input string '" + s + "' was not in a correct format.");
+        return value;
+    }
+    private static String given(String s) { if (s == null) throw new CsArgumentNullException("s"); return s; }
     public static int parseInt(String s) {
-        try { return Integer.parseInt(s.trim()); }
-        catch (NumberFormatException e) { throw new CsFormatException("Input string was not in a correct format."); }
+        BigInteger v = parsed(s, whole(given(s)));
+        if (v.bitLength() > 31) throw new CsOverflowException("Value was either too large or too small for an Int32.");
+        return v.intValue();
     }
     public static long parseLong(String s) {
-        try { return Long.parseLong(s.trim()); }
-        catch (NumberFormatException e) { throw new CsFormatException("Input string was not in a correct format."); }
+        BigInteger v = parsed(s, whole(given(s)));
+        if (v.bitLength() > 63) throw new CsOverflowException("Value was either too large or too small for an Int64.");
+        return v.longValue();
     }
-    public static double parseDouble(String s) {
-        try { return Double.parseDouble(s.trim()); }
-        catch (NumberFormatException e) { throw new CsFormatException("Input string was not in a correct format."); }
-    }
+    public static double parseDouble(String s) { return parsed(s, real(given(s))); }
     public static boolean tryParseInt(String s, CsRef<Integer> out) {
-        try { out.value = Integer.parseInt(s.trim()); return true; }
-        catch (Exception e) { out.value = 0; return false; }
+        BigInteger v = s == null ? null : whole(s); boolean ok = v != null && v.bitLength() <= 31;
+        out.value = ok ? v.intValue() : 0;
+        return ok;
     }
     public static boolean tryParseLong(String s, CsRef<Long> out) {
-        try { out.value = Long.parseLong(s.trim()); return true; }
-        catch (Exception e) { out.value = 0L; return false; }
+        BigInteger v = s == null ? null : whole(s); boolean ok = v != null && v.bitLength() <= 63;
+        out.value = ok ? v.longValue() : 0L;
+        return ok;
     }
     public static boolean tryParseDouble(String s, CsRef<Double> out) {
-        try { out.value = Double.parseDouble(s.trim()); return true; }
-        catch (Exception e) { out.value = 0.0; return false; }
+        Double v = s == null ? null : real(s);
+        out.value = v != null ? v : 0.0;
+        return v != null;
     }
     public static boolean tryParseBool(String s, CsRef<Boolean> out) {
         if (s == null) { out.value = false; return false; }
@@ -590,211 +859,331 @@ public final class CsRuntime {
         out.value = false; return false;
     }
 
+    /** The result of a query. As in C#, every enumeration runs the query again, one element at a time. */
+    public static class CsQuery<T> extends AbstractList<T> {
+        private final Supplier<Iterator<T>> start;
+        CsQuery(Supplier<Iterator<T>> start) { this.start = start; }
+        @Override public Iterator<T> iterator() { return start.get(); }
+        @Override public int size() { int n = 0; for (Iterator<T> i = iterator(); i.hasNext(); i.next()) n++; return n; }
+        @Override public T get(int index) {
+            int n = 0;
+            for (T x : this) if (n++ == index) return x;
+            throw new IndexOutOfBoundsException(index);
+        }
+        @Override public Object[] toArray() { return CsLinq.toList(this).toArray(); }
+        @Override public <A> A[] toArray(A[] to) { return CsLinq.toList(this).toArray(to); }
+    }
+    /** A sorted query, which ThenBy can refine. */
+    public static final class CsOrdered<T> extends CsQuery<T> {
+        final Iterable<T> source;
+        final Comparator<T> order;
+        CsOrdered(Iterable<T> source, Comparator<T> order) {
+            super(() -> { List<T> all = CsLinq.toList(source); all.sort(order); return all.iterator(); });
+            this.source = source;
+            this.order = order;
+        }
+    }
+    /** An iterator that knows how to look for its next element. */
+    private abstract static class Steps<T> implements Iterator<T> {
+        T next;
+        private boolean ready, done;
+        /** Sets next and returns true, or returns false at the end. */
+        abstract boolean step();
+        @Override public boolean hasNext() {
+            if (!ready && !done) { ready = step(); done = !ready; }
+            return ready;
+        }
+        @Override public T next() {
+            if (!hasNext()) throw new NoSuchElementException();
+            ready = false;
+            return next;
+        }
+    }
+
     public static final class CsLinq {
-        private static <T> List<T> toListRaw(Iterable<T> src) {
-            if (src instanceof List<T> l) return l;
-            List<T> out = new ArrayList<>();
-            for (T x : src) out.add(x);
-            return out;
-        }
-        public static <T> List<T> toListRaw(T[] src) { return Arrays.asList(src); }
-        public static List<Integer> toListRaw(int[] src) {
-            List<Integer> out = new ArrayList<>(src.length);
-            for (int x : src) out.add(x);
-            return out;
-        }
-        public static List<Double> toListRaw(double[] src) {
-            List<Double> out = new ArrayList<>(src.length);
-            for (double x : src) out.add(x);
-            return out;
-        }
+        /** An array seen as a list: what is stored in the array later shows. */
+        private abstract static class ArrayView<T> extends AbstractList<T> implements RandomAccess { }
+        public static <T> List<T> of(T[] src) { if (src == null) throw new CsArgumentNullException("source"); return Arrays.asList(src); }
+        public static List<Integer> of(int[] src) { given(src); return new ArrayView<>() { public Integer get(int i) { return src[i]; } public int size() { return src.length; } }; }
+        public static List<Long> of(long[] src) { given(src); return new ArrayView<>() { public Long get(int i) { return src[i]; } public int size() { return src.length; } }; }
+        public static List<Double> of(double[] src) { given(src); return new ArrayView<>() { public Double get(int i) { return src[i]; } public int size() { return src.length; } }; }
+        public static List<Character> of(char[] src) { given(src); return new ArrayView<>() { public Character get(int i) { return src[i]; } public int size() { return src.length; } }; }
+        public static List<Character> of(String src) { return new CsQuery<>(() -> src.chars().mapToObj(c -> (char) c).iterator()); }
+        public static List<Boolean> of(boolean[] src) { given(src); return new ArrayView<>() { public Boolean get(int i) { return src[i]; } public int size() { return src.length; } }; }
+        /** A list to read at once: the source itself when it is one. */
+        private static <T> List<T> all(Iterable<T> src) { return src instanceof List<T> l && !(src instanceof CsQuery) ? l : toList(src); }
+        private static <T> T given(T src) { if (src == null) throw new CsArgumentNullException("source"); return src; }
 
-        public static <T> List<T> where(Iterable<T> src, Predicate<T> pred) {
-            return toListRaw(src).stream().filter(pred).collect(Collectors.toCollection(ArrayList::new));
+        public static <T> List<T> where(Iterable<T> src, Predicate<T> test) {
+            given(src);
+            return new CsQuery<>(() -> new Steps<T>() {
+                final Iterator<T> in = src.iterator();
+                boolean step() { while (in.hasNext()) { next = in.next(); if (test.test(next)) return true; } return false; }
+            });
         }
-        public static <T> List<T> where(T[] src, Predicate<T> pred) { return where(Arrays.asList(src), pred); }
-        public static List<Integer> where(int[] src, Predicate<Integer> pred) { return where(toListRaw(src), pred); }
-
         public static <T, R> List<R> select(Iterable<T> src, Function<T, R> fn) {
-            return toListRaw(src).stream().map(fn).collect(Collectors.toCollection(ArrayList::new));
+            given(src);
+            return new CsQuery<>(() -> { Iterator<T> in = src.iterator(); return new Iterator<R>() {
+                public boolean hasNext() { return in.hasNext(); }
+                public R next() { return fn.apply(in.next()); }
+            }; });
         }
-        public static <T, R> List<R> select(T[] src, Function<T, R> fn) { return select(Arrays.asList(src), fn); }
-        public static <R> List<R> select(int[] src, Function<Integer, R> fn) { return select(toListRaw(src), fn); }
-
-        public static <T, K> List<T> orderBy(Iterable<T> src, Function<T, K> key) {
-            return toListRaw(src).stream().sorted(Comparator.comparing(key, CsRuntime.<K>defaultOrder())).collect(Collectors.toCollection(ArrayList::new));
-        }
-        public static <T, K> List<T> orderByDescending(Iterable<T> src, Function<T, K> key) {
-            return toListRaw(src).stream().sorted(Comparator.comparing(key, CsRuntime.<K>defaultOrder()).reversed()).collect(Collectors.toCollection(ArrayList::new));
-        }
-        public static <T> List<T> distinct(Iterable<T> src) {
-            return toListRaw(src).stream().distinct().collect(Collectors.toCollection(ArrayList::new));
-        }
-        public static <T> List<T> take(Iterable<T> src, int n) {
-            return toListRaw(src).stream().limit(n).collect(Collectors.toCollection(ArrayList::new));
-        }
-        public static <T> List<T> skip(Iterable<T> src, int n) {
-            return toListRaw(src).stream().skip(n).collect(Collectors.toCollection(ArrayList::new));
-        }
-        public static <T> List<T> toList(Iterable<T> src) {
-            return new ArrayList<>(toListRaw(src));
-        }
-        public static <T> List<T> toList(int[] src) { return toListRaw(src).stream().map(x -> (T)(Object)x).collect(Collectors.toCollection(ArrayList::new)); }
-        public static <T> int count(Iterable<T> src) { return toListRaw(src).size(); }
-        public static <T> int count(Iterable<T> src, Predicate<T> pred) { return (int) toListRaw(src).stream().filter(pred).count(); }
-        public static <T> boolean any(Iterable<T> src) { return !toListRaw(src).isEmpty(); }
-        public static <T> boolean any(Iterable<T> src, Predicate<T> pred) { return toListRaw(src).stream().anyMatch(pred); }
-        public static <T> boolean all(Iterable<T> src, Predicate<T> pred) { return toListRaw(src).stream().allMatch(pred); }
-        public static <T> T first(Iterable<T> src) {
-            List<T> l = toListRaw(src);
-            if (l.isEmpty()) throw new CsInvalidOperationException("Sequence contains no elements");
-            return l.get(0);
-        }
-        public static <T> T firstOrDefault(Iterable<T> src) {
-            List<T> l = toListRaw(src);
-            return l.isEmpty() ? null : l.get(0);
-        }
-        public static <T> T last(Iterable<T> src) {
-            List<T> l = toListRaw(src);
-            if (l.isEmpty()) throw new CsInvalidOperationException("Sequence contains no elements");
-            return l.get(l.size() - 1);
-        }
-        public static <T> T aggregate(Iterable<T> src, BinaryOperator<T> fn) {
-            return toListRaw(src).stream().reduce(fn).orElseThrow(() -> new CsInvalidOperationException("Sequence contains no elements"));
-        }
-        public static <T, A> A aggregate(Iterable<T> src, A seed, BiFunction<A, T, A> fn) {
-            A acc = seed;
-            for (T x : src) acc = fn.apply(acc, x);
-            return acc;
-        }
-        public static int sum(Iterable<Integer> src) {
-            int s = 0;
-            for (int x : src) s += x;
-            return s;
-        }
-        public static int sum(int[] src) {
-            int s = 0;
-            for (int x : src) s += x;
-            return s;
-        }
-        public static double sumDouble(Iterable<Double> src) {
-            double s = 0;
-            for (double x : src) s += x;
-            return s;
-        }
-        public static int min(Iterable<Integer> src) { return Collections.min(toListRaw(src)); }
-        public static int max(Iterable<Integer> src) { return Collections.max(toListRaw(src)); }
-        public static List<Integer> range(int start, int count) {
-            List<Integer> out = new ArrayList<>(count);
-            for (int i = 0; i < count; i++) out.add(start + i);
-            return out;
-        }
-        public static <T> List<T> reverse(Iterable<T> src) {
-            List<T> out = new ArrayList<>(toListRaw(src));
-            Collections.reverse(out);
-            return out;
+        public static <T, R> List<R> selectIndexed(Iterable<T> src, BiFunction<T, Integer, R> fn) {
+            given(src);
+            return new CsQuery<>(() -> { Iterator<T> in = src.iterator(); return new Iterator<R>() {
+                int at;
+                public boolean hasNext() { return in.hasNext(); }
+                public R next() { return fn.apply(in.next(), at++); }
+            }; });
         }
         public static <T, R> List<R> selectMany(Iterable<T> src, Function<T, Iterable<R>> fn) {
-            List<R> out = new ArrayList<>();
-            for (T x : src) for (R y : fn.apply(x)) out.add(y);
-            return out;
+            given(src);
+            return new CsQuery<>(() -> new Steps<R>() {
+                final Iterator<T> in = src.iterator();
+                Iterator<R> part = Collections.emptyIterator();
+                boolean step() {
+                    while (!part.hasNext()) { if (!in.hasNext()) return false; part = fn.apply(in.next()).iterator(); }
+                    next = part.next();
+                    return true;
+                }
+            });
         }
-        public static <T, K> List<CsGrouping<K, T>> groupBy(Iterable<T> src, Function<T, K> keyFn) {
-            Map<K, List<T>> map = new LinkedHashMap<>();
-            for (T x : src) map.computeIfAbsent(keyFn.apply(x), k -> new ArrayList<>()).add(x);
-            List<CsGrouping<K, T>> out = new ArrayList<>();
-            for (Map.Entry<K, List<T>> e : map.entrySet()) out.add(new CsGrouping<>(e.getKey(), e.getValue()));
-            return out;
+        public static <T, K> CsOrdered<T> orderBy(Iterable<T> src, Function<T, K> key) { return new CsOrdered<>(given(src), by(key, false)); }
+        public static <T, K> CsOrdered<T> orderByDescending(Iterable<T> src, Function<T, K> key) { return new CsOrdered<>(given(src), by(key, true)); }
+        public static <T, K> CsOrdered<T> thenBy(CsOrdered<T> src, Function<T, K> key) { return new CsOrdered<>(src.source, src.order.thenComparing(by(key, false))); }
+        public static <T, K> CsOrdered<T> thenByDescending(CsOrdered<T> src, Function<T, K> key) { return new CsOrdered<>(src.source, src.order.thenComparing(by(key, true))); }
+        private static <T, K> Comparator<T> by(Function<T, K> key, boolean down) {
+            Comparator<K> order = defaultOrder();
+            return down ? (a, b) -> order.compare(key.apply(b), key.apply(a)) : (a, b) -> order.compare(key.apply(a), key.apply(b));
         }
-        public static <T, K, V> Map<K, V> toDictionary(Iterable<T> src, Function<T, K> keyFn, Function<T, V> valFn) {
-            Map<K, V> out = new LinkedHashMap<>();
-            for (T x : src) dictAdd(out, keyFn.apply(x), valFn.apply(x));
-            return out;
+        public static <T> List<T> distinct(Iterable<T> src) {
+            given(src);
+            return new CsQuery<>(() -> { Set<T> seen = new HashSet<>(); return where(src, seen::add).iterator(); });
         }
-        public static <A, B, R> List<R> zip(Iterable<A> first, Iterable<B> second, BiFunction<A, B, R> fn) {
-            Iterator<A> ia = first.iterator();
-            Iterator<B> ib = second.iterator();
-            List<R> out = new ArrayList<>();
-            while (ia.hasNext() && ib.hasNext()) out.add(fn.apply(ia.next(), ib.next()));
-            return out;
+        public static <T> List<T> take(Iterable<T> src, int n) {
+            given(src);
+            return new CsQuery<>(() -> n <= 0 ? Collections.emptyIterator() : new Steps<T>() {
+                final Iterator<T> in = src.iterator();
+                int left = n;
+                boolean step() { if (left-- <= 0 || !in.hasNext()) return false; next = in.next(); return true; }
+            });
+        }
+        public static <T> List<T> skip(Iterable<T> src, int n) {
+            given(src);
+            return new CsQuery<>(() -> { Iterator<T> in = src.iterator(); for (int i = 0; i < n && in.hasNext(); i++) in.next(); return in; });
+        }
+        public static <T> List<T> takeWhile(Iterable<T> src, Predicate<T> test) {
+            given(src);
+            return new CsQuery<>(() -> new Steps<T>() {
+                final Iterator<T> in = src.iterator();
+                boolean step() { if (!in.hasNext()) return false; next = in.next(); return test.test(next); }
+            });
+        }
+        public static <T> List<T> skipWhile(Iterable<T> src, Predicate<T> test) {
+            given(src);
+            return new CsQuery<>(() -> { boolean[] on = {false}; return where(src, x -> on[0] || (on[0] = !test.test(x))).iterator(); });
         }
         public static <T> List<T> concat(Iterable<T> first, Iterable<T> second) {
-            List<T> out = new ArrayList<>(toListRaw(first));
-            out.addAll(toListRaw(second));
-            return out;
+            given(first); given(second);
+            return new CsQuery<>(() -> new Steps<T>() {
+                Iterator<T> in = first.iterator();
+                boolean more = true;
+                boolean step() {
+                    if (more && !in.hasNext()) { more = false; in = second.iterator(); }
+                    if (!in.hasNext()) return false;
+                    next = in.next();
+                    return true;
+                }
+            });
         }
-        public static <T> List<T> union(Iterable<T> first, Iterable<T> second) {
-            Set<T> set = new LinkedHashSet<>(toListRaw(first));
-            set.addAll(toListRaw(second));
-            return new ArrayList<>(set);
+        public static <T> List<T> ofType(Iterable<?> src, Class<T> type) {
+            given(src);
+            return new CsQuery<>(() -> new Steps<T>() {
+                final Iterator<?> in = src.iterator();
+                boolean step() { while (in.hasNext()) { Object x = in.next(); if (type.isInstance(x)) { next = type.cast(x); return true; } } return false; }
+            });
         }
+        public static <T> List<T> cast(Iterable<?> src, Class<T> type) { return select(src, x -> type.cast(x)); }
+        public static <T> List<T> append(Iterable<T> src, T item) { return concat(src, Collections.singletonList(item)); }
+        public static <T> List<T> prepend(Iterable<T> src, T item) { return concat(Collections.singletonList(item), src); }
+        public static <T> List<T> reverse(Iterable<T> src) {
+            given(src);
+            return new CsQuery<>(() -> { List<T> all = toList(src); Collections.reverse(all); return all.iterator(); });
+        }
+        public static <T> List<T> union(Iterable<T> first, Iterable<T> second) { return distinct(concat(first, second)); }
         public static <T> List<T> intersect(Iterable<T> first, Iterable<T> second) {
-            Set<T> s2 = new HashSet<>(toListRaw(second));
-            Set<T> out = new LinkedHashSet<>();
-            for (T x : first) if (s2.contains(x)) out.add(x);
-            return new ArrayList<>(out);
+            return new CsQuery<>(() -> { Set<T> keep = toHashSet(second); return where(first, keep::remove).iterator(); });
         }
         public static <T> List<T> except(Iterable<T> first, Iterable<T> second) {
-            Set<T> s2 = new HashSet<>(toListRaw(second));
-            Set<T> out = new LinkedHashSet<>();
-            for (T x : first) if (!s2.contains(x)) out.add(x);
-            return new ArrayList<>(out);
+            return new CsQuery<>(() -> { Set<T> seen = toHashSet(second); return where(first, seen::add).iterator(); });
         }
-        public static double average(Iterable<Integer> src) {
-            List<Integer> l = toListRaw(src);
-            if (l.isEmpty()) throw new CsInvalidOperationException("Sequence contains no elements");
-            return (double) sum(l) / l.size();
+        public static <A, B, R> List<R> zip(Iterable<A> first, Iterable<B> second, BiFunction<A, B, R> fn) {
+            given(first); given(second);
+            return new CsQuery<>(() -> { Iterator<A> a = first.iterator(); Iterator<B> b = second.iterator(); return new Iterator<R>() {
+                public boolean hasNext() { return a.hasNext() && b.hasNext(); }
+                public R next() { return fn.apply(a.next(), b.next()); }
+            }; });
         }
-        public static <T> T single(Iterable<T> src) {
-            List<T> l = toListRaw(src);
-            if (l.size() != 1) throw new CsInvalidOperationException("Sequence does not contain a single element");
-            return l.get(0);
+        public static <A, B> List<CsTuple2<A, B>> zip(Iterable<A> first, Iterable<B> second) { return zip(first, second, (a, b) -> new CsTuple2<>(a, b)); }
+        public static <T> List<T> defaultIfEmpty(Iterable<T> src, T fallback) {
+            return new CsQuery<>(() -> { Iterator<T> in = src.iterator(); return in.hasNext() ? in : Collections.singletonList(fallback).iterator(); });
         }
-        public static <T> T singleOrDefault(Iterable<T> src) {
-            List<T> l = toListRaw(src);
-            if (l.size() > 1) throw new CsInvalidOperationException("Sequence contains more than one element");
-            return l.isEmpty() ? null : l.get(0);
+        public static <T, K> List<CsGrouping<K, T>> groupBy(Iterable<T> src, Function<T, K> keyFn) { return groupBy(src, keyFn, x -> x); }
+        public static <T, K, V> List<CsGrouping<K, V>> groupBy(Iterable<T> src, Function<T, K> keyFn, Function<T, V> valFn) {
+            given(src);
+            return new CsQuery<>(() -> {
+                Map<K, CsGrouping<K, V>> groups = new LinkedHashMap<>();
+                for (T x : src) groups.computeIfAbsent(keyFn.apply(x), k -> new CsGrouping<K, V>(k, List.of())).add(valFn.apply(x));
+                return groups.values().iterator();
+            });
         }
-        public static <T> T lastOrDefault(Iterable<T> src) {
-            List<T> l = toListRaw(src);
-            return l.isEmpty() ? null : l.get(l.size() - 1);
-        }
-        public static <T> T elementAt(Iterable<T> src, int idx) {
-            return toListRaw(src).get(idx);
+        public static List<Integer> range(int start, int count) {
+            if (count < 0) throw new CsArgumentOutOfRangeException("count");
+            return new CsQuery<>(() -> IntStream.range(0, count).mapToObj(i -> start + i).iterator());
         }
         public static <T> List<T> repeat(T element, int count) {
-            List<T> out = new ArrayList<>(count);
-            for (int i = 0; i < count; i++) out.add(element);
+            if (count < 0) throw new CsArgumentOutOfRangeException("count");
+            return Collections.nCopies(count, element);
+        }
+
+        // What follows runs the query.
+        public static <T> List<T> toList(Iterable<T> src) { List<T> out = new ArrayList<>(); for (T x : given(src)) out.add(x); return out; }
+        public static <T> Set<T> toHashSet(Iterable<T> src) { Set<T> out = new LinkedHashSet<>(); for (T x : given(src)) out.add(x); return out; }
+        public static <T> T[] toArray(Iterable<T> src, IntFunction<T[]> make) { return toList(src).toArray(make.apply(0)); }
+        public static int[] toIntArray(Iterable<Integer> src) { return toList(src).stream().mapToInt(x -> x).toArray(); }
+        public static long[] toLongArray(Iterable<Long> src) { return toList(src).stream().mapToLong(x -> x).toArray(); }
+        public static double[] toDoubleArray(Iterable<Double> src) { return toList(src).stream().mapToDouble(x -> x).toArray(); }
+        public static char[] toCharArray(Iterable<Character> src) { StringBuilder s = new StringBuilder(); for (char c : src) s.append(c); return s.toString().toCharArray(); }
+        public static <T, K, V> Map<K, V> toDictionary(Iterable<T> src, Function<T, K> keyFn, Function<T, V> valFn) {
+            Map<K, V> out = new LinkedHashMap<>();
+            for (T x : given(src)) dictAdd(out, keyFn.apply(x), valFn.apply(x));
             return out;
         }
-        public static <T> List<T> takeWhile(Iterable<T> src, Predicate<T> pred) {
-            List<T> out = new ArrayList<>();
-            for (T x : src) { if (!pred.test(x)) break; out.add(x); }
-            return out;
+        public static <T> int count(Iterable<T> src) { int n = 0; for (T x : given(src)) n++; return n; }
+        public static <T> int count(Iterable<T> src, Predicate<T> test) { return count(where(src, test)); }
+        public static <T> boolean any(Iterable<T> src) { return given(src).iterator().hasNext(); }
+        public static <T> boolean any(Iterable<T> src, Predicate<T> test) { return where(src, test).iterator().hasNext(); }
+        public static <T> boolean all(Iterable<T> src, Predicate<T> test) { for (T x : given(src)) if (!test.test(x)) return false; return true; }
+        public static <T> boolean contains(Iterable<T> src, T item) { for (T x : given(src)) if (Objects.equals(x, item)) return true; return false; }
+        public static <T> boolean sequenceEqual(Iterable<T> first, Iterable<T> second) { return toList(first).equals(toList(second)); }
+        private static CsException none() { return new CsInvalidOperationException("Sequence contains no elements"); }
+        public static <T> T first(Iterable<T> src) { Iterator<T> i = given(src).iterator(); if (!i.hasNext()) throw none(); return i.next(); }
+        public static <T> T firstOrDefault(Iterable<T> src, T other) { Iterator<T> i = given(src).iterator(); return i.hasNext() ? i.next() : other; }
+        public static <T> T last(Iterable<T> src) { List<T> l = all(given(src)); if (l.isEmpty()) throw none(); return l.get(l.size() - 1); }
+        public static <T> T lastOrDefault(Iterable<T> src, T other) { List<T> l = all(given(src)); return l.isEmpty() ? other : l.get(l.size() - 1); }
+        public static <T> T single(Iterable<T> src) { if (!given(src).iterator().hasNext()) throw none(); return singleOrDefault(src, null); }
+        public static <T> T singleOrDefault(Iterable<T> src, T other) {
+            Iterator<T> i = given(src).iterator();
+            if (!i.hasNext()) return other;
+            T only = i.next();
+            if (i.hasNext()) throw new CsInvalidOperationException("Sequence contains more than one element");
+            return only;
         }
-        public static <T> List<T> skipWhile(Iterable<T> src, Predicate<T> pred) {
-            List<T> out = new ArrayList<>();
-            boolean skipping = true;
-            for (T x : src) {
-                if (skipping && pred.test(x)) continue;
-                skipping = false;
-                out.add(x);
-            }
-            return out;
+        public static <T> T elementAt(Iterable<T> src, int index) {
+            int n = 0;
+            if (index >= 0) for (T x : given(src)) if (n++ == index) return x;
+            throw new CsArgumentOutOfRangeException("index", "Index was out of range. Must be non-negative and less than the size of the collection.");
         }
-        public static <T> boolean contains(Iterable<T> src, T item) {
-            for (T x : src) if (Objects.equals(x, item)) return true;
-            return false;
+        public static <T> T aggregate(Iterable<T> src, BinaryOperator<T> fn) {
+            Iterator<T> i = given(src).iterator();
+            if (!i.hasNext()) throw none();
+            T sum = i.next();
+            while (i.hasNext()) sum = fn.apply(sum, i.next());
+            return sum;
         }
-        public static <T> Set<T> toHashSet(Iterable<T> src) {
-            return new LinkedHashSet<>(toListRaw(src));
+        public static <T, A> A aggregate(Iterable<T> src, A seed, BiFunction<A, T, A> fn) { A sum = seed; for (T x : given(src)) sum = fn.apply(sum, x); return sum; }
+        public static int sum(Iterable<Integer> src) { int n = 0; for (int x : given(src)) n = Math.addExact(n, x); return n; }
+        public static long sumLong(Iterable<Long> src) { long n = 0; for (long x : given(src)) n = Math.addExact(n, x); return n; }
+        public static double sumDouble(Iterable<Double> src) { double n = 0; for (double x : given(src)) n += x; return n; }
+        public static BigDecimal sumDecimal(Iterable<BigDecimal> src) { BigDecimal n = BigDecimal.ZERO; for (BigDecimal x : given(src)) n = CsDecimal.add(n, x); return n; }
+        public static double average(Iterable<? extends Number> src) {
+            double sum = 0; long whole = 0, n = 0; boolean fraction = false;
+            for (Number x : src) { n++; if (x instanceof Double d) { fraction = true; sum += d; } else whole = Math.addExact(whole, x.longValue()); }
+            if (n == 0) throw none();
+            return (fraction ? sum : (double) whole) / n;
         }
-        public static <T> List<T> defaultIfEmpty(Iterable<T> src, T fallback) {
-            List<T> l = toListRaw(src);
-            if (!l.isEmpty()) return new ArrayList<>(l);
-            List<T> out = new ArrayList<>(1);
-            out.add(fallback);
-            return out;
+        // The first of equals wins. A NaN is the smallest number, as in the default order.
+        private static <T> T best(Iterable<T> src, Comparator<T> order) {
+            Iterator<T> i = given(src).iterator();
+            if (!i.hasNext()) throw none();
+            T best = i.next();
+            while (i.hasNext()) { T x = i.next(); if (order.compare(x, best) < 0) best = x; }
+            return best;
+        }
+        public static <T> T min(Iterable<T> src) { return best(src, defaultOrder()); }
+        public static <T> T max(Iterable<T> src) { Comparator<T> order = defaultOrder(); return best(src, (a, b) -> order.compare(b, a)); }
+        public static <T, K> T minBy(Iterable<T> src, Function<T, K> key) { return best(src, by(key, false)); }
+        public static <T, K> T maxBy(Iterable<T> src, Function<T, K> key) { return best(src, by(key, true)); }
+    }
+
+    /** Array.Resize: a new array of this length, or the same one when it has it already. */
+    @SuppressWarnings("unchecked")
+    public static <A> A resized(A array, int length) {
+        if (length < 0) throw new CsArgumentOutOfRangeException("newSize", "Non-negative number required.");
+        if (array == null) return CsRuntime.<A>trap("Array.Resize of null");
+        int old = java.lang.reflect.Array.getLength(array);
+        if (old == length) return array;
+        Object made = java.lang.reflect.Array.newInstance(array.getClass().getComponentType(), length);
+        System.arraycopy(array, 0, made, 0, Math.min(old, length));
+        return (A) made;
+    }
+    /** An element of an array of T. Where C# would have the default of T, which is unknown here, there is null. */
+    public static <T> T item(T[] array, int index) {
+        T x = array[index];
+        return x != null ? x : trap("read of an element of a generic array that is null or was never stored");
+    }
+    /** An array of T of which every element was stored. */
+    public static <T> T[] whole(T[] array) {
+        for (int i = 0; i < array.length; i++) item(array, i);
+        return array;
+    }
+    private static final Map<Class<?>, Object> ZEROS = new java.util.concurrent.ConcurrentHashMap<>();
+    /** The member of an enum with the value 0. */
+    public static <E> E zero(Class<E> type) {
+        return type.cast(ZEROS.computeIfAbsent(type, t -> {
+            try { return t.getMethod("of", long.class).invoke(null, 0L); }
+            catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
+        }));
+    }
+
+    public static StringBuilder sbLength(StringBuilder s, int length) {
+        if (length < 0) throw new CsArgumentOutOfRangeException("value", "Length cannot be less than zero.");
+        s.setLength(length);
+        return s;
+    }
+    public static void sbSet(StringBuilder s, int index, char c) {
+        if (index < 0 || index >= s.length()) throw new CsArgumentOutOfRangeException("index", "Index was out of range. Must be non-negative and less than the size of the collection.");
+        s.setCharAt(index, c);
+    }
+    public static StringBuilder sbInsert(StringBuilder s, int index, Object text) {
+        if (index < 0 || index > s.length()) throw new CsArgumentOutOfRangeException("index", "Index was out of range. Must be non-negative and less than the size of the collection.");
+        return s.insert(index, text);
+    }
+    public static StringBuilder sbRemove(StringBuilder s, int start, int length) {
+        if (length < 0) throw new CsArgumentOutOfRangeException("length", "Length cannot be less than zero.");
+        if (start < 0) throw new CsArgumentOutOfRangeException("startIndex", "StartIndex cannot be less than zero.");
+        if (length > s.length() - start) throw new CsArgumentOutOfRangeException("length", "Index was out of range. Must be non-negative and less than the size of the collection.");
+        return s.delete(start, start + length);
+    }
+    public static StringBuilder sbReplace(StringBuilder s, String from, String to) {
+        String made = strReplace(s.toString(), from, to);
+        s.setLength(0);
+        return s.append(made);
+    }
+
+    public static <T> int listRemoveAll(List<T> list, Predicate<T> test) { int before = list.size(); list.removeIf(test); return before - list.size(); }
+    public static <T> int listFindIndex(List<T> list, Predicate<T> test) { for (int i = 0; i < list.size(); i++) if (test.test(list.get(i))) return i; return -1; }
+    public static <T> List<T> listGetRange(List<T> list, int index, int count) {
+        if (index < 0 || count < 0) throw new CsArgumentOutOfRangeException(index < 0 ? "index" : "count", "Non-negative number required.");
+        if (index > list.size() - count) throw new CsArgumentException("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.");
+        return new ArrayList<>(list.subList(index, index + count));
+    }
+    /** Array.Reverse, for an array of any kind. */
+    public static void arrayReverse(Object array) {
+        for (int i = 0, j = java.lang.reflect.Array.getLength(array) - 1; i < j; i++, j--) {
+            Object x = java.lang.reflect.Array.get(array, i);
+            java.lang.reflect.Array.set(array, i, java.lang.reflect.Array.get(array, j));
+            java.lang.reflect.Array.set(array, j, x);
         }
     }
 
@@ -1048,12 +1437,12 @@ public final class CsRuntime {
     }
 
     public static <K, V> V dictGet(Map<K, V> map, K key) {
-        if (!map.containsKey(key)) throw new CsKeyNotFoundException("The given key was not present in the dictionary.");
+        if (!map.containsKey(key)) throw new CsKeyNotFoundException("The given key '" + str(key) + "' was not present in the dictionary.");
         return map.get(key);
     }
 
     public static <K, V> void dictAdd(Map<K, V> map, K key, V val) {
-        if (map.containsKey(key)) throw new CsArgumentException("An item with the same key has already been added.");
+        if (map.containsKey(key)) throw new CsArgumentException("An item with the same key has already been added. Key: " + str(key));
         map.put(key, val);
     }
 

@@ -1,6 +1,7 @@
 """Live differential tests for compiler-backed `umig csharp-java` (C# CLR vs Java 17)."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -45,11 +46,14 @@ class CSharpJavaRouteTests(unittest.TestCase):
 
     def test_what_java_would_silently_change_is_refused(self):
         cases = {
-            "named argument": "class P { static int F(int a, int b) { return a - b; } static void Main() { System.Console.WriteLine(F(b: 1, a: 5)); } }",
-            "dimensions": "class P { static void Main() { var a = new int[2, 3]; System.Console.WriteLine(a.Length); } }",
+            "named argument": "class P { static int n; static int N() { return n++; } static int F(int a, int b) { return a - b; } static void Main() { System.Console.WriteLine(F(b: N(), a: N())); } }",
             "StringComparison": "using System; class P { static void Main() { Console.WriteLine(\"a\".Equals(\"A\", StringComparison.CurrentCultureIgnoreCase)); } }",
-            "case label": "class P { static void Main() { object o = 1; switch (o) { case int n: System.Console.WriteLine(n); break; } } }",
-            "checked expression": "class P { static void Main() { int a = int.MaxValue; System.Console.WriteLine(checked(a + 1)); } }",
+            "GotoCaseStatement": "class P { static void Main() { int o = 1; switch (o) { case 1: goto case 2; case 2: break; } } }",
+            "EventFieldDeclaration": "class P { event System.EventHandler E; static void Main() { } }",
+            "arithmetic with an enum": "class P { [System.Flags] enum F { A = 1, B = 2 } static void Main() { System.Console.WriteLine(F.A | F.B); } }",
+            "test for the type byte": "class P { static void Main() { object o = 1; System.Console.WriteLine(o is byte); } }",
+            "YieldReturnStatement": "class P { static System.Collections.Generic.IEnumerable<int> F() { yield return 1; } static void Main() { } }",
+            "combination of delegates": "class P { static void Main() { System.Action a = () => { }; a -= () => { }; a(); } }",
         }
         for message, code in cases.items():
             with self.subTest(message), TemporaryDirectory() as tmp:
@@ -57,6 +61,21 @@ class CSharpJavaRouteTests(unittest.TestCase):
                 source.write_text(code, encoding="utf-8")
                 with self.assertRaisesRegex(RouteError, message):
                     migrate([source], Path(tmp) / "out")
+
+    def test_programs_of_modern_csharp_match(self):
+        """Each program is run as C# and as Java; their output, exit and uncaught exception must agree."""
+        programs = sorted((Path(__file__).parent / "data" / "csharp_java").glob("*.cs"))
+        self.assertGreater(len(programs), 20)
+
+        def differs(program):
+            with TemporaryDirectory() as tmp:
+                try:
+                    migrate([program], Path(tmp) / "out", compare_runs=[{}], trusted=True)
+                except RouteError as error:
+                    return f"{program.name}: {error}"[:2000]
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            self.assertEqual([], [problem for problem in pool.map(differs, programs) if problem])
 
     def test_types_of_nested_namespaces_are_migrated(self):
         self._diff({"Program.cs": """
@@ -67,7 +86,7 @@ class CSharpJavaRouteTests(unittest.TestCase):
             }
         """})
 
-    def test_partial_types_and_top_level_statements_are_refused(self):
+    def test_partial_types_are_refused(self):
         cases = {
             "partial type P": "partial class P { static void Main() { A(); } }\npartial class P { static void A() { System.Console.WriteLine(1); } }\n",
             "same Java file": "class A {}\nclass A<T> {}\nclass P { static void Main() { System.Console.WriteLine(1); } }\n",

@@ -1,0 +1,1 @@
+using System; class Box { int[] d = new int[4]; public int this[int i] { get { return d[i] * 2; } set { d[i] = value + 1; } } } class Index { static void Main() { var b = new Box(); b[2] = 5; Console.WriteLine(b[2]); b[1] += 3; Console.WriteLine(b[1]); } }

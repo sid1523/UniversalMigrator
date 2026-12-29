@@ -1,0 +1,12 @@
+using System; using System.Collections.Generic;
+abstract class Expr { public abstract double Eval(Dictionary<string, double> env); }
+class Num : Expr { readonly double v; public Num(double v) => this.v = v; public override double Eval(Dictionary<string, double> env) => v; public override string ToString() => v.ToString(); }
+class Var : Expr { readonly string n; public Var(string n) { this.n = n; } public override double Eval(Dictionary<string, double> env) => env.ContainsKey(n) ? env[n] : throw new InvalidOperationException($"unbound {n}"); public override string ToString() => n; }
+class Bin : Expr { readonly char op; readonly Expr l, r; public Bin(char op, Expr l, Expr r) { this.op = op; this.l = l; this.r = r; }
+ public override double Eval(Dictionary<string, double> env) { double a = l.Eval(env), b = r.Eval(env); switch (op) { case '+': return a + b; case '-': return a - b; case '*': return a * b; case '/': return a / b; default: throw new NotSupportedException("op " + op); } }
+ public override string ToString() => $"({l} {op} {r})"; }
+class Parser { readonly string s; int p; public Parser(string s) { this.s = s; } char Peek => p < s.Length ? s[p] : '\0'; void Skip() { while (Peek == ' ') p++; }
+ public Expr Parse() { var e = Term(); Skip(); while (Peek == '+' || Peek == '-') { var o = s[p++]; e = new Bin(o, e, Term()); Skip(); } return e; }
+ Expr Term() { var e = Atom(); Skip(); while (Peek == '*' || Peek == '/') { var o = s[p++]; e = new Bin(o, e, Atom()); Skip(); } return e; }
+ Expr Atom() { Skip(); if (Peek == '(') { p++; var e = Parse(); if (Peek != ')') throw new FormatException("expected ) at " + p); p++; return e; } int st = p; if (char.IsDigit(Peek)) { while (char.IsDigit(Peek) || Peek == '.') p++; return new Num(double.Parse(s.Substring(st, p - st))); } if (char.IsLetter(Peek)) { while (char.IsLetterOrDigit(Peek)) p++; return new Var(s.Substring(st, p - st)); } throw new FormatException($"unexpected '{Peek}' at {p}"); } }
+class ExprMain { static void Main() { var env = new Dictionary<string, double> { { "x", 4 }, { "y", 0.5 } }; foreach (var t in new[] { "1 + 2 * 3", "(x - 1) / y", "x / 0", "2 * (3", "z + 1", "1 + $" }) { try { var e = new Parser(t).Parse(); Console.WriteLine($"{e} = {e.Eval(env)}"); } catch (FormatException ex) { Console.WriteLine("syntax: " + ex.Message); } catch (Exception ex) { Console.WriteLine(ex.GetType().Name + ": " + ex.Message); } } } }

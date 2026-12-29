@@ -1,0 +1,1 @@
+using System; class P { public event Action<int> Hit; public void Go() { Hit?.Invoke(3); } } class Ev { static void Main() { var p = new P(); int s = 0; p.Hit += x => { Console.WriteLine("h" + x); }; p.Hit += x => Console.WriteLine("g" + x); p.Go(); Console.WriteLine(s); } }

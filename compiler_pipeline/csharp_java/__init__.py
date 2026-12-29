@@ -183,6 +183,9 @@ def _compile_java_outputs(
 # On Windows a redirected .NET console writes in the console's code page, which loses every character outside it.
 _UTF8_CONSOLE = """[System.Runtime.CompilerServices.ModuleInitializer]
     internal static void Start() {
+        // The generated Java writes numbers for the invariant culture, whatever the machine is set to.
+        System.Globalization.CultureInfo.DefaultThreadCurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+        System.Threading.Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
         var utf8 = new System.Text.UTF8Encoding(false);
         System.Console.SetOut(new System.IO.StreamWriter(System.Console.OpenStandardOutput(), utf8) { AutoFlush = true });
         System.Console.SetError(new System.IO.StreamWriter(System.Console.OpenStandardError(), utf8) { AutoFlush = true });

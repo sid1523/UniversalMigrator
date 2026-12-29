@@ -1,0 +1,1 @@
+using System; using System.Collections.Generic; class Clos { static void Main() { int n = 0; Action inc = () => { n++; }; inc(); inc(); Console.WriteLine(n); var fs = new List<Func<int>>(); for (int i = 0; i < 3; i++) { int j = i; fs.Add(() => j * 10); } foreach (var f in fs) Console.WriteLine(f()); } }

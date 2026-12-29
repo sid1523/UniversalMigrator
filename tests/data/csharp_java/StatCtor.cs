@@ -1,0 +1,1 @@
+using System; class A { public static int N; static A() { N = 7; Console.WriteLine("cctor"); } public int M = 1; } class StatCtor { static void Main() { Console.WriteLine(A.N); Console.WriteLine(new A().M); } }

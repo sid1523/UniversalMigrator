@@ -1,0 +1,1 @@
+using System; class B { public virtual string N() { return "B"; } public string H() { return "BH"; } } class D : B { public override string N() { return "D" + base.N(); } public new string H() { return "DH"; } } class Virt { static void Main() { B b = new D(); Console.WriteLine(b.N()); Console.WriteLine(b.H()); Console.WriteLine(((D)b).H()); } }
