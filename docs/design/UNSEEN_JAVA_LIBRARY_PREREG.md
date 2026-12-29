@@ -1,7 +1,7 @@
 # Pre-Registration: Unseen Java Library Challenge (`apache/commons-csv`) — Ticket 3.3
 
-> **Status:** Pre-registered (**NOT YET FETCHED, INSPECTED, OR RUN**)
-> **Base commit:** `fe1ebb2` (2026-12-29) · **Roadmap ticket:** Phase 3 **3.3** ([two_month_roadmap.md](file:///c:/Siddarth/Universal%20Migrator/two_month_roadmap.md))
+> **Status:** Cold run done on 29 December 2026, without a score ([section 6](#6-cold-run))
+> **Base commit:** `fe1ebb2` (2026-12-29) · **Roadmap ticket:** Phase 3 **3.3** ([ROADMAP.md](../ROADMAP.md))
 > **Pre-registration integrity rule:** Target selection, pinning procedure, cold-scoring protocol, and reporting schema are locked **before** fetching `apache/commons-csv` or testing whether it compiles or passes under `umig java-csharp`.
 
 ---
@@ -21,15 +21,15 @@
 ### Verification of Non-Overlap
 
 Checked prior to pre-registration (read-only):
-- [four-medium.json](file:///c:/Siddarth/Universal%20Migrator/benchmarks/real_codebases/four-medium.json) Java entries (10 repos): `apache/commons-codec`, `apache/commons-lang`, `FasterXML/jackson-core`, `google/gson`, `google/guava`, `JCTools/JCTools`, `jhy/jsoup`, `JOML-CI/JOML`, `junit-team/junit4`, `RoaringBitmap/RoaringBitmap`. **`apache/commons-csv` is absent.**
+- [four-medium.json](../../benchmarks/real_codebases/four-medium.json) Java entries (10 repos): `apache/commons-codec`, `apache/commons-lang`, `FasterXML/jackson-core`, `google/gson`, `google/guava`, `JCTools/JCTools`, `jhy/jsoup`, `JOML-CI/JOML`, `junit-team/junit4`, `RoaringBitmap/RoaringBitmap`. **`apache/commons-csv` is absent.**
 - `build/upstream/` Java entries (1 repo): `apache__commons-codec`. **`apache/commons-csv` is absent.**
-- Measured test suites in [JAVA_CSHARP.md](file:///c:/Siddarth/Universal%20Migrator/docs/JAVA_CSHARP.md) (4 suites): Apache Commons Codec 1.17.1, Apache Commons Lang 3.17.0, Apache Commons Text 1.12.0, Apache Commons CLI 1.9.0. **`apache/commons-csv` is absent.**
+- Measured test suites in [JAVA_CSHARP.md](../../docs/JAVA_CSHARP.md) (4 suites): Apache Commons Codec 1.17.1, Apache Commons Lang 3.17.0, Apache Commons Text 1.12.0, Apache Commons CLI 1.9.0. **`apache/commons-csv` is absent.**
 
 ---
 
 ## 2. Selection Rationale
 
-`apache/commons-csv` is a small, self-contained, zero-network core parsing/formatting library with a JUnit 5 suite. Compared to the four Commons libraries already evaluated in [JAVA_CSHARP.md](file:///c:/Siddarth/Universal%20Migrator/docs/JAVA_CSHARP.md):
+`apache/commons-csv` is a small, self-contained, zero-network core parsing/formatting library with a JUnit 5 suite. Compared to the four Commons libraries already evaluated in [JAVA_CSHARP.md](../../docs/JAVA_CSHARP.md):
 
 | Already-Evaluated Library | Primary JDK Surface Exercised |
 |---|---|
@@ -65,7 +65,7 @@ Checked prior to pre-registration (read-only):
 - Run with **zero** `--accept` and **zero** `--keep` flags on the initial cold pass so true out-of-the-box behavior is captured. If upstream `src/test/java` requires compile-only test JARs (e.g., `commons-io`, Mockito, or Hamcrest declared in `pom.xml`), record them verbatim and report whether each failure is a missing test-scope dependency (`harness_error`) vs an engine gap.
 
 ### Step 3 — Exact Cold Command
-Using the CLI interface defined in [cli.py](file:///c:/Siddarth/Universal%20Migrator/compiler_pipeline/java_csharp/cli.py):
+Using the CLI interface defined in [cli.py](../../compiler_pipeline/java_csharp/cli.py):
 
 ```sh
 umig java-csharp \
@@ -138,3 +138,19 @@ For every fix landed after the cold baseline, record:
 3. **Never alter the cold baseline.** Cold numbers remain permanently recorded verbatim alongside post-fix numbers.
 4. **No silent mismatches.** Any test where C# silently returns a wrong result (instead of refusing at compile time or trapping with exit code `70`) triggers the roadmap P0 stop rule: freeze feature work on `java-csharp` until fixed with a permanent regression test.
 5. **External approval gate.** No network fetch of `https://github.com/apache/commons-csv`, no Maven download, and no JVM/CLR build runs until explicitly approved by the project owner.
+
+---
+
+## 6. Cold run
+
+29 December 2026, engine commit `6837c5d`, JDK 17.0.16, `csc` with .NET Framework 4.8 (`--tfm auto`), Windows 11. The archive had the SHA-256 recorded in section 1. The command was the one of section 3, unchanged.
+
+| Metric | Cold result |
+|---|---|
+| Result | Stopped before translation: `javac` reports 293 errors in the Java sources |
+| Tests discovered, identical, differing, traps | Not measured |
+| Category | `harness_error` for the whole run |
+
+The sources need libraries that Maven would download: `commons-io` and the SpotBugs annotations for the library itself, and JMH, Mockito, H2, `commons-lang3`, `commons-codec`, OpenCSV and SuperCSV for its tests. JUnit's `@TempDir` is missing from the stand-in for JUnit, which is a gap of the engine.
+
+This says nothing about how well the engine translates commons-csv. The next run needs those jars (`--classpath`, `--library`) and is no longer the cold run; report it beside this one.

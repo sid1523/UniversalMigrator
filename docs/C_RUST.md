@@ -44,8 +44,8 @@ Requirements:
 - **What it adds:** pointers of any depth, unions, anonymous members, bit fields, pointer casts, custom allocators and pools, variadic functions, library functions as values, any `goto` and `switch` (Duff's device too), `long`, and files: `fopen`, `fclose`, `fgets`, `fgetc`, `ungetc`, `fread`, `fwrite`, `fseek`, `ftell`, `fprintf`, `fscanf`, `sscanf`, `feof`, `ferror`, `remove`, `stdin`.
 - **What stops the program (exit 101):** a null pointer, an address outside the memory, freeing what is not a live block, a function pointer of another type, signed overflow, division by zero, a stack of more than 16 MiB.
 - **What it does not notice:** an access past the end of one object that lands in another one, and use after free. They read and write the wrong bytes, as in C, but never outside the array. `typed` does notice them.
-- **Layout** is that of gcc for the system the translator runs on, so `long` has 4 bytes on Windows and 8 elsewhere (`long_bytes` in `report.json`). Packed and aligned structs, and bit fields that compilers place differently, are refused.
-- **Not supported:** `long double`, atomics, threads, sockets, SIMD, `setjmp`, signals, locales other than C, `--c-abi`, and the Clang frontend.
+- **Layout** is that of gcc for the system the translator runs on, so `long` has 4 bytes on Windows and 8 elsewhere (`long_bytes` in `report.json`). `--long-bytes 4` or `8` chooses it instead. Packed and aligned structs, and bit fields that compilers place differently, are refused.
+- **Not supported:** `long double`, atomics, threads, sockets, SIMD, `setjmp`, signals, locales other than C, and the Clang frontend.
 - Math functions come from Rust's library; the last digit can differ from the C library (`pow(10, -23)` in mingw).
 
 ## Supported C Subset (`--memory typed`)

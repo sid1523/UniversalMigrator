@@ -100,7 +100,7 @@ Each frontend lowers a subset of source constructs. Results can differ for dynam
 - Division by zero stops C and C++ output for Java, C# and Rust source. `Math.Abs(int.MinValue)` stops as in C#.
 - `float` of 32 bits (`float` in C, C++, Java and C#, `f32` in Rust) is refused. It used to be computed with 64 bits.
 - Letters and digits other than ASCII stop C and C++ output when the program asks what kind they are or changes their case, and so do Java's and C#'s `char` tests in every other target.
-- [`test_uir_probes.py`](../test_uir_probes.py) runs 56 small programs that once came out wrong.
+- [`test_uir_probes.py`](../tests/test_uir_probes.py) runs 56 small programs that once came out wrong.
 - JavaScript and TypeScript preserve block-local names across branches and repeated loops. Use `let` for an incrementing loop counter and `let` or `const` in a `for...of` loop. The frontend rejects function-scoped `var` loop declarations.
 
 ### JavaScript and TypeScript

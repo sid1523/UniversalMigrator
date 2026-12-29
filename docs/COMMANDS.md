@@ -1,48 +1,73 @@
-# Command Examples (Draft)
+# Command Examples
 
-Every command below was executed verbatim from `<repo>` with Python `3.13.14` (`PYTHONDONTWRITEBYTECODE=1`, `TMP`/`TEMP` inside `.tmp`, `UMIG_CACHE` inside `.umig_cache`). No extra flags or unexecuted commands are shown.
+Run these from the repository root after `pip install -e .`, which puts `umig` on `PATH`. Without the install, `python migrator.py` does the same.
 
 ## Discover Subcommands and Schemas
 
 ```powershell
-<home>\AppData\Local\Programs\Python\Python313\python.exe migrator.py --help
+umig --help
 ```
 
-Exit code `0`. Prints the default strict/legacy positional flags (`source output`) plus the 30 subcommands at the bottom:
+Exit code `0`. Prints the default strict/legacy positional flags (`source output`) plus the 48 subcommands at the bottom:
 
 ```text
 Subcommands (run "umig <command> --help"):
-  analyze, assess, collect, corpus, cycle, doctor, explain, framework, fuzz, java-csharp, llvm-compare, managed, memory-compat, mixed, native, prove, pyo3, render-report, repository, schema, sign-cert, strangle, strangle-plan, synthesize-rules, thinlto, universal, verify-cert, verify-ir, verify-proof, wasm-compare
+  analyze, assess, c-cpp, c-python, c-rust, chained, collect, corpus, cpp-csharp, csharp-java, cycle, doctor, explain, framework, fuzz, java-csharp, java-python, llvm-compare, managed, memory-compat, migrate, mixed, native, polish, prove, py-migrate, pyo3, python-java, render-report, repository, route-oracle, rust-c, rust-cpp, rust-java, schema, sign-cert, strangle, strangle-plan, strangle-run, synthesize-rules, thinlto, ts-python, universal, verify-cert, verify-functions, verify-ir, verify-proof, wasm-compare
 ```
 
 List JSON report/IR schemas:
 
 ```powershell
-<home>\AppData\Local\Programs\Python\Python313\python.exe migrator.py schema --list
+umig schema --list
 ```
 
 Observed output (exit code `0`):
 
 ```text
 assess-report-v1
+c-cpp-v1
+c-python-v1
+c-rust-static-analysis-v1
+c-rust-v1
+chained-plan-v1
+cpp-csharp-v1
+csharp-java-v1
 doctor-report-v1
+java-csharp-v1
+java-python-v1
+migrate-plan-v1
 migration-certificate-v1
+polish-layer3-report-v1
+polish-manifest-v1
+polish-replay-report-v1
+polish-report-v1
+py-target-v1
+python-java-v1
 repository-suite-discovery-v1
 repository-suite-report-v1
+route-oracle-v1
+rust-c-v1
+rust-cpp-v1
+rust-java-v1
 scalar-mir-v1
 scalar-mir-v2
+strangle-execution-v1
 strangle-plan-v1
+ts-python-v1
 uir-repo-report-v1
 uir-report-v1
+uir-verification-v1
 umig-ir-verification-v1
 umig-lir-v1
 umig-memory-equivalence-v1
+umig-oracle-nightly-v1
+umig-verify-functions-v1
 ```
 
 ## Explain a Diagnostic Code
 
 ```powershell
-<home>\AppData\Local\Programs\Python\Python313\python.exe migrator.py explain SEMANTIC_PATH_UNAVAILABLE
+umig explain SEMANTIC_PATH_UNAVAILABLE
 ```
 
 Observed output (exit code `0`):
@@ -59,7 +84,7 @@ Example:     umig input.py out.rs --from python --to rust --legacy-portable
 ## Assess a Project and Build a Strangler Plan
 
 ```powershell
-<home>\AppData\Local\Programs\Python\Python313\python.exe migrator.py assess examples/uir_project --to rust
+umig assess examples/uir_project --to rust
 ```
 
 Observed output (exit code `0`):
@@ -81,7 +106,7 @@ Recommendations:
 Generate a strangler plan:
 
 ```powershell
-<home>\AppData\Local\Programs\Python\Python313\python.exe migrator.py strangle-plan examples/uir_project --to rust
+umig strangle-plan examples/uir_project --to rust
 ```
 
 Observed output (exit code `0`):
@@ -100,8 +125,8 @@ Steps: 1
 ### Python → Python (with `--check` and `--report`)
 
 ```powershell
-<home>\AppData\Local\Programs\Python\Python313\python.exe migrator.py universal examples/uir_project --entry app.py --to python -o .tmp/docs_demo/invoice.py --check --report .tmp/docs_demo/invoice_py.json
-<home>\AppData\Local\Programs\Python\Python313\python.exe .tmp/docs_demo/invoice.py
+umig universal examples/uir_project --entry app.py --to python -o .tmp/docs_demo/invoice.py --check --report .tmp/docs_demo/invoice_py.json
+python .tmp/docs_demo/invoice.py
 ```
 
 Exit codes: `0` and `0`. Running `invoice.py` printed:
@@ -114,7 +139,7 @@ Exit codes: `0` and `0`. Running `invoice.py` printed:
 ### Python → Rust (compile and execute)
 
 ```powershell
-<home>\AppData\Local\Programs\Python\Python313\python.exe migrator.py universal examples/uir_project --entry app.py --to rust -o .tmp/docs_demo/invoice.rs --check --report .tmp/docs_demo/invoice_rs.json
+umig universal examples/uir_project --entry app.py --to rust -o .tmp/docs_demo/invoice.rs --check --report .tmp/docs_demo/invoice_rs.json
 <home>\.cargo\bin\rustc.exe --edition=2021 .tmp/docs_demo/invoice.rs -o .tmp/docs_demo/invoice.exe
 <repo>\.tmp\docs_demo\invoice.exe
 ```
@@ -137,7 +162,7 @@ Key fields observed in `.tmp/docs_demo/invoice_rs.json`:
 ### Export a Single Library Function
 
 ```powershell
-<home>\AppData\Local\Programs\Python\Python313\python.exe migrator.py universal examples/uir_project/pricing.py --library --export total --to rust -o .tmp/docs_demo/pricing.rs --check
+umig universal examples/uir_project/pricing.py --library --export total --to rust -o .tmp/docs_demo/pricing.rs --check
 ```
 
 Exit code: `0`.
@@ -145,7 +170,7 @@ Exit code: `0`.
 ## Inspect Java → C# Options
 
 ```powershell
-<home>\AppData\Local\Programs\Python\Python313\python.exe migrator.py java-csharp --help
+umig java-csharp --help
 ```
 
 Exit code `0`. Documents `--out`, `--main`, `--library`, `--classpath`, `--accept CLASS#MEMBER`, `--keep CLASS#MEMBER`, `--encoding`, `--no-build`, `--idiomatic`, `--compare ARGS`, `--stdin`, `--resources DIR`, `--tests DIR`, `--java-option OPTION`, and `--random FIRST:LAST`.

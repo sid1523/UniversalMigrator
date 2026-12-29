@@ -553,7 +553,7 @@ def _aggregate(results: list[dict[str, Any]]) -> dict[str, int]:
 
 def _format_markdown(payload: dict[str, Any], comparison: dict[str, Any] | None = None) -> str:
     lines = [
-        "# Readability Baseline (Phase 2 — Ticket 2.1)",
+        "# Readability of the generated code",
         "",
         "Generated deterministically by `ci/readability_score.py` across 10 fixed benchmark programs.",
         "",
@@ -630,10 +630,10 @@ def _compare_to_baseline(current: dict[str, Any], baseline: dict[str, Any]) -> d
     }
 
 
-def run_benchmarks(routes: set[str] | None = None) -> dict[str, Any]:
+def run_benchmarks(routes: set[str] | None = None, keep: Path | None = None) -> dict[str, Any]:
     selected = [b for b in BENCHMARKS if routes is None or b.route in routes]
     rows: list[dict[str, Any]] = []
-    tmp_root = Path(tempfile.mkdtemp(prefix="umig-readability-"))
+    tmp_root = keep or Path(tempfile.mkdtemp(prefix="umig-readability-"))
     try:
         for spec in selected:
             out_dir = tmp_root / spec.id.replace("/", "__")
@@ -658,7 +658,8 @@ def run_benchmarks(routes: set[str] | None = None) -> dict[str, Any]:
                     "error": f"{type(exc).__name__}: {exc}"[:400],
                 })
     finally:
-        shutil.rmtree(tmp_root, ignore_errors=True)
+        if keep is None:
+            shutil.rmtree(tmp_root, ignore_errors=True)
     ok_count = sum(1 for r in rows if r["status"] == "ok")
     return {
         "schema": "readability-baseline-v1",
@@ -674,12 +675,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--routes", default="all", help="Comma-separated route names or 'all'.")
     parser.add_argument("--json-out", type=Path, default=None, help="Path to write JSON metrics.")
+    parser.add_argument("--keep", type=Path, default=None, metavar="DIR", help="Leave the generated programs in this new directory.")
     parser.add_argument("--md-out", type=Path, default=None, help="Path to write Markdown summary.")
     parser.add_argument("--compare-baseline", type=Path, default=None, help="Baseline JSON to compute deltas against.")
     args = parser.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")   # the tables use Δ, which a Windows code page lacks
 
     routes = None if args.routes.strip().lower() == "all" else {r.strip() for r in args.routes.split(",") if r.strip()}
-    payload = run_benchmarks(routes=routes)
+    if args.keep is not None:
+        args.keep.mkdir(parents=True)
+    payload = run_benchmarks(routes=routes, keep=args.keep)
     comparison = None
     if args.compare_baseline is not None:
         baseline = json.loads(args.compare_baseline.read_text(encoding="utf-8"))
