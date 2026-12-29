@@ -85,8 +85,8 @@ def main(argv=None):
     parser.add_argument("--c-abi", action="store_true", help="also emit an opt-in C-ABI bridge crate (ffi/) and header (include/migrated.h)")
     parser.add_argument("--frontend", choices=("auto", "clang", "pycparser"), default="auto", help="C frontend parser (default: auto)")
     parser.add_argument("--compile-commands", type=Path, help="optional compile_commands.json for include/define flags")
-    parser.add_argument("--memory", choices=("typed", "flat"), default="typed",
-                        help="typed: slices, structs and owned blocks; flat: one checked byte array, for unions, untyped memory and files")
+    parser.add_argument("--memory", choices=("typed", "flat", "hybrid"), default="typed",
+                        help="typed: slices, structs and owned blocks; flat: one checked byte array; hybrid: per-function partition via analysis_bridge")
     parser.add_argument("--long-bytes", type=int, choices=(4, 8),
                         help="with --memory flat: size of a C long, so that every host writes the same crate (default: as on this host)")
     parser.add_argument("--verify-abi-layout", action="store_true",

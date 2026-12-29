@@ -754,6 +754,9 @@ def analyze_c_sources(
     union_names: set[str] = set()
     func_defs: list[tuple[Path, c.FuncDef]] = []
 
+    def _contains_union(node: c.Node) -> bool:
+        return any(isinstance(sub, c.Union) for sub in walk(node))
+
     for path, unit in units:
         for entry in unit.ext:
             if isinstance(entry, c.Typedef):
@@ -761,17 +764,21 @@ def analyze_c_sources(
                     continue
                 base, depth, is_union = _decl_info(entry.type, typedefs)
                 typedefs[entry.name] = (base, depth)
-                if is_union:
+                if is_union or base in union_names or _contains_union(entry.type):
                     union_names.add(entry.name)
+                    if base.startswith(("struct:", "union:")):
+                        union_names.add(base)
             elif isinstance(entry, c.FuncDef):
                 func_defs.append((path, entry))
             elif isinstance(entry, c.Decl):
                 if entry.name is None and isinstance(entry.type, c.Union) and entry.type.name:
                     union_names.add(f"union:{entry.type.name}")
+                elif entry.name is None and isinstance(entry.type, c.Struct) and entry.type.name and _contains_union(entry.type):
+                    union_names.add(f"struct:{entry.type.name}")
                 elif entry.name and not isinstance(entry.type, c.FuncDecl):
                     base, depth, is_union = _decl_info(entry.type, typedefs)
                     globals_info[entry.name] = (base, depth)
-                    if is_union:
+                    if is_union or base in union_names:
                         union_names.add(base)
 
     defined_funcs = {defn.decl.name for _, defn in func_defs}

@@ -350,9 +350,20 @@ class Flat:
                 if isinstance(d, c.Pragma):
                     reject(d, "a pragma inside a struct is not supported")
                 continue
-            if getattr(d, "align", None):
-                reject(d, "_Alignas is not supported")
             ty = self.record(d.type, unit, scope) if isinstance(d.type, (c.Struct, c.Union)) else self.type(d.type, unit, scope)
+            field_align = ty.align
+            if getattr(d, "align", None):
+                for al in d.align:
+                    spec = getattr(al, "alignment", al)
+                    if isinstance(spec, c.Typename):
+                        req = self.type(spec.type, unit, scope).align
+                    else:
+                        req = self.constant(spec, unit, scope)[0]
+                    if req == 0:
+                        continue
+                    if req < 0 or (req & (req - 1)) != 0:
+                        reject(d, f"invalid _Alignas alignment {req}")
+                    field_align = max(field_align, req)
             if d.bitsize is not None:
                 width = self.constant(d.bitsize, unit, scope)[0]
                 if not isinstance(ty, Num) or ty.real or ty.boolean or not 0 < width <= ty.bits or found.union:
@@ -375,12 +386,12 @@ class Flat:
             unit_at = None
             if isinstance(ty, (Void, Fn)) or isinstance(ty, Rec) and not ty.complete:
                 reject(d, "field of an incomplete type")
-            at = 0 if found.union else -(-size // ty.align) * ty.align
+            at = 0 if found.union else -(-size // field_align) * field_align
             inner = {d.name: (at, ty)} if d.name else {n: (at + o, t) for n, (o, t) in ty.fields.items()} if isinstance(ty, Rec) else {}
             if inner:
                 fields.update(inner)
                 found.members.append((at, ty, set(inner)))
-            found.align = max(found.align, ty.align)
+            found.align = max(found.align, field_align)
             size = max(size, at + ty.size)
         found.fields, found.size, found.complete = fields, -(-size // found.align) * found.align, True
         return found
@@ -1623,7 +1634,10 @@ def _attributes(source, path):
     return "".join(out) + source[at:]
 
 
-def _parse(path, read, include_dirs, flags, long_size):
+def _parse(path, read, include_dirs, flags, long_size, *, frontend="pycparser"):
+    if frontend == "clang":
+        from .clang_frontend import parse_c_with_clang
+        return parse_c_with_clang(path, include_dirs=include_dirs, extra_flags=flags)
     from .project import Preprocessor
 
     defines = dict(f[2:].partition("=")[::2] if "=" in f else (f[2:], "1") for f in flags if f.startswith("-D"))
@@ -1863,7 +1877,7 @@ def _registered(flat, start=0):
     return "".join(f"    m.register(Box::new({rust} as {sig}));\n" for _, rust, sig in items)
 
 
-def translate_flat(files, drivers, read, hashes, cc_flags, *, c_abi=False, long_bytes=None):
+def translate_flat(files, drivers, read, hashes, cc_flags, *, c_abi=False, long_bytes=None, frontend="pycparser"):
     long_size = HOST_LONG if long_bytes is None else long_bytes
     if long_size not in (4, 8):
         raise ValueError("a C long has 4 or 8 bytes")
@@ -1871,7 +1885,7 @@ def translate_flat(files, drivers, read, hashes, cc_flags, *, c_abi=False, long_
     flat = Flat(long_size)
 
     def load(paths):
-        return [(Unit(p), _parse(p, read, roots, cc_flags.get(p.resolve(), ()), long_size)) for p in paths]
+        return [(Unit(p), _parse(p, read, roots, cc_flags.get(p.resolve(), ()), long_size, frontend=frontend)) for p in paths]
 
     trees = load(files)
     captured = [] if c_abi else None
@@ -1938,6 +1952,6 @@ def translate_flat(files, drivers, read, hashes, cc_flags, *, c_abi=False, long_
     report = {
         "schema": "c-rust-v1", "kind": "binary" if main else "library", "memory": "flat", "long_bytes": long_size,
         "inputs": [{"file": path.name, "sha256": digest} for path, digest in hashes.items()],
-        "functions": functions, "tables": [], "globals": [], "structs": exported_structs, "enums": [], "c_abi": bool(c_abi), "frontend": "pycparser", "proof": False,
+        "functions": functions, "tables": [], "globals": [], "structs": exported_structs, "enums": [], "c_abi": bool(c_abi), "frontend": frontend, "proof": False,
     }
     return result, report

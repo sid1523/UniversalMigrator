@@ -585,8 +585,8 @@ def table(decl, program):
 
 
 def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands=None, memory="typed", long_bytes=None):
-    if long_bytes is not None and memory != "flat":
-        raise ValueError("--long-bytes needs --memory flat")
+    if long_bytes is not None and memory not in ("flat", "hybrid"):
+        raise ValueError("--long-bytes needs --memory flat or hybrid")
     files = sources(paths)
     drivers = sources(tests) if tests else []
     if set(drivers).intersection(files):
@@ -616,12 +616,29 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
         return data.decode("utf-8-sig")
 
     if memory == "flat":
-        if frontend == "clang":
-            raise ValueError("flat memory reads C with pycparser, not with clang")
         from .flat import translate_flat
-        return (*translate_flat(files, drivers, read, hashes, cc_flags, c_abi=c_abi, long_bytes=long_bytes), files, drivers)
+        return (*translate_flat(files, drivers, read, hashes, cc_flags, c_abi=c_abi, long_bytes=long_bytes, frontend=active_frontend), files, drivers)
+    if memory == "hybrid":
+        from .hybrid import translate_hybrid
+        return (
+            *translate_hybrid(
+                files,
+                drivers,
+                read,
+                hashes,
+                cc_flags,
+                c_abi=c_abi,
+                long_bytes=long_bytes,
+                frontend=active_frontend,
+                translate_typed_fn=lambda: translate(
+                    paths, tests, c_abi=c_abi, frontend=active_frontend, compile_commands=compile_commands, memory="typed"
+                )[:2],
+            ),
+            files,
+            drivers,
+        )
     if memory != "typed":
-        raise ValueError(f"unsupported memory {memory!r}; expected typed or flat")
+        raise ValueError(f"unsupported memory {memory!r}; expected typed, flat, or hybrid")
 
     declarations, definitions = {}, {}
     typedefs, structs, enums, enum_names, consts = {}, Structs(), {}, set(), {}
