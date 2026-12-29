@@ -437,7 +437,7 @@ public class ObjectStreamClass : JavaObject, Serializable {
     public override string ToString() => name + ": static final long serialVersionUID = " + suid + "L;";
 }
 
-//@native java.io.ObjectOutputStream uses java.io.OutputStream#<init>()
+//@native java.io.ObjectOutputStream uses java.lang.Enum#name() java.io.OutputStream#<init>()
 public partial class ObjectOutputStream : OutputStream {
     public override void write(int val) {
 /*if umig.Serialization*/        PutByte((byte)val); return;
