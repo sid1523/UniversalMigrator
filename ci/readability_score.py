@@ -455,7 +455,7 @@ def _is_runtime_file(rel: str, route: str) -> bool:
         return (
             "jdk" in parts
             or "runtime" in parts
-            or name in {"Runtime.cs", "JavaRt.cs", "Jrt.cs", "CsRuntime.cs", "JavaRuntime.cs"}
+            or name in {"Runtime.cs", "JavaRt.cs", "JRT.cs", "CsRuntime.cs", "JavaRuntime.cs"}
             or name.endswith("Runtime.cs")
         )
     if route == "java-python":
@@ -465,7 +465,7 @@ def _is_runtime_file(rel: str, route: str) -> bool:
     if route == "c-rust":
         return name in {"c_rt.rs", "c_mem.rs"} or "runtime" in parts
     if route == "rust-c":
-        return name.startswith("umig_rt") or "runtime" in parts
+        return name.startswith(("umig_rt", "umig_rust_rt")) or "runtime" in parts
     if route == "csharp-java":
         return name == "CsRuntime.java" or "runtime" in parts
     return False
@@ -520,7 +520,7 @@ def _run_route(spec: BenchmarkSpec, out_dir: Path) -> None:
         raise FileNotFoundError(f"benchmark source not found: {spec.source}")
     if spec.route == "java-csharp":
         from compiler_pipeline.java_csharp import migrate
-        migrate([src_path], out_dir, use_daemon=False)
+        migrate([src_path], out_dir, use_daemon=False, idiomatic=True)
     elif spec.route == "java-python":
         from compiler_pipeline.java_python import migrate
         migrate([src_path], out_dir, compare_runs=(), use_daemon=False)

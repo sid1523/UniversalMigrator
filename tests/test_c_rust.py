@@ -419,6 +419,7 @@ int main(void) {
 
 
 @LIVE
+@pytest.mark.upstream_checkout
 @pytest.mark.skipif(not (ROOT / "benchmark-cache/smaz/smaz.c").is_file(), reason="pinned smaz not cached")
 def test_pinned_smaz_93_vectors(tmp_path):
     from benchmarks.real_codebases.smaz_rust import replay

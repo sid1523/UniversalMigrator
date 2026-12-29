@@ -281,6 +281,7 @@ def test_typed_mode_c_abi_and_verify_abi_layout_intact(tmp_path):
 
 
 @LIVE
+@pytest.mark.upstream_checkout
 @pytest.mark.skipif(not (INIH_DIR / "ini.c").is_file(), reason="upstream inih not cached")
 def test_upstream_inih_drivers_and_ed25519_cert(tmp_path):
     """Unmodified upstream benhoyt/inih r58 matches gcc and upstream baselines with Ed25519 cert."""
@@ -370,6 +371,7 @@ def test_upstream_inih_drivers_and_ed25519_cert(tmp_path):
 
 
 @LIVE
+@pytest.mark.upstream_checkout
 @pytest.mark.skipif(not (TINY_AES_DIR / "aes.c").is_file(), reason="upstream tiny-AES-c not cached")
 def test_upstream_tiny_aes_c_and_ed25519_cert(tmp_path):
     """Unmodified upstream kokke/tiny-AES-c matches gcc driver with 0 mismatches and Ed25519 cert."""

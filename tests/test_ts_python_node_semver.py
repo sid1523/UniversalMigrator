@@ -22,6 +22,8 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
+import pytest
+
 from compiler_pipeline.routes.contract import TRAP_EXIT_CODE, RouteError
 from compiler_pipeline.ts_python import cli as ts_cli
 from compiler_pipeline.ts_python import migrate
@@ -385,6 +387,7 @@ class TsPythonMultiFileAndSemverTests(unittest.TestCase):
             entry="edges.js",
         )
 
+    @pytest.mark.upstream_checkout
     @unittest.skipUnless(SEMVER_ROOT.is_dir(), "unmodified node-semver 7.6.3 checkout required")
     def test_node_semver_index_entry_zero_traps(self):
         entry = SEMVER_ROOT / "index.js"
@@ -398,6 +401,7 @@ class TsPythonMultiFileAndSemverTests(unittest.TestCase):
             self.assertEqual(rep["counts"]["files"], 45)
             self.assertFalse(rep["proof"])
 
+    @pytest.mark.upstream_checkout
     @unittest.skipUnless(SEMVER_ROOT.is_dir(), "unmodified node-semver 7.6.3 checkout required")
     def test_node_semver_upstream_fixtures_and_extended_apis_match_node(self):
         with TemporaryDirectory() as tmp:

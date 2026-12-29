@@ -87,6 +87,7 @@ python_files = ["test_*.py"]
 markers = [
     "network: requires local socket access",
     "slow: long-running verification or stress tests",
+    "upstream_checkout: needs a pinned third-party checkout under build/upstream or benchmark-cache",
     "toolchain: requires external compiler or analyzer toolchains",
 ]
 norecursedirs = [

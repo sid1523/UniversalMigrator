@@ -5,6 +5,8 @@ import json
 import subprocess
 import sys
 import unittest
+
+import pytest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -398,6 +400,7 @@ class TestJavaPythonAdaptersAndCert(unittest.TestCase):
             with self.assertRaises(RouteError):
                 jp_migrate([java], root / "out", adapters=bad, use_daemon=False)
 
+    @pytest.mark.upstream_checkout
     @unittest.skipUnless(CODEC_ROOT.is_dir(), "apache/commons-codec 1.17.1 checkout not present")
     def test_commons_codec_34_zero_traps_and_stream_roundtrip(self) -> None:
         files = _codec_34_files()

@@ -59,6 +59,17 @@ jobs:
               --fail-on-mismatch
           "
           cat ci-results/oracle-summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Compile and run random programs through every direct route
+        if: always()
+        env:
+          EXEC_DIR: ${{ github.event.inputs.exec_per_direction || '200' }}
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/engine" -w /engine umig-ci \
+            python ci/oracle_nightly.py --engine routes --mode exec --adversarial \
+              --exec-per-direction "$EXEC_DIR" --workers 4 \
+              --output ci-results/route-oracle-report.json --summary-md ci-results/route-oracle-summary.md \
+              --require-all --fail-on-mismatch
+          cat ci-results/route-oracle-summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

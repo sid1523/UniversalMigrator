@@ -122,8 +122,8 @@ def main(argv: list[str] | None = None) -> int:
     unavailable: list[dict[str, Any]] = []
     for src, dst in pairs:
         if args.mode in ("exec", "hybrid") and not (toolchains[src] and toolchains[dst]):
+            unavailable.append({"direction": f"{src}-{dst}", "source": src, "target": dst, "status": "unavailable"})
             if args.mode == "exec":
-                unavailable.append({"direction": f"{src}-{dst}", "source": src, "target": dst, "status": "unavailable"})
                 continue
         run_pairs.append((src, dst))
 
