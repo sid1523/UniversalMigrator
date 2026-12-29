@@ -449,6 +449,12 @@ def generate_program(
 # Multi-Language Renderer (All 8 Frozen Languages)
 # ---------------------------------------------------------------------------
 
+def _constant(e: Any) -> bool:
+    if isinstance(e, (OVar, OCall)):
+        return False
+    return all(_constant(x) for x in vars(e).values() if not isinstance(x, (str, int, bool)))
+
+
 def _render_expr(e: OExpr, lang: str) -> str:
     if isinstance(e, OInt):
         if e.value == -9223372036854775808:
@@ -483,10 +489,14 @@ def _render_expr(e: OExpr, lang: str) -> str:
         inner = _render_expr(e.operand, lang)
         if e.op == "!":
             return f"(not {inner})" if lang == "python" else f"(!{inner})"
-        return f"(-{inner})"
+        return f"(-K({inner}))" if lang == "csharp" and _constant(e.operand) and not isinstance(e.operand, OInt) else f"(-{inner})"
     if isinstance(e, OBinary):
         ls = _render_expr(e.left, lang)
         rs = _render_expr(e.right, lang)
+        if lang == "csharp" and e.op in ("/", "%") and _constant(e.right):   # csc rejects a constant that divides by zero
+            rs = f"K({rs})"
+        if lang == "csharp" and e.op in ("+", "-", "*") and _constant(e):   # or that overflows
+            ls = f"K({ls})"
         if e.op == "&&":
             return f"({ls} and {rs})" if lang == "python" else f"({ls} && {rs})"
         if e.op == "||":

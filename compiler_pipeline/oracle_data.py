@@ -131,6 +131,7 @@ def generate(seed: int, lang: str, *, size: int = 5, adversarial: bool = False) 
     map keys, boundary integers, block shadowing, and mutation during iteration.
     """
     rng = random.Random(f"{lang}:{seed}:adv" if adversarial else f"{lang}:{seed}")
+    wild_numbers = adversarial and lang not in ("c", "cpp")   # overflow is undefined there, so nothing could be compared
     word_pool = (*WORDS, *ADVERSARIAL_WORDS) if adversarial else WORDS
     ops = {name: op for name, op in OPS.items() if lang in op[2]}
     families = rng.sample(("strs", "ints", "map", "obj"), rng.choice((1, 2, 3) if adversarial else (0, 1, 1, 2)))
@@ -141,7 +142,7 @@ def generate(seed: int, lang: str, *, size: int = 5, adversarial: bool = False) 
         return all(t not in ("ints", "strs", "map", "obj") or t in scope.values() for t in ops[name][1])
 
     def _pick_int() -> int:
-        if adversarial and rng.random() < 0.45:
+        if wild_numbers and rng.random() < 0.45:
             return rng.choice(ADVERSARIAL_INTS)
         return rng.randrange(-9, 30)
 
@@ -167,7 +168,7 @@ def generate(seed: int, lang: str, *, size: int = 5, adversarial: bool = False) 
 
     def bounded(ty: str, scope: dict) -> tuple:
         value = expr(ty, scope, 2)
-        if ty == "int" and not adversarial:
+        if ty == "int" and not wild_numbers:
             return ("mod", "int", value)
         return value
 
@@ -282,6 +283,10 @@ def _quote(text: str, lang: str = "python") -> str:
     return '"' + escaped + '"'
 
 
+def _constant(e: Any) -> bool:
+    return not isinstance(e, tuple) or bool(e) and e[0] not in ("var", "call") and all(_constant(x) for x in e)
+
+
 def _expr(e: tuple, lang: str) -> str:
     kind, ty = e[0], e[1]
     if kind == "var":
@@ -304,6 +309,8 @@ def _expr(e: tuple, lang: str) -> str:
     if e[2] == "clip":   # text that a loop builds stays short
         return {"python": "({0} if len({0}) < 40 else \"cut\")", "java": "({0}.length() < 40 ? {0} : \"cut\")", "csharp": "({0}.Length < 40 ? {0} : \"cut\")",
                 "cpp": "({0}.size() < 40 ? {0} : std::string(\"cut\"))", "rust": "(if {0}.len() < 40 {{ {0} }} else {{ String::from(\"cut\") }})"}.get(lang, "({0}.length < 40 ? {0} : \"cut\")").format(*args)
+    if lang == "csharp" and e[2] in ("add", "sub", "mul") and _constant(e):   # csc rejects a constant that overflows
+        args[0] = f"K({args[0]})"
     return OPS[e[2]][2][lang].format(*args)
 
 
@@ -520,7 +527,7 @@ def render(prog: DataProgram) -> str:
     if lang == "java":
         return "\n".join(["import java.util.*;", "public class Main {", *("    " + line for line in lines), "}", ""])
     if lang == "csharp":
-        return "\n".join(["using System;", "using System.Collections.Generic;", "class Program {", *("    " + line for line in lines), "}", ""])
+        return "\n".join(["using System;", "using System.Collections.Generic;", "class Program {", "    static long K(long x) { return x; }", *("    " + line for line in lines), "}", ""])
     if lang == "cpp":
         return "\n".join([*(f"#include <{h}>" for h in ("algorithm", "cstdint", "cstdlib", "iostream", "map", "string", "vector")), "", *lines, ""])
     return "\n".join(["#![allow(unused)]", "use std::collections::HashMap;", *lines, ""])

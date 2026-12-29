@@ -626,7 +626,7 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
     declarations, definitions = {}, {}
     typedefs, structs, enums, enum_names, consts = {}, Structs(), {}, set(), {}
     program = Program(structs, typedefs, enums, enum_names, consts)
-    header = "#![forbid(unsafe_code)]\n#![allow(unused, non_snake_case, non_camel_case_types, non_upper_case_globals, unreachable_code)]"
+    header = "#![forbid(unsafe_code)]\n#![allow(unused, non_snake_case, non_camel_case_types, non_upper_case_globals, unreachable_code, arithmetic_overflow, unconditional_panic)]"
     parts = [header]
     test_parts = [header, "use migrated::*;"]
     owners = {}

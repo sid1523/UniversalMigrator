@@ -501,7 +501,8 @@ class RouteOracle:
             prog = oracle_data.generate(seed, src, size=4, adversarial=self.adversarial)
             code = oracle_data.render(prog)
             return GeneratedCase(seed=seed, generator="data", language=src, program=prog, source=code)
-        prog = oracle.generate_program(seed, src, complexity=self.complexity, adversarial=self.adversarial)
+        # Division by zero, overflow and wide shifts are undefined in C and C++: there would be no right answer to compare with.
+        prog = oracle.generate_program(seed, src, complexity=self.complexity, adversarial=self.adversarial and src not in ("c", "cpp"))
         code = oracle.render_program(prog, src)
         return GeneratedCase(seed=seed, generator="scalar", language=src, program=prog, source=code)
 

@@ -1878,7 +1878,7 @@ def translate_flat(files, drivers, read, hashes, cc_flags, *, c_abi=False, long_
     parts, functions = _emit(flat, trees, True, capture=captured)
     if not parts:
         raise ValueError("no C function definitions")
-    header = "#![forbid(unsafe_code)]\n#![allow(unused, non_snake_case, non_camel_case_types, non_upper_case_globals, unreachable_code, arithmetic_overflow)]"
+    header = "#![forbid(unsafe_code)]\n#![allow(unused, non_snake_case, non_camel_case_types, non_upper_case_globals, unreachable_code, arithmetic_overflow, unconditional_panic)]"
     runtime = (_RUNTIMES / "c_rt.rs").read_text(encoding="utf-8").rstrip() + "\n\n" + (_RUNTIMES / "c_mem.rs").read_text(encoding="utf-8").rstrip().replace(
         "    pub const BASE: u64 = 4096;", f"    pub const BASE: u64 = 4096;\n    /// Bytes of a C long.\n    pub const LONG: u64 = {long_size};")
     main = next(((t, info) for t, info in functions.items() if t == "main"), None)
