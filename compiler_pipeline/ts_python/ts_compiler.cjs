@@ -18,6 +18,48 @@ function pyStr(s) {
   return JSON.stringify(String(s));
 }
 
+const libSourceFileCache = new Map();
+
+function createCachedCompilerHost(ts, compilerOptions, tsPathHint) {
+  const host = ts.createCompilerHost(compilerOptions);
+  let libDirNorm = null;
+  try {
+    const defLibLoc = typeof host.getDefaultLibLocation === "function"
+      ? host.getDefaultLibLocation()
+      : path.dirname(ts.getDefaultLibFilePath(compilerOptions));
+    if (defLibLoc) {
+      libDirNorm = path.normalize(defLibLoc).toLowerCase();
+      if (!libDirNorm.endsWith(path.sep)) libDirNorm += path.sep;
+    }
+  } catch (_) {
+    libDirNorm = null;
+  }
+  if (!libDirNorm && tsPathHint) {
+    libDirNorm = path.normalize(path.dirname(path.resolve(tsPathHint))).toLowerCase();
+    if (!libDirNorm.endsWith(path.sep)) libDirNorm += path.sep;
+  }
+  const origGetSourceFile = host.getSourceFile.bind(host);
+  host.getSourceFile = (fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile) => {
+    if (!shouldCreateNewSourceFile && libDirNorm && fileName) {
+      const norm = path.normalize(fileName).toLowerCase();
+      if (norm.endsWith(".d.ts") && norm.startsWith(libDirNorm)) {
+        const langVer = typeof languageVersionOrOptions === "object" && languageVersionOrOptions !== null
+          ? languageVersionOrOptions.languageVersion
+          : languageVersionOrOptions;
+        const cacheKey = `${ts.version || ""}:${langVer}:${norm}`;
+        let cached = libSourceFileCache.get(cacheKey);
+        if (!cached) {
+          cached = origGetSourceFile(fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile);
+          if (cached) libSourceFileCache.set(cacheKey, cached);
+        }
+        return cached;
+      }
+    }
+    return origGetSourceFile(fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile);
+  };
+  return host;
+}
+
 function translateConfig(cfg, ts) {
   const outDir = cfg.outDir;
   fs.mkdirSync(outDir, { recursive: true });
@@ -32,8 +74,10 @@ function translateConfig(cfg, ts) {
     moduleResolution: ts.ModuleResolutionKind.Node10,
     noEmit: true,
     skipLibCheck: true,
+    types: [],
   };
-  const program = ts.createProgram(rootFiles, compilerOptions);
+  const host = createCachedCompilerHost(ts, compilerOptions, cfg.typescript);
+  const program = ts.createProgram(rootFiles, compilerOptions, host);
   const checker = program.getTypeChecker();
 
   // Check syntactic diagnostics on user files.
@@ -1323,15 +1367,51 @@ function translateConfig(cfg, ts) {
   }
 
   fs.writeFileSync(path.join(outDir, "migrated.py"), header + body, "utf8");
+
+  let baselineEmitted = false;
+  let baselineError = null;
+  const entryExt = path.extname(entry).toLowerCase();
+  if (cfg.emitBaselineDir && [".ts", ".tsx", ".mts", ".cts"].includes(entryExt)) {
+    const emitDir = path.resolve(cfg.emitBaselineDir);
+    fs.mkdirSync(emitDir, { recursive: true });
+    const baselineOpts = {
+      allowJs: true,
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.CommonJS,
+      moduleResolution: ts.ModuleResolutionKind.Node10,
+      outDir: emitDir,
+      rootDir: path.dirname(entry),
+      esModuleInterop: true,
+      skipLibCheck: true,
+      noLib: true,
+      types: [],
+    };
+    const baselineHost = createCachedCompilerHost(ts, baselineOpts, cfg.typescript);
+    const baselineProg = ts.createProgram([entry], baselineOpts, baselineHost);
+    const emitRes = baselineProg.emit();
+    const emitErrs = (emitRes.diagnostics || [])
+      .filter((d) => d.category === ts.DiagnosticCategory.Error)
+      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
+    if (emitErrs.length > 0) {
+      baselineError = emitErrs.join("\n");
+    } else {
+      baselineEmitted = true;
+    }
+  }
+
   const report = {
     status: "translated",
     errors: [],
     traps,
     files: ["migrated.py"],
     counts: { files: ordered.length, functions: fnCount, classes: clsCount },
+    baseline_emitted: baselineEmitted,
   };
+  if (baselineError !== null) {
+    report.baseline_error = baselineError;
+  }
   fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify(report, null, 2));
-  return { ok: true, rc: 0, status: "translated", errors: [] };
+  return { ok: true, rc: 0, status: "translated", errors: [], baseline_emitted: baselineEmitted };
 }
 
 function runServer(tsPath) {

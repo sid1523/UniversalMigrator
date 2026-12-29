@@ -6,6 +6,7 @@ classes, enums, generics, and async/await before emitting Python 3.12+.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import shutil
 import subprocess
@@ -32,30 +33,39 @@ FRONTEND = "TypeScript ts.createProgram + TypeChecker"
 SUFFIXES = frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"})
 
 
-def _run_node_baseline(node: str, ts_js: str, entry: Path, work: Path, timeout: int) -> subprocess.CompletedProcess[bytes]:
+def _run_node_baseline(
+    node: str,
+    ts_js: str,
+    entry: Path,
+    work: Path,
+    timeout: int,
+    *,
+    pre_emitted: bool = False,
+) -> subprocess.CompletedProcess[bytes]:
     if entry.suffix.lower() in (".js", ".mjs", ".cjs"):
         return subprocess.run([node, str(entry)], capture_output=True, timeout=timeout, check=False)
-    # Transpile entry project to runnable CommonJS in temp dir using tsc API.
     js_out = work / "node-out"
-    js_out.mkdir(parents=True, exist_ok=True)
-    driver = (
-        f"const ts = require({json.dumps(ts_js)});\n"
-        f"const fs = require('fs'); const path = require('path');\n"
-        f"const entry = {json.dumps(str(entry))};\n"
-        f"const outDir = {json.dumps(str(js_out))};\n"
-        f"const rootDir = path.dirname(entry);\n"
-        f"const opts = {{ allowJs: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, "
-        f"moduleResolution: ts.ModuleResolutionKind.Node10, outDir, rootDir, esModuleInterop: true, skipLibCheck: true }};\n"
-        f"const prog = ts.createProgram([entry], opts);\n"
-        f"const emit = prog.emit();\n"
-        f"if (emit.diagnostics && emit.diagnostics.some(d => d.category === ts.DiagnosticCategory.Error)) process.exit(2);\n"
-    )
-    tr = subprocess.run([node, "-e", driver], capture_output=True, text=True, timeout=timeout, check=False)
-    if tr.returncode:
-        raise RouteError("TypeScript baseline compilation failed", [(tr.stderr or tr.stdout)[-2000:]])
     out_entry = js_out / (entry.stem + ".js")
-    if not out_entry.is_file():
-        raise RouteError(f"TypeScript baseline did not emit {out_entry.name}")
+    if not (pre_emitted and out_entry.is_file()):
+        # Transpile entry project to runnable CommonJS in temp dir using tsc API.
+        js_out.mkdir(parents=True, exist_ok=True)
+        driver = (
+            f"const ts = require({json.dumps(ts_js)});\n"
+            f"const fs = require('fs'); const path = require('path');\n"
+            f"const entry = {json.dumps(str(entry))};\n"
+            f"const outDir = {json.dumps(str(js_out))};\n"
+            f"const rootDir = path.dirname(entry);\n"
+            f"const opts = {{ allowJs: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, "
+            f"moduleResolution: ts.ModuleResolutionKind.Node10, outDir, rootDir, esModuleInterop: true, skipLibCheck: true }};\n"
+            f"const prog = ts.createProgram([entry], opts);\n"
+            f"const emit = prog.emit();\n"
+            f"if (emit.diagnostics && emit.diagnostics.some(d => d.category === ts.DiagnosticCategory.Error)) process.exit(2);\n"
+        )
+        tr = subprocess.run([node, "-e", driver], capture_output=True, text=True, timeout=timeout, check=False)
+        if tr.returncode:
+            raise RouteError("TypeScript baseline compilation failed", [(tr.stderr or tr.stdout)[-2000:]])
+        if not out_entry.is_file():
+            raise RouteError(f"TypeScript baseline did not emit {out_entry.name}")
     return subprocess.run([node, str(out_entry)], cwd=js_out, capture_output=True, timeout=timeout, check=False)
 
 
@@ -89,15 +99,16 @@ def migrate(
         gen_dir = work / "gen"
         gen_dir.mkdir()
         cfg = work / "config.json"
-        cfg.write_text(
-            json.dumps({
-                "typescript": ts_js,
-                "sources": [str(p) for p in src_files],
-                "entry": str(entry_file),
-                "outDir": str(gen_dir),
-            }),
-            encoding="utf-8",
-        )
+        is_ts_entry = entry_file.suffix.lower() in (".ts", ".tsx", ".mts", ".cts")
+        cfg_data: dict[str, object] = {
+            "typescript": ts_js,
+            "sources": [str(p) for p in src_files],
+            "entry": str(entry_file),
+            "outDir": str(gen_dir),
+        }
+        if compare and use_daemon and is_ts_entry:
+            cfg_data["emitBaselineDir"] = str(work / "node-out")
+        cfg.write_text(json.dumps(cfg_data), encoding="utf-8")
         if use_daemon:
             server_cmd = [node, str(COMPILER_CJS), "--server", ts_js]
             resp = node_worker_request(server_cmd, {"config": str(cfg)}, timeout=timeout)
@@ -121,14 +132,29 @@ def migrate(
         status = "compiled"
         comparison = None
         if compare:
+            if raw.get("baseline_error"):
+                raise RouteError("TypeScript baseline compilation failed", [str(raw["baseline_error"])[-2000:]])
             shutil.copyfile(RUNTIME_PY, gen_dir / "js_rt.py")
-            node_res = _run_node_baseline(node, ts_js, entry_file, work, timeout)
-            py_res = subprocess.run(
-                [sys.executable, str(gen_dir / "migrated.py")],
-                capture_output=True,
-                timeout=timeout,
-                check=False,
-            )
+            pre_emitted = bool(raw.get("baseline_emitted"))
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                node_fut = pool.submit(
+                    _run_node_baseline,
+                    node,
+                    ts_js,
+                    entry_file,
+                    work,
+                    timeout,
+                    pre_emitted=pre_emitted,
+                )
+                py_fut = pool.submit(
+                    subprocess.run,
+                    [sys.executable, str(gen_dir / "migrated.py")],
+                    capture_output=True,
+                    timeout=timeout,
+                    check=False,
+                )
+                node_res = node_fut.result()
+                py_res = py_fut.result()
             cmp_res = compare_outputs(
                 (node_res.returncode, node_res.stdout, node_res.stderr),
                 (py_res.returncode, py_res.stdout, py_res.stderr),
