@@ -374,6 +374,8 @@ static class CSharpJavaTranslator
             {
                 _model = comp.GetSemanticModel(tree);
                 var root = tree.GetCompilationUnitRoot();
+                foreach (var list in root.DescendantNodes().OfType<ArgumentListSyntax>())
+                    CheckNamed(list, _model.GetSymbolInfo(list.Parent).Symbol as IMethodSymbol);
                 foreach (var global in root.Members.OfType<GlobalStatementSyntax>().Take(1))
                     _errors.Add(global.GetLocation() + ": unsupported top-level statements; put them in a Main method");
                 // Types of every namespace, nested ones too. Java wants one file per top-level type.
@@ -455,11 +457,65 @@ static class CSharpJavaTranslator
         return JavaKeywords.Contains(name) ? name + "_" : name;
     }
 
+    // Java has no named arguments. In the declared order they are plain ones; in another order the values would be swapped.
+    static void CheckNamed(ArgumentListSyntax list, IMethodSymbol sym)
+    {
+        if (list == null || sym == null) return;
+        for (var i = 0; i < list.Arguments.Count; i++)
+        {
+            var name = list.Arguments[i].NameColon?.Name.Identifier.ValueText;
+            if (name != null && (i >= sym.Parameters.Length || sym.Parameters[i].Name != name))
+                _errors.Add(list.Arguments[i].GetLocation() + ": unsupported named argument " + name + " out of the declared order");
+        }
+    }
+
+    static string EmitSplit(InvocationExpressionSyntax inv, IMethodSymbol sym, string recv, List<string> args)
+    {
+        string count = "Integer.MAX_VALUE", options = "0";
+        var seps = new List<string>();
+        var array = false;
+        for (var i = 0; i < args.Count; i++)
+        {
+            var parameter = sym.Parameters[Math.Min(i, sym.Parameters.Length - 1)];
+            if (i > 0 && parameter.Type.SpecialType == SpecialType.System_Int32) count = args[i];
+            else if (parameter.Type.TypeKind == TypeKind.Enum) options = args[i];
+            else
+            {
+                seps.Add(args[i]);
+                var given = _model.GetTypeInfo(inv.ArgumentList.Arguments[i].Expression);
+                array |= parameter.Type is IArrayTypeSymbol && (given.Type == null || given.Type is IArrayTypeSymbol);
+            }
+        }
+        var first = sym.Parameters.Length > 0 ? sym.Parameters[0].Type : null;
+        var element = first is IArrayTypeSymbol a ? a.ElementType : first;
+        var java = element != null && element.SpecialType == SpecialType.System_String ? "String[]" : "char[]";
+        return "CsRuntime.strSplit(" + recv + ", " + (array ? "(" + java + ") " + seps[0] : "new " + java + "{" + string.Join(", ", seps) + "}") + ", " + count + ", " + options + ")";
+    }
+
+    // StringBuilder.append writes true, 1.0E20 and null. C# writes True, 1E+20 and nothing.
+    static string AppendText(ITypeSymbol type, string code)
+    {
+        switch (type.SpecialType)
+        {
+            case SpecialType.System_Char: case SpecialType.System_Int16: case SpecialType.System_Int32: case SpecialType.System_Int64: return code;
+        }
+        if (type.SpecialType == SpecialType.System_UInt64) return "Long.toUnsignedString(" + code + ")";
+        return type is IArrayTypeSymbol ? code : "CsRuntime.str(" + code + ")";
+    }
+
+    // The trap never returns, but javac needs its type where it is an operand: trap("...") < 0.
+    static string TrapType(ITypeSymbol t)
+    {
+        return t != null && t.IsValueType && t.SpecialType != SpecialType.System_Void && t.SpecialType != SpecialType.None || t?.SpecialType == SpecialType.System_String
+            ? "<" + JavaType(t, boxed: true) + ">" : "";
+    }
+
     static string JavaType(ITypeSymbol t, bool boxed = false)
     {
         if (t == null) return "Object";
         if (t is IArrayTypeSymbol arr)
         {
+            if (arr.Rank > 1) _errors.Add("unsupported array of " + arr.Rank + " dimensions: " + arr);
             if (arr.ElementType.SpecialType == SpecialType.System_Byte) return "byte[]";
             return JavaType(arr.ElementType) + "[]";
         }
@@ -477,7 +533,7 @@ static class CSharpJavaTranslator
                 case SpecialType.System_Byte: return boxed ? "Integer" : "int";
                 case SpecialType.System_SByte: return boxed ? "Byte" : "byte";
                 case SpecialType.System_Int16: return boxed ? "Short" : "short";
-                case SpecialType.System_UInt16:
+                case SpecialType.System_UInt16: return boxed ? "Integer" : "int";
                 case SpecialType.System_Char: return boxed ? "Character" : "char";
                 case SpecialType.System_Int32: return boxed ? "Integer" : "int";
                 case SpecialType.System_UInt32: return boxed ? "Long" : "long";
@@ -781,6 +837,7 @@ static class CSharpJavaTranslator
     static string EmitStmt(StatementSyntax st, string ind)
     {
         if (st is EmptyStatementSyntax) return ind + ";\n";
+        if (st is CheckedStatementSyntax plain && plain.IsKind(SyntaxKind.UncheckedStatement)) return EmitStmt(plain.Block, ind);   // Java never checks
         if (st is BlockSyntax b) return ind + "{\n" + EmitBlockBody(b.Statements, ind + "    ") + ind + "}\n";
         if (st is LocalDeclarationStatementSyntax ld)
         {
@@ -839,10 +896,15 @@ static class CSharpJavaTranslator
             var sym = _model.GetDeclaredSymbol(fe);
             var exprType = _model.GetTypeInfo(fe.Expression).Type;
             var iter = EmitExpr(fe.Expression);
-            if (exprType != null && (exprType.ToDisplayString().StartsWith("System.Collections.Generic.Dictionary<") || exprType.ToDisplayString().StartsWith("System.Collections.Generic.SortedDictionary<")))
+            if (exprType is INamedTypeSymbol pairs && pairs.ContainingType == null && pairs.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" && (pairs.Name == "Dictionary" || pairs.Name == "SortedDictionary"))
                 iter = iter + ".entrySet()";
             if (exprType != null && exprType.SpecialType == SpecialType.System_String)
                 iter = iter + ".toCharArray()";
+            if (exprType is IArrayTypeSymbol bytes && bytes.ElementType.SpecialType == SpecialType.System_Byte)
+            {
+                var raw = "_b" + (++_tmp);   // a Java byte is signed
+                return ind + "for (byte " + raw + " : " + iter + ") {\n" + ind + "    " + JavaType(sym?.Type) + " " + SafeId(fe.Identifier.Text) + " = " + raw + " & 0xFF;\n" + EmitStmtBody(fe.Statement, ind + "    ") + ind + "}\n";
+            }
             return ind + "for (" + JavaType(sym?.Type) + " " + SafeId(fe.Identifier.Text) + " : " + iter + ") {\n" + EmitStmtBody(fe.Statement, ind + "    ") + ind + "}\n";
         }
         if (st is SwitchStatementSyntax sw)
@@ -855,6 +917,7 @@ static class CSharpJavaTranslator
                 {
                     if (lbl is CaseSwitchLabelSyntax cl) sb.Append(ind).Append("    case ").Append(EmitExpr(cl.Value)).Append(":\n");
                     else if (lbl is DefaultSwitchLabelSyntax) sb.Append(ind).Append("    default:\n");
+                    else _errors.Add(lbl.GetLocation() + ": unsupported case label " + lbl);
                 }
                 sb.Append(EmitBlockBody(sec.Statements, ind + "        "));
             }
@@ -921,7 +984,151 @@ static class CSharpJavaTranslator
     static string EmitStmtBody(StatementSyntax st, string ind)
         => st is BlockSyntax b ? EmitBlockBody(b.Statements, ind) : EmitStmt(st, ind);
 
+    // A branch of ?: in the type of the whole. An int next to a boxed Long would not compile, and two numbers would mix.
+    static string EmitArm(ExpressionSyntax arm)
+    {
+        var info = _model.GetTypeInfo(arm);
+        var code = EmitExpr(arm);
+        var to = Kind(info.ConvertedType);
+        var number = IsWhole(to) || to == SpecialType.System_Double || to == SpecialType.System_Single;
+        return number && IsWhole(Kind(info.Type)) && JavaType(info.Type) != JavaType(info.ConvertedType) && !code.StartsWith("CsRuntime.unsigned(")
+            ? "(" + JavaType(info.ConvertedType) + ")(" + code + ")" : code;
+    }
+
+    static SpecialType Kind(ITypeSymbol t) => t?.SpecialType ?? SpecialType.None;
+
+    // Cuts a result to its C# type. byte and ushort are kept in an int, uint in a long.
+    static string Fit(SpecialType type, string code)
+    {
+        switch (type)
+        {
+            case SpecialType.System_Byte: return "(int)((" + code + ") & 0xFF)";
+            case SpecialType.System_UInt16: return "(int)((" + code + ") & 0xFFFF)";
+            case SpecialType.System_UInt32: return "((" + code + ") & 0xFFFFFFFFL)";
+            case SpecialType.System_SByte: return "(byte)(" + code + ")";
+            case SpecialType.System_Int16: return "(short)(" + code + ")";
+            case SpecialType.System_Char: return "(char)(" + code + ")";
+            case SpecialType.System_Int32: return "(int)(" + code + ")";
+        }
+        return "(" + code + ")";
+    }
+
+    // ``left op right`` on whole numbers of the given C# type.
+    static string Arithmetic(SpecialType type, string op, string left, string right)
+    {
+        var plain = "(" + left + " " + op + " " + right + ")";
+        if (type == SpecialType.System_UInt32)
+        {
+            if (op == "<<") return Fit(type, left + " << ((" + right + ") & 31)");
+            if (op == ">>") return "(" + left + " >> ((" + right + ") & 31))";
+            if (op == "/") return "CsRuntime.idiv(" + left + ", " + right + ")";
+            if (op == "%") return "CsRuntime.irem(" + left + ", " + right + ")";
+            return op == "+" || op == "-" || op == "*" ? Fit(type, left + " " + op + " " + right) : plain;
+        }
+        if (type == SpecialType.System_UInt64)
+        {
+            if (op == ">>") return "(" + left + " >>> " + right + ")";
+            if (op == "/") return "Long.divideUnsigned(" + left + ", " + right + ")";
+            if (op == "%") return "Long.remainderUnsigned(" + left + ", " + right + ")";
+            return plain;
+        }
+        if (type == SpecialType.System_Int32 || type == SpecialType.System_Int64)
+        {
+            if (op == "/") return "CsRuntime.idiv(" + left + ", " + right + ")";
+            if (op == "%") return "CsRuntime.irem(" + left + ", " + right + ")";
+        }
+        return plain;
+    }
+
+    static bool IsWhole(SpecialType t) => t >= SpecialType.System_Char && t <= SpecialType.System_UInt64;
+    static bool IsUnsignedSmall(SpecialType t) => t == SpecialType.System_Byte || t == SpecialType.System_UInt16 || t == SpecialType.System_UInt32;
+
+    static string EmitCast(CastExpressionSyntax cast)
+    {
+        var to = Kind(_model.GetTypeInfo(cast.Type).Type);
+        var from = Kind(_model.GetTypeInfo(cast.Expression).Type);
+        var code = EmitExpr(cast.Expression);
+        var fractional = from == SpecialType.System_Double || from == SpecialType.System_Single;
+        if (to == SpecialType.System_UInt64 && fractional) _errors.Add(cast.GetLocation() + ": unsupported conversion of a floating-point number to ulong");
+        if (from == SpecialType.System_UInt64 && (to == SpecialType.System_Double || to == SpecialType.System_Single))
+            return "CsRuntime.unsigned(" + code + ")." + (to == SpecialType.System_Double ? "double" : "float") + "Value()";
+        if (IsUnsignedSmall(to) && (IsWhole(from) || fractional)) return Fit(to, fractional ? "(long)(" + code + ")" : code);
+        return "(" + JavaType(_model.GetTypeInfo(cast.Type).Type) + ")(" + code + ")";
+    }
+
+    // ``target op= value`` and ``target++`` where Java's own operator computes something else. Null where Java's is right.
+    static string EmitUpdate(ExpressionSyntax whole, ExpressionSyntax target, string op, string value, SpecialType valueType, bool postfix)
+    {
+        while (target is ParenthesizedExpressionSyntax inner) target = inner.Expression;
+        var type = _model.GetTypeInfo(target).Type;
+        var kind = Kind(type);
+        var property = _model.GetSymbolInfo(target).Symbol as IPropertySymbol;
+        if (property != null && (property.IsIndexer || !_userTypes.Contains(property.ContainingType))) property = null;
+        var array = target as ElementAccessExpressionSyntax;
+        if (array != null && !(_model.GetTypeInfo(array.Expression).Type is IArrayTypeSymbol)) return null;
+        if (property == null && !IsUnsignedSmall(kind) && !(kind == SpecialType.System_UInt64 && (op == "/" || op == "%" || op == ">>"))
+            && !(kind == SpecialType.System_Decimal) && !(kind == SpecialType.System_String)) return null;
+        var receiver = (target as MemberAccessExpressionSyntax)?.Expression;
+        var used = !(whole.Parent is ExpressionStatementSyntax || whole.Parent is ForStatementSyntax);
+        var repeatable = array != null ? IsRepeatable(array.Expression) && IsRepeatable(array.ArgumentList.Arguments[0].Expression)
+            : receiver == null || property != null && property.IsStatic || IsRepeatable(receiver) || _model.GetSymbolInfo(receiver).Symbol is ITypeSymbol;
+        var known = IsWhole(kind) || kind == SpecialType.System_Double || kind == SpecialType.System_Single || kind == SpecialType.System_Decimal || kind == SpecialType.System_String && op == "+"
+            || kind == SpecialType.System_Boolean;
+        if (!repeatable || !known || property != null && used)
+        {
+            _errors.Add(whole.GetLocation() + ": unsupported update " + whole);
+            return "null";
+        }
+        var old = EmitExpr(target);
+        string result;
+        if (kind == SpecialType.System_String) result = "(CsRuntime.str(" + old + ") + CsRuntime.str(" + value + "))";
+        else if (kind == SpecialType.System_Decimal)
+        {
+            var name = new Dictionary<string, string> { ["+"] = "add", ["-"] = "sub", ["*"] = "mul", ["/"] = "div", ["%"] = "rem" }[op];
+            result = "CsRuntime.CsDecimal." + name + "(" + old + ", " + (valueType == SpecialType.System_Decimal ? value : "CsRuntime.CsDecimal.of(" + value + ")") + ")";
+        }
+        else if (IsWhole(kind) && IsWhole(valueType))
+        {
+            // The operator works on the promoted type: int for the small ones, long when a uint meets a signed number.
+            var wide = kind == SpecialType.System_UInt64 || kind == SpecialType.System_UInt32 || kind == SpecialType.System_Int64 ? kind : SpecialType.System_Int32;
+            result = Arithmetic(wide, op, old, "(" + value + ")");
+            if (kind != wide || kind == SpecialType.System_Int32) result = Fit(kind, result);
+        }
+        else if (kind == SpecialType.System_Double || kind == SpecialType.System_Single)
+            result = "(" + (kind == SpecialType.System_Single ? "float" : "double") + ")(" + old + " " + op + " (" + value + "))";
+        else if (kind == SpecialType.System_Boolean) result = "(" + old + " " + op + " (" + value + "))";
+        else
+        {
+            _errors.Add(whole.GetLocation() + ": unsupported update " + whole);
+            return "null";
+        }
+        if (property != null)
+            return (property.IsStatic ? SafeId(property.ContainingType.Name) : receiver == null ? "this" : EmitExpr(receiver)) + ".set_" + SafeId(property.Name) + "(" + result + ")";
+        var place = array != null ? EmitExpr(array.Expression) + "[" + EmitExpr(array.ArgumentList.Arguments[0].Expression) + "]" : old;
+        if (array != null && kind == SpecialType.System_Byte) result = "(byte)(" + result + ")";
+        var update = place + " = " + result;
+        if (!used) return update;
+        if (array != null && kind == SpecialType.System_Byte) update = "((" + update + ") & 0xFF)";
+        return postfix ? Fit(kind, "(" + update + ") " + (op == "+" ? "-" : "+") + " 1") : "(" + update + ")";
+    }
+
     static string EmitExpr(ExpressionSyntax e)
+    {
+        var code = EmitValue(e);
+        if (e == null || e is ParenthesizedExpressionSyntax) return code;
+        var info = _model.GetTypeInfo(e);
+        if (Kind(info.Type) != SpecialType.System_UInt64) return code;
+        switch (Kind(info.ConvertedType))
+        {
+            case SpecialType.System_Object: return "CsRuntime.unsigned(" + code + ")";
+            case SpecialType.System_Double: return "CsRuntime.unsigned(" + code + ").doubleValue()";
+            case SpecialType.System_Single: return "CsRuntime.unsigned(" + code + ").floatValue()";
+            case SpecialType.System_Decimal: return "new java.math.BigDecimal(CsRuntime.unsigned(" + code + "))";
+        }
+        return code;
+    }
+
+    static string EmitValue(ExpressionSyntax e)
     {
         if (e == null) return "null";
         if (e is ParenthesizedExpressionSyntax p) return "(" + EmitExpr(p.Expression) + ")";
@@ -931,24 +1138,36 @@ static class CSharpJavaTranslator
         if (e is ThisExpressionSyntax) return "this";
         if (e is BaseExpressionSyntax) return "super";
         if (e is PredefinedTypeSyntax pt) return pt.Keyword.Text;
-        if (e is CastExpressionSyntax cast) return "(" + JavaType(_model.GetTypeInfo(cast.Type).Type) + ")(" + EmitExpr(cast.Expression) + ")";
+        if (e is CastExpressionSyntax cast) return EmitCast(cast);
         if (e is DefaultExpressionSyntax def) return DefaultVal(_model.GetTypeInfo(def.Type).Type);
         if (e is TypeOfExpressionSyntax tof) return JavaType(_model.GetTypeInfo(tof.Type).Type) + ".class";
-        if (e is CheckedExpressionSyntax chk) return EmitExpr(chk.Expression);
+        if (e is CheckedExpressionSyntax chk)
+        {
+            if (chk.IsKind(SyntaxKind.CheckedExpression)) _errors.Add(chk.GetLocation() + ": unsupported checked expression " + chk);
+            return "(" + EmitExpr(chk.Expression) + ")";
+        }
         if (e is PrefixUnaryExpressionSyntax pre)
         {
             var ptInfo = _model.GetTypeInfo(pre.Operand).Type;
             if (pre.OperatorToken.IsKind(SyntaxKind.MinusToken) && ptInfo?.SpecialType == SpecialType.System_Decimal)
                 return "CsRuntime.CsDecimal.neg(" + EmitExpr(pre.Operand) + ")";
+            if (pre.IsKind(SyntaxKind.PreIncrementExpression) || pre.IsKind(SyntaxKind.PreDecrementExpression))
+            {
+                var update = EmitUpdate(pre, pre.Operand, pre.OperatorToken.Text.Substring(1), "1", SpecialType.System_Int32, false);
+                if (update != null) return update;
+            }
+            if (pre.IsKind(SyntaxKind.BitwiseNotExpression) && Kind(_model.GetTypeInfo(pre).Type) == SpecialType.System_UInt32)
+                return Fit(SpecialType.System_UInt32, "~" + EmitExpr(pre.Operand));
             return pre.OperatorToken.Text + EmitExpr(pre.Operand);
         }
         if (e is PostfixUnaryExpressionSyntax post)
         {
             if (post.OperatorToken.IsKind(SyntaxKind.ExclamationToken)) return EmitExpr(post.Operand);
-            return EmitExpr(post.Operand) + post.OperatorToken.Text;
+            var update = EmitUpdate(post, post.Operand, post.OperatorToken.Text.Substring(1), "1", SpecialType.System_Int32, true);
+            return update ?? EmitExpr(post.Operand) + post.OperatorToken.Text;
         }
         if (e is ConditionalExpressionSyntax cond)
-            return "(" + EmitExpr(cond.Condition) + " ? " + EmitExpr(cond.WhenTrue) + " : " + EmitExpr(cond.WhenFalse) + ")";
+            return "(" + EmitExpr(cond.Condition) + " ? " + EmitArm(cond.WhenTrue) + " : " + EmitArm(cond.WhenFalse) + ")";
         if (e is BinaryExpressionSyntax bin) return EmitBinary(bin);
         if (e is AssignmentExpressionSyntax asg) return EmitAssign(asg);
         if (e is MemberAccessExpressionSyntax ma) return EmitMemberAccess(ma);
@@ -1053,7 +1272,8 @@ static class CSharpJavaTranslator
                 }
                 if (i.FormatClause != null) fmt.Append(":").Append(i.FormatClause.FormatStringToken.ValueText);
                 fmt.Append("}");
-                args.Add(EmitExpr(i.Expression));
+                var hole = EmitExpr(i.Expression);
+                args.Add(Kind(_model.GetTypeInfo(i.Expression).Type) == SpecialType.System_UInt64 && !hole.StartsWith("CsRuntime.unsigned(") ? "CsRuntime.unsigned(" + hole + ")" : hole);
             }
         }
         return "CsRuntime.format(" + Json(fmt.ToString()) + (args.Count > 0 ? ", " + string.Join(", ", args) : "") + ")";
@@ -1101,16 +1321,11 @@ static class CSharpJavaTranslator
             var eq = "Objects.equals(" + EmitExpr(bin.Left) + ", " + EmitExpr(bin.Right) + ")";
             return bin.IsKind(SyntaxKind.EqualsExpression) ? eq : "!" + eq;
         }
-        if (bin.IsKind(SyntaxKind.DivideExpression) && lt != null &&
-            (lt.SpecialType == SpecialType.System_Int32 || lt.SpecialType == SpecialType.System_Int64))
-        {
-            return "CsRuntime.idiv(" + EmitExpr(bin.Left) + ", " + EmitExpr(bin.Right) + ")";
-        }
-        if (bin.IsKind(SyntaxKind.ModuloExpression) && lt != null &&
-            (lt.SpecialType == SpecialType.System_Int32 || lt.SpecialType == SpecialType.System_Int64))
-        {
-            return "CsRuntime.irem(" + EmitExpr(bin.Left) + ", " + EmitExpr(bin.Right) + ")";
-        }
+        var kind = Kind(_model.GetTypeInfo(bin).Type);
+        if (IsWhole(kind) && IsWhole(Kind(lt)) && IsWhole(Kind(rt)))
+            return Arithmetic(kind, op, EmitExpr(bin.Left), EmitExpr(bin.Right));
+        if (kind == SpecialType.System_Boolean && Kind(_model.GetTypeInfo(bin.Left).ConvertedType) == SpecialType.System_UInt64 && op != "==" && op != "!=")
+            return "(Long.compareUnsigned(" + EmitExpr(bin.Left) + ", " + EmitExpr(bin.Right) + ") " + op + " 0)";
         if (lt?.SpecialType == SpecialType.System_Decimal || rt?.SpecialType == SpecialType.System_Decimal)
         {
             var dl = lt?.SpecialType == SpecialType.System_Decimal ? EmitExpr(bin.Left) : "CsRuntime.CsDecimal.of(" + EmitExpr(bin.Left) + ")";
@@ -1153,6 +1368,21 @@ static class CSharpJavaTranslator
     {
         var lSym = _model.GetSymbolInfo(asg.Left).Symbol;
         var rhs = EmitExpr(asg.Right);
+        if (asg.IsKind(SyntaxKind.CoalesceAssignmentExpression))
+        {
+            _errors.Add(asg.GetLocation() + ": unsupported assignment " + asg);
+            return "null";
+        }
+        if (!asg.IsKind(SyntaxKind.SimpleAssignmentExpression))
+        {
+            var update = EmitUpdate(asg, asg.Left, asg.OperatorToken.Text.Substring(0, asg.OperatorToken.Text.Length - 1), rhs, Kind(_model.GetTypeInfo(asg.Right).Type), false);
+            if (update != null) return update;
+        }
+        if (asg.Left is ElementAccessExpressionSyntax cell && (_model.GetTypeInfo(cell.Expression).Type as IArrayTypeSymbol)?.ElementType.SpecialType == SpecialType.System_Byte)
+        {
+            var stored = EmitExpr(cell.Expression) + "[" + EmitExpr(cell.ArgumentList.Arguments[0].Expression) + "] = (byte)(" + rhs + ")";
+            return asg.Parent is ExpressionStatementSyntax ? stored : "((" + stored + ") & 0xFF)";
+        }
         if (asg.Left is IdentifierNameSyntax id && lSym is IPropertySymbol iprop && _userTypes.Contains(iprop.ContainingType))
         {
             var target = iprop.IsStatic ? SafeId(iprop.ContainingType.Name) : "this";
@@ -1242,7 +1472,10 @@ static class CSharpJavaTranslator
         if (sym is IFieldSymbol fs && fs.ContainingType.TypeKind == TypeKind.Enum)
         {
             if (fs.ContainingType.ToDisplayString() == "System.StringSplitOptions")
+            {
+                if (nm == "TrimEntries") _errors.Add(ma.GetLocation() + ": unsupported StringSplitOptions.TrimEntries");
                 return nm == "RemoveEmptyEntries" ? "CsRuntime.CsStringSplitOptions.REMOVE_EMPTY_ENTRIES" : "CsRuntime.CsStringSplitOptions.NONE";
+            }
             if (fs.ContainingType.ToDisplayString() == "System.MidpointRounding")
                 return "CsRuntime.CsMidpointRounding." + SafeId(nm);
             return SafeId(fs.ContainingType.Name) + "." + SafeId(nm);
@@ -1284,9 +1517,29 @@ static class CSharpJavaTranslator
         if (ownerName == "System.TimeSpan" && new[] { "TotalSeconds", "TotalMilliseconds", "TotalMinutes", "TotalHours", "TotalDays", "Days", "Hours", "Minutes", "Seconds" }.Contains(nm)) return obj + ".get_" + nm + "()";
         if (owner != null && !_userTypes.Contains(owner) && (sym is IPropertySymbol || sym is IFieldSymbol))
         {
+            if (sym is IFieldSymbol number && number.HasConstantValue)
+            {
+                switch (number.ConstantValue)
+                {
+                    case byte _: case ushort _: case sbyte _: case short _: case int _: return Convert.ToInt32(number.ConstantValue).ToString();
+                    case uint u: return u + "L";
+                    case long l: return l == long.MinValue ? "Long.MIN_VALUE" : l + "L";
+                    case ulong u: return unchecked((long)u) + "L";
+                }
+                var box = number.Type.SpecialType == SpecialType.System_Single ? "Float" : "Double";
+                if (number.ConstantValue is double || number.ConstantValue is float)
+                {
+                    var v = Convert.ToDouble(number.ConstantValue);
+                    if (double.IsNaN(v)) return box + ".NaN";
+                    if (double.IsInfinity(v)) return box + (v > 0 ? ".POSITIVE_INFINITY" : ".NEGATIVE_INFINITY");
+                    if (nm == "MaxValue") return box + ".MAX_VALUE";
+                    if (nm == "MinValue") return "(-" + box + ".MAX_VALUE)";
+                    if (nm == "Epsilon") return box + ".MIN_VALUE";
+                }
+            }
             var trapKey = ownerName + "#" + nm;
             _traps[trapKey] = "unmapped .NET BCL member";
-            return "CsRuntime.trap(" + Json(trapKey) + ")";
+            return "CsRuntime." + TrapType((sym as IPropertySymbol)?.Type ?? (sym as IFieldSymbol)?.Type) + "trap(" + Json(trapKey) + ")";
         }
         return obj + "." + SafeId(nm);
     }
@@ -1302,7 +1555,7 @@ static class CSharpJavaTranslator
         if (ty != null && ty.ToDisplayString().StartsWith("System.Collections.Generic.SortedDictionary<")) return "CsRuntime.dictGet(" + obj + ", " + idx + ")";
         if (ea.Expression is MemberAccessExpressionSyntax gma && gma.Name.Identifier.Text == "Groups")
             return EmitExpr(gma.Expression) + ".groupAt(" + idx + ")";
-        return obj + "[" + idx + "]";
+        return (ty as IArrayTypeSymbol)?.ElementType.SpecialType == SpecialType.System_Byte ? "(" + obj + "[" + idx + "] & 0xFF)" : obj + "[" + idx + "]";
     }
 
     static string EmitInvocation(InvocationExpressionSyntax inv)
@@ -1388,6 +1641,7 @@ static class CSharpJavaTranslator
 
         if (owner == "System.Console")
         {
+            if (sym.Parameters.Length == 1 && Kind(sym.Parameters[0].Type) == SpecialType.System_UInt64) args[0] = "CsRuntime.unsigned(" + args[0] + ")";
             if (mn == "WriteLine") return "CsRuntime.CsConsole.writeLine(" + string.Join(", ", args) + ")";
             if (mn == "Write") return "CsRuntime.CsConsole.write(" + string.Join(", ", args) + ")";
         }
@@ -1397,6 +1651,17 @@ static class CSharpJavaTranslator
             if (new[] { "abs", "round", "floor", "ceiling", "truncate", "sqrt", "pow", "min", "max", "clamp", "sign",
                 "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "log", "log10", "exp", "bigMul" }.Contains(lower))
                 return "CsRuntime.CsMath." + lower + "(" + string.Join(", ", args) + ")";
+        }
+        if (owner == "string" && sym.Parameters.Length > 0 && sym.Parameters[sym.Parameters.Length - 1].Type.ToDisplayString() == "System.StringComparison" && args.Count == sym.Parameters.Length)
+        {
+            var kind = _model.GetConstantValue(inv.ArgumentList.Arguments[args.Count - 1].Expression);
+            var ordinal = kind.HasValue ? Convert.ToInt32(kind.Value) : -1;   // 4 is Ordinal, 5 OrdinalIgnoreCase
+            var helper = new Dictionary<string, string> { ["Compare"] = "strCompare", ["Equals"] = "strEquals", ["StartsWith"] = "strStartsWith", ["EndsWith"] = "strEndsWith", ["Contains"] = "strContains", ["IndexOf"] = "strIndexOf" };
+            if (ordinal >= 4 && helper.ContainsKey(mn) && (mn == "Compare" || args.Count <= (recvExpr == null || mn == "IndexOf" ? 3 : 2)) && (mn != "Compare" || args.Count == 3)
+                && sym.Parameters[0].Type.SpecialType == SpecialType.System_String)
+                return "CsRuntime." + helper[mn] + "(" + string.Join(", ", (sym.IsStatic ? new string[0] : new[] { recvExpr }).Concat(args.Take(args.Count - 1))) + ", " + (ordinal == 5 ? "true" : "false") + ")";
+            _errors.Add(inv.GetLocation() + ": unsupported StringComparison in string." + mn + "; Ordinal and OrdinalIgnoreCase are supported");
+            return "null";
         }
         if (owner == "string")
         {
@@ -1410,16 +1675,25 @@ static class CSharpJavaTranslator
                 case "TrimEnd": return "CsRuntime.strTrimEnd(" + recvExpr + (args.Count > 0 ? ", " + string.Join(", ", args) : "") + ")";
                 case "PadLeft": return "CsRuntime.strPadLeft(" + recvExpr + ", " + string.Join(", ", args) + ")";
                 case "PadRight": return "CsRuntime.strPadRight(" + recvExpr + ", " + string.Join(", ", args) + ")";
-                case "Compare": return "CsRuntime.strCompare(" + string.Join(", ", args) + ")";
+                case "CompareOrdinal" when args.Count == 2: return "CsRuntime.strCompare(" + string.Join(", ", args) + ")";
+                case "Compare" when args.Count == 2 || args.Count == 3 && sym.Parameters[2].Type.SpecialType == SpecialType.System_Boolean:
+                    return "CsRuntime.strCompareCulture(" + string.Join(", ", args) + ")";
+                case "CompareTo" when sym.Parameters[0].Type.SpecialType == SpecialType.System_String: return "CsRuntime.strCompareCulture(" + recvExpr + ", " + args[0] + ")";
                 case "Remove": return "CsRuntime.strRemove(" + recvExpr + ", " + string.Join(", ", args) + ")";
                 case "Insert": return "CsRuntime.strInsert(" + recvExpr + ", " + string.Join(", ", args) + ")";
-                case "Contains": return recvExpr + ".contains(" + args[0] + ")";
-                case "StartsWith": return recvExpr + ".startsWith(" + args[0] + ")";
-                case "EndsWith": return recvExpr + ".endsWith(" + args[0] + ")";
-                case "IndexOf": return recvExpr + ".indexOf(" + string.Join(", ", args) + ")";
-                case "LastIndexOf": return recvExpr + ".lastIndexOf(" + string.Join(", ", args) + ")";
-                case "Replace": return recvExpr + ".replace(" + args[0] + ", " + args[1] + ")";
-                case "Split": return "CsRuntime.strSplit(" + recvExpr + (args.Count > 0 ? ", " + string.Join(", ", args) : "") + ")";
+                case "Contains": return recvExpr + (sym.Parameters[0].Type.SpecialType == SpecialType.System_Char ? ".indexOf(" + args[0] + ") >= 0" : ".contains(" + args[0] + ")");
+                case "StartsWith" when args.Count == 1 && sym.Parameters[0].Type.SpecialType == SpecialType.System_String: return recvExpr + ".startsWith(" + args[0] + ")";
+                case "EndsWith" when args.Count == 1 && sym.Parameters[0].Type.SpecialType == SpecialType.System_String: return recvExpr + ".endsWith(" + args[0] + ")";
+                case "IndexOf" when args.Count <= 2: return recvExpr + ".indexOf(" + string.Join(", ", args) + ")";
+                case "LastIndexOf" when args.Count == 1: return recvExpr + ".lastIndexOf(" + string.Join(", ", args) + ")";
+                case "Replace" when args.Count == 2:
+                    return sym.Parameters[0].Type.SpecialType == SpecialType.System_Char
+                        ? recvExpr + ".replace(" + args[0] + ", " + args[1] + ")" : "CsRuntime.strReplace(" + recvExpr + ", " + args[0] + ", " + args[1] + ")";
+                case "Split": return EmitSplit(inv, sym, recvExpr, args);
+                case "Concat" when args.Count > 1: return "(" + string.Join(" + ", args.Select(x => "CsRuntime.str(" + x + ")")) + ")";
+                case "Join" when sym.Parameters.Length == 2 && args.Count == 2 && Kind((_model.GetTypeInfo(inv.ArgumentList.Arguments[1].Expression).Type as IArrayTypeSymbol)?.ElementType) == SpecialType.System_UInt64:
+                    _errors.Add(inv.GetLocation() + ": unsupported string.Join of ulong values");
+                    return "null";
                 case "Join": return "CsRuntime.strJoin(" + string.Join(", ", args) + ")";
                 case "Format": return "CsRuntime.format(" + string.Join(", ", args) + ")";
                 case "IsNullOrEmpty": return "CsRuntime.strIsNullOrEmpty(" + args[0] + ")";
@@ -1436,8 +1710,10 @@ static class CSharpJavaTranslator
         }
         if (owner == "System.Text.StringBuilder")
         {
-            if (mn == "Append") return recvExpr + ".append(" + string.Join(", ", args) + ")";
-            if (mn == "AppendLine") return recvExpr + ".append(" + (args.Count > 0 ? args[0] + " + " : "") + "\"\\n\")";
+            if (mn == "Append" && args.Count == 1) return recvExpr + ".append(" + AppendText(sym.Parameters[0].Type, args[0]) + ")";
+            if (mn == "Append" && args.Count == 2 && sym.Parameters[0].Type.SpecialType == SpecialType.System_Char) return recvExpr + ".append(String.valueOf(" + args[0] + ").repeat(" + args[1] + "))";
+            if (mn == "Append" && args.Count == 3 && sym.Parameters[0].Type.SpecialType == SpecialType.System_String) return recvExpr + ".append(CsRuntime.strSubstring(" + string.Join(", ", args) + "))";
+            if (mn == "AppendLine" && args.Count <= 1) return recvExpr + (args.Count > 0 ? ".append(CsRuntime.str(" + args[0] + "))" : "") + ".append(\"\\n\")";
             if (mn == "ToString") return recvExpr + ".toString()";
         }
         if (owner == "char")
@@ -1447,7 +1723,7 @@ static class CSharpJavaTranslator
                 case "IsDigit": return "Character.isDigit(" + args[0] + ")";
                 case "IsLetter": return "Character.isLetter(" + args[0] + ")";
                 case "IsLetterOrDigit": return "Character.isLetterOrDigit(" + args[0] + ")";
-                case "IsWhiteSpace": return "Character.isWhitespace(" + args[0] + ")";
+                case "IsWhiteSpace": return "CsRuntime.isWhiteSpace(" + args[0] + ")";
                 case "IsUpper": return "Character.isUpperCase(" + args[0] + ")";
                 case "IsLower": return "Character.isLowerCase(" + args[0] + ")";
                 case "ToUpper": return "Character.toUpperCase(" + args[0] + ")";
@@ -1474,6 +1750,9 @@ static class CSharpJavaTranslator
         if (owner == "float" && mn == "IsFinite") return "Float.isFinite(" + args[0] + ")";
         if (owner == "bool" && mn == "TryParse") return "CsRuntime.tryParseBool(" + args[0] + ", " + args[1] + ")";
         if (owner == "decimal" && mn == "Parse") return "CsRuntime.CsDecimal.parse(" + args[0] + ")";
+        if (mn == "ToString" && args.Count == 0 && owner == "ulong") return "Long.toUnsignedString(" + recvExpr + ")";
+        if (mn == "ToString" && args.Count == 1 && recvExpr != null && Kind(sym.Parameters[0].Type) == SpecialType.System_String && (IsNumericSpecial(Kind(sym.ContainingType)) || owner == "decimal"))
+            return "CsRuntime.format(\"{0:\" + " + args[0] + " + \"}\", " + (owner == "ulong" ? "CsRuntime.unsigned(" + recvExpr + ")" : recvExpr) + ")";
         if (mn == "ToString" && args.Count == 0 && recvExpr != null) return "CsRuntime.str(" + recvExpr + ")";
         if (mn == "Equals" && args.Count == 1 && recvExpr != null) return "Objects.equals(" + recvExpr + ", " + args[0] + ")";
         if (owner == "System.Linq.Enumerable" && mn == "Range") return "CsRuntime.CsLinq.range(" + string.Join(", ", args) + ")";
@@ -1556,7 +1835,8 @@ static class CSharpJavaTranslator
             if (mn == "RemoveAt") return "CsRuntime.listRemoveAt(" + recvExpr + ", " + args[0] + ")";
             if (mn == "Contains") return recvExpr + ".contains(" + EmitExprForType(argExprs[0].Expression, elemTy) + ")";
             if (mn == "Clear") return recvExpr + ".clear()";
-            if (mn == "Sort") return "Collections.sort(" + recvExpr + ")";
+            if (mn == "Sort" && args.Count == 0) return recvExpr + ".sort(CsRuntime.defaultOrder())";
+            if (mn == "Sort" && args.Count == 1 && sym.Parameters[0].Type.TypeKind == TypeKind.Delegate) return recvExpr + ".sort((" + args[0] + ")::apply)";
             if (mn == "Reverse") return "Collections.reverse(" + recvExpr + ")";
         }
         if (owner.StartsWith("System.Collections.Generic.Dictionary<"))
@@ -1593,13 +1873,17 @@ static class CSharpJavaTranslator
         }
         if (owner == "System.Array")
         {
-            if (mn == "Sort") return "Arrays.sort(" + args[0] + ")";
+            if (mn == "Sort" && args.Count == 1)
+            {
+                var sorted = (_model.GetTypeInfo(inv.ArgumentList.Arguments[0].Expression).Type as IArrayTypeSymbol)?.ElementType;
+                return "Arrays.sort(" + args[0] + (sorted != null && sorted.IsValueType && sorted.SpecialType != SpecialType.None && sorted.SpecialType != SpecialType.System_Decimal ? "" : ", CsRuntime.defaultOrder()") + ")";
+            }
             if (mn == "IndexOf") return "Arrays.asList(" + args[0] + ").indexOf(" + args[1] + ")";
         }
 
         var trapKey = owner + "#" + mn + "(" + args.Count + ")";
         _traps[trapKey] = "unmapped .NET BCL method";
-        return "CsRuntime.trap(" + Json(trapKey) + ")";
+        return "CsRuntime." + TrapType(sym.ReturnType) + "trap(" + Json(trapKey) + ")";
     }
 
     static bool IsNumericSpecial(SpecialType st)
@@ -1652,17 +1936,29 @@ static class CSharpJavaTranslator
     }
 
     static string TypeArgList(INamedTypeSymbol ty)
+    {
+        if (ty != null && ty.TypeArguments.Any(a => Kind(a) == SpecialType.System_UInt64)) _errors.Add("unsupported collection of ulong: " + ty);
+        return TypeArgs(ty);
+    }
+
+    static string TypeArgs(INamedTypeSymbol ty)
         => ty != null && ty.TypeArguments.Length > 0
             ? "<" + string.Join(", ", ty.TypeArguments.Select(a => JavaType(a, boxed: true))) + ">"
             : "<>";
+
+    static string SortedFrom(string type)
+    {
+        _errors.Add("unsupported constructor of " + type + " with arguments; fill the collection after creating it");
+        return "null";
+    }
 
     static string CollectionCtor(INamedTypeSymbol ty, string full, string args)
     {
         var targs = TypeArgList(ty);
         if (full == "System.Collections.Generic.List<T>") return "new ArrayList" + targs + "(" + args + ")";
         if (full == "System.Collections.Generic.Dictionary<TKey, TValue>") return "new LinkedHashMap" + targs + "(" + args + ")";
-        if (full == "System.Collections.Generic.SortedDictionary<TKey, TValue>") return "new TreeMap" + targs + "(" + args + ")";
-        if (full == "System.Collections.Generic.SortedSet<T>") return "new TreeSet" + targs + "(" + args + ")";
+        if (full == "System.Collections.Generic.SortedDictionary<TKey, TValue>") return args == "" ? "new TreeMap" + targs + "(CsRuntime.defaultOrder())" : SortedFrom(full);
+        if (full == "System.Collections.Generic.SortedSet<T>") return args == "" ? "new TreeSet" + targs + "(CsRuntime.defaultOrder())" : SortedFrom(full);
         if (full == "System.Collections.Generic.HashSet<T>") return "new LinkedHashSet" + targs + "(" + args + ")";
         if (full == "System.Collections.Generic.Queue<T>") return "new ArrayDeque" + targs + "(" + args + ")";
         if (full == "System.Collections.Generic.Stack<T>") return "new ArrayDeque" + targs + "(" + args + ")";
@@ -1673,6 +1969,8 @@ static class CSharpJavaTranslator
     {
         var ty = (_model.GetTypeInfo(oc).Type ?? _model.GetSymbolInfo(oc.Type).Symbol as ITypeSymbol) as INamedTypeSymbol;
         var args = oc.ArgumentList != null ? string.Join(", ", oc.ArgumentList.Arguments.Select(a => EmitExpr(a.Expression))) : "";
+        if (_model.GetTypeInfo(oc).Type?.SpecialType == SpecialType.System_String && oc.ArgumentList?.Arguments.Count == 2)
+            return "String.valueOf(" + EmitExpr(oc.ArgumentList.Arguments[0].Expression) + ").repeat(" + EmitExpr(oc.ArgumentList.Arguments[1].Expression) + ")";
         var full = ty?.ConstructedFrom.ToDisplayString() ?? "";
         var ctor = CollectionCtor(ty, full, args);
 
@@ -1694,6 +1992,7 @@ static class CSharpJavaTranslator
             var elemTy = ty != null && ty.TypeArguments.Length > 0 ? ty.TypeArguments[0] : null;
             var impl = full.Contains("Sorted") ? "TreeSet" : "LinkedHashSet";
             var items = string.Join(", ", initializer.Expressions.Select(e => EmitExprForType(e, elemTy)));
+            if (impl == "TreeSet") return "((Supplier<" + JavaType(ty) + ">)(() -> { var _s" + (++_tmp) + " = new TreeSet" + targs + "(CsRuntime.defaultOrder()); _s" + _tmp + ".addAll(Arrays.asList(" + items + ")); return _s" + _tmp + "; })).get()";
             return "new " + impl + targs + "(Arrays.asList(" + items + "))";
         }
         if (full == "System.Collections.Generic.Dictionary<TKey, TValue>" || full == "System.Collections.Generic.SortedDictionary<TKey, TValue>")
@@ -1712,7 +2011,7 @@ static class CSharpJavaTranslator
                     puts.Add(mv + ".put(" + EmitExprForType(iea.ArgumentList.Arguments[0].Expression, keyTy) + ", " + EmitExprForType(kv.Right, valTy) + ");");
             }
             if (puts.Count > 0)
-                return "((Supplier<" + mType + ">)(() -> { " + mType + " " + mv + " = new " + impl + targs + "(); " + string.Join(" ", puts) + " return " + mv + "; })).get()";
+                return "((Supplier<" + mType + ">)(() -> { " + mType + " " + mv + " = new " + impl + targs + (impl == "TreeMap" ? "(CsRuntime.defaultOrder()); " : "(); ") + string.Join(" ", puts) + " return " + mv + "; })).get()";
         }
         if (initializer.IsKind(SyntaxKind.ObjectInitializerExpression) && ty != null)
         {
@@ -1771,6 +2070,8 @@ static class CSharpJavaTranslator
         var sb = new StringBuilder("(switch (" + sel + ") { ");
         foreach (var arm in sx.Arms)
         {
+            if (arm.WhenClause != null || !(arm.Pattern is DiscardPatternSyntax || arm.Pattern is ConstantPatternSyntax))
+                _errors.Add(arm.GetLocation() + ": unsupported pattern in a switch expression: " + arm.Pattern + " " + arm.WhenClause);
             if (arm.Pattern is DiscardPatternSyntax) sb.Append("default -> ").Append(EmitExpr(arm.Expression)).Append("; ");
             else if (arm.Pattern is ConstantPatternSyntax cp) sb.Append("case ").Append(EmitExpr(cp.Expression)).Append(" -> ").Append(EmitExpr(arm.Expression)).Append("; ");
         }

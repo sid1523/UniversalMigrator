@@ -40,6 +40,24 @@ class CSharpJavaRouteTests(unittest.TestCase):
             self.assertFalse(rep["proof"])
             return rep
 
+    def test_values_and_text_match(self):
+        self._diff({"Values.cs": (Path(__file__).parent / "data/csharp_values.cs").read_text(encoding="utf-8")})
+
+    def test_what_java_would_silently_change_is_refused(self):
+        cases = {
+            "named argument": "class P { static int F(int a, int b) { return a - b; } static void Main() { System.Console.WriteLine(F(b: 1, a: 5)); } }",
+            "dimensions": "class P { static void Main() { var a = new int[2, 3]; System.Console.WriteLine(a.Length); } }",
+            "StringComparison": "using System; class P { static void Main() { Console.WriteLine(\"a\".Equals(\"A\", StringComparison.CurrentCultureIgnoreCase)); } }",
+            "case label": "class P { static void Main() { object o = 1; switch (o) { case int n: System.Console.WriteLine(n); break; } } }",
+            "checked expression": "class P { static void Main() { int a = int.MaxValue; System.Console.WriteLine(checked(a + 1)); } }",
+        }
+        for message, code in cases.items():
+            with self.subTest(message), TemporaryDirectory() as tmp:
+                source = Path(tmp) / "P.cs"
+                source.write_text(code, encoding="utf-8")
+                with self.assertRaisesRegex(RouteError, message):
+                    migrate([source], Path(tmp) / "out")
+
     def test_types_of_nested_namespaces_are_migrated(self):
         self._diff({"Program.cs": """
             using System;

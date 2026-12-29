@@ -9,6 +9,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -216,6 +217,25 @@ def _compile_csharp_baseline(compile_prefix: list[str], tfm: str, cs_files: list
     return [str(exe)]
 
 
+_CRASH = re.compile(rb'^\s*Unhandled [Ee]xception[:.] (?P<name>[\w.+`]+)(?:: (?P<text>[^\r\n]*))?|^Exception in thread "main" (?P<jname>[\w.$]+)(?:: (?P<jtext>[^\r\n]*))?')
+
+
+def _plain_crash(run: subprocess.CompletedProcess[bytes]) -> subprocess.CompletedProcess[bytes]:
+    """An uncaught exception as its name and message.
+
+    The two platforms print different stack traces and end with different codes (1 for Java, 0xE0434352 or 134 for
+    .NET), so a crash is the same crash when the exception and its message are. Everything printed before it still counts.
+    """
+    crash = _CRASH.search(run.stderr or b"") if run.returncode else None
+    if crash is None:
+        return run
+    name = re.split(rb"[.$+]", crash["name"] or crash["jname"])[-1]
+    text = re.sub(rb" \(Parameter '\w+'\)$", b"", crash["text"] or crash["jtext"] or b"")
+    if crash["jname"] and re.match(rb"Cs[A-Z]", name):
+        name = name[2:]
+    return subprocess.CompletedProcess(run.args, 1, run.stdout, b"uncaught " + name + b": " + text)
+
+
 def _compare_parallel(runs, run_orig, run_trans, *, label: str) -> dict[str, object]:
     specs = [
         (
@@ -333,8 +353,8 @@ def migrate(
                 java_cp = f"{classes}{os.pathsep}{rt_jar}"
                 comparison = _compare_parallel(
                     compare_runs,
-                    lambda args, stdin: subprocess.run([*cs_cmd, *args], input=stdin, capture_output=True, timeout=timeout, check=False),
-                    lambda args, stdin: run_java(jdk_home, java_cp, entry_class, args, stdin=stdin, timeout=timeout),
+                    lambda args, stdin: _plain_crash(subprocess.run([*cs_cmd, *args], input=stdin, capture_output=True, timeout=timeout, check=False)),
+                    lambda args, stdin: _plain_crash(run_java(jdk_home, java_cp, entry_class, args, stdin=stdin, timeout=timeout)),
                     label="C# and Java",
                 )
                 status = "tested-only"

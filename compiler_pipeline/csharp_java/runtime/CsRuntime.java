@@ -193,6 +193,7 @@ public final class CsRuntime {
         public static BigDecimal div(BigDecimal a, BigDecimal b) {
             if (b.signum() == 0) throw new CsDivideByZeroException();
             BigDecimal q = a.divide(b, MC);
+            if (q.scale() > 28) q = q.setScale(28, RoundingMode.HALF_EVEN);   // decimal has no more places than that
             return q.stripTrailingZeros().scale() < 0 ? q.setScale(0) : q.stripTrailingZeros();
         }
         public static BigDecimal rem(BigDecimal a, BigDecimal b) {
@@ -216,17 +217,39 @@ public final class CsRuntime {
             if (Float.isNaN(f)) return "NaN";
             if (Float.isInfinite(f)) return f < 0 ? "-Infinity" : "Infinity";
             if (f == 0.0f) return "0";
-            if (f == Math.rint(f) && Math.abs(f) < 1e7f) return String.valueOf(f.longValue());
-            return f.toString();
+            for (int p = Math.abs(f) < Float.MIN_NORMAL ? 1 : 6; ; p++) {
+                BigDecimal v = new BigDecimal(f).round(new MathContext(p, RoundingMode.HALF_EVEN));
+                if (p >= 9 || v.floatValue() == f) return shortest(v, 7);
+            }
         }
         if (x instanceof Double d) {
             if (Double.isNaN(d)) return "NaN";
             if (Double.isInfinite(d)) return d < 0 ? "-Infinity" : "Infinity";
             if (d == 0.0) return "0";
-            if (d == Math.rint(d) && Math.abs(d) < 1e15) return String.valueOf(d.longValue());
-            return d.toString();
+            for (int p = Math.abs(d) < Double.MIN_NORMAL ? 1 : 15; ; p++) {
+                BigDecimal v = new BigDecimal(d).round(new MathContext(p, RoundingMode.HALF_EVEN));
+                if (p >= 17 || v.doubleValue() == d) return shortest(v, 15);
+            }
         }
         return x.toString();
+    }
+
+    /** The digits of v as .NET 5 and later write them: 0.0001 and 1E-05, 100000000000000 and 1E+15. */
+    private static String shortest(BigDecimal v, int digitsBeforeExponent) {
+        v = v.stripTrailingZeros();
+        int digits = v.precision(), exponent = digits - v.scale() - 1;
+        if (exponent > -5 && exponent < Math.max(digits, digitsBeforeExponent)) return v.toPlainString();
+        String all = v.unscaledValue().abs().toString();
+        return (v.signum() < 0 ? "-" : "") + all.charAt(0) + (digits > 1 ? "." + all.substring(1) : "")
+            + (exponent < 0 ? "E-" : "E+") + (Math.abs(exponent) < 10 ? "0" : "") + Math.abs(exponent);
+    }
+
+    /** n with a fixed number of decimals. .NET rounds the exact value, halves away from zero. */
+    private static String fixed(Number n, int decimals, boolean grouped) {
+        BigDecimal exact = n instanceof BigDecimal b ? b : n instanceof Double || n instanceof Float ? new BigDecimal(n.doubleValue()) : new BigDecimal(n.toString());
+        BigDecimal v = exact.setScale(decimals, RoundingMode.HALF_UP);
+        String s = grouped ? String.format(Locale.ROOT, "%,." + decimals + "f", v) : v.toPlainString();
+        return v.signum() == 0 && !(n instanceof BigDecimal) && n.doubleValue() < 0 ? "-" + s : s;
     }
 
     public static String format(String fmt, Object... args) {
@@ -250,21 +273,21 @@ public final class CsRuntime {
                     if (!(val instanceof BigDecimal) && !Double.isFinite(n.doubleValue())) {
                         piece = str(val);
                     } else if (spec.startsWith("F") || spec.startsWith("f")) {
-                        int d = spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 2;
-                        BigDecimal bd = (val instanceof BigDecimal b) ? b : BigDecimal.valueOf(n.doubleValue());
-                        piece = bd.setScale(d, RoundingMode.HALF_EVEN).toPlainString();
+                        piece = fixed(n, spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 2, false);
                     } else if (spec.startsWith("N") || spec.startsWith("n")) {
-                        int d = spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 2;
-                        piece = String.format(Locale.ROOT, "%,." + d + "f", n.doubleValue());
+                        piece = fixed(n, spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 2, true);
+                    } else if (spec.matches("(#,##)?0(\\.0+)?")) {
+                        piece = fixed(n, spec.contains(".") ? spec.length() - spec.indexOf('.') - 1 : 0, spec.startsWith("#"));
+                        if (piece.matches("-[0.,]*")) piece = piece.substring(1);   // a custom format drops the sign of zero
                     } else if (spec.startsWith("P") || spec.startsWith("p")) {
                         int d = spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 2;
                         piece = String.format(Locale.ROOT, "%." + d + "f %%", n.doubleValue() * 100.0);
                     } else if (spec.startsWith("D") || spec.startsWith("d")) {
                         int w = spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 0;
-                        long lv = n.longValue();
-                        String digits = lv < 0 ? Long.toString(lv).substring(1) : Long.toString(lv);
+                        String signed = n.toString();
+                        String digits = signed.startsWith("-") ? signed.substring(1) : signed;
                         String padded = w > digits.length() ? "0".repeat(w - digits.length()) + digits : digits;
-                        piece = lv < 0 ? "-" + padded : padded;
+                        piece = signed.startsWith("-") ? "-" + padded : padded;
                     } else if (spec.startsWith("X") || spec.startsWith("x")) {
                         String w = spec.length() > 1 ? "0" + spec.substring(1) : "";
                         piece = String.format(Locale.ROOT, "%" + w + spec.charAt(0), val);
@@ -275,9 +298,13 @@ public final class CsRuntime {
                         if (piece.charAt(exponent - 1) == '+' || piece.charAt(exponent - 1) == '-') {
                             piece = piece.substring(0, exponent) + "0" + piece.substring(exponent);  // C# writes three digits
                         }
-                    } else {
+                    } else if (spec.isEmpty() || spec.equalsIgnoreCase("G") || spec.equalsIgnoreCase("R")) {
                         piece = str(val);
+                    } else {
+                        piece = CsRuntime.<String>trap("format string " + spec);
                     }
+                } else if (parts.length == 2 && val != null && !(val instanceof String) && !parts[1].isBlank()) {
+                    piece = CsRuntime.<String>trap("format string " + parts[1] + " of a " + val.getClass().getSimpleName());
                 } else {
                     piece = str(val);
                 }
@@ -320,16 +347,27 @@ public final class CsRuntime {
         for (Object item : items) j.add(str(item));
         return j.toString();
     }
+    public static String strJoin(String sep, int[] items) { return joinArray(sep, items); }
+    public static String strJoin(String sep, long[] items) { return joinArray(sep, items); }
+    public static String strJoin(String sep, double[] items) { return joinArray(sep, items); }
+    public static String strJoin(String sep, float[] items) { return joinArray(sep, items); }
+    public static String strJoin(String sep, char[] items) { return joinArray(sep, items); }
+    public static String strJoin(String sep, boolean[] items) { return joinArray(sep, items); }
+    public static String strJoin(String sep, byte[] items) { return joinArray(sep, items); }
+    public static String strJoin(String sep, short[] items) { return joinArray(sep, items); }
+    private static String joinArray(String sep, Object array) {
+        StringJoiner j = new StringJoiner(sep);
+        for (int i = 0; i < java.lang.reflect.Array.getLength(array); i++) j.add(str(java.lang.reflect.Array.get(array, i)));
+        return j.toString();
+    }
     public static String strJoin(String sep, Object[] items) {
         StringJoiner j = new StringJoiner(sep);
         for (Object item : items) j.add(str(item));
         return j.toString();
     }
-    // .NET Unicode whitespace table adapted from twiglet/cs2j StringSupport.java (Apache-2.0)
-    private static final char[] NET_WSCHARS = {
-        0x9, 0xA, 0xB, 0xC, 0xD, 0x20, 0xA0, 0x2000, 0x2001, 0x2002, 0x2003,
-        0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200A, 0x200B, 0x3000, 0xFEFF
-    };
+    /** What char.IsWhiteSpace accepts. */
+    private static final char[] NET_WSCHARS = "\t\n\u000B\f\r \u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000".toCharArray();
+    public static boolean isWhiteSpace(char c) { return isCharIn(c, NET_WSCHARS); }
     private static boolean isCharIn(char c, char[] cs) {
         for (char f : cs) if (f == c) return true;
         return false;
@@ -359,49 +397,104 @@ public final class CsRuntime {
         Arrays.fill(p, padChar);
         return in + new String(p);
     }
+    /** string.CompareOrdinal, or with ignoreCase StringComparison.OrdinalIgnoreCase. */
     public static int strCompare(String s1, String s2) { return strCompare(s1, s2, false); }
     public static int strCompare(String s1, String s2, boolean ignoreCase) {
         if (s1 == null) return s2 == null ? 0 : -1;
         if (s2 == null) return 1;
-        return ignoreCase ? s1.compareToIgnoreCase(s2) : s1.compareTo(s2);
+        return ignoreCase ? strToUpperInvariant(s1).compareTo(strToUpperInvariant(s2)) : s1.compareTo(s2);
+    }
+    public static boolean strEquals(String a, String b, boolean ignoreCase) { return a == b || a != null && b != null && strCompare(a, b, ignoreCase) == 0; }
+    private static String cased(String s, boolean ignoreCase) { return ignoreCase ? strToUpperInvariant(s) : s; }
+    public static boolean strStartsWith(String s, String part, boolean ignoreCase) { return cased(s, ignoreCase).startsWith(cased(part, ignoreCase)); }
+    public static boolean strEndsWith(String s, String part, boolean ignoreCase) { return cased(s, ignoreCase).endsWith(cased(part, ignoreCase)); }
+    public static boolean strContains(String s, String part, boolean ignoreCase) { return cased(s, ignoreCase).contains(cased(part, ignoreCase)); }
+    public static int strIndexOf(String s, String part, boolean ignoreCase) { return cased(s, ignoreCase).indexOf(cased(part, ignoreCase)); }
+    public static int strIndexOf(String s, String part, int start, boolean ignoreCase) { return cased(s, ignoreCase).indexOf(cased(part, ignoreCase), start); }
+
+    /**
+     * string.Compare and every default order of strings follow the culture: a before B, and a before A.
+     * That is reproduced for letters and digits of ASCII. Where the order of two symbols decides, the program stops.
+     */
+    public static int strCompareCulture(String a, String b) { return strCompareCulture(a, b, false); }
+    public static int strCompareCulture(String a, String b, boolean ignoreCase) {
+        if (a == null || b == null) return a == b ? 0 : a == null ? -1 : 1;
+        if (a.equals(b)) return 0;
+        int byCase = 0, common = Math.min(a.length(), b.length());
+        for (int i = 0; i < common; i++) {
+            char x = a.charAt(i), y = b.charAt(i);
+            if (x == y) continue;
+            int kx = rank(x), ky = rank(y);
+            if (kx < 0 || ky < 0 || kx == 0 && ky == 0) return CsRuntime.<Integer>trap("culture-sensitive comparison of \"" + a + "\" and \"" + b + "\"");
+            if (kx != ky) return kx < ky ? -1 : 1;
+            if (byCase == 0) byCase = x > y ? -1 : 1;
+        }
+        if (a.length() != b.length()) return a.length() < b.length() ? -1 : 1;
+        return ignoreCase ? 0 : byCase;
+    }
+    /** Symbols come before digits and digits before letters. Hyphens and apostrophes have rules of their own. */
+    private static int rank(char c) {
+        if (c >= '0' && c <= '9') return 1 + c - '0';
+        if (c >= 'a' && c <= 'z') return 11 + c - 'a';
+        if (c >= 'A' && c <= 'Z') return 11 + c - 'A';
+        return c < ' ' || c > '~' || c == '-' || c == '\'' ? -1 : 0;
+    }
+
+    /** A ulong is kept in a long. This is its value, for text and for conversions to floating point. */
+    public static java.math.BigInteger unsigned(long bits) { return new java.math.BigInteger(Long.toUnsignedString(bits)); }
+
+    /** Comparer&lt;T&gt;.Default. */
+    @SuppressWarnings("unchecked")
+    public static <T> int compareDefault(T a, T b) {
+        if (a == null || b == null) return a == b ? 0 : a == null ? -1 : 1;
+        if (a instanceof String x && b instanceof String y) return strCompareCulture(x, y);
+        if (a instanceof Double x && b instanceof Double y) return x.isNaN() || y.isNaN() ? Boolean.compare(!x.isNaN(), !y.isNaN()) : x < y ? -1 : x > y ? 1 : 0;
+        if (a instanceof Float x && b instanceof Float y) return x.isNaN() || y.isNaN() ? Boolean.compare(!x.isNaN(), !y.isNaN()) : x < y ? -1 : x > y ? 1 : 0;
+        return ((Comparable<Object>) a).compareTo(b);
+    }
+    public static <T> Comparator<T> defaultOrder() { return CsRuntime::compareDefault; }
+
+    public static String strReplace(String s, String from, String to) {
+        if (from == null) throw new CsArgumentNullException("oldValue");
+        if (from.isEmpty()) throw new CsArgumentException("String cannot be of zero length. (Parameter 'oldValue')");
+        return s.replace(from, to == null ? "" : to);
     }
     public static String strRemove(String s, int start) { return s.substring(0, start); }
     public static String strRemove(String s, int start, int count) { return s.substring(0, start) + s.substring(start + count); }
     public static String strInsert(String s, int start, String value) { return s.substring(0, start) + value + s.substring(start); }
-    public static String[] strSplit(String s, char... seps) {
-        if (seps.length == 0) return s.split("\\s+");
-        StringBuilder pat = new StringBuilder("[");
-        for (char c : seps) pat.append("\\Q").append(c).append("\\E");
-        pat.append("]");
-        return s.split(pat.toString(), -1);
+    /** Every overload of string.Split. No separator means white space, count limits the parts and leaves the rest in the last one. */
+    public static String[] strSplit(String s, char[] seps, int count, int options) {
+        char[] by = seps == null || seps.length == 0 ? NET_WSCHARS : seps;
+        String[] texts = new String[by.length];
+        for (int i = 0; i < by.length; i++) texts[i] = String.valueOf(by[i]);
+        return strSplit(s, texts, count, options);
     }
-    public static String[] strSplit(String s, char[] seps, int options) {
-        String[] raw = strSplit(s, seps);
-        if (options != CsStringSplitOptions.REMOVE_EMPTY_ENTRIES) return raw;
+    public static String[] strSplit(String s, String[] seps, int count, int options) {
+        if (seps == null || seps.length == 0) return strSplit(s, (char[]) null, count, options);
+        boolean omit = options == CsStringSplitOptions.REMOVE_EMPTY_ENTRIES;
+        if (count < 0) throw new CsArgumentOutOfRangeException("count");
         List<String> out = new ArrayList<>();
-        for (String p : raw) if (!p.isEmpty()) out.add(p);
-        return out.toArray(new String[0]);
-    }
-    public static String[] strSplit(String s, String sep) {
-        return s.split(java.util.regex.Pattern.quote(sep), -1);
-    }
-    public static String[] strSplit(String s, String[] seps, int options) {
-        StringBuilder pat = new StringBuilder();
-        for (int i = 0; i < seps.length; i++) {
-            if (i > 0) pat.append("|");
-            pat.append(java.util.regex.Pattern.quote(seps[i]));
+        int at = 0, i = 0;
+        while (count > 0 && i < s.length()) {
+            if (out.size() == count - 1 && !(omit && at == i && out.size() > 0)) break;
+            int length = 0;
+            for (String sep : seps) if (sep != null && !sep.isEmpty() && s.startsWith(sep, i)) { length = sep.length(); break; }
+            if (length == 0) {
+                if (out.size() == count - 1) break;
+                i++;
+                continue;
+            }
+            if (!omit || i > at) out.add(s.substring(at, i));
+            at = i += length;
         }
-        String[] raw = pat.length() == 0 ? new String[]{s} : s.split(pat.toString(), -1);
-        if (options != CsStringSplitOptions.REMOVE_EMPTY_ENTRIES) return raw;
-        List<String> out = new ArrayList<>();
-        for (String p : raw) if (!p.isEmpty()) out.add(p);
+        if (count > 0 && (!omit || at < s.length())) out.add(s.substring(at));
         return out.toArray(new String[0]);
     }
     public static String strSubstring(String s, int start, int length) {
         return s.substring(start, start + length);
     }
     public static boolean strIsNullOrEmpty(String s) { return s == null || s.isEmpty(); }
-    public static boolean strIsNullOrWhiteSpace(String s) { return s == null || s.isBlank(); }
+    public static boolean strIsNullOrWhiteSpace(String s) { return s == null || strTrim(s).isEmpty(); }
     public static String strToUpperInvariant(String s) {
         if (s == null) return null;
         StringBuilder sb = new StringBuilder(s.length());
@@ -510,11 +603,11 @@ public final class CsRuntime {
         public static <T, R> List<R> select(T[] src, Function<T, R> fn) { return select(Arrays.asList(src), fn); }
         public static <R> List<R> select(int[] src, Function<Integer, R> fn) { return select(toListRaw(src), fn); }
 
-        public static <T, K extends Comparable<? super K>> List<T> orderBy(Iterable<T> src, Function<T, K> key) {
-            return toListRaw(src).stream().sorted(Comparator.comparing(key)).collect(Collectors.toCollection(ArrayList::new));
+        public static <T, K> List<T> orderBy(Iterable<T> src, Function<T, K> key) {
+            return toListRaw(src).stream().sorted(Comparator.comparing(key, CsRuntime.<K>defaultOrder())).collect(Collectors.toCollection(ArrayList::new));
         }
-        public static <T, K extends Comparable<? super K>> List<T> orderByDescending(Iterable<T> src, Function<T, K> key) {
-            return toListRaw(src).stream().sorted(Comparator.comparing(key).reversed()).collect(Collectors.toCollection(ArrayList::new));
+        public static <T, K> List<T> orderByDescending(Iterable<T> src, Function<T, K> key) {
+            return toListRaw(src).stream().sorted(Comparator.comparing(key, CsRuntime.<K>defaultOrder()).reversed()).collect(Collectors.toCollection(ArrayList::new));
         }
         public static <T> List<T> distinct(Iterable<T> src) {
             return toListRaw(src).stream().distinct().collect(Collectors.toCollection(ArrayList::new));
