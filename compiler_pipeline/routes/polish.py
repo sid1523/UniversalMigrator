@@ -28,6 +28,7 @@ from compiler_pipeline.java_csharp.idiomatic import (
     _code_segments,
     apply_rewrites as apply_csharp_rewrites,
 )
+from compiler_pipeline.routes.egraph_polish import polish_expressions_detailed
 
 TRAP_EXIT_CODE = 70
 SCHEMA = "polish-report-v1"
@@ -266,11 +267,28 @@ def _ignore_runtime_file(rel: Path, lang: str) -> bool:
     return False
 
 
+def _load_ruler_report(ruler_rules: Path | str | dict[str, Any] | None) -> dict[str, Any] | None:
+    if ruler_rules is None:
+        return None
+    if isinstance(ruler_rules, dict):
+        return ruler_rules
+    path = Path(ruler_rules).resolve()
+    if not path.is_file():
+        raise ValueError(f"ruler rules report does not exist: {path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"ruler rules report must be a JSON object: {path}")
+    return data
+
+
 def polish_directory(
     project_dir: Path,
     *,
     lang: str | None = None,
     include_bounded: bool = False,
+    egraph: bool = False,
+    ruler_rules: Path | str | dict[str, Any] | None = None,
+    require_smt: bool = False,
     build_cmd: str | None = None,
     test_cmd: str | None = None,
     baseline_cmd: str | None = None,
@@ -291,12 +309,22 @@ def polish_directory(
     if resolved_lang not in _EXT_BY_LANG:
         raise ValueError(f"cannot determine supported language for {root}; pass --lang")
 
+    loaded_ruler = _load_ruler_report(ruler_rules) if (egraph or ruler_rules is not None) else None
     exts = _EXT_BY_LANG[resolved_lang]
     totals: dict[str, int] = {}
     changed_files: list[str] = []
     trap_before = 0
     trap_after = 0
     gates: dict[str, dict[str, Any]] = {}
+    egraph_summary: dict[str, Any] = {
+        "enabled": bool(egraph),
+        "smt_available": False,
+        "smt_proved": 0,
+        "fallback_proved": 0,
+        "rejected": 0,
+        "ruler_rules_loaded": 0,
+        "rewrites": 0,
+    }
 
     with TemporaryDirectory(prefix="umig-polish-") as tmp:
         stage = Path(tmp) / "stage"
@@ -314,6 +342,22 @@ def polish_directory(
                 updated, counts = _polish_python_source(original)
             else:
                 updated, counts = _polish_brace_source(original, resolved_lang, include_bounded=include_bounded)
+            if egraph:
+                updated, eg_counts, eg_meta = polish_expressions_detailed(
+                    updated,
+                    resolved_lang,
+                    ruler_report=loaded_ruler,
+                    require_smt=require_smt,
+                )
+                for k, v in eg_counts.items():
+                    if v:
+                        counts[k] = counts.get(k, 0) + v
+                egraph_summary["smt_available"] = bool(eg_meta.get("smt_available"))
+                egraph_summary["smt_proved"] += int(eg_meta.get("smt_proved", 0))
+                egraph_summary["fallback_proved"] += int(eg_meta.get("fallback_proved", 0))
+                egraph_summary["rejected"] += int(eg_meta.get("rejected", 0))
+                egraph_summary["ruler_rules_loaded"] = int(eg_meta.get("ruler_rules_loaded", 0))
+                egraph_summary["rewrites"] += sum(eg_counts.values())
             trap_after += _count_traps(updated, resolved_lang)
             if updated != original:
                 path.write_text(updated, encoding="utf-8")
@@ -395,7 +439,7 @@ def polish_directory(
                     shutil.copyfile(stage / rel_str, root / rel_str)
                 published = True
 
-    return {
+    report: dict[str, Any] = {
         "schema": SCHEMA,
         "status": "polished" if all_ok else "reverted",
         "proof": False,
@@ -408,6 +452,9 @@ def polish_directory(
         "total_rewrites": sum(totals.values()),
         "gates": gates,
     }
+    if egraph:
+        report["egraph"] = egraph_summary
+    return report
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -418,6 +465,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("project_dir", type=Path, help="Migrated output directory")
     parser.add_argument("--lang", choices=sorted(_EXT_BY_LANG), help="Target language (inferred from report.json if omitted)")
     parser.add_argument("--include-bounded", action="store_true", help="Enable bounded literal-only C# rewrites")
+    parser.add_argument("--egraph", action="store_true", help="Enable Z3-validated e-graph expression simplification pass")
+    parser.add_argument("--ruler-rules", type=Path, help="Optional Ruler-synthesized JSON rules report for --egraph")
+    parser.add_argument("--require-smt", action="store_true", help="Fail closed on e-graph rewrites if Z3 SMT solver is unavailable")
     parser.add_argument("--build-cmd", help="Optional build command executed inside the staging copy")
     parser.add_argument("--test-cmd", help="Optional test command executed inside the staging copy (must exit 0)")
     parser.add_argument("--baseline-cmd", help="Reference command run in original directory for differential gating")
@@ -434,6 +484,9 @@ def main(argv: list[str] | None = None) -> int:
             args.project_dir,
             lang=args.lang,
             include_bounded=args.include_bounded,
+            egraph=bool(args.egraph or args.ruler_rules is not None),
+            ruler_rules=args.ruler_rules,
+            require_smt=args.require_smt,
             build_cmd=args.build_cmd,
             test_cmd=args.test_cmd,
             baseline_cmd=args.baseline_cmd,
