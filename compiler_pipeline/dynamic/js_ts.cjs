@@ -102,6 +102,22 @@ function relink(ts, text, name, link) {
 /* ---- JavaScript to TypeScript ---- */
 const NODE = "require module exports __filename __dirname process Buffer global setImmediate clearImmediate define".split(" ");
 
+/** The octal escapes and numbers that JavaScript still takes, written the way TypeScript takes them. */
+function noOctal(ts, file, text) {
+  if (!/\\[0-7]|\b0[0-7]/.test(text)) return text;
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JSX), edits = [];
+  (function visit(n) {
+    if (ts.isStringLiteral(n) && !(n.parent && ts.isJsxAttribute(n.parent))) {
+      const raw = n.getText(sf), to = raw.replace(/\\([0-3][0-7]{0,2}|[4-7][0-7]?|[^])/g, (all, c, at) =>
+        !/^[0-7]/.test(c) || (c === "0" && !/[0-9]/.test(raw[at + 2] || "")) ? all : "\\x" + parseInt(c, 8).toString(16).padStart(2, "0"));
+      if (to !== raw) edits.push([n.getStart(sf), n.end, to]);
+    } else if (ts.isNumericLiteral(n) && /^0[0-7]+$/.test(n.getText(sf))) edits.push([n.getStart(sf), n.end, "0o" + n.getText(sf).slice(1)]);
+    ts.forEachChild(n, visit);
+  })(sf);
+  for (const [a, b, t] of edits.sort((x, y) => y[0] - x[0])) text = text.slice(0, a) + t + text.slice(b);
+  return text;
+}
+
 function annotate(ts, cfg) {
   const K = ts.SyntaxKind;
   const roots = cfg.sources.map((p) => path.resolve(p)).filter((p) => CODE.test(p) && !/\.d\.[cm]?ts$/.test(p));
@@ -112,7 +128,7 @@ function annotate(ts, cfg) {
     const f = queue.shift();
     if (units.has(f)) continue;
     if (/\.json$/.test(f)) { units.set(f, { json: fs.readFileSync(f, "utf8") }); continue; }
-    let text = fs.readFileSync(f, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+    let text = noOctal(ts, f, fs.readFileSync(f, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n"));
     const parse = (t, kind) => ts.createSourceFile(f, t, ts.ScriptTarget.ES2022, true, kind);
     let sf = parse(text, ts.ScriptKind.JSX);
     let bad = ts.transpileModule(text, { fileName: "a.jsx", reportDiagnostics: true, compilerOptions: { allowJs: true, jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).diagnostics.filter((d) => d.category === ts.DiagnosticCategory.Error);

@@ -1,8 +1,9 @@
 "use strict";
 /* Whole programs of JavaScript or TypeScript to C, C++, Java, C#, Rust or Python, with JavaScript's own behaviour.
- * usage: node compile.cjs config.json   { typescript, sources, entry, target, outDir, library } */
+ * usage: node compile.cjs config.json   { typescript, sources, entry, target, outDir, library, cache } */
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
 const { createLowerer, LowerError } = require("./lower.cjs");
 const { print, ident, quote } = require("./backends.cjs");
 
@@ -56,15 +57,38 @@ function toEs5(ts, file, text) {
 
 function compileText(ts, title, text, unit, params) {
   const sf = ts.createSourceFile("m.js", text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
-  if (sf.parseDiagnostics && sf.parseDiagnostics.length) throw new LowerError("lowered code does not parse: " + ts.flattenDiagnosticMessageText(sf.parseDiagnostics[0].messageText, " "));
+  const bad = (sf.parseDiagnostics || []).filter((d) => ![1121, 1487, 1488].includes(d.code)); // octal, as in toEs5
+  if (bad.length) throw new LowerError("lowered code does not parse: " + ts.flattenDiagnosticMessageText(bad[0].messageText, " "));
   const lowerer = createLowerer(ts, unit);
   const { functions } = lowerer.module(sf, params);
   return { title, cls: unit.cls, functions };
 }
 
+/** What `make` gives, kept in the cache directory by the text of everything it depends on: this engine, TypeScript and `parts`. */
+let cacheDir = null, engine = null;
+function cached(ts, parts, make) {
+  if (!cacheDir) return make();
+  if (engine === null) engine = ["compile.cjs", "lower.cjs", "backends.cjs"].map((f) => fs.readFileSync(path.join(__dirname, f), "utf8"));
+  const hash = crypto.createHash("sha256");
+  for (const p of [ts.version, ...engine, ...parts]) hash.update(`${p.length}:`).update(p);
+  const file = path.join(cacheDir, hash.digest("hex") + ".json");
+  try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch (_) { /* not there yet */ }
+  const value = make();
+  try {
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(`${file}.${process.pid}`, JSON.stringify(value));
+    fs.renameSync(`${file}.${process.pid}`, file);
+  } catch (_) { /* the cache only saves time */ }
+  return value;
+}
+const LARGE = 60000; // the runtimes of Python and Java, which are the same in every program
+
 let preludeSource = null;
 function prelude(ts, lang) {
   if (preludeSource === null) preludeSource = ["prelude.js", "prelude2.js", "prelude3.js"].map((f) => fs.readFileSync(path.join(__dirname, f), "utf8")).join("\n");
+  return cached(ts, ["prelude", lang, preludeSource], () => preludeText(ts, lang));
+}
+function preludeText(ts, lang) {
   const unit = { cls: lang === "rust" || lang === "python" ? "prelude" : "Prelude", strict: true, natives: true, traps: {}, globals: new Set(), resolve: () => null };
   const mod = compileText(ts, "The JavaScript standard library, compiled from ES5.", preludeSource, unit, []);
   if (unit.globals.size) throw new Error("prelude uses undeclared names: " + [...unit.globals].join(", "));
@@ -74,6 +98,7 @@ function prelude(ts, lang) {
 const SUFFIX = { java: ".java", csharp: ".cs", python: ".py", c: ".c", cpp: ".cpp", rust: ".rs" };
 
 function translate(cfg, ts) {
+  cacheDir = cfg.cache || null;
   const lang = cfg.target, outDir = cfg.outDir, errors = [], traps = {}, files = {};
   const roots = cfg.sources.map((p) => path.resolve(p)).filter((p) => EXTS.includes(path.extname(p).toLowerCase()) && !p.endsWith(".d.ts"));
   const queue = [...roots], texts = new Map(), links = new Map();
@@ -81,7 +106,7 @@ function translate(cfg, ts) {
     const f = queue.shift();
     if (texts.has(f)) continue;
     let text = "";
-    try { text = toEs5(ts, f, fs.readFileSync(f, "utf8")); } catch (e) { errors.push(e instanceof LowerError ? e.message : `${path.basename(f)}: ${e.message}`); }
+    try { const from = fs.readFileSync(f, "utf8"), lower = () => toEs5(ts, f, from); text = from.length < LARGE ? lower() : cached(ts, ["es5", path.basename(f), from], lower); } catch (e) { errors.push(e instanceof LowerError ? e.message : `${path.basename(f)}: ${e.message}`); }
     texts.set(f, text); links.set(f, new Map());
     const re = /\brequire\(\s*(?:"([^"]+)"|'([^']+)')\s*\)/g;
     for (let m; (m = re.exec(text));) {
@@ -102,6 +127,7 @@ function translate(cfg, ts) {
     const id = ids.get(f);
     let cls = ident(id.replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+/, ""), lang).slice(0, 80), base = cls;
     if (lang === "rust" || lang === "python") base = cls = cls.toLowerCase();
+    if (lang === "python" && /^test_|_test$/.test(cls)) base = cls = "m_" + cls + "_"; // pytest would collect it
     for (let i = 2; taken.has(cls.toLowerCase()); i++) cls = base + "_" + i;
     taken.add(cls.toLowerCase());
     const unit = {
@@ -114,8 +140,14 @@ function translate(cfg, ts) {
       },
     };
     try {
-      const mod = compileText(ts, id, texts.get(f), unit, ["exports", "require", "module", "__filename", "__dirname"]);
-      files[(lang === "rust" ? "src/" : "") + cls + SUFFIX[lang]] = print(lang, mod);
+      const make = () => {
+        const mod = compileText(ts, id, texts.get(f), unit, ["exports", "require", "module", "__filename", "__dirname"]);
+        return { text: print(lang, mod), traps: unit.traps, globals: [...unit.globals] };
+      };
+      const done = texts.get(f).length < LARGE || links.get(f).size ? make() : cached(ts, ["module", lang, cls, id, texts.get(f)], make);
+      unit.traps = done.traps;
+      unit.globals = done.globals;
+      files[(lang === "rust" ? "src/" : "") + cls + SUFFIX[lang]] = done.text;
       mods.push({ id, cls });
     } catch (e) {
       errors.push(`${id}: unsupported ${e instanceof LowerError ? e.message : e.stack}`);

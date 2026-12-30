@@ -4,11 +4,18 @@
 #ifndef JS_RUNTIME_H
 #define JS_RUNTIME_H
 
-#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #ifndef __cplusplus
+#include <math.h>
 #include <uchar.h>
+#elif defined(__GNUC__)
+#ifndef NAN /* all that is needed of <math.h>, which is most of the time a small file takes in C++ */
+#define NAN __builtin_nanf("")
+#define INFINITY __builtin_inff()
+#endif
+#else
+#include <math.h>
 #endif
 
 typedef struct Room Room;

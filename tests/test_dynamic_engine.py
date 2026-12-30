@@ -141,6 +141,29 @@ def test_output_is_the_same_every_time(tmp_path, source, target):
     assert all((a / f).read_bytes() == (b / f).read_bytes() for f in files)
 
 
+def test_the_cache_of_compiled_runtimes_does_not_change_the_output(tmp_path, monkeypatch):
+    monkeypatch.setenv("UMIG_CACHE", str(tmp_path / "cache"))
+    texts = []
+    for i in range(2):  # the first run fills the cache
+        out = tmp_path / str(i)
+        dynamic.migrate([FIXTURES / "library.py"], out, target="java", library=True, build=False)
+        texts.append({p.name: p.read_bytes() for p in out.iterdir() if p.name != "report.json"})
+    assert any((tmp_path / "cache" / "dynamic" / "lowered").iterdir())
+    assert texts[0] == texts[1]
+
+
+def test_octal_escapes_and_numbers_of_old_javascript(tmp_path):
+    source = tmp_path / "old.js"
+    source.write_text(r"""console.log("\101\0\60\x41\\101".length, "\033[1m".charCodeAt(0), 017, 010 + 1, "\7".charCodeAt(0), "\0");""" + "\n", encoding="utf-8")
+    node = shutil.which("node")
+    expected = run([node, source])
+    dynamic.migrate([source], tmp_path / "py", target="python", compare=True, trusted=True)
+    dynamic.migrate([source], tmp_path / "ts", target="typescript")
+    out = next((tmp_path / "ts").glob("old.*ts"))
+    dynamic.migrate([out], tmp_path / "js", target="javascript")
+    assert run([node, next((tmp_path / "js").glob("old.*js"))]) == expected
+
+
 def test_types_are_erased_and_added(tmp_path):
     src = tmp_path / "shape.ts"
     src.write_text("export interface P { x: number }\nexport const f = (p: P): number => p.x + 1;\nconsole.log(f({ x: 2 }));\n", encoding="utf-8")

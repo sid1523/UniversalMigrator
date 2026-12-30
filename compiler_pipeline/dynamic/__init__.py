@@ -22,6 +22,7 @@ from tempfile import TemporaryDirectory
 
 from compiler_pipeline.routes.conformance import compare_outputs, utf8_env
 from compiler_pipeline.routes.contract import RouteError, build_report, new_destination, publish_outputs, read_translation, source_files
+from compiler_pipeline.routes.javac_toolchain import route_cache_root
 from compiler_pipeline.routes.node_toolchain import find_node_and_typescript
 
 HERE = Path(__file__).resolve().parent
@@ -116,7 +117,7 @@ def _lower_python(files: list[Path], main: Path, into: Path, node: str, library:
 
 def _lower_java(files: list[Path], main: Path, into: Path, library: bool, timeout: int) -> tuple[list[Path], Path, dict[str, str]]:
     """The JavaScript of a Java program in ``into``: every file, the one to start with, and what the class path does not have."""
-    from compiler_pipeline.routes.javac_toolchain import DEFAULT_JVM_FLAGS, JAVAC_EXPORTS, compile_helper_jar, find_jdk17, java_binary, route_cache_root
+    from compiler_pipeline.routes.javac_toolchain import DEFAULT_JVM_FLAGS, JAVAC_EXPORTS, compile_helper_jar, find_jdk17, java_binary
 
     home, _ = find_jdk17()
     jar = compile_helper_jar(home, [HERE / "java" / "JavaJs.java"], route_cache_root("java-dynamic"), jar_name="java-js.jar")
@@ -211,6 +212,7 @@ def migrate(
             files, main, broken = _lower_java(files, main, work / "lowered", library, timeout)
         config.write_text(json.dumps({
             "typescript": ts_js, "sources": [str(p) for p in files], "entry": str(main), "target": target, "outDir": str(gen), "library": library,
+            "cache": str(route_cache_root("dynamic") / "lowered"),
         }), encoding="utf-8")
         if lowered and target == "javascript":
             raw = {}
