@@ -222,6 +222,21 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
     ),
     *(
         CompilerRoute(
+            name=f"java-{t}",
+            source="java",
+            target=t,
+            command=f"umig migrate --from java --to {t}",
+            frontend="javac 17 attributed AST + umig statement tree + compiled Java library",
+            status="compiler-backed",
+            schema="dynamic-v1",
+            module="compiler_pipeline.dynamic",
+            description=f"Java 17 to {label} with Java's own values, objects and library in the target's runtime.",
+            tier="direct-compiler",
+        )
+        for t, label in (("c", "C11"), ("cpp", "C++17"), ("rust", "safe Rust 2021"), ("javascript", "JavaScript"), ("typescript", "TypeScript"))
+    ),
+    *(
+        CompilerRoute(
             name=f"{short}-{t}",
             source=source,
             target=t,

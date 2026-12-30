@@ -143,7 +143,8 @@ def _jdk_cached(javac_path: str | None) -> tuple[Path, str]:
     if not javac_path:
         raise JavaCSharpError("JDK 17 with lib/src.zip is required (javac is not on PATH)")
     home = Path(javac_path).resolve().parent.parent
-    version = subprocess.run([str(home / "bin" / "java"), "-version"], capture_output=True, text=True, timeout=60).stderr.split("\n")[0]
+    said = subprocess.run([str(home / "bin" / "java"), "-version"], capture_output=True, text=True, timeout=60).stderr.split("\n")
+    version = next((line for line in said if not line.startswith("Picked up ")), "")  # the JVM names JAVA_TOOL_OPTIONS first
     if '"17' not in version:
         raise JavaCSharpError(f"JDK 17 is required, found {version}")
     if not (home / "lib" / "src.zip").is_file():

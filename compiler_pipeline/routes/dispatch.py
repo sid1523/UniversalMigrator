@@ -13,7 +13,13 @@ from .includes import project_include_dirs
 _BY_RUNS = frozenset({"compiler_pipeline.java_python", "compiler_pipeline.csharp_java"})  # take the runs to compare
 _NO_BUILD = frozenset({"compiler_pipeline.java_python", "compiler_pipeline.ts_python"})  # Python output has no build
 # When one of these refuses a program, the dynamic engine translates it with the source language's own behaviour.
-_DYNAMIC_FALLBACK = frozenset({"compiler_pipeline.py_target", "compiler_pipeline.python_java", "compiler_pipeline.ts_python"})
+_DYNAMIC_FALLBACK = frozenset({
+    "compiler_pipeline.java_csharp",
+    "compiler_pipeline.java_python",
+    "compiler_pipeline.py_target",
+    "compiler_pipeline.python_java",
+    "compiler_pipeline.ts_python",
+})
 _BY_TARGET = frozenset({"compiler_pipeline.rust_c", "compiler_pipeline.py_target", "compiler_pipeline.dynamic"})
 _INCLUDE_DIRS = frozenset({
     "compiler_pipeline.c_python",
@@ -31,6 +37,20 @@ _LIBRARY = frozenset({
 })
 
 
+def _dynamic(route: CompilerRoute, sources: Sequence[Path], out_dir: Path, fresh: bool, refused: Exception, **options: object) -> dict[str, object]:
+    """The program that a typed route refused, from the engine that keeps the source language's values at run time."""
+    dynamic = importlib.import_module("compiler_pipeline.dynamic")
+    if fresh and Path(out_dir).is_dir():
+        shutil.rmtree(out_dir)  # the report of the refusal
+    try:
+        report = dict(dynamic.migrate(sources, out_dir, target=route.target, **options))
+    except RouteError as also:
+        raise RouteError(str(refused), [f"the dynamic engine: {also}"]) from refused
+    report["fallback_from"] = {"route": route.name, "reason": str(refused)[:2000]}
+    report.setdefault("tier", route.tier)
+    return report
+
+
 def invoke_route(
     route: CompilerRoute,
     sources: Sequence[Path],
@@ -45,7 +65,13 @@ def invoke_route(
     """Run one registered route and return its report. ``options`` go to the route unchanged."""
     module = importlib.import_module(route.module)
     if route.module == "compiler_pipeline.java_csharp":
-        migration = module.migrate(sources, out_dir, **options)
+        fresh = not Path(out_dir).exists()
+        try:
+            migration = module.migrate(sources, out_dir, **options)
+        except module.JavaCSharpError as refused:
+            if compare or {k for k, v in options.items() if v} - {"entry"}:
+                raise
+            return _dynamic(route, sources, out_dir, fresh, refused, library=library, build=build, entry=options.get("entry"))
         binary = str(module.build(migration, library=library)) if build else None
         return {
             "schema": route.schema,
@@ -80,16 +106,9 @@ def invoke_route(
     try:
         report = dict(module.migrate(sources, out_dir, trusted=trusted, **options))
     except (RouteError, SyntaxError) as refused:
-        if route.module not in _DYNAMIC_FALLBACK or compare or options.keys() - {"build", "compare", "entry", "library", "target"}:
+        if route.module not in _DYNAMIC_FALLBACK or compare or {k for k, v in options.items() if v} - {"build", "compare", "entry", "library", "target"}:
             raise
-        dynamic = importlib.import_module("compiler_pipeline.dynamic")
-        if fresh and Path(out_dir).is_dir():
-            shutil.rmtree(out_dir)  # the report of the refusal
-        try:
-            report = dict(dynamic.migrate(sources, out_dir, target=route.target, library=library, build=build, entry=options.get("entry")))
-        except RouteError as also:
-            raise RouteError(str(refused), [f"the dynamic engine: {also}"]) from refused
-        report["fallback_from"] = {"route": route.name, "reason": str(refused)[:2000]}
+        report = _dynamic(route, sources, out_dir, fresh, refused, library=library, build=build, entry=options.get("entry"))
     report.setdefault("tier", route.tier)
     if found:
         report["include_dirs_found"] = [str(d) for d in found]

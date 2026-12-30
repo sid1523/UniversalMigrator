@@ -100,6 +100,11 @@ def route_cache_root(name: str = "routes") -> Path:
     return Path(tempfile.gettempdir()) / f"umig-{name}"
 
 
+def _version_line(said: str) -> str:
+    """The first line that is about the version: the JVM names the options it takes from JAVA_TOOL_OPTIONS before it."""
+    return next((line.strip() for line in said.splitlines() if not line.startswith("Picked up ")), "")
+
+
 @lru_cache(maxsize=32)
 def _find_jdk17_cached(
     require_src_zip: bool,
@@ -113,11 +118,11 @@ def _find_jdk17_cached(
     if not java_exe.is_file():
         raise RouteError(f"JDK sibling java binary not found at {java_exe}")
     proc = subprocess.run([str(java_exe), "-version"], capture_output=True, text=True, timeout=60, check=False)
-    version = ((proc.stderr or proc.stdout).splitlines() or [""])[0].strip()
+    version = _version_line(proc.stderr or proc.stdout)
     if '"17' not in version:
         # Accept newer JDKs if javac is 17+ when checking, reject <17.
         javac_proc = subprocess.run([resolved_javac, "-version"], capture_output=True, text=True, timeout=60, check=False)
-        jver = ((javac_proc.stdout or javac_proc.stderr).splitlines() or [""])[0].strip()
+        jver = _version_line(javac_proc.stdout or javac_proc.stderr)
         major = 0
         for token in jver.split():
             head = token.split(".")[0].strip('"')

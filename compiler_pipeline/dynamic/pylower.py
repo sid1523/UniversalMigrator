@@ -948,6 +948,7 @@ class Project:
     def __init__(self, files: list[Path], builtins: frozenset[str]):
         self.builtins = builtins
         self.names: dict[str, Path] = {}
+        self.taken: dict[str, str] = {}  # file names in lower case, for the disks that do not tell them apart
         self.imported: set[str] = set()
         self.packages: set[str] = set()
         roots: dict[Path, None] = {}
@@ -1016,7 +1017,7 @@ class Project:
                             up = name.split(".") if name in self.packages else name.split(".")[:-1]
                             up = up[:len(up) - n.level + 1]
                             base = ".".join([*up, *([n.module] if n.module else [])])
-                        wanted = [base, *(f"{base}.{a.name}" for a in n.names)]
+                        wanted = [base, *(f"{base}.{a.name}" if base else a.name for a in n.names)]
                     for w in wanted:
                         parts = w.split(".")
                         for i in range(1, len(parts) + 1):
@@ -1032,7 +1033,10 @@ class Project:
         if name == "$rt":
             return "pyrt.js"
         safe = re.sub(r"[^A-Za-z0-9_./-]", "_", name.replace(".", "/"))
-        return safe + ("/__init__.js" if name in self.packages else ".js" if safe != "pyrt" else "_.js")
+        end = "/__init__.js" if name in self.packages else ".js" if safe != "pyrt" else "_.js"
+        while self.taken.setdefault((safe + end).lower(), name) != name:
+            safe += "_"
+        return safe + end
 
     def relative(self, here: str, there: str) -> str:
         a, b = self.path(here).split("/")[:-1], self.path(there).split("/")
@@ -1098,7 +1102,7 @@ def shake(runtime: str, imported: set[str]) -> str:
     return "\n".join(out)
 
 
-def lower(files: list[Path], builtins: frozenset[str]) -> tuple[Project, dict[str, str]]:
+def lower(files: list[Path], builtins: frozenset[str], library: bool = False) -> tuple[Project, dict[str, str]]:
     """The project of ``files`` and the JavaScript of each of its modules, by path."""
     project = Project(files, builtins)
     project.add_imports()
@@ -1108,7 +1112,7 @@ def lower(files: list[Path], builtins: frozenset[str]) -> tuple[Project, dict[st
             text = file.read_text(encoding="utf-8-sig")
             out[project.path(name)] = Lower(name, text, project, name in project.packages).module()
         except (SyntaxError, UnicodeDecodeError) as e:
-            if len(broken) + 1 == len(project.names) or file == files[0]:
+            if len(broken) + 1 == len(project.names) or (file == files[0] and not library):
                 errors.append(f"{file.name}: does not parse as Python {sys.version_info[0]}.{sys.version_info[1]}: {e}")
             # Python too stops only when something imports the file.
             broken[name] = f"does not parse as Python {sys.version_info[0]}.{sys.version_info[1]}: {e}"

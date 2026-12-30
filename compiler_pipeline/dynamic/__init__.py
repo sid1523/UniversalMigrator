@@ -6,7 +6,8 @@ and is compiled along with the program; only the values and operators are writte
 JavaScript and TypeScript the program keeps its text: types are erased, or added until ``tsc`` accepts the result.
 
 Python enters through ``pylower.py``, which writes each module as JavaScript over ``pyrt.js`` (Python's objects, operators
-and library). That is the result for JavaScript, and the input of the steps above for every other language.
+and library). That is the result for JavaScript, and the input of the steps above for every other language. Java enters
+the same way through ``java/JavaJs.java``, from javac's attributed tree, over ``jrt.js``.
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ TEXT_FRONTEND = "TypeScript ts.createProgram"
 JS = frozenset({".js", ".jsx", ".mjs", ".cjs"})
 TS = frozenset({".ts", ".tsx", ".mts", ".cts"})
 PY = frozenset({".py"})
+JAVA = frozenset({".java"})
 TARGETS = ("c", "cpp", "csharp", "java", "javascript", "python", "rust", "typescript")
 
 
@@ -92,7 +94,7 @@ def _lower_python(files: list[Path], main: Path, into: Path, node: str, library:
     from compiler_pipeline.dynamic import pylower
 
     try:
-        project, out = pylower.lower(files, _builtins(node))
+        project, out = pylower.lower(files, _builtins(node), library)
     except pylower.Unsupported as e:
         raise RouteError("unsupported Python", str(e).split("; ")) from e
     out["pyrt.js"] = pylower.shake((HERE / "pyrt.js").read_text(encoding="utf-8"), project.imported)
@@ -105,9 +107,46 @@ def _lower_python(files: list[Path], main: Path, into: Path, node: str, library:
         first = "main_.js"
     for rel, text in out.items():
         path = into / rel
+        if not path.resolve().is_relative_to(into.resolve()):
+            raise RouteError(f"the module path {rel!r} leaves the output directory")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8", newline="\n")
     return [into / rel for rel in out], into / first, project.broken
+
+
+def _lower_java(files: list[Path], main: Path, into: Path, library: bool, timeout: int) -> tuple[list[Path], Path, dict[str, str]]:
+    """The JavaScript of a Java program in ``into``: every file, the one to start with, and what the class path does not have."""
+    from compiler_pipeline.routes.javac_toolchain import DEFAULT_JVM_FLAGS, JAVAC_EXPORTS, compile_helper_jar, find_jdk17, java_binary, route_cache_root
+
+    home, _ = find_jdk17()
+    jar = compile_helper_jar(home, [HERE / "java" / "JavaJs.java"], route_cache_root("java-dynamic"), jar_name="java-js.jar")
+    into.mkdir(parents=True, exist_ok=True)
+    request = into.parent / "java.txt"
+    request.write_text("".join(f"{k} {v}\n" for k, v in [("out", into), ("main", main), *(("source", f) for f in files)]), encoding="utf-8", newline="\n")
+    done = _run([java_binary(home), *DEFAULT_JVM_FLAGS, *JAVAC_EXPORTS, "-cp", jar, "JavaJs", request], into, timeout)
+    report = into / "report.json"
+    if done.returncode or not report.is_file():
+        raise RouteError("the Java front end stopped", [done.stderr.decode("utf-8", "replace")[-4000:]])
+    raw = json.loads(report.read_text(encoding="utf-8"))
+    report.unlink()
+    if raw["errors"]:
+        raise RouteError("javac does not accept the sources", raw["errors"])
+    names = list(raw["files"])
+    if not names:
+        raise RouteError("no classes in the Java sources")
+    runtime = (HERE / "jrt.js").read_text(encoding="utf-8")
+    (into / "jrt.js").write_text(runtime, encoding="utf-8", newline="\n")
+    first = names[0]
+    if not library:
+        if not raw["main"]:
+            raise RouteError("no class with a main method", ["translate it as a library"])
+        module, name = raw["main"].split(" ")
+        first = "main_.js"
+        (into / first).write_text(
+            f'"use strict";\nrequire("./jrt.js").main(() => require({json.dumps("./" + module)}).{name}(), process.argv.slice(2));\n',
+            encoding="utf-8", newline="\n")
+        names.append(first)
+    return [into / n for n in [*names, "jrt.js"]], into / first, raw["traps"]
 
 
 def _without_frames(stderr: bytes) -> bytes:
@@ -115,7 +154,7 @@ def _without_frames(stderr: bytes) -> bytes:
     kept, inside = [], False
     for line in stderr.replace(b"\r\n", b"\n").split(b"\n"):
         inside = line.startswith(b"Traceback (most recent call last):") or (inside and line.startswith(b"  "))
-        if not inside or not line.startswith(b"  "):
+        if not line.startswith((b"\tat ", b"\t... ")) and (not inside or not line.startswith(b"  ")):
             kept.append(line)
     return b"\n".join(kept)
 
@@ -132,7 +171,7 @@ def migrate(
     library: bool = False,
     timeout: int = 300,
 ) -> dict[str, object]:
-    """Translate JavaScript, TypeScript or Python ``sources`` to ``target``; ``compare`` runs both programs."""
+    """Translate JavaScript, TypeScript, Python or Java ``sources`` to ``target``; ``compare`` runs both programs."""
     if target not in TARGETS:
         raise RouteError(f"unknown target {target!r}")
     if compare and not trusted:
@@ -140,22 +179,24 @@ def migrate(
     if compare and library:
         raise RouteError("--compare needs a program to run, not a library")
     dest = new_destination(destination)
-    files = source_files(sources, JS | TS | PY, skip_dirs=("node_modules",))
+    files = source_files(sources, JS | TS | PY | JAVA, skip_dirs=("node_modules",))
     if not files:
-        raise RouteError("no JavaScript, TypeScript or Python sources")
+        raise RouteError("no JavaScript, TypeScript, Python or Java sources")
     main = Path(entry).resolve() if entry else files[0]
-    source = "python" if main.suffix.lower() == ".py" else "typescript" if main.suffix.lower() in TS else "javascript"
-    files = [f for f in files if not re.search(r"\.d\.[cm]?ts$", f.name)]
+    kinds = {".py": "python", ".java": "java"}
+    source = kinds.get(main.suffix.lower()) or ("typescript" if main.suffix.lower() in TS else "javascript")
+    files = [f for f in files if f.name not in ("module-info.java", "package-info.java") and not re.search(r"\.d\.[cm]?ts$", f.name)]
     if not files:
         raise RouteError("only type declarations, no code to translate")
     if main not in files and not entry:
         main = files[0]
-    files = [f for f in files if (f.suffix.lower() == ".py") == (source == "python")]
+    files = [f for f in files if kinds.get(f.suffix.lower()) == kinds.get(main.suffix.lower())]
+    lowered = source in kinds.values()
     if source == target:
         raise RouteError(f"the sources are already {target}")
     node, ts_js = find_node_and_typescript()
     text = target in ("javascript", "typescript")
-    if compare and text and (source != "python" or target != "javascript"):
+    if compare and text and (not lowered or target != "javascript"):
         raise RouteError("--compare is not available when the output is TypeScript, or between JavaScript and TypeScript")
     if compare and source == "typescript":
         raise RouteError("--compare needs a JavaScript entry file")
@@ -163,13 +204,15 @@ def migrate(
         work = Path(tmp)
         gen = work / "gen"
         config = work / "config.json"
-        original, broken = main, {}
+        original, broken, sources_java = main, {}, files
         if source == "python":
             files, main, broken = _lower_python(files, main, work / "lowered", node, library)
+        elif source == "java":
+            files, main, broken = _lower_java(files, main, work / "lowered", library, timeout)
         config.write_text(json.dumps({
             "typescript": ts_js, "sources": [str(p) for p in files], "entry": str(main), "target": target, "outDir": str(gen), "library": library,
         }), encoding="utf-8")
-        if source == "python" and target == "javascript":
+        if lowered and target == "javascript":
             raw = {}
             outputs = {p.relative_to(work / "lowered").as_posix(): p.read_bytes() for p in files}
             outputs["package.json"] = b'{"type": "commonjs"}\n'
@@ -185,9 +228,18 @@ def migrate(
             start = [node, "--stack-size=4000", str(gen / "main_.js")] if text else build_output(target, gen, library=library, timeout=timeout)
             status = "generated" if text else "compiled"
             if compare:
-                expected = _run([sys.executable if source == "python" else node, original], original.parent, timeout, env=utf8_env())
+                run_source = [sys.executable, original] if source == "python" else [node, original]
+                if source == "java":
+                    classes = work / "classes"
+                    built = _run([_tool("javac"), "-nowarn", "-encoding", "UTF-8", "-d", classes, *sorted(sources_java)], work, timeout)
+                    if built.returncode:
+                        raise RouteError("javac cannot build the source program", [built.stderr.decode("utf-8", "replace")[-4000:]])
+                    named = re.search(r"\.L?c_([\w$]+)\(\)", main.read_text(encoding="utf-8"))
+                    package = re.search(r'require\("\./((?:[\w$]+/)*)[\w$]+\.js"\)\.c_', main.read_text(encoding="utf-8"))
+                    run_source = [_java(), "-Dfile.encoding=UTF-8", "-cp", classes, package[1].replace("/", ".") + named[1]]
+                expected = _run(run_source, original.parent, timeout, env=utf8_env())
                 actual = _run(start, original.parent, timeout, env=utf8_env())
-                errors = (_without_frames if source == "python" else bytes)
+                errors = (_without_frames if lowered else bytes)
                 comparison = compare_outputs(
                     (expected.returncode, expected.stdout, errors(expected.stderr)), (actual.returncode, actual.stdout, errors(actual.stderr)))
                 if not comparison.get("matched"):
