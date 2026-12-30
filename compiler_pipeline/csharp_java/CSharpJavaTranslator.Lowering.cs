@@ -17,10 +17,11 @@ static partial class CSharpJavaTranslator
     {
         comp = Rewrite(comp, "query", (model, root) => root.DescendantNodes().Any(n => n is QueryExpressionSyntax) ? new QueryRewriter(model).Visit(root) : root);
         if (_errors.Count > 0) return comp;
-        return LowerAnonymous(comp);
+        comp = LowerAnonymous(comp);
+        return _errors.Count > 0 ? comp : LowerIterators(comp);
     }
 
-    static CSharpCompilation Rewrite(CSharpCompilation comp, string what, Func<SemanticModel, SyntaxNode, SyntaxNode> change)
+    static CSharpCompilation Rewrite(CSharpCompilation comp, string what, Func<SemanticModel, SyntaxNode, SyntaxNode> change, string with = null)
     {
         var next = comp;
         foreach (var tree in comp.SyntaxTrees)
@@ -30,6 +31,7 @@ static partial class CSharpJavaTranslator
             if (made != root) next = next.ReplaceSyntaxTree(tree, tree.WithRootAndOptions(made, tree.Options));
         }
         if (next == comp || _errors.Count > 0) return comp;
+        if (with != null) next = next.AddSyntaxTrees(CSharpSyntaxTree.ParseText(with, (CSharpParseOptions)comp.SyntaxTrees.First().Options, LoweredSpace + ".g.cs", Encoding.UTF8));
         var broken = next.GetDiagnostics().FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error);
         if (broken != null) { _errors.Add(broken.Location + ": unsupported " + what + ": " + broken.GetMessage()); return comp; }
         foreach (var tree in next.SyntaxTrees)
@@ -197,7 +199,7 @@ static partial class CSharpJavaTranslator
             var type = Free("Anonymous" + (shapes.Count + 1));
             var generic = string.Join(", ", names.Select((_, i) => "T" + i));
             var parameters = string.Join(", ", names.Select((n, i) => "T" + i + " " + Escape(n)));
-            text.Append("sealed record " + type + "<" + generic + ">(" + parameters + ") { public override string ToString() => $\"{{{{ " + string.Join(", ", names.Select(n => n + " = {" + Escape(n) + "}")) + " }}}}\"; }\n");
+            text.Append("sealed record " + type + "<" + generic + ">(" + parameters + ") { public override string ToString() => $\"{{ " + string.Join(", ", names.Select(n => n + " = {" + Escape(n) + "}")) + " }}\"; }\n");
             return shapes[key] = type;
         }
         var next = comp;

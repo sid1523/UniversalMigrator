@@ -868,7 +868,17 @@ public final class CsRuntime {
     }
 
     /** The result of a query. As in C#, every enumeration runs the query again, one element at a time. */
+    /** A List: two of them are equal only if they are the same one, unlike Java's. */
+    public static class CsList<T> extends ArrayList<T> {
+        public CsList() { }
+        public CsList(int capacity) { super(capacity); }
+        public CsList(Collection<? extends T> items) { super(items); }
+        @Override public boolean equals(Object other) { return this == other; }
+        @Override public int hashCode() { return System.identityHashCode(this); }
+    }
     public static class CsQuery<T> extends AbstractList<T> {
+        @Override public boolean equals(Object other) { return this == other; }   // as every sequence of .NET
+        @Override public int hashCode() { return System.identityHashCode(this); }
         private final Supplier<Iterator<T>> start;
         CsQuery(Supplier<Iterator<T>> start) { this.start = start; }
         @Override public Iterator<T> iterator() { return start.get(); }
@@ -907,6 +917,99 @@ public final class CsRuntime {
             return next;
         }
     }
+
+    /** A method with yield. ``run`` goes on at State, and says whether it stopped at an element. */
+    public static final class CsSteps<T> implements Iterator<T>, CsEnumerator<T> {
+        public int State;
+        private Function<CsSteps<T>, Boolean> run;
+        private T value;
+        private boolean ready;
+        public boolean Yield(T value) { this.value = value; return true; }
+        public boolean End() { State = -1; return false; }
+        @Override public boolean hasNext() {
+            if (ready) return true;
+            if (State < 0) return false;
+            try { ready = run.apply(this); } catch (Throwable e) { State = -1; throw e; }   // it ends there, as in C#
+            return ready;
+        }
+        @Override public T next() {
+            if (!hasNext()) throw new NoSuchElementException();
+            ready = false;
+            return value;
+        }
+        @Override public boolean MoveNext() { ready = false; return hasNext(); }
+        @Override public T get_Current() { return value; }
+    }
+    /** An IEnumerator. */
+    public interface CsEnumerator<T> {
+        boolean MoveNext();
+        T get_Current();
+        default void Dispose() { }
+    }
+    /** Current; before the first element and after the last a number is 0, not null. */
+    public static <T> T current(CsEnumerator<T> all, T none) { T now = all.get_Current(); return now == null ? none : now; }
+    public static <T> CsEnumerator<T> enumerator(Iterable<T> all) {
+        given(all);
+        Iterator<T> in = all.iterator();
+        if (in instanceof CsSteps<T> steps) return steps;
+        return new CsEnumerator<>() {
+            T current;
+            public boolean MoveNext() { boolean more = in.hasNext(); current = more ? in.next() : null; return more; }
+            public T get_Current() { return current; }
+        };
+    }
+    /** What Java's own loops ask for. */
+    @SuppressWarnings("unchecked") public static <T> Iterator<T> iterator(CsEnumerator<T> all) {
+        if (all instanceof CsSteps<?> steps) return (Iterator<T>) steps;
+        return new Iterator<>() {
+            boolean asked, more;
+            public boolean hasNext() { if (!asked) { more = all.MoveNext(); asked = true; } return more; }
+            public T next() { if (!hasNext()) throw new NoSuchElementException(); asked = false; return all.get_Current(); }
+        };
+    }
+    private static void given(Object all) { if (all == null) throw new CsNullReferenceException("Object reference not set to an instance of an object."); }
+    /** A class of the program that can be enumerated. It is a List only so that it goes wherever an IEnumerable goes. */
+    public interface CsEnumerable<T> extends List<T> {
+        private List<T> all() { return CsLinq.toList(this::iterator); }
+        @Override default int size() { return all().size(); }
+        @Override default boolean isEmpty() { return !iterator().hasNext(); }
+        @Override default boolean contains(Object o) { return all().contains(o); }
+        @Override default Object[] toArray() { return all().toArray(); }
+        @Override default <A> A[] toArray(A[] to) { return all().toArray(to); }
+        @Override default boolean containsAll(Collection<?> c) { return all().containsAll(c); }
+        @Override default T get(int index) { return all().get(index); }
+        @Override default int indexOf(Object o) { return all().indexOf(o); }
+        @Override default int lastIndexOf(Object o) { return all().lastIndexOf(o); }
+        @Override default ListIterator<T> listIterator() { return Collections.unmodifiableList(all()).listIterator(); }
+        @Override default ListIterator<T> listIterator(int index) { return Collections.unmodifiableList(all()).listIterator(index); }
+        @Override default List<T> subList(int from, int to) { return Collections.unmodifiableList(all()).subList(from, to); }
+        @Override default Spliterator<T> spliterator() { return all().spliterator(); }
+        @Override default boolean add(T x) { throw new UnsupportedOperationException(); }
+        @Override default boolean remove(Object o) { throw new UnsupportedOperationException(); }
+        @Override default boolean addAll(Collection<? extends T> c) { throw new UnsupportedOperationException(); }
+        @Override default boolean addAll(int index, Collection<? extends T> c) { throw new UnsupportedOperationException(); }
+        @Override default boolean removeAll(Collection<?> c) { throw new UnsupportedOperationException(); }
+        @Override default boolean retainAll(Collection<?> c) { throw new UnsupportedOperationException(); }
+        @Override default void clear() { throw new UnsupportedOperationException(); }
+        @Override default T set(int index, T x) { throw new UnsupportedOperationException(); }
+        @Override default void add(int index, T x) { throw new UnsupportedOperationException(); }
+        @Override default T remove(int index) { throw new UnsupportedOperationException(); }
+    }
+    /** As in C#, nothing of the method runs before the first element is asked for, and each enumeration starts anew. */
+    public static <T> List<T> iterate(Supplier<Function<CsSteps<T>, Boolean>> start) { return new CsQuery<>(() -> iterateOnce(start)); }
+    public static <T> CsSteps<T> iterateOnce(Supplier<Function<CsSteps<T>, Boolean>> start) {
+        CsSteps<T> steps = new CsSteps<>();
+        steps.run = start.get();
+        return steps;
+    }
+    /** A foreach that a yield return interrupts. */
+    public static final class CsWalk<T> {
+        private final Iterator<T> in;
+        private CsWalk(Iterator<T> in) { this.in = in; }
+        public boolean Next() { return in.hasNext(); }
+        public T Value() { return in.next(); }
+    }
+    public static <T> CsWalk<T> walk(Iterable<T> all) { return new CsWalk<>(all.iterator()); }
 
     public static final class CsLinq {
         /** An array seen as a list: what is stored in the array later shows. */
@@ -1088,7 +1191,7 @@ public final class CsRuntime {
         }
 
         // What follows runs the query.
-        public static <T> List<T> toList(Iterable<T> src) { List<T> out = new ArrayList<>(); for (T x : given(src)) out.add(x); return out; }
+        public static <T> List<T> toList(Iterable<T> src) { List<T> out = new CsList<>(); for (T x : given(src)) out.add(x); return out; }
         public static <T> Set<T> toHashSet(Iterable<T> src) { Set<T> out = new CsSet<>(); for (T x : given(src)) out.add(x); return out; }
         public static <T> T[] toArray(Iterable<T> src, IntFunction<T[]> make) { return toList(src).toArray(make.apply(0)); }
         public static int[] toIntArray(Iterable<Integer> src) { return toList(src).stream().mapToInt(x -> x).toArray(); }
@@ -1106,7 +1209,7 @@ public final class CsRuntime {
         public static <T> boolean any(Iterable<T> src, Predicate<T> test) { return where(src, test).iterator().hasNext(); }
         public static <T> boolean all(Iterable<T> src, Predicate<T> test) { for (T x : given(src)) if (!test.test(x)) return false; return true; }
         public static <T> boolean contains(Iterable<T> src, T item) { for (T x : given(src)) if (Objects.equals(x, item)) return true; return false; }
-        public static <T> boolean sequenceEqual(Iterable<T> first, Iterable<T> second) { return toList(first).equals(toList(second)); }
+        public static <T> boolean sequenceEqual(Iterable<T> first, Iterable<T> second) { return new ArrayList<>(toList(first)).equals(toList(second)); }
         private static CsException none() { return new CsInvalidOperationException("Sequence contains no elements"); }
         public static <T> T first(Iterable<T> src) { Iterator<T> i = given(src).iterator(); if (!i.hasNext()) throw none(); return i.next(); }
         public static <T> T firstOrDefault(Iterable<T> src, T other) { Iterator<T> i = given(src).iterator(); return i.hasNext() ? i.next() : other; }
@@ -1217,7 +1320,7 @@ public final class CsRuntime {
     public static <T> List<T> listGetRange(List<T> list, int index, int count) {
         if (index < 0 || count < 0) throw new CsArgumentOutOfRangeException(index < 0 ? "index" : "count", "Non-negative number required.");
         if (index > list.size() - count) throw new CsArgumentException("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.");
-        return new ArrayList<>(list.subList(index, index + count));
+        return new CsList<>(list.subList(index, index + count));
     }
     /** Array.Reverse, for an array of any kind. */
     public static void arrayReverse(Object array) {
@@ -1229,7 +1332,7 @@ public final class CsRuntime {
     }
 
     /** The groups of ToLookup. A key that is not there has an empty group. */
-    public static final class CsLookup<K, T> extends ArrayList<CsGrouping<K, T>> {
+    public static final class CsLookup<K, T> extends CsList<CsGrouping<K, T>> {
         public List<T> at(K key) { for (CsGrouping<K, T> g : this) if (Objects.equals(g.get_Key(), key)) return g; return Collections.emptyList(); }
         public boolean contains(Object key) { for (CsGrouping<K, T> g : this) if (Objects.equals(g.get_Key(), key)) return true; return false; }
     }
@@ -1237,7 +1340,7 @@ public final class CsRuntime {
     public interface CsFunc5<A, B, C, D, R> { R invoke(A a, B b, C c, D d); }
     public interface CsAction3<A, B, C> { void invoke(A a, B b, C c); }
     public interface CsAction4<A, B, C, D> { void invoke(A a, B b, C c, D d); }
-    public static final class CsGrouping<K, T> extends ArrayList<T> {
+    public static final class CsGrouping<K, T> extends CsList<T> {
         private final K key;
         public CsGrouping(K key, Collection<T> items) { super(items); this.key = key; }
         public K get_Key() { return key; }
@@ -1520,6 +1623,8 @@ public final class CsRuntime {
 
     /** Dictionary. */
     public static final class CsDictionary<K, V> extends AbstractMap<K, V> {
+        @Override public boolean equals(Object other) { return this == other; }
+        @Override public int hashCode() { return System.identityHashCode(this); }
         private static final class Entry<K, V> { final K key; V value; int at; Entry(K key, V value) { this.key = key; this.value = value; } }
         private final HashMap<K, Entry<K, V>> found = new HashMap<>();
         private final Slots<Entry<K, V>> slots = new Slots<>();
@@ -1553,6 +1658,8 @@ public final class CsRuntime {
     }
     /** HashSet. */
     public static final class CsSet<T> extends AbstractSet<T> {
+        @Override public boolean equals(Object other) { return this == other; }
+        @Override public int hashCode() { return System.identityHashCode(this); }
         private static final class Place<T> { final T item; int at; Place(T item) { this.item = item; } }
         private final HashMap<T, Place<T>> found = new HashMap<>();
         private final Slots<Place<T>> slots = new Slots<>();
@@ -1616,6 +1723,10 @@ public final class CsRuntime {
         for (T x : items) list.add(x);
     }
 
+    public static <T> boolean setEquals(Set<T> set, Iterable<T> other) { Set<T> all = CsLinq.toHashSet(other); return set.size() == all.size() && set.containsAll(all); }
+    public static <T> boolean setIsSubsetOf(Set<T> set, Iterable<T> other) { return CsLinq.toHashSet(other).containsAll(set); }
+    public static <T> boolean setIsSupersetOf(Set<T> set, Iterable<T> other) { return set.containsAll(CsLinq.toHashSet(other)); }
+    public static <T> boolean setOverlaps(Set<T> set, Iterable<T> other) { return CsLinq.any(other, set::contains); }
     public static <T> void setUnionWith(Set<T> set, Iterable<T> other) {
         for (T x : other) set.add(x);
     }

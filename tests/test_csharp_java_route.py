@@ -52,7 +52,10 @@ class CSharpJavaRouteTests(unittest.TestCase):
             "EventFieldDeclaration": "class P { event System.EventHandler E; static void Main() { } }",
             "arithmetic with an enum": "class P { [System.Flags] enum F { A = 1, B = 2 } static void Main() { System.Console.WriteLine(F.A | F.B); } }",
             "test for the type byte": "class P { static void Main() { object o = 1; System.Console.WriteLine(o is byte); } }",
-            "YieldReturnStatement": "class P { static System.Collections.Generic.IEnumerable<int> F() { yield return 1; } static void Main() { } }",
+            "TryStatement around a yield return": "class P { static System.Collections.Generic.IEnumerable<int> F() { try { yield return 1; } finally { System.Console.Write(1); } } static void Main() { } }",
+            "UsingStatement around a yield return": "class P { static System.Collections.Generic.IEnumerable<int> F(System.IDisposable d) { using (d) yield return 1; } static void Main() { } }",
+            "lambda that uses k, which each round of a loop has anew and changes": "class P { static System.Collections.Generic.IEnumerable<int> F() { for (int i = 0; i < 3; i++) { var k = i; System.Func<int> f = () => k++; f(); yield return k; } } static void Main() { } }",
+            "comparison of anonymous objects by identity": "class P { static void Main() { var a = new { X = 1 }; var b = a; System.Console.WriteLine(a == b); } }",
             "combination of delegates": "class P { static void Main() { System.Action a = () => { }; a -= () => { }; a(); } }",
         }
         for message, code in cases.items():
@@ -499,7 +502,7 @@ class CSharpJavaStaticChecks(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("static string CollectionCtor(", src)
         self.assertIn("static string EmitExprForType(", src)
-        self.assertIn('"new ArrayList" + targs + "(Arrays.asList("', src)
+        self.assertIn('"new CsRuntime.CsList" + targs + "(Arrays.asList("', src)
         self.assertIn('".remove((Object)("' , src)
 
     @unittest.skipUnless(

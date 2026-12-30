@@ -373,6 +373,7 @@ static partial class CSharpJavaTranslator
                     if (sym != null)
                     {
                         _userTypes.Add(sym);
+                        if (IsLowered(sym)) continue;
                         if (sym.TypeKind == TypeKind.Struct) _structs.Add(sym);
                         if (sym.ContainingNamespace != null && !sym.ContainingNamespace.IsGlobalNamespace)
                             _userNamespaces.Add(sym.ContainingNamespace.ToDisplayString().ToLowerInvariant());
@@ -387,6 +388,7 @@ static partial class CSharpJavaTranslator
             var methodCount = 0;
             foreach (var tree in trees)
             {
+                if (tree.FilePath == LoweredSpace + ".g.cs") continue;
                 _model = comp.GetSemanticModel(tree);
                 var root = tree.GetCompilationUnitRoot();
                 foreach (var list in root.DescendantNodes().OfType<ArgumentListSyntax>())
@@ -450,7 +452,7 @@ static partial class CSharpJavaTranslator
                     if (!string.IsNullOrEmpty(parentDir)) Directory.CreateDirectory(parentDir);
                     var original = written;
                     if (baselineSource != null)
-                        original = comp.AddSyntaxTrees(CSharpSyntaxTree.ParseText(File.ReadAllText(baselineSource, Encoding.UTF8), parseOpts, baselineSource));
+                        original = written.AddSyntaxTrees(CSharpSyntaxTree.ParseText(File.ReadAllText(baselineSource, Encoding.UTF8), parseOpts, baselineSource));
                     var emitRes = original.Emit(emitBaseline);
                     baselineEmitted = emitRes.Success && File.Exists(emitBaseline);
                 }
@@ -603,11 +605,23 @@ static partial class CSharpJavaTranslator
     static bool PlainlyPublic(IMethodSymbol method)
     {
         var stands = method.ExplicitInterfaceImplementations[0];
-        if (!_userTypes.Contains(stands.ContainingType.OriginalDefinition)) return false;
+        if (!_userTypes.Contains(stands.ContainingType.OriginalDefinition) && !IsSequence(stands.ContainingType) && !IsEnumerator(stands.ContainingType)) return false;
         for (var t = method.ContainingType; t != null; t = t.BaseType)
             if (t.GetMembers().OfType<IMethodSymbol>().Any(m => !SymbolEqualityComparer.Default.Equals(m, method) && m.Parameters.Length == method.Parameters.Length
                 && (m.Name == stands.Name || m.ExplicitInterfaceImplementations.Any(x => x.Name == stands.Name)))) return false;
         return true;
+    }
+
+    static bool IsSequence(ITypeSymbol t) => t.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T;
+    static bool IsEnumerator(ITypeSymbol t) => t.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerator_T
+        || t.Name == "Enumerator" && !_userTypes.Contains(t.OriginalDefinition as INamedTypeSymbol) && t.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic";
+    /// <summary>``IEnumerator IEnumerable.GetEnumerator()`` and ``object IEnumerator.Current`` next to the typed ones: Java has no use for them.</summary>
+    static bool IsUntypedTwin(MemberDeclarationSyntax member)
+    {
+        var symbol = member is MethodDeclarationSyntax || member is PropertyDeclarationSyntax ? _model.GetDeclaredSymbol(member) : null;
+        var stands = symbol is IMethodSymbol m ? m.ExplicitInterfaceImplementations.FirstOrDefault()?.ContainingType : (symbol as IPropertySymbol)?.ExplicitInterfaceImplementations.FirstOrDefault()?.ContainingType;
+        return stands != null && stands.ContainingNamespace.ToDisplayString() == "System.Collections" && (stands.Name == "IEnumerable" || stands.Name == "IEnumerator")
+            && symbol.ContainingType.AllInterfaces.Any(i => stands.Name == "IEnumerable" ? IsSequence(i) : IsEnumerator(i));
     }
 
     static string SafeId(string name)
@@ -685,6 +699,7 @@ static partial class CSharpJavaTranslator
             {
                 return JavaType(nt.TypeArguments[0], boxed: true);
             }
+            if (IsLowered(nt)) return "CsRuntime.Cs" + nt.Name + "<" + JavaType(nt.TypeArguments[0], true) + ">";
             if (nt.IsTupleType) return TupleType(nt) + "<" + string.Join(", ", nt.TupleElements.Select(x => JavaType(x.Type, true))) + ">";
             var full = nt.ConstructedFrom.ToDisplayString();
             switch (nt.SpecialType)
@@ -713,6 +728,7 @@ static partial class CSharpJavaTranslator
             if (full == "System.Collections.Generic.Dictionary<TKey, TValue>" || full == "System.Collections.Generic.IDictionary<TKey, TValue>" || full == "System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>")
                 return "Map<" + JavaType(nt.TypeArguments[0], boxed: true) + ", " + JavaType(nt.TypeArguments[1], boxed: true) + ">";
             if (full == "System.Linq.IOrderedEnumerable<TElement>") return "CsRuntime.CsOrdered<" + JavaType(nt.TypeArguments[0], boxed: true) + ">";
+            if (IsEnumerator(nt)) return "CsRuntime.CsEnumerator<" + JavaType((nt.TypeArguments.Length > 0 ? nt.TypeArguments : nt.ContainingType.TypeArguments)[0], boxed: true) + ">";
             if (full == "System.Collections.Generic.HashSet<T>" || full == "System.Collections.Generic.ISet<T>")
                 return "Set<" + JavaType(nt.TypeArguments[0], boxed: true) + ">";
             if (full == "System.Collections.Generic.SortedDictionary<TKey, TValue>")
@@ -857,6 +873,10 @@ static partial class CSharpJavaTranslator
         {
             var itfs = sym.Interfaces.Where(i => _userTypes.Contains(i.OriginalDefinition)).Select(i => JavaType(i)).ToList();
             itfs.AddRange(sym.Interfaces.Where(i => IsOrder(i, sym)).Select(i => "Comparable<" + JavaType(i.TypeArguments[0], true) + ">"));
+            itfs.AddRange(sym.Interfaces.Where(IsSequence).Select(i => "CsRuntime.CsEnumerable<" + JavaType(i.TypeArguments[0], true) + ">"));
+            itfs.AddRange(sym.Interfaces.Where(IsEnumerator).Select(i => "CsRuntime.CsEnumerator<" + JavaType(i.TypeArguments[0], true) + ">"));
+            if (sym.Interfaces.Any(IsEnumerator) && sym.GetMembers().OfType<IMethodSymbol>().Any(m => m.Name.EndsWith("Dispose") && m.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is MethodDeclarationSyntax d && (d.ExpressionBody != null || d.Body?.Statements.Count > 0))))
+                Refuse(tdSyntax, "enumerator that does something in Dispose " + name);
             if (itfs.Count > 0) mods += (isInterface ? " extends " : " implements ") + string.Join(", ", itfs);
         }
         if (isRecord && !isStruct && !(sym.BaseType != null && _userTypes.Contains(sym.BaseType))) mods += mods.Contains(" implements ") ? ", Cloneable" : " implements Cloneable";
@@ -866,9 +886,12 @@ static partial class CSharpJavaTranslator
         var structFields = new List<Tuple<string, ITypeSymbol>>();
 
         if (isRecord) sb.Append(EmitRecord(tdSyntax, sym, name, ind, structFields));
+        if (sym != null && !isInterface && sym.Interfaces.FirstOrDefault(IsSequence) is INamedTypeSymbol listed)
+            sb.Append(ind).Append("    @Override public Iterator<").Append(JavaType(listed.TypeArguments[0], true)).Append("> iterator() { return CsRuntime.iterator(GetEnumerator()); }\n");
         var staticBlocks = "";
         foreach (var mem in tdSyntax.Members)
         {
+            if (IsUntypedTwin(mem)) continue;
             var held = _hoist;
             _hoist = new List<string>();
             if (mem is FieldDeclarationSyntax fd)
@@ -1113,7 +1136,7 @@ static partial class CSharpJavaTranslator
             {
                 var nm = SafeId(v.Identifier.Text);
                 var lsym = _model.GetDeclaredSymbol(v) as ILocalSymbol;
-                var init = v.Initializer != null ? EmitExprForType(v.Initializer.Value, tInfo.Type) : DefaultVal(tInfo.Type);
+                var init = v.Initializer != null ? EmitExprForType(v.Initializer.Value, tInfo.Type) : BoxedDefault(tInfo.Type);
                 if (lsym != null && _refOutLocals.Contains(lsym))
                 {
                     var boxedTy = JavaType(tInfo.Type, boxed: true);
@@ -1354,6 +1377,7 @@ static partial class CSharpJavaTranslator
         if (from == SpecialType.System_UInt64 && (to == SpecialType.System_Double || to == SpecialType.System_Single))
             return "CsRuntime.unsigned(" + code + ")." + (to == SpecialType.System_Double ? "double" : "float") + "Value()";
         if (IsUnsignedSmall(to) && (IsWhole(from) || fractional)) return Fit(to, fractional ? "(long)(" + code + ")" : code);
+        if (IsNumericSpecial(from) && IsNumericSpecial(to) && from != SpecialType.System_Decimal && JavaType(source) != JavaType(target) && MayBeBoxed(cast.Expression)) code = "(" + JavaType(source) + ")" + code;   // Java does not convert a Long to an int
         return "(" + JavaType(_model.GetTypeInfo(cast.Type).Type) + ")(" + code + ")";
     }
 
@@ -1598,7 +1622,7 @@ static partial class CSharpJavaTranslator
         if (lit.IsKind(SyntaxKind.FalseLiteralExpression)) return "false";
         if (lit.IsKind(SyntaxKind.StringLiteralExpression)) return Json((string)lit.Token.Value);
         if (lit.IsKind(SyntaxKind.CharacterLiteralExpression)) return lit.Token.Text;
-        if (lit.IsKind(SyntaxKind.DefaultLiteralExpression)) return DefaultVal(_model.GetTypeInfo(lit).ConvertedType);
+        if (lit.IsKind(SyntaxKind.DefaultLiteralExpression)) return BoxedDefault(_model.GetTypeInfo(lit).ConvertedType);
         if (lit.IsKind(SyntaxKind.NumericLiteralExpression) && (lit.Token.Text.EndsWith("m") || lit.Token.Text.EndsWith("M")))
             return "CsRuntime.CsDecimal.of(" + Json(lit.Token.Text.Substring(0, lit.Token.Text.Length - 1).Replace("_", "")) + ")";
         // C# picks the type of an integer literal from its size; Java needs an L for anything above int.
@@ -1939,6 +1963,11 @@ static partial class CSharpJavaTranslator
             if (!_userTypes.Contains(group.ContainingType)) _errors.Add(ma.GetLocation() + ": unsupported method group " + ma);
             return (group.IsStatic ? SafeId(group.ContainingType.Name) : obj) + "::" + MethodName(group);
         }
+        if (nm == "Current" && sym is IPropertySymbol && owner != null && !_userTypes.Contains(owner.OriginalDefinition) && _model.GetTypeInfo(ma.Expression).Type is ITypeSymbol walker && IsEnumerator(walker))
+        {
+            var element = ((IPropertySymbol)sym).Type;
+            return element.IsValueType && !IsLifted(element) ? "CsRuntime.current(" + obj + ", " + BoxedDefault(element) + ")" : obj + ".get_Current()";
+        }
         if (IsException(owner) && !_userTypes.Contains(owner))
         {
             if (nm == "Message") return obj + (ownerName == "System.Exception" && _model.GetTypeInfo(ma.Expression).Type is INamedTypeSymbol thrown && !_userTypes.Contains(thrown) && !_userTypes.Any(t => IsException(t)) ? ".getMessage()" : ".get_Message()");
@@ -2090,6 +2119,11 @@ static partial class CSharpJavaTranslator
                 return on + "." + run + "(" + string.Join(", ", args) + ")";
             }
         }
+        if (sym.IsStatic && IsLowered(sym)) return "CsRuntime.<" + JavaType(sym.TypeArguments[0], true) + ">" + (mn == "Of" ? "iterate" : mn == "One" ? "iterateOnce" : "walk") + "(" + (mn == "Over" ? Sequence(inv.ArgumentList.Arguments[0].Expression) : string.Join(", ", args)) + ")";
+        if (mn == "GetEnumerator" && args.Count == 0 && IsEnumerator(sym.ReturnType) && !_userTypes.Contains(sym.ContainingType) && inv.Expression is MemberAccessExpressionSyntax start)
+            return "CsRuntime.enumerator(" + Sequence(start.Expression) + ")";
+        if ((mn == "MoveNext" || mn == "Dispose") && args.Count == 0 && inv.Expression is MemberAccessExpressionSyntax moved && _model.GetTypeInfo(moved.Expression).Type is ITypeSymbol walker && IsEnumerator(walker))
+            return EmitExpr(moved.Expression) + "." + mn + "()";
         // User method call
         if (sym.ContainingType != null && _userTypes.Contains(sym.ContainingType))
         {
@@ -2330,6 +2364,7 @@ static partial class CSharpJavaTranslator
             if (mn == "Remove") return recvExpr + ".remove(" + args[0] + ")";
             if (mn == "Clear") return recvExpr + ".clear()";
             if (mn == "UnionWith" || mn == "IntersectWith" || mn == "ExceptWith") args[0] = Sequence(inv.ArgumentList.Arguments[0].Expression);
+            if (mn == "SetEquals" || mn == "IsSubsetOf" || mn == "IsSupersetOf" || mn == "Overlaps") return "CsRuntime.set" + mn.Replace("Set", "") + "(" + recvExpr + ", " + Sequence(inv.ArgumentList.Arguments[0].Expression) + ")";
             if (mn == "UnionWith") return "CsRuntime.setUnionWith(" + recvExpr + ", " + args[0] + ")";
             if (mn == "IntersectWith") return "CsRuntime.setIntersectWith(" + recvExpr + ", " + args[0] + ")";
             if (mn == "ExceptWith") return "CsRuntime.setExceptWith(" + recvExpr + ", " + args[0] + ")";
@@ -2440,7 +2475,7 @@ static partial class CSharpJavaTranslator
     static string CollectionCtor(INamedTypeSymbol ty, string full, string args)
     {
         var targs = TypeArgList(ty);
-        if (full == "System.Collections.Generic.List<T>") return "new ArrayList" + targs + "(" + args + ")";
+        if (full == "System.Collections.Generic.List<T>") return "new CsRuntime.CsList" + targs + "(" + args + ")";
         if (full == "System.Collections.Generic.Dictionary<TKey, TValue>") return "new CsRuntime.CsDictionary" + targs + "(" + args + ")";
         if (full == "System.Collections.Generic.SortedDictionary<TKey, TValue>") return args == "" ? "new TreeMap" + targs + "(CsRuntime.defaultOrder())" : SortedFrom(full);
         if (full == "System.Collections.Generic.SortedSet<T>") return args == "" ? "new TreeSet" + targs + "(CsRuntime.defaultOrder())" : SortedFrom(full);
@@ -2470,7 +2505,7 @@ static partial class CSharpJavaTranslator
         {
             var elemTy = ty != null && ty.TypeArguments.Length > 0 ? ty.TypeArguments[0] : null;
             var items = string.Join(", ", initializer.Expressions.Select(e => EmitExprForType(e, elemTy)));
-            return "new ArrayList" + targs + "(Arrays.asList(" + items + "))";
+            return "new CsRuntime.CsList" + targs + "(Arrays.asList(" + items + "))";
         }
         if (full == "System.Collections.Generic.HashSet<T>" || full == "System.Collections.Generic.SortedSet<T>")
         {
@@ -2497,6 +2532,18 @@ static partial class CSharpJavaTranslator
             }
             if (puts.Count > 0)
                 return "((Supplier<" + mType + ">)(() -> { " + mType + " " + mv + " = new " + impl + targs + (impl == "TreeMap" ? "(CsRuntime.defaultOrder()); " : "(); ") + string.Join(" ", puts) + " return " + mv + "; })).get()";
+        }
+        if (initializer.IsKind(SyntaxKind.CollectionInitializerExpression) && ty != null && _userTypes.Contains(ty))
+        {
+            var into = "_c" + (++_tmp);
+            var adds = initializer.Expressions.Select(e =>
+            {
+                var add = _model.GetCollectionInitializerSymbolInfo(e).Symbol as IMethodSymbol;
+                var given = e is InitializerExpressionSyntax several ? several.Expressions.ToList() : new List<ExpressionSyntax> { e };
+                if (add == null || add.IsExtensionMethod || add.Parameters.Length != given.Count || add.Parameters.Any(p => p.IsParams)) return Refuse(e, "initializer " + e);
+                return into + "." + MethodName(add) + "(" + string.Join(", ", given.Select((g, i) => EmitExprForType(g, add.Parameters[i].Type))) + ");";
+            }).ToList();
+            return "((Supplier<" + JavaType(ty) + ">)(() -> { " + JavaType(ty) + " " + into + " = " + ctor + "; " + string.Join(" ", adds) + " return " + into + "; })).get()";
         }
         if (initializer.IsKind(SyntaxKind.ObjectInitializerExpression) && ty != null)
         {
