@@ -948,7 +948,7 @@ class Parser:
                 parts.append(seg)
             else:
                 break
-            if not self.at("SYM", "::"):
+            if not self.at("SYM", "::") and not self.at("IDENT", "as"):
                 break
         full = "::".join([p for p in [prefix, "::".join(parts)] if p])
         return [full] if full else []

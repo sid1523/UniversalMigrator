@@ -1,7 +1,8 @@
 """Semantic model, multi-file module resolution, and lightweight type inference for Rust -> C/C++."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from copy import deepcopy
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from pathlib import Path
 
 from .parser import (
@@ -12,6 +13,7 @@ from .parser import (
     FnDef,
     ImplBlock,
     ModDef,
+    Pattern,
     StructDef,
     TraitDef,
     TypeAlias,
@@ -125,6 +127,10 @@ def resolve_type_ref(tref: TypeRef | None, aliases: dict[str, TypeRef], structs:
         if raw == "Option":
             arg = resolve_type_ref(tref.args[0], aliases, structs, enums, depth + 1) if tref.args else TY_I64
             return Ty("option", args=(arg,))
+        if raw == "Formatter":
+            return TY_STRING
+        if raw == "Result" and not tref.args:   # fmt::Result
+            return Ty("result", args=(TY_UNIT, TY_STRING))
         if raw == "Result":
             ok = resolve_type_ref(tref.args[0], aliases, structs, enums, depth + 1) if tref.args else TY_I64
             err = resolve_type_ref(tref.args[1], aliases, structs, enums, depth + 1) if len(tref.args) > 1 else TY_STRING
@@ -132,7 +138,7 @@ def resolve_type_ref(tref: TypeRef | None, aliases: dict[str, TypeRef], structs:
         if raw in ("HashMap", "BTreeMap"):
             k = resolve_type_ref(tref.args[0], aliases, structs, enums, depth + 1) if tref.args else TY_STRING
             v = resolve_type_ref(tref.args[1], aliases, structs, enums, depth + 1) if len(tref.args) > 1 else TY_I64
-            return Ty("map", args=(k, v))
+            return Ty("map", name="sorted" if raw == "BTreeMap" else "", args=(k, v))
         if raw in ("HashSet", "BTreeSet"):
             k = resolve_type_ref(tref.args[0], aliases, structs, enums, depth + 1) if tref.args else TY_I64
             return Ty("set", args=(k,))
@@ -184,6 +190,10 @@ def _flatten_items(crate: CrateFile, base_dir: Path | None, seen: set[Path], pro
                     _flatten_items(sub, target.parent, seen, prog, sub_prefix)
         elif isinstance(item, UseDef):
             prog.uses.extend(item.paths)
+            for path in item.paths:
+                full, _, alias = path.partition(" as ")
+                if alias and alias != "_":
+                    prog.aliases[alias] = TypeRef("path", name=full)
         elif isinstance(item, StructDef):
             prog.structs[item.name] = item
         elif isinstance(item, EnumDef):
@@ -220,7 +230,30 @@ def _subst_self_ty(tref: TypeRef | None, tname: str) -> TypeRef | None:
     return tref
 
 
+def _name_self(node: object, tname: str) -> None:
+    """Write the type's own name for ``Self`` everywhere in a body."""
+    if isinstance(node, (list, tuple)):
+        for x in node:
+            _name_self(x, tname)
+    elif isinstance(node, dict):
+        for x in node.values():
+            _name_self(x, tname)
+    elif is_dataclass(node):
+        if isinstance(node, Expr) and node.kind in ("path", "struct_lit"):
+            holder, key = node.data, "name"
+        elif isinstance(node, (TypeRef, Pattern)):
+            holder, key = node.__dict__, "name"
+        else:
+            holder, key = {}, ""
+        name = holder.get(key)
+        if isinstance(name, str) and (name == "Self" or name.startswith("Self::")):
+            holder[key] = tname + name[4:]
+        for f in fields(node):
+            _name_self(getattr(node, f.name), tname)
+
+
 def _subst_self_in_fn(fn: FnDef, tname: str) -> FnDef:
+    _name_self(fn.body, tname)
     new_params = [replace(p, ty=_subst_self_ty(p.ty, tname)) for p in fn.params]
     return replace(fn, params=new_params, ret_ty=_subst_self_ty(fn.ret_ty, tname))
 
@@ -236,6 +269,11 @@ def load_program(sources: list[Path]) -> Program:
         prog.source_files.append(str(p))
         cf = parse_rust(p.read_text(encoding="utf-8-sig"), str(p))
         _flatten_items(cf, p.parent, seen, prog)
+    for tname, traits in prog.trait_impls.items():   # what a type leaves to the trait
+        for trait in traits:
+            for m in getattr(prog.traits.get(trait), "methods", ()):
+                if m.body is not None and (tname, m.name) not in prog.methods:
+                    prog.methods[(tname, m.name)] = _subst_self_in_fn(deepcopy(m), tname)
     from .literals import settle_literals
     settle_literals(prog)
     return prog

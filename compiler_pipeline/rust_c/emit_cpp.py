@@ -788,6 +788,9 @@ class CppEmitter(Emitter):
             return self._emit_match_expr(d, expected if (expected and expected.kind not in ("unknown", "unit")) else self._infer(e))
         if k == "return":
             return f"return {self._emit_expr(d['value'], self._cur_fn_ret)}" if d["value"] else "return"
+        if k in ("break", "continue") and (d.get("label") or d.get("value") is not None):
+            self.prog.traps[f"expr:{k}"] = f"unmapped {k} with a label or a value"
+            return self._emit_trap_expr(f"unmapped {k} with a label or a value", [])
         return k if k in ("break", "continue") else "0"
 
     def _emit_struct_lit(self, d: dict) -> str:

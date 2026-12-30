@@ -852,6 +852,20 @@ static inline UmigStr umig_fmt_f64_prec(double x, int prec) {
 }
 static inline UmigStr umig_fmt_str(UmigStr s) { return umig_str_clone(s); }
 static inline UmigStr umig_fmt_cstr(const char *s) { return umig_str_new(s); }
+static inline UmigStr umig_fmt_debug_char(uint32_t c) {
+    const char *esc = c == '\'' ? "\\'" : c == '\\' ? "\\\\" : c == '\n' ? "\\n" : c == '\r' ? "\\r" : c == '\t' ? "\\t" : c == 0 ? "\\0" : NULL;
+    if (!esc && (c < 32 || c > 126)) umig_trap("{:?} of a character that is not printable ASCII");
+    UmigStr s = umig_str_new("'");
+    if (esc) umig_str_push_str(&s, umig_str_new(esc)); else umig_str_push_char(&s, c);
+    umig_str_push_str(&s, umig_str_new("'"));
+    return s;
+}
+/** {:?} writes 1.0 where {} writes 1. */
+static inline UmigStr umig_fmt_debug_float(UmigStr s) {
+    for (size_t i = 0; i < s.len; ++i) if (strchr(".eNi", s.data[i])) return s;
+    umig_str_push_str(&s, umig_str_new(".0"));
+    return s;
+}
 static inline UmigStr umig_fmt_debug_str(UmigStr s) {
     UmigStr out = umig_str_new("\"");
     for (size_t i = 0; i < s.len; ++i) {
@@ -894,6 +908,8 @@ static inline void umig_eprintln_str(UmigStr s) {
 /* ---- Generic Option / Result / Vec / Map generators ---- */
 #define UMIG_OPT_DECL(Name, T) \
     typedef struct Name { bool is_some; T val; } Name; \
+    UMIG_OPT_FUNCS(Name, T)
+#define UMIG_OPT_FUNCS(Name, T) \
     static inline Name Name##_some(T v) { Name o = { true, v }; return o; } \
     static inline Name Name##_none(void) { Name o; memset(&o, 0, sizeof(o)); return o; } \
     static inline T Name##_unwrap(Name o) { if (!o.is_some) umig_panic("called Option::unwrap() on a None value"); return o.val; } \
@@ -902,6 +918,8 @@ static inline void umig_eprintln_str(UmigStr s) {
 
 #define UMIG_RES_DECL(Name, T, E) \
     typedef struct Name { bool is_ok; T ok; E err; } Name; \
+    UMIG_RES_FUNCS(Name, T, E)
+#define UMIG_RES_FUNCS(Name, T, E) \
     static inline Name Name##_ok(T v) { Name r; memset(&r, 0, sizeof(r)); r.is_ok = true; r.ok = v; return r; } \
     static inline Name Name##_err(E e) { Name r; memset(&r, 0, sizeof(r)); r.is_ok = false; r.err = e; return r; } \
     static inline T Name##_unwrap(Name r) { if (!r.is_ok) umig_panic("called Result::unwrap() on an Err value"); return r.ok; } \
@@ -911,6 +929,8 @@ static inline void umig_eprintln_str(UmigStr s) {
 
 #define UMIG_VEC_DECL(Name, T) \
     typedef struct Name { T *data; size_t len; size_t cap; } Name; \
+    UMIG_VEC_FUNCS(Name, T)
+#define UMIG_VEC_FUNCS(Name, T) \
     static inline Name Name##_new(void) { Name v = { NULL, 0, 0 }; return v; } \
     static inline void Name##_push(Name *v, T x) { \
         if (v->len == v->cap) { \
@@ -919,6 +939,10 @@ static inline void umig_eprintln_str(UmigStr s) {
             v->cap = nc; \
         } \
         v->data[v->len++] = x; \
+    } \
+    static inline T *Name##_ref(Name *v, size_t i) { \
+        if (i >= v->len) umig_panic("index out of bounds"); \
+        return &v->data[i]; \
     } \
     static inline T Name##_get(Name v, size_t i) { \
         if (i >= v.len) umig_panic("index out of bounds"); \
@@ -1147,7 +1171,34 @@ UMIG_VEC_EXTRA(UmigVecU64, uint64_t, UmigOptU64, (a == x))
 UMIG_VEC_EXTRA(UmigVecU32, uint32_t, UmigOptU32, (a == x))
 UMIG_VEC_EXTRA(UmigVecUsize, size_t, UmigOptUsize, (a == x))
 UMIG_VEC_EXTRA(UmigVecStr, UmigStr, UmigOptStr, umig_str_eq(a, x))
+UMIG_VEC_EXTRA(UmigVecF64, double, UmigOptF64, (a == x))
+UMIG_VEC_EXTRA(UmigVecBool, bool, UmigOptBool, (a == x))
+UMIG_VEC_EXTRA(UmigVecChar, uint32_t, UmigOptChar, (a == x))
+static inline bool umig_no_eq(void) { umig_panic("unmapped comparison of compound values"); return false; }
 
+static inline UmigVecChar umig_str_chars(UmigStr s) {
+    UmigVecChar out = UmigVecChar_new();
+    for (size_t i = 0; i < s.len; ) {
+        const unsigned char *p = (const unsigned char *)s.data + i;
+        int more = p[0] < 0x80 ? 0 : p[0] < 0xE0 ? 1 : p[0] < 0xF0 ? 2 : 3;
+        uint32_t c = more == 0 ? p[0] : (uint32_t)(p[0] & (0x3F >> more));
+        for (int k = 1; k <= more; ++k) c = (c << 6) | (p[k] & 0x3F);
+        UmigVecChar_push(&out, c);
+        i += (size_t)more + 1;
+    }
+    return out;
+}
+static inline UmigVecStr umig_str_split_whitespace(UmigStr s) {
+    UmigVecStr out = UmigVecStr_new();
+    for (size_t i = 0; i < s.len; ) {
+        if ((unsigned char)s.data[i] >= 0x80) umig_trap("split_whitespace of text that is not ASCII");
+        if (strchr(" \t\n\v\f\r", s.data[i]) && s.data[i]) { ++i; continue; }
+        size_t from = i;
+        while (i < s.len && (unsigned char)s.data[i] < 0x80 && !(s.data[i] && strchr(" \t\n\v\f\r", s.data[i]))) ++i;
+        UmigVecStr_push(&out, umig_str_from_len(s.data + from, i - from));
+    }
+    return out;
+}
 static inline UmigVecStr umig_str_split(UmigStr s, UmigStr sep) {
     UmigVecStr out = UmigVecStr_new();
     if (sep.len == 0) {

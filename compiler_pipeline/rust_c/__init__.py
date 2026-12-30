@@ -50,6 +50,10 @@ target_include_directories(migrated PRIVATE include)
 """
 
 
+# What gcc only warns about, but which would run wrongly.
+_STRICT = ("-Werror=incompatible-pointer-types", "-Werror=int-conversion", "-Werror=implicit-function-declaration")
+
+
 def _check_rust_source(entry: Path, *, is_lib: bool) -> tuple[bool, str]:
     rustc = find_tool("rustc")
     if rustc is None:
@@ -75,13 +79,13 @@ def _build_native(root: Path, target: str, *, is_lib: bool) -> tuple[str, Path |
         inc = root / "include"
         if is_lib:
             obj = root / "migrated.o"
-            cmd = [cc, "-std=c11", "-O0", "-c", f"-I{inc}", str(src), "-o", str(obj)]
+            cmd = [cc, "-std=c11", "-O0", *_STRICT, "-c", f"-I{inc}", str(src), "-o", str(obj)]
             res = run(cmd, cwd=root, timeout=120)
             if res.returncode != 0:
                 raise RouteError(f"{Path(cc).stem} compilation failed", [(res.stderr or res.stdout).decode(errors="replace")[:4000]])
             return Path(cc).stem, obj
         exe = root / ("migrated.exe" if os.name == "nt" else "migrated")
-        cmd = [cc, "-std=c11", "-O0", f"-I{inc}", str(src), "-lm", "-o", str(exe)]
+        cmd = [cc, "-std=c11", "-O0", *_STRICT, f"-I{inc}", str(src), "-lm", "-o", str(exe)]
         res = run(cmd, cwd=root, timeout=120)
         if res.returncode != 0:
             raise RouteError(f"{Path(cc).stem} compilation failed", [(res.stderr or res.stdout).decode(errors="replace")[:4000]])

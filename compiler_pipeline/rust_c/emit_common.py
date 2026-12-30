@@ -240,18 +240,28 @@ class Emitter:
 
     def _emit_fn_sig(self, fn: FnDef) -> str:
         rty = self.prog.resolve_ty(fn.ret_ty) if fn.ret_ty else TY_UNIT
-        params = [self._param_decl(p, self._ident(p.pattern.name or "arg"), self.prog.resolve_ty(p.ty)) for p in fn.params]
+        params = [self._param_decl(p, self._ident(p.pattern.name or f"arg_{i}"), self.prog.resolve_ty(p.ty)) for i, p in enumerate(fn.params)]
         return f"{self._target_ty(rty)} {self._ident(fn.name)}({', '.join(params) or self.EMPTY_PARAMS})"
 
     def _emit_method_sig(self, tname: str, fn: FnDef) -> str:
         rty = self.prog.resolve_ty(fn.ret_ty) if fn.ret_ty else TY_UNIT
         params: list[str] = []
-        for p in fn.params:
+        for i, p in enumerate(fn.params):
             if p.is_self:
                 params.append(self._self_param_decl(tname, p.self_mut, "self_arg"))
             else:
-                params.append(self._param_decl(p, self._ident(p.pattern.name or "arg"), self.prog.resolve_ty(p.ty)))
+                params.append(self._param_decl(p, self._ident(p.pattern.name or f"arg_{i}"), self.prog.resolve_ty(p.ty)))
         return f"{self._target_ty(rty)} {self._ident(tname)}__M__{self._ident(fn.name)}({', '.join(params) or self.EMPTY_PARAMS})"
+
+    def _emit_destructure(self, pat: Pattern, val: str, ty: Ty, out: list[str], indent: str) -> None:
+        _, binds = self._emit_pat_common(pat, val, ty)
+        for bn, be, bty in binds:
+            out.append(f"{indent}{self._target_ty(bty)} {self._bind(bn, bty)} = {be};")
+
+    def _emit_param_patterns(self, fn: FnDef, names: list[str], lines: list[str]) -> None:
+        for p, name in zip([p for p in fn.params if not p.is_self], names):
+            if p.pattern.kind not in ("ident", "wild"):
+                self._emit_destructure(p.pattern, name, self.prog.resolve_ty(p.ty), lines, "    ")
 
     def _emit_fn_def(self, fn: FnDef) -> list[str]:
         self._used_names = set()
@@ -261,17 +271,20 @@ class Emitter:
         self._cur_fn_ret = rty
         self._cur_self_ty = None
         self._on_enter_fn(is_method=False, fn=fn)
+        names: list[str] = []
         if is_main:
             hdr = f"int main({self.EMPTY_PARAMS})"
         else:
             pstrs = []
-            for p in fn.params:
+            for i, p in enumerate(fn.params):
                 pty = self.prog.resolve_ty(p.ty)
-                pn = self._bind(p.pattern.name or "arg", pty)
+                pn = self._bind(p.pattern.name or f"arg_{i}", pty)
+                names.append(pn)
                 pstrs.append(self._param_decl(p, pn, pty))
             hdr = f"{self._target_ty(rty)} {self._ident(fn.name)}({', '.join(pstrs) or self.EMPTY_PARAMS})"
         lines = [f"{hdr} {{"]
         assert fn.body is not None
+        self._emit_param_patterns(fn, names, lines)
         self._emit_fn_body(fn.body, lines, return_tail=not is_main and rty.kind not in ("unit", "never"))
         if is_main:
             lines.append("    return 0;")
@@ -288,17 +301,20 @@ class Emitter:
         self._on_enter_fn(is_method=True, fn=fn)
         self_ty = Ty("enum" if tname in self.prog.enums else "struct", name=tname)
         pstrs = []
-        for p in fn.params:
+        names: list[str] = []
+        for i, p in enumerate(fn.params):
             if p.is_self:
                 sn = self._bind("self", self_ty)
                 pstrs.append(self._self_param_decl(tname, p.self_mut, sn))
             else:
                 pty = self.prog.resolve_ty(p.ty)
-                pn = self._bind(p.pattern.name or "arg", pty)
+                pn = self._bind(p.pattern.name or f"arg_{i}", pty)
+                names.append(pn)
                 pstrs.append(self._param_decl(p, pn, pty))
         hdr = f"{self._target_ty(rty)} {self._ident(tname)}__M__{self._ident(fn.name)}({', '.join(pstrs) or self.EMPTY_PARAMS})"
         lines = [f"{hdr} {{"]
         assert fn.body is not None
+        self._emit_param_patterns(fn, names, lines)
         self._emit_fn_body(fn.body, lines, return_tail=rty.kind not in ("unit", "never"))
         lines.append("}")
         self._pop_scope()
@@ -449,6 +465,16 @@ class Emitter:
             if ot.kind == "map" and len(ot.args) > 1:
                 return ot.args[1]
             return TY_UNKNOWN
+        if k == "tuple":
+            return Ty("tuple", args=tuple(self._infer(x) for x in d["elems"]))
+        if k == "tuple_field":
+            ot = self._infer(d["obj"])
+            i = int(d["index"])
+            if ot.kind == "tuple" and i < len(ot.args):
+                return ot.args[i]
+            if ot.kind == "struct" and ot.name in self.prog.structs and i < len(self.prog.structs[ot.name].fields):
+                return self.prog.resolve_ty(self.prog.structs[ot.name].fields[i].ty)
+            return TY_UNKNOWN
         if k == "struct_lit":
             nm = d["name"].split("::")[-1]
             if nm in self.prog.structs:
@@ -462,6 +488,8 @@ class Emitter:
                 return TY_STRING
             if mn == "matches":
                 return TY_BOOL
+            if mn in ("write", "writeln"):
+                return Ty("result", args=(TY_UNIT, TY_STRING))
             if mn == "vec":
                 return Ty("vec", args=(self._infer(d["args"][0]) if d["args"] else TY_I64,))
             if mn == "vec_repeat":
@@ -471,6 +499,8 @@ class Emitter:
             c = d["callee"]
             if c.kind == "path":
                 nm = c.data["name"]
+                if nm in self.prog.structs:
+                    return Ty("struct", name=nm)
                 if nm == "Some":
                     return Ty("option", args=(self._infer(d["args"][0]) if d["args"] else TY_I64,))
                 if nm == "Ok":
@@ -484,7 +514,7 @@ class Emitter:
                 if nm == "Vec::new":
                     return Ty("vec", args=(TY_I64,))
                 if nm in ("HashMap::new", "BTreeMap::new", "std::collections::HashMap::new", "std::collections::BTreeMap::new"):
-                    return Ty("map", args=(TY_STRING, TY_I64))
+                    return Ty("map", name="sorted" if "BTreeMap" in nm else "", args=(TY_STRING, TY_I64))
                 if nm in self._fn_sigs:
                     return self._fn_sigs[nm][1]
                 short = nm.split("::")[-1]
@@ -542,6 +572,21 @@ class Emitter:
             return TY_U32 if ot.kind == "f32" else Ty("u64")
         if mn == "len":
             return TY_USIZE
+        if mn == "entry":
+            return ot
+        if mn == "or_insert" and ot.kind == "map" and len(ot.args) > 1:
+            return ot.args[1]
+        if ot.kind == "vec" and ot.args:
+            if mn in ("iter", "rev", "to_vec"):
+                return ot
+            if mn == "enumerate":
+                return Ty("vec", args=(Ty("tuple", args=(TY_USIZE, ot.args[0])),))
+            if mn == "sum":
+                return ot.args[0]
+            if mn in ("first", "last", "get"):
+                return Ty("option", args=(ot.args[0],))
+        if mn == "chars" and ot.is_str_like():
+            return Ty("vec", args=(TY_CHAR,))
         if mn in ("is_empty", "is_some", "is_none", "is_ok", "is_err", "contains", "contains_key", "starts_with", "ends_with", "is_power_of_two", "is_nan", "is_infinite", "is_finite", "is_sign_positive", "is_sign_negative"):
             return TY_BOOL
         if mn in ("to_string", "to_uppercase", "to_lowercase", "trim", "trim_start", "trim_end", "replace", "repeat", "join"):
@@ -560,6 +605,8 @@ class Emitter:
             return Ty("vec", args=(TY_U8,))
         if mn in ("is_ascii_digit", "is_ascii_alphabetic", "is_ascii_alphanumeric", "is_ascii_whitespace"):
             return TY_BOOL
+        if mn == "ok_or" and ot.kind == "option":
+            return Ty("result", args=(ot.args[0] if ot.args else TY_I64, self._infer(d["args"][0])))
         if mn == "map_err" and ot.kind == "result":
             ok = ot.args[0] if ot.args else TY_I64
             return Ty("result", args=(ok, TY_STRING))
@@ -643,6 +690,7 @@ class Emitter:
         pos = 0
         arg_idx = 0
         parts: list[str] = []
+        shown: list[tuple[int, Expr]] = []
         for m in _FMT_RE.finditer(fmt_text):
             if m.start() > pos:
                 parts.append(self._str_lit_expr(fmt_text[pos:m.start()]))
@@ -661,11 +709,18 @@ class Emitter:
                     expr = rest[int(name_part)]
                 else:
                     expr = Expr("path", fmt_e.line, {"name": name_part, "targs": []})
-                parts.append(self._fmt_single_arg(expr, spec, pre))
+                before = len(pre)
+                part = self._fmt_single_arg(expr, spec, pre)
+                self._hold_before(shown, expr, parts, pre, before)
+                shown.append((len(parts), expr))
+                parts.append(part)
             pos = m.end()
         if pos < len(fmt_text):
             parts.append(self._str_lit_expr(fmt_text[pos:]))
         return parts
+
+    def _hold_before(self, shown: list[tuple[int, Expr]], expr: Expr, parts: list[str], pre: list[str], at: int) -> None:
+        """Hook: put what was written so far into variables when the next operand could change it."""
 
     # ---- Shared pattern matcher ----
 
@@ -687,6 +742,8 @@ class Emitter:
             v = pat.value
             if isinstance(v, bool):
                 return f"({scrut} == {'true' if v else 'false'})", binds
+            if isinstance(v, str) and sty.kind == "char" and len(v) == 1:
+                return f"({scrut} == {ord(v)}u)", binds
             if isinstance(v, str):
                 return self._pat_str_eq(scrut, v), binds
             if isinstance(v, float):
@@ -694,16 +751,21 @@ class Emitter:
             return f"({scrut} == {v})", binds
         if pat.kind == "range":
             op = "<=" if pat.inclusive else "<"
-            lo = f"'{pat.value}'" if isinstance(pat.value, str) else repr(pat.value)
-            hi = f"'{pat.end}'" if isinstance(pat.end, str) else repr(pat.end)
+            lo = f"{ord(pat.value)}u" if isinstance(pat.value, str) else repr(pat.value)
+            hi = f"{ord(pat.end)}u" if isinstance(pat.end, str) else repr(pat.end)
             return f"(({scrut}) >= {lo} && ({scrut}) {op} {hi})", binds
         if pat.kind == "or":
             parts = []
+            found: list[tuple[str, dict[str, tuple[str, Ty]]]] = []
             for s in pat.sub:
                 sc, sb = self._emit_pat_common(s, scrut, sty)
                 parts.append(f"({sc})")
-                if not binds:
-                    binds.extend(sb)
+                found.append((sc, dict((n, (x, t)) for n, x, t in sb)))
+            for n, (last, t) in found[-1][1].items():
+                for sc, named in reversed(found[:-1]):
+                    if named[n][0] != last:
+                        last = f"(({sc}) ? {named[n][0]} : {last})"
+                binds.append((n, last, t))
             return f"({' || '.join(parts)})", binds
         if pat.kind == "tuple":
             conds = []
@@ -880,6 +942,14 @@ class Emitter:
             ls = self._emit_expr(d["lhs"], eff if eff.is_int() else None, pre)
             rs = self._emit_expr(d["rhs"], None, pre)
             return self._checked_shift("shl" if op == "<<" else "shr", eff, ls, rs)
+        if op in ("&&", "||"):
+            ls, more = self._emit_expr(d["lhs"], None, pre), []
+            rs = self._emit_expr(d["rhs"], None, more)
+            if not more:
+                return f"(({ls}) {op} ({rs}))"
+            tmp = self._fresh_tmp("_b")   # the right side runs only when the left one leaves it open
+            pre.append(f"bool {tmp} = {ls}; if ({tmp if op == '&&' else '!' + tmp}) {{ {' '.join(more)} {tmp} = {rs}; }}")
+            return tmp
         arg_ty = eff if (eff.is_int() and op in ("==", "!=", "<", "<=", ">", ">=", "&", "|", "^")) else None
         ls = self._emit_expr(d["lhs"], arg_ty, pre)
         rs = self._emit_expr(d["rhs"], arg_ty, pre)
@@ -894,13 +964,16 @@ class Emitter:
                 return self._str_concat_expr(ls, rs)
         return f"(({ls}) {op} ({rs}))"
 
+    def _emit_place(self, e: Expr, pre: list[str]) -> str:
+        return self._emit_expr(e, None, pre)
+
     def _emit_assign_expr(self, d: dict, pre: list[str]) -> str:
         op = d["op"]
         if d["lhs"].kind == "index":
             if handled := self._emit_index_assign(d, pre):
                 return handled
         lt = self._infer(d["lhs"])
-        ls = self._emit_expr(d["lhs"], None, pre)
+        ls = self._emit_place(d["lhs"], pre)
         if op == "=":
             rs = self._emit_expr(d["rhs"], lt if lt.kind != "unknown" else None, pre)
             return f"({ls} = {rs})"
