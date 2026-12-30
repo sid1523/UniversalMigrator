@@ -679,7 +679,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="Plan and resolve component sources without compiling")
     parser.add_argument("--no-c-abi", action="store_true", help="Disable C-ABI staticlib bridge generation for C->Rust")
     parser.add_argument("--idiomatic", action="store_true", help="Apply checked --idiomatic rewrites for Java->C#")
-    parser.add_argument("--native-bcl", action="store_true", help="Opt into safe --native-bcl overrides for Java->C#")
+    parser.add_argument("--native-bcl", action="store_true", help="Java->C#: use the types of .NET for the few JDK types where a program cannot tell the difference")
     parser.add_argument("--adapter-pack", action="append", default=[], dest="adapter_packs", help="Built-in ecosystem adapter pack (e.g. logging, json, http-client, web-api, testing)")
     parser.add_argument("--trusted", action="store_true", help="Allow running trusted test harnesses when enabled")
     parser.add_argument("--jobs", "-j", type=int, default=1, help="Number of parallel workers for independent DAG wave steps")

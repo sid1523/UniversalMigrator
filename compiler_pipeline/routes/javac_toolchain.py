@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import uuid
 import zipfile
 from functools import lru_cache
@@ -192,6 +193,12 @@ def publish_cache(build, target: Path, *, needs: str | None = None) -> Path:
             return target
         shutil.rmtree(target, ignore_errors=True)
     target.parent.mkdir(parents=True, exist_ok=True)
+    for left in target.parent.glob(f"{target.name}-*.tmp"):   # of a run that was killed; a day leaves other builders alone
+        try:
+            if time.time() - left.stat().st_mtime > 86400:
+                shutil.rmtree(left, ignore_errors=True)
+        except OSError:
+            pass   # another run was faster
     work = _work_dir(target)
     try:
         build(work)

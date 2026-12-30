@@ -17,47 +17,55 @@ from compiler_pipeline.routes.roslyn_toolchain import find_csc
 
 LIVE = pytest.mark.skipif(not (find_csc() and shutil.which("javac")), reason="requires csc and javac")
 
-_DEMO_WITH_MAP = r"""
+_KEPT = r"""
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
-public class BclDemoMap {
-    public static void main(String[] args) throws Exception {
-        StringBuilder sb = new StringBuilder();
-        sb.append("sum=").append(Math.max(3, Math.abs(-7))).append(",");
-        sb.append(Objects.equals("a", "a")).append(",");
-        sb.append(Integer.parseInt("42")).append(",");
-        ArrayList<String> list = new ArrayList<>();
-        list.add("x"); list.add("y");
+public class N {
+    static String t(java.util.concurrent.Callable<Object> r) { try { return "" + r.call(); } catch (Exception e) { String m = e.getMessage(); return e.getClass().getName() + ": " + (m == null || m.startsWith("Cannot ") ? "-" : m); } }
+    public static void main(String[] a) throws Exception {
+        for (String s : new String[] { "x1", "+7", "-", "", null, "2147483648", "-2147483648", "\u0663", "0_1", " 1" }) System.out.println(t(() -> Integer.parseInt(s)));
+        System.out.println(t(() -> Integer.parseInt("zz", 36)) + t(() -> Integer.parseInt("1", 40)) + t(() -> Integer.parseInt("9", 8)));
+        System.out.println(Objects.equals(null, null) + " " + Objects.hash(1, "a", null) + " " + Objects.hash() + " " + Objects.deepEquals(new int[] { 1 }, new int[] { 1 }) + " " + Objects.toString(null, "d") + " " + Objects.hashCode(null));
+        System.out.println(t(() -> Objects.requireNonNull(null)) + t(() -> Objects.requireNonNull(null, "m")) + t(() -> Objects.checkIndex(5, 5)) + t(() -> Objects.checkFromToIndex(3, 2, 9)) + t(() -> Objects.requireNonNullElse(null, null)) + t(() -> Objects.requireNonNull(null, () -> "sup")));
+        ByteArrayInputStream in = new ByteArrayInputStream(new byte[] { 1, -2, 3, 4, 5 }, 1, 3);
+        byte[] b = new byte[4];
+        System.out.println(in.read() + " " + in.available() + " " + in.read(b, 1, 0) + " " + in.read(b, 0, 9 > b.length ? 4 : 9) + " " + in.read(b, 0, 0) + " " + in.read() + " " + in.skip(4) + " " + Arrays.toString(b));
+        System.out.println(t(() -> in.read(new byte[2], 1, 5)) + " " + t(() -> new ByteArrayInputStream(null)));
+        in.reset(); System.out.println(in.read() + " " + Arrays.toString(in.readAllBytes()));
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        out.write("hi".getBytes(StandardCharsets.UTF_8));
-        ByteArrayInputStream inp = new ByteArrayInputStream(out.toByteArray());
-        sb.append(list.size()).append(",").append(inp.read()).append(",");
-        HashMap<String, Integer> map = new HashMap<>();
-        map.put("k", 42);
-        sb.append(map.get("k"));
-        System.out.println(sb.toString());
+        out.write(300); out.write(new byte[] { 65, 66, -61, -87 }, 0, 4);
+        System.out.println(Arrays.toString(out.toByteArray()) + " " + out.size() + " " + out.toString(StandardCharsets.ISO_8859_1).length() + " " + out.toString("UTF-8").length());
+        System.out.println(t(() -> { out.write(new byte[2], 1, 5); return "none"; }) + " " + t(() -> new ByteArrayOutputStream(-1)) + " " + t(() -> out.toString("nope")));
+        out.reset(); System.out.println(out.size() + " " + new String("h\u00e9\uD83D\uDE00".getBytes(StandardCharsets.UTF_16LE), StandardCharsets.UTF_16LE).length() + " " + StandardCharsets.US_ASCII + " " + "h\u00e9".getBytes(StandardCharsets.UTF_16).length);
     }
 }
 """
 
-_DEMO_NO_MAP = r"""
-import java.io.*;
-import java.nio.charset.StandardCharsets;
+_REFUSED = r"""
 import java.util.*;
-public class BclDemoNoMap {
-    public static void main(String[] args) throws Exception {
-        StringBuilder sb = new StringBuilder();
-        sb.append("sum=").append(Math.max(3, Math.abs(-7))).append(",");
-        sb.append(Objects.equals("a", "a")).append(",");
-        sb.append(Integer.parseInt("42")).append(",");
-        ArrayList<String> list = new ArrayList<>();
-        list.add("x"); list.add("y");
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        out.write("hi".getBytes(StandardCharsets.UTF_8));
-        ByteArrayInputStream inp = new ByteArrayInputStream(out.toByteArray());
-        sb.append(list.size()).append(",").append(inp.read());
-        System.out.println(sb.toString());
+public class N {
+    static String t(Runnable r) { try { r.run(); return "ok"; } catch (RuntimeException e) { String m = e.getMessage(); return e.getClass().getName() + ": " + (m == null || m.startsWith("Cannot ") ? "-" : m); } }
+    public static void main(String[] a) {
+        List<int[]> p = new ArrayList<>();
+        for (int i = 0; i < 40; i++) p.add(new int[] { i % 3, i });
+        p.sort((x, y) -> x[0] - y[0]);
+        StringBuilder s = new StringBuilder();
+        for (int[] x : p) s.append(x[1]).append(' ');
+        System.out.println(s);
+        List<Integer> l = new ArrayList<>(Arrays.asList(1, 2, 3, 4, 5, 6));
+        l.subList(1, 3).clear();
+        System.out.println(l);
+        System.out.println(t(() -> { for (Integer x : l) if (x == 4) l.remove(x); }));
+        System.out.println(t(() -> new ArrayList<Integer>().iterator().next()));
+        System.out.println(t(() -> new ArrayList<Integer>((Collection<Integer>) null)));
+        System.out.println(new StringBuilder("a\uD83D\uDE00b").reverse().length() + " " + (int) new StringBuilder("a\uD83D\uDE00b").reverse().charAt(1));
+        System.out.println(t(() -> new StringBuilder("abc").charAt(5)));
+        System.out.println(t(() -> new StringBuilder("abc").substring(2, 1)));
+        System.out.println(new StringBuilder("abc").indexOf("c", 9) + " " + new StringBuilder("abc").lastIndexOf(""));
+        System.out.println(t(() -> new StringBuilder("abc").deleteCharAt(3)));
+        System.out.println(t(() -> Integer.parseInt("x1")) + Integer.parseInt("+7") + " " + Math.round(0.49999999999999994) + " " + Math.round(-2.5) + " " + Math.floorMod(-7, 3) + " " + t(() -> Math.addExact(Integer.MAX_VALUE, 1)));
+        System.out.println(Double.compare(0.0, -0.0) + " " + Double.toString(1e21) + " " + Double.parseDouble("0x1p3") + " " + Integer.toString(-255, 16) + " " + Math.pow(1, Double.NaN) + " " + Math.max(-0.0, 0.0));
     }
 }
 """
@@ -69,34 +77,12 @@ def test_native_bcl_refuses_forbidden_types(tmp_path: Path) -> None:
     for bad in NATIVE_BCL_FORBIDDEN_TYPES:
         with pytest.raises(JavaCSharpError, match="unsafe --native-bcl"):
             migrate([src], tmp_path / f"out_{bad}", main="Empty", native_bcl=True, native_bcl_types=(bad,))
-    assert "java.util.HashMap" not in NATIVE_BCL_SAFE_TYPES
-    assert "java.util.Locale" not in NATIVE_BCL_SAFE_TYPES
+    assert not NATIVE_BCL_FORBIDDEN_TYPES & set(NATIVE_BCL_SAFE_TYPES)
 
 
 @LIVE
-def test_native_bcl_parity_keeps_hashmap_and_reduces_loc(tmp_path: Path) -> None:
-    src_map = tmp_path / "BclDemoMap.java"
-    src_map.write_text(_DEMO_WITH_MAP, encoding="utf-8")
-    m_base = migrate([src_map], tmp_path / "base_map", main="BclDemoMap")
-    m_bcl = migrate([src_map], tmp_path / "bcl_map", main="BclDemoMap", native_bcl=True)
-    assert m_bcl.report["native_bcl"]["enabled"] is True
-    assert "jdk/java/util/HashMap.cs" in m_bcl.report["files"]
-
-    base_loc = sum(len((tmp_path / "base_map" / f).read_text(encoding="utf-8").splitlines()) for f in m_base.report["files"])
-    bcl_loc = sum(len((tmp_path / "bcl_map" / f).read_text(encoding="utf-8").splitlines()) for f in m_bcl.report["files"])
-    # Verified safe subset (without replacing HashMap/Locale/Character) cuts >= 35% here.
-    assert bcl_loc <= base_loc * 0.65, f"expected >=35% reduction, got {base_loc} -> {bcl_loc}"
-
-    cmp_map = compare([src_map], tmp_path / "cmp_map", main="BclDemoMap", native_bcl=True)
-    assert cmp_map["status"] == "match"
-
-    src_nomap = tmp_path / "BclDemoNoMap.java"
-    src_nomap.write_text(_DEMO_NO_MAP, encoding="utf-8")
-    m_base_nm = migrate([src_nomap], tmp_path / "base_nm", main="BclDemoNoMap")
-    m_bcl_nm = migrate([src_nomap], tmp_path / "bcl_nm", main="BclDemoNoMap", native_bcl=True)
-    base_nm_loc = sum(len((tmp_path / "base_nm" / f).read_text(encoding="utf-8").splitlines()) for f in m_base_nm.report["files"])
-    bcl_nm_loc = sum(len((tmp_path / "bcl_nm" / f).read_text(encoding="utf-8").splitlines()) for f in m_bcl_nm.report["files"])
-    assert bcl_nm_loc <= base_nm_loc * 0.65, f"expected >=35% reduction, got {base_nm_loc} -> {bcl_nm_loc}"
-
-    cmp_nm = compare([src_nomap], tmp_path / "cmp_nm", main="BclDemoNoMap", native_bcl=True)
-    assert cmp_nm["status"] == "match"
+@pytest.mark.parametrize("program", [_KEPT, _REFUSED], ids=["types that .NET has just so", "types that only look alike"])
+def test_native_bcl_cannot_be_told_from_java(tmp_path: Path, program: str) -> None:
+    source = tmp_path / "N.java"
+    source.write_text(program, encoding="utf-8")
+    assert compare([source], tmp_path / "out", main="N", native_bcl=True)["status"] == "match"

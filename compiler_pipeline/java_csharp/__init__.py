@@ -55,21 +55,20 @@ _JVM = list(DEFAULT_JVM_FLAGS)
 _SERVER_JVM = ["-Xss16m", "-Xshare:auto", "-XX:+UseSerialGC", "-Xmn200m"]   # the default collector takes twice the memory and is no faster here
 _CSC_FLAGS = ["-nologo", "-deterministic", "-langversion:latest", "-platform:x64", "-optimize+", "-debug-", "-warn:0", "-nullable:disable"]
 _DOTNET_CSC_FLAGS = ["-nologo", "-deterministic", "-langversion:latest", "-optimize+", "-debug-", "-warn:0", "-nullable:disable"]
-NATIVE_BCL_SAFE_TYPES: tuple[str, ...] = (
-    "java.lang.Math",
-    "java.util.Objects",
-    "java.lang.StringBuilder",
-    "java.util.ArrayList",
+NATIVE_BCL_SAFE_TYPES: tuple[str, ...] = ("java.nio.charset.StandardCharsets",)
+# A program can tell these from the types of .NET: stable sorting, views, the text of a number, digits of other scripts, exceptions, protected fields.
+NATIVE_BCL_FORBIDDEN_TYPES: frozenset[str] = frozenset({
     "java.io.ByteArrayInputStream",
     "java.io.ByteArrayOutputStream",
-    "java.nio.charset.StandardCharsets",
-    "java.lang.Integer",
     "java.lang.Double",
     "java.lang.Float",
-)
-NATIVE_BCL_FORBIDDEN_TYPES: frozenset[str] = frozenset({
+    "java.lang.Integer",
+    "java.lang.Math",
+    "java.lang.StringBuilder",
+    "java.util.ArrayList",
     "java.util.HashMap",
     "java.util.Locale",
+    "java.util.Objects",
 })
 
 

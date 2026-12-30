@@ -528,8 +528,8 @@ public abstract class AbstractStringBuilder : JavaObject {
     internal static global::System.Exception Bad(string m) => new StringIndexOutOfBoundsException(m);
     public void ensureCapacity(int c) { if (c > v.Length) global::System.Array.Resize(ref v, global::System.Math.Max(c, v.Length * 2 + 2)); }
     public int length() => n; public int capacity() => v.Length; public void trimToSize() { global::System.Array.Resize(ref v, n); }
-    public char charAt(int i) { if ((uint)i >= (uint)n) throw Bad("index " + i + ",length " + n); return v[i]; }
-    public void setCharAt(int i, char c) { if ((uint)i >= (uint)n) throw Bad("index " + i + ",length " + n); v[i] = c; }
+    public char charAt(int i) { if ((uint)i >= (uint)n) throw Bad("index " + i + ", length " + n); return v[i]; }
+    public void setCharAt(int i, char c) { if ((uint)i >= (uint)n) throw Bad("index " + i + ", length " + n); v[i] = c; }
     public void setLength(int l) { if (l < 0) throw Bad("String index out of range: " + l); ensureCapacity(l); if (l > n) global::System.Array.Clear(v, n, l - n); n = l; }
     public string substring(int a) => substring(a, n);
     public string substring(int a, int b) { if (a < 0 || b > n || a > b) throw Bad("start " + a + ", end " + b + ", length " + n); return new string(v, a, b - a); }
@@ -575,7 +575,7 @@ public sealed class StringBuilder : AbstractStringBuilder, CharSequence, Compara
     public StringBuilder append(double i) { put(Double.toString(i)); return this; }
     public StringBuilder appendCodePoint(int c) { if (c < 0x10000) put((char)c); else put(char.ConvertFromUtf32(c)); return this; }
     public StringBuilder delete(int a, int b) { del(a, b); return this; }
-    public StringBuilder deleteCharAt(int i) { if ((uint)i >= (uint)n) throw Bad("index " + i + ",length " + n); del(i, i + 1); return this; }
+    public StringBuilder deleteCharAt(int i) { if ((uint)i >= (uint)n) throw Bad("index " + i + ", length " + n); del(i, i + 1); return this; }
     public StringBuilder replace(int a, int b, string s) { if (b > n) b = n; if (a < 0 || a > n || a > b) throw Bad("start " + a + ", end " + b + ", length " + n); del(a, b); ins(a, s); return this; }
     public StringBuilder insert(int at, string s) { ins(at, s); return this; }
     public StringBuilder insert(int at, object s) { ins(at, JRT.str(s)); return this; }
