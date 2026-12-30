@@ -6,6 +6,7 @@ from pathlib import Path
 from pycparser import c_ast as c
 from pycparser import c_parser
 
+from compiler_pipeline.routes.includes import project_include_dirs
 from universal_migrator.io import read_regular
 from universal_migrator.uir.artifacts import check_path
 from universal_migrator.uir.frontends.c_preproc import CPreprocessor
@@ -592,7 +593,7 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
     drivers = sources(tests) if tests else []
     if set(drivers).intersection(files):
         raise ValueError("test sources must be separate from library sources")
-    roots = sorted({path.parent for path in files})
+    roots = [*sorted({path.parent for path in files}), *project_include_dirs(files)]
     import shutil as _shutil
     if frontend == "auto":
         # Flat memory has only been checked with pycparser, so there clang must be asked for.

@@ -5,12 +5,12 @@ import json
 import re
 import shutil
 import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from adapter_catalogs.cpp import KEYWORDS
+from universal_migrator.errors import Unsupported as _Refused
 from universal_migrator.io import is_linked, json_bytes, source_path, write_new_directory
 
 QUOTED_INCLUDE = re.compile(rb'[ \t]*#[ \t]*include[ \t]*"([^"\r\n]+)"[ \t\r\n]*')
@@ -35,25 +35,10 @@ _C_GUARD_RE = re.compile(r'#\s*ifndef\s+([A-Za-z_][A-Za-z_0-9]*)')
 _C_DEFINED_GUARD_RE = re.compile(r'#\s*if\s+!\s*defined\s*\(\s*([A-Za-z_][A-Za-z_0-9]*)\s*\)')
 _C_DIRECTIVE_RE = re.compile(r'#\s*([A-Za-z_][A-Za-z_0-9]*)\b.*')
 _C_ENDIF_RE = re.compile(r'#\s*endif')
-_COMPAT_ERROR_CLS: type[ValueError] | None = None
 
 
-class CxxPortError(ValueError):
+class CxxPortError(_Refused):
     """Error raised when a C translation unit cannot be safely ported to C++."""
-
-    def __new__(cls, *args):
-        if cls is CxxPortError:
-            # Preserve isinstance(..., legacy.frontend.Unsupported) for existing
-            # callers/tests when that module is already loaded, without importing it.
-            legacy_mod = sys.modules.get('universal_migrator.legacy.frontend')
-            legacy_exc = getattr(legacy_mod, 'Unsupported', None) if legacy_mod is not None else None
-            if (isinstance(legacy_exc, type) and issubclass(legacy_exc, ValueError)
-                    and not issubclass(cls, legacy_exc)):
-                global _COMPAT_ERROR_CLS
-                if _COMPAT_ERROR_CLS is None or not issubclass(_COMPAT_ERROR_CLS, legacy_exc):
-                    _COMPAT_ERROR_CLS = type('CxxPortError', (CxxPortError, legacy_exc), {})
-                return ValueError.__new__(_COMPAT_ERROR_CLS, *args)
-        return ValueError.__new__(cls, *args)
 
 
 Unsupported = CxxPortError
@@ -212,11 +197,17 @@ def _with_local_headers(path, root, snapshots, include_dirs, parents=(), _budget
     return b''.join(source).rstrip(b'\r\n') + b'\n'
 
 
+def _library_target():
+    """Clang's own default on Windows is Microsoft's library, which is often not installed; use the one of g++."""
+    from compiler_pipeline.routes.conformance import clang_target
+    return clang_target('g++', 'gcc')
+
+
 def _check(compiler, cwd, name, *, standard=None, options=(), cxx_standard=17):
     c_ast = standard is not None
     flags = [f'-std={standard}', '-Xclang', '-ast-dump=json'] if c_ast else [f'-std=c++{cxx_standard}']
     try:
-        result = subprocess.run([compiler, *flags, *options, '-fsyntax-only', '-fno-color-diagnostics', name],
+        result = subprocess.run([compiler, *_library_target(), *flags, *options, '-fsyntax-only', '-fno-color-diagnostics', name],
                                 cwd=cwd, capture_output=True, timeout=45)
     except subprocess.TimeoutExpired as error:
         raise Unsupported(f'{Path(compiler).stem} exceeded the validation timeout') from error
@@ -564,7 +555,7 @@ def _toolchain():
 def _project_preprocessed(clang, work, name, standard, flags):
     """Keep expanded project code and the live system directives for that code."""
     try:
-        result = subprocess.run([clang, f'-std={standard}', *flags, '-E', '-dI', '-dD', name],
+        result = subprocess.run([clang, *_library_target(), f'-std={standard}', *flags, '-E', '-dI', '-dD', name],
                                 cwd=work, capture_output=True, timeout=45)
     except subprocess.TimeoutExpired as error:
         raise Unsupported('Clang preprocessor exceeded the validation timeout') from error

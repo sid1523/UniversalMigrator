@@ -24,7 +24,7 @@ from compiler_pipeline.native.cxx_port import (
     render_cxx_units,
 )
 
-from .conformance import compare_outputs, observe, show
+from .conformance import clang_target, compare_outputs, observe, show
 from .contract import (
     RouteError,
     build_report,
@@ -88,6 +88,10 @@ def _find_c_compiler() -> str | None:
     return shutil.which("clang") or shutil.which("gcc")
 
 
+def _target(compiler: str) -> tuple[str, ...]:
+    return clang_target("g++", "gcc") if Path(compiler).stem.lower().startswith("clang") else ()
+
+
 def _build_cpp_outputs(
     outputs: dict[str, bytes],
     work: Path,
@@ -111,7 +115,7 @@ def _build_cpp_outputs(
         for cpp_file in cpp_paths:
             obj = cpp_file.with_suffix(".o")
             proc = subprocess.run(
-                [compiler, f"-std=c++{standard}", "-c", str(cpp_file), "-o", str(obj)],
+                [compiler, *_target(compiler), f"-std=c++{standard}", "-c", str(cpp_file), "-o", str(obj)],
                 cwd=work,
                 capture_output=True,
                 text=True,
@@ -124,7 +128,7 @@ def _build_cpp_outputs(
 
     exe = work / ("migrated_cpp.exe" if sys.platform == "win32" else "migrated_cpp")
     proc = subprocess.run(
-        [compiler, f"-std=c++{standard}", *(str(p) for p in cpp_paths), "-o", str(exe)],
+        [compiler, *_target(compiler), f"-std=c++{standard}", *(str(p) for p in cpp_paths), "-o", str(exe)],
         cwd=work,
         capture_output=True,
         text=True,
@@ -147,7 +151,7 @@ def _build_c_original(
     if not compiler:
         raise RouteError("no C compiler (clang or gcc) available on PATH for differential comparison")
     exe = work / ("original_c.exe" if sys.platform == "win32" else "original_c")
-    cmd = [compiler, "-std=c11"]
+    cmd = [compiler, *_target(compiler), "-std=c11"]
     for inc in rel_includes:
         cmd.extend(["-I", str((root / inc).resolve())])
     for dfn in defines:

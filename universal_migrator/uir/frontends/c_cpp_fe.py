@@ -70,6 +70,8 @@ _PRINTF_SPEC_RE = re.compile(r"%%|%[-+0 #]*(?:\*|\d*)(?:\.(?:\*|\d+))?(?:ll|hh|[
 
 _C_INT_WORDS = frozenset({"signed", "unsigned", "short", "long", "int", "char", "const", "volatile", "inline", "static", "extern", "constexpr", "register", "struct", "enum", "class"})
 
+_MEMBER_TYPES = {"size_type": T_U64, "difference_type": T_I64, "off_type": T_I64}
+
 _C_STDLIB_MATH = frozenset({
     "sqrt", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan",
     "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
@@ -145,6 +147,12 @@ class CCppFrontend(BraceBaseParser):
                     elif t == "]": depth -= 1
             else:
                 break
+
+    def _qualified_type(self, name: str) -> UIRType:
+        """The type that the last word of ``A::B`` or ``A<T>`` names. One the program does not define is unknown, not an integer."""
+        if name in self.enum_names:
+            return self.enum_types.get(name, T_I64)
+        return _MEMBER_TYPES.get(name) or t_struct(name)
 
     def try_parse_type(self) -> UIRType | None:
         saved = self.i
@@ -239,7 +247,7 @@ class CCppFrontend(BraceBaseParser):
                 last_seg = self.pop().text
                 if self.peek() == "<":
                     self.skip_angles()
-            ty = T_U64 if last_seg == "size_type" else T_I64
+            ty = self._qualified_type(last_seg)
         else:
             self.i = saved
             return None
@@ -252,7 +260,7 @@ class CCppFrontend(BraceBaseParser):
                 seg = self.pop().text
                 if self.peek() == "<":
                     self.skip_angles()
-                ty = T_U64 if seg == "size_type" else (t_struct(seg) if seg in self.struct_names else T_I64)
+                ty = self._qualified_type(seg)
 
         # Trailing const / pointers / references / unnamed function-pointer cast (*)(...)
         if self.peek() == "(" and self.peek(1) == "*":

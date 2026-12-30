@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 from compiler_pipeline.native_tools import msvc_rust_env
 from compiler_pipeline.routes.conformance import find_tool, observe
+from compiler_pipeline.routes.includes import project_headers, project_include_dirs
 from repository_engine.trusted_tools import run
 from universal_migrator.cache import INCREMENTAL_CACHE, hash_source_files
 from universal_migrator.io import json_bytes, write_new_directory
@@ -73,7 +74,7 @@ def _rust(root, outputs, *flags):
 def _compile_c(root, files, drivers, flags=()):
     original = root / ("original.exe" if os.name == "nt" else "original")
     compiler = _tool("gcc", "clang")
-    includes = [f"-I{d}" for d in sorted({p.parent for p in files})]
+    includes = [f"-I{d}" for d in [*sorted({p.parent for p in files}), *project_include_dirs(files)]]
     includes += [f"-fmacro-prefix-map={d}{os.sep}=" for d in sorted({p.parent for p in files + drivers})]     # __FILE__ is a name
     _compile([compiler, "-std=c11", "-D_GNU_SOURCE", "-D_USE_MATH_DEFINES", "-fsigned-char", "-Werror=implicit-function-declaration",
               *includes, *flags, *map(str, files + drivers), *([] if os.name == "nt" else ["-lm"]), "-o", str(original)], root)
@@ -152,7 +153,7 @@ def migrate(
                     "c-rust",
                     f"m={memory}:abi={c_abi}:fe={frontend}:lb={long_bytes}",
                     {"build": bool(build), "memory": memory, "c_abi": bool(c_abi), "frontend": frontend, "long_bytes": long_bytes},
-                    hash_source_files(resolved_src),
+                    hash_source_files([*resolved_src, *project_headers(resolved_src)]),
                 )
                 hit = INCREMENTAL_CACHE.get_artifacts(cache_key)
                 if hit is not None:
