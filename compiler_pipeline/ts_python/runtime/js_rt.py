@@ -113,6 +113,11 @@ class JSSyntaxError(JSError):
         super().__init__(message, "SyntaxError")
 
 
+class JSURIError(JSError):
+    def __init__(self, message: Any = ""):
+        super().__init__(message, "URIError")
+
+
 class JSReferenceError(JSError):
     def __init__(self, message: Any = ""):
         super().__init__(message, "ReferenceError")
@@ -549,14 +554,25 @@ def js_round(x: Any) -> float:
     return float(math.floor(xf + 0.5))
 
 
-def js_to_fixed(x: Any, digits: int = 0) -> str:
+_EXACT = decimal.Context(prec=1200, rounding=decimal.ROUND_HALF_UP, Emin=-9999, Emax=9999)
+
+
+def _digits_argument(digits: Any, low: int, method: str) -> int:
+    n = js_num(digits)
+    n = 0 if math.isnan(n) else n
+    if not low <= n < 101:
+        raise JSRangeError(f"{method} must be between {low} and 100")
+    return int(n)
+
+
+def js_to_fixed(x: Any, digits: Any = 0) -> str:
+    """The digits come from the exact value of the double; a half goes away from zero, not to the even digit."""
     xf = js_num(x)
-    if math.isnan(xf):
-        return "NaN"
-    if math.isinf(xf):
-        return "-Infinity" if xf < 0 else "Infinity"
-    d = max(0, int(digits))
-    return f"{xf:.{d}f}"
+    d = _digits_argument(digits, 0, "toFixed() digits argument")
+    if not math.isfinite(xf) or abs(xf) >= 1e21:
+        return js_num_str(xf)
+    text = format(decimal.Decimal(abs(xf)).quantize(decimal.Decimal(1).scaleb(-d), context=_EXACT), "f")
+    return "-" + text if xf < 0 else text
 
 
 def js_parse_int(s: Any, radix: Any = UNDEFINED) -> float:
@@ -1989,33 +2005,98 @@ def js_num_to_radix(n: Any, radix: Any = 10) -> str:
     return ("-" if neg else "") + "".join(reversed(out))
 
 
+def _rounded_digits(xf: float, count: int) -> tuple[str, int]:
+    """``count`` digits of xf and the exponent of the first one."""
+    if xf == 0:
+        return "0" * count, 0
+    exact = decimal.Decimal(abs(xf))
+    unit = exact.adjusted() - count + 1
+    whole = int(exact.scaleb(-unit, _EXACT).to_integral_value(decimal.ROUND_HALF_UP, _EXACT))
+    if whole == 10 ** count:   # 9.99 became 10.0
+        whole, unit = whole // 10, unit + 1
+    return str(whole), unit + count - 1
+
+
+def _exponential(digits: str, exponent: int) -> str:
+    return f"{digits[0]}{'.' + digits[1:] if len(digits) > 1 else ''}e{'-' if exponent < 0 else '+'}{abs(exponent)}"
+
+
 def js_num_to_precision(n: Any, prec: Any = UNDEFINED) -> str:
     xf = js_num(n)
-    if prec is UNDEFINED:
+    if prec is UNDEFINED or not math.isfinite(xf):
         return js_num_str(xf)
-    p = int(prec)
-    if math.isnan(xf):
-        return "NaN"
-    if math.isinf(xf):
-        return "-Infinity" if xf < 0 else "Infinity"
-    return f"{xf:.{p}g}"
+    p = _digits_argument(prec, 1, "toPrecision() argument")
+    digits, e = _rounded_digits(xf, p)
+    if e < -6 or e >= p:
+        text = _exponential(digits, e)
+    elif e < 0:
+        text = "0." + "0" * (-e - 1) + digits
+    else:
+        text = digits[: e + 1] + ("." + digits[e + 1:] if p > e + 1 else "")
+    return "-" + text if xf < 0 else text
 
 
 def js_num_to_exponential(n: Any, digits: Any = UNDEFINED) -> str:
     xf = js_num(n)
-    if math.isnan(xf):
-        return "NaN"
-    if math.isinf(xf):
-        return "-Infinity" if xf < 0 else "Infinity"
-    if digits is UNDEFINED:
-        s = repr(xf)
-        if "e" not in s:
-            s = f"{xf:.6e}"
+    if not math.isfinite(xf):
+        return js_num_str(xf)
+    if digits is UNDEFINED:   # as many as tell it from every other number
+        shortest = decimal.Decimal(repr(float(abs(xf)))).normalize()
+        text = _exponential("".join(map(str, shortest.as_tuple().digits)), shortest.adjusted() if xf else 0)
     else:
-        s = f"{xf:.{int(digits)}e}"
-    # Normalize e+05 -> e+5, e-05 -> e-5
-    m = re.match(r"^([^e]+)e([+-])0*(\d+)$", s)
-    return f"{m.group(1)}e{m.group(2)}{m.group(3)}" if m else s
+        text = _exponential(*_rounded_digits(xf, _digits_argument(digits, 0, "toExponential() argument") + 1))
+    return "-" + text if xf < 0 else text
+
+
+# ---- encodeURIComponent and its kind --------------------------------------------------------
+
+_URI_PLAIN = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
+_URI_RESERVED = frozenset(";/?:@&=+$,#")
+
+
+def _uri_encode(value: Any, plain: frozenset[str]) -> str:
+    try:
+        text = js_str(value).encode("utf-16-le", "surrogatepass").decode("utf-16-le")
+    except UnicodeDecodeError:
+        raise JSURIError("URI malformed") from None
+    return "".join(c if c in plain else "".join(f"%{b:02X}" for b in c.encode()) for c in text)
+
+
+def _uri_decode(value: Any, keep: frozenset[str]) -> str:
+    def part(m: re.Match[str]) -> str:
+        try:
+            text = bytes.fromhex(m.group().replace("%", "")).decode()
+        except (ValueError, UnicodeDecodeError):
+            raise JSURIError("URI malformed") from None
+        if not keep:
+            return text
+        out, at = [], 0
+        for c in text:   # an escape that is kept stays as it is written
+            size = 3 * len(c.encode())
+            out.append(m.group()[at:at + size] if c in keep else c)
+            at += size
+        return "".join(out)
+
+    text = js_str(value)
+    if re.search(r"%(?![0-9A-Fa-f]{2})", text):
+        raise JSURIError("URI malformed")
+    return re.sub(r"(?:%[0-9A-Fa-f]{2})+", part, text)
+
+
+def js_encode_uri_component(value: Any = UNDEFINED, *_: Any) -> str:
+    return _uri_encode(value, _URI_PLAIN)
+
+
+def js_encode_uri(value: Any = UNDEFINED, *_: Any) -> str:
+    return _uri_encode(value, _URI_PLAIN | _URI_RESERVED)
+
+
+def js_decode_uri_component(value: Any = UNDEFINED, *_: Any) -> str:
+    return _uri_decode(value, frozenset())
+
+
+def js_decode_uri(value: Any = UNDEFINED, *_: Any) -> str:
+    return _uri_decode(value, _URI_RESERVED)
 
 
 # ---- JSDate -------------------------------------------------------------------------------

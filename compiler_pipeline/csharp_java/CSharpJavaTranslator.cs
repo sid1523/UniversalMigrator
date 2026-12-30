@@ -2108,6 +2108,11 @@ static partial class CSharpJavaTranslator
         {
             var extOwner = sym.ContainingType.ToDisplayString();
             var recv = EmitExpr(ema.Expression);
+            if (extOwner == "System.Collections.Generic.CollectionExtensions" && sym.Name == "GetValueOrDefault")
+            {
+                var of = sym.TypeArguments;
+                return "CsRuntime.dictOr(" + recv + ", " + EmitExprForType(inv.ArgumentList.Arguments[0].Expression, of[0]) + ", " + (args.Count > 1 ? EmitExprForType(inv.ArgumentList.Arguments[1].Expression, of[1]) : BoxedDefault(of[1])) + ")";
+            }
             if (extOwner == "System.Linq.Enumerable" && EmitQuery(inv, sym, ema.Expression, args) is string query) return query;
             if (_userTypes.Contains(sym.ContainingType))
             {
@@ -2199,9 +2204,11 @@ static partial class CSharpJavaTranslator
                 case "CompareTo" when sym.Parameters[0].Type.SpecialType == SpecialType.System_String: return "CsRuntime.strCompareCulture(" + recvExpr + ", " + args[0] + ")";
                 case "Remove": return "CsRuntime.strRemove(" + recvExpr + ", " + string.Join(", ", args) + ")";
                 case "Insert": return "CsRuntime.strInsert(" + recvExpr + ", " + string.Join(", ", args) + ")";
-                case "Contains": return recvExpr + (sym.Parameters[0].Type.SpecialType == SpecialType.System_Char ? ".indexOf(" + args[0] + ") >= 0" : ".contains(" + args[0] + ")");
+                case "Contains": return sym.Parameters[0].Type.SpecialType == SpecialType.System_Char ? "(" + recvExpr + ".indexOf(" + args[0] + ") >= 0)" : recvExpr + ".contains(" + args[0] + ")";
                 case "StartsWith" when args.Count == 1 && sym.Parameters[0].Type.SpecialType == SpecialType.System_String: return recvExpr + ".startsWith(" + args[0] + ")";
                 case "EndsWith" when args.Count == 1 && sym.Parameters[0].Type.SpecialType == SpecialType.System_String: return recvExpr + ".endsWith(" + args[0] + ")";
+                case "StartsWith" when args.Count == 1: return "CsRuntime.strStartsWith(" + recvExpr + ", " + args[0] + ")";
+                case "EndsWith" when args.Count == 1: return "CsRuntime.strEndsWith(" + recvExpr + ", " + args[0] + ")";
                 case "IndexOf" when args.Count <= 2: return recvExpr + ".indexOf(" + string.Join(", ", args) + ")";
                 case "LastIndexOf" when args.Count == 1: return recvExpr + ".lastIndexOf(" + string.Join(", ", args) + ")";
                 case "Replace" when args.Count == 2:

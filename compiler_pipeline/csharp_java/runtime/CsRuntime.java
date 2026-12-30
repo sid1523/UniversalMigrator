@@ -507,6 +507,81 @@ public final class CsRuntime {
         return fixed(n, v, decimals, grouped, RoundingMode.HALF_UP);
     }
 
+    /** Any other custom format: sections, digits and groups, % and text, as .NET writes them. */
+    private static String picture(Number n, String format) {
+        boolean binary = n instanceof Double || n instanceof Float;
+        BigDecimal value = binary ? new BigDecimal(n.doubleValue()).round(new MathContext(n instanceof Float ? 7 : 15, RoundingMode.HALF_EVEN)) : new BigDecimal(n.toString());
+        boolean negative = value.signum() < 0 || binary && value.signum() == 0 && 1 / n.doubleValue() < 0;
+        value = value.abs();
+        List<String> sections = sections(format);
+        int at = section(sections, value.signum() == 0 ? 2 : negative ? 1 : 0);
+        while (true) {
+            String f = sections.get(at);
+            int whole = 0, part = 0, wholeZeros = 0, partZeros = 0, scale = 0, commas = 0;
+            boolean point = false, grouped = false;
+            for (int i = 0; i < f.length(); i++) {
+                char c = f.charAt(i);
+                if (c == '0' || c == '#') {
+                    if (point) { part++; if (c == '0') partZeros = part; }
+                    else { if (commas > 0 && whole > 0) grouped = true; commas = 0; whole++; if (c == '0' || wholeZeros > 0) wholeZeros++; }
+                } else if (c == '.') point = true;
+                else if (c == ',' && !point && whole > 0) commas++;
+                else if (c == '%') scale += 2;
+                else if (c == '\u2030') scale += 3;
+                else if (c == '\\') i++;
+                else if (c == '\'' || c == '"') i = quoted(f, i);
+                else if ((c == 'E' || c == 'e') && f.substring(i + 1).matches("(?s)[+-]?0.*")) return trap("format string " + format);
+            }
+            BigDecimal v = value.movePointRight(scale - 3 * commas).setScale(part, RoundingMode.HALF_UP);
+            if (v.signum() == 0 && value.signum() != 0) {   // rounded to nothing: the section for zero
+                value = BigDecimal.ZERO;
+                int zero = section(sections, 2);
+                if (zero != at) { at = zero; continue; }
+            }
+            String digits = v.toPlainString(), after = "";
+            int dot = digits.indexOf('.');
+            if (dot >= 0) { after = digits.substring(dot + 1); digits = digits.substring(0, dot); }
+            if (digits.equals("0")) digits = "";
+            int keep = part;
+            while (keep > partZeros && after.charAt(keep - 1) == '0') keep--;
+            digits = "0".repeat(Math.max(0, wholeZeros - digits.length())) + digits;
+            StringBuilder out = new StringBuilder();
+            int left = digits.length(), slots = whole, shown = 0;
+            point = false;
+            for (int i = 0; i < f.length(); i++) {
+                char c = f.charAt(i);
+                if (c == '0' || c == '#' || c == '.') {
+                    if (!point) {
+                        int stay = c == '.' ? 0 : --slots;
+                        while (left > stay) {
+                            out.append(digits.charAt(digits.length() - left--));
+                            if (grouped && left > 0 && left % 3 == 0) out.append(',');
+                        }
+                        if (c == '.') { point = true; if (keep > 0) out.append('.'); }
+                    } else if (c != '.' && shown < keep) out.append(after.charAt(shown++));
+                } else if (c == '\\') { if (++i < f.length()) out.append(f.charAt(i)); }
+                else if (c == '\'' || c == '"') { int end = quoted(f, i); out.append(f, i + 1, Math.min(end, f.length())); i = end; }
+                else if (c != ',') out.append(c);
+            }
+            // a double that rounds to nothing keeps its sign, if there is anything to put it before
+            return negative && at == 0 && (v.signum() != 0 || binary && out.length() > 0) ? "-" + out : out.toString();
+        }
+    }
+    private static int quoted(String f, int from) { int end = f.indexOf(f.charAt(from), from + 1); return end < 0 ? f.length() : end; }
+    private static int section(List<String> all, int wanted) { return wanted < all.size() && !all.get(wanted).isEmpty() ? wanted : 0; }
+    private static List<String> sections(String f) {
+        List<String> all = new ArrayList<>();
+        int from = 0;
+        for (int i = 0; i < f.length(); i++) {
+            char c = f.charAt(i);
+            if (c == '\\') i++;
+            else if (c == '\'' || c == '"') i = quoted(f, i);
+            else if (c == ';') { all.add(f.substring(from, i)); from = i + 1; }
+        }
+        all.add(f.substring(Math.min(from, f.length())));
+        return all;
+    }
+
     private static String fixed(Number n, BigDecimal exact, int decimals, boolean grouped, RoundingMode mode) {
         BigDecimal v = exact.setScale(decimals, mode);
         String s = grouped ? String.format(Locale.ROOT, "%,." + decimals + "f", v) : v.toPlainString();
@@ -533,6 +608,8 @@ public final class CsRuntime {
                     String spec = parts[1].trim();
                     if (!(val instanceof BigDecimal) && !Double.isFinite(n.doubleValue())) {
                         piece = str(val);
+                    } else if (!spec.matches("([A-Za-z]\\d*)?|(#,##)?0(\\.0+)?")) {
+                        piece = picture(n, parts[1]);
                     } else if (spec.startsWith("F") || spec.startsWith("f")) {
                         piece = fixed(n, spec.length() > 1 ? Integer.parseInt(spec.substring(1)) : 2, false);
                     } else if (spec.startsWith("N") || spec.startsWith("n")) {
@@ -675,6 +752,8 @@ public final class CsRuntime {
     }
     public static boolean strEquals(String a, String b, boolean ignoreCase) { return a == b || a != null && b != null && strCompare(a, b, ignoreCase) == 0; }
     private static String cased(String s, boolean ignoreCase) { return ignoreCase ? strToUpperInvariant(s) : s; }
+    public static boolean strStartsWith(String s, char c) { return !s.isEmpty() && s.charAt(0) == c; }
+    public static boolean strEndsWith(String s, char c) { return !s.isEmpty() && s.charAt(s.length() - 1) == c; }
     public static boolean strStartsWith(String s, String part, boolean ignoreCase) { return cased(s, ignoreCase).startsWith(cased(part, ignoreCase)); }
     public static boolean strEndsWith(String s, String part, boolean ignoreCase) { return cased(s, ignoreCase).endsWith(cased(part, ignoreCase)); }
     public static boolean strContains(String s, String part, boolean ignoreCase) { return cased(s, ignoreCase).contains(cased(part, ignoreCase)); }
@@ -2102,6 +2181,7 @@ public final class CsRuntime {
         return false;
     }
 
+    public static <K, V> V dictOr(Map<K, V> map, K key, V other) { return map.containsKey(key) ? map.get(key) : other; }
     public static <K, V> V dictGet(Map<K, V> map, K key) {
         if (!map.containsKey(key)) throw new CsKeyNotFoundException("The given key '" + str(key) + "' was not present in the dictionary.");
         return map.get(key);

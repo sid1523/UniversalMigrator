@@ -1942,6 +1942,8 @@ function translateConfig(cfg, ts) {
       if (node.text === "Uint8Array") return "JSBuffer";
       if (node.text === "parseInt") return "js_parse_int";
       if (node.text === "parseFloat") return "js_parse_float";
+      const uri = { encodeURIComponent: "js_encode_uri_component", encodeURI: "js_encode_uri", decodeURIComponent: "js_decode_uri_component", decodeURI: "js_decode_uri", URIError: "JSURIError" };
+      if (Object.hasOwn(uri, node.text) && !scopeStack.some((sc) => sc.bindings.has(node.text))) return uri[node.text];
       if (node.text === "isNaN") return "(lambda _x: math.isnan(js_num(_x)))";
       if (node.text === "isFinite") return "(lambda _x: math.isfinite(js_num(_x)))";
       if (node.text === "module" && !scopeStack.some((sc) => sc.bindings.has("module"))) {
@@ -2528,7 +2530,8 @@ function translateConfig(cfg, ts) {
     ...extraImpLines,
     "from js_rt import (",
     "    UNDEFINED, _Break, _Continue, _trap, JSSymbol, _StaticProperty, js_process_env,",
-    "    js_generator, js_delegate, js_parts, JSError, JSTypeError, JSRangeError, JSSyntaxError, JSReferenceError,",
+    "    js_generator, js_delegate, js_parts, JSError, JSTypeError, JSRangeError, JSSyntaxError, JSReferenceError, JSURIError,",
+    "    js_encode_uri_component, js_encode_uri, js_decode_uri_component, js_decode_uri,",
     "    js_str_trim, js_str_starts_with, js_str_char_at, js_str_last_index_of,",
     "    js_await, JSThisFunction, JSSloppyFunction, JSArguments, js_new, js_bound, js_delete, js_in, js_for_in, js_template,",
     "    JSObj, JSArray, JSArrayStatic, JSMap, JSSet, JSRegExp,",
