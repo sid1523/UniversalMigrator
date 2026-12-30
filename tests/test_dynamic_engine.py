@@ -45,6 +45,13 @@ def test_javascript_program_behaves_the_same(tmp_path, target):
     assert report["comparison"]["matched"]
 
 
+@pytest.mark.parametrize("target", ["java", "csharp", "python"])
+def test_leaving_a_finally_block(tmp_path, target):
+    need(target)
+    report = dynamic.migrate([FIXTURES / "finally.js"], tmp_path / "out", target=target, compare=True, trusted=True)
+    assert report["comparison"]["matched"]
+
+
 @pytest.mark.parametrize("target", ["java", "csharp"])
 def test_python_program_behaves_the_same(tmp_path, target):
     need(target)
@@ -52,7 +59,7 @@ def test_python_program_behaves_the_same(tmp_path, target):
     assert report["comparison"]["matched"]
 
 
-@pytest.mark.parametrize("name", ["Features.java", "More.java", "Bank.java", "Maps.java"])
+@pytest.mark.parametrize("name", ["Features.java", "More.java", "Bank.java", "Maps.java", "Tricky.java"])
 def test_java_to_javascript_behaves_the_same(tmp_path, name):
     need("java")
     report = dynamic.migrate([FIXTURES / name], tmp_path / "out", target="javascript", compare=True, trusted=True)
@@ -129,7 +136,7 @@ def test_javascript_library_compiles(tmp_path, target):
     assert report["status"] == "compiled"
 
 
-@pytest.mark.parametrize("source,target", [("features.js", "rust"), ("features.js", "c"), ("features.py", "cpp"), ("features.py", "python3"), ("features.py", "java")])
+@pytest.mark.parametrize("source,target", [("features.js", "rust"), ("features.js", "c"), ("features.py", "cpp"), ("features.py", "python3"), ("features.py", "java"), ("Features.java", "csharp")])
 def test_output_is_the_same_every_time(tmp_path, source, target):
     if target == "python3":
         source, target = "features.js", "python"

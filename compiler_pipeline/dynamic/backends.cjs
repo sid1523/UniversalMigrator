@@ -156,7 +156,7 @@ class Braces extends Nested {
           this.w(`${O} _t${s.caught.n} = Js.caught(_x${s.id});`);
           this.list(s.handler); this.ind--;
         }
-        if (s.fin) { this.w("} finally {"); this.ind++; this.finals = (this.finals || 0) + 1; this.list(s.fin); this.finals--; this.ind--; }
+        if (s.fin) { this.w("} finally {"); this.ind++; this.list(s.fin); this.ind--; }
         return this.w("}");
       }
     }
@@ -176,17 +176,58 @@ class Java extends Braces {
     this.ind--; this.w("}");
   }
 }
+/** Whether statements return, or break from something around them. */
+function jumpsOut(list, inside) {
+  return list.some((s) => {
+    if (s.s === "ret") return true;
+    if (s.s === "break") return !inside.has(s.id);
+    if (s.s === "if") return jumpsOut(s.a, inside) || jumpsOut(s.b, inside);
+    if (s.s === "loop" || s.s === "block") return jumpsOut(s.body, new Set([...inside, s.id]));
+    if (s.s === "try") return jumpsOut(s.body, inside) || jumpsOut(s.handler || [], inside) || jumpsOut(s.fin || [], inside);
+    return false;
+  });
+}
+
 class CSharp extends Braces {
   constructor() { super("csharp"); this.O = "object"; this.UNDEF = "Js.UNDEF"; this.NULL = "Js.NULL"; this.VIS = "internal static"; this.EXC = "System.Exception"; this.NAN = "double.NaN"; this.INF = "double.PositiveInfinity"; }
   labelled(id, open, body) {
-    if (this.finals) this.finalDepth = this.finals;
+    this.open = [...(this.open || []), id];
     this.w(open); this.ind++; this.list(body); this.ind--; this.w("}"); this.w(`b${id}: ;`);
+    this.open.pop();
   }
-  jump(id) { this.w(`if (Js.T) goto b${id};`); }
+  /** Whether a jump to `id` (null for a return) leaves the body of a `try` that `leaving` prints. */
+  leaves(id) {
+    const t = this.leave;
+    if (!t || (id !== null && this.open.indexOf(id) >= t.depth)) return false;
+    let n = t.jumps.indexOf(id);
+    if (n < 0) n = t.jumps.push(id) - 1;
+    this.w(`if (Js.T) { _j${t.id} = ${n + 1}; goto f${t.id}; }`);
+    return true;
+  }
+  jump(id) { if (!this.leaves(id)) this.w(`if (Js.T) goto b${id};`); }
+  /** C# lets nothing jump out of `finally`: catch, run its statements in place, and go on with what was interrupted. */
+  leaving(s) {
+    const id = s.id, before = this.leave, t = { id, depth: (this.open || []).length, jumps: [] };
+    this.w(`System.Exception _e${id} = null; int _j${id} = 0; object _r${id} = null;`);
+    this.w("try {"); this.ind++;
+    this.leave = t;
+    if (s.handler) super.s({ ...s, fin: null }); else this.list(s.body);
+    this.leave = before;
+    this.ind--; this.w(`} catch (System.Exception _y${id}) { _e${id} = _y${id}; }`);
+    this.w(`f${id}: ;`);
+    this.w("{"); this.ind++; this.list(s.fin); this.ind--; this.w("}");
+    this.w(`if (_e${id} != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(_e${id}).Throw();`);
+    t.jumps.forEach((to, i) => {
+      this.w(`if (_j${id} == ${i + 1}) {`); this.ind++;
+      if (to !== null) this.jump(to); else if (this.leave) { this.w(`_r${this.leave.id} = _r${id};`); this.leaves(null); } else this.w(`return _r${id};`);
+      this.ind--; this.w("}");
+    });
+  }
   opName(n) { return n === "new" ? "make" : n === "typeof" ? "@typeof" : n; }
   closure(x) { return `Js.fn(${this.cls}.${this.fnName(x.fn)}, ${quote(x.fn.name)}, ${x.fn.length}${x.cells.map((v) => ", " + this.ref(v)).join("")})`; }
   s(s) {
-    if (s.s === "ret" && this.finals) throw new Error("return inside finally");
+    if (s.s === "ret" && this.leave) { this.w(`_r${this.leave.id} = ${this.e(s.e)};`); this.leaves(null); return; }
+    if (s.s === "try" && s.fin && jumpsOut(s.fin, new Set())) return this.leaving(s);
     return super.s(s);
   }
   file(mod) {
