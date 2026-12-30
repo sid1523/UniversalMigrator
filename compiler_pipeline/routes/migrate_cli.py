@@ -24,6 +24,7 @@ from . import (
 )
 from . import chained as chained_mod
 from .dispatch import invoke_route
+from .includes import project_include_dirs
 from .contract import (
     RouteError,
     new_destination,
@@ -214,6 +215,7 @@ def _dispatch_uir_fallback(
 
     dest = new_destination(out_dir)
     include_main = not library
+    include_dirs = project_include_dirs(sources) if source in ("c", "cpp") else []
     try:
         if len(sources) == 1:
             src_path = sources[0]
@@ -223,6 +225,7 @@ def _dispatch_uir_fallback(
                 target,
                 module_name=src_path.stem,
                 current_file=src_path,
+                include_dirs=[src_path.parent, *include_dirs] if include_dirs else None,
                 include_main=include_main,
                 use_cache=False,
             )
@@ -233,6 +236,7 @@ def _dispatch_uir_fallback(
                     source,
                     module_name=p.stem,
                     current_file=p,
+                    include_dirs=[p.parent, *include_dirs] if include_dirs else None,
                 )
                 for p in sources
             ]

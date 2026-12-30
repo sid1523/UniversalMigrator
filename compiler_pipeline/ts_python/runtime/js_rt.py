@@ -278,6 +278,8 @@ class _Inspect:
             return js_log_val(x)
         name = type(x).__name__
         own = type(x).__module__ == JSObj.__module__
+        if isinstance(x, (JSArguments, JSInstance)):
+            return _trap("console.log of arguments or of an object with a prototype")
         if isinstance(x, (JSArray, JSMap, JSSet)):
             kind = "Array" if isinstance(x, JSArray) else "Map" if isinstance(x, JSMap) else "Set"
         elif isinstance(x, dict):
@@ -600,15 +602,98 @@ class JSObj(dict):
     """JS object supporting both dot-attribute and bracket access."""
 
     def __getattr__(self, key: str) -> Any:
-        if key in self:
-            return self[key]
-        return UNDEFINED
+        """A member about to be called: a function that reads ``this`` gets this object. ``js_get`` reads the bare value."""
+        value = self.get(key, UNDEFINED)
+        return functools.partial(value._js_fn, self) if isinstance(value, JSThisFunction) else value
+
+    def hasOwnProperty(self, key: Any = UNDEFINED) -> bool:
+        return dict.__contains__(self, js_str(key))
 
     def __setattr__(self, key: str, value: Any) -> None:
         self[key] = value
 
     def __delattr__(self, key: str) -> None:
         self.pop(key, None)
+
+
+class JSThisFunction:
+    """A JavaScript function that reads ``this``. The call decides what it is, not the place where it was written."""
+
+    def __init__(self, fn: Callable[..., Any]):
+        self._js_fn = fn
+        self.prototype = JSObj()
+
+    def __call__(self, *args: Any) -> Any:
+        return self._js_fn(UNDEFINED, *args)
+
+    def call(self, this: Any = UNDEFINED, *args: Any) -> Any:
+        return self._js_fn(this, *args)
+
+    def apply(self, this: Any = UNDEFINED, args: Any = UNDEFINED) -> Any:
+        return self._js_fn(this, *(() if args is None or args is UNDEFINED else args))
+
+    def bind(self, this: Any = UNDEFINED, *args: Any) -> Any:
+        return functools.partial(self._js_fn, this, *args)
+
+    def __instancecheck__(self, obj: Any) -> bool:
+        proto = getattr(obj, "_js_proto", None) if isinstance(obj, JSInstance) else None
+        while proto is not None and proto is not self.prototype:
+            proto = proto._js_proto if isinstance(proto, JSInstance) else None
+        return proto is not None
+
+
+class _GlobalThis:
+    """The global object as `this` of a plain call. It can be passed on, but not looked into."""
+
+    def __getattr__(self, name: str) -> Any:
+        return _trap(f"{name} of the global object, which is `this` in a call without an object")
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        _trap(f"{name} of the global object, which is `this` in a call without an object")
+
+
+class JSSloppyFunction(JSThisFunction):
+    """The same outside strict mode."""
+
+    def __init__(self, fn: Callable[..., Any]):
+        super().__init__(lambda this, *args: fn(_GLOBAL_THIS if this is None or this is UNDEFINED else this, *args))
+
+
+_GLOBAL_THIS = _GlobalThis()
+
+
+class JSInstance(JSObj):
+    """An object with a prototype, from ``new`` of a plain function or from ``Object.create``."""
+
+    def __init__(self, proto: Any):
+        super().__init__()
+        object.__setattr__(self, "_js_proto", proto)
+
+    def get(self, key: str, default: Any = UNDEFINED) -> Any:
+        if dict.__contains__(self, key):
+            return dict.__getitem__(self, key)
+        proto = object.__getattribute__(self, "_js_proto")
+        return js_get(proto, key) if proto is not None else default
+
+
+def js_new(ctor: Any, *args: Any) -> Any:
+    if not isinstance(ctor, JSThisFunction):
+        return ctor(*args) if isinstance(ctor, type) else _trap("new of a value that is not a known class")
+    this = JSInstance(ctor.prototype)
+    made = ctor._js_fn(this, *args)
+    return made if made is not None and js_typeof(made) in ("object", "function") else this
+
+
+def js_bound(obj: Any, key: Any) -> Any:
+    """The member `key` of `obj`, ready to be called as a method of it."""
+    value = js_get(obj, key)
+    return functools.partial(value._js_fn, obj) if isinstance(value, JSThisFunction) else value
+
+
+def js_template(cooked: list[str], raw: list[str]) -> JSArray:
+    strings = JSArray(cooked)
+    strings.raw = JSArray(raw)
+    return strings
 
 
 class JSNamespace(JSObj):
@@ -639,6 +724,78 @@ class JSNamespace(JSObj):
 class _LiveExport:
     def __init__(self, read: Callable[[], Any]):
         self.read = read
+
+
+_RESERVED = frozenset({
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del",
+    "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal",
+    "not", "or", "pass", "raise", "return", "try", "while", "with", "yield", "match", "case", "type", "self", "cls",
+})
+
+
+def _attr(key: Any) -> str:
+    """The Python attribute that holds the property `key` of a class instance (``safeId`` of the compiler)."""
+    name = js_str(key).replace("$", "_d_")
+    return name + "_" if name in _RESERVED else name
+
+
+def _fields(obj: Any) -> list[tuple[str, Any]]:
+    """The own enumerable properties of any value, in the order of JavaScript."""
+    if obj is None or obj is UNDEFINED:
+        raise JSTypeError("Cannot convert undefined or null to object")
+    if isinstance(obj, JSArray):
+        return [(str(i), v) for i, v in enumerate(obj)] + list(vars(obj).items())
+    if isinstance(obj, str):
+        return [(str(i), c) for i, c in enumerate(_units(obj))]
+    if isinstance(obj, dict):
+        return _own_fields(obj)
+    if isinstance(obj, (bool, int, float, JSMap, JSSet)):
+        return []
+    if isinstance(obj, type) or callable(obj) or not hasattr(obj, "__dict__") or type(obj).__module__ == JSObj.__module__:
+        return _trap(f"the properties of a {type(obj).__name__}")
+    fields = [(k, v) for k, v in vars(obj).items() if not k.startswith("_priv_")]
+    if any(k.endswith("_") or "_d_" in k for k, _ in fields):
+        return _trap("the properties of an object with a name that Python reserves")
+    return _own_fields(dict(fields))
+
+
+def js_for_in(obj: Any) -> JSArray:
+    if obj is None or obj is UNDEFINED:
+        return JSArray()
+    names = dict.fromkeys(k for k, _ in _fields(obj))
+    while isinstance(obj, JSInstance) and obj._js_proto is not None:
+        obj = obj._js_proto
+        names.update(dict.fromkeys(k for k, _ in _fields(obj)))
+    return JSArray(names)
+
+
+def js_in(key: Any, obj: Any) -> bool:
+    if isinstance(obj, JSArray):
+        i = _index_of_key(key)
+        return i < len(obj) if i is not None else hasattr(obj, js_str(key))
+    if isinstance(obj, JSInstance):
+        return dict.__contains__(obj, js_str(key)) or (obj._js_proto is not None and js_in(key, obj._js_proto))
+    if isinstance(obj, dict):
+        return dict.__contains__(obj, js_str(key))
+    if js_typeof(obj) not in ("object", "function") or obj is None:
+        raise JSTypeError(f"Cannot use 'in' operator to search for '{js_str(key)}' in {js_str(obj)}")
+    return hasattr(obj, _attr(key))
+
+
+def js_delete(obj: Any, key: Any) -> bool:
+    if obj is None or obj is UNDEFINED:
+        raise JSTypeError("Cannot convert undefined or null to object")
+    if isinstance(obj, JSNamespace):
+        return _trap("delete of an export")
+    if isinstance(obj, JSArray) and _index_of_key(key) is not None:
+        return _trap("delete of an array element, which leaves a hole") if _index_of_key(key) < len(obj) else True
+    if isinstance(obj, dict):
+        dict.pop(obj, js_str(key), None)
+        return True
+    if hasattr(obj, "__dict__") and not isinstance(obj, type):
+        vars(obj).pop(_attr(key), None)
+        return True
+    return _trap(f"delete of a property of a {type(obj).__name__}")
 
 
 def js_builtin(obj: Any) -> Any:
@@ -701,8 +858,8 @@ def _index_of_key(key: Any) -> int | None:
 
 def js_method(obj: Any, name: str) -> Any:
     """The method `name` of `obj`, where a plain object's own member wins over the dict method."""
-    if type(obj) in (JSObj, JSNamespace) and name in obj:
-        return obj[name]
+    if type(obj) in (JSObj, JSNamespace) and name in obj or isinstance(obj, JSInstance) and js_in(name, obj):
+        return js_bound(obj, name)
     return getattr(obj, name)
 
 
@@ -729,9 +886,7 @@ def js_get(obj: Any, key: Any) -> Any:
             return len(obj)
     if isinstance(obj, dict):
         return obj.get(str(key) if not isinstance(key, str) else key, UNDEFINED)
-    if hasattr(obj, str(key)):
-        return getattr(obj, str(key))
-    return UNDEFINED
+    return getattr(obj, _attr(key), UNDEFINED)
 
 
 def js_set(obj: Any, key: Any, val: Any) -> Any:
@@ -750,7 +905,7 @@ def js_set(obj: Any, key: Any, val: Any) -> Any:
     if isinstance(obj, dict):
         obj[str(key) if not isinstance(key, str) else key] = val
         return val
-    setattr(obj, str(key), val)
+    setattr(obj, _attr(key), val)
     return val
 
 
@@ -985,6 +1140,10 @@ class JSArray(list):
         for i in range(start, -1, -1):
             acc = _call_cb(fn, acc, self[i], i, self)
         return acc
+
+
+class JSArguments(JSArray):
+    """The ``arguments`` of a function: like an array, but not one."""
 
 
 class JSIterator(JSArray):
@@ -1549,24 +1708,33 @@ class JSMath:
 
 
 class JSObject:
+    prototype = _StaticProperty(lambda: _object_prototype())
+
     @staticmethod
     def keys(obj: Any) -> JSArray:
-        return JSArray(list(obj.keys())) if isinstance(obj, dict) else JSArray()
+        return JSArray(k for k, _ in _fields(obj))
 
     @staticmethod
     def values(obj: Any) -> JSArray:
-        return JSArray(list(obj.values())) if isinstance(obj, dict) else JSArray()
+        return JSArray(v for _, v in _fields(obj))
 
     @staticmethod
     def entries(obj: Any) -> JSArray:
-        return JSArray([JSArray([k, v]) for k, v in obj.items()]) if isinstance(obj, dict) else JSArray()
+        return JSArray(JSArray([k, v]) for k, v in _fields(obj))
 
     @staticmethod
     def assign(target: Any, *sources: Any) -> Any:
         for src in sources:
-            if isinstance(src, dict):
-                target.update(src)
+            if src is not None and src is not UNDEFINED:
+                for k, v in _fields(src):
+                    js_set(target, k, v)
         return target
+
+    @staticmethod
+    def create(proto: Any = UNDEFINED, *properties: Any) -> Any:
+        if properties and properties[0] is not UNDEFINED:
+            return _trap("Object.create with property descriptors")
+        return JSObj() if proto is None else JSInstance(proto)
 
     @staticmethod
     def fromEntries(entries: Any) -> JSObj:
@@ -1577,7 +1745,7 @@ class JSObject:
 
     @staticmethod
     def hasOwn(obj: Any, key: Any) -> bool:
-        return isinstance(obj, dict) and str(key) in obj
+        return js_str(key) in dict(_fields(obj))
 
     @staticmethod
     def freeze(obj: Any) -> Any:
@@ -1706,6 +1874,13 @@ class JSPromise:
         return out
 
 
+async def js_await(value: Any) -> Any:
+    """``await`` of a value that need not be a promise."""
+    if isinstance(value, dict) and callable(js_get(value, "then")):
+        return _trap("await of an object with a then method of its own")
+    return await value if asyncio.iscoroutine(value) or asyncio.isfuture(value) else value
+
+
 def js_promise_then(coro_or_val: Any, on_fulfilled: Callable) -> Any:
     if asyncio.iscoroutine(coro_or_val):
         res = _drive_coro(coro_or_val)
@@ -1714,14 +1889,44 @@ def js_promise_then(coro_or_val: Any, on_fulfilled: Callable) -> Any:
 
 
 class JSArrayStatic:
+    prototype = _StaticProperty(lambda: _array_prototype())
+
     @staticmethod
     def isArray(x: Any) -> bool:
-        return isinstance(x, JSArray)
+        return isinstance(x, JSArray) and not isinstance(x, JSArguments)
 
     @staticmethod
     def from_(x: Any, map_fn: Callable | None = None) -> JSArray:
         arr = JSArray(list(x)) if not isinstance(x, dict) else JSArray([UNDEFINED] * int(x.get("length", 0)))
         return arr.map(map_fn) if map_fn is not None else arr
+
+
+def _array_method(name: str) -> JSThisFunction:
+    def run(this: Any, *args: Any) -> Any:
+        return getattr(this if isinstance(this, JSArray) else _trap(f"Array.prototype.{name} of a {js_typeof(this)}"), name)(*args)
+    return JSThisFunction(run)
+
+
+@functools.cache
+def _array_prototype() -> JSObj:
+    return JSObj({name: _array_method(name) for name in (
+        "push", "pop", "shift", "unshift", "slice", "splice", "concat", "join", "includes", "indexOf", "lastIndexOf", "reverse",
+        "sort", "map", "filter", "forEach", "reduce", "reduceRight", "find", "findIndex", "some", "every", "flat", "flatMap", "fill")})
+
+
+def _tag(this: Any) -> str:
+    kind = "Undefined" if this is UNDEFINED else "Null" if this is None else "Arguments" if isinstance(this, JSArguments) else ""
+    kind = kind or {JSArray: "Array", JSDate: "Date", JSRegExp: "RegExp", JSMap: "Map", JSSet: "Set", JSObj: "Object", JSInstance: "Object"}.get(type(this), "")
+    kind = kind or {"boolean": "Boolean", "number": "Number", "string": "String"}.get(js_typeof(this), "")
+    return f"[object {kind or _trap('Object.prototype.toString of this value')}]"
+
+
+@functools.cache
+def _object_prototype() -> JSObj:
+    return JSObj({
+        "hasOwnProperty": JSThisFunction(lambda this, key=UNDEFINED, *_: JSObject.hasOwn(this, key)),
+        "toString": JSThisFunction(lambda this, *_: _tag(this)),
+    })
 
 
 # ---- ES2022 String & Number helpers -------------------------------------------------------

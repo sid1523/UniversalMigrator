@@ -147,6 +147,10 @@ def _lower(files: list[Path], target: str, library: bool, exports: list[str]) ->
         else:
             root = loaded[0].resolve()
             mod = link_static(root, "rust", _reader())
+            reached = {Path(p).resolve() for p in mod.source_files}
+            if library and not exports and (left := [f for f in loaded if f.resolve() not in reached]):
+                raise ValueError(f"{root}:1: these files are not modules of {root.name}, so they would be missing from the output: "
+                                 + ", ".join(f.name for f in left[:8]))
             if exports:
                 from universal_migrator.uir.pipeline import _select_exports
 

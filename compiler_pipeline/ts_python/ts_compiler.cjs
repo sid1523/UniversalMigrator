@@ -693,6 +693,38 @@ function translateConfig(cfg, ts) {
   function emitParamList(params, defaults, allowExtra = true) {
     const out = [];
     let hasRest = false;
+    const owner = params.length ? params[0].parent : null;
+    if (owner && owner.body && !ts.isArrowFunction(owner) && usesArguments(owner.body)) {
+      const names = new Set(params.map((p) => p.name.getText()));
+      // only sloppy mode with plain parameters ties `arguments` to them, and never its length
+      let elements = false;
+      const look = (n) => {
+        if (ts.isIdentifier(n) && n.text === "arguments" && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name.text === "length")) elements = true;
+        ts.forEachChild(n, (c) => { if (!ts.isFunctionLike(c) || ts.isArrowFunction(c)) look(c); });
+      };
+      look(owner.body);
+      const tied = elements && thisWrapper(owner) === "JSSloppyFunction" && params.every((p) => ts.isIdentifier(p.name) && !p.initializer && !p.dotDotDotToken);
+      if (tied) eachWrite(owner.body, (id) => { if (names.has(id.text)) errors.push(`${loc(curSf, id)}: unsupported write of a parameter next to arguments`); });
+      const inner = [];
+      const listed = emitPlainParams(params, inner);
+      listed.forEach((p, i) => {
+        const name = p.replace(/=UNDEFINED$/, "");
+        if (name.startsWith("*")) defaults.push(`${name.slice(1)} = _js_args[${i}:]`);
+        else defaults.push(`${name} = _js_args[${i}] if len(_js_args) > ${i} else UNDEFINED`);
+      });
+      defaults.push(`${declareVar("arguments", true)} = JSArguments(_js_args)`, ...inner);
+      return ["*_js_args"];
+    }
+    return emitPlainParams(params, defaults, allowExtra, out, hasRest);
+  }
+  /** The variable `arguments` of a function without parameters. */
+  function bareArguments(fn, params, defaults) {
+    if (fn.parameters.length || !fn.body || ts.isArrowFunction(fn) || !usesArguments(fn.body)) return params;
+    defaults.push(`${declareVar("arguments", true)} = JSArguments(_js_args)`);
+    return ["*_js_args"];
+  }
+
+  function emitPlainParams(params, defaults, allowExtra = false, out = [], hasRest = false) {
     for (const p of params) {
       if (ts.isIdentifier(p.name)) {
         const initExpr = p.initializer ? emitExpr(p.initializer) : null;
@@ -821,6 +853,10 @@ function translateConfig(cfg, ts) {
   let globalVars = new Set();
   let inFunc = false;
   let inCtorNew = false;
+  let topAwait = false;
+  // what `this` is called here: `self` in a class, a parameter of its own in any other function
+  const FUNCTION_THIS = "_js_this";
+  let thisName = null;
 
   function ctorHasReturnValue(body) {
     if (!body) return false;
@@ -846,8 +882,10 @@ function translateConfig(cfg, ts) {
 
   function emitStmt(node, ind, label = "") {
     if (!node) return "";
+    if (node.kind === ts.SyntaxKind.DebuggerStatement) return "";
     if (ts.isEmptyStatement(node)) return ind + "pass\n";
     if (ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return "";
+    if (hasModifier(node, ts.SyntaxKind.DeclareKeyword) || onlyTypes(node)) return "";
     if (ts.isImportDeclaration(node)) {
       if (!isEsmIsolated || !node.importClause || !ts.isStringLiteral(node.moduleSpecifier)) return "";
       const modSpec = node.moduleSpecifier.text;
@@ -965,7 +1003,11 @@ function translateConfig(cfg, ts) {
       const captures = iterationCaptures(node);
       pushScope(true);
       const prelude = [];
-      const params = withCaptures(emitParamList(node.parameters, prelude), captures);
+      const ownThis = needsThis(node);
+      const params = withCaptures(bareArguments(node, emitParamList(node.parameters, prelude), prelude), captures);
+      if (ownThis) params.unshift(FUNCTION_THIS);
+      const prevThis = thisName;
+      thisName = ownThis ? FUNCTION_THIS : null;
       hoistFunctions(node.body.statements);
       const prevInFunc = inFunc;
       const prevInCtorNew = inCtorNew;
@@ -974,9 +1016,10 @@ function translateConfig(cfg, ts) {
       const body = emitStmtList(node.body.statements, ind + "    ");
       inFunc = prevInFunc;
       inCtorNew = prevInCtorNew;
+      thisName = prevThis;
       const fScope = popScope();
       const decls = formatScopeDecls(fScope, ind + "    ");
-      let res = `${generatorMark(node, ind)}${ind}${isAsync ? "async " : ""}def ${nm}(${params.join(", ")}):\n`;
+      let res = `${ownThis ? `${ind}@${thisWrapper(node)}\n` : ""}${generatorMark(node, ind)}${ind}${isAsync ? "async " : ""}def ${nm}(${params.join(", ")}):\n`;
       if (decls) res += decls;
       if (prelude.length) res += prelude.map((l) => `${ind}    ${l}\n`).join("");
       res += body;
@@ -1037,7 +1080,8 @@ function translateConfig(cfg, ts) {
     }
 
     if (ts.isReturnStatement(node)) {
-      if (node.expression) return `${ind}return ${emitExpr(node.expression)}\n`;
+      const owner = functionAround(node);
+      if (node.expression) return `${ind}return ${owner && !ts.isSourceFile(owner) && hasAsyncFlag(owner) ? settled(node.expression) : emitExpr(node.expression)}\n`;
       return inCtorNew ? `${ind}return self\n` : `${ind}return UNDEFINED\n`;
     }
 
@@ -1055,6 +1099,9 @@ function translateConfig(cfg, ts) {
           const op = e.operator === ts.SyntaxKind.PlusPlusToken ? " + 1" : " - 1";
           return emitUpdateStmt(e.operand, op, ind);
         }
+      }
+      if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.CommaToken) {
+        return [e.left, e.right].map((x) => emitStmtList([ts.factory.createExpressionStatement(x)], ind)).join("");
       }
       return `${ind}${emitExpr(e)}\n`;
     }
@@ -1145,7 +1192,7 @@ function translateConfig(cfg, ts) {
         const d = node.initializer.declarations[0];
         if (ts.isIdentifier(d.name)) target = declareVar(d.name.text, isBlockScoped);
       }
-      const loop = emitLoop(node, `for ${target} in JSObject.keys(${iterExpr}):\n`, "", ind);
+      const loop = emitLoop(node, `for ${target} in js_for_in(${iterExpr}):\n`, "", ind);
       popScope();
       return loop;
     }
@@ -1435,35 +1482,43 @@ function translateConfig(cfg, ts) {
     const captures = iterationCaptures(node);
     pushScope(true);
     const prelude = [];
-    const paramNames = withCaptures(emitParamList(node.parameters, prelude), captures).join(", ");
+    const ownThis = !ts.isArrowFunction(node) && needsThis(node);
+    const prevThis = thisName;
+    if (!ts.isArrowFunction(node)) thisName = ownThis ? FUNCTION_THIS : null;
+    const ownName = ts.isFunctionExpression(node) && node.name ? `_fn_${++tmp}` : null;
+    if (ownName) scopeStack[scopeStack.length - 1].bindings.set(node.name.text, ownName);
+    const listed = withCaptures(bareArguments(node, emitParamList(node.parameters, prelude), prelude), captures);
+    if (ownThis) listed.unshift(FUNCTION_THIS);
+    const paramNames = listed.join(", ");
+    const wrapped = (code) => (ownThis ? `${thisWrapper(node)}(${code})` : code);
     const block = ts.isBlock(node.body);
     const stmts = block ? node.body.statements : [];
-    const plain = prelude.length === 0 && !isAsync;
+    const plain = prelude.length === 0 && !isAsync && !ownName && !node.asteriskToken;
     const single = !block ? node.body : stmts.length === 1 && ts.isReturnStatement(stmts[0]) ? stmts[0].expression : undefined;
     const scopeDecls = () => formatScopeDecls(scopeStack[scopeStack.length - 1], "").split("\n").filter(Boolean);
     let exprOut;
     if (plain && block && stmts.length === 0) {
-      exprOut = `(lambda ${paramNames}: UNDEFINED)`;
+      exprOut = wrapped(`(lambda ${paramNames}: UNDEFINED)`);
     } else if (single || (plain && stmts.length === 1 && ts.isReturnStatement(stmts[0]))) {
       const prev = hoistedDefs;
       hoistedDefs = [];
-      const retExpr = single ? emitExpr(single) : "UNDEFINED";
+      const retExpr = single ? (isAsync ? settled(single) : emitExpr(single)) : "UNDEFINED";
       const mine = hoistedDefs;
       hoistedDefs = prev;
       const decls = scopeDecls();
       if (plain && mine.length === 0 && !decls.length) {
-        exprOut = `(lambda ${paramNames}: ${retExpr})`;
+        exprOut = wrapped(`(lambda ${paramNames}: ${retExpr})`);
       } else {
-        const fnName = `_fn_${++tmp}`;
+        const fnName = ownName || `_fn_${++tmp}`;
         hoistedDefs.push((targetInd) => {
           const head = [...decls, ...prelude].map((l) => `${targetInd}    ${l}\n`).join("");
           const nested = mine.map((fn) => fn(targetInd + "    ")).join("");
-          return `${targetInd}${isAsync ? "async " : ""}def ${fnName}(${paramNames}):\n${head}${nested}${targetInd}    return ${retExpr}\n`;
+          return `${ownThis ? `${targetInd}@${thisWrapper(node)}\n` : ""}${targetInd}${isAsync ? "async " : ""}def ${fnName}(${paramNames}):\n${head}${nested}${targetInd}    return ${retExpr}\n`;
         });
         exprOut = fnName;
       }
     } else {
-      const fnName = `_fn_${++tmp}`;
+      const fnName = ownName || `_fn_${++tmp}`;
       hoistFunctions(stmts);
       const prevInFunc = inFunc;
       inFunc = true;
@@ -1477,22 +1532,97 @@ function translateConfig(cfg, ts) {
       hoistedDefs.push((targetInd) => {
         const preLines = [...decls, ...prelude].map((l) => `${targetInd}    ${l}\n`).join("");
         const indentedBody = bodyRel.split("\n").map((l) => (l ? targetInd + l : "")).join("\n");
-        return `${mark ? targetInd + mark : ""}${targetInd}${isAsync ? "async " : ""}def ${fnName}(${paramNames}):\n${preLines}${indentedBody}`;
+        return `${ownThis ? `${targetInd}@${thisWrapper(node)}\n` : ""}${mark ? targetInd + mark : ""}${targetInd}${isAsync ? "async " : ""}def ${fnName}(${paramNames}):\n${preLines}${indentedBody}`;
       });
       exprOut = fnName;
     }
     popScope();
+    thisName = prevThis;
     return exprOut;
   }
   // a JavaScript object is a Python dict here, and these names already mean something on a dict
   const DICT_METHODS = new Set(["clear", "copy", "fromkeys", "get", "items", "keys", "pop", "popitem", "setdefault", "update", "values"]);
+  // names that a browser or a module loader defines and Node does not
+  const NOT_IN_NODE = new Set(["window", "document", "self", "define", "importScripts", "XMLHttpRequest", "HTMLElement", "localStorage", "Deno", "Bun", "chrome"]);
+  /** A trap for a name that the output has no counterpart of, which also lists it in the report. */
+  function missingName(id) {
+    const name = id.text;
+    if (scopeStack.some((sc) => sc.bindings.has(name) || sc.predeclared.has(name)) || importedNames.has(name)) return null;
+    const d = symbolOf(id)?.declarations?.find((x) => !x.getSourceFile().isDeclarationFile && !hasModifier(x, ts.SyntaxKind.DeclareKeyword));
+    if (d) {
+      let up = d;
+      while (up && !ts.isImportDeclaration(up) && !ts.isSourceFile(up)) up = up.parent;
+      if (!up || !ts.isImportDeclaration(up)) return null;
+      const spec = up.moduleSpecifier.text;
+      const target = resolveRelativeModule(spec, curSf.fileName);
+      if (target && sfByNorm.has(target.toLowerCase())) return null;
+      traps[`import(${spec})`] = "unmapped ES module";
+      return `_trap(${pyStr(`import(${spec})`)})`;
+    }
+    traps[name] = "unmapped global name";
+    return `_trap(${pyStr(name)})`;
+  }
+  /** What an async function returns: a promise in its place is waited for, so that the caller gets its value. */
+  function settled(node) {
+    const type = checker.getTypeAtLocation(node);
+    const maybe = (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) || (type.types || [type]).some((t) => t.symbol?.name === "Promise" || t.symbol?.name === "PromiseLike");
+    if (!maybe || ts.isAwaitExpression(node)) return emitExpr(node);
+    usesAsync = true;
+    return `(await js_await(${emitExpr(node)}))`;
+  }
+  function isClass(ctor) {
+    let sym = symbolOf(ctor);
+    if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
+    const d = sym?.valueDeclaration;
+    return Boolean(d) && (ts.isClassLike(d) || d.getSourceFile().isDeclarationFile);
+  }
   function fromLibrary(id) {
     const d = symbolOf(id)?.declarations?.[0];
     return Boolean(d) && d.getSourceFile().isDeclarationFile;
   }
+  /** A namespace that holds nothing but types leaves no code behind. */
+  function onlyTypes(node) {
+    if (!ts.isModuleDeclaration(node)) return false;
+    if (!node.body) return true;
+    if (ts.isModuleDeclaration(node.body)) return onlyTypes(node.body);
+    return node.body.statements.every((s) => ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s) || hasModifier(s, ts.SyntaxKind.DeclareKeyword) || onlyTypes(s));
+  }
+  /** Whether a plain function has a `this` of its own that matters: it reads it, or it is a constructor with a prototype. */
+  function needsThis(fn) {
+    if (ts.isArrowFunction(fn)) return false;
+    if (fn.parameters.some((p) => usesThis(p)) || usesThis(fn.body)) return true;
+    const named = fn.name && ts.isIdentifier(fn.name) ? fn.name : ts.isVariableDeclaration(fn.parent) && ts.isIdentifier(fn.parent.name) ? fn.parent.name : null;
+    return Boolean(named) && prototypeNames(fn.getSourceFile()).has(named.text);
+  }
+  /** Outside strict mode a call without an object gets the global object as `this`, not undefined. */
+  function thisWrapper(fn) {
+    const says = (stmts) => stmts.some((st) => ts.isExpressionStatement(st) && ts.isStringLiteral(st.expression) && st.expression.text === "use strict");
+    for (let n = fn; n; n = n.parent) {
+      if (ts.isClassLike(n) || (ts.isFunctionLike(n) && n.body && ts.isBlock(n.body) && says(n.body.statements))) return "JSThisFunction";
+      if (ts.isSourceFile(n)) return ts.isExternalModule(n) || /\.[mc]?tsx?$/i.test(n.fileName) || says(n.statements) ? "JSThisFunction" : "JSSloppyFunction";
+    }
+    return "JSThisFunction";
+  }
+  const prototypesOf = new Map();
+  function prototypeNames(sf) {
+    if (!prototypesOf.has(sf)) {
+      const names = new Set();
+      const scan = (n) => {
+        if (ts.isPropertyAccessExpression(n) && n.name.text === "prototype" && ts.isIdentifier(n.expression)) names.add(n.expression.text);
+        ts.forEachChild(n, scan);
+      };
+      scan(sf);
+      prototypesOf.set(sf, names);
+    }
+    return prototypesOf.get(sf);
+  }
+  function usesArguments(node) {
+    if (ts.isIdentifier(node) && node.text === "arguments" && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) && !(ts.isPropertyAssignment(node.parent) && node.parent.name === node)) return true;
+    return Boolean(ts.forEachChild(node, (c) => (ts.isFunctionLike(c) && !ts.isArrowFunction(c) ? undefined : usesArguments(c) || undefined)));
+  }
   function usesThis(node) {
     if (node.kind === ts.SyntaxKind.ThisKeyword) return true;
-    return Boolean(ts.forEachChild(node, (c) => (ts.isClassLike(c) || ts.isFunctionExpression(c) || ts.isFunctionDeclaration(c) ? undefined : usesThis(c) || undefined)));
+    return Boolean(ts.forEachChild(node, (c) => (ts.isClassLike(c) || (ts.isFunctionLike(c) && !ts.isArrowFunction(c)) ? undefined : usesThis(c) || undefined)));
   }
   /** Whether evaluating `node` twice could differ from evaluating it once. */
   function hasEffects(node) {
@@ -1504,6 +1634,13 @@ function translateConfig(cfg, ts) {
   }
 
   function emitClass(node, ind) {
+    const prevThis = thisName;
+    thisName = "self";
+    const code = emitClassBody(node, ind);
+    thisName = prevThis;
+    return code;
+  }
+  function emitClassBody(node, ind) {
     iterationCaptures(node);
     const nm = node.name ? declareVar(node.name.text, true) : "_AnonClass";
     let base = "";
@@ -1615,7 +1752,7 @@ function translateConfig(cfg, ts) {
       if (ts.isComputedPropertyName(m.name) && mn !== "__iter__") errors.push(`${loc(curSf, m)}: unsupported computed name of a method`);
       pushScope(true);
       const prelude = [];
-      const params = emitParamList(m.parameters, prelude, !ts.isSetAccessorDeclaration(m));
+      const params = ts.isMethodDeclaration(m) ? bareArguments(m, emitParamList(m.parameters, prelude), prelude) : emitParamList(m.parameters, prelude, !ts.isSetAccessorDeclaration(m));
       hoistFunctions(m.body.statements);
       const mBody = emitStmtList(m.body.statements, ind + "        ");
       const mScope = popScope();
@@ -1664,6 +1801,7 @@ function translateConfig(cfg, ts) {
     }
     if (ts.isPropertyAccessExpression(left)) {
       const prop = ts.isPrivateIdentifier(left.name) ? "_priv_" + left.name.text.slice(1) : safeId(left.name.text);
+      if (!ts.isPrivateIdentifier(left.name) && prop !== left.name.text) return `${ind}js_set(${emitExpr(left.expression)}, ${pyStr(left.name.text)}, ${rv})\n`;
       return `${ind}${emitExpr(left.expression)}.${prop} = ${rv}\n`;
     }
     if (ts.isIdentifier(left)) {
@@ -1705,9 +1843,7 @@ function translateConfig(cfg, ts) {
     return { lines: `${ind}${obj} = ${emitExpr(left.expression)}\n${ind}${key} = ${prop}\n`, obj, key, read: `js_get(${obj}, ${key})` };
   }
 
-  function emitCompoundAssignStmt(left, kind, right, ind) {
-    const once = onceOnly(left, ind);
-    const lv = once ? once.read : emitExpr(left);
+  function compoundValue(left, kind, right, lv) {
     const rv = emitExpr(right);
     const big = isBigIntType(left) || isBigIntType(right);
     let rhs;
@@ -1731,6 +1867,12 @@ function translateConfig(cfg, ts) {
         errors.push(`${loc(curSf, left)}: unsupported assignment ${ts.SyntaxKind[kind]}`);
         rhs = rv;
     }
+    return rhs;
+  }
+  function emitCompoundAssignStmt(left, kind, right, ind) {
+    const once = onceOnly(left, ind);
+    const lv = once ? once.read : emitExpr(left);
+    const rhs = compoundValue(left, kind, right, lv);
     if (once) return `${once.lines}${ind}js_set(${once.obj}, ${once.key}, ${rhs})\n`;
     if (ts.isElementAccessExpression(left)) {
       return `${ind}js_set(${emitExpr(left.expression)}, ${emitExpr(left.argumentExpression)}, ${rhs})\n`;
@@ -1767,7 +1909,20 @@ function translateConfig(cfg, ts) {
     if (node.kind === ts.SyntaxKind.NullKeyword) return "None";
     if (node.kind === ts.SyntaxKind.TrueKeyword) return "True";
     if (node.kind === ts.SyntaxKind.FalseKeyword) return "False";
-    if (node.kind === ts.SyntaxKind.ThisKeyword) return "self";
+    if (node.kind === ts.SyntaxKind.ThisKeyword) {
+      if (thisName === null) {
+        // at the top of a file `this` is the exports of a CommonJS module and undefined in an ES module
+        let around = functionAround(node);
+        while (around && ts.isArrowFunction(around)) around = functionAround(around);
+        if (around && ts.isSourceFile(around)) {
+          if (ts.isExternalModule(around)) return "UNDEFINED";
+          if (isCjsMode) return "_js_exports";
+        }
+        errors.push(`${loc(curSf, node)}: unsupported this outside a function`);
+        return "UNDEFINED";
+      }
+      return thisName;
+    }
     if (node.kind === ts.SyntaxKind.SuperKeyword) return "super()";
     if (ts.isIdentifier(node)) {
       if (node.text === "undefined") return "UNDEFINED";
@@ -1797,7 +1952,7 @@ function translateConfig(cfg, ts) {
       if (node.text === "TypeError") return "JSTypeError";
       if (node.text === "RangeError") return "JSRangeError";
       if ((node.text === "SyntaxError" || node.text === "ReferenceError") && !scopeStack.some((sc) => sc.bindings.has(node.text))) return "JS" + node.text;
-      return resolveVar(node.text);
+      return missingName(node) || resolveVar(node.text);
     }
     if (ts.isNumericLiteral(node)) {
       const txt = node.text.replace(/_/g, "");
@@ -1838,12 +1993,13 @@ function translateConfig(cfg, ts) {
         if (ts.isSpreadAssignment(p)) {
           entries.push(`**${emitExpr(p.expression)}`);
         } else if (ts.isShorthandPropertyAssignment(p)) {
-          entries.push(`${pyStr(p.name.text)}: ${resolveVar(p.name.text)}`);
+          entries.push(`${pyStr(p.name.text)}: ${emitExpr(p.name)}`);
         } else if (ts.isPropertyAssignment(p)) {
           const k = ts.isComputedPropertyName(p.name) ? emitExpr(p.name.expression) : (ts.isIdentifier(p.name) ? pyStr(p.name.text) : pyStr(p.name.text));
           entries.push(`${k}: ${emitExpr(p.initializer)}`);
-        } else if (ts.isMethodDeclaration(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && !p.asteriskToken && !usesThis(p.body)) {
-          entries.push(`${pyStr(p.name.text)}: ${emitFunctionExpr(p)}`);
+        } else if (ts.isMethodDeclaration(p) && !ts.isPrivateIdentifier(p.name)) {
+          const k = ts.isComputedPropertyName(p.name) ? emitExpr(p.name.expression) : pyStr(p.name.text);
+          entries.push(`${k}: ${emitFunctionExpr(p)}`);
         } else {
           errors.push(`${loc(curSf, p)}: unsupported object literal member ${ts.SyntaxKind[p.kind]}`);
         }
@@ -1863,7 +2019,9 @@ function translateConfig(cfg, ts) {
         const tv = `_opt_${++tmp}`;
         return `(UNDEFINED if ((${tv} := ${emitExpr(node.expression)}) is None or ${tv} is UNDEFINED) else js_get(${tv}, ${pyStr(prop)}))`;
       }
-      const obj = emitExpr(node.expression);
+      const array = ts.isIdentifier(node.expression) && node.expression.text === "Array" && !scopeStack.some((sc) => sc.bindings.has("Array"));
+      const obj = array ? "Array" : emitExpr(node.expression);
+      if (prop === "prototype" && obj === "Array") return "JSArrayStatic.prototype";
       if (prop === "from" && obj === "Array") return "JSArrayStatic.from_";
       if (prop === "isArray" && obj === "Array") return "JSArrayStatic.isArray";
       if (prop === "length") return `js_get(${obj}, 'length')`;
@@ -1898,12 +2056,17 @@ function translateConfig(cfg, ts) {
         if (ctor.text === "RangeError") return `JSRangeError(${args.join(", ")})`;
         if (ctor.text === "SyntaxError" || ctor.text === "ReferenceError") return `${emitExpr(ctor)}(${args.join(", ")})`;
       }
+      if (!isClass(ctor)) return `js_new(${[emitExpr(ctor), ...args].join(", ")})`;
       return `${emitExpr(ctor)}(${args.join(", ")})`;
     }
     if (ts.isCallExpression(node)) return emitCall(node);
     if (ts.isAwaitExpression(node)) {
       usesAsync = true;
-      return `(await ${emitExpr(node.expression)})`;
+      const around = functionAround(node);
+      if (useModuleLoader && (!around || ts.isSourceFile(around))) errors.push(`${loc(curSf, node)}: unsupported await at the top of a module that is loaded by another`);
+      if (!around || ts.isSourceFile(around)) topAwait = true;
+      const promise = checker.getTypeAtLocation(node.expression).symbol?.name === "Promise";
+      return promise ? `(await ${emitExpr(node.expression)})` : `(await js_await(${emitExpr(node.expression)}))`;
     }
     if (ts.isYieldExpression(node)) return emitYield(node);
     if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) return emitFunctionExpr(node);
@@ -1957,7 +2120,16 @@ function translateConfig(cfg, ts) {
       if (ts.isIdentifier(node.expression) && node.expression.text === "process" && !scopeStack.some((sc) => sc.bindings.has("process"))) {
         return pyStr("object");
       }
+      if (ts.isIdentifier(node.expression) && NOT_IN_NODE.has(node.expression.text) && missingName(node.expression)) return pyStr("undefined");
       return `js_typeof(${emitExpr(node.expression)})`;
+    }
+    if (ts.isDeleteExpression(node)) return emitDelete(node);
+    if (ts.isTaggedTemplateExpression(node)) return emitTaggedTemplate(node);
+    if (ts.isMetaProperty(node)) {
+      const name = node.getText();
+      if (node.keywordToken === ts.SyntaxKind.NewKeyword) errors.push(`${loc(curSf, node)}: unsupported new.target`);
+      traps[name] = "no counterpart of the module's own metadata";
+      return `_trap(${pyStr(name)})`;
     }
     if (ts.isVoidExpression(node)) return `([${emitExpr(node.expression)}], UNDEFINED)[1]`;
     if (ts.isBinaryExpression(node)) return emitBinary(node);
@@ -1970,9 +2142,61 @@ function translateConfig(cfg, ts) {
     while (ts.isParenthesizedExpression(node) || (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.MinusToken)) node = node.expression || node.operand;
     return ts.isNumericLiteral(node) && Math.abs(Number(node.text)) < 2 ** 20;
   }
+  function emitDelete(node) {
+    let t = node.expression;
+    while (ts.isParenthesizedExpression(t) || ts.isNonNullExpression(t) || ts.isAsExpression(t)) t = t.expression;
+    const member = ts.isPropertyAccessExpression(t) && !ts.isPrivateIdentifier(t.name) ? pyStr(t.name.text)
+      : ts.isElementAccessExpression(t) ? emitExpr(t.argumentExpression) : null;
+    if (member === null) {
+      errors.push(`${loc(curSf, node)}: unsupported delete of something other than a property`);
+      return "UNDEFINED";
+    }
+    if (ts.isPropertyAccessExpression(t.expression) && t.expression.getText() === "process.env") {
+      traps["delete process.env"] = "the environment is a snapshot here";
+      return `_trap("delete process.env")`;
+    }
+    if (t.questionDotToken) {
+      const tv = `_opt_${++tmp}`;
+      return `(True if ((${tv} := ${emitExpr(t.expression)}) is None or ${tv} is UNDEFINED) else js_delete(${tv}, ${member}))`;
+    }
+    return `js_delete(${emitExpr(t.expression)}, ${member})`;
+  }
+  function emitTaggedTemplate(node) {
+    const t = node.template;
+    const pieces = ts.isNoSubstitutionTemplateLiteral(t) ? [t] : [t.head, ...t.templateSpans.map((x) => x.literal)];
+    const raw = pieces.map((x) => x.getText().replace(/^[`}]/, "").replace(/(`|\$\{)$/, "").replace(/\r\n?/g, "\n"));
+    const values = ts.isNoSubstitutionTemplateLiteral(t) ? [] : t.templateSpans.map((x) => emitExpr(x.expression));
+    if (node.tag.getText() === "String.raw") return "(" + raw.map((x, i) => pyStr(x) + (i < values.length ? ` + js_str(${values[i]})` : "")).join(" + ") + ")";
+    if (pieces.some((x) => x.text === undefined)) errors.push(`${loc(curSf, node)}: unsupported escape in a tagged template`);
+    const args = [`js_template([${pieces.map((x) => pyStr(x.text)).join(", ")}], [${raw.map(pyStr).join(", ")}])`, ...values].join(", ");
+    return `${emitCallee(node.tag)}(${args})`;
+  }
+  /** A function to call at once: a method keeps the object it was read from as its `this`. */
+  function emitCallee(fn) {
+    if (ts.isPropertyAccessExpression(fn) && !ts.isPrivateIdentifier(fn.name) && !fn.questionDotToken) return `js_bound(${emitExpr(fn.expression)}, ${pyStr(fn.name.text)})`;
+    if (ts.isElementAccessExpression(fn) && !fn.questionDotToken) return `js_bound(${emitExpr(fn.expression)}, ${emitExpr(fn.argumentExpression)})`;
+    return emitExpr(fn);
+  }
+  function emitCompoundAssignExpr(node) {
+    const left = node.left, kind = node.operatorToken.kind;
+    if (ts.isIdentifier(left)) {
+      markWrite(left.text);
+      const v = emitExpr(left);
+      return `(${v} := ${compoundValue(left, kind, node.right, v)})`;
+    }
+    if (!ts.isPropertyAccessExpression(left) && !ts.isElementAccessExpression(left)) {
+      errors.push(`${loc(curSf, node)}: unsupported assignment target ${ts.SyntaxKind[left.kind]}`);
+      return "UNDEFINED";
+    }
+    const o = `_obj_${++tmp}`, key = `_key_${tmp}`;
+    const prop = ts.isElementAccessExpression(left) ? emitExpr(left.argumentExpression)
+      : pyStr(ts.isPrivateIdentifier(left.name) ? "_priv_" + left.name.text.slice(1) : left.name.text);
+    return `js_set((${o} := ${emitExpr(left.expression)}), (${key} := ${prop}), ${compoundValue(left, kind, node.right, `js_get(${o}, ${key})`)})`;
+  }
   function emitBinary(node) {
-    const l = emitExpr(node.left), r = emitExpr(node.right);
     const k = node.operatorToken.kind;
+    if (isCompoundAssign(k)) return emitCompoundAssignExpr(node);
+    const l = emitExpr(node.left), r = emitExpr(node.right);
     const big = isBigIntType(node.left) || isBigIntType(node.right);
     switch (k) {
       case ts.SyntaxKind.PlusToken:
@@ -2011,8 +2235,13 @@ function translateConfig(cfg, ts) {
         const tv = `_qq_${++tmp}`;
         return `(${r} if ((${tv} := ${l}) is None or ${tv} is UNDEFINED) else ${tv})`;
       }
-      case ts.SyntaxKind.InKeyword: return `(${l} in ${r})`;
-      case ts.SyntaxKind.InstanceOfKeyword: return `isinstance(${l}, ${r})`;
+      case ts.SyntaxKind.CommaToken: return `[${l}, ${r}][1]`;
+      case ts.SyntaxKind.InKeyword: return `js_in(${l}, ${r})`;
+      case ts.SyntaxKind.InstanceOfKeyword: {
+        const builtin = ts.isIdentifier(node.right) && !scopeStack.some((sc) => sc.bindings.has(node.right.text)) ? node.right.text : "";
+        if (builtin === "Object") errors.push(`${loc(curSf, node)}: unsupported instanceof Object`);
+        return `isinstance(${l}, ${{ Array: "JSArray", Map: "JSMap", Set: "JSSet", RegExp: "JSRegExp" }[builtin] || r})`;
+      }
       case ts.SyntaxKind.EqualsToken: {
         if (ts.isPropertyAccessExpression(node.left)) {
           return `js_set(${emitExpr(node.left.expression)}, ${pyStr(node.left.name.text)}, ${r})`;
@@ -2020,7 +2249,11 @@ function translateConfig(cfg, ts) {
         if (ts.isElementAccessExpression(node.left)) {
           return `js_set(${emitExpr(node.left.expression)}, ${emitExpr(node.left.argumentExpression)}, ${r})`;
         }
-        if (ts.isIdentifier(node.left)) markWrite(node.left.text);
+        if (!ts.isIdentifier(node.left) || !/^[\p{L}_][\p{L}\p{N}_]*$/u.test(l)) {
+          errors.push(`${loc(curSf, node)}: unsupported assignment to ${node.left.getText().slice(0, 40)} inside an expression`);
+          return "UNDEFINED";
+        }
+        markWrite(node.left.text);
         return `(${l} := ${r})`;
       }
       default:
@@ -2124,6 +2357,7 @@ function translateConfig(cfg, ts) {
 
       // General method call (supports optional chaining ?.)
       const meth = safeId(mn);
+      if (!node.questionDotToken && !node.expression.questionDotToken && !ts.isPrivateIdentifier(node.expression.name) && meth !== mn) return `js_bound(${obj}, ${pyStr(mn)})(${args.join(", ")})`;
       if (DICT_METHODS.has(mn) && !node.questionDotToken && !fromLibrary(node.expression.name)) return `js_method(${obj}, ${pyStr(mn)})(${args.join(", ")})`;
       if (node.questionDotToken) {
         const tv = `_opt_${++tmp}`;
@@ -2154,6 +2388,15 @@ function translateConfig(cfg, ts) {
       const adapted = tryAdapter([node.expression.text], args);
       if (adapted !== null) return adapted;
     }
+    if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const a = node.arguments[0];
+      const target = a && ts.isStringLiteralLike(a) ? resolveRelativeModule(a.text, curSf.fileName) : null;
+      if (target && isEsmIsolated && modIdByNorm.has(target.toLowerCase())) return `JSPromise.resolve(_esm_import(${pyStr(modIdByNorm.get(target.toLowerCase()))}))`;
+      const name = `import(${a && ts.isStringLiteralLike(a) ? a.text : "..."})`;
+      traps[name] = "unmapped dynamic import";
+      return `_trap(${pyStr(name)})`;
+    }
+    if (ts.isElementAccessExpression(node.expression) && !node.questionDotToken) return `${emitCallee(node.expression)}(${args.join(", ")})`;
     return `${emitExpr(node.expression)}(${args.join(", ")})`;
   }
 
@@ -2189,6 +2432,7 @@ function translateConfig(cfg, ts) {
       chunks.push(
         `# --- module: ${modId} ---\n` +
         `def ${modFn}(module, exports, _require):\n` +
+        (modBody.includes("_js_exports") ? "    _js_exports = exports\n" : "") +
         (mDecls || "") +
         modBody +
         `_CJS_MODULES[${pyStr(modId)}] = ${modFn}\n`
@@ -2263,13 +2507,14 @@ function translateConfig(cfg, ts) {
   }
 
   let body = chunks.join("\n");
+  // a name such as `console` is looked up before the call that knows it; only what is left in the output counts
+  for (const [name, why] of Object.entries(traps)) if (why === "unmapped global name" && !body.includes(`_trap(${pyStr(name)})`)) delete traps[name];
   if (!isCjsMode && usesModule) {
     body = "module = JSObj({'exports': JSObj()})\n\n" + body;
   }
   if (usesAsync) {
     // Wrap top-level statements containing `await` inside `async def __main__():`
-    const hasTopAwait = /\(await /.test(body) && !/^\s*async def/m.test(body);
-    if (hasTopAwait) {
+    if (topAwait) {
       body = "async def __umig_main__():\n" + body.split("\n").map((l) => l ? "    " + l.replace(/^( *)global /, "$1nonlocal ") : "").join("\n") + "\nasyncio.run(__umig_main__())\n";
     }
   }
@@ -2285,6 +2530,7 @@ function translateConfig(cfg, ts) {
     "    UNDEFINED, _Break, _Continue, _trap, JSSymbol, _StaticProperty, js_process_env,",
     "    js_generator, js_delegate, js_parts, JSError, JSTypeError, JSRangeError, JSSyntaxError, JSReferenceError,",
     "    js_str_trim, js_str_starts_with, js_str_char_at, js_str_last_index_of,",
+    "    js_await, JSThisFunction, JSSloppyFunction, JSArguments, js_new, js_bound, js_delete, js_in, js_for_in, js_template,",
     "    JSObj, JSArray, JSArrayStatic, JSMap, JSSet, JSRegExp,",
     "    JSMath, JSObject, JSNumber, JSJSON, JSPromise,",
     "    js_i32, js_u32, js_num, js_str, js_console_log, js_console_error,",

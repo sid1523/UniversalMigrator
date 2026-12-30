@@ -4,7 +4,7 @@ from __future__ import annotations
 import ast
 import builtins
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
 
 from universal_migrator.uir.binding import nearby_names
 from universal_migrator.uir.frontends.comprehensions import expand
@@ -125,10 +125,15 @@ def _library_slice(tree: ast.Module, exports: list[str]) -> list[ast.stmt]:
     return [node for node in tree.body if node in selected]
 
 
-def link_python(root: Path, entry: Path, read: Callable[[Path], str], exports: list[str] | None = None, *, console=False) -> UIRModule:
-    """Load an acyclic package closure in dependency order, retaining source locations."""
+def link_python(root: Path, entry: Path, read: Callable[[Path], str], exports: list[str] | None = None, *, console=False,
+                also: Sequence[Path] = ()) -> UIRModule:
+    """Load an acyclic package closure in dependency order, retaining source locations.
+
+    ``also`` names further modules of a library whose definitions belong to the output even if ``entry`` does not import them.
+    """
     complete: dict[Path, dict[str, str]] = {}
     visiting: list[Path] = []
+    public = frozenset(also)
     linked: list[ast.stmt] = []
     names_in_use: set[str] = set()
     deferred: list[tuple[Path, list[ast.stmt], dict[str, str], dict[str, dict[str, str]]]] = []
@@ -151,6 +156,7 @@ def link_python(root: Path, entry: Path, read: Callable[[Path], str], exports: l
         tree = expand(ast.parse(read(path), filename=str(rel)))
         if path == entry and exports:
             tree.body = _library_slice(tree, exports)
+        used_elsewhere = set(names_in_use)
         names_in_use.update(n.id for n in ast.walk(tree) if isinstance(n, ast.Name))
         names_in_use.update(n.arg for n in ast.walk(tree) if isinstance(n, ast.arg))
         names: dict[str, str] = {}
@@ -220,7 +226,7 @@ def link_python(root: Path, entry: Path, read: Callable[[Path], str], exports: l
                 if path == entry and isinstance(stmt, (ast.Assign, ast.AnnAssign)) and names.get(key) == key:
                     continue
                 raise ValueError(f"{rel}:{stmt.lineno}: duplicate binding {key}")
-            if path == entry:
+            if path == entry or path in public and key not in used_elsewhere and not any(key in done.values() for done in complete.values()):
                 names[key] = key
             else:
                 candidate = f"um_m{len(complete)}_{key}"
@@ -234,6 +240,8 @@ def link_python(root: Path, entry: Path, read: Callable[[Path], str], exports: l
         return names
 
     load(entry)
+    for path in also:
+        load(path)
     frontend = PythonFrontend("", entry.stem)
     frontend.linked = True
     for rel, body, names, modules in deferred:
@@ -243,7 +251,7 @@ def link_python(root: Path, entry: Path, read: Callable[[Path], str], exports: l
     frontend.tree = ast.Module(body=linked, type_ignores=[])
     result = frontend.parse()
     for decl in [*result.functions, *result.constants, *result.structs]:
-        if decl.name not in complete[entry].values():
+        if not any(decl.name in complete[path].values() for path in (entry, *also)):
             decl.is_public = False
     result.source_files = [path.as_posix() for path in complete]
     return result
