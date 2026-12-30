@@ -12,7 +12,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 /// Compiler-backed C# -> Java 17 translator using Roslyn CSharpCompilation + SemanticModel.
 /// Runs on both cross-platform .NET 8/10 and .NET Framework 4.8 alongside Roslyn assemblies.
 /// </summary>
-static class CSharpJavaTranslator
+static partial class CSharpJavaTranslator
 {
     static readonly HashSet<string> JavaKeywords = new HashSet<string>(new[]
     {
@@ -359,6 +359,7 @@ static class CSharpJavaTranslator
             }
             var written = comp;
             comp = MergePartials(comp);
+            if (_errors.Count == 0) comp = Lower(comp);
             trees = comp.SyntaxTrees.ToArray();
             _comp = comp;
 
@@ -3539,7 +3540,7 @@ static class CSharpJavaTranslator
     static readonly HashSet<string> Queries = new HashSet<string>
     {
         "where", "select", "selectMany", "groupBy", "toLookup", "toDictionary", "zip", "concat", "union", "intersect", "except", "orderBy", "orderByDescending", "thenBy", "thenByDescending",
-        "distinct", "take", "skip", "takeWhile", "skipWhile", "toList", "toHashSet", "contains", "count", "any", "all", "elementAt", "aggregate", "reverse", "append", "prepend", "sequenceEqual", "minBy", "maxBy",
+        "distinct", "take", "skip", "takeWhile", "skipWhile", "toList", "toHashSet", "contains", "count", "any", "all", "elementAt", "aggregate", "reverse", "append", "prepend", "sequenceEqual", "minBy", "maxBy", "join", "groupJoin",
     };
 
     static string EmitQuery(InvocationExpressionSyntax inv, IMethodSymbol sym, ExpressionSyntax source, List<string> plain)
@@ -3557,7 +3558,7 @@ static class CSharpJavaTranslator
         {
             case "select": if (takes == 2) return Call("selectIndexed", args[0]); break;
             case "where": case "selectMany": case "takeWhile": case "skipWhile":
-                if (takes == 2 || given.Count > 1) return Refuse(inv, "query " + sym.Name + " with an index or a result selector");
+                if (takes == 2 || given.Count > 1 && name != "selectMany") return Refuse(inv, "query " + sym.Name + " with an index or a result selector");
                 if (name == "selectMany" && ((INamedTypeSymbol)sym.Parameters[0].Type).DelegateInvokeMethod.ReturnType is ITypeSymbol many && (many is IArrayTypeSymbol || Kind(many) == SpecialType.System_String))
                     return Refuse(inv, "query SelectMany over arrays; use ToList in the selector");
                 if (given[0].Expression is LambdaExpressionSyntax flat && name == "selectMany" && flat.Body is ExpressionSyntax inner && _model.GetTypeInfo(inner).Type is ITypeSymbol made && (made is IArrayTypeSymbol || Kind(made) == SpecialType.System_String || made.Name.Contains("Dictionary")))

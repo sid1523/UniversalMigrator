@@ -433,6 +433,11 @@ def find_roslyn_dir(*, require_analysis_dlls: bool = True) -> tuple[str, Path]:
     return csc_exe, roslyn_dir
 
 
+def _tool_sources(source: Path) -> list[Path]:
+    """The file of a tool and those that continue it: ``Tool.cs``, ``Tool.Part.cs``."""
+    return [source, *sorted(source.parent.glob(f"{source.stem}.*.cs"))]
+
+
 @lru_cache(maxsize=64)
 def _compile_roslyn_tool_cached(
     src_path_str: str,
@@ -463,7 +468,7 @@ def _compile_roslyn_tool_cached(
             raise RouteError(f"Roslyn assemblies missing in {roslyn_dir}: {', '.join(missing)}")
         dll_name = (Path(exe_name).stem if exe_name else src_path.stem) + ".dll"
         digest = hashlib.sha256(
-            cache_tag.encode("utf-8") + b" " + tfm.encode("utf-8") + b" " + str(roslyn_dir).encode("utf-8") + src_path.read_bytes()
+            cache_tag.encode("utf-8") + b" " + tfm.encode("utf-8") + b" " + str(roslyn_dir).encode("utf-8") + b"".join(p.read_bytes() for p in _tool_sources(src_path))
         ).hexdigest()[:16]
         target_dir = cache_dir / f"tool-{digest}"
         compile_prefix = (dotnet_exe, str(roslyn_dir / "csc.dll"))
@@ -482,7 +487,7 @@ def _compile_roslyn_tool_cached(
                 f"-define:NET;NET{major}_0",
                 *refs,
                 f"-out:{out_dll}",
-                str(src_path),
+                *map(str, _tool_sources(src_path)),
             ]
             done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
             if done.returncode:
@@ -510,7 +515,7 @@ def _compile_roslyn_tool_cached(
         raise RouteError(f"Roslyn assemblies missing in {roslyn_dir}: {', '.join(missing)}")
     name = exe_name or f"{src_path.stem}.exe"
     digest = hashlib.sha256(
-        cache_tag.encode("utf-8") + b" net48 " + str(roslyn_dir).encode("utf-8") + src_path.read_bytes()
+        cache_tag.encode("utf-8") + b" net48 " + str(roslyn_dir).encode("utf-8") + b"".join(p.read_bytes() for p in _tool_sources(src_path))
     ).hexdigest()[:16]
     target_dir = cache_dir / f"tool-{digest}"
 
@@ -530,7 +535,7 @@ def _compile_roslyn_tool_cached(
             "-define:NETFRAMEWORK;NET48",
             *refs,
             f"-out:{exe}",
-            str(src_path),
+            *map(str, _tool_sources(src_path)),
         ]
         done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
         if done.returncode:
@@ -559,15 +564,15 @@ def compile_roslyn_tool(
     cross-platform ``dotnet`` SDKs and Windows Visual Studio ``csc.exe``.
     """
     src_path = Path(source_cs).resolve()
-    st = src_path.stat()
+    stats = [p.stat() for p in _tool_sources(src_path)]
     configured_csc = os.environ.get("UMIG_CSC")
     dn = None if configured_csc else find_dotnet_roslyn()
     fw = None if dn is not None else find_framework_csc()
     fw_key = tuple(fw) if fw else None
     key = (
         str(src_path),
-        st.st_mtime_ns,
-        st.st_size,
+        max(st.st_mtime_ns for st in stats),
+        sum(st.st_size for st in stats),
         str(Path(cache_dir)),
         exe_name,
         cache_tag,

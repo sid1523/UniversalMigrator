@@ -6,6 +6,7 @@ Compiles and executes the Roslyn translator via cross-platform ``dotnet`` SDK
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -106,14 +107,14 @@ def _roslyn_toolchain_cached(
 
 def _roslyn_toolchain() -> tuple[list[str], Path, list[str], str]:
     """Return ``(compile_prefix, roslyn_dir, run_prefix, tfm)``."""
-    st = TRANSLATOR_CS.stat()
+    stats = [p.stat() for p in sorted(HERE.glob("*.cs"))]
     key = (
         os.environ.get("UMIG_CSC"),
         os.environ.get("UMIG_DOTNET"),
         os.environ.get("UMIG_CACHE"),
         os.environ.get("PATH"),
-        st.st_mtime_ns,
-        st.st_size,
+        max(st.st_mtime_ns for st in stats),
+        sum(st.st_size for st in stats),
     )
     compile_prefix, roslyn_dir, run_prefix, tfm = _roslyn_toolchain_cached(*key)
     if not Path(run_prefix[-1]).is_file():
@@ -345,7 +346,7 @@ def migrate(
     extra_usings, constants = project_settings(src_files)
     cache_key: str | None = None
     if not compare_runs and not tests:
-        tool_fp = f"{TRANSLATOR_CS.stat().st_size}:{RUNTIME_JAVA.stat().st_size}"
+        tool_fp = hashlib.sha256(b"".join(p.read_bytes() for p in (*sorted(HERE.glob("*.cs")), RUNTIME_JAVA))).hexdigest()
         cache_key = INCREMENTAL_CACHE.key_for(
             "csharp-java",
             tool_fp,

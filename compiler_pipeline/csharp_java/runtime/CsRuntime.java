@@ -1045,6 +1045,33 @@ public final class CsRuntime {
                 return groups.values().iterator();
             });
         }
+        public static <T, C, R> List<R> selectMany(Iterable<T> src, Function<T, Iterable<C>> fn, BiFunction<T, C, R> result) {
+            return selectMany(src, x -> select(fn.apply(x), y -> result.apply(x, y)));
+        }
+        /** Pairs in the order of the outer sequence. As in .NET, a null key has no partner. */
+        public static <T, U, K, R> List<R> join(Iterable<T> outer, Iterable<U> inner, Function<T, K> outerKey, Function<U, K> innerKey, BiFunction<T, U, R> result) {
+            given(outer); given(inner);
+            return new CsQuery<>(() -> {
+                Iterator<T> in = outer.iterator();
+                if (!in.hasNext()) return Collections.emptyIterator();   // the inner one is not read then
+                Map<K, List<U>> groups = byKey(inner, innerKey);
+                return selectMany(new CsQuery<>(() -> in), (T x) -> { List<U> with = groups.getOrDefault(outerKey.apply(x), List.of()); return select(with, y -> result.apply(x, y)); }).iterator();
+            });
+        }
+        public static <T, U, K, R> List<R> groupJoin(Iterable<T> outer, Iterable<U> inner, Function<T, K> outerKey, Function<U, K> innerKey, BiFunction<T, List<U>, R> result) {
+            given(outer); given(inner);
+            return new CsQuery<>(() -> {
+                Iterator<T> in = outer.iterator();
+                if (!in.hasNext()) return Collections.emptyIterator();
+                Map<K, List<U>> groups = byKey(inner, innerKey);
+                return select(new CsQuery<>(() -> in), (T x) -> result.apply(x, groups.getOrDefault(outerKey.apply(x), List.of()))).iterator();
+            });
+        }
+        private static <U, K> Map<K, List<U>> byKey(Iterable<U> src, Function<U, K> key) {
+            Map<K, List<U>> groups = new HashMap<>();
+            for (U x : src) { K k = key.apply(x); if (k != null) groups.computeIfAbsent(k, n -> new ArrayList<>()).add(x); }
+            return groups;
+        }
         public static <T, K> CsLookup<K, T> toLookup(Iterable<T> src, Function<T, K> keyFn) { return toLookup(src, keyFn, x -> x); }
         public static <T, K, V> CsLookup<K, V> toLookup(Iterable<T> src, Function<T, K> keyFn, Function<T, V> valFn) {
             CsLookup<K, V> out = new CsLookup<>();
