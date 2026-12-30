@@ -14,7 +14,7 @@ umig java-csharp src/main/java --out out
 # run on the JVM and as C#, and compare every method call
 umig java-csharp src/main/java --main com.example.App --out out --compare "first arguments" --compare "other arguments"
 
-# the project's own JUnit 5 tests as the gate
+# the project's own JUnit 5 or JUnit 4 tests as the gate
 umig java-csharp src/main/java --tests src/test/java --resources src/main/resources --out out
 ```
 
@@ -45,6 +45,7 @@ files with relative, slash-separated names.
 | `--idiomatic-bounded` | also apply opt-in literal-only `bounded` rewrites (`#12`, `#20`–`#25`) to generated user C# |
 | `--compare ARGS` | writes `evidence.json` with a level for every method |
 | `--tests DIR` | writes `tests.json` with both results for every test |
+| `--test-dir DIR` | the directory the tests run in, usually that of the project |
 | `--java-option OPTION` | an option for the JVM that runs the tests, such as the `--add-opens` of the library's own build |
 | `--random A:B` | checks the engine itself on random programs with those seeds |
 
@@ -109,7 +110,7 @@ Codec needed one `--accept`: `java.lang.System#getProperties()`, used only by a 
   - `GenericsReflect.java` (27 expected lines): cleanly rejected before emission on `Class#getRecordComponents()` (line 212; cascading `unknown variable rcs` on line 213) and `Method#getAnnotatedReturnType()` (line 219). After adding `Method#getGenericExceptionTypes()`, skipping those two features matches **24 / 24** remaining lines against JDK 17 byte-identically.
   - Because closing either program faithfully requires full CLDR currency-display/compact-number tables or a `RecordComponent` + `AnnotatedType` reflection engine, both stay in `validation/java_csharp_pending/` and the conformance suite remains at 38 programs.
 - **`line.separator`** is the one of the machine that runs the program.
-- **JUnit:** the bundled stand-in covers assertions, assumptions, parameterized, nested and dynamic tests, lifecycle methods, and a test's locale and time zone. `assertTimeout` does not measure time. A test that stays silent for 3 minutes, or four times the longest wait on the JVM, is stopped and counted as different.
+- **JUnit:** the bundled stand-in covers assertions, assumptions, parameterized, nested and dynamic tests, lifecycle methods, and a test's locale and time zone. Of JUnit 4 it has `Assert`, `Assume`, lifecycle methods, `expected` and the common Hamcrest matchers; tests behind `@Rule` or `@RunWith` are listed as not run, and `timeout` is not measured. `assertTimeout` does not measure time. A test that stays silent for 3 minutes, or four times the longest wait on the JVM, is stopped and counted as different.
 - **.NET Framework JIT:** it folds an inlined `x % 0` to `x` instead of throwing, so generated code tests for zero itself.
 
 ## Licence of translated Java library code

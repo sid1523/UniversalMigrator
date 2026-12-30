@@ -1,4 +1,4 @@
-"""Find JUnit 5 tests in Java sources and write a plain runner that works on the JVM and as C#."""
+"""Find JUnit 5 and JUnit 4 tests in Java sources and write a plain runner that works on the JVM and as C#."""
 from __future__ import annotations
 
 import re
@@ -10,10 +10,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 JUNIT = Path(__file__).resolve().parent / "junit"
+JUNIT4 = JUNIT.with_name("junit4")
+_USES_JUNIT4 = re.compile(r"^\s*import\s+(?:static\s+)?(?:org\.junit\.(?!jupiter\b)|junit\.framework\.|org\.hamcrest\.)", re.M)
 _NOISE = re.compile(r'"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])+\'|/\*.*?\*/|//[^\n]*', re.S)
 _CLASS = re.compile(r"((?:(?:public|abstract|final|static|protected|private)\s+)*)class\s+(\w+)\s*(<(?:[^<>{]|<[^<>{]*>)*>)?\s*(?:extends\s+([\w.]+))?[^{]*\{")
 _METHOD = re.compile(r"((?:@\w+(?:\.\w+)*\s*(?:\([^()]*(?:\([^()]*\)[^()]*)*\))?\s*)+)((?:(?:public|protected|private|static|final|synchronized)\s+)*)(?:<[^>]*>\s*)?([\w.<>\[\]?, ]+?)\s+(\w+)\s*\(([^)]*)\)")
-_MARKS = {"Test": "test", "ParameterizedTest": "test", "BeforeEach": "before", "AfterEach": "after", "BeforeAll": "first", "AfterAll": "last", "TestFactory": "dynamic"}
+_MARKS = {"Test": "test", "ParameterizedTest": "test", "BeforeEach": "before", "AfterEach": "after", "BeforeAll": "first", "AfterAll": "last", "TestFactory": "dynamic",
+          "Before": "before", "After": "after", "BeforeClass": "first", "AfterClass": "last"}
+_OUTSIDE = {"RunWith": "@RunWith", "Rule": "@Rule", "ClassRule": "@ClassRule", "ExtendWith": "@ExtendWith", "RegisterExtension": "@RegisterExtension"}
 
 
 @dataclass
@@ -25,6 +29,7 @@ class _Method:
     disabled: bool
     source: str | None
     values: str | None
+    expected: str | None = None
     defaults: dict[str, str] = field(default_factory=dict)
 
 
@@ -39,6 +44,7 @@ class _Class:
     generic: str = ""
     outer: _Class | None = None
     runs: bool = True
+    needs: str | None = None   # what this runner does not have
     defaults: dict[str, str] = field(default_factory=dict)
     methods: list[_Method] = field(default_factory=list)
 
@@ -77,6 +83,16 @@ def _defaults(annotations: str) -> dict[str, str]:
     return found
 
 
+def _flat(body: str) -> str:
+    """The members of a class without what stands in their braces."""
+    out, depth = [], 0
+    for part in re.split(r"([{}])", body):
+        depth += {"{": 1, "}": -1}.get(part, 0)
+        if depth == 0:
+            out.append(part if part != "}" else ";")
+    return "".join(out)
+
+
 def _classes(path: Path, constants=None) -> list[_Class]:
     text = path.read_text(encoding="utf-8")
     plain = _blank(text)
@@ -95,8 +111,13 @@ def _classes(path: Path, constants=None) -> list[_Class]:
             end += 1
         start = max(plain.rfind(x, 0, match.start()) for x in ";{}") + 1
         head, notes = plain[start:match.start()], text[start:match.start()]
-        item = _Class(package.group(1) if package else "", match.group(2), match.group(4), "abstract" in match.group(1), "@Disabled" in head, imports, match.group(3) or "",
+        item = _Class(package.group(1) if package else "", match.group(2), match.group(4), "abstract" in match.group(1), bool(re.search(r"@(?:Disabled|Ignore)\b", head)), imports, match.group(3) or "",
                       around[-1][0] if around else None, not around or ("@Nested" in head and around[-1][0].runs), _defaults(notes) if "@Default" in head else {})
+        # rules and runners do work around each test that a plain call would leave out
+        level0 = _flat(plain[match.end():end - 1])
+        item.needs = next((_OUTSIDE[x] for x in re.findall(r"@(?:\w+\.)*(\w+)", head + " " + level0) if x in _OUTSIDE), None)
+        if item.needs == "@RunWith" and re.search(r"@RunWith\s*\(\s*JUnit4\s*\.", head):
+            item.needs = None
         spans.append((item, end))
         for m in _METHOD.finditer(plain, match.end(), end):
             if plain.count("{", match.end(), m.start()) != plain.count("}", match.end(), m.start()):
@@ -109,8 +130,10 @@ def _classes(path: Path, constants=None) -> list[_Class]:
             source = re.search(r'@MethodSource\s*(?:\(\s*(?:value\s*=\s*)?(?:"([^"]*)"|(?:\w+\.)*(\w+))\s*\))?', annotations)
             named = source and (source.group(1) or constants.get(source.group(2), source.group(2)) or m.group(4))
             values = re.search(r"@ValueSource\s*\(\s*\w+\s*=\s*(\{.*?\}|[^)]*)\s*\)", annotations, re.S)
+            expected = re.search(r"@Test\s*\([^)]*\bexpected\s*=\s*([\w.]+)\.class", annotations)
             parameters = [re.sub(r"\bfinal\s+|@\w+\s+", "", p).strip().rsplit(None, 1)[0].replace("...", "[]") for p in re.split(r",(?![^<]*>)", m.group(5)) if p.strip()]
-            item.methods.append(_Method(item, m.group(4), kind, parameters, "Disabled" in marks, named.removesuffix("()") if source else None, values.group(1) if values else None, _defaults(annotations)))
+            item.methods.append(_Method(item, m.group(4), kind, parameters, bool({"Disabled", "Ignore"} & set(marks)), named.removesuffix("()") if source else None, values.group(1) if values else None,
+                                        expected.group(1) if expected else None, _defaults(annotations)))
         found.append(item)
     return found
 
@@ -156,8 +179,18 @@ def _reachable_factories(tests, directory: Path) -> list[Path]:
     return result
 
 
-def write_runner(tests, directory: Path) -> tuple[list[Path], int]:
-    """Write ``UmigTests`` and one helper per package; return the files and the number of test methods."""
+def _without_suites(tests) -> list[Path]:
+    """The test files, without those that only list other test classes for a JUnit 4 runner."""
+    texts = {Path(t): _blank(Path(t).read_text(encoding="utf-8")) for t in tests}
+
+    def lists(path):
+        return re.search(r"^\s*import\s+org\.junit\.runners\.Suite\b", texts[path], re.M) and not any(c.methods for c in _classes(path))
+
+    return [t for t in texts if not lists(t) or any(re.search(rf"\b{t.stem}\b", text) for other, text in texts.items() if other != t)]
+
+
+def write_runner(tests, directory: Path) -> tuple[list[Path], int, dict[str, str]]:
+    """Write ``UmigTests`` and one helper per package; return the files, the number of test methods and those that it cannot run."""
     known: dict[str, list[_Class]] = {}
     constants = _constants(tests)
     for path in tests:
@@ -171,7 +204,11 @@ def write_runner(tests, directory: Path) -> tuple[list[Path], int]:
 
     calls: dict[str, list[str]] = {}
     order, count = [], 0
+    left: dict[str, str] = {}
+    wild: dict[str, set[str]] = {}
     for item in sorted(everything, key=lambda c: c.full):
+        if not item.abstract and not item.runs and item.outer and item.outer.needs:   # its runner would have run them
+            left.update({f"{item.full}#{m.name}": item.outer.needs for m in item.methods if m.kind == "test"})
         if item.abstract or not item.runs:
             continue
 
@@ -188,6 +225,14 @@ def write_runner(tests, directory: Path) -> tuple[list[Path], int]:
         seen, members = set(), members_of(item)
         tests_here = [m for m in members.values() if m.kind in ("test", "dynamic")]
         if not tests_here:
+            continue
+        around, at, needs = [], item, None
+        while at is not None:   # a rule of a base class counts too
+            around.append(at)
+            at = parent(at) or at.outer
+        needs = next((c.needs for c in around if c.needs), None)
+        if needs:
+            left.update({f"{item.full}#{m.name}": needs for m in tests_here})
             continue
 
         def hook(m, target):
@@ -229,7 +274,11 @@ def write_runner(tests, directory: Path) -> tuple[list[Path], int]:
                 act = f"dynamic({act})"
                 if _DYNAMIC not in bodies:
                     bodies.append(_DYNAMIC)
-            bodies.append(f"    @SuppressWarnings(\"unchecked\") public static {_spelled(m.owner.generic, m.owner) + ' ' if m.owner.generic else ''}void {name}(Object t, Object[] a) throws Throwable {{ {act}; }}")
+            act += ";"
+            if m.expected:
+                wild.setdefault(m.owner.package, set()).update(i.split()[1].rstrip(";") for i in m.owner.imports if i.rstrip("; ").endswith(".*"))
+                act = f"try {{ {act} }} catch ({_spelled(m.expected, m.owner)} e_) {{ return; }} throw new AssertionError(\"Expected exception: {m.expected}\");"
+            bodies.append(f"    @SuppressWarnings(\"unchecked\") public static {_spelled(m.owner.generic, m.owner) + ' ' if m.owner.generic else ''}void {name}(Object t, Object[] a) throws Throwable {{ {act} }}")
             helper = f"{m.owner.package + '.' if m.owner.package else ''}UmigCalls"
             if m.source:
                 owner, _, method = m.source.rpartition("#")
@@ -269,7 +318,7 @@ def write_runner(tests, directory: Path) -> tuple[list[Path], int]:
     for package, bodies in calls.items():
         path = directory.joinpath(*package.split("."), "UmigCalls.java")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text((f"package {package};\n" if package else "") + "/** Calls package-private tests. */\npublic class UmigCalls {\n" + "\n".join(bodies) + "\n}\n", encoding="utf-8")
+        path.write_text((f"package {package};\n" if package else "") + "".join(f"import {name};\n" for name in sorted(wild.get(package, ()))) + "/** Calls package-private tests. */\npublic class UmigCalls {\n" + "\n".join(bodies) + "\n}\n", encoding="utf-8")
         files.append(path)
     groups = [order[i:i + 100] for i in range(0, len(order), 100)]
     runner = directory / "UmigTests.java"
@@ -309,7 +358,7 @@ public class UmigTests {
         if (args.length > 0 && args[0].startsWith("--from=")) { from = Integer.parseInt(args[0].substring(7)); only = Arrays.copyOfRange(args, 1, args.length); }
 """ + "".join(f"        part{i}();\n" for i in range(len(groups))) + '        System.out.println("TOTAL " + passed + " passed, " + failed + " failed, " + skipped + " skipped");\n    }\n'
         + "".join(f"    static void part{i}() {{\n" + "\n".join(g) + "\n    }\n" for i, g in enumerate(groups)) + "}\n", encoding="utf-8")
-    return [runner, *files], count
+    return [runner, *files], count, left
 
 
 def _watched(command, directory, stall) -> tuple[int | None, str, str, float]:
@@ -356,11 +405,12 @@ def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept
     home, _, _ = toolchain()
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
-    tests = _reachable_factories(tests, destination / "opened")
-    runner, count = write_runner(tests, destination / "runner")
+    tests = _reachable_factories(_without_suites(tests), destination / "opened")
+    runner, count, left = write_runner(tests, destination / "runner")
     if not count:
-        raise JavaCSharpError("no JUnit tests found")
-    extra = [*libraries, *tests, *sorted(JUNIT.rglob("*.java")), *runner]
+        raise JavaCSharpError("no JUnit tests found that can run", [f"{name}: {why}" for name, why in left.items()][:20])
+    stand_ins = [JUNIT, *([JUNIT4] if any(_USES_JUNIT4.search(Path(t).read_text(encoding="utf-8")) for t in tests) else [])]
+    extra = [*libraries, *tests, *(f for root in stand_ins for f in sorted(root.rglob("*.java"))), *runner]
     path = _compile_java(home, destination, [*sources, *extra], classpath, resources, timeout)
     migration = migrate(sources, destination / "csharp", main="UmigTests", libraries=extra, classpath=classpath, accept=accept, keep=keep, resources=resources, tfm=tfm, native_bcl=native_bcl, native_bcl_types=native_bcl_types, timeout=timeout)
     program = build(migration, tfm=migration.tfm, timeout=timeout)
@@ -391,4 +441,4 @@ def run_suite(sources, tests, destination, *, libraries=(), classpath=(), accept
     different = {name: {"java": line, "csharp": csharp.get(name, "did not run")} for name, line in java.items() if csharp.get(name) != line}
     if not java:
         raise JavaCSharpError("the tests did not run on the JVM")
-    return {"tests": len(java), "same": len(java) - len(different), "passed_on_jvm": sum(line.startswith("PASS") for line in java.values()), "different": different, "migration": migration.report}
+    return {"tests": len(java), "same": len(java) - len(different), "passed_on_jvm": sum(line.startswith("PASS") for line in java.values()), "different": different, "not_run": left, "migration": migration.report}

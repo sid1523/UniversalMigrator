@@ -86,12 +86,13 @@ def main(argv=None) -> int:
     parser.add_argument("--tfm", choices=("auto", "net8.0", "net10.0", "net48"), default="auto", help="target framework moniker (default auto: highest installed .NET SDK, fallback net48 on Windows)")
     parser.add_argument("--idiomatic", action="store_true", help="apply checked ABI-preserving proved idiomatic C# rewrites to user code")
     parser.add_argument("--idiomatic-bounded", action="store_true", help="also apply bounded idiomatic C# rewrites (#20-#23) to user code")
-    parser.add_argument("--native-bcl", action="store_true", help="opt in to compact CLR BCL overrides for safe JDK types (never replaces HashMap or Locale)")
+    parser.add_argument("--native-bcl", action="store_true", help="use the types of .NET for the few JDK types where a program cannot tell the difference")
     parser.add_argument("--native-bcl-types", help="comma-separated subset of safe JDK types for --native-bcl")
     parser.add_argument("--compare", action="append", metavar="ARGS", help="run on the JVM and as C# with these space-separated arguments and compare every method call; repeatable")
     parser.add_argument("--stdin", type=Path, help="file given to every compared run as standard input")
     parser.add_argument("--resources", action="append", default=[], type=Path, metavar="DIR", help="directory whose non-Java files the program reads with getResource")
-    parser.add_argument("--tests", action="append", default=[], type=Path, metavar="DIR", help="JUnit 5 tests: run them on the JVM and as C#, and compare every result")
+    parser.add_argument("--tests", action="append", default=[], type=Path, metavar="DIR", help="JUnit 5 or JUnit 4 tests: run them on the JVM and as C#, and compare every result")
+    parser.add_argument("--test-dir", type=Path, help="directory that the tests run in, usually that of the project (default: the current one)")
     parser.add_argument("--java-option", action="append", default=[], metavar="OPTION", help="option for the JVM that runs the tests, written --java-option=--add-opens=java.base/java.util=ALL-UNNAMED")
     parser.add_argument("--random", metavar="FIRST:LAST", help="instead of migrating sources, check the engine on random programs with these seeds")
     options = parser.parse_args(argv)
@@ -112,9 +113,11 @@ def main(argv=None) -> int:
         native_bcl_types = tuple(t.strip() for t in options.native_bcl_types.split(",") if t.strip()) if options.native_bcl_types else None
         shared = dict(main=options.main, libraries=libraries, classpath=options.classpath, accept=options.accept, keep=options.keep, resources=resources, tfm=options.tfm, native_bcl=options.native_bcl, native_bcl_types=native_bcl_types)
         if options.tests:
-            result = run_suite(sources, tests, options.out, libraries=libraries, classpath=options.classpath, accept=options.accept, keep=options.keep, resources=resources, java_options=options.java_option, tfm=options.tfm, native_bcl=options.native_bcl, native_bcl_types=native_bcl_types)
+            result = run_suite(sources, tests, options.out, libraries=libraries, classpath=options.classpath, accept=options.accept, keep=options.keep, resources=resources, directory=options.test_dir, java_options=options.java_option, tfm=options.tfm, native_bcl=options.native_bcl, native_bcl_types=native_bcl_types)
             (options.out / "tests.json").write_text(json.dumps({k: v for k, v in result.items() if k != "migration"}, indent=1, sort_keys=True), encoding="utf-8")
             print(f"{result['same']} of {result['tests']} tests give the same result ({result['passed_on_jvm']} pass on the JVM)")
+            if result["not_run"]:
+                print(f"{len(result['not_run'])} tests were not run, because of " + ", ".join(sorted(set(result["not_run"].values()))) + "; tests.json names them")
             for name, item in list(result["different"].items())[:20]:
                 print(f"{name}\n  java   {item['java'][:300]}\n  c#     {item['csharp'][:300]}")
             return 1 if result["different"] else 0

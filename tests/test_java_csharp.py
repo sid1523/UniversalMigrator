@@ -22,6 +22,33 @@ if java_csharp.csc() is None:
 CONFORMANCE = Path(java_csharp.__file__).parent / 'conformance'
 
 
+JUNIT4 = r'''package u;
+import static org.junit.Assert.*;
+import static org.hamcrest.Matchers.*;
+import java.util.*;
+import org.junit.*;
+public class U {
+    static StringBuilder log = new StringBuilder();
+    int n;
+    @BeforeClass public static void first() { log.append("F"); }
+    @Before public void set() { n = 4; log.append("b"); }
+    @After public void end() { log.append("a"); }
+    @Test public void a1() { assertEquals(4, n); assertEquals("m", 1.0, 1.05, 0.1); assertArrayEquals(new int[][] {{1}}, new int[][] {{1}}); }
+    @Test(expected = NoSuchElementException.class) public void a2() { new ArrayList<Integer>().iterator().next(); }
+    @Test(expected = IllegalStateException.class) public void a3Fails() { }
+    @Test(expected = IllegalStateException.class, timeout = 500) public void a4Fails() { throw new IllegalArgumentException("x"); }
+    @Ignore("later") @Test public void a5() { fail(); }
+    @Test public void a6() { assertThat(Arrays.asList(3, 1), containsInAnyOrder(1, 3)); assertThat("abc", allOf(containsString("b"), not(startsWith("b")))); assertThat(5, is(greaterThan(4))); assertThat(null, nullValue()); }
+    @Test public void a7Fails() { assertThat(Arrays.asList(3, 1), contains(1, 3)); }
+    @Test public void a8() { Assume.assumeTrue(n == 5); fail(); }
+    @Test public void a9() { assertEquals("Fbababababababab", log.toString()); }
+   
+}
+class WithRule { @Rule public Object r = null; @Test public void ruled() { } }
+@org.junit.runner.RunWith(org.junit.runners.Parameterized.class) class WithRunner { @Test public void run() { } }
+'''
+
+
 class JavaCSharp(unittest.TestCase):
     def setUp(self):
         self._temporary = TemporaryDirectory()
@@ -218,6 +245,22 @@ public class GreetingTest {
         self.assertEqual(cli([str(self.root / 'src'), '--tests', str(self.root / 'test'), '--resources', str(self.root / 'src'), '--out', str(out)]), 0)
         result = json.loads((out / 'tests.json').read_text(encoding='utf-8'))
         self.assertEqual((result['tests'], result['same'], result['passed_on_jvm']), (10, 10, 8), result['different'])
+
+    def test_junit4_tests_run_and_the_rest_is_named(self):
+        files = {'src/m/M.java': 'package m; public class M { }',
+                 'src/org/junit/runner/RunWith.java': 'package org.junit.runner; public @interface RunWith { Class<?> value(); }',
+                 'src/org/junit/runners/Parameterized.java': 'package org.junit.runners; public class Parameterized { }',
+                 'src/org/junit/Rule.java': 'package org.junit; public @interface Rule { }',
+                 'test/u/U.java': JUNIT4,
+                 'test/u/AllTests.java': 'package u;\nimport org.junit.runners.Suite;\n@Suite.SuiteClasses({U.class}) public class AllTests { }'}
+        for name, text in files.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text(text, encoding='utf-8')
+        out = self.root / 'out'
+        self.assertEqual(cli([str(self.root / 'src'), '--tests', str(self.root / 'test'), '--out', str(out)]), 0)
+        result = json.loads((out / 'tests.json').read_text(encoding='utf-8'))
+        self.assertEqual((result['tests'], result['same'], result['passed_on_jvm']), (9, 9, 4), result['different'])
+        self.assertEqual(result['not_run'], {'u.WithRule#ruled': '@Rule', 'u.WithRunner#run': '@RunWith'})
 
     def test_random_programs_are_reproducible(self):
         self.assertEqual(program(7), program(7))
