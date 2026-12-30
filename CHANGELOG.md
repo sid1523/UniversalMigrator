@@ -6,6 +6,29 @@ Release history from v0.6 on. See [docs/HISTORY.md](docs/HISTORY.md) for the v0.
 
 Phases 7–12 completed on branch `feat/v1.0-complete` across all eight frozen languages (Python, C, C++, Java, Rust, C#, JavaScript, TypeScript).
 
+**Run over 400 open-source repositories (30 December 2026)**
+
+50 repositories of each language, each to the 7 other languages: 2,800 targets. 83 now give code that compiles and loads; the first run reported 62, of which 51 built, and some of those only because files or types had been dropped silently. JavaScript and TypeScript to Python make up 65 of the 83, mostly with traps. Compiling is not proof of equal behaviour.
+
+- `java-csharp`: two of the Java projects, translated together with their own JUnit tests, pass all 332 tests in C# as in Java ([how](validation/project_tests/README.md)).
+- `java-csharp --tests` runs JUnit 4 tests too, with the common Hamcrest matchers. Tests that need a rule or a runner are named in `tests.json` as not run. `--test-dir` sets the directory they run in.
+- Fixed, output that was wrong or incomplete without a warning:
+  - A Python library of several files kept only its entry file; the others were dropped. Files of the same name in two packages overwrote each other. `rust-java` dropped files that no module names.
+  - `ts-python`: `this` in ordinary functions, `o.class = 1` read back as `undefined`, `Object.keys` of an array was empty, `0 in array` looked at the values, `await` of a plain value crashed. Globals and packages without a counterpart are now in `traps`.
+  - The UIR engine read every C++ type of a library it did not have as a 64-bit integer, and could leave out the variable. It is refused now.
+  - The `c-rust` cache did not notice an edited header.
+- A run that is killed while it fills the cache no longer leaves its work folder there for good.
+- Fixed, valid input that was refused:
+  - C and C++: the header directories inside a project are found from its `#include` lines. A name with several different candidates is left to the compiler.
+  - `c-cpp` found no standard header on Windows without Visual Studio.
+  - `csharp-java`: `partial` types in several files, `<ImplicitUsings>`, `<Using>` and `<DefineConstants>` of the project file, explicit methods of the program's own interfaces.
+  - `ts-python`: `delete`, comma and assignment expressions, tagged templates, `arguments`, constructor functions and prototypes, object-literal methods, `import()`, top-level `await`.
+- Still weak:
+  - Whole repositories rarely migrate. Most stop at a library that is not there or has no counterpart: `os`, `asyncio` and `logging` in Python, Maven and NuGet packages, headers of the operating system.
+  - `csharp-java` refuses `async`, `yield`, LINQ query syntax and collection expressions; `ts-python` refuses JSX, async generators and class expressions; `rust-*` refuses `dyn Trait` and `async`.
+  - `ts-python` runs independent promises in another order than Node does.
+  - Most JavaScript and TypeScript results contain traps: calls that stop the program with a message when they are reached.
+
 **Hardening pass (night of 30 December 2026)**
 
 Everyday programs that no test had seen were run through the routes and compared with the original.
@@ -30,7 +53,7 @@ Everyday programs that no test had seen were run through the routes and compared
 - **`c-rust` hybrid & `_Alignas`:** Pure `<ctype.h>` helpers stay in safe `typed` Rust; C11 variable-level `_Alignas(...)` supported in `flat`; `<stdalign.h>` added. All 4 upstream C libraries present locally (`tiny-regex-c`, `cJSON`, `parson`, `xxHash`) pass `#![forbid(unsafe_code)]` hybrid Rust (`stb` and `miniz` not checked out locally).
 - **Offline `rustc + syn` frontend (`compiler_pipeline/rust_c/rust_ast_tool/`):** Zero-network Cargo AST tool behind `--frontend {auto,rustc-syn,builtin}` expanding `#[derive(...)]`, `vec![]`, `matches!()`, and stripping `#[cfg(test)]`.
 - **Universal `--tests` differential gates:** Added `--tests` gates for `ts-python` (Node `assert`/Jest/Vitest/`tap` -> `pytest`) and `csharp-java` (xUnit/NUnit -> JUnit 5) alongside `java-python`.
-- **`java-csharp --native-bcl` (opt-in):** Added 10 safe CLR BCL override modules under `compiler_pipeline/java_csharp/runtime/native_bcl/` while forbidding `java.util.HashMap` and `java.util.Locale`. Verified JVM/CLR parity (`compare: match`) with `HashMap.cs` kept translated. **Honest measurement:** LOC dropped **37.0% with `HashMap`** (`10,658 -> 6,710`) and **39.8% without `HashMap`** (`9,932 -> 5,983`), short of the 60% stretch goal because `CharacterData00.cs` (1,492 lines) and `HashMap`/`TreeMap` remain translated for strict parity.
+- **`java-csharp --native-bcl` (opt-in):** uses the types of .NET only for `StandardCharsets`, so the output is hardly smaller. Nine more were withdrawn before the release: `ArrayList`, `StringBuilder`, `Math`, `Objects`, `Double`, `Float`, `Integer` and the two byte array streams could be told from those of Java (sorting, views, the text of numbers, digits of other scripts, exceptions), or did not compile with `StringBuffer`.
 - **Ecosystem adapter packs & framework bootstrap:** 5 validated built-in packs under `adapter_catalogs/packs/` (`logging`, `json`, `http-client`, `web-api`, `testing`) wired into `java-python`, `ts-python`, and `strangle-run`. `frameworks_bridge.emit_framework_bootstrap` emits FastAPI, ASP.NET Core, and Spring Boot bootstraps.
 - **Persistent `DiskIncrementalCache` (`UMIG_CACHE/incremental-v1`):** BLAKE2b-256 keys, SHA-256 integrity envelopes, atomic `os.replace` writes, 256 MiB LRU eviction, and `UMIG_NO_CACHE=1` bypass wired across `java-csharp`, `java-python`, `ts-python`, `c-rust`, and `csharp-java`.
 - **`umig assess --heatmap report.html`:** Self-contained zero-CDN HTML migration-readiness heatmap integrating `frameworks_bridge` and `c_rust.analysis_bridge`.
