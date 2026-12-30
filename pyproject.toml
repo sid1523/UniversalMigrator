@@ -41,6 +41,7 @@ packages = [
     "compiler_pipeline.c_rust",
     "compiler_pipeline.cpp_csharp",
     "compiler_pipeline.csharp_java",
+    "compiler_pipeline.dynamic",
     "compiler_pipeline.java_csharp",
     "compiler_pipeline.java_python",
     "compiler_pipeline.lir_emit",
@@ -70,6 +71,7 @@ py-modules = ["migrator"]
 adapter_catalogs = ["*.json", "packs/*.json"]
 compiler_pipeline = ["*.java", "*.cs"]
 "compiler_pipeline.java_csharp" = ["*.java", "runtime/*", "runtime/native_bcl/*.txt", "conformance/*.java", "junit/**/*.java", "junit4/**/*.java"]
+"compiler_pipeline.dynamic" = ["*.cjs", "*.js", "runtime/*"]
 "compiler_pipeline.java_python" = ["*.java", "runtime/*.py"]
 "compiler_pipeline.ts_python" = ["*.cjs", "runtime/*.py"]
 "compiler_pipeline.csharp_java" = ["*.cs", "runtime/*.java"]

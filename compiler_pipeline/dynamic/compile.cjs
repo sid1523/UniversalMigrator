@@ -1,0 +1,198 @@
+"use strict";
+/* Whole programs of JavaScript or TypeScript to C, C++, Java, C#, Rust or Python, with JavaScript's own behaviour.
+ * usage: node compile.cjs config.json   { typescript, sources, entry, target, outDir, library } */
+const fs = require("fs");
+const path = require("path");
+const { createLowerer, LowerError } = require("./lower.cjs");
+const { print, ident, quote } = require("./backends.cjs");
+
+const EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"];
+const BUILTIN = new Set(["path", "path/posix", "path/win32", "util", "util/types", "events", "assert", "assert/strict", "fs", "os", "querystring", "timers", "timers/promises", "process", "buffer", "console", "perf_hooks"]);
+const PARTIAL = new Set(["fs", "os", "util"]);
+const GLOBALS = new Set("globalThis global Object Function Array String Number Boolean Symbol BigInt Math JSON RegExp Date Map Set WeakMap WeakSet WeakRef FinalizationRegistry Promise Reflect Proxy Iterator Error TypeError RangeError SyntaxError ReferenceError EvalError URIError AggregateError ArrayBuffer Buffer TextEncoder TextDecoder btoa atob structuredClone performance parseInt parseFloat isNaN isFinite encodeURIComponent encodeURI decodeURIComponent decodeURI escape unescape setTimeout setInterval setImmediate clearTimeout clearInterval clearImmediate queueMicrotask console process undefined NaN Infinity Uint8Array Int8Array Uint8ClampedArray Int16Array Uint16Array Int32Array Uint32Array Float32Array Float64Array".split(" "));
+// Names that Node.js has and the output does not: reaching one stops the program.
+const UNMAPPED = new Set("fetch URL URLSearchParams Headers Request Response FormData Blob File AbortController AbortSignal Event EventTarget MessageChannel MessagePort MessageEvent BroadcastChannel WebSocket ReadableStream WritableStream TransformStream CompressionStream DecompressionStream TextDecoderStream TextEncoderStream Intl WebAssembly crypto Crypto CryptoKey SubtleCrypto DOMException DataView SharedArrayBuffer Atomics BigInt64Array BigUint64Array navigator Navigator CustomEvent Performance PerformanceObserver EventSource Storage".split(" "));
+
+function existing(p) { try { return fs.statSync(p).isFile() ? p : null; } catch (_) { return null; } }
+function resolveFile(from, spec) {
+  const base = path.resolve(path.dirname(from), spec);
+  const swaps = [base];
+  if (/\.jsx?$/.test(base)) swaps.push(base.replace(/\.js(x?)$/, ".ts$1"), base.replace(/\.js$/, ".tsx"));
+  if (/\.mjs$/.test(base)) swaps.push(base.replace(/\.mjs$/, ".mts"));
+  if (/\.cjs$/.test(base)) swaps.push(base.replace(/\.cjs$/, ".cts"));
+  for (const s of swaps) { const f = existing(s); if (f && EXTS.includes(path.extname(f).toLowerCase())) return f; }
+  for (const e of EXTS) { const f = existing(base + e); if (f && !f.endsWith(".d.ts")) return f; }
+  for (const e of EXTS) { const f = existing(path.join(base, "index" + e)); if (f) return f; }
+  return null;
+}
+
+function toEs5(ts, file, text) {
+  const ext = path.extname(file).toLowerCase();
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  if (text.startsWith("#!")) text = "//" + text;
+  if (ext === ".json") { // as text in pieces: a big literal would become a function that is too large for some targets
+    const json = JSON.stringify(JSON.parse(text)), parts = [];
+    for (let i = 0; i < json.length; i += 8000) parts.push(JSON.stringify(json.slice(i, i + 8000)).replace(/[\u2028\u2029]/g, (c) => "\\u" + c.charCodeAt(0).toString(16)));
+    return `module.exports = JSON.parse([${parts.join(", ")}].join(""));`;
+  }
+  const options = {
+    target: ts.ScriptTarget.ES5, module: ts.ModuleKind.CommonJS, downlevelIteration: true, esModuleInterop: true, allowJs: true, jsx: ts.JsxEmit.React,
+    experimentalDecorators: true, removeComments: true, ignoreDeprecations: "5.0", useDefineForClassFields: true, newLine: ts.NewLineKind.LineFeed,
+  };
+  const attempt = (name) => ts.transpileModule(text, { compilerOptions: options, fileName: name, reportDiagnostics: true });
+  let r = attempt(file.replace(/\.[cm]([jt]s)$/, ".$1")); // by their own names these would keep `export`
+  // JavaScript allows octal escapes and literals where TypeScript does not; their values are the same.
+  let bad = (r.diagnostics || []).filter((d) => d.category === ts.DiagnosticCategory.Error && !(/js/.test(ext) && [1121, 1487, 1488].includes(d.code)));
+  if (bad.length && /\.[cm]?jsx?$/.test(ext)) { // JavaScript with type annotations
+    const typed = attempt(file.replace(/\.[^.]+$/, ".tsx"));
+    if (!(typed.diagnostics || []).some((d) => d.category === ts.DiagnosticCategory.Error)) { r = typed; bad = []; }
+  }
+  if (bad.length) {
+    const d = bad[0], at = d.file && d.start !== undefined ? ":" + (d.file.getLineAndCharacterOfPosition(d.start).line + 1) : "";
+    throw new LowerError(`${path.basename(file)}${at}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`);
+  }
+  return r.outputText;
+}
+
+function compileText(ts, title, text, unit, params) {
+  const sf = ts.createSourceFile("m.js", text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
+  if (sf.parseDiagnostics && sf.parseDiagnostics.length) throw new LowerError("lowered code does not parse: " + ts.flattenDiagnosticMessageText(sf.parseDiagnostics[0].messageText, " "));
+  const lowerer = createLowerer(ts, unit);
+  const { functions } = lowerer.module(sf, params);
+  return { title, cls: unit.cls, functions };
+}
+
+let preludeSource = null;
+function prelude(ts, lang) {
+  if (preludeSource === null) preludeSource = ["prelude.js", "prelude2.js", "prelude3.js"].map((f) => fs.readFileSync(path.join(__dirname, f), "utf8")).join("\n");
+  const unit = { cls: lang === "rust" || lang === "python" ? "prelude" : "Prelude", strict: true, natives: true, traps: {}, globals: new Set(), resolve: () => null };
+  const mod = compileText(ts, "The JavaScript standard library, compiled from ES5.", preludeSource, unit, []);
+  if (unit.globals.size) throw new Error("prelude uses undeclared names: " + [...unit.globals].join(", "));
+  return print(lang, mod);
+}
+
+const SUFFIX = { java: ".java", csharp: ".cs", python: ".py", c: ".c", cpp: ".cpp", rust: ".rs" };
+
+function translate(cfg, ts) {
+  const lang = cfg.target, outDir = cfg.outDir, errors = [], traps = {}, files = {};
+  const roots = cfg.sources.map((p) => path.resolve(p)).filter((p) => EXTS.includes(path.extname(p).toLowerCase()) && !p.endsWith(".d.ts"));
+  const queue = [...roots], texts = new Map(), links = new Map();
+  while (queue.length) {
+    const f = queue.shift();
+    if (texts.has(f)) continue;
+    let text = "";
+    try { text = toEs5(ts, f, fs.readFileSync(f, "utf8")); } catch (e) { errors.push(e instanceof LowerError ? e.message : `${path.basename(f)}: ${e.message}`); }
+    texts.set(f, text); links.set(f, new Map());
+    const re = /\brequire\(\s*(?:"([^"]+)"|'([^']+)')\s*\)/g;
+    for (let m; (m = re.exec(text));) {
+      const spec = m[1] || m[2];
+      if (!/^\.\.?(\/|$)/.test(spec)) continue;
+      const t = resolveFile(f, spec);
+      if (t) { links.get(f).set(spec, t); if (!texts.has(t)) queue.push(t); }
+    }
+  }
+  if (errors.length) return { status: "source_error", errors, files: [], traps };
+  const all = [...texts.keys()];
+  let common = path.dirname(all[0]);
+  for (const f of all) while (!(f + path.sep).startsWith(common.endsWith(path.sep) ? common : common + path.sep)) common = path.dirname(common);
+  const ids = new Map(all.map((f) => [f, path.relative(common, f).split(path.sep).join("/")]));
+  const taken = new Set(["js", "prelude", "main", "modules", "js_runtime", "lib"]);
+  const mods = [];
+  for (const f of all) {
+    const id = ids.get(f);
+    let cls = ident(id.replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+/, ""), lang).slice(0, 80), base = cls;
+    if (lang === "rust" || lang === "python") base = cls = cls.toLowerCase();
+    for (let i = 2; taken.has(cls.toLowerCase()); i++) cls = base + "_" + i;
+    taken.add(cls.toLowerCase());
+    const unit = {
+      cls, strict: false, natives: false, traps: {}, globals: new Set(),
+      resolve: (spec) => {
+        const own = links.get(f).get(spec);
+        if (own) return ids.get(own);
+        const name = spec.replace(/^node:/, "");
+        return BUILTIN.has(name) ? name : null;
+      },
+    };
+    try {
+      const mod = compileText(ts, id, texts.get(f), unit, ["exports", "require", "module", "__filename", "__dirname"]);
+      files[(lang === "rust" ? "src/" : "") + cls + SUFFIX[lang]] = print(lang, mod);
+      mods.push({ id, cls });
+    } catch (e) {
+      errors.push(`${id}: unsupported ${e instanceof LowerError ? e.message : e.stack}`);
+    }
+    for (const g of unit.globals) if (UNMAPPED.has(g)) traps[g] = "global of Node.js without a counterpart";
+    for (const [k, v] of Object.entries(unit.traps)) traps[k] = v;
+  }
+  if (errors.length) return { status: "rejected", errors, files: [], traps };
+  const entry = ids.get(path.resolve(cfg.entry)) || mods[0].id;
+  Object.assign(files, shell(ts, lang, mods, entry, cfg.library));
+  fs.mkdirSync(outDir, { recursive: true });
+  for (const [rel, text] of Object.entries(files)) { const p = path.join(outDir, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); }
+  return { status: "translated", errors: [], files: Object.keys(files).sort(), traps, counts: { modules: mods.length } };
+}
+
+/** The runtime, the standard library and the start of the program. */
+function shell(ts, lang, mods, entry, library) {
+  const rt = (f) => fs.readFileSync(path.join(__dirname, "runtime", f), "utf8");
+  const un = JSON.stringify([...UNMAPPED].join(" "));
+  const names = (s) => s.replace("@UNMAPPED@", un.slice(1, -1));
+  const lib = prelude(ts, lang);
+  if (lang === "java") {
+    const load = mods.map((m) => `        Js.define(${quote(m.id)}, ${m.cls}::load);`).join("\n");
+    const f = {
+      "Js.java": names(rt("Js.java")), "Prelude.java": lib,
+      "Modules.java": `/** Every module of the program; \`require\` gives the exports of one. */\nfinal class Modules {\n    static {\n        Js.start(Prelude::load);\n${load}\n    }\n    static Object require(String id) {\n        return Js.require(id);\n    }\n    static void run(String id) {\n        Js.run(id);\n    }\n}\n`,
+    };
+    if (!library) f["Main.java"] = `final class Main {\n    public static void main(String[] args) {\n        Js.argv = args;\n        Js.guard(() -> Modules.run(${quote(entry)}));\n    }\n}\n`;
+    return f;
+  }
+  if (lang === "csharp") {
+    const load = mods.map((m) => `        Js.define(${quote(m.id)}, ${m.cls}.load);`).join("\n");
+    const f = {
+      "Js.cs": names(rt("Js.cs")), "Prelude.cs": lib,
+      "Modules.cs": `/// <summary>Every module of the program; require gives the exports of one.</summary>\npublic static class Modules {\n    static Modules() {\n        Js.start(Prelude.load);\n${load}\n    }\n    public static object require(string id) { return Js.require(id); }\n    public static void run(string id) { Js.run(id); }\n}\n`,
+      "Migrated.csproj": `<Project Sdk="Microsoft.NET.Sdk">\n  <PropertyGroup>\n    <TargetFramework>net8.0</TargetFramework>\n    <OutputType>${library ? "Library" : "Exe"}</OutputType>\n    <Nullable>disable</Nullable>\n    <ImplicitUsings>disable</ImplicitUsings>\n    <InvariantGlobalization>true</InvariantGlobalization>\n    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>\n    <UseAppHost>false</UseAppHost>\n    <EnableDefaultItems>false</EnableDefaultItems>\n    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>\n  </PropertyGroup>\n  <ItemGroup>\n    <Compile Include="*.cs" />\n  </ItemGroup>\n</Project>\n`,
+    };
+    if (!library) f["Main.cs"] = `internal static class Program {\n    private static void Main(string[] args) {\n        Js.argv = args;\n        Js.guard(() => Modules.run(${quote(entry)}));\n    }\n}\n`;
+    return f;
+  }
+  if (lang === "python") {
+    const load = mods.map((m) => `js.define(${quote(m.id)}, ${m.cls}.load)`).join("\n");
+    const f = {
+      "js_runtime.py": names(rt("js_runtime.py")), "prelude.py": lib,
+      "modules.py": `"""Every module of the program; \`require\` gives the exports of one."""\nimport js_runtime as js\nimport prelude\n${mods.map((m) => "import " + m.cls).join("\n")}\n\njs.start(prelude.load)\n${load}\n\n\ndef require(name):\n    return js.require(name)\n`,
+    };
+    if (!library) f["main.py"] = `import js_runtime as js\nimport modules\n\nif __name__ == "__main__":\n    js.guard(${quote(entry)})\n`;
+    return f;
+  }
+  if (lang === "c" || lang === "cpp") {
+    const x = SUFFIX[lang];
+    const f = {
+      "js_runtime.h": rt("js_runtime.h"), ["js_runtime" + x]: names(rt("js_runtime.c")), ["prelude" + x]: lib,
+      ["modules" + x]: `/* Every module of the program; js_require gives the exports of one. */\n#include "js_runtime.h"\n\nVal js_module_Prelude(void);\n${mods.map((m) => `Val js_module_${m.cls}(void);`).join("\n")}\n\nvoid js_modules(void) {\n    js_init();\n    js_start(js_module_Prelude());\n${mods.map((m) => `    js_define(${quote(m.id)}, js_module_${m.cls}());`).join("\n")}\n}\n`,
+    };
+    if (!library) f["main" + x] = `#include "js_runtime.h"\n\nint main(int argc, char **argv) {\n    js_boot(argc, argv);\n    return js_main(js_modules, ${quote(entry)});\n}\n`;
+    return f;
+  }
+  const load = mods.map((m) => `    js::module(${quote(m.id)}, ${m.cls}::module());`).join("\n");
+  const list = ["prelude", ...mods.map((m) => m.cls)].map((m) => `mod ${m};`).join("\n");
+  const head = `#![forbid(unsafe_code)]\n#![allow(warnings)]\n#[macro_use]\npub mod js;\n${list}\n\n/// Every module of the program; \`js::require\` gives the exports of one.\npub fn modules() {\n    js::start(prelude::module());\n${load}\n}\n`;
+  return {
+    "Cargo.toml": `[package]\nname = "migrated"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n\n[profile.release]\nopt-level = 0\n\n[workspace]\n`,
+    "src/js.rs": names(rt("js.rs")), "src/prelude.rs": lib,
+    ...(library ? { "src/lib.rs": head } : { "src/main.rs": head + `\nfn main() {\n    std::thread::Builder::new().stack_size(1 << 30).spawn(|| {\n        modules();\n        js::run(${quote(entry)});\n    }).unwrap().join().ok();\n}\n` }),
+  };
+}
+
+function runConfig(file) {
+  const cfg = JSON.parse(fs.readFileSync(file, "utf8"));
+  const ts = require(cfg.typescript);
+  let report;
+  try { report = translate(cfg, ts); } catch (e) { report = { status: "rejected", errors: [String(e.stack || e)], files: [], traps: {} }; }
+  fs.mkdirSync(cfg.outDir, { recursive: true });
+  fs.writeFileSync(path.join(cfg.outDir, "report.json"), JSON.stringify(report));
+  return report.status === "translated" ? 0 : 1;
+}
+
+module.exports = { translate, prelude };
+if (require.main === module) process.exit(runConfig(process.argv[2]));

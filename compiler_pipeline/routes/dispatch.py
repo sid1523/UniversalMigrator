@@ -3,20 +3,25 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 import importlib
+import shutil
 from pathlib import Path
 
 from . import CompilerRoute
+from .contract import RouteError
 from .includes import project_include_dirs
 
 _BY_RUNS = frozenset({"compiler_pipeline.java_python", "compiler_pipeline.csharp_java"})  # take the runs to compare
 _NO_BUILD = frozenset({"compiler_pipeline.java_python", "compiler_pipeline.ts_python"})  # Python output has no build
-_BY_TARGET = frozenset({"compiler_pipeline.rust_c", "compiler_pipeline.py_target"})
+# When one of these refuses a program, the dynamic engine translates it with the source language's own behaviour.
+_DYNAMIC_FALLBACK = frozenset({"compiler_pipeline.py_target", "compiler_pipeline.python_java", "compiler_pipeline.ts_python"})
+_BY_TARGET = frozenset({"compiler_pipeline.rust_c", "compiler_pipeline.py_target", "compiler_pipeline.dynamic"})
 _INCLUDE_DIRS = frozenset({
     "compiler_pipeline.c_python",
     "compiler_pipeline.cpp_csharp",
     "compiler_pipeline.routes.c_cpp",
 })
 _LIBRARY = frozenset({
+    "compiler_pipeline.dynamic",
     "compiler_pipeline.py_target",
     "compiler_pipeline.c_python",
     "compiler_pipeline.python_java",
@@ -71,7 +76,20 @@ def invoke_route(
         found = project_include_dirs(sources, given)
         if found:
             options["include_dirs"] = [*given, *found]
-    report = dict(module.migrate(sources, out_dir, trusted=trusted, **options))
+    fresh = not Path(out_dir).exists()
+    try:
+        report = dict(module.migrate(sources, out_dir, trusted=trusted, **options))
+    except (RouteError, SyntaxError) as refused:
+        if route.module not in _DYNAMIC_FALLBACK or compare or options.keys() - {"build", "compare", "entry", "library", "target"}:
+            raise
+        dynamic = importlib.import_module("compiler_pipeline.dynamic")
+        if fresh and Path(out_dir).is_dir():
+            shutil.rmtree(out_dir)  # the report of the refusal
+        try:
+            report = dict(dynamic.migrate(sources, out_dir, target=route.target, library=library, build=build, entry=options.get("entry")))
+        except RouteError as also:
+            raise RouteError(str(refused), [f"the dynamic engine: {also}"]) from refused
+        report["fallback_from"] = {"route": route.name, "reason": str(refused)[:2000]}
     report.setdefault("tier", route.tier)
     if found:
         report["include_dirs_found"] = [str(d) for d in found]

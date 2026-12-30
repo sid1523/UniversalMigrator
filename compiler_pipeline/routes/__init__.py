@@ -220,6 +220,35 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
         description="Python 3 to Java 17 on the shared engine harness with modern Python desugaring and CPython differential gate.",
         tier="uir-engine",
     ),
+    *(
+        CompilerRoute(
+            name=f"{short}-{t}",
+            source=source,
+            target=t,
+            command=f"umig migrate --from {source} --to {t}",
+            frontend=(
+                "TypeScript ts.createProgram"
+                if t in ("javascript", "typescript")
+                else "TypeScript transpileModule (ES5) + umig statement tree + compiled JavaScript library"
+            ),
+            status="compiler-backed",
+            schema="dynamic-v1",
+            module="compiler_pipeline.dynamic",
+            description=text,
+            tier="direct-compiler",
+        )
+        for source, short, label in (("javascript", "js", "JavaScript"), ("typescript", "ts", "TypeScript"))
+        for t, text in (
+            ("c", f"{label} to C11 with JavaScript's own values, objects and event loop in a C runtime."),
+            ("cpp", f"{label} to C++17 with JavaScript's own values, objects and event loop in a C++ runtime."),
+            ("java", f"{label} to Java 17 with JavaScript's own values, objects and event loop in a Java runtime."),
+            ("csharp", f"{label} to C# (.NET 8) with JavaScript's own values, objects and event loop in a C# runtime."),
+            ("rust", f"{label} to safe Rust 2021 with JavaScript's own values, objects and event loop in a Rust runtime."),
+            ("typescript", "JavaScript to TypeScript that tsc accepts and that erases to the same program.")
+            if source == "javascript"
+            else ("javascript", "TypeScript to JavaScript modules with the types erased and the module names resolved."),
+        )
+    ),
 )
 
 
