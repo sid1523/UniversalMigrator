@@ -18,6 +18,7 @@ from .interval_opt import analyze_rust_intervals
 from .parser import Block, EnumDef, Expr, FnDef, Param, Pattern, RustParseError, Stmt, StructDef
 from .types import (
     TY_BOOL,
+    TY_I32,
     TY_I64,
     TY_STRING,
     TY_UNIT,
