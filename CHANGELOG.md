@@ -6,6 +6,12 @@ Release history from v0.6 on. See [docs/HISTORY.md](docs/HISTORY.md) for the v0.
 
 Phases 7–12 completed on branch `feat/v1.0-complete` across all eight frozen languages (Python, C, C++, Java, Rust, C#, JavaScript, TypeScript).
 
+**The dynamic engine (30 December 2026)**
+
+JavaScript, TypeScript, Python and Java to every other language with the source language's own values and library ([how](docs/DYNAMIC_ENGINE.md)). It has 17 new routes, and takes over programs that the typed Python, Java and TypeScript routes refuse. Of the 1,378 corpus targets run with it, 1,302 pass; 1,061 of those were compiled and not run. C, C++, C# and Rust sources were not run again ([details](validation/handoff/dynamic-engine-2026-12-30.md)). The 83 below is the count of the code before it.
+
+- Fixed: with `JAVA_TOOL_OPTIONS` set, the Java routes took the JVM's first line for its version and refused to start.
+
 **Run over 400 open-source repositories (30 December 2026)**
 
 50 repositories of each language, each to the 7 other languages: 2,800 targets. 83 now give code that compiles and loads; the first run reported 62, of which 51 built, and some of those only because files or types had been dropped silently. JavaScript and TypeScript to Python make up 65 of the 83, mostly with traps. Compiling is not proof of equal behaviour.
