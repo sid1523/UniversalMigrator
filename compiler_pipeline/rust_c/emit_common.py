@@ -325,7 +325,7 @@ class Emitter:
         def _walk_expr(e: Expr | None) -> Ty | None:
             if e is None:
                 return None
-            if e.kind == "method" and e.data["name"] == "push":
+            if e.kind == "method" and e.data["name"] in ("push", "push_back"):
                 obj = e.data["obj"]
                 if obj.kind == "path" and obj.data["name"] == var_name and e.data["args"]:
                     t = self._infer(e.data["args"][0])

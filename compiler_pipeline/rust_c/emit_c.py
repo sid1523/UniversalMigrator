@@ -66,6 +66,10 @@ _C_KEYWORDS = frozenset({
 def _arrays_as_vecs(ty: Ty) -> Ty:
     """An array is a vector here, with a name that says a use of its value copies it."""
     args = tuple(_arrays_as_vecs(a) for a in ty.args)
+    if ty.kind == "unknown" and ty.name == "VecDeque":
+        return Ty("vec", args=(TY_UNKNOWN,))
+    if ty.kind == "set":
+        return Ty("vec", name="set", args=args)
     return Ty("vec", name="array", args=args) if ty.kind == "array" else replace(ty, args=args)
 
 
@@ -631,6 +635,12 @@ class CEmitter(Emitter):
         if ot.kind != "vec" or not ot.args:
             return None
         el = ot.args[0]
+        if ot.name == "set" and mn == "insert":
+            return TY_BOOL
+        if mn in ("pop_front", "pop_back", "front", "back"):
+            return Ty("option", args=(el,))
+        if mn == "chunks":
+            return Ty("vec", args=(replace(ot, name=""),))
         if mn in ("into_iter", "filter", "skip", "take", "iter"):
             return replace(ot, name="")
         if mn == "count":
@@ -708,6 +718,31 @@ class CEmitter(Emitter):
         if ot.kind != "vec" or not ot.args:
             return None
         el = ot.args[0]
+        if mn in ("push_back", "pop_back", "front", "back"):
+            return self._emit_method({**d, "name": {"push_back": "push", "pop_back": "pop", "front": "first", "back": "last"}[mn]}, expected, pre)
+        if mn == "pop_front":
+            place, tmp, cty = self._emit_place(d["obj"], pre), self._fresh_tmp("_front"), self._c_ty(rt)
+            pre.append(f"{cty} {tmp} = {cty}_none(); if ({place}.len) {tmp} = {cty}_some({self._c_ty(ot)}_remove(&{place}, 0));")
+            return tmp
+        if ot.name == "set" and mn in ("insert", "contains"):
+            place, item, tmp, i = self._emit_place(d["obj"], pre), self._fresh_tmp("_item"), self._fresh_tmp("_new"), self._fresh_tmp("_i")
+            body: list[str] = []
+            pre.append(f"{self._c_value_ty(el)} {item} = {self._emit_expr(args[0], el, pre)}; bool {tmp} = true;")
+            same = self._same(f"{place}.data[{i}]", item, el, body)
+            pre.append(f"for (size_t {i} = 0; {tmp} && {i} < {place}.len; ++{i}) {{ {' '.join(body)} if ({same}) {tmp} = false; }}")
+            if mn == "contains":
+                return f"(!{tmp})"
+            pre.append(f"if ({tmp}) {self._c_ty(ot)}_push(&{place}, {item});")
+            return tmp
+        if ot.name == "set" and mn == "remove":
+            return self._emit_trap_expr("unmapped set .remove()", pre, TY_BOOL)
+        if mn == "chunks":
+            src, i, tmp, one, cty = self._fresh_tmp("_seq"), self._fresh_tmp("_i"), self._fresh_tmp("_r"), self._c_ty(ot), self._c_ty(rt)
+            n = self._fresh_tmp("_n")
+            pre.append(f"{one} {src} = {self._emit_expr(d['obj'], None, pre)}; size_t {n} = {self._emit_expr(args[0], TY_USIZE, pre)}; {cty} {tmp} = {cty}_new();")
+            pre.append(f'if (!{n}) umig_panic("chunk size must be non-zero");')
+            pre.append(f"for (size_t {i} = 0; {i} < {src}.len; {i} += {n}) {{ size_t _m = {src}.len - {i} < {n} ? {src}.len - {i} : {n}; {one} _c = {{ {src}.data + {i}, _m, _m }}; {cty}_push(&{tmp}, _c); }}")
+            return tmp
         if mn in ("sort", "sort_by", "sort_by_key", "sort_unstable", "sort_unstable_by"):
             return self._emit_sort(d, ot, pre)
         if mn == "collect":
@@ -1047,7 +1082,7 @@ class CEmitter(Emitter):
             and blk is not None
             and pat.kind == "ident"
             and init is not None
-            and (init.kind == "call" and init.data["callee"].kind == "path" and init.data["callee"].data["name"] == "Vec::new" or init.kind == "macro" and init.data["name"] == "vec" and not init.data["args"])
+            and (init.kind == "call" and init.data["callee"].kind == "path" and init.data["callee"].data["name"] in ("Vec::new", "VecDeque::new") or init.kind == "macro" and init.data["name"] == "vec" and not init.data["args"] or init.kind == "macro" and init.data["name"] == "vec_repeat" and init.data["args"][0].kind == "path" and init.data["args"][0].data["name"] == "None")
         ):
             if elem_ty := self._infer_local_vec_elem(blk, pat.name):
                 ann_ty = Ty("vec", args=(elem_ty,))
@@ -1267,7 +1302,47 @@ class CEmitter(Emitter):
         if loop.get("break"):
             out.append(f"{indent}{loop['name']}_break: ;")
 
+    def _emit_through(self, e: Expr, out: list[str], indent: str) -> bool:
+        """``if let Some(x) = v.last_mut()`` and ``for x in v.iter_mut()``: ``x`` points into the vector."""
+        d = e.data
+        src = d["scrut"] if e.kind == "if_let" else d["iter"]
+        if e.kind == "for" and src.kind == "ref" and src.data.get("mutable"):
+            src = Expr("method", e.line, {"obj": src.data["expr"], "name": "iter_mut", "args": [], "targs": []})
+        if src.kind != "method" or src.data["name"] not in (("iter_mut",) if e.kind == "for" else ("last_mut", "first_mut", "get_mut")):
+            return False
+        ty, pat = self._infer(src.data["obj"]), d["pattern"]
+        if e.kind == "if_let":
+            pat = pat.sub[0] if pat.kind == "tuple_struct" and pat.name.split("::")[-1] == "Some" and pat.sub else pat
+        if ty.kind != "vec" or ty.name == "set" or pat.kind != "ident":
+            return False
+        pre: list[str] = []
+        place, at = self._emit_place(src.data["obj"], pre), self._fresh_tmp("_at")
+        first = f"(size_t)({self._emit_expr(src.data['args'][0], TY_USIZE, pre)})" if src.data["args"] else f"{place}.len - 1" if src.data["name"] == "last_mut" else "0"
+        out.append(f"{indent}{{")
+        self._flush_pre(pre, out, indent)
+        out.append(f"{indent}size_t {at} = {first};")
+        out.append(f"{indent}if ({at} < {place}.len) {{" if e.kind == "if_let" else f"{indent}for (; {at} < {place}.len; ++{at}) {{")
+        refs, self._mut_ref_params = self._mut_ref_params, set(self._mut_ref_params)
+        self._push_scope()
+        name = self._bind(pat.name, ty.args[0])
+        self._mut_ref_params.add(pat.name)
+        out.append(f"{indent}    {self._c_value_ty(ty.args[0])}* {name} = &{place}.data[{at}];")
+        self._emit_block(d["then"] if e.kind == "if_let" else d["body"], out, indent + "    ", False)
+        self._pop_scope()
+        self._mut_ref_params = refs
+        if e.kind == "if_let" and d["else"] is not None:
+            out.append(f"{indent}}} else {{")
+            el = d["else"]
+            if el.kind == "block":
+                self._emit_block(el.data["block"], out, indent + "    ", False)
+            else:
+                self._emit_ctrl(el, out, indent + "    ")
+        out.append(f"{indent}}} }}")
+        return True
+
     def _emit_ctrl_plain(self, e: Expr, out: list[str], indent: str) -> None:
+        if e.kind in ("if_let", "for") and self._emit_through(e, out, indent):
+            return
         k, d = e.kind, e.data
         if k == "if":
             pre: list[str] = []
@@ -1666,7 +1741,9 @@ class CEmitter(Emitter):
         if nm in ("str::from_utf8", "std::str::from_utf8", "core::str::from_utf8"):
             self.prog.traps[nm] = f"unmapped call {nm}"
             return f"UmigResStr_err(umig_str_new({_escape_str(nm)}))"
-        if nm == "Vec::new":
+        if nm in ("HashSet::new", "BTreeSet::new") and expected and expected.kind == "vec":
+            return f"{self._c_ty(expected)}_new()"
+        if nm in ("Vec::new", "VecDeque::new"):
             et = expected.args[0] if (expected and expected.kind == "vec" and expected.args) else TY_I64
             return f"{self._vec_name_for(et)}_new()"
         if nm in ("HashMap::new", "BTreeMap::new", "std::collections::HashMap::new", "std::collections::BTreeMap::new"):
@@ -1754,7 +1831,7 @@ class CEmitter(Emitter):
         if mn == "to_vec":
             return self._emit_clone(src, ot, pre)
         rt = self._infer_method(ot, mn, d)
-        cty, cot, cet = self._c_ty(rt), self._c_ty(ot), self._c_value_ty(ot.args[0])
+        cty, cot = self._c_ty(rt), self._c_ty(ot)
         val, tmp, i = self._fresh_tmp("_seq"), self._fresh_tmp("_r"), self._fresh_tmp("_i")
         pre.append(f"{cot} {val} = {src};")
         if mn in ("first", "last", "get"):
@@ -1865,7 +1942,12 @@ class CEmitter(Emitter):
         if mn == "insert" and ot.kind == "map":
             return f"{self._c_ty(ot)}_insert(&{os_s}, {self._emit_expr(args[0], ot.args[0] if ot.args else None, pre)}, {self._emit_expr(args[1], ot.args[1] if len(ot.args) > 1 else None, pre)})"
         if mn == "get" and ot.kind == "map":
-            return f"{self._c_ty(ot)}_get({os_s}, {self._emit_expr(args[0], ot.args[0] if ot.args else None, pre)})"
+            got = f"{self._c_ty(ot)}_get({os_s}, {self._emit_expr(args[0], ot.args[0] if ot.args else None, pre)})"
+            if len(ot.args) < 2 or ot.args[1].is_str_like() or ot.args[1].kind == "i64":
+                return got
+            raw, tmp, cty = self._fresh_tmp("_got"), self._fresh_tmp("_val"), self._opt_name_for(ot.args[1])
+            pre.append(f"UmigOptI64 {raw} = {got}; {cty} {tmp} = {raw}.is_some ? {cty}_some(({self._c_ty(ot.args[1])}){raw}.val) : {cty}_none();")
+            return tmp
         if mn == "contains_key" and ot.kind == "map":
             return f"{self._c_ty(ot)}_contains({os_s}, {self._emit_expr(args[0], ot.args[0] if ot.args else None, pre)})"
         if mn == "contains" and ot.kind == "vec":

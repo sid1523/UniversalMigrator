@@ -121,6 +121,8 @@ def resolve_type_ref(tref: TypeRef | None, aliases: dict[str, TypeRef], structs:
             return TY_STRING
         if raw in ("ParseIntError", "ParseFloatError", "ParseBoolError"):
             return TY_STRING
+        if raw == "VecDeque" and tref.args:
+            return Ty("vec", args=(resolve_type_ref(tref.args[0], aliases, structs, enums, depth + 1),))
         if raw == "Vec":
             arg = resolve_type_ref(tref.args[0], aliases, structs, enums, depth + 1) if tref.args else TY_I64
             return Ty("vec", args=(arg,))
