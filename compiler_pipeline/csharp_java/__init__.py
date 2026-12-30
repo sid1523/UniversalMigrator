@@ -285,6 +285,39 @@ def _compare_parallel(runs, run_orig, run_trans, *, label: str) -> dict[str, obj
     )
 
 
+_SDK_USINGS = ("System", "System.Collections.Generic", "System.IO", "System.Linq", "System.Net.Http", "System.Threading", "System.Threading.Tasks")
+_WEB_USINGS = ("System.Net.Http.Json", "Microsoft.AspNetCore.Builder", "Microsoft.AspNetCore.Hosting", "Microsoft.AspNetCore.Http",
+               "Microsoft.AspNetCore.Routing", "Microsoft.Extensions.Configuration", "Microsoft.Extensions.DependencyInjection",
+               "Microsoft.Extensions.Hosting", "Microsoft.Extensions.Logging")
+
+
+def project_settings(files: list[Path]) -> tuple[list[str], list[str]]:
+    """What the project files of ``files`` add to every source file: namespaces, and constants for ``#if``."""
+    projects: set[Path] = set()
+    for folder in {f.resolve().parent for f in files}:
+        for directory in (folder, *folder.parents):
+            found = sorted(directory.glob("*.csproj"))
+            if found:
+                projects.update(found)
+            projects.update(p for p in (directory / "Directory.Build.props",) if found and p.is_file())
+            if found:
+                projects.update(p for up in directory.parents if (p := up / "Directory.Build.props").is_file())
+                break
+            if (directory / ".git").exists():
+                break
+    names: dict[str, None] = {}
+    constants: dict[str, None] = {}
+    for project in sorted(projects):
+        text = project.read_text(encoding="utf-8-sig", errors="replace")
+        if re.search(r"<ImplicitUsings>\s*(enable|true)\s*</ImplicitUsings>", text, re.IGNORECASE):
+            names.update(dict.fromkeys((*_SDK_USINGS, *(_WEB_USINGS if "Microsoft.NET.Sdk.Web" in text else ()))))
+        names.update(dict.fromkeys(re.findall(r'<Using\s+Include\s*=\s*"([\w.]+)"\s*/>', text)))
+        for group in re.findall(r"<PropertyGroup>(.*?)</PropertyGroup>", text, re.DOTALL):   # one with a Condition is not for every build
+            for value in re.findall(r"<DefineConstants>(.*?)</DefineConstants>", group, re.DOTALL):
+                constants.update(dict.fromkeys(c for c in re.split(r"[;,\s]+", value) if re.fullmatch(r"[A-Za-z_]\w*", c)))
+    return list(names), list(constants)
+
+
 def migrate(
     sources,
     destination,
@@ -309,13 +342,14 @@ def migrate(
     if not src_files:
         raise RouteError("no C# source files found")
 
+    extra_usings, constants = project_settings(src_files)
     cache_key: str | None = None
     if not compare_runs and not tests:
         tool_fp = f"{TRANSLATOR_CS.stat().st_size}:{RUNTIME_JAVA.stat().st_size}"
         cache_key = INCREMENTAL_CACHE.key_for(
             "csharp-java",
             tool_fp,
-            {"main": main, "build": bool(build)},
+            {"main": main, "build": bool(build), "usings": extra_usings, "constants": constants},
             hash_source_files(src_files),
         )
         hit = INCREMENTAL_CACHE.get_artifacts(cache_key)
@@ -341,6 +375,8 @@ def migrate(
             lines.append(f"baseline_source {_write_console_setup(work, tfm)}")
         for p in src_files:
             lines.append(f"source {p}")
+        lines.extend(f"implicit_using {name}" for name in extra_usings)
+        lines.extend(f"define {name}" for name in constants)
         cfg.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
         if use_daemon:

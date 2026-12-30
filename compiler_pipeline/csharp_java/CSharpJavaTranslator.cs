@@ -317,6 +317,8 @@ static class CSharpJavaTranslator
         {
             string outDir = null, mainArg = null, emitBaseline = null, baselineSource = null;
             var sources = new List<string>();
+            var implicitUsings = new List<string>();
+            var defined = new List<string>();
             foreach (var line in lines)
             {
                 var sp = line.IndexOf(' ');
@@ -328,11 +330,14 @@ static class CSharpJavaTranslator
                 else if (k == "emit_baseline") emitBaseline = v;
                 else if (k == "baseline_source") baselineSource = v;
                 else if (k == "source") sources.Add(v);
+                else if (k == "implicit_using") implicitUsings.Add(v);
+                else if (k == "define") defined.Add(v);
             }
             Directory.CreateDirectory(outDir);
 
-            var parseOpts = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest);
+            var parseOpts = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest).WithPreprocessorSymbols(defined);
             var trees = sources.Select(s => CSharpSyntaxTree.ParseText(File.ReadAllText(s, Encoding.UTF8), parseOpts, s)).ToArray();
+            if (implicitUsings.Count > 0) trees = trees.Append(ImplicitUsings(implicitUsings, trees, parseOpts)).ToArray();
 
             var hasMain = mainArg != null || trees.Any(t =>
                 t.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().Any(m => m.Identifier.Text == "Main") || ((CompilationUnitSyntax)t.GetRoot()).Members.OfType<GlobalStatementSyntax>().Any());
@@ -344,7 +349,6 @@ static class CSharpJavaTranslator
                 checkOverflow: false);
             var asmName = !string.IsNullOrEmpty(emitBaseline) ? Path.GetFileNameWithoutExtension(emitBaseline) : "migrated";
             var comp = CSharpCompilation.Create(asmName, trees, GetDefaultRefs(), compOpts);
-            _comp = comp;
 
             var diags = comp.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
             if (diags.Count > 0)
@@ -353,6 +357,10 @@ static class CSharpJavaTranslator
                 WriteReport(outDir, "source_error", null, new List<string>(), 0, 0);
                 return 2;
             }
+            var written = comp;
+            comp = MergePartials(comp);
+            trees = comp.SyntaxTrees.ToArray();
+            _comp = comp;
 
             // Collect all user types.
             foreach (var tree in trees)
@@ -439,7 +447,7 @@ static class CSharpJavaTranslator
                 {
                     var parentDir = Path.GetDirectoryName(emitBaseline);
                     if (!string.IsNullOrEmpty(parentDir)) Directory.CreateDirectory(parentDir);
-                    var original = comp;
+                    var original = written;
                     if (baselineSource != null)
                         original = comp.AddSyntaxTrees(CSharpSyntaxTree.ParseText(File.ReadAllText(baselineSource, Encoding.UTF8), parseOpts, baselineSource));
                     var emitRes = original.Emit(emitBaseline);
@@ -460,6 +468,121 @@ static class CSharpJavaTranslator
         }
     }
 
+    // What <ImplicitUsings> of the project file adds to every source file.
+    static SyntaxTree ImplicitUsings(List<string> names, SyntaxTree[] trees, CSharpParseOptions options)
+    {
+        var known = CSharpCompilation.Create("usings", trees, GetDefaultRefs());
+        var found = names.Where(n => n.Split('.').Aggregate((INamespaceSymbol)known.GlobalNamespace, (space, part) => space?.GetNamespaceMembers().FirstOrDefault(m => m.Name == part)) != null);
+        return CSharpSyntaxTree.ParseText(string.Concat(found.Select(n => "global using global::" + n + ";\n")), options, "ImplicitUsings.g.cs", Encoding.UTF8);
+    }
+
+    // Java has no partial types: put the parts into the first one, with the usings of their files. Every name must still mean the same.
+    static CSharpCompilation MergePartials(CSharpCompilation comp)
+    {
+        while (true)
+        {
+            var groups = new Dictionary<INamedTypeSymbol, List<TypeDeclarationSyntax>>(SymbolEqualityComparer.Default);
+            var order = new List<INamedTypeSymbol>();
+            foreach (var tree in comp.SyntaxTrees)
+            {
+                var model = comp.GetSemanticModel(tree);
+                foreach (var part in tree.GetRoot().DescendantNodes().OfType<TypeDeclarationSyntax>().Where(t => t.Modifiers.Any(SyntaxKind.PartialKeyword)))
+                {
+                    var sym = (INamedTypeSymbol)model.GetDeclaredSymbol(part);
+                    if (sym.DeclaringSyntaxReferences.Length < 2) continue;
+                    var outer = false;
+                    for (var o = sym.ContainingType; o != null; o = o.ContainingType) outer |= o.DeclaringSyntaxReferences.Length > 1;
+                    if (outer) continue;   // in a later round, when the types around it are one
+                    if (!groups.TryGetValue(sym, out var parts)) { groups[sym] = parts = new List<TypeDeclarationSyntax>(); order.Add(sym); }
+                    parts.Add(part);
+                }
+            }
+            if (order.Count == 0) return comp;
+
+            var before = Meanings(comp);
+            var all = order.SelectMany(s => groups[s]).ToLookup(p => p.SyntaxTree);
+            var roots = all.ToDictionary(g => g.Key, g => g.Key.GetCompilationUnitRoot().TrackNodes(g));
+            foreach (var sym in order)
+            {
+                var parts = groups[sym];
+                var host = parts[0];
+                var root = roots[host.SyntaxTree];
+                root = root.ReplaceNode(root.GetCurrentNode(host), Joined(comp, parts));
+                var have = new HashSet<string>(root.Usings.Select(u => u.WithoutTrivia().NormalizeWhitespace().ToString()));
+                foreach (var part in parts.Skip(1).Where(p => p.SyntaxTree != host.SyntaxTree))
+                    foreach (var used in part.SyntaxTree.GetRoot().DescendantNodes(n => !(n is BaseTypeDeclarationSyntax)).OfType<UsingDirectiveSyntax>().Where(u => u.GlobalKeyword.IsKind(SyntaxKind.None)))
+                    {
+                        var plain = used.WithoutTrivia().NormalizeWhitespace();
+                        if (have.Add(plain.ToString())) root = root.AddUsings(plain.WithTrailingTrivia(SyntaxFactory.ElasticLineFeed));
+                    }
+                roots[host.SyntaxTree] = root;
+                foreach (var part in parts.Skip(1)) roots[part.SyntaxTree] = roots[part.SyntaxTree].RemoveNode(roots[part.SyntaxTree].GetCurrentNode(part), SyntaxRemoveOptions.KeepNoTrivia);
+            }
+            foreach (var pair in roots) comp = comp.ReplaceSyntaxTree(pair.Key, CSharpSyntaxTree.ParseText(Undirected(pair.Value).ToFullString(), (CSharpParseOptions)pair.Key.Options, pair.Key.FilePath, Encoding.UTF8));
+
+            var broken = comp.GetDiagnostics().FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error);
+            var after = broken == null ? Meanings(comp) : null;
+            var changed = after == null ? null : before.Keys.FirstOrDefault(k => !after.TryGetValue(k, out var names) || !names.SequenceEqual(before[k]));
+            if (broken != null || changed != null)
+            {
+                _errors.Add(groups[order[0]][0].GetLocation() + ": unsupported partial type " + order[0].Name + " declared in several parts, whose files do not go into one: " + (broken != null ? broken.GetMessage() : changed + " changes its meaning"));
+                return comp;
+            }
+        }
+    }
+
+    // The parser has settled every #if already, and the halves of one can now stand in different files.
+    static SyntaxNode Undirected(SyntaxNode root)
+        => root.ReplaceTrivia(root.DescendantTrivia().Where(t => t.IsDirective || t.IsKind(SyntaxKind.DisabledTextTrivia) || t.HasStructure), (t, _) => SyntaxFactory.EndOfLine("\n"));
+
+    static TypeDeclarationSyntax Joined(CSharpCompilation comp, List<TypeDeclarationSyntax> parts)
+    {
+        var host = parts[0];
+        var bases = new List<BaseTypeSyntax>();
+        foreach (var b in parts.Where(p => p.BaseList != null).SelectMany(p => p.BaseList.Types))
+            if (bases.All(x => x.WithoutTrivia().ToString() != b.WithoutTrivia().ToString())) bases.Add(b);
+        // Only one part names the base class, and it has to come first.
+        bases = bases.OrderBy(b => comp.GetSemanticModel(b.SyntaxTree).GetTypeInfo(b.Type).Type?.TypeKind == TypeKind.Class ? 0 : 1).Select(b => b.WithoutTrivia()).ToList();
+        var words = new List<SyntaxToken>();
+        foreach (var w in parts.SelectMany(p => p.Modifiers))
+            if (!w.IsKind(SyntaxKind.PartialKeyword) && words.All(x => x.Kind() != w.Kind())) words.Add(SyntaxFactory.Token(w.Kind()).WithTrailingTrivia(SyntaxFactory.Space));
+        var members = parts.SelectMany(p => p.Members).Where(m => !(m is MethodDeclarationSyntax d && Replaced(comp, d)))
+            .Select(m => m is MethodDeclarationSyntax d && (d.Body != null || d.ExpressionBody != null) ? d.WithModifiers(SyntaxFactory.TokenList(d.Modifiers.Where(w => !w.IsKind(SyntaxKind.PartialKeyword)))) : m);
+        var joined = host.WithMembers(SyntaxFactory.List(members)).WithModifiers(SyntaxFactory.TokenList(words))
+            .WithBaseList(bases.Count == 0 ? null : SyntaxFactory.BaseList(SyntaxFactory.SeparatedList(bases)))
+            .WithAttributeLists(SyntaxFactory.List(parts.SelectMany(p => p.AttributeLists)));
+        var limited = parts.FirstOrDefault(p => p.ConstraintClauses.Count > 0);
+        if (limited != null) joined = joined.WithConstraintClauses(limited.ConstraintClauses);
+        var primary = parts.FirstOrDefault(p => p.ParameterList != null);
+        if (primary != null) joined = joined.WithParameterList(primary.ParameterList);
+        if (joined.OpenBraceToken.IsKind(SyntaxKind.None))   // record R(int X);
+            joined = joined.WithSemicolonToken(default).WithOpenBraceToken(SyntaxFactory.Token(SyntaxKind.OpenBraceToken)).WithCloseBraceToken(SyntaxFactory.Token(SyntaxKind.CloseBraceToken));
+        return joined.NormalizeWhitespace().WithTriviaFrom(host);
+    }
+
+    // The part of a partial method without a body, when another part has it.
+    static bool Replaced(CSharpCompilation comp, MethodDeclarationSyntax method)
+        => method.Modifiers.Any(SyntaxKind.PartialKeyword) && method.Body == null && method.ExpressionBody == null
+            && (comp.GetSemanticModel(method.SyntaxTree).GetDeclaredSymbol(method) as IMethodSymbol)?.PartialImplementationPart != null;
+
+    static Dictionary<string, List<string>> Meanings(CSharpCompilation comp)
+    {
+        var found = new Dictionary<string, List<string>>();
+        foreach (var tree in comp.SyntaxTrees)
+        {
+            var model = comp.GetSemanticModel(tree);
+            foreach (var member in tree.GetRoot().DescendantNodes().OfType<MemberDeclarationSyntax>())
+            {
+                if (member is BaseTypeDeclarationSyntax || member is BaseNamespaceDeclarationSyntax || member is GlobalStatementSyntax || member is MethodDeclarationSyntax d && Replaced(comp, d)) continue;
+                var owner = member.Parent is TypeDeclarationSyntax t ? model.GetDeclaredSymbol(t)?.ToDisplayString() : "";
+                var key = owner + " " + (member is BaseFieldDeclarationSyntax f ? string.Join(",", f.Declaration.Variables.Select(v => v.Identifier.Text)) : model.GetDeclaredSymbol(member)?.ToDisplayString());
+                if (!found.TryGetValue(key, out var names)) found[key] = names = new List<string>();
+                names.AddRange(member.DescendantNodes().OfType<SimpleNameSyntax>().Select(n => model.GetSymbolInfo(n).Symbol?.ToDisplayString() ?? ""));
+            }
+        }
+        return found;
+    }
+
     static string EmitFileHeader(string pkg, bool isEntry)
     {
         var sb = new StringBuilder();
@@ -473,6 +596,17 @@ static class CSharpJavaTranslator
             if (uns != pkg) sb.Append("import ").Append(uns).Append(".*;\n");
         }
         return sb.ToString() + "\n";
+    }
+
+    // An explicit method of an interface of the program can be an ordinary public one if nothing else has its name.
+    static bool PlainlyPublic(IMethodSymbol method)
+    {
+        var stands = method.ExplicitInterfaceImplementations[0];
+        if (!_userTypes.Contains(stands.ContainingType.OriginalDefinition)) return false;
+        for (var t = method.ContainingType; t != null; t = t.BaseType)
+            if (t.GetMembers().OfType<IMethodSymbol>().Any(m => !SymbolEqualityComparer.Default.Equals(m, method) && m.Parameters.Length == method.Parameters.Length
+                && (m.Name == stands.Name || m.ExplicitInterfaceImplementations.Any(x => x.Name == stands.Name)))) return false;
+        return true;
     }
 
     static string SafeId(string name)
@@ -837,7 +971,7 @@ static class CSharpJavaTranslator
                 var ret = isEntryMethod ? "void" : JavaType(ms?.ReturnType);
                 var mname = isEntryMethod ? "main" : MethodName(ms);
                 if (md.Modifiers.Any(m => m.IsKind(SyntaxKind.AsyncKeyword))) _errors.Add(md.GetLocation() + ": unsupported async method " + mname);
-                if (md.ExplicitInterfaceSpecifier != null) _errors.Add(md.GetLocation() + ": unsupported explicit interface method " + mname);
+                if (md.ExplicitInterfaceSpecifier != null && !PlainlyPublic(ms)) _errors.Add(md.GetLocation() + ": unsupported explicit interface method " + mname);
                 var tps = md.TypeParameterList != null ? "<" + string.Join(", ", ms.TypeParameters.Select(TypeParameter)) + "> " : "";
                 var parms = isEntryMethod ? new List<string> { "String[] args" } : EmitParams(md.ParameterList.Parameters);
                 var hdr = ind + "    public " + (isStatic ? "static " : "") + (isAbstract ? "abstract " : "") + tps + ret + " " + mname + "(" + string.Join(", ", parms) + ")";
@@ -2510,6 +2644,7 @@ static class CSharpJavaTranslator
     static string MethodName(IMethodSymbol m)
     {
         m = (m.ReducedFrom ?? m).OriginalDefinition;
+        if (m.MethodKind == MethodKind.ExplicitInterfaceImplementation && m.ExplicitInterfaceImplementations.Length > 0) m = m.ExplicitInterfaceImplementations[0].OriginalDefinition;
         if (m.MethodKind == MethodKind.LocalFunction) return SafeId(m.Name) + "_at" + m.DeclaringSyntaxReferences[0].Span.Start;
         var root = m;
         while (root.OverriddenMethod != null) root = root.OverriddenMethod.OriginalDefinition;

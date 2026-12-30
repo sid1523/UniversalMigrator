@@ -86,9 +86,8 @@ class CSharpJavaRouteTests(unittest.TestCase):
             }
         """})
 
-    def test_partial_types_are_refused(self):
+    def test_types_that_need_the_same_java_file_are_refused(self):
         cases = {
-            "partial type P": "partial class P { static void Main() { A(); } }\npartial class P { static void A() { System.Console.WriteLine(1); } }\n",
             "same Java file": "class A {}\nclass A<T> {}\nclass P { static void Main() { System.Console.WriteLine(1); } }\n",
         }
         for message, code in cases.items():
