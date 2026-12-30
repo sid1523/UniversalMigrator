@@ -217,6 +217,8 @@ public final class CsRuntime {
             case "java.lang.Byte": return "System.SByte";
             case "java.math.BigDecimal": return "System.Decimal";
         }
+        if (type.equals("umig.rt.CsRuntime$CsTaskCanceledException")) return "System.Threading.Tasks.TaskCanceledException";
+        if (type.equals("umig.rt.CsRuntime$CsSemaphoreFullException")) return "System.Threading.SemaphoreFullException";
         if (type.equals("umig.rt.CsRuntime$CsKeyNotFoundException")) return "System.Collections.Generic.KeyNotFoundException";
         if (type.startsWith("umig.rt.CsRuntime$Cs")) return "System." + type.substring("umig.rt.CsRuntime$Cs".length());
         return type.replace('$', '+');
@@ -940,6 +942,399 @@ public final class CsRuntime {
         @Override public boolean MoveNext() { ready = false; return hasNext(); }
         @Override public T get_Current() { return value; }
     }
+    // ---- tasks --------------------------------------------------------------------------------------------------
+
+    public static class CsAggregateException extends CsException {
+        private final List<CsException> inner;
+        private final String text;
+        public CsAggregateException(List<CsException> inner) { this(null, inner); }
+        public CsAggregateException(CsException... inner) { this(null, Arrays.asList(inner)); }
+        public CsAggregateException(String text) { this(text, List.of()); }
+        public CsAggregateException(String text, CsException... inner) { this(text, Arrays.asList(inner)); }
+        public CsAggregateException(String text, List<CsException> inner) { super(null, inner.isEmpty() ? null : inner.get(0)); this.text = text; this.inner = new CsList<>(inner); }
+        @Override public String getMessage() {
+            StringBuilder all = new StringBuilder(text == null ? "One or more errors occurred." : text);
+            for (CsException e : inner) all.append(" (").append(e.getMessage()).append(")");
+            return all.toString();
+        }
+        public List<CsException> get_InnerExceptions() { return inner; }
+        public CsAggregateException Flatten() {
+            List<CsException> flat = new ArrayList<>();
+            Deque<CsAggregateException> open = new ArrayDeque<>(List.of(this));
+            while (!open.isEmpty()) for (CsException e : open.remove().inner) if (e instanceof CsAggregateException more) open.add(more); else flat.add(e);
+            return new CsAggregateException(text, flat);
+        }
+    }
+    public static class CsOperationCanceledException extends CsSystemException {
+        public CsOperationCanceledException() { }
+        public CsOperationCanceledException(String msg) { super(msg); }
+        public CsOperationCanceledException(String msg, Throwable cause) { super(msg, cause); }
+        public CsOperationCanceledException(CsCancellationToken token) { }
+        @Override protected String standard() { return "The operation was canceled."; }
+    }
+    public static class CsTaskCanceledException extends CsOperationCanceledException {
+        public CsTaskCanceledException() { }
+        public CsTaskCanceledException(String msg) { super(msg); }
+        @Override protected String standard() { return "A task was canceled."; }
+    }
+    public static class CsTimeoutException extends CsSystemException {
+        public CsTimeoutException() { }
+        public CsTimeoutException(String msg) { super(msg); }
+        public CsTimeoutException(String msg, Throwable cause) { super(msg, cause); }
+        @Override protected String standard() { return "The operation has timed out."; }
+    }
+
+    private static final java.util.concurrent.ExecutorService POOL = java.util.concurrent.Executors.newCachedThreadPool(CsRuntime::background);
+    private static final class Timer {   // made when the first one is needed
+        static final java.util.concurrent.ScheduledThreadPoolExecutor ALL = new java.util.concurrent.ScheduledThreadPoolExecutor(1, CsRuntime::background);
+        static { ALL.setRemoveOnCancelPolicy(true); }
+        static java.util.concurrent.Future<?> in(long millis, Runnable then) { return ALL.schedule(() -> POOL.execute(then), millis, java.util.concurrent.TimeUnit.MILLISECONDS); }
+    }
+    private static Thread background(Runnable r) { Thread t = new Thread(r); t.setDaemon(true); return t; }
+    /** Ends the program, as an exception does that no task can hold. */
+    private static void crash(Throwable e) { Thread.getDefaultUncaughtExceptionHandler().uncaughtException(Thread.currentThread(), e); System.exit(1); }
+    public static void sleep(int millis) { try { Thread.sleep(millis); } catch (InterruptedException e) { throw new IllegalStateException(e); } }
+    private static final Object ATOMIC = new Object();
+    public static <T> T atomic(Supplier<T> update) { synchronized (ATOMIC) { return update.get(); } }
+
+    /** The body of an async method under way. It has a thread of its own, but the one that starts or continues it
+     *  waits until it ends or has to wait at an await: never do both run, and all happens in the order of .NET. */
+    private static final class Part implements Runnable {
+        static final ThreadLocal<Part> NOW = new ThreadLocal<>();
+        private final Runnable body;
+        private final java.util.concurrent.Semaphore go = new java.util.concurrent.Semaphore(0);
+        private java.util.concurrent.Semaphore back;
+        private volatile Thread runs, caller;
+        private Part(Runnable body) { this.body = body; }
+
+        static void start(Runnable body) { Part p = new Part(body); p.hand(() -> POOL.execute(p)); }
+        void resume() { hand(go::release); }
+        private void hand(Runnable on) {
+            java.util.concurrent.Semaphore done = new java.util.concurrent.Semaphore(0);
+            back = done;
+            caller = Thread.currentThread();
+            Part mine = NOW.get();
+            on.run();
+            try { while (!done.tryAcquire(1, java.util.concurrent.TimeUnit.SECONDS)) check(mine); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+        }
+        /** In .NET the start of an async method runs on the thread of its caller and can take a lock that this one holds. */
+        private void check(Part mine) {
+            Thread t = runs;
+            if (t == null || t.getState() != Thread.State.BLOCKED) return;
+            var info = java.lang.management.ManagementFactory.getThreadMXBean().getThreadInfo(t.getId());
+            if (info == null) return;
+            for (Thread c = Thread.currentThread(); c != null; c = mine == null ? null : mine.caller, mine = null)
+                if (info.getLockOwnerId() == c.getId()) trap("async method that takes a lock its caller holds");
+        }
+        @Override public void run() {
+            NOW.set(this);
+            runs = Thread.currentThread();
+            try { body.run(); } catch (Throwable e) { crash(e); }
+            NOW.remove();
+            back.release();
+        }
+        /** Returns to the caller. ``when`` is given what continues this; it says false if there is nothing to wait for. */
+        void park(Predicate<Runnable> when) {
+            java.util.concurrent.Semaphore done = back;
+            if (!when.test(this::resume)) return;
+            done.release();
+            go.acquireUninterruptibly();
+        }
+    }
+
+    /** A Task, also for ValueTask. */
+    public static class CsTask {
+        private static final int RUNNING = 0, DONE = 1, FAULTED = 2, CANCELED = 3;
+        private int state;
+        private Object value;
+        private List<CsException> errors = List.of();
+        private List<Runnable> then = new ArrayList<>(0);
+        private final List<Boolean> awaits = new ArrayList<>(0);
+        boolean later;   // what waits for this one continues on another thread
+
+        final boolean finish(int how, Object value, List<CsException> errors) {
+            List<Runnable> waiting;
+            List<Boolean> kinds;
+            synchronized (this) {
+                if (state != RUNNING) return false;
+                state = how; this.value = value; this.errors = errors;
+                waiting = then; kinds = awaits; then = null;
+                notifyAll();
+            }
+            // as .NET does it: here go on the first await and all that only counts, and meanwhile the other awaits elsewhere
+            int first = later ? -1 : kinds.indexOf(true);
+            for (int i = 0; i < waiting.size(); i++) if (later || kinds.get(i) && i != first) POOL.execute(waiting.get(i));
+            if (!later) for (int i = 0; i < waiting.size(); i++) if (!kinds.get(i) || i == first) waiting.get(i).run();
+            return true;
+        }
+        final void fail(Throwable e, boolean canCancel) {
+            if (e instanceof Error) crash(e);
+            CsException known = caught(e);
+            finish(canCancel && known instanceof CsOperationCanceledException ? CANCELED : FAULTED, null, List.of(known));
+        }
+        private synchronized boolean tryThen(Runnable next, boolean await) { if (state != RUNNING) return false; then.add(next); awaits.add(await); return true; }
+        final void then(Runnable next) { if (!tryThen(next, false)) next.run(); }
+        final void like(CsTask other) { other.then(() -> finish(other.state, other.value, other.errors)); }
+        private synchronized int state() { return state; }
+        private Object outcome() {
+            if (state() == DONE) return value;
+            throw errors.isEmpty() ? new CsTaskCanceledException() : errors.get(0);
+        }
+        private synchronized void block() { while (state == RUNNING) try { wait(); } catch (InterruptedException e) { throw new IllegalStateException(e); } }
+
+        public void Join() {
+            block();
+            if (state() == DONE) return;
+            throw new CsAggregateException(errors.isEmpty() || state() == CANCELED ? List.of(new CsTaskCanceledException()) : errors);
+        }
+        Object result() { Join(); return value; }
+        public boolean get_IsCompleted() { return state() != RUNNING; }
+        public boolean get_IsCompletedSuccessfully() { return state() == DONE; }
+        public boolean get_IsFaulted() { return state() == FAULTED; }
+        public boolean get_IsCanceled() { return state() == CANCELED; }
+        public CsAggregateException get_Exception() { return state() == FAULTED ? new CsAggregateException(errors) : null; }
+        public CsTask AsTask() { return this; }
+
+        // what an async method turns into
+        private static <C extends CsTask> C run(C task, Supplier<?> body) {
+            try { task.finish(DONE, body.get(), List.of()); } catch (Throwable e) { task.fail(e, true); }
+            return task;
+        }
+        public static CsTask Async(Runnable body) { CsTask t = new CsTask(); Part.start(() -> run(t, () -> { body.run(); return null; })); return t; }
+        public static <T> CsTaskOf<T> AsyncOf(Supplier<T> body) { CsTaskOf<T> t = new CsTaskOf<>(); Part.start(() -> run(t, body)); return t; }
+        public static CsTask Now(Runnable body) { return run(new CsTask(), () -> { body.run(); return null; }); }
+        public static <T> CsTaskOf<T> NowOf(Supplier<T> body) { return run(new CsTaskOf<>(), body); }
+        public static void Await(CsTask task) { Part.NOW.get().park(next -> task.tryThen(next, true)); task.outcome(); }
+        @SuppressWarnings("unchecked") public static <T> T AwaitOf(CsTaskOf<T> task) { Part.NOW.get().park(next -> ((CsTask) task).tryThen(next, true)); return (T) ((CsTask) task).outcome(); }
+        public static void Yielded() { Part.NOW.get().park(next -> { POOL.execute(next); return true; }); }
+        public static void Blocked(CsTask task) { task.block(); task.outcome(); }
+        @SuppressWarnings("unchecked") public static <T> T BlockedOf(CsTaskOf<T> task) { ((CsTask) task).block(); return (T) ((CsTask) task).outcome(); }
+        public static void Main(Supplier<CsTask> body) { Blocked(body.get()); }
+        public static <T> T MainOf(Supplier<CsTaskOf<T>> body) { return CsTask.<T>BlockedOf(body.get()); }
+
+        public static CsTask get_CompletedTask() { return FromResultOf(null); }
+        public static <T> CsTaskOf<T> FromResultOf(T value) { CsTaskOf<T> t = new CsTaskOf<>(); t.finish(DONE, value, List.of()); return t; }
+        public static CsTask FromException(CsException e) { return FromExceptionOf(e); }
+        public static <T> CsTaskOf<T> FromExceptionOf(CsException e) { CsTaskOf<T> t = new CsTaskOf<>(); t.finish(FAULTED, null, List.of(e)); return t; }
+        public static CsTask FromCanceled(CsCancellationToken token) { return FromCanceledOf(token); }
+        public static <T> CsTaskOf<T> FromCanceledOf(CsCancellationToken token) {
+            if (!token.get_IsCancellationRequested()) throw new CsArgumentOutOfRangeException("cancellationToken");
+            CsTaskOf<T> t = new CsTaskOf<>(); t.finish(CANCELED, null, List.of()); return t;
+        }
+
+        public static CsTask Delay(CsTimeSpan time) { return Delay((int) time.millis); }
+        public static CsTask Delay(CsTimeSpan time, CsCancellationToken token) { return Delay((int) time.millis, token); }
+        public static CsTask Delay(int millis) { return Delay(millis, CsCancellationToken.NONE); }
+        public static CsTask Delay(int millis, CsCancellationToken token) {
+            if (millis < -1) throw new CsArgumentOutOfRangeException("millisecondsDelay", "The value needs to be either -1 (signifying an infinite timeout), 0 or a positive integer.");
+            CsTask t = new CsTask();
+            if (token.get_IsCancellationRequested()) t.finish(CANCELED, null, List.of());
+            else if (millis == 0) t.finish(DONE, null, List.of());
+            else {
+                t.later = token.get_CanBeCanceled();
+                var timer = millis < 0 ? null : Timer.in(millis, () -> t.finish(DONE, null, List.of()));
+                var end = token.Register(() -> { if (timer != null) timer.cancel(false); t.finish(CANCELED, null, List.of()); });
+                if (token.get_CanBeCanceled()) t.then(end::Dispose);
+            }
+            return t;
+        }
+
+        private static <C extends CsTask> C later(C task, CsCancellationToken token, Runnable work) {
+            if (token.get_IsCancellationRequested()) { task.finish(CANCELED, null, List.of()); return task; }
+            POOL.execute(() -> {
+                if (token.get_IsCancellationRequested()) { task.finish(CANCELED, null, List.of()); return; }
+                try { work.run(); } catch (Throwable e) { task.fail(e, token.get_IsCancellationRequested()); }
+            });
+            return task;
+        }
+        public static CsTask Run(Runnable work) { return Run(work, CsCancellationToken.NONE); }
+        public static CsTask Run(Runnable work, CsCancellationToken token) { CsTask t = new CsTask(); return later(t, token, () -> { work.run(); t.finish(DONE, null, List.of()); }); }
+        public static <T> CsTaskOf<T> RunOf(Supplier<T> work) { return RunOf(work, CsCancellationToken.NONE); }
+        public static <T> CsTaskOf<T> RunOf(Supplier<T> work, CsCancellationToken token) { CsTaskOf<T> t = new CsTaskOf<>(); return later(t, token, () -> t.finish(DONE, work.get(), List.of())); }
+        public static CsTask RunTask(Supplier<? extends CsTask> work) { return RunTask(work, CsCancellationToken.NONE); }
+        public static CsTask RunTask(Supplier<? extends CsTask> work, CsCancellationToken token) { CsTask t = new CsTask(); return later(t, token, () -> t.like(work.get())); }
+        public static <T> CsTaskOf<T> RunTaskOf(Supplier<CsTaskOf<T>> work) { return RunTaskOf(work, CsCancellationToken.NONE); }
+        public static <T> CsTaskOf<T> RunTaskOf(Supplier<CsTaskOf<T>> work, CsCancellationToken token) { CsTaskOf<T> t = new CsTaskOf<>(); return later(t, token, () -> t.like(work.get())); }
+
+        private static <C extends CsTask> C all(C whole, Iterable<? extends CsTask> tasks, Supplier<?> value) {
+            List<CsTask> parts = parts(tasks);
+            List<CsTask> bad = Collections.synchronizedList(new ArrayList<>());   // in the order in which they failed
+            Runnable end = () -> {
+                List<CsException> errors = new ArrayList<>();
+                boolean canceled = false;
+                for (CsTask t : bad) { if (t.state() == FAULTED) errors.addAll(t.errors); canceled |= t.state() == CANCELED; }
+                if (!errors.isEmpty()) whole.finish(FAULTED, null, errors);
+                else if (canceled) whole.finish(CANCELED, null, List.of());
+                else whole.finish(DONE, value.get(), List.of());
+            };
+            var left = new java.util.concurrent.atomic.AtomicInteger(parts.size());
+            if (parts.isEmpty()) end.run();
+            for (CsTask t : parts) t.then(() -> { if (t.state() != DONE) bad.add(t); if (left.decrementAndGet() == 0) end.run(); });
+            return whole;
+        }
+        private static List<CsTask> parts(Iterable<? extends CsTask> tasks) {
+            given(tasks);
+            List<CsTask> parts = new ArrayList<>();
+            for (CsTask t : tasks) { if (t == null) throw new CsArgumentException("The tasks argument included a null value.", "tasks"); parts.add(t); }
+            return parts;
+        }
+        public static CsTask WhenAll(Iterable<? extends CsTask> tasks) { return all(new CsTask(), tasks, () -> null); }
+        @SuppressWarnings("unchecked") public static <T, A> CsTaskOf<A> WhenAllOf(Iterable<CsTaskOf<T>> tasks, Function<List<T>, A> array) {
+            List<CsTaskOf<T>> parts = CsLinq.toList(tasks);
+            return all(new CsTaskOf<A>(), parts, () -> { List<T> values = new ArrayList<>(); for (CsTask t : parts) values.add((T) t.value); return array.apply(values); });
+        }
+        private static <C extends CsTask> CsTaskOf<C> any(Iterable<C> tasks) {
+            CsTaskOf<C> first = new CsTaskOf<>();
+            List<CsTask> parts = parts(tasks);
+            if (parts.isEmpty()) throw new CsArgumentException("The tasks argument contains no tasks.", "tasks");
+            for (CsTask t : parts) if (!t.tryThen(() -> first.finish(DONE, t, List.of()), false)) { first.finish(DONE, t, List.of()); break; }
+            return first;
+        }
+        @SuppressWarnings("unchecked") public static CsTaskOf<CsTask> WhenAny(Iterable<? extends CsTask> tasks) { return any((Iterable<CsTask>) tasks); }
+        public static <T> CsTaskOf<CsTaskOf<T>> WhenAnyOf(Iterable<CsTaskOf<T>> tasks) { return any(tasks); }
+        public static void WaitAll(Iterable<? extends CsTask> tasks) {
+            List<CsTask> parts = parts(tasks);
+            List<CsException> errors = new ArrayList<>();
+            for (CsTask t : parts) { t.block(); if (t.state() == FAULTED) errors.addAll(t.errors); else if (t.state() == CANCELED) errors.add(new CsTaskCanceledException()); }
+            if (!errors.isEmpty()) throw new CsAggregateException(errors);
+        }
+        public static int WaitAny(Iterable<? extends CsTask> tasks) { List<CsTask> parts = parts(tasks); return parts.isEmpty() ? -1 : parts.indexOf(BlockedOf(any(parts))); }
+    }
+    public static final class CsTaskOf<T> extends CsTask {
+        @SuppressWarnings("unchecked") public T get_Result() { return (T) result(); }
+        @Override public CsTaskOf<T> AsTask() { return this; }
+    }
+
+    private static class Source {
+        final CsTask task;
+        Source(CsTask task, boolean later) { this.task = task; task.later = later; }
+        final void once(boolean first) { if (!first) throw new CsInvalidOperationException("An attempt was made to transition a task to a final state when it had already completed."); }
+        public boolean TrySetException(CsException e) { return task.finish(CsTask.FAULTED, null, List.of(e)); }
+        public boolean TrySetCanceled() { return task.finish(CsTask.CANCELED, null, List.of()); }
+        public void SetException(CsException e) { once(TrySetException(e)); }
+        public void SetCanceled() { once(TrySetCanceled()); }
+    }
+    public static final class CsTaskCompletionSource extends Source {
+        public CsTaskCompletionSource() { this(false); }
+        public CsTaskCompletionSource(boolean later) { super(new CsTask(), later); }
+        public CsTask get_Task() { return task; }
+        public boolean TrySetResult() { return task.finish(CsTask.DONE, null, List.of()); }
+        public void SetResult() { once(TrySetResult()); }
+    }
+    public static final class CsTaskCompletionSourceOf<T> extends Source {
+        public CsTaskCompletionSourceOf() { this(false); }
+        public CsTaskCompletionSourceOf(boolean later) { super(new CsTaskOf<T>(), later); }
+        @SuppressWarnings("unchecked") public CsTaskOf<T> get_Task() { return (CsTaskOf<T>) task; }
+        public boolean TrySetResult(T value) { return task.finish(CsTask.DONE, value, List.of()); }
+        public void SetResult(T value) { once(TrySetResult(value)); }
+    }
+
+    public static final class CsCancellationTokenRegistration {
+        private final Runnable end;
+        private CsCancellationTokenRegistration(Runnable end) { this.end = end; }
+        public void Dispose() { end.run(); }
+    }
+    public static final class CsCancellationToken {
+        public static final CsCancellationToken NONE = new CsCancellationToken(null);
+        private final CsCancellationTokenSource source;
+        private CsCancellationToken(CsCancellationTokenSource source) { this.source = source; }
+        public static CsCancellationToken get_None() { return NONE; }
+        public boolean get_CanBeCanceled() { return source != null; }
+        public boolean get_IsCancellationRequested() { return source != null && source.get_IsCancellationRequested(); }
+        public void ThrowIfCancellationRequested() { if (get_IsCancellationRequested()) throw new CsOperationCanceledException(this); }
+        public CsCancellationTokenRegistration Register(Runnable then) { return new CsCancellationTokenRegistration(source == null ? () -> { } : source.register(then)); }
+    }
+    public static final class CsCancellationTokenSource {
+        private final Deque<Runnable> then = new ArrayDeque<>();
+        private final CsCancellationToken token = new CsCancellationToken(this);
+        private boolean canceled;
+        private java.util.concurrent.Future<?> timer;
+        public CsCancellationTokenSource() { }
+        public CsCancellationTokenSource(int millis) { CancelAfter(millis); }
+        public CsCancellationTokenSource(CsTimeSpan time) { CancelAfter(time); }
+        public CsCancellationToken get_Token() { return token; }
+        public synchronized boolean get_IsCancellationRequested() { return canceled; }
+        private Runnable register(Runnable call) {
+            Runnable own = () -> call.run();   // the same one may be given twice
+            synchronized (this) { if (!canceled) { then.push(own); return () -> { synchronized (this) { then.remove(own); } }; } }
+            call.run();
+            return () -> { };
+        }
+        public void Cancel() {
+            synchronized (this) { if (canceled) return; canceled = true; }
+            List<CsException> errors = new ArrayList<>();
+            while (true) {   // the last registered first
+                Runnable next;
+                synchronized (this) { next = then.poll(); }
+                if (next == null) break;
+                try { next.run(); } catch (RuntimeException e) { errors.add(caught(e)); }
+            }
+            if (!errors.isEmpty()) throw new CsAggregateException(errors);
+        }
+        public void CancelAfter(CsTimeSpan time) { CancelAfter((int) time.millis); }
+        public synchronized void CancelAfter(int millis) {
+            if (timer != null) timer.cancel(false);
+            if (!canceled && millis >= 0) timer = Timer.in(millis, this::Cancel);
+        }
+        public synchronized void Dispose() { if (timer != null) timer.cancel(false); }
+        public static CsCancellationTokenSource CreateLinkedTokenSource(CsCancellationToken a, CsCancellationToken b) { CsCancellationTokenSource both = CreateLinkedTokenSource(a); b.Register(both::Cancel); return both; }
+        public static CsCancellationTokenSource CreateLinkedTokenSource(CsCancellationToken a) { CsCancellationTokenSource own = new CsCancellationTokenSource(); a.Register(own::Cancel); return own; }
+    }
+
+    public static final class CsSemaphoreSlim {
+        private final Deque<CsTask> waiting = new ArrayDeque<>();
+        private final int most;
+        private int free;
+        public CsSemaphoreSlim(int free) { this(free, Integer.MAX_VALUE); }
+        public CsSemaphoreSlim(int free, int most) { this.free = free; this.most = most; }
+        public synchronized int get_CurrentCount() { return free; }
+        public CsTask WaitAsync() { return WaitAsync(CsCancellationToken.NONE); }
+        public CsTask WaitAsync(CsCancellationToken token) {
+            CsTask t = new CsTask();
+            if (token.get_IsCancellationRequested()) { t.finish(CsTask.CANCELED, null, List.of()); return t; }
+            synchronized (this) {
+                if (free > 0) { free--; t.finish(CsTask.DONE, null, List.of()); return t; }
+                t.later = true;
+                waiting.add(t);
+            }
+            var end = token.Register(() -> {
+                synchronized (this) { if (!waiting.remove(t)) return; }
+                t.finish(CsTask.CANCELED, null, List.of(new CsOperationCanceledException()));
+            });
+            if (token.get_CanBeCanceled()) t.then(end::Dispose);
+            return t;
+        }
+        public void Join() { WaitAsync().block(); }
+        public int Release() { return Release(1); }
+        public int Release(int count) {
+            List<CsTask> next = new ArrayList<>();
+            int before;
+            synchronized (this) {
+                before = free;
+                if (most - free < count) throw new CsSemaphoreFullException();
+                for (int i = 0; i < count; i++) if (waiting.isEmpty()) free++; else next.add(waiting.remove());
+            }
+            for (CsTask t : next) t.finish(CsTask.DONE, null, List.of());
+            return before;
+        }
+        public void Dispose() { }
+    }
+    public static final class CsStopwatch {
+        private long before, since;
+        private boolean on;
+        public static CsStopwatch StartNew() { CsStopwatch w = new CsStopwatch(); w.Start(); return w; }
+        public void Start() { if (!on) { on = true; since = System.nanoTime(); } }
+        public void Stop() { if (on) { before += System.nanoTime() - since; on = false; } }
+        public void Reset() { on = false; before = 0; }
+        public void Restart() { Reset(); Start(); }
+        public boolean get_IsRunning() { return on; }
+        public long get_ElapsedMilliseconds() { return (before + (on ? System.nanoTime() - since : 0)) / 1000000; }
+        public CsTimeSpan get_Elapsed() { return new CsTimeSpan(get_ElapsedMilliseconds()); }
+    }
+    public static class CsSemaphoreFullException extends CsSystemException {
+        @Override protected String standard() { return "Adding the specified count to the semaphore would cause it to exceed its maximum count."; }
+    }
+
     /** An IEnumerator. */
     public interface CsEnumerator<T> {
         boolean MoveNext();
@@ -1197,6 +1592,8 @@ public final class CsRuntime {
         public static int[] toIntArray(Iterable<Integer> src) { return toList(src).stream().mapToInt(x -> x).toArray(); }
         public static long[] toLongArray(Iterable<Long> src) { return toList(src).stream().mapToLong(x -> x).toArray(); }
         public static double[] toDoubleArray(Iterable<Double> src) { return toList(src).stream().mapToDouble(x -> x).toArray(); }
+        public static boolean[] toBooleanArray(Iterable<Boolean> src) { List<Boolean> all = toList(src); boolean[] out = new boolean[all.size()]; for (int i = 0; i < out.length; i++) out[i] = all.get(i); return out; }
+        public static float[] toFloatArray(Iterable<Float> src) { List<Float> all = toList(src); float[] out = new float[all.size()]; for (int i = 0; i < out.length; i++) out[i] = all.get(i); return out; }
         public static char[] toCharArray(Iterable<Character> src) { StringBuilder s = new StringBuilder(); for (char c : src) s.append(c); return s.toString().toCharArray(); }
         public static <T, K, V> Map<K, V> toDictionary(Iterable<T> src, Function<T, K> keyFn, Function<T, V> valFn) {
             Map<K, V> out = new CsDictionary<>();
@@ -1710,6 +2107,9 @@ public final class CsRuntime {
         return map.get(key);
     }
 
+    /** ``xs[at] = value`` where the value is used. */
+    public static <K, V> V put(Map<K, V> into, K at, V value) { into.put(at, value); return value; }
+    public static <T> T set(List<T> into, int at, T value) { into.set(at, value); return value; }
     public static <K, V> void dictAdd(Map<K, V> map, K key, V val) {
         if (map.containsKey(key)) throw new CsArgumentException("An item with the same key has already been added. Key: " + (map instanceof TreeMap ? "[" + str(key) + ", " + str(val) + "]" : str(key)));
         map.put(key, val);

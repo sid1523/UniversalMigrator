@@ -254,6 +254,8 @@ static partial class CSharpJavaTranslator
         sb.Append("  \"status\": ").Append(Json(status)).Append(",\n");
         sb.Append("  \"entry_class\": ").Append(entryClass == null ? "null" : Json(entryClass)).Append(",\n");
         sb.Append("  \"baseline_emitted\": ").Append(baselineEmitted ? "true" : "false").Append(",\n");
+        if (_refused > 0)   // the refused reason is the lowering's; what it therefore left behind is no news
+            _errors.RemoveAll(e => _errors.IndexOf(e) >= _refused && System.Text.RegularExpressions.Regex.IsMatch(e, "unsupported (statement Yield|expression (Await|Query|Anonymous)|async (method|function) |lambda that is async)"));
         sb.Append("  \"errors\": ").Append(JsonList(_errors)).Append(",\n");
         sb.Append("  \"traps\": {");
         var first = true;
@@ -360,6 +362,7 @@ static partial class CSharpJavaTranslator
             var written = comp;
             comp = MergePartials(comp);
             if (_errors.Count == 0) comp = Lower(comp);
+            _refused = _errors.Count;
             trees = comp.SyntaxTrees.ToArray();
             _comp = comp;
 
@@ -627,7 +630,7 @@ static partial class CSharpJavaTranslator
     static string SafeId(string name)
     {
         if (name.StartsWith("@")) name = name.Substring(1);
-        return JavaKeywords.Contains(name) ? name + "_" : name;
+        return JavaKeywords.Contains(name) || name == "_" ? name + "_" : name;
     }
 
     // Java has no named arguments. In the declared order they are plain ones; in another order the values would be swapped.
@@ -700,6 +703,7 @@ static partial class CSharpJavaTranslator
                 return JavaType(nt.TypeArguments[0], boxed: true);
             }
             if (IsLowered(nt)) return "CsRuntime.Cs" + nt.Name + "<" + JavaType(nt.TypeArguments[0], true) + ">";
+            if (TaskType(nt) is string task) return task;
             if (nt.IsTupleType) return TupleType(nt) + "<" + string.Join(", ", nt.TupleElements.Select(x => JavaType(x.Type, true))) + ">";
             var full = nt.ConstructedFrom.ToDisplayString();
             switch (nt.SpecialType)
@@ -723,7 +727,7 @@ static partial class CSharpJavaTranslator
             }
             if (full == "System.Collections.Generic.List<T>" || full == "System.Collections.Generic.IList<T>" ||
                 full == "System.Collections.Generic.IEnumerable<T>" || full == "System.Collections.Generic.ICollection<T>" ||
-                full == "System.Collections.Generic.IReadOnlyList<T>" || full == "System.Collections.Generic.IReadOnlyCollection<T>")
+                full == "System.Collections.ObjectModel.ReadOnlyCollection<T>" || full == "System.Collections.Generic.IReadOnlyList<T>" || full == "System.Collections.Generic.IReadOnlyCollection<T>")
                 return "List<" + JavaType(nt.TypeArguments[0], boxed: true) + ">";
             if (full == "System.Collections.Generic.Dictionary<TKey, TValue>" || full == "System.Collections.Generic.IDictionary<TKey, TValue>" || full == "System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>")
                 return "Map<" + JavaType(nt.TypeArguments[0], boxed: true) + ", " + JavaType(nt.TypeArguments[1], boxed: true) + ">";
@@ -739,6 +743,7 @@ static partial class CSharpJavaTranslator
             if (full == "System.Text.RegularExpressions.Group") return "CsRuntime.CsGroup";
             if (full == "System.DateTime") return "CsRuntime.CsDateTime";
             if (full == "System.TimeSpan") return "CsRuntime.CsTimeSpan";
+            if (full == "System.Diagnostics.Stopwatch") return "CsRuntime.CsStopwatch";
             if (full == "System.Guid") return "CsRuntime.CsGuid";
             if (full == "System.Numerics.BigInteger") return "java.math.BigInteger";
             if (full == "System.Linq.IGrouping<TKey, TElement>")
@@ -811,6 +816,7 @@ static partial class CSharpJavaTranslator
             case SpecialType.System_Double: return "0.0";
             case SpecialType.System_Decimal: return "java.math.BigDecimal.ZERO";
             default:
+                if (t.ToDisplayString() == "System.Threading.CancellationToken") return "CsRuntime.CsCancellationToken.NONE";
                 if (t.TypeKind == TypeKind.Struct && t is INamedTypeSymbol ns && _structs.Contains(ns))
                     return "new " + JavaType(ns) + "()";
                 if (t.TypeKind == TypeKind.Enum && _userTypes.Contains(t))
@@ -1097,6 +1103,7 @@ static partial class CSharpJavaTranslator
         for (var i = 0; i < stmts.Count; i++)
         {
             sb.Append(EmitStmt(stmts[i], ind));
+            if ((stmts[i] is ThrowStatementSyntax || stmts[i] is ReturnStatementSyntax || stmts[i] is BreakStatementSyntax || stmts[i] is ContinueStatementSyntax) && !stmts.Skip(i + 1).Any(s => s is LabeledStatementSyntax || s is LocalFunctionStatementSyntax || s is LocalDeclarationStatementSyntax)) break;   // Java refuses code that is never reached
             if (!(stmts[i] is LocalDeclarationStatementSyntax ld) || ld.UsingKeyword.IsKind(SyntaxKind.None)) continue;
             var rest = EmitBlockBody(stmts.Skip(i + 1).ToList(), ind + "    ");   // ``using var x``: to the end of the block
             foreach (var v in ld.Declaration.Variables.Reverse()) rest = Disposed(SafeId(v.Identifier.Text), rest, ind);
@@ -1551,7 +1558,7 @@ static partial class CSharpJavaTranslator
         if (e is SimpleLambdaExpressionSyntax sl)
             return "(" + SafeId(sl.Parameter.Identifier.Text) + " -> " + EmitLambdaBody(sl, sl.Body) + ")";
         if (e is ParenthesizedLambdaExpressionSyntax pl)
-            return "((" + string.Join(", ", pl.ParameterList.Parameters.Select(p => SafeId(p.Identifier.Text))) + ") -> " + EmitLambdaBody(pl, pl.Body) + ")";
+            return "((" + string.Join(", ", pl.ParameterList.Parameters.Select((p, i) => SafeId(p.Identifier.Text) + (p.Identifier.Text == "_" && pl.ParameterList.Parameters.Count > 1 ? "" + i : ""))) + ") -> " + EmitLambdaBody(pl, pl.Body) + ")";
         if (e is SwitchExpressionSyntax sx) return EmitSwitchExpr(sx);
         if (e is ConditionalAccessExpressionSyntax ca)
         {
@@ -1887,12 +1894,16 @@ static partial class CSharpJavaTranslator
             if ((isDict || isList) && !asg.IsKind(SyntaxKind.SimpleAssignmentExpression))
                 return EmitCompoundElementAssign(asg, ea, ty.TypeArguments[isDict ? 1 : 0], isDict);
             if (isDict)
-                return EmitExpr(ea.Expression) + ".put(" + EmitExprForType(ea.ArgumentList.Arguments[0].Expression, ty.TypeArguments[0]) + ", " + EmitExprForType(asg.Right, ty.TypeArguments[1]) + ")";
+                return Stored(asg, "put", EmitExpr(ea.Expression), EmitExprForType(ea.ArgumentList.Arguments[0].Expression, ty.TypeArguments[0]), EmitExprForType(asg.Right, ty.TypeArguments[1]));
             if (isList)
-                return EmitExpr(ea.Expression) + ".set(" + EmitExpr(ea.ArgumentList.Arguments[0].Expression) + ", " + EmitExprForType(asg.Right, ty.TypeArguments[0]) + ")";
+                return Stored(asg, "set", EmitExpr(ea.Expression), EmitExpr(ea.ArgumentList.Arguments[0].Expression), EmitExprForType(asg.Right, ty.TypeArguments[0]));
         }
         return EmitExpr(asg.Left) + " " + asg.OperatorToken.Text + " " + rhs;
     }
+
+    /// <summary>``xs[i] = v``. Where its value is used, that is v; Java's put and set return what was there before.</summary>
+    static string Stored(AssignmentExpressionSyntax whole, string how, string into, string at, string value)
+        => whole.Parent is ExpressionStatementSyntax || whole.Parent is ForStatementSyntax ? into + "." + how + "(" + at + ", " + value + ")" : "CsRuntime." + how + "(" + into + ", " + at + ", " + value + ")";
 
     // ``xs[i] op= v`` on a List or Dictionary reads, computes and stores. The receiver and index
     // are written twice, so only forms without side effects are accepted; others are rejected.
@@ -1924,7 +1935,7 @@ static partial class CSharpJavaTranslator
             else if (integral && op == "%") value = "CsRuntime.irem(" + old + ", " + rhs + ")";
             else value = "(" + old + " " + op + " (" + rhs + "))";
         }
-        return recv + (isDict ? ".put(" : ".set(") + key + ", " + value + ")";
+        return Stored(asg, isDict ? "put" : "set", recv, key, value);
     }
 
     static bool IsRepeatable(ExpressionSyntax e)
@@ -1963,6 +1974,8 @@ static partial class CSharpJavaTranslator
             if (!_userTypes.Contains(group.ContainingType)) _errors.Add(ma.GetLocation() + ": unsupported method group " + ma);
             return (group.IsStatic ? SafeId(group.ContainingType.Name) : obj) + "::" + MethodName(group);
         }
+        if (nm == "Count" && ownerName.StartsWith("System.Collections.ObjectModel.ReadOnlyCollection<")) return obj + ".size()";
+        if (sym is IPropertySymbol && TaskOwner(sym) != null) return (sym.IsStatic ? "CsRuntime.Cs" + (IsTask(owner) ? "Task" : owner.Name) : obj) + ".get_" + nm + "()";
         if (nm == "Current" && sym is IPropertySymbol && owner != null && !_userTypes.Contains(owner.OriginalDefinition) && _model.GetTypeInfo(ma.Expression).Type is ITypeSymbol walker && IsEnumerator(walker))
         {
             var element = ((IPropertySymbol)sym).Type;
@@ -1972,6 +1985,7 @@ static partial class CSharpJavaTranslator
         {
             if (nm == "Message") return obj + (ownerName == "System.Exception" && _model.GetTypeInfo(ma.Expression).Type is INamedTypeSymbol thrown && !_userTypes.Contains(thrown) && !_userTypes.Any(t => IsException(t)) ? ".getMessage()" : ".get_Message()");
             if (nm == "InnerException") return obj + ".get_InnerException()";
+            if (nm == "InnerExceptions" && ownerName == "System.AggregateException") return obj + ".get_InnerExceptions()";
         }
         if (nm == "Name" && ma.Expression is InvocationExpressionSyntax asked && asked.Expression is MemberAccessExpressionSyntax of && of.Name.Identifier.Text == "GetType" && _model.GetTypeInfo(of.Expression).Type is INamedTypeSymbol known
             && (IsException(known) || _userTypes.Contains(known) && !known.IsGenericType)) return "CsRuntime.typeName(" + EmitExpr(of.Expression) + ")";
@@ -2059,7 +2073,7 @@ static partial class CSharpJavaTranslator
             return EmitExpr(gma.Expression) + ".groupAt(" + idx + ")";
         if (ty != null && ty.ToDisplayString().StartsWith("System.Linq.ILookup<")) return obj + ".at(" + idx + ")";
         if (IsMaybeValue((ty as IArrayTypeSymbol)?.ElementType) && !IsPlace(ea)) return "CsRuntime.item(" + obj + ", " + idx + ")";
-        if (ty != null && (ty.ToDisplayString().StartsWith("System.Collections.Generic.IReadOnlyList<") || ty.ToDisplayString().StartsWith("System.Collections.Generic.IList<"))) return obj + ".get(" + idx + ")";
+        if (ty != null && (ty.ToDisplayString().StartsWith("System.Collections.Generic.IReadOnlyList<") || ty.ToDisplayString().StartsWith("System.Collections.Generic.IList<") || ty.ToDisplayString().StartsWith("System.Collections.ObjectModel.ReadOnlyCollection<"))) return obj + ".get(" + idx + ")";
         return (ty as IArrayTypeSymbol)?.ElementType.SpecialType == SpecialType.System_Byte ? "(" + obj + "[" + idx + "] & 0xFF)" : obj + "[" + idx + "]";
     }
 
@@ -2075,6 +2089,11 @@ static partial class CSharpJavaTranslator
     static string EmitInvocation(InvocationExpressionSyntax inv)
     {
         var sym = _model.GetSymbolInfo(inv).Symbol as IMethodSymbol;
+        // these write their arguments themselves: twice each would double with every lambda in a lambda
+        if (sym != null && sym.IsStatic && IsLowered(sym) && sym.ContainingType.Name == "Tasks") return EmitLoweredTask(sym, inv.ArgumentList.Arguments.Select((a, i) => a.Expression is LambdaExpressionSyntax || !(sym.Parameters[i].Type is INamedTypeSymbol to && IsSequence(to)) ? EmitExprForType(a.Expression, sym.Parameters[i].Type) : Sequence(a.Expression)).ToList());
+        if (sym != null && EmitTaskCall(inv, sym) is string task) return task;
+        if (sym?.ContainingType?.ToDisplayString() == "System.Threading.Interlocked" && EmitInterlocked(inv, sym) is string alone) return alone;
+        if (sym != null && sym.IsStatic && IsLowered(sym)) return "CsRuntime.<" + JavaType(sym.TypeArguments[0], true) + ">" + (sym.Name == "Of" ? "iterate" : sym.Name == "One" ? "iterateOnce" : "walk") + "(" + (sym.Name == "Over" ? Sequence(inv.ArgumentList.Arguments[0].Expression) : EmitExpr(inv.ArgumentList.Arguments[0].Expression)) + ")";
         var args = Arguments(inv.ArgumentList, sym, inv);
 
         if (sym == null && _model.GetConstantValue(inv).Value is string constant) return Json(constant);   // nameof
@@ -2119,7 +2138,7 @@ static partial class CSharpJavaTranslator
                 return on + "." + run + "(" + string.Join(", ", args) + ")";
             }
         }
-        if (sym.IsStatic && IsLowered(sym)) return "CsRuntime.<" + JavaType(sym.TypeArguments[0], true) + ">" + (mn == "Of" ? "iterate" : mn == "One" ? "iterateOnce" : "walk") + "(" + (mn == "Over" ? Sequence(inv.ArgumentList.Arguments[0].Expression) : string.Join(", ", args)) + ")";
+        if (owner == "System.Threading.Thread" && mn == "Sleep" && sym.Parameters[0].Type.SpecialType == SpecialType.System_Int32) return "CsRuntime.sleep(" + args[0] + ")";
         if (mn == "GetEnumerator" && args.Count == 0 && IsEnumerator(sym.ReturnType) && !_userTypes.Contains(sym.ContainingType) && inv.Expression is MemberAccessExpressionSyntax start)
             return "CsRuntime.enumerator(" + Sequence(start.Expression) + ")";
         if ((mn == "MoveNext" || mn == "Dispose") && args.Count == 0 && inv.Expression is MemberAccessExpressionSyntax moved && _model.GetTypeInfo(moved.Expression).Type is ITypeSymbol walker && IsEnumerator(walker))
@@ -2488,6 +2507,7 @@ static partial class CSharpJavaTranslator
     static string EmitObjectCreation(ObjectCreationExpressionSyntax oc)
     {
         var ty = (_model.GetTypeInfo(oc).Type ?? _model.GetSymbolInfo(oc.Type).Symbol as ITypeSymbol) as INamedTypeSymbol;
+        if (NewTaskSource(ty, oc) is string source) return source;
         var args = oc.ArgumentList != null ? string.Join(", ", CollectionArguments(oc.ArgumentList, _model.GetSymbolInfo(oc).Symbol as IMethodSymbol, oc)) : "";
         if (_model.GetTypeInfo(oc).Type?.SpecialType == SpecialType.System_String && oc.ArgumentList?.Arguments.Count == 2)
             return "String.valueOf(" + EmitExpr(oc.ArgumentList.Arguments[0].Expression) + ").repeat(" + EmitExpr(oc.ArgumentList.Arguments[1].Expression) + ")";
@@ -2573,6 +2593,7 @@ static partial class CSharpJavaTranslator
     static string EmitImplicitObjectCreation(ImplicitObjectCreationExpressionSyntax ioc)
     {
         var ty = _model.GetTypeInfo(ioc).Type as INamedTypeSymbol;
+        if (NewTaskSource(ty, ioc) is string source) return source;
         var args = ioc.ArgumentList != null ? string.Join(", ", CollectionArguments(ioc.ArgumentList, _model.GetSymbolInfo(ioc).Symbol as IMethodSymbol, ioc)) : "";
         var full = ty?.ConstructedFrom.ToDisplayString() ?? "";
         var ctor = CollectionCtor(ty, full, args);
@@ -2640,6 +2661,7 @@ static partial class CSharpJavaTranslator
     {
         "System.SystemException", "System.ApplicationException", "System.InvalidOperationException", "System.ArgumentException", "System.ArgumentNullException",
         "System.ArgumentOutOfRangeException", "System.Collections.Generic.KeyNotFoundException", "System.ArithmeticException", "System.OverflowException",
+        "System.AggregateException", "System.OperationCanceledException", "System.Threading.Tasks.TaskCanceledException", "System.TimeoutException",
         "System.DivideByZeroException", "System.FormatException", "System.NotSupportedException", "System.NotImplementedException",
         "System.IndexOutOfRangeException", "System.NullReferenceException", "System.InvalidCastException",
     };
@@ -3554,6 +3576,7 @@ static partial class CSharpJavaTranslator
     /// <summary>An expression as something to enumerate.</summary>
     static string Sequence(ExpressionSyntax e)
     {
+        while (e is ParenthesizedExpressionSyntax inner) e = inner.Expression;
         var before = _rawSequence;
         _rawSequence = e;
         try { return AsSequence(e, EmitExpr(e)); }
@@ -3575,8 +3598,8 @@ static partial class CSharpJavaTranslator
     static string ToArray(string code, ITypeSymbol element)
     {
         var type = JavaType(element);
-        if (Kind(element) == SpecialType.System_Byte || type == "boolean" || type == "float" || type == "short" || type == "byte") { _errors.Add("unsupported ToArray of " + element); return "null"; }
-        if (type == "int" || type == "long" || type == "double" || type == "char") return "CsRuntime.CsLinq.to" + char.ToUpperInvariant(type[0]) + type.Substring(1) + "Array(" + code + ")";
+        if (Kind(element) == SpecialType.System_Byte || type == "short" || type == "byte") { _errors.Add("unsupported ToArray of " + element); return "null"; }
+        if (type == "int" || type == "long" || type == "double" || type == "char" || type == "boolean" || type == "float") return "CsRuntime.CsLinq.to" + char.ToUpperInvariant(type[0]) + type.Substring(1) + "Array(" + code + ")";
         var open = type.IndexOf('<');
         return open < 0 ? "CsRuntime.CsLinq.toArray(" + code + ", " + type + "[]::new)" : "CsRuntime.CsLinq.toArray(" + code + ", n -> (" + type + "[]) new " + type.Substring(0, open) + "[n])";
     }

@@ -25,7 +25,9 @@ Phases 7–12 completed on branch `feat/v1.0-complete` across all eight frozen l
   - `ts-python`: `delete`, comma and assignment expressions, tagged templates, `arguments`, constructor functions and prototypes, object-literal methods, `import()`, top-level `await`.
 - Still weak:
   - Whole repositories rarely migrate. Most stop at a library that is not there or has no counterpart: `os`, `asyncio` and `logging` in Python, Maven and NuGet packages, headers of the operating system.
-  - `csharp-java` refuses `async`, `yield`, LINQ query syntax and collection expressions; `ts-python` refuses JSX, async generators and class expressions; `rust-*` refuses `dyn Trait` and `async`.
+  - `csharp-java` now translates LINQ query syntax with joins and anonymous types, `yield`, classes that implement `IEnumerable<T>`, and `async`/`await` with `Task`, `ValueTask`, cancellation, `TaskCompletionSource` and `SemaphoreSlim`. It refuses `yield` inside `try`, `using` or `lock`, `async void`, `IAsyncEnumerable`, async methods of structs and collection expressions; `ContinueWith` and `Task.Status` trap.
+  - Wrong answers fixed in `csharp-java`: collections compared by content where .NET compares by identity, and `x = map[k] = v` gave the previous value.
+  - `ts-python` refuses JSX, async generators and class expressions; `rust-*` refuses `dyn Trait` and `async`.
   - `ts-python` runs independent promises in another order than Node does.
   - Most JavaScript and TypeScript results contain traps: calls that stop the program with a message when they are reached.
 

@@ -18,6 +18,8 @@ static partial class CSharpJavaTranslator
         comp = Rewrite(comp, "query", (model, root) => root.DescendantNodes().Any(n => n is QueryExpressionSyntax) ? new QueryRewriter(model).Visit(root) : root);
         if (_errors.Count > 0) return comp;
         comp = LowerAnonymous(comp);
+        if (_errors.Count > 0) return comp;
+        comp = LowerAsync(comp);
         return _errors.Count > 0 ? comp : LowerIterators(comp);
     }
 

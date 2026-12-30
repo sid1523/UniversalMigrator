@@ -18,6 +18,33 @@ static partial class CSharpJavaTranslator
         public static System.Collections.Generic.IEnumerator<T> One<T>(System.Func<System.Func<Steps<T>, bool>> start) => null;
         public static Walk<T> Over<T>(System.Collections.Generic.IEnumerable<T> all) => null;
     }
+    static class Tasks {
+        public static System.Threading.Tasks.Task Async(System.Action body) => null;
+        public static System.Threading.Tasks.Task<T> AsyncOf<T>(System.Func<T> body) => null;
+        public static System.Threading.Tasks.Task Now(System.Action body) => null;
+        public static System.Threading.Tasks.Task<T> NowOf<T>(System.Func<T> body) => null;
+        public static System.Threading.Tasks.ValueTask AsyncValue(System.Action body) => default;
+        public static System.Threading.Tasks.ValueTask<T> AsyncValueOf<T>(System.Func<T> body) => default;
+        public static System.Threading.Tasks.ValueTask NowValue(System.Action body) => default;
+        public static System.Threading.Tasks.ValueTask<T> NowValueOf<T>(System.Func<T> body) => default;
+        public static void Await(System.Threading.Tasks.Task task) { }
+        public static void Await(System.Threading.Tasks.ValueTask task) { }
+        public static T AwaitOf<T>(System.Threading.Tasks.Task<T> task) => default;
+        public static T AwaitOf<T>(System.Threading.Tasks.ValueTask<T> task) => default;
+        public static void Blocked(System.Threading.Tasks.Task task) { }
+        public static void Blocked(System.Threading.Tasks.ValueTask task) { }
+        public static T BlockedOf<T>(System.Threading.Tasks.Task<T> task) => default;
+        public static T BlockedOf<T>(System.Threading.Tasks.ValueTask<T> task) => default;
+        public static void Yielded() { }
+        public static void Main(System.Func<System.Threading.Tasks.Task> body) { }
+        public static T MainOf<T>(System.Func<System.Threading.Tasks.Task<T>> body) => default;
+        public static System.Threading.Tasks.Task WhenAll(System.Collections.Generic.IEnumerable<System.Threading.Tasks.Task> tasks) => null;
+        public static System.Threading.Tasks.Task<T[]> WhenAllOf<T>(System.Collections.Generic.IEnumerable<System.Threading.Tasks.Task<T>> tasks) => null;
+        public static System.Threading.Tasks.Task<System.Threading.Tasks.Task> WhenAny(System.Collections.Generic.IEnumerable<System.Threading.Tasks.Task> tasks) => null;
+        public static System.Threading.Tasks.Task<System.Threading.Tasks.Task<T>> WhenAnyOf<T>(System.Collections.Generic.IEnumerable<System.Threading.Tasks.Task<T>> tasks) => null;
+        public static void WaitAll(System.Collections.Generic.IEnumerable<System.Threading.Tasks.Task> tasks) { }
+        public static int WaitAny(System.Collections.Generic.IEnumerable<System.Threading.Tasks.Task> tasks) => 0;
+    }
     sealed class Steps<T> { public int State; public bool Yield(T value) => true; public bool End() => false; }
     sealed class Walk<T> { public bool Next() => false; public T Value() => default; }
 }";
@@ -25,7 +52,7 @@ static partial class CSharpJavaTranslator
 
     static CSharpCompilation LowerIterators(CSharpCompilation comp)
     {
-        var known = false;
+        var known = comp.SyntaxTrees.Any(t => t.FilePath == LoweredSpace + ".g.cs");
         while (true)
         {
             var found = false;

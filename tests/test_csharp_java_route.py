@@ -55,6 +55,10 @@ class CSharpJavaRouteTests(unittest.TestCase):
             "TryStatement around a yield return": "class P { static System.Collections.Generic.IEnumerable<int> F() { try { yield return 1; } finally { System.Console.Write(1); } } static void Main() { } }",
             "UsingStatement around a yield return": "class P { static System.Collections.Generic.IEnumerable<int> F(System.IDisposable d) { using (d) yield return 1; } static void Main() { } }",
             "lambda that uses k, which each round of a loop has anew and changes": "class P { static System.Collections.Generic.IEnumerable<int> F() { for (int i = 0; i < 3; i++) { var k = i; System.Func<int> f = () => k++; f(); yield return k; } } static void Main() { } }",
+            "async void F": "using System.Threading.Tasks; class P { static async void F() { await Task.Yield(); } static void Main() { } }",
+            "await foreach": "using System.Threading.Tasks; class P { static async Task F(System.Collections.Generic.IAsyncEnumerable<int> a) { await foreach (var x in a) { } } static void Main() { } }",
+            "async method that returns System.Collections.Generic.IAsyncEnumerable": "using System.Threading.Tasks; class P { static async System.Collections.Generic.IAsyncEnumerable<int> F() { yield return 1; await Task.Yield(); } static void Main() { } }",
+            "async method of the struct S": "using System.Threading.Tasks; class P { struct S { public int V; public async Task<int> G() { await Task.Yield(); return V; } } static void Main() { } }",
             "comparison of anonymous objects by identity": "class P { static void Main() { var a = new { X = 1 }; var b = a; System.Console.WriteLine(a == b); } }",
             "combination of delegates": "class P { static void Main() { System.Action a = () => { }; a -= () => { }; a(); } }",
         }
@@ -64,6 +68,17 @@ class CSharpJavaRouteTests(unittest.TestCase):
                 source.write_text(code, encoding="utf-8")
                 with self.assertRaisesRegex(RouteError, message):
                     migrate([source], Path(tmp) / "out")
+
+    def test_async_start_that_needs_a_lock_of_its_caller_stops_loudly(self):
+        """.NET runs the start on the caller's thread, which holds the lock; here it has its own and would wait for ever."""
+        code = ("using System.Threading.Tasks; class P { static readonly object L = new object();"
+                " static async Task G() { lock (L) System.Console.Write(1); await Task.Yield(); }"
+                " static void Main() { lock (L) { G().Wait(); } } }")
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / "P.cs"
+            source.write_text(code, encoding="utf-8")
+            with self.assertRaisesRegex(RouteError, "takes a lock its caller holds"):
+                migrate([source], Path(tmp) / "out", compare_runs=[{}], trusted=True)
 
     def test_programs_of_modern_csharp_match(self):
         """Each program is run as C# and as Java; their output, exit and uncaught exception must agree."""

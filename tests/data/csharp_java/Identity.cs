@@ -28,6 +28,8 @@ static class Identity
         Console.WriteLine(new Dictionary<int, int>().Equals(new Dictionary<int, int>()));
         Console.WriteLine(new Ring().Equals(new Ring()) + " " + One().Equals(One()) + " " + a.Where(x => x > 0).Equals(a.Where(x => x > 0)));
         Console.WriteLine(new[] { a.ToList(), a.ToList() }.Distinct().Count());
+        var map = new Dictionary<int, string> { [1] = "old" }; var row = new List<int> { 1, 2 };
+        Console.WriteLine((map[1] = "new") + map[1] + (row[0] = 9) + row[0] + (row[1] += 5));
         Console.WriteLine(new[] { a, a, b }.GroupBy(x => x).Count());
     }
 }
