@@ -887,6 +887,15 @@ public final class CsRuntime {
             }
             throw new CsArgumentException("Requested value '" + name + "' was not found.");
         }
+        /** Ordered by their numbers taken as unsigned, as in .NET. */
+        public static <E extends Enum<E>> E[] values(Class<E> e) {
+            E[] all = e.getEnumConstants().clone();
+            try {
+                var number = e.getMethod("enumValue");
+                Arrays.sort(all, (a, b) -> { try { return Long.compareUnsigned(((Number) number.invoke(a)).longValue(), ((Number) number.invoke(b)).longValue()); } catch (ReflectiveOperationException x) { throw new IllegalStateException(x); } });
+            } catch (NoSuchMethodException plain) { }   // declared in order
+            return all;
+        }
         public static String[] getNames(Class<?> e) {
             Object[] cs = e.getEnumConstants();
             String[] names = new String[cs.length];
@@ -1173,6 +1182,11 @@ public final class CsRuntime {
         public boolean get_IsCanceled() { return state() == CANCELED; }
         public CsAggregateException get_Exception() { return state() == FAULTED ? new CsAggregateException(errors) : null; }
         public CsTask AsTask() { return this; }
+        /** ``then`` runs on another thread when this one ends, however it ends. */
+        public static CsTask Continue(CsTask task, Consumer<CsTask> then) { CsTask t = new CsTask(); task.then(() -> later(t, CsCancellationToken.NONE, () -> { then.accept(task); t.finish(DONE, null, List.of()); })); return t; }
+        public static <R> CsTaskOf<R> ContinueOf(CsTask task, Function<CsTask, R> then) { CsTaskOf<R> t = new CsTaskOf<>(); task.then(() -> later(t, CsCancellationToken.NONE, () -> t.finish(DONE, then.apply(task), List.of()))); return t; }
+        public static <T> CsTask Continue(CsTaskOf<T> task, Consumer<CsTaskOf<T>> then) { return Continue((CsTask) task, x -> then.accept(task)); }
+        public static <T, R> CsTaskOf<R> ContinueOf(CsTaskOf<T> task, Function<CsTaskOf<T>, R> then) { return ContinueOf((CsTask) task, x -> then.apply(task)); }
 
         // what an async method turns into
         private static <C extends CsTask> C run(C task, Supplier<?> body) {
@@ -2187,6 +2201,10 @@ public final class CsRuntime {
         return map.get(key);
     }
 
+    public static <K, V> V step(Map<K, V> map, K key, UnaryOperator<V> next) { V now = next.apply(dictGet(map, key)); map.put(key, now); return now; }
+    public static <K, V> V stepAfter(Map<K, V> map, K key, UnaryOperator<V> next) { V was = dictGet(map, key); map.put(key, next.apply(was)); return was; }
+    public static <T> T step(List<T> list, int at, UnaryOperator<T> next) { T now = next.apply(list.get(at)); list.set(at, now); return now; }
+    public static <T> T stepAfter(List<T> list, int at, UnaryOperator<T> next) { T was = list.get(at); list.set(at, next.apply(was)); return was; }
     /** ``xs[at] = value`` where the value is used. */
     public static <K, V> V put(Map<K, V> into, K at, V value) { into.put(at, value); return value; }
     public static <T> T set(List<T> into, int at, T value) { into.set(at, value); return value; }

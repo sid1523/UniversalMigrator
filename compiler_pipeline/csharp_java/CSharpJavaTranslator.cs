@@ -1388,6 +1388,20 @@ static partial class CSharpJavaTranslator
         return "(" + JavaType(_model.GetTypeInfo(cast.Type).Type) + ")(" + code + ")";
     }
 
+    /// <summary>``map[k]++`` and ``list[i]--``, whose element Java can only fetch and store.</summary>
+    static string EmitElementStep(ExpressionSyntax whole, ExpressionSyntax target, string op, bool postfix)
+    {
+        if (!(target is ElementAccessExpressionSyntax at) || at.ArgumentList.Arguments.Count != 1 || !(_model.GetTypeInfo(at.Expression).Type is INamedTypeSymbol type) || _userTypes.Contains(type.OriginalDefinition as INamedTypeSymbol)) return null;
+        var full = type.ConstructedFrom.ToDisplayString();
+        var map = full.EndsWith("Dictionary<TKey, TValue>");
+        if (!map && full != "System.Collections.Generic.List<T>" && full != "System.Collections.Generic.IList<T>") return null;
+        var element = type.TypeArguments[map ? 1 : 0];
+        var kind = Kind(element);
+        if (IsChecked(whole) || kind != SpecialType.System_Int32 && kind != SpecialType.System_Int64 && kind != SpecialType.System_Double) return Refuse(whole, "update " + whole);
+        var key = EmitExprForType(at.ArgumentList.Arguments[0].Expression, map ? type.TypeArguments[0] : _model.Compilation.GetSpecialType(SpecialType.System_Int32));
+        return "CsRuntime." + (postfix && !(whole.Parent is ExpressionStatementSyntax || whole.Parent is ForStatementSyntax) ? "stepAfter" : "step") + "(" + EmitExpr(at.Expression) + ", " + key + ", x -> x " + op + " 1)";
+    }
+
     // ``target op= value`` and ``target++`` where Java's own operator computes something else. Null where Java's is right.
     static string EmitUpdate(ExpressionSyntax whole, ExpressionSyntax target, string op, string value, SpecialType valueType, bool postfix)
     {
@@ -1535,6 +1549,7 @@ static partial class CSharpJavaTranslator
                 _errors.Add(post.GetLocation() + ": unsupported update " + post);
                 return "null";
             }
+            if (EmitElementStep(post, post.Operand, post.OperatorToken.Text.Substring(1), true) is string step) return step;
             var update = EmitUpdate(post, post.Operand, post.OperatorToken.Text.Substring(1), "1", SpecialType.System_Int32, true);
             return update ?? EmitExpr(post.Operand) + post.OperatorToken.Text;
         }
@@ -2219,6 +2234,9 @@ static partial class CSharpJavaTranslator
                 case "Join" when sym.Parameters.Length == 2 && args.Count == 2 && Kind((_model.GetTypeInfo(inv.ArgumentList.Arguments[1].Expression).Type as IArrayTypeSymbol)?.ElementType) == SpecialType.System_UInt64:
                     _errors.Add(inv.GetLocation() + ": unsupported string.Join of ulong values");
                     return "null";
+                case "Join" when args.Count != 2 || sym.Parameters.Length == 2 && sym.Parameters[1].IsParams && !(_model.GetTypeInfo(inv.ArgumentList.Arguments[1].Expression).Type is IArrayTypeSymbol):
+                    if (sym.Parameters.Length != 2 || !sym.Parameters[1].IsParams) break;
+                    return "CsRuntime.strJoin(" + args[0] + ", new Object[] { " + string.Join(", ", args.Skip(1)) + " })";
                 case "Join": return "CsRuntime.strJoin(" + string.Join(", ", args) + ")";
                 case "Format": return "CsRuntime.format(" + string.Join(", ", args) + ")";
                 case "IsNullOrEmpty": return "CsRuntime.strIsNullOrEmpty(" + args[0] + ")";
@@ -2231,6 +2249,7 @@ static partial class CSharpJavaTranslator
         {
             if (mn == "Parse") return "CsRuntime.CsEnum.parse(" + string.Join(", ", args) + ")";
             if (mn == "IsDefined") return "CsRuntime.CsEnum.isDefined(" + string.Join(", ", args) + ")";
+            if (mn == "GetValues" && args.Count == 0 && sym.TypeArguments.Length == 1 && _userTypes.Contains(sym.TypeArguments[0])) return "CsRuntime.CsEnum.values(" + JavaType(sym.TypeArguments[0]) + ".class)";
             if (mn == "GetNames") return "CsRuntime.CsEnum.getNames(" + args[0] + ")";
         }
         if (owner == "System.Text.StringBuilder")

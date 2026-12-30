@@ -28,6 +28,7 @@ Phases 7–12 completed on branch `feat/v1.0-complete` across all eight frozen l
   - `csharp-java` now translates LINQ query syntax with joins and anonymous types, `yield`, classes that implement `IEnumerable<T>`, and `async`/`await` with `Task`, `ValueTask`, cancellation, `TaskCompletionSource` and `SemaphoreSlim`. It refuses `yield` inside `try`, `using` or `lock`, `async void`, `IAsyncEnumerable`, async methods of structs and collection expressions; `ContinueWith` and `Task.Status` trap.
   - Wrong answers fixed in `csharp-java`: collections compared by content where .NET compares by identity, and `x = map[k] = v` gave the previous value.
   - From the blind test: `csharp-java` writes every custom number format but exponents, and has `StartsWith(char)`, `EndsWith(char)` and `GetValueOrDefault` for dictionaries; `!text.Contains(c)` compiles. `ts-python` rounds `toFixed`, `toPrecision` and `toExponential` as JavaScript does (it gave `93.2` for `93.25.toFixed(1)`) and has `encodeURIComponent`, `encodeURI` and their inverses.
+  - `csharp-java`: anonymous types beside `yield` or `async` in one file (they were refused), `string.Join` of loose arguments, `Enum.GetValues<T>()`, `map[k]++` and `list[i]--`, `ContinueWith`.
   - `ts-python` refuses JSX, async generators and class expressions; `rust-*` refuses `dyn Trait` and `async`.
   - `ts-python` runs independent promises in another order than Node does.
   - Most JavaScript and TypeScript results contain traps: calls that stop the program with a message when they are reached.

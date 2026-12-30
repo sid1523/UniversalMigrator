@@ -229,6 +229,13 @@ static partial class CSharpJavaTranslator
 
     static string EmitTaskCall(InvocationExpressionSyntax inv, IMethodSymbol sym)
     {
+        if (sym.Name == "ContinueWith" && IsTask(sym.ContainingType) && sym.Parameters.Length == 1 && inv.Expression is MemberAccessExpressionSyntax before)
+        {
+            var next = (INamedTypeSymbol)sym.Parameters[0].Type;
+            var task = JavaType(next.TypeArguments[0]);
+            var result = next.DelegateInvokeMethod.ReturnsVoid ? null : next.DelegateInvokeMethod.ReturnType;
+            return "CsRuntime.CsTask.Continue" + (result == null ? "" : "Of") + "(" + EmitExpr(before.Expression) + ", (" + (result == null ? "Consumer<" + task + ">" : "Function<" + task + ", " + JavaType(result, true) + ">") + ")" + EmitExprForType(inv.ArgumentList.Arguments[0].Expression, next) + ")";
+        }
         if (TaskOwner(sym) == null) return null;
         var given = inv.ArgumentList.Arguments;
         if (given.Any(a => a.NameColon != null) || given.Count != sym.Parameters.Length || sym.Parameters.Any(p => p.IsParams)) return null;

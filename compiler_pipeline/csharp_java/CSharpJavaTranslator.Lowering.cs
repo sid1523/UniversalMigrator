@@ -30,7 +30,9 @@ static partial class CSharpJavaTranslator
         {
             var root = tree.GetRoot();
             var made = change(comp.GetSemanticModel(tree), root);
-            if (made != root) next = next.ReplaceSyntaxTree(tree, tree.WithRootAndOptions(made, tree.Options));
+            if (made == root) continue;
+            made = Marking.Without(made, root);   // what an earlier change had to keep, was checked then
+            next = next.ReplaceSyntaxTree(tree, tree.WithRootAndOptions(made, tree.Options));
         }
         if (next == comp || _errors.Count > 0) return comp;
         if (with != null) next = next.AddSyntaxTrees(CSharpSyntaxTree.ParseText(with, (CSharpParseOptions)comp.SyntaxTrees.First().Options, LoweredSpace + ".g.cs", Encoding.UTF8));
@@ -45,6 +47,18 @@ static partial class CSharpJavaTranslator
                 if (node.GetAnnotations(Typed).Last().Data != model.GetTypeInfo(node).Type?.ToDisplayString()) _errors.Add(node.GetLocation() + ": unsupported " + what + " of the type " + node.GetAnnotations(Typed).Last().Data);
         }
         return next;
+    }
+
+    static class Marking
+    {
+        /// <summary>``made`` without the marks that ``before`` already had.</summary>
+        public static SyntaxNode Without(SyntaxNode made, SyntaxNode before)
+        {
+            var old = new HashSet<SyntaxAnnotation>(before.GetAnnotatedNodes(Meaning).Concat(before.GetAnnotatedNodes(Typed)).SelectMany(n => n.GetAnnotations(Meaning).Concat(n.GetAnnotations(Typed))));
+            if (old.Count == 0) return made;
+            var nodes = made.GetAnnotatedNodes(Meaning).Concat(made.GetAnnotatedNodes(Typed)).Where(n => n.GetAnnotations(Meaning).Concat(n.GetAnnotations(Typed)).Any(old.Contains)).Distinct().ToList();
+            return made.ReplaceNodes(nodes, (_, n) => n.WithoutAnnotations(n.GetAnnotations(Meaning).Concat(n.GetAnnotations(Typed)).Where(old.Contains).ToArray()));
+        }
     }
 
     static string Meant(SemanticModel model, SyntaxNode name) => model.GetSymbolInfo(name).Symbol?.ToDisplayString() ?? "";
