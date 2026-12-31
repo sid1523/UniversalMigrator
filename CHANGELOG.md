@@ -11,6 +11,8 @@ Release history from v0.6 on. See [docs/HISTORY.md](docs/HISTORY.md) for the v0.
   The other three (`Math.fma`, `SplittableRandom`, `zlib.compress`) stop with an error.
   - Java: `BigDecimal`, `java.time` (UTC and fixed offsets), digests, `ByteBuffer`, `BitSet`, executors, `CompletableFuture`, locks and more.
   - Python: `decimal`, `fractions`, `statistics`, `random`, `calendar`, `html` and others are CPython's own files, translated like the program; threads, complex numbers and `memoryview` work.
+- Rust to Java, C#, JavaScript, TypeScript and Python: `sort_by_key`, byte strings and byte patterns, `{:x}` of a `u64`, and `+=` on an element with a cast in its index.
+- C and C++ output of the dynamic engine works out numbers without calling its runtime: a numeric test program went from about 5.4 seconds to under 1 (median of three runs).
 - **Fixed:** `Math.Min` and `Math.Max` of `ulong` compared as signed numbers in Java output of `csharp-java`. More of `Array`, `Environment`, `Console` and `BitConverter` is mapped,
   lambda parameters that hide a name are renamed, and `f(x).Field += y` works.
 - Routes of the dynamic engine now report the tier `dynamic`, also when they take over from a typed route.
