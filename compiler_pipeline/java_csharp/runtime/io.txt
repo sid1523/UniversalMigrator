@@ -60,6 +60,10 @@ public static class JRT_Files {
 //@host any
 //@replace java.io.WinNTFileSystem#getBooleanAttributes(java.io.File) uses java.io.File#getPath() umig.Files
     public override int getBooleanAttributes(File f) => JRT_Files.Get(() => { var i = JRT_Files.Info(f.getPath()); if (!i.Exists) return 0; return 1 | (i is System.IO.DirectoryInfo ? 4 : 2) | ((i.Attributes & System.IO.FileAttributes.Hidden) != 0 ? 8 : 0); }, 0);
+//@host unix
+//@replace java.io.WinNTFileSystem#getBooleanAttributes0(java.io.File) uses java.io.File#getPath() umig.Files
+    public int getBooleanAttributes0(File f) => getBooleanAttributes(f) & 7;
+//@host any
 //@host windows
 //@replace java.io.WinNTFileSystem#checkAccess(java.io.File,int) uses java.io.File#getPath() umig.Files
     public override bool checkAccess(File f, int a) => JRT_Files.Get(() => { var i = JRT_Files.Info(f.getPath()); return i.Exists && ((a & 2) == 0 || i is System.IO.DirectoryInfo || (i.Attributes & System.IO.FileAttributes.ReadOnly) == 0); }, false);
@@ -196,14 +200,18 @@ public sealed class JRT_Path : JavaObject, Path {
     readonly string p; public JRT_Path(string a, params string[] more) { p = a; foreach (var m in more) if (m.Length > 0) p = p.Length == 0 ? m : p + "/" + m; p = parse(p); }
     static string parse(string s) {
         int nul = s.IndexOf('\0'); if (nul >= 0) throw new InvalidPathException(s, "Nul character not allowed");
+        for (int i = 0; i < s.Length; i++) if (char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) i++; else if (char.IsSurrogate(s[i])) throw new InvalidPathException(s, "Malformed input or input contains unmappable characters");
+        if (Mac) s = s.Normalize(System.Text.NormalizationForm.FormC);
         var o = new System.Text.StringBuilder(); foreach (char c in s) if (c != '/' || o.Length == 0 || o[o.Length - 1] != '/') o.Append(c);
         if (o.Length > 1 && o[o.Length - 1] == '/') o.Length--; return o.ToString();
     }
+    /// <summary>On macOS Java keeps the bytes of the decomposed name, and shows the composed one.</summary>
+    static readonly bool Mac = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.OSX);
     string[] names { get { if (p.Length == 0) return new[] { "" }; string r = isAbsolute() ? p.Substring(1) : p; return r.Length == 0 ? new string[0] : r.Split('/'); } }
     static T nn<T>(T o) where T : class => o ?? throw new java.lang.NullPointerException();
     static JRT_Path of(string s) => new JRT_Path(s);
     public override string ToString() => p; public override bool Equals(object o) => o is JRT_Path q && p == q.p;
-    public override int GetHashCode() { int h = 0; foreach (byte b in System.Text.Encoding.UTF8.GetBytes(p)) h = unchecked(31 * h + b); return h; }
+    public override int GetHashCode() { int h = 0; foreach (byte b in System.Text.Encoding.UTF8.GetBytes(Mac ? p.Normalize(System.Text.NormalizationForm.FormD) : p)) h = unchecked(31 * h + b); return h; }
     public java.io.File toFile() => new java.io.File(p); public bool isAbsolute() => p.StartsWith("/", System.StringComparison.Ordinal);
     public Path getRoot() => isAbsolute() ? of("/") : null;
     public Path getFileName() { var n = names; return n.Length == 0 ? null : of(n[n.Length - 1]); }
@@ -348,7 +356,11 @@ public class InetAddress : JavaObject {
     static System.Net.IPAddress[] resolve(string n) {
         try { var r = System.Net.Dns.GetHostAddresses(n); System.Net.IPAddress[] four = System.Array.FindAll(r, x => x.GetAddressBytes().Length == 4), six = System.Array.FindAll(r, x => x.GetAddressBytes().Length == 16); var o = new System.Net.IPAddress[four.Length + six.Length]; four.CopyTo(o, 0); six.CopyTo(o, four.Length); if (o.Length > 0) return o; }
         catch (System.Net.Sockets.SocketException e) when (e.SocketErrorCode != System.Net.Sockets.SocketError.HostNotFound && e.SocketErrorCode != System.Net.Sockets.SocketError.NoData) { throw JRT.Trap("the resolver's error " + e.SocketErrorCode); } catch (System.Net.Sockets.SocketException) { }
+//@host windows
         throw new UnknownHostException("No such host is known (" + n + ")");
+//@host unix
+        throw new UnknownHostException(n + (System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.OSX) ? ": nodename nor servname provided, or not known" : ": Name or service not known"));
+//@host any
     }
     public static InetAddress[] getAllByName(string n) { if (string.IsNullOrEmpty(n)) return new[] { getLoopbackAddress() }; var x = literal(n); return x != null ? new[] { of(null, x) } : System.Array.ConvertAll(resolve(n), a => of(n, a)); }
     public static InetAddress getByName(string n) => getAllByName(n)[0];
