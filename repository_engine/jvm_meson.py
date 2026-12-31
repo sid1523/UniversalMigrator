@@ -5,7 +5,8 @@ source or classpath model. Meson target output is configuration-local evidence.
 Neither reader invokes external tools or treats the report as attestation.
 """
 from pathlib import Path
-from .evaluated import begin, commit, ensure_capacity, stable, obj, seq, string, local
+
+from .evaluated import begin, commit, ensure_capacity, local, obj, seq, stable, string
 
 
 def maven_tree(graph, root, manifest, payload):
@@ -19,9 +20,10 @@ def maven_tree(graph, root, manifest, payload):
     def coordinate(n):
         return tuple(string(n[k]) for k in ('groupId','artifactId','type','version'))+(n.get('classifier') or '',)
     root_coord=coordinate(payload)
+    import hashlib
+
     from .builds import xml
     from .inventory import read_regular
-    import hashlib
     data=read_regular(root/graph.nodes[mf]['path'],2*1024*1024)
     if hashlib.sha256(data).hexdigest()!=graph.nodes[mf]['sha256']: raise ValueError('Maven POM changed')
     pom=xml(data)

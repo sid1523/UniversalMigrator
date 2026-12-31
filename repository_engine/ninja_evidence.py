@@ -4,15 +4,16 @@ The tool's `inputs` mode lists explicit, implicit and order-only inputs, not
 validation inputs. No command strings are executed by this collector. It is
 trusted-only because Ninja can read included files outside the repository.
 """
-from pathlib import Path
 import hashlib
 import os
 import re
 import shlex
 import shutil
+from pathlib import Path
+
+from .evaluated import begin, commit, ensure_capacity, seq, stable, string
 from .inventory import read_regular
 from .trusted_tools import run as run_tool
-from .evaluated import begin, commit, ensure_capacity, seq, stable, string
 
 SCHEMA='repository-ninja-inputs-v1'
 _VERSION_RE = re.compile(r'(\d+)\.(\d+)')

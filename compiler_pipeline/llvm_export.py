@@ -1,12 +1,19 @@
 """Export validated scalar SSA to LLVM IR and run LLVM's verifier."""
-from compiler_pipeline.intervals import analyze as analyze_intervals, type_bounds
+import compiler_pipeline.native.semantic_core as core
+from compiler_pipeline.intervals import analyze as analyze_intervals
+from compiler_pipeline.intervals import type_bounds
 from compiler_pipeline.mir import summarize
-from compiler_pipeline.mlir_export import _eval_bounds, _may_trap, _refine_bounds, check_operation
-import semantic_core as core
+from compiler_pipeline.mlir_export import (
+    _eval_bounds,
+    _may_trap,
+    _refine_bounds,
+    check_operation,
+)
 
 
 def export(program, *, use_intervals=True):
-    from llvmlite import binding as llvm, ir
+    from llvmlite import binding as llvm
+    from llvmlite import ir
 
     report = summarize(program)
     module = ir.Module(name='migration')
@@ -30,10 +37,10 @@ def export(program, *, use_intervals=True):
             for phi in block['phis']:
                 values[phi['id']] = builder.phi(typ(phi['type']))
 
-        def truth(value):
+        def truth(value, *, builder=builder):
             return builder.icmp_unsigned('!=',value,ir.Constant(value.type,0))
 
-        def expression(node, env, var_bounds):
+        def expression(node, env, var_bounds, *, builder=builder, profile=profile, function=function):
             check_operation(node, profile, var_bounds if use_intervals else None)
             kind, target = node['op'],typ(node['type'])
             if kind == 'literal':
@@ -98,7 +105,7 @@ def export(program, *, use_intervals=True):
                 return args[1]
             raise ValueError('unsupported LLVM expression: '+kind)
 
-        def value(data, env, var_bounds):
+        def value(data, env, var_bounds, *, builder=builder):
             env = dict(env)
             var_bounds = dict(var_bounds)
             for call in data['calls']:
@@ -107,7 +114,7 @@ def export(program, *, use_intervals=True):
                 var_bounds[call['slot']] = type_bounds(call['type'])
             return expression(data['core'], env, var_bounds)
 
-        def operation(op):
+        def operation(op, *, values=values, ssa_ranges=ssa_ranges):
             env = {k: values[v] for k, v in op['uses'].items()}
             var_bounds = {k: tuple(ssa_ranges[v]) for k, v in op['uses'].items() if v in ssa_ranges}
             return value(op['expression'], env, var_bounds)

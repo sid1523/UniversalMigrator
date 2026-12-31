@@ -1,12 +1,12 @@
 """Emit standalone target code from a validated portable typed program."""
 import json
 
-from backend import C_RUNTIME, CSHARP_RUNTIME, JAVA_RUNTIME, PY_RUNTIME, RUST_RUNTIME, Emit
-from frontend import Unsupported
-from portable_argparse import decimal_digits, nonprintable_ranges
-from portable_collections import RUNTIMES as COLLECTION_RUNTIME
-from portable_files import RUNTIMES as FILE_RUNTIME
-from python_runtime import CLI_FINISH, CLI_RUNTIME, FLOAT_TO_INT
+from universal_migrator.legacy.backend import C_RUNTIME, CSHARP_RUNTIME, JAVA_RUNTIME, PY_RUNTIME, RUST_RUNTIME, Emit
+from universal_migrator.errors import Unsupported
+from universal_migrator.legacy.portable_argparse import decimal_digits, nonprintable_ranges
+from universal_migrator.legacy.portable_collections import RUNTIMES as COLLECTION_RUNTIME
+from universal_migrator.legacy.portable_files import RUNTIMES as FILE_RUNTIME
+from universal_migrator.legacy.python_runtime import CLI_FINISH, CLI_RUNTIME, FLOAT_TO_INT
 from universal_migrator.emit.runtime import C_EXTRA, CPP_EXTRA, CSHARP_EXTRA, JAVA_EXTRA, PY_EXTRA, RUST_EXTRA
 
 

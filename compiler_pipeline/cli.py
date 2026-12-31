@@ -1,15 +1,16 @@
 """Analysis commands for trusted sources; no automatic fallback or overwrite."""
 import argparse
 import json
-from pathlib import Path
 import subprocess
 import sys
-from migration_io import json_bytes, write_new_directory
+from pathlib import Path
+
+from universal_migrator.io import json_bytes, write_new_directory
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog='migrator.py analyze')
-    p.add_argument('mode', choices=['llvm','llvm-analyses','llvm-export','clang','api','java','csharp','rust','mlir'])
+    p.add_argument('mode', choices=['llvm','llvm-analyses','llvm-export','clang','api','java','csharp','rust','mlir','lir'])
     p.add_argument('source', type=Path)
     p.add_argument('output', type=Path)
     p.add_argument('--language', choices=['c','cpp'], default='c')
@@ -29,10 +30,11 @@ def main(argv=None):
             for key in ('original_ir','optimized_ir'):
                 if key in report: artifacts[key+'.ll'] = report.pop(key).encode()
         elif args.mode == 'llvm-analyses':
-            from compiler_pipeline.llvm_backend import inspect_native
-            from compiler_pipeline.llvm_analyses import inspect
-            from compiler_pipeline.points_to import inspect_ir
             import tempfile
+
+            from compiler_pipeline.llvm_analyses import inspect
+            from compiler_pipeline.llvm_backend import inspect_native
+            from compiler_pipeline.points_to import inspect_ir
             native = inspect_native(args.source,args.language,trusted=True)
             if native['status'] != 'LLVM_VERIFIED_IR':
                 report = native
@@ -67,8 +69,8 @@ def main(argv=None):
                 from compiler_pipeline.clang_audit import audit
                 report = audit(args.source,args.language,args.functions,trusted=True)
             else:
-                import flow_engine
-                import semantic_core as core
+                import compiler_pipeline.native.semantic_core as core
+                from compiler_pipeline.native import flow_engine
                 profile=core.SemanticProfile(args.language,signed_wrap=args.signed_wrap)
                 program=flow_engine.Program(flow_engine.extract(args.source,profile,args.functions,trusted=True))
                 if args.mode == 'llvm-export':
@@ -78,8 +80,24 @@ def main(argv=None):
                         report={'status':'LLVM_VERIFIED_IR','proof':False}
                     except ImportError:
                         report={'status':'UNAVAILABLE','reason':'llvmlite required'}
+                elif args.mode == 'lir':
+                    from compiler_pipeline import lir, memory_model, mir
+                    summary = mir.summarize(program)
+                    lir_mod = lir.from_scalar_mir(summary, name=args.source.stem)
+                    mem = {n: memory_model.analyze_lir_memory(fn) for n, fn in lir_mod['functions'].items()}
+                    artifacts['module.lir.json'] = json_bytes(lir_mod)
+                    artifacts['module.lir.txt'] = lir.render_lir_text(lir_mod).encode('utf-8')
+                    report = {
+                        'status': 'LIR_VERIFIED',
+                        'schema': lir_mod['schema'],
+                        'semantic_digest': lir_mod['semantic_digest'],
+                        'memory': mem,
+                    }
                 else:
-                    from compiler_pipeline.mlir_export import export, validate_and_convert
+                    from compiler_pipeline.mlir_export import (
+                        export,
+                        validate_and_convert,
+                    )
                     text=export(program)
                     artifacts['preview.mlir']=text.encode()
                     report=validate_and_convert(text)

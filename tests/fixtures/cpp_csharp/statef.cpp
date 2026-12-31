@@ -1,0 +1,2 @@
+#include <bits/stdc++.h>
+enum class S{Idle,Run,Done}; struct M{ S s=S::Idle; int n=0; bool step(char c){ switch(s){ case S::Idle: if(c==0x67) s=S::Run; else return false; break; case S::Run: ++n; if(n>=2){ s=S::Done; } [[fallthrough]]; case S::Done: n+=10; } return true; } }; int main(){ M m; std::string in="xgab"; for(char c:in) std::cout<<m.step(c)<<m.n; std::cout<<(m.s==S::Done)<<static_cast<int>(m.s); }

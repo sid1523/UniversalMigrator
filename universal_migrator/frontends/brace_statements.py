@@ -1,8 +1,14 @@
 """Statements and loops in the portable brace-language grammar."""
-from frontend import Unsupported
 from universal_migrator.frontends.python import (
-    native_array_copy, native_array_fill, native_array_foreach, native_array_update, string, with_loop_update,
+    native_array_copy,
+    native_array_fill,
+    native_array_foreach,
+    native_array_update,
+    string,
+    with_loop_update,
 )
+from universal_migrator.errors import Unsupported
+
 from .brace_grammar import T
 from .brace_lexer import java_text
 

@@ -1,14 +1,16 @@
 """Offline, checksum-pinned repository discovery benchmark. Never executes archives."""
-from pathlib import Path, PurePosixPath
-from collections import Counter
-from tempfile import TemporaryDirectory
 import argparse
 import json
 import stat
 import sys
 import zipfile
+from collections import Counter
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
+
 from compiler_pipeline.corpus_archives import identity, sha256
-from migration_io import write_new_directory, json_bytes, load_manifest
+from universal_migrator.io import json_bytes, load_manifest, write_new_directory
+
 from .engine import analyze, report
 
 

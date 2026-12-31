@@ -6,12 +6,15 @@ A matching finite suite is evidence only, never a universal semantic proof.
 """
 import argparse
 import hashlib
-from pathlib import Path
 import os
 import stat
 import sys
-from .inventory import read_regular, read_manifest, Limits
-from migration_io import is_linked, json_bytes, write_new_file
+from pathlib import Path
+from typing import NoReturn
+
+from universal_migrator.io import is_linked, json_bytes, write_new_file
+
+from .inventory import Limits, read_manifest, read_regular
 
 SCHEMA='repository-observation-v1'
 CATEGORIES=('pure-native','compatibility-runtime','ffi-assisted','partial')
@@ -28,7 +31,7 @@ def tree_snapshot(root, limits=_SNAPSHOT_LIMITS):
     root=Path(root)
     if not root.is_dir() or is_linked(root.lstat()): raise ValueError('snapshot requires real directory')
     result={}; total=0; count=0
-    def fail(exc): raise exc
+    def fail(exc) -> NoReturn: raise exc
     for base,dirs,files in os.walk(root,followlinks=False,onerror=fail):
         dirs.sort(); files.sort()
         for name in dirs+files:

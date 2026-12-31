@@ -1,9 +1,11 @@
 """Read native project evidence and emit standalone Cargo libraries."""
 from __future__ import annotations
-from pathlib import Path
+
 import hashlib
 import json
 import re
+from pathlib import Path
+
 from .scalar_ir import LANGUAGES, SemanticError, SemanticProfile
 from .scalar_lowering import lower_function
 
@@ -73,7 +75,7 @@ def write_cargo_project(directory, functions, *, package='migrated', overflow_ch
     profile=SemanticProfile('rust',rust_overflow_checks=overflow_checks,rust_panic=panic)
     if len({f.name for f in functions})!=len(functions): raise SemanticError('DUPLICATE_SYMBOL','duplicate function names')
     outputs=[lower_function(f,profile) for f in functions]
-    from migration_io import json_bytes, write_new_directory
+    from universal_migrator.io import json_bytes, write_new_directory
 
     directory=Path(directory)
     if directory.exists() or directory.is_symlink(): raise SemanticError('DESTINATION_EXISTS',str(directory))

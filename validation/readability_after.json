@@ -1,0 +1,328 @@
+{
+  "benchmark_count": 10,
+  "benchmarks": [
+    {
+      "id": "java-csharp/IntervalMerger",
+      "metrics": {
+        "casts": 6,
+        "helper_calls": 5,
+        "redundant_parens": 0,
+        "runtime_loc": 10324,
+        "total_loc": 10383,
+        "unused_imports": 1,
+        "user_loc": 59
+      },
+      "route": "java-csharp",
+      "source": "benchmarks/regression_holdout_v1/java/IntervalMerger.java",
+      "status": "ok",
+      "target_lang": "csharp"
+    },
+    {
+      "id": "java-csharp/LruCache",
+      "metrics": {
+        "casts": 2,
+        "helper_calls": 3,
+        "redundant_parens": 0,
+        "runtime_loc": 9675,
+        "total_loc": 9759,
+        "unused_imports": 0,
+        "user_loc": 84
+      },
+      "route": "java-csharp",
+      "source": "benchmarks/regression_holdout_v1/java/LruCache.java",
+      "status": "ok",
+      "target_lang": "csharp"
+    },
+    {
+      "id": "java-python/IntervalMerger",
+      "metrics": {
+        "casts": 0,
+        "helper_calls": 14,
+        "redundant_parens": 0,
+        "runtime_loc": 1054,
+        "total_loc": 1110,
+        "unused_imports": 0,
+        "user_loc": 56
+      },
+      "route": "java-python",
+      "source": "benchmarks/regression_holdout_v1/java/IntervalMerger.java",
+      "status": "ok",
+      "target_lang": "python"
+    },
+    {
+      "id": "java-python/LruCache",
+      "metrics": {
+        "casts": 0,
+        "helper_calls": 6,
+        "redundant_parens": 0,
+        "runtime_loc": 822,
+        "total_loc": 906,
+        "unused_imports": 0,
+        "user_loc": 84
+      },
+      "route": "java-python",
+      "source": "benchmarks/regression_holdout_v1/java/LruCache.java",
+      "status": "ok",
+      "target_lang": "python"
+    },
+    {
+      "id": "ts-python/roman_numerals",
+      "metrics": {
+        "casts": 0,
+        "helper_calls": 37,
+        "redundant_parens": 0,
+        "runtime_loc": 537,
+        "total_loc": 578,
+        "unused_imports": 0,
+        "user_loc": 41
+      },
+      "route": "ts-python",
+      "source": "benchmarks/regression_holdout_v1/typescript/roman_numerals.ts",
+      "status": "ok",
+      "target_lang": "python"
+    },
+    {
+      "id": "ts-python/event_scheduler",
+      "metrics": {
+        "casts": 0,
+        "helper_calls": 65,
+        "redundant_parens": 0,
+        "runtime_loc": 497,
+        "total_loc": 554,
+        "unused_imports": 0,
+        "user_loc": 57
+      },
+      "route": "ts-python",
+      "source": "benchmarks/regression_holdout_v1/typescript/event_scheduler.ts",
+      "status": "ok",
+      "target_lang": "python"
+    },
+    {
+      "id": "c-rust/crc32_fnv",
+      "metrics": {
+        "casts": 14,
+        "helper_calls": 0,
+        "redundant_parens": 0,
+        "runtime_loc": 0,
+        "total_loc": 64,
+        "unused_imports": 0,
+        "user_loc": 64
+      },
+      "route": "c-rust",
+      "source": "benchmarks/regression_holdout_v1/c/crc32_fnv.c",
+      "status": "ok",
+      "target_lang": "rust"
+    },
+    {
+      "id": "c-rust/ring_buffer",
+      "metrics": {
+        "casts": 7,
+        "helper_calls": 0,
+        "redundant_parens": 0,
+        "runtime_loc": 0,
+        "total_loc": 88,
+        "unused_imports": 0,
+        "user_loc": 88
+      },
+      "route": "c-rust",
+      "source": "benchmarks/regression_holdout_v1/c/ring_buffer.c",
+      "status": "ok",
+      "target_lang": "rust"
+    },
+    {
+      "id": "rust-c/siphash",
+      "metrics": {
+        "casts": 48,
+        "helper_calls": 26,
+        "redundant_parens": 15,
+        "runtime_loc": 1227,
+        "total_loc": 1307,
+        "unused_imports": 0,
+        "user_loc": 80
+      },
+      "route": "rust-c",
+      "source": "benchmarks/regression_holdout_v1/rust/siphash.rs",
+      "status": "ok",
+      "target_lang": "c"
+    },
+    {
+      "id": "csharp-java/StateMachine",
+      "metrics": {
+        "casts": 0,
+        "helper_calls": 11,
+        "redundant_parens": 14,
+        "runtime_loc": 1034,
+        "total_loc": 1156,
+        "unused_imports": 2,
+        "user_loc": 122
+      },
+      "route": "csharp-java",
+      "source": "benchmarks/regression_holdout_v1/csharp/StateMachine.cs",
+      "status": "ok",
+      "target_lang": "java"
+    }
+  ],
+  "comparison": {
+    "benchmarks": [
+      {
+        "delta": {
+          "casts": -2,
+          "helper_calls": 0,
+          "redundant_parens": 0,
+          "runtime_loc": -51292,
+          "total_loc": -51300,
+          "unused_imports": 1,
+          "user_loc": -8
+        },
+        "id": "java-csharp/IntervalMerger",
+        "route": "java-csharp"
+      },
+      {
+        "delta": {
+          "casts": 0,
+          "helper_calls": 0,
+          "redundant_parens": 0,
+          "runtime_loc": -51888,
+          "total_loc": -51896,
+          "unused_imports": 0,
+          "user_loc": -8
+        },
+        "id": "java-csharp/LruCache",
+        "route": "java-csharp"
+      },
+      {
+        "delta": {
+          "casts": 0,
+          "helper_calls": -13,
+          "redundant_parens": -20,
+          "runtime_loc": -1113,
+          "total_loc": -1139,
+          "unused_imports": -109,
+          "user_loc": -26
+        },
+        "id": "java-python/IntervalMerger",
+        "route": "java-python"
+      },
+      {
+        "delta": {
+          "casts": 0,
+          "helper_calls": -7,
+          "redundant_parens": -8,
+          "runtime_loc": -1345,
+          "total_loc": -1367,
+          "unused_imports": -112,
+          "user_loc": -22
+        },
+        "id": "java-python/LruCache",
+        "route": "java-python"
+      },
+      {
+        "delta": {
+          "casts": 0,
+          "helper_calls": 0,
+          "redundant_parens": -13,
+          "runtime_loc": -693,
+          "total_loc": -710,
+          "unused_imports": -60,
+          "user_loc": -17
+        },
+        "id": "ts-python/roman_numerals",
+        "route": "ts-python"
+      },
+      {
+        "delta": {
+          "casts": 0,
+          "helper_calls": 2,
+          "redundant_parens": -13,
+          "runtime_loc": -733,
+          "total_loc": -749,
+          "unused_imports": -61,
+          "user_loc": -16
+        },
+        "id": "ts-python/event_scheduler",
+        "route": "ts-python"
+      },
+      {
+        "delta": {
+          "casts": -12,
+          "helper_calls": 0,
+          "redundant_parens": -3,
+          "runtime_loc": 0,
+          "total_loc": 0,
+          "unused_imports": 0,
+          "user_loc": 0
+        },
+        "id": "c-rust/crc32_fnv",
+        "route": "c-rust"
+      },
+      {
+        "delta": {
+          "casts": -10,
+          "helper_calls": 0,
+          "redundant_parens": -4,
+          "runtime_loc": 0,
+          "total_loc": 0,
+          "unused_imports": 0,
+          "user_loc": 0
+        },
+        "id": "c-rust/ring_buffer",
+        "route": "c-rust"
+      },
+      {
+        "delta": {
+          "casts": 0,
+          "helper_calls": 0,
+          "redundant_parens": 0,
+          "runtime_loc": 55,
+          "total_loc": 55,
+          "unused_imports": 0,
+          "user_loc": 0
+        },
+        "id": "rust-c/siphash",
+        "route": "rust-c"
+      },
+      {
+        "delta": {
+          "casts": 0,
+          "helper_calls": 0,
+          "redundant_parens": 0,
+          "runtime_loc": 97,
+          "total_loc": 97,
+          "unused_imports": 0,
+          "user_loc": 0
+        },
+        "id": "csharp-java/StateMachine",
+        "route": "csharp-java"
+      }
+    ],
+    "totals_delta": {
+      "casts": -24,
+      "helper_calls": -18,
+      "redundant_parens": -61,
+      "runtime_loc": -106912,
+      "total_loc": -107009,
+      "unused_imports": -341,
+      "user_loc": -97
+    }
+  },
+  "metric_keys": [
+    "helper_calls",
+    "casts",
+    "redundant_parens",
+    "unused_imports",
+    "user_loc",
+    "runtime_loc",
+    "total_loc"
+  ],
+  "ok_count": 10,
+  "schema": "readability-baseline-v1",
+  "totals": {
+    "casts": 77,
+    "helper_calls": 167,
+    "redundant_parens": 29,
+    "runtime_loc": 25170,
+    "total_loc": 25905,
+    "unused_imports": 3,
+    "user_loc": 735
+  }
+}

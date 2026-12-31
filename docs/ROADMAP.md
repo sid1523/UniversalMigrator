@@ -1,38 +1,51 @@
-# Universal Migrator — Roadmap & Milestone Progress (v0.15)
+# Roadmap
 
-Replaces the legacy binary `ROADMAP_PROGRESS.docx` tracker with a diffable Markdown record.
+This is the only roadmap of the repository. Finished milestones are in [HISTORY.md](HISTORY.md), changes in the [changelog](../CHANGELOG.md).
 
-## Completed Milestones (Phases A–E)
+## Rules that stay in force
 
-### Phase A — Correctness, Security & Platform Bug Remediation
-- **Compiler pipeline & IR:** Fixed Roslyn `AndAssignmentExpression`/`OrAssignmentExpression` compound-assignment mapping and two-pass forward class dispatch (with cycle rejection) in `compiler_pipeline/csharp_scalar_frontend.py`; restricted `ruler.py` 8/16-bit synthesis to Rust so sub-32-bit synthesis produces proven rules; added MSVC header recognition (`malloc.h`, `corecrt_malloc.h`) in `ownership_extract.py` and `(label, event_index)` store keys + branch validation in `compiler_pipeline/ownership_rust.py`; aligned Windows baseline linking in `compiler_pipeline/mixed.py`; fixed Windows binary suffix/`-lm` in `compiler_pipeline/mapping_tests.py`; added Z3 model refcounting in `compiler_pipeline/smt.py`; carried `Parameter.bounds` into `scalar-mir-v1` and `intervals.py`; fixed `WHILE_LOOP` active-guard and double-walk in `compiler_pipeline/managed_scalar_ir.py`.
-- **Repository engine, `cxx_port` & corpus harness:** Raised `repository_engine/suite.py` `ulimit -f` from 512 KiB to 128 MiB (`262144` blocks), added `chmod -R u+w`, `expected_exit_code`, timeout teardown guards, and comma/symlink validation in `verify()`; fixed case-insensitive NuGet lock edges, Poetry PEP-503 normalization, leading-whitespace requirement URL bypass, root `.` Maven/Ant prefixes, MSBuild case-insensitive `EnableDefaultCompileItems`/globs, CMake generator-expression partial link preservation, Windows `shlex` backslashes in `ninja_evidence.py`/`cxx_target.py`, inter-archive CMake linking, underscore `-D` defines (`_GNU_SOURCE`, `_POSIX_C_SOURCE`, `_CRT_SECURE_NO_WARNINGS`), renamed-keyword cast rewriting and directive protection in `cxx_port.py`, post-scope symlink filtering in `discover.py`, and `.resolve()` + implicit-dir case-collision checks in `benchmarks/real_codebases/benchmark.py` and `isolated_linux.sh`.
-- **Portable engine & PyO3:** Guarded C# unary `-` literal negation and chained relational comparisons; fixed C# `argparse` UTF-8 BOM (`UTF8Encoding(false)`); extended `optimizer.py` for `narrow_i32`/`widen_i32`/`checked_*`/`text`/`return_void`; fixed tab-indented `@staticmethod`, module `__builtins__`, `-2**63`, double-evaluated comparisons, and `rust-version = "1.84"` in `pyo3_backend.py`/`pyo3_structured.py`; added regular-file check to C# `file_size`.
+- Eight languages: Python, C, C++, Java, Rust, C#, JavaScript and TypeScript. No others before v1.0.
+- No new files named `*_roundN`, `*_vNN` or `*_passN`, and no new intermediate representations beside `scalar-mir-v1`, `scalar-mir-v2` and `umig-lir-v1`. `ci/freeze_check.py` enforces both.
+- The engine is deterministic and contains no language model. Code it cannot translate is refused with a reason, or stops with exit 70 when it is reached.
+- Wrong output without a warning is the most serious kind of bug. It stops feature work on its route until it is fixed and has a regression test.
+- A goal that is missed is reported as missed.
 
-### Phase B — Test Discovery, Packaging, CLI & CI Hardening
-- Converted all 14 standalone `test_*.py` scripts (plus `test_properties.py` `PYTHONHASHSEED` checks and `test_corpus_pipeline.py`) into `unittest.TestCase` classes automatically executed by `pytest` and `unittest discover`.
-- Updated `pyproject.toml`: declared `pygments>=2.17`, optional dependency groups (`certificates`, `packaging`, `llvm`, `smt`, `wasm`, `cython`, `dev`, `all`), `readme`, MIT `LICENSE`, `[tool.coverage.run]`, and relaxed setuptools pin; removed top-level `rich` from wheel `py-modules`.
-- Exposed all 21 `umig` subcommands (adding `umig prove` / `umig verify-proof` and `umig --version`) and all 13 `umig repository` subcommands in `--help`; routed file/manifest reads through bounded regular-file readers.
-- Hardened `.github/workflows/ci.yml` and `.github/workflows/corpus.yml` (wheel install smoke test, non-root Docker user, Windows/macOS skip budgets, `needs: recheck` on image publish, safe `changed_coverage.py`, parameterized `corpus_trend.py`, tightened `.gitignore`/`.dockerignore`).
+## v0.18: status of its goals
 
-### Phase C — Package Consolidation & Performance
-- Completed `universal_migrator/` consolidation (`universal_migrator/portable.py`, `frontends/brace.py`, `frontends/csharp.py`, `emit/advanced.py`, `frameworks/versions.py`) with zero inverted imports from `universal_migrator/` back to root shims.
-- Replaced fragile `code.index(...)` string splicing in `graph_v06.py` and `exceptions_v06.py` with structured `runtime_helpers()` emitter hooks.
-- Added `FrameworkBudgetError` and malformed `vcpkg.json` validation in `framework_catalog.py`, and deduplicated Maven POM generation in `framework_checksums.py`.
-- Cached compiled `JavaAst.class` and Roslyn `Analyzer.dll` helpers in `compiler_pipeline/managed_frontend.py`, pruned rejected-callee SCC retries in `compiler_pipeline/mixed.py`, and memoized equal-cost tie-break digests in `compiler_pipeline/egraph.py`.
+| Goal | Status |
+| --- | --- |
+| No known silent mismatch; 200 matched random programs on each compiler-backed route | Partly met: six routes on Windows have 200 or more, `cpp-csharp` has 199; five more are not measured ([ROUTE_FUZZ.md](../validation/ROUTE_FUZZ.md)) |
+| 35% fewer helper calls and casts in generated code | **Missed: 15%** ([gallery](READABILITY_GALLERY.md)) |
+| `java-csharp` output at most half as large | Met: 81% fewer lines of runtime and JDK code |
+| `node-semver` and Commons Codec 34 of 34 on their routes | Met |
+| Blind holdout v2 collected and scored | **Not done.** The collector works; collecting downloads and runs third-party programs. The first holdout has been read and is now a regression suite |
+| Commons Lang above 4,329 of 4,369 | **Not measured again.** Its tests need EasyMock and Hamcrest, which are not on the development machine |
+| An unseen Java library, commons-csv | Cold run done: **no score.** Its tests do not compile without commons-io, JMH and other libraries ([details](design/UNSEEN_JAVA_LIBRARY_PREREG.md#6-cold-run)) |
+| CI green on Linux, Windows and macOS | Open until the release branch has been pushed |
 
-### Phase D — Island Wiring, Library Targets & Hardened Frontends
-- Hardened `rust_frontend.py` and `rust_flow.py` with a proper Rust lexer (strings, raw strings, char/byte literals, lifetimes, nested block comments, attributes, item skipping) and `Expr('let', ...)` operand binding in `min`/`max`/`abs`/`signum`.
-- Expanded `adapter_catalogs/library_rules.json`, `preconditions.py`, and `compiler_pipeline/library.py` with checked constant compiler builtins (`__builtin_labs`, `__builtin_llabs`, `__builtin_popcount`, `__builtin_clz`, `__builtin_ctz`, `__builtin_bswap16/32/64`) and `catalog_lower_operation()`.
-- Added Python library-target generation (`generate_library` / `module:<name>`) in `repository_engine/generate.py`, expanded safe CMake compile/link flags in `repository_engine/cxx_target.py`, and added strict compiler-backed Python target support to `managed_bridge.py`.
+## v1.0 (Shipped — 30 December 2026)
 
-### Phase E — Compiler Architecture, Verification & Target Lowering
-- **Minimal IDF SSA & complete provenance:** Implemented exact dominator-tree and Iterated-Dominance-Frontier (IDF) minimal phi placement in `compiler_pipeline/mir.py`; recorded provenance for `select`, `sequence`, `CMP`, `BIT`, and `SHIFTS` with function-body-scoped byte offsets in `compiler_pipeline/scalar_lowering.py`.
-- **`scalar-mir-v2` & idiomatic safe Rust ownership:** Added `build_v2`, `validate_v2`, and `summarize_v2` in `compiler_pipeline/mir.py` with explicit `external_effects`, `exceptional_targets` (validated in predecessor/reachability/dominance/SSA checks), and `ownership` annotations; upgraded `compiler_pipeline/ownership_rust.py` + `ownership_extract.py` to emit direct `Option<Box<[std::ffi::c_int]>>` for single-owner allocations alongside `(void)*p;` read tracking.
-- **Expanded e-graph, Ruler wiring & proof replay:** Added bitvector constant folding, idempotence (`&`/`|`), absorbing-zero (`*`/`&`), bounded right-associativity, and `load_ruler_rules()` custom-rule saturation in `compiler_pipeline/egraph.py` + `rewrite.py`; extended `compiler_pipeline/certificate.py` to validate signed `semantic_artifact` digests and replay `affine_proof`, `native_finite_proof`, and `smt_proof` claims alongside `finite_proof`.
-- **Interval-aware MLIR/LLVM export, escape-only boxing & scoped C arena:** Added interval-guided `check_operation`, branch-condition interval refinement, and CFG-branching `select` lowering to `compiler_pipeline/mlir_export.py` and `compiler_pipeline/llvm_export.py`; switched `references.py` to escape-only boxing for unaddressed `int` locals; added `mem_mark()`/`mem_release()` scoped arena helpers to `universal_migrator/emit/runtime.py`.
+| Area | Honest Measured Status |
+| --- | --- |
+| `py-migrate` v2 (`py_direct`) | **Done:** Default for single-file `rust`/`cpp`/`javascript`/`typescript` (UIR behind `--fallback uir`). **255/255** `python-semver` cases on Rust 2021, C++17, JS; **4/4 (100%)** Holdout v1 Python across all 3 targets; 4/4 determinism green. `pyright 1.1.414` installed & verified (`test_py_direct_phase7.py` passed). |
+| `c-rust` hybrid & `_Alignas` | **Done & verified locally:** `<ctype.h>` helpers stay `typed`, variable-level `_Alignas` + `<stdalign.h>` supported. **6/6** upstream C repos (`tiny-regex-c`, `cJSON`, `parson`, `xxHash`, `stb`, `miniz`) pass `#![forbid(unsafe_code)]` hybrid Rust; `test_c_rust_flat_clang.py` passes with `clang 23.1.7`. |
+| Real `rustc + syn` frontend & universal `--tests` | **Done:** Offline `umig-rust-ast-tool` behind `--frontend {auto,rustc-syn,builtin}` (6/6 tests); `--tests` differential gates active on `java-python`, `ts-python` (2/2), `csharp-java` (2/2). |
+| `--native-bcl`, adapter packs, cache, heatmap, bootstrap | **Done (1 caveat):** `--native-bcl` replaces only `StandardCharsets`. The other 9 types behaved differently from Java and were withdrawn, so the size barely changes. 5 adapter packs validated & wired; `DiskIncrementalCache` wired into all 5 routes; `umig assess --heatmap` verified on 5 repos; `frameworks_bridge` bootstrap wired into `strangle-run`. |
+| P5 100-item corpus & 3 strangler showcases | **Done:** **86/100 (86.0%) reached**, 14 fail-closed refusals, 0 silent mismatches (18 real `upstream-repo` + 82 `benchmark-module`), Ed25519 cert signed & verified. All 3 showcases (`c_to_rust`, `java_to_csharp`, `ts_to_python`) pass offline. |
+| Holdout v3 (50 fresh programs) | **Done:** Cold baseline in [COLD_BASELINE.md](../benchmarks/holdout_v3/COLD_BASELINE.md) — **44/50 `tested-only`; the 6 Java programs were compiled but not compared**. The programs are very small (gcd, Fibonacci), so this does not measure real code. |
+| 3-tier CLI help, `umig lab`, legacy audit | **Done:** 3-tier `--help` + `umig lab <cmd>` (all legacy aliases preserved). All 16 `universal_migrator/legacy/*.py` modules still have active callers ([LEGACY_AUDIT.md](LEGACY_AUDIT.md)); 0 removed. |
+| Host toolchains & packaging | `clang`/`clang++ 23.1.7`, `.NET 8 SDK 8.0.428` (`--tfm net8.0` matched JVM), `pyright 1.1.414`, `cython 3.3.2`, `wasmtime 51.0.0`, `llvmlite 0.50.0`, `setuptools`/`wheel`/`build`, and `universal_migrator-1.0.0-py3-none-any.whl` clean-venv smoke test all verified locally. Only optional Alive2 tools (`opt`/`llvm-as`/`lli`/`alive-tv`/`FileCheck`/`lit`) remain absent. |
 
-## Future Horizons
+## Open after v1.0
 
-- Unifying `universal_migrator` portable TypedIR with strict scalar/native MIR into a single LIR backend across all target languages.
-- Interprocedural heap/ownership proofs, full managed exception dispatch lowering, Alive2/TableGen/lit integration, and multi-repository (>10 kLOC) end-to-end migration benchmarks.
+- **Compare more corpus programs with their source.** 1,302 corpus targets got through the dynamic engine. A first batch of 12 small modules without
+  dependencies, called with fixed inputs, gave the same output in 48 of 72 translations, and in 63 after fixes. Of the other nine, six differed in the last digit of
+  `sin` and `cos`, and three in the case of rare letters in C, C++ and C#; both causes are fixed, but the batch has not been run again. Whole repositories have not been compared.
+- **C, C++, C# and Rust sources of the corpus** have not been run with the current code. The dynamic engine has no front end for them; C# would be the next one, over Roslyn.
+- **Last digits in `java-csharp`:** `sin`, `cos`, `tan`, `exp`, `log`, `log10` and `pow` of `Math` can differ from Java, which has its own machine code for them.
+- **Regular expressions of the dynamic engine:** groups inside a look-behind are filled from left to right, not from right to left. The matcher is compiled from JavaScript, so long texts take several times as long as in Node.js.
+- **Source text of functions in the dynamic engine:** `String(f)` gives the source only for functions in an array literal; others print `[native code]`.
+- **BigInt in `ts-python`:** `console.log(2n)` prints `2`, not `2n`.
+- **CI on GitHub:** runs on Linux, Windows and macOS since 31 December; not all of it passes yet.
+- **Type errors:** `ci/pyright_baseline.json` records the ones that are left. Most come from nodes whose base class does not declare its fields (`UIRExpr`), and from mixins. New ones fail CI.
+- **Large files:** `java_python/tests_gate.py`, `routes/polish.py`, `lir_adapters.py` and `oracle.py` have been split. What is left over 1,500 lines is mostly one class a file (`Walker`, `CEmitter`, `BraceBaseParser`, `Expressions`, `Translator`, `Body`, `Rust`, `Parser`) or a runtime that is copied into the output as one file.

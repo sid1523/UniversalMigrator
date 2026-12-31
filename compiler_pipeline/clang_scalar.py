@@ -1,23 +1,25 @@
 """Extract the supported scalar subset from Clang AST evidence."""
 from __future__ import annotations
-from pathlib import Path
+
 import hashlib
 import json
 import re
+from pathlib import Path
+
 from .native_tools import _run, _tool
 from .scalar_ir import (
-    SemanticError,
-    IntegerType,
-    SemanticProfile,
-    Span,
-    Expr,
-    Parameter,
-    FunctionIR,
-    OPS,
-    SHIFTS,
-    CMP,
     BIT,
     BOOL,
+    CMP,
+    OPS,
+    SHIFTS,
+    Expr,
+    FunctionIR,
+    IntegerType,
+    Parameter,
+    SemanticError,
+    SemanticProfile,
+    Span,
     ident,
     validate_ir,
 )
@@ -39,7 +41,7 @@ def clang_extract(path, profile: SemanticProfile, function_names, *, bounds=None
     ABI is checked against compiler predefined macros. No compile DB replay."""
     if not trusted: raise SemanticError('TRUST_REQUIRED','compiler execution requires trusted project input')
     if profile.language not in ('c','cpp'): raise SemanticError('FRONTEND_UNSUPPORTED',profile.language)
-    from migration_io import read_bounded_bytes
+    from universal_migrator.io import read_bounded_bytes
     raw_path=Path(path)
     data=read_bounded_bytes(raw_path, 4*1024*1024, reject_links=True, error_cls=lambda m: SemanticError('SOURCE_UNSUPPORTED', m))
     path=raw_path.resolve(); names=list(function_names); bounds=bounds or {}
@@ -130,7 +132,7 @@ def clang_extract(path, profile: SemanticProfile, function_names, *, bounds=None
         # Bind each local version once so repeated uses do not expand its initializer.
         budget=[2000]
         ordinal=0
-        def bind(value, tail, env, variable, location, finish):
+        def bind(value, tail, env, variable, location, finish, *, ids=ids):
             nonlocal ordinal
             ordinal+=1
             name=f'v3tmp{ordinal}'
@@ -151,7 +153,7 @@ def clang_extract(path, profile: SemanticProfile, function_names, *, bounds=None
                 if all(group is not None for group in groups):
                     return set().union(*groups)
             return None
-        def block(stmts,env,finish=None):
+        def block(stmts,env,finish=None,*,budget=budget,name=name):
             budget[0]-=1
             if budget[0]<0 or len(stmts)>100: raise SemanticError('FLOW_COMPLEXITY_LIMIT',name)
             if not stmts:

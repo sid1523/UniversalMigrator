@@ -1,0 +1,420 @@
+{
+  "signature": "fNSXFzT5U0vLTjfseAyZajL9vQFyN5dqVt8zVqaHn379fBbYpXSrStIAu0MEkNP2Bl9jzv+tyDCETwskl8ZCBA==",
+  "statement": {
+    "artifact_digest": "ce5f27e800e18f7d2593f4cd34ea881f81a4dd22c07db93b850eb090a478315c",
+    "artifacts": {
+      "P5_MATRIX_100.md": "cf27d4e2c843fa930f27d92696eea698fc0810c46c9397d19549aa2951be4d11",
+      "p5_matrix_100.json": "25cc69f163c4ff020ab111a1502d33813207277eba3bd382745cd4a498fdfc30"
+    },
+    "evidence": {
+      "functions": {
+        "c_01_smaz": {
+          "evidence": "offline matrix status=generated kind=upstream-repo",
+          "status": "unverified"
+        },
+        "c_02_ini": {
+          "evidence": "offline matrix status=generated kind=upstream-repo",
+          "status": "unverified"
+        },
+        "c_03_re": {
+          "evidence": "offline matrix status=generated kind=upstream-repo",
+          "status": "unverified"
+        },
+        "c_04_aes": {
+          "evidence": "offline matrix status=generated kind=upstream-repo",
+          "status": "unverified"
+        },
+        "c_05_cJSON": {
+          "evidence": "offline matrix status=generated kind=upstream-repo",
+          "status": "unverified"
+        },
+        "c_06_parson": {
+          "evidence": "offline matrix status=generated kind=upstream-repo",
+          "status": "unverified"
+        },
+        "c_07_xsum_bench": {
+          "evidence": "offline matrix status=refused kind=upstream-repo",
+          "status": "unverified"
+        },
+        "c_08_01_int_wrap": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "c_09_02_div_shifts": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "c_10_03_structs_copy_vs_ptr": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "c_11_04_arrays_ptr_walk": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "c_12_05_char_buffers": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "c_13_06_malloc_free": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "cpp_01_bank": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "cpp_02_hashing": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "cpp_03_lambdas": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "cpp_04_matrix_ops": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "cpp_05_raii": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "cpp_06_shapes": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "cpp_07_shared_graph": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "cpp_08_templates": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "cpp_09_value_copy": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "cpp_10_word_count": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "cpp_11_dijkstra": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "cpp_12_fenwick_tree": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "cpp_13_ini_parser": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "csharp_01_CliFlagParser": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "csharp_02_DateArithmetic": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "csharp_03_GlobMatcher": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "csharp_04_StateMachine": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "csharp_05_bank": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "csharp_06_calc": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "csharp_07_numbers": {
+          "evidence": "offline matrix status=refused kind=benchmark-module",
+          "status": "unverified"
+        },
+        "csharp_08_shapes": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "csharp_09_words": {
+          "evidence": "offline matrix status=refused kind=benchmark-module",
+          "status": "unverified"
+        },
+        "csharp_10_Bank": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "csharp_11_Shapes": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "csharp_12_Temps": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "java_01_Base16": {
+          "evidence": "offline matrix status=refused kind=upstream-repo",
+          "status": "unverified"
+        },
+        "java_02_Base16InputStream": {
+          "evidence": "offline matrix status=refused kind=upstream-repo",
+          "status": "unverified"
+        },
+        "java_03_Constants": {
+          "evidence": "offline matrix status=generated kind=upstream-repo",
+          "status": "unverified"
+        },
+        "java_04_CSVException": {
+          "evidence": "offline matrix status=generated kind=upstream-repo",
+          "status": "unverified"
+        },
+        "java_05_AnnotationUtils": {
+          "evidence": "offline matrix status=refused kind=upstream-repo",
+          "status": "unverified"
+        },
+        "java_06_AppendableJoiner": {
+          "evidence": "offline matrix status=refused kind=upstream-repo",
+          "status": "unverified"
+        },
+        "java_07_CsvQuoteParser": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "java_08_IntervalMerger": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "java_09_LruCache": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "java_10_TriePrefix": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "java_11_Main": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "java_12_AnnotationPlaces": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "java_13_Annotations": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "javascript_01_index": {
+          "evidence": "offline matrix status=compiled kind=upstream-repo",
+          "status": "unverified"
+        },
+        "javascript_02_index": {
+          "evidence": "offline matrix status=compiled kind=upstream-repo",
+          "status": "unverified"
+        },
+        "javascript_03_.commitlintrc": {
+          "evidence": "offline matrix status=compiled kind=upstream-repo",
+          "status": "unverified"
+        },
+        "javascript_04_.eslintrc": {
+          "evidence": "offline matrix status=compiled kind=upstream-repo",
+          "status": "unverified"
+        },
+        "javascript_05_.eslintrc.local": {
+          "evidence": "offline matrix status=compiled kind=upstream-repo",
+          "status": "unverified"
+        },
+        "javascript_06_lru_ttl": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "javascript_07_markdown_table": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "javascript_08_template_engine": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "javascript_09_url_query_parser": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "javascript_10_grid": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "javascript_11_text": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "javascript_12_bank": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "python_01_base64_codec": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "python_02_bfs_maze": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "python_03_diff_lcs": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "python_04_semver_matcher": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "python_05_ledger": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "python_06_lru": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "python_07_primes": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "python_08_stats": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "python_09_collect": {
+          "evidence": "offline matrix status=refused kind=benchmark-module",
+          "status": "unverified"
+        },
+        "python_10_api_probes": {
+          "evidence": "offline matrix status=refused kind=benchmark-module",
+          "status": "unverified"
+        },
+        "python_11_capability_expansion": {
+          "evidence": "offline matrix status=refused kind=benchmark-module",
+          "status": "unverified"
+        },
+        "python_12_capability_expansion_round2": {
+          "evidence": "offline matrix status=refused kind=benchmark-module",
+          "status": "unverified"
+        },
+        "python_13_capability_expansion_round3": {
+          "evidence": "offline matrix status=refused kind=benchmark-module",
+          "status": "unverified"
+        },
+        "rust_01_bloom_filter": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "rust_02_huffman": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "rust_03_json_tokenizer": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "rust_04_siphash": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "rust_05_bank": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "rust_06_calc": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "rust_07_numbers": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "rust_08_shapes": {
+          "evidence": "offline matrix status=refused kind=benchmark-module",
+          "status": "unverified"
+        },
+        "rust_09_words": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "rust_10_01_arith_checked": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "rust_11_02_unsigned_bits": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "rust_12_03_casts_saturating": {
+          "evidence": "offline matrix status=generated kind=benchmark-module",
+          "status": "unverified"
+        },
+        "typescript_01_cron_parser": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "typescript_02_event_scheduler": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "typescript_03_roman_numerals": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "typescript_04_union_find": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "typescript_05_bank": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "typescript_06_calc": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "typescript_07_numbers": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "typescript_08_shapes": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "typescript_09_words": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "typescript_10_events": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "typescript_11_stack": {
+          "evidence": "offline matrix status=compiled kind=benchmark-module",
+          "status": "unverified"
+        },
+        "typescript_12_py_rt": {
+          "evidence": "offline matrix status=refused kind=benchmark-module",
+          "status": "unverified"
+        }
+      },
+      "provenance_digest": "94956fc103efddd91582bd212ca7b4e3eda03ef8c142a6792f0ac8dd06efec67",
+      "semantic_digest": "bea03d1034c54ae21bf2db5d3806e555231d45b55557a761b76eed00ed3b8f64",
+      "toolchains": {
+        "python": "3.13.14"
+      }
+    },
+    "schema": "umig-equivalence-certificate-v1"
+  }
+}

@@ -1,0 +1,11 @@
+import java.time.*;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.*;
+import java.util.concurrent.TimeUnit;
+class Time {
+    public static void main(String[] args) {
+        LocalDate d = LocalDate.of(2024, 2, 29); System.out.println(d + " " + d.plusYears(1) + " " + d.plusMonths(1) + " " + d.getDayOfWeek() + " " + d.isLeapYear() + " " + d.getDayOfYear() + " " + d.withDayOfMonth(1).minusDays(1) + " " + d.toEpochDay() + " " + LocalDate.ofEpochDay(-1) + " " + LocalDate.parse("1999-12-31").until(d) + " " + ChronoUnit.DAYS.between(LocalDate.of(2000, 1, 1), d)); System.out.println(d.with(TemporalAdjusters.lastDayOfMonth()) + " " + d.with(TemporalAdjusters.next(DayOfWeek.MONDAY)) + " " + d.get(ChronoField.ALIGNED_WEEK_OF_YEAR) + " " + d.isBefore(LocalDate.MAX) + " " + d.hashCode());
+        LocalTime t = LocalTime.of(23, 59, 30); System.out.println(t.plusSeconds(45) + " " + t.toSecondOfDay() + " " + LocalTime.parse("10:15:30.123") + " " + t.truncatedTo(ChronoUnit.HOURS)); LocalDateTime dt = LocalDateTime.of(d, t); System.out.println(dt.plusMinutes(1) + " " + dt.toEpochSecond(ZoneOffset.UTC) + " " + Duration.between(dt, dt.plusHours(25)) + " " + Duration.ofMillis(-1500) + " " + Duration.parse("PT1H30M").toMinutes() + " " + Period.of(1, 14, 3).normalized()); Instant i = Instant.ofEpochSecond(1700000000L, 123456789); System.out.println(i + " " + i.toEpochMilli() + " " + i.atOffset(ZoneOffset.ofHours(2)) + " " + Instant.EPOCH + " " + Instant.parse("2020-01-01T00:00:00Z").getEpochSecond());
+        System.out.println(dt.format(DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm:ss")) + " " + dt.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME) + " " + LocalDate.parse("03-04-2021", DateTimeFormatter.ofPattern("dd-MM-yyyy")) + " " + d.format(DateTimeFormatter.BASIC_ISO_DATE)); try { LocalDate.of(2023, 2, 29); } catch (DateTimeException e) { System.out.println(e.getMessage()); } try { LocalDate.parse("nope"); } catch (DateTimeException e) { System.out.println(e.getMessage()); } System.out.println(TimeUnit.HOURS.toMillis(3) + " " + YearMonth.of(2024, 2).lengthOfMonth() + " " + Year.isLeap(1900) + " " + OffsetDateTime.of(dt, ZoneOffset.of("+05:30")).toInstant() + " " + Month.MARCH.plus(11));
+    }
+}

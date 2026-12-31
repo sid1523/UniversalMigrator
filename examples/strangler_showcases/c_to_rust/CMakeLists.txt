@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.16)
+project(strangle_c_demo C)
+add_library(mathcore STATIC src/mathcore.c)
+add_executable(driver tests/driver.c)
+target_link_libraries(driver PRIVATE mathcore)

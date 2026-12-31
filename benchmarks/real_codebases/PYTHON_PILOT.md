@@ -17,7 +17,7 @@ The shipped discovery command rejected all 20 whole-repository attempts before g
 
 The pilot runner adapts each Python core to the legacy rich subset and uses the migrator to generate all five target implementations. It checks the adapted Python against the original before translating, then builds the generated sources and compares the executables' output line by line. Every scenario has a marker so an unexpected empty result cannot shift into the next scenario unnoticed.
 
-All 20 adapted programs built, ran and matched the upstream-derived output over 785 scenario-target comparisons. The generated sources, expected outputs and individual outcomes are in [the local run](../../benchmark-cache/python-pilot/run-02/python-pilot-results.json).
+All 20 adapted programs built, ran and matched the upstream-derived output over 785 scenario-target comparisons. The generated sources, expected outputs and individual outcomes are in the local run (not in the repository).
 
 | Repository | Input scenarios per target | What was adapted |
 | --- | ---: | --- |
@@ -30,9 +30,9 @@ All 20 adapted programs built, ran and matched the upstream-derived output over 
 
 After the pilot, the legacy typed frontend gained command-line argument access, process exit, and regular-file size lookups. It also gained the procedure, print, and numeric lowering needed by the pinned `basic-python-cli` source. The same discovery command now generates C, C++, Java, Rust, and C# from the unchanged repository.
 
-All five targets compiled and matched the original program's exit status, stdout, and stderr in six scenarios each. These cover help, size boundaries, paths containing spaces, and selecting the last of multiple arguments. Each target also rejected a missing file. The targets report runtime file errors through their own diagnostics. [Engine recheck results and artifact paths](../../benchmark-cache/python-pilot/file-cli-engine/final-results.json)
+All five targets compiled and matched the original program's exit status, stdout, and stderr in six scenarios each. These cover help, size boundaries, paths containing spaces, and selecting the last of multiple arguments. Each target also rejected a missing file. The targets report runtime file errors through their own diagnostics. Engine recheck results and artifact paths (not in the repository)
 
-A later engine change added unit-step `range` loops, optional integer locals, signed decimal argument parsing, and string exit diagnostics. With these changes the pinned `python-script-best-practice` repository also migrated unchanged to all five targets. All five executables matched upstream on 18 positive integer inputs each. Four diagnostic cases per target matched the exit status and message after accounting for the generated program's name. The preceding 14-repository run is retained alongside the later 64-repository rerun. [Earlier Python results](../../benchmark-cache/python-engine-recheck/results.json) · [Current discovery results](../../benchmark-cache/all-engine-recheck-final/results.json)
+A later engine change added unit-step `range` loops, optional integer locals, signed decimal argument parsing, and string exit diagnostics. With these changes the pinned `python-script-best-practice` repository also migrated unchanged to all five targets. All five executables matched upstream on 18 positive integer inputs each. Four diagnostic cases per target matched the exit status and message after accounting for the generated program's name. The preceding 14-repository run is retained alongside the later 64-repository rerun. Earlier Python results (not in the repository) · Current discovery results (not in the repository)
 
 ## Reproduce
 

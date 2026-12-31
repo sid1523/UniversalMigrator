@@ -5,10 +5,10 @@ SSA def-use worklist chaotic iteration with threshold widening.
 """
 from bisect import bisect_left, bisect_right
 from collections import defaultdict, deque
-from compiler_pipeline.mir import validate
-import semantic_core as core
-from universal_migrator.graph import reverse_postorder
 
+import compiler_pipeline.native.semantic_core as core
+from compiler_pipeline.mir import validate
+from universal_migrator.graph import reverse_postorder
 
 _BOUNDS_CACHE = {
     f'{s}{w}': (-(1 << (w - 1)), (1 << (w - 1)) - 1) if s == 'i' else (0, (1 << w) - 1)

@@ -1,0 +1,82 @@
+//@allow sun.reflect.annotation
+//@native umig.Annotations uses java.lang.annotation.Annotation#annotationType() java.lang.annotation.Inherited java.lang.annotation.Repeatable#value() java.lang.Class java.lang.Class#getDeclaredMethods() java.lang.reflect.Proxy java.lang.Enum#valueOf(java.lang.Class,java.lang.String) java.util.Map java.util.HashMap#<init>(int) java.util.HashMap#put(java.lang.Object,java.lang.Object) java.util.LinkedHashMap#<init>() java.util.LinkedHashMap#<init>(java.util.Map) java.util.Map#remove(java.lang.Object) java.util.Map#containsKey(java.lang.Object) java.util.Map#values() java.util.Collection#toArray(java.lang.Object[]) sun.reflect.annotation.AnnotationType#getInstance(java.lang.Class) sun.reflect.annotation.AnnotationType#memberDefaults() sun.reflect.annotation.AnnotationType#isInherited() sun.reflect.annotation.AnnotationParser#annotationForMap(java.lang.Class,java.util.Map) sun.reflect.annotation.AnnotationSupport#getDirectlyAndIndirectlyPresent(java.util.Map,java.lang.Class) sun.reflect.annotation.AnnotationSupport#getAssociatedAnnotations(java.util.Map,java.lang.Class,java.lang.Class) java.lang.Integer#valueOf(int) java.lang.Long#valueOf(long) java.lang.Short#valueOf(short) java.lang.Byte#valueOf(byte) java.lang.Character#valueOf(char) java.lang.Boolean#valueOf(boolean) java.lang.Float#valueOf(float) java.lang.Double#valueOf(double)
+/// <summary>Annotations as the translator wrote them down. Each entry is "element|annotation type|values"; Java's own classes make the objects from them.</summary>
+public static class JRT_Annotations {
+    static readonly string[] none = new string[0];
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<System.Tuple<System.Type, int>, java.lang.annotation.Annotation> made = new System.Collections.Concurrent.ConcurrentDictionary<System.Tuple<System.Type, int>, java.lang.annotation.Annotation>();
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<System.Type, string[]> read = new System.Collections.Concurrent.ConcurrentDictionary<System.Type, string[]>();
+    static string[] Raw(System.Type t) => t == typeof(object) || t.IsPrimitive || t == typeof(void) || t.IsArray || t.IsDefined(typeof(JavaProxyAttribute), false) ? none
+        : read.GetOrAdd(t, k => ((JavaAnnotationsAttribute)System.Attribute.GetCustomAttribute(k, typeof(JavaAnnotationsAttribute), false) ?? throw JRT.Trap("the annotations of " + JRT.javaName(k))).All);
+    static System.Collections.Generic.List<int> At(System.Type t, string key) { var r = new System.Collections.Generic.List<int>(); var all = Raw(t); for (int i = 0; i < all.Length; i++) if (all[i].StartsWith(key + "|", System.StringComparison.Ordinal)) r.Add(i); return r; }
+    static string Name(System.Type t, int i) => Raw(t)[i].Split('|')[1];
+    static java.lang.annotation.Annotation Get(System.Type t, int i) {
+        var id = System.Tuple.Create(t, i); if (made.TryGetValue(id, out var known)) return known;   // the same object every time, as in Java
+        var p = Raw(t)[i].Split(new[] { '|' }, 3); if (p[2] == "?") throw JRT.Trap("the contents of the annotation " + p[1] + " in " + JRT.javaName(t));
+        return made.GetOrAdd(id, (java.lang.annotation.Annotation)new Reader(p[2]).Value());
+    }
+    public static bool Has(System.Type t, string key, string name) { foreach (int i in At(t, key)) if (Name(t, i) == name) return true; return false; }
+    public static java.lang.annotation.Annotation Find(System.Type t, string key, java.lang.Class want) { string n = JRT.nonNull(want).getName(); foreach (int i in At(t, key)) if (Name(t, i) == n) return Get(t, i); return null; }
+    public static java.lang.annotation.Annotation[] All(System.Type t, string key) => At(t, key).ConvertAll(i => Get(t, i)).ToArray();
+    public static java.util.Map Map(System.Type t, string key) { var m = new java.util.LinkedHashMap(); foreach (var a in All(t, key)) m.put(a.annotationType(), a); return m; }
+    static bool Inherited(java.lang.Class c) => Has(c.type, "", "java.lang.annotation.Inherited");
+    /// <summary>What a class has itself or inherits: the inherited ones come first and are replaced in place.</summary>
+    static java.util.Map Of(java.lang.Class c) {
+        var up = c.getSuperclass(); var m = new java.util.LinkedHashMap(); if (up != null) foreach (var a in OfClass(up)) if (Inherited(a.annotationType())) m.put(a.annotationType(), a);
+        foreach (var a in All(c.type, "")) m.put(a.annotationType(), a); return m;
+    }
+    public static java.lang.annotation.Annotation[] OfClass(java.lang.Class c) => (java.lang.annotation.Annotation[])Of(c).values().toArray(new java.lang.annotation.Annotation[0]);
+    public static java.lang.annotation.Annotation FindInClass(java.lang.Class c, java.lang.Class want) {
+        if (!JRT.nonNull(want).isAnnotation()) return null;
+        for (; c != null; c = c.getSuperclass()) { var a = Find(c.type, "", want); if (a != null || !Inherited(want)) return a; } return null;
+    }
+    public static java.lang.annotation.Annotation[] ByType(java.util.Map all, java.lang.Class want) => sun.reflect.annotation.AnnotationSupport.getDirectlyAndIndirectlyPresent(all, JRT.nonNull(want));
+    public static java.lang.annotation.Annotation[] ByTypeInClass(java.lang.Class c, java.lang.Class want) => sun.reflect.annotation.AnnotationSupport.getAssociatedAnnotations(Map(c.type, ""), c, JRT.nonNull(want));
+    public static java.lang.annotation.Annotation[][] OfParameters(System.Type t, string key, int count) {
+        if (At(t, key + "#").Count > 0) throw JRT.Trap("the annotations of the parameters of a constructor of " + JRT.javaName(t));
+        var r = new java.lang.annotation.Annotation[count][]; for (int i = 0; i < count; i++) r[i] = All(t, key + "#" + i); return r;
+    }
+    public static object Default(System.Type t, string member) {
+        foreach (int i in At(t, "d:" + member)) { string body = Raw(t)[i].Split(new[] { '|' }, 3)[2]; return body == "?" ? throw JRT.Trap("the default of " + JRT.javaName(t) + "." + member) : new Reader(body).Value(); } return null;
+    }
+
+    /// <summary>Reads one value: a letter for its type, then the value with its end or length.</summary>
+    sealed class Reader {
+        readonly string s; int i; internal Reader(string s) { this.s = s; }
+        string Until(char stop) { int a = i, b = s.IndexOf(stop, i); i = b + 1; return s.Substring(a, b - a); }
+        string Sized() { int n = int.Parse(Until(':'), System.Globalization.CultureInfo.InvariantCulture); i += n; return s.Substring(i - n, n); }
+        long Whole() => long.Parse(Until(';'), System.Globalization.CultureInfo.InvariantCulture);
+        static java.lang.Class Named(string n) { switch (n) { case "int": case "long": case "short": case "byte": case "char": case "boolean": case "float": case "double": case "void": return java.lang.Class.getPrimitiveClass(n); default: return java.lang.Class.forNameQuietly(n); } }
+        static string Plain(string t) { if (t.IndexOf('\\') < 0) return string.Intern(t); var b = new System.Text.StringBuilder(); for (int k = 0; k < t.Length; k++) if (t[k] != '\\') b.Append(t[k]); else if (t[k + 1] == '\\') { b.Append('\\'); k++; } else { b.Append((char)System.Convert.ToInt32(t.Substring(k + 2, 4), 16)); k += 5; } return string.Intern(b.ToString()); }
+        internal object Value() {
+            char tag = s[i++];
+            switch (tag) {
+                case 'Z': return java.lang.Boolean.valueOf(Whole() != 0); case 'B': return java.lang.Byte.valueOf((sbyte)Whole()); case 'S': return java.lang.Short.valueOf((short)Whole()); case 'C': return java.lang.Character.valueOf((char)Whole());
+                case 'I': return java.lang.Integer.valueOf((int)Whole()); case 'J': return java.lang.Long.valueOf(Whole());
+                case 'F': return java.lang.Float.valueOf(System.BitConverter.ToSingle(System.BitConverter.GetBytes((int)Whole()), 0)); case 'D': return java.lang.Double.valueOf(System.BitConverter.Int64BitsToDouble(Whole()));
+                case 'T': return Plain(Sized()); case 'L': return Named(Sized()); case 'E': { var c = Named(Sized()); return java.lang.Enum.valueOf(c, Sized()); }
+                case '[': {
+                    var to = System.Array.CreateInstance(Named(Sized()).type, int.Parse(Until(':'), System.Globalization.CultureInfo.InvariantCulture));
+                    for (int k = 0; k < to.Length; k++) switch (s[i]) {
+                        case 'Z': i++; to.SetValue(Whole() != 0, k); break; case 'B': i++; to.SetValue((sbyte)Whole(), k); break; case 'S': i++; to.SetValue((short)Whole(), k); break; case 'C': i++; to.SetValue((char)Whole(), k); break; case 'I': i++; to.SetValue((int)Whole(), k); break; case 'J': i++; to.SetValue(Whole(), k); break;
+                        case 'F': i++; to.SetValue(System.BitConverter.ToSingle(System.BitConverter.GetBytes((int)Whole()), 0), k); break; case 'D': i++; to.SetValue(System.BitConverter.Int64BitsToDouble(Whole()), k); break; default: to.SetValue(Value(), k); break;
+                    }
+                    return to;
+                }
+                case 'A': {
+                    var type = Named(Sized()); int n = int.Parse(Until(':'), System.Globalization.CultureInfo.InvariantCulture);
+                    var values = new java.util.LinkedHashMap(sun.reflect.annotation.AnnotationType.getInstance(type).memberDefaults()); while (n-- > 0) { string name = string.Intern(Sized()); values.put(name, Value()); }
+                    return sun.reflect.annotation.AnnotationParser.annotationForMap(type, values);
+                }
+                default: throw JRT.Trap("annotation value " + tag);
+            }
+        }
+    }
+}
+//@replace sun.reflect.annotation.AnnotationType#<init>(java.lang.Class) uses sun.reflect.annotation.AnnotationType#memberTypes sun.reflect.annotation.AnnotationType#memberDefaults sun.reflect.annotation.AnnotationType#members sun.reflect.annotation.AnnotationType#inherited sun.reflect.annotation.AnnotationType#invocationHandlerReturnType(java.lang.Class) java.util.HashMap#<init>(int) java.util.HashMap#put(java.lang.Object,java.lang.Object) java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.Class#getDeclaredMethods() java.lang.reflect.Method#getDefaultValue()
+    internal AnnotationType(java.lang.Class c) {   // Java reads the class file here
+        if (!c.isAnnotation()) throw new java.lang.IllegalArgumentException("Not an annotation type");
+        _memberTypes = new java.util.HashMap(16); _memberDefaults = new java.util.HashMap(0); _members = new java.util.HashMap(16); _inherited = JRT_Annotations.Has(c.type, "", "java.lang.annotation.Inherited");
+        foreach (var m in c.getDeclaredMethods()) if ((m.getModifiers() & 0x1401) == 0x401) {
+            string n = m.getName(); _memberTypes.put(n, invocationHandlerReturnType(m.getReturnType())); _members.put(n, m); var d = m.getDefaultValue(); if (d != null) _memberDefaults.put(n, d);
+        }
+    }

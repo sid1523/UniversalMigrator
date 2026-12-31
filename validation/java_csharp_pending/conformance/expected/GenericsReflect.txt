@@ -1,0 +1,27 @@
+box.typeParams = [TypeVar(Box:T,bounds=[Class(Object)])]
+bounded.typeParams = [TypeVar(Bounded:T,bounds=[Class(Number)&Param(raw=Class(Comparable),owner=null,args=[TypeVarRef(Bounded:T)])])]
+box.field.value = erased=Object|generic=TypeVar(Box:T,bounds=[Class(Object)])
+box.field.upper = erased=List|generic=Param(raw=Class(List),owner=null,args=[Wild(upper=[TypeVar(Box:T,bounds=[Class(Object)])],lower=[])])
+box.field.lower = erased=List|generic=Param(raw=Class(List),owner=null,args=[Wild(upper=[Class(Object)],lower=[TypeVar(Box:T,bounds=[Class(Object)])])])
+box.field.unbounded = erased=List|generic=Param(raw=Class(List),owner=null,args=[Wild(upper=[Class(Object)],lower=[])])
+box.field.items = erased=Object[]|generic=GenArray(TypeVar(Box:T,bounds=[Class(Object)]))
+box.field.lists = erased=List[]|generic=GenArray(Param(raw=Class(List),owner=null,args=[Class(String)]))
+box.field.matrix = erased=Map[][]|generic=GenArray(GenArray(Param(raw=Class(Map),owner=null,args=[Class(String),Wild(upper=[Class(Number)],lower=[])])))
+outerInner.pair = Param(raw=Class(Map),owner=null,args=[TypeVar(Outer:A,bounds=[Class(Object)]),Wild(upper=[Class(Object)],lower=[TypeVar(Inner:B,bounds=[Class(Number)&Param(raw=Class(Comparable),owner=null,args=[TypeVarRef(Inner:B)])])])])
+outerInner.arr = GenArray(TypeVar(Inner:B,bounds=[Class(Number)&Param(raw=Class(Comparable),owner=null,args=[TypeVarRef(Inner:B)])]))
+stringBox.super = Param(raw=Class(GenericsReflect.Box),owner=Class(GenericsReflect),args=[Class(String)])
+rawBox.super = Class(GenericsReflect.Box)
+box.interfaces = [Param(raw=Class(Comparable),owner=null,args=[Param(raw=Class(GenericsReflect.Box),owner=Class(GenericsReflect),args=[TypeVar(Box:T,bounds=[Class(Object)])])])]
+object.super = null
+iface.super = null
+impl.interfaces = [Param(raw=Class(GenericsReflect.GenericIface),owner=Class(GenericsReflect),args=[Class(Integer)])]
+compute.typeParams = [TypeVar(Bounded.compute:U,bounds=[TypeVar(Bounded:T,bounds=[Class(Number)&Param(raw=Class(Comparable),owner=null,args=[TypeVarRef(Bounded:T)])])]), TypeVar(Bounded.compute:E,bounds=[Class(Exception)])]
+compute.return = Param(raw=Class(Map),owner=null,args=[Class(String),Param(raw=Class(List),owner=null,args=[Wild(upper=[TypeVar(Bounded.compute:U,bounds=[TypeVar(Bounded:T,bounds=[Class(Number)&Param(raw=Class(Comparable),owner=null,args=[TypeVarRef(Bounded:T)])])])],lower=[])])])
+compute.params = [TypeVar(Bounded.compute:U,bounds=[TypeVar(Bounded:T,bounds=[Class(Number)&Param(raw=Class(Comparable),owner=null,args=[TypeVarRef(Bounded:T)])])]), GenArray(TypeVar(Bounded:T,bounds=[Class(Number)&Param(raw=Class(Comparable),owner=null,args=[TypeVarRef(Bounded:T)])]))]
+compute.throws = [TypeVar(Bounded.compute:E,bounds=[Class(Exception)])]
+impl.methods = [get()->Integer,bridge=false,synth=false, get()->Object,bridge=true,synth=true]
+erasure.runtimeClass = ArrayList:[E]
+typeToken = Param(raw=Class(Map),owner=null,args=[Class(String),Param(raw=Class(List),owner=null,args=[Wild(upper=[Class(Number)],lower=[])])])
+record.key = erased=Object|generic=TypeVar(TypedPair:K,bounds=[Class(Object)])
+record.values = erased=List|generic=Param(raw=Class(List),owner=null,args=[TypeVar(TypedPair:V,bounds=[Class(Object)])])
+annotatedRet = @Marker java.util.List<@Marker ? extends @Marker Class(Number)>

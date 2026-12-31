@@ -3,12 +3,13 @@
 The inputs are observations, not attestations. Model-local identities and
 configuration-specific edges are kept separate from static guesses.
 """
-from collections import defaultdict
-from pathlib import Path
 import hashlib
 import json
-from .model import Graph
+from collections import defaultdict
+from pathlib import Path
+
 from .inventory import read_manifest
+from .model import Graph
 
 
 def stable(prefix, value):

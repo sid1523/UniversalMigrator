@@ -4,21 +4,29 @@ Accepts a console class with static methods and Main, or top-level statements.
 Translation uses the shared typed IR and emitter.
 """
 import re
+from typing import NoReturn
 
-from frontend import Unsupported
 from universal_migrator.emit.portable import RichEmit
 from universal_migrator.frontends import csharp_expressions, csharp_statements
-from universal_migrator.frontends.csharp_grammar import _KEYWORDS, _LocalScope, _TYPES
+from universal_migrator.frontends.csharp_grammar import _KEYWORDS, _TYPES, _LocalScope
 from universal_migrator.frontends.csharp_lexer import (
     _INTEGER as _INTEGER,
+)
+from universal_migrator.frontends.csharp_lexer import (
     _STRING_START as _STRING_START,
+)
+from universal_migrator.frontends.csharp_lexer import (
     _decode_string_segment as _decode_string_segment,
+)
+from universal_migrator.frontends.csharp_lexer import (
     _scan_string as _scan_string,
+)
+from universal_migrator.frontends.csharp_lexer import (
     lex_csharp,
 )
 from universal_migrator.frontends.python import always_returns, has_declaration
 from universal_migrator.ir.portable import TypedIR
-
+from universal_migrator.errors import Unsupported
 
 _STANDARD_NAMESPACES = {'System', 'System.Globalization', 'System.IO', 'System.Text', 'System.Threading', 'System.Threading.Tasks'}
 _CLASS_MODIFIERS = {'partial', 'sealed', 'static'}
@@ -53,7 +61,7 @@ class CSharpParser:
     def peek(self):
         return self.tokens[self.i].text
 
-    def error(self, message):
+    def error(self, message) -> NoReturn:
         token = self.tokens[self.i]
         raise Unsupported(f'line {token.line}:{token.col}: {message} (at {token.text!r})')
 
@@ -296,7 +304,7 @@ def translate_csharp(source, target, *, optimize_ir=True):
     parsed = CSharpParser(source).program()
     ir = TypedIR({'entry': parsed}, 'entry')
     if optimize_ir:
-        from optimizer import optimize_typed
+        from universal_migrator.legacy.optimizer import optimize_typed
         optimize_typed(ir)
     if target not in ('python', 'c', 'cpp', 'java', 'rust', 'csharp'):
         raise Unsupported('unknown target language: ' + target)

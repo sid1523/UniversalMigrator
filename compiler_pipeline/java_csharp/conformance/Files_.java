@@ -1,0 +1,11 @@
+import java.io.*;
+import java.util.*;
+class Files_ {
+    public static void main(String[] args) throws IOException {
+        File dir = new File(System.getProperty("java.io.tmpdir"), "umig-conf-" + System.nanoTime()); System.out.println(dir.exists() + " " + dir.mkdirs() + " " + dir.isDirectory()); File f = new File(dir, "a.txt");
+        try (Writer w = new FileWriter(f)) { w.write("one\ntwo\n\u20ac three\n"); } System.out.println(f.length() + " " + f.exists() + " " + f.getName() + " " + f.isFile() + " " + f.getParentFile().equals(dir)); try (PrintWriter p = new PrintWriter(new FileOutputStream(f, true))) { p.print("four"); }
+        try (BufferedReader r = new BufferedReader(new FileReader(f))) { String l; while ((l = r.readLine()) != null) System.out.println("[" + l + "]"); } try (InputStream in = new FileInputStream(f)) { byte[] b = in.readAllBytes(); System.out.println(b.length + " " + Arrays.hashCode(b)); } try (FileInputStream in = new FileInputStream(f)) { System.out.println(in.available() + " " + in.skip(4) + " " + (char) in.read()); }
+        try { new FileInputStream(new File(dir, "missing")); } catch (FileNotFoundException e) { System.out.println("fnf"); } new File(dir, "b").mkdir(); new File(dir, "c.txt").createNewFile(); String[] names = dir.list(); Arrays.sort(names); System.out.println(Arrays.toString(names)); System.out.println(f.renameTo(new File(dir, "z.txt")) + " " + f.exists() + " " + dir.listFiles((d, n) -> n.endsWith(".txt")).length); System.out.println(new File("a/b/../c").getPath().replace('\\', '/') + " " + new File("x/y.z").getParent() + " " + new File("q").isAbsolute() + " " + new File("a//b/").getPath().replace('\\', '/')); for (File x : dir.listFiles()) if (!x.delete()) System.out.println("no " + x); System.out.println(dir.delete() + " " + dir.exists());
+        Scanner s = new Scanner("12 3.5 word\nnext line here\n7,8"); System.out.println(s.nextInt() + s.nextDouble() + s.next() + "|" + s.nextLine() + "|" + s.nextLine() + "|" + s.hasNextInt()); s.useDelimiter(","); System.out.println(s.nextInt() + s.nextInt() + " " + s.hasNext()); try { new Scanner("abc").nextInt(); } catch (InputMismatchException e) { System.out.println("ime " + e.getMessage()); }
+    }
+}

@@ -1,0 +1,33 @@
+proxy.isProxy = true
+proxy.nonProxy = false
+proxy.superclass = java.lang.reflect.Proxy
+proxy.interfaces = [Greeter, Counter]
+proxy.sameHandler = true
+proxy.getHandler.nonProxy ! java.lang.IllegalArgumentException: not a proxy instance
+proxy.instanceof = true,true,true
+call.hello = hi world
+call.ping = 42,42
+call.default = HI ADA!
+call.static = v1
+obj.toString = ProxyGreeter
+obj.hashCode = 12345
+obj.equalsSelf = true
+obj.equalsOther = false
+log.events = [hello:1, add:2, ping:null-args, shout:1, hello:1, toString:null-args, hashCode:null-args, equals:1, equals:1]
+reflect.invoke = hi reflect
+err.declaredChecked ! java.io.IOException: disk
+err.unchecked ! java.lang.IllegalStateException: bad-state
+err.error ! java.lang.AssertionError: boom
+err.undeclaredChecked = wrapped:java.io.IOException:hidden
+err.nullForPrimitive ! java.lang.NullPointerException: Cannot invoke "java.lang.Integer.intValue()" because the return value of "java.lang.reflect.InvocationHandler.invoke(Object, java.lang.reflect.Method, Object[])" is null
+ok.nullForRef = null
+err.wrongReturnType ! java.lang.ClassCastException: class java.lang.Integer cannot be cast to class java.lang.String (java.lang.Integer and java.lang.String are in module java.base of loader 'bootstrap')
+overlap.A = covariant:OverlapA
+overlap.B = covariant:OverlapB
+generic.echo = Object:item
+bad.nullHandler ! java.lang.NullPointerException: null
+bad.notInterface ! java.lang.IllegalArgumentException: java.lang.String is not an interface
+bad.duplicate ! java.lang.IllegalArgumentException: repeated interface: DynamicProxies$Greeter
+bad.nullInterface ! java.lang.NullPointerException: Cannot invoke "java.lang.Class.getMethods()" because "intf" is null
+bad.conflictReturn ! java.lang.IllegalArgumentException: methods with same signature clash() but incompatible return types: int and others
+nested.hello = outer[hi nest]

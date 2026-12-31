@@ -4,11 +4,11 @@ A discovery manifest is not a downloaded or scanned corpus.
 import argparse
 import json
 import os
-from pathlib import Path
 import re
-from urllib.parse import urlencode, quote
-from urllib.request import Request, urlopen
+from pathlib import Path
 from urllib.error import URLError
+from urllib.parse import quote, urlencode
+from urllib.request import Request, urlopen
 
 LANGUAGES={'c':'C','cpp':'C++','rust':'Rust','java':'Java','csharp':'C#','python':'Python'}
 
@@ -62,7 +62,7 @@ def main(argv=None):
     if a.resume:
         if not a.cache: p.error('--resume requires --cache')
         from compiler_pipeline.corpus_archives import identity
-        from migration_io import load_manifest
+        from universal_migrator.io import load_manifest
         result=load_manifest(a.resume); seen=set()
         for entry in result['entries']:
             name,rev=identity(entry); key=(name.lower(),rev)
@@ -72,8 +72,9 @@ def main(argv=None):
     else:
         result=collect(a.count,token=os.environ.get('GITHUB_TOKEN'))
     if a.cache:
-        from compiler_pipeline.corpus_archives import download
         import zipfile
+
+        from compiler_pipeline.corpus_archives import download
         for entry in result['entries']:
             try:
                 _,digest=download(entry,a.cache)

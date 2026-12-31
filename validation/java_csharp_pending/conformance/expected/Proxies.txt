@@ -1,0 +1,39 @@
+nullHandler ! java.lang.NullPointerException
+nullInterfaces ! java.lang.NullPointerException: Cannot read the array length because "interfaces" is null
+nullEntry ! java.lang.NullPointerException: Cannot invoke "java.lang.Class.getMethods()" because "intf" is null
+notInterface ! java.lang.IllegalArgumentException: java.lang.String is not an interface
+primitive ! java.lang.IllegalArgumentException: int is not an interface
+repeated ! java.lang.IllegalArgumentException: repeated interface: Proxies$Empty
+badRetIntLong ! java.lang.IllegalArgumentException: methods with same signature num() but incompatible return types: int and others
+badRetIntVoid ! java.lang.IllegalArgumentException: methods with same signature num() but incompatible return types: int and others
+emptyProxy = true ifaces=0 str=from-handler:toString
+cacheAndOrder = same=true diffOrder=true super=java.lang.reflect.Proxy mods=17 isProxy=true isProxyBase=false ifaces=[First, Second]
+isProxyNull ! java.lang.NullPointerException
+getHandlerNull ! java.lang.NullPointerException: Cannot invoke "Object.getClass()" because "proxy" is null
+getHandlerNonProxy ! java.lang.IllegalArgumentException: not a proxy instance
+firstWins = [First.shared(args=[5]), Second.shared(args=[6])]
+handlerIdentity = true
+prims = from-handler:greet 42 true 7 8 Z 99 1.5 2.5
+defaultDispatched = from-handler:hello
+zeroArgsIsNull = [Greeter.ping(args=null), Greeter.hello(args=null)]
+staticNotProxied = static-helper
+objToString = from-handler:toString
+objHash = 12345
+objEquals = true
+objDeclaring = [Object.toString(args=null), Object.hashCode(args=null), Object.equals(args=[anything])]
+nullForInt ! java.lang.NullPointerException: Cannot invoke "java.lang.Integer.intValue()" because the return value of "java.lang.reflect.InvocationHandler.invoke(Object, java.lang.reflect.Method, Object[])" is null
+nullForVoid = ok
+shortForInt ! java.lang.ClassCastException: class java.lang.Short cannot be cast to class java.lang.Integer (java.lang.Short and java.lang.Integer are in module java.base of loader 'bootstrap')
+intForString ! java.lang.ClassCastException: class java.lang.Integer cannot be cast to class java.lang.String (java.lang.Integer and java.lang.String are in module java.base of loader 'bootstrap')
+throwIO ! java.io.IOException: io-ok
+throwFNF ! java.io.FileNotFoundException: fnf-ok
+throwSQL ! java.lang.reflect.UndeclaredThrowableException <- java.sql.SQLException
+throwRTE ! java.lang.IllegalStateException: rte-ok
+throwErr ! java.lang.AssertionError: err-ok
+covariant = covariant,covariant
+redeclaredObj = wom-str [Object.toString(args=null)]
+selfArg = true false
+invokeDefault = default-hello
+nonPublicPkg = samePkg=true isPublic=false isFinal=true
+nonPublicCall = from-handler:secret
+proxySer = true from-handler:shared

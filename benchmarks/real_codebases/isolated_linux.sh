@@ -11,17 +11,22 @@ if [[ ${1:-} == --container ]]; then
     engine_path=$(realpath "$3")
     archives_path=$(realpath "$4")
     shift 4
-    if [[ $engine_path == *,* || $archives_path == *,* ]]; then
-        printf '%s\n' 'Mount paths cannot contain commas.' >&2
+    if [[ ! $image =~ ^[a-zA-Z0-9][a-zA-Z0-9_./:@-]{0,255}$ ]]; then
+        printf '%s\n' 'Expected a local Docker image reference.' >&2
         exit 2
     fi
-    exec docker run --rm --network none --read-only --cap-drop ALL \
+    if [[ $engine_path == / || $archives_path == / || $engine_path == *,* || $archives_path == *,* ]]; then
+        printf '%s\n' 'Use dedicated mount directories without commas.' >&2
+        exit 2
+    fi
+    exec docker run --rm --pull never --network none --read-only --cap-drop ALL \
+        --no-healthcheck --log-driver none --ulimit core=0:0 --ulimit nofile=1024:1024 \
         --security-opt no-new-privileges --user 65534:65534 --pids-limit 256 \
-        --memory 4g --cpus 2 --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=2g \
-        --mount "type=bind,src=$engine_path,dst=/engine,readonly" \
-        --mount "type=bind,src=$archives_path,dst=/archives,readonly" \
+        --memory 4g --memory-swap 4g --cpus 2 --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=2g \
+        --mount "type=bind,src=$engine_path,dst=/engine,readonly,bind-recursive=disabled" \
+        --mount "type=bind,src=$archives_path,dst=/archives,readonly,bind-recursive=disabled" \
         -e HOME=/tmp -e DOTNET_CLI_HOME=/tmp -e PYTHONPATH=/engine \
-        "$image" bash -ec '
+        --entrypoint /bin/bash "$image" -ec '
             XDG_RUNTIME_DIR=$(mktemp -d)
             export XDG_RUNTIME_DIR
             if [[ $# -eq 0 ]]; then

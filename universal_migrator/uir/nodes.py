@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from functools import lru_cache
 from typing import Any
-
 
 # ---------------------------------------------------------------------------
 # Types
@@ -22,6 +20,7 @@ class UIRType:
     kind: str  # 'i64','i32','u8','u16','u32','u64','f64','bool','char','str','bytes','void','any','list','dict','tuple','opt','struct','enum'
     params: tuple[UIRType, ...] = ()
     name: str = ""
+    bits: int = field(default=0, compare=False, repr=False)   # a signed number of C's that is narrower than its kind
 
     def __str__(self) -> str:
         if self.kind in ("struct", "enum"):
@@ -48,6 +47,7 @@ class UIRType:
 
 
 T_I64 = UIRType("i64")
+T_LETTER = UIRType("i64", bits=-8)   # the number of a character, which prints as the character. Equal to any other i64.
 T_I32 = UIRType("i32")
 T_U8 = UIRType("u8")
 T_U16 = UIRType("u16")
@@ -62,32 +62,26 @@ T_VOID = UIRType("void")
 T_ANY = UIRType("any")
 
 
-@lru_cache(maxsize=512)
 def t_list(elem: UIRType) -> UIRType:
     return UIRType("list", (elem,))
 
 
-@lru_cache(maxsize=512)
 def t_dict(key: UIRType, val: UIRType) -> UIRType:
     return UIRType("dict", (key, val))
 
 
-@lru_cache(maxsize=512)
 def t_tuple(*elems: UIRType) -> UIRType:
     return UIRType("tuple", elems)
 
 
-@lru_cache(maxsize=512)
 def t_opt(inner: UIRType) -> UIRType:
     return UIRType("opt", (inner,))
 
 
-@lru_cache(maxsize=512)
 def t_struct(name: str) -> UIRType:
     return UIRType("struct", (), name)
 
 
-@lru_cache(maxsize=512)
 def t_enum(name: str) -> UIRType:
     return UIRType("enum", (), name)
 
@@ -303,6 +297,7 @@ class ForEach(UIRStmt):
     iterable: UIRExpr
     body: list[UIRStmt]
     index_var: str | None = None
+    over_map: bool = False   # made from a loop over the entries of a map
 
 
 @dataclass
@@ -324,6 +319,11 @@ class TryCatch(UIRStmt):
     catch_type: str | None
     catch_body: list[UIRStmt]
     finally_body: list[UIRStmt] = field(default_factory=list)
+
+    @property
+    def kind_var(self) -> str | None:
+        """The variable with the name of the caught error's class, see ``classes``."""
+        return self.catch_type[3:] if (self.catch_type or "").startswith("um:") else None
 
 
 @dataclass
@@ -403,6 +403,12 @@ class UIRFunc:
     is_public: bool = True
     is_static: bool = False
     is_ctor: bool = False
+    # What the source says about it. ``classes`` settles these, nothing after it sees them.
+    abstract: bool = False
+    virtual: bool = False
+    override: bool = False
+    getter: bool = False     # read like a field
+    making: bool = False     # only called to fill an object that nothing else holds yet, as a constructor is
 
 
 @dataclass
@@ -414,6 +420,10 @@ class UIRStruct:
     constants: list[UIRConst] = field(default_factory=list)
     is_public: bool = True
     base: str | None = None
+    is_value: bool = False   # a C# struct, which assignment copies
+    bases: list[str] = field(default_factory=list)   # what the source builds it on, see ``classes``
+    interface: bool = False
+    flat: bool = False       # Python: only one record for the whole family keeps what it does
 
 
 @dataclass
@@ -426,8 +436,15 @@ class UIRModule:
     functions: list[UIRFunc] = field(default_factory=list)
     main_body: list[UIRStmt] = field(default_factory=list)
     uses_cli: bool = False
+    key_order: str = ""   # of every map: "sorted", "insertion" or "unknown", or the usual one of the language
+    grids: bool = False   # C#: an array with two dimensions, ``int[,]``
     uses_files: bool = False
     uses_math: bool = False
     uses_regex: bool = False
     uses_json: bool = False
     source_files: list[str] = field(default_factory=list)
+    resolutions: list[dict[str, object]] = field(default_factory=list)
+    dispositions: list[dict[str, str]] = field(default_factory=list, compare=False)
+    char_names: dict[str, bool] = field(default_factory=dict, compare=False, repr=False)
+    verification: dict[str, Any] | None = field(default=None, compare=False, repr=False)
+    lir_verification: dict[str, Any] | None = field(default=None, compare=False, repr=False)

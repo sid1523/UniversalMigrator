@@ -1,0 +1,462 @@
+//@allow java.lang.reflect.InvocationHandler
+//@replace java.lang.reflect.InvocationHandler#invokeDefault(java.lang.Object,java.lang.reflect.Method,java.lang.Object[]) uses java.lang.reflect.Proxy java.lang.reflect.Method java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.NullPointerException#<init>()
+    public static object invokeDefault(object proxy, Method method, object[] args) => invokeDefault(null, proxy, method, args);
+    public static object invokeDefault(System.Type from, object proxy, Method method, object[] args) {
+        JRT.nonNull(proxy);
+        JRT.nonNull(method);
+        if (!Proxy.isProxyClass(java.lang.Class.of(proxy.GetType())))
+            throw new java.lang.IllegalArgumentException("'proxy' is not a proxy instance");
+        if (!method.isDefault())
+            throw new java.lang.IllegalArgumentException("\"" + method + "\" is not a default method");
+        var decl = method.getDeclaringClass();
+        if (!decl.isInstance(proxy))
+            throw new java.lang.IllegalArgumentException("method " + method + " is not declared by an interface implemented by proxy");
+        method.Reachable("InvocationHandler.invokeDefault of", from);
+        return method.InvokeDefault(proxy, args);
+    }
+
+//@native java.lang.reflect.Proxy uses java.lang.reflect.InvocationHandler#invoke(java.lang.Object,java.lang.reflect.Method,java.lang.Object[]) java.lang.reflect.Method java.lang.reflect.UndeclaredThrowableException#<init>(java.lang.Throwable) java.lang.Class java.lang.Class#getMethods() java.lang.Class#getMethod(java.lang.String,java.lang.Class[]) java.lang.Class#getInterfaces() java.lang.Class#getModifiers() java.lang.ClassLoader java.lang.IllegalArgumentException#<init>(java.lang.String) java.lang.NullPointerException#<init>() java.lang.ClassCastException#<init>(java.lang.String) java.lang.RuntimeException java.lang.Error java.lang.Integer#valueOf(int) java.lang.Long#valueOf(long) java.lang.Short#valueOf(short) java.lang.Byte#valueOf(byte) java.lang.Character#valueOf(char) java.lang.Boolean#valueOf(boolean) java.lang.Float#valueOf(float) java.lang.Double#valueOf(double) java.lang.Integer#intValue() java.lang.Long#longValue() java.lang.Short#shortValue() java.lang.Byte#byteValue() java.lang.Character#charValue() java.lang.Boolean#booleanValue() java.lang.Float#floatValue() java.lang.Double#doubleValue() umig.Exceptions
+/// <summary>Dynamic proxies implementing arbitrary Java interfaces, delegating calls to InvocationHandler.</summary>
+public class Proxy : JavaObject, java.io.Serializable {
+    protected InvocationHandler h;
+    protected Proxy(InvocationHandler h) { this.h = h; }
+
+    sealed class DispatchEntry {
+        public readonly Method method;
+        public readonly string returnTypeName;
+        java.lang.Class cachedReturnType;
+        public readonly string[] rawExceptions;
+        java.lang.Class[] cachedExceptions;
+        public DispatchEntry(Method method, string returnTypeName, string[] rawExceptions) {
+            this.method = method; this.returnTypeName = returnTypeName; this.rawExceptions = rawExceptions;
+        }
+        public java.lang.Class ReturnType => cachedReturnType ?? (cachedReturnType = ResolveType(returnTypeName));
+        public java.lang.Class[] AllowedExceptions {
+            get {
+                if (cachedExceptions == null) {
+                    var r = new java.lang.Class[rawExceptions.Length];
+                    for (int i = 0; i < rawExceptions.Length; i++) r[i] = ResolveType(rawExceptions[i]);
+                    cachedExceptions = r;
+                }
+                return cachedExceptions;
+            }
+        }
+    }
+
+    sealed class MethodGroup {
+        public readonly string name;
+        public readonly string paramsCsv;
+        public readonly Method primary;
+        public readonly string returnTypeName;
+        public readonly System.Collections.Generic.List<string[]> throwsSets = new System.Collections.Generic.List<string[]>();
+        public readonly System.Collections.Generic.List<Method> members = new System.Collections.Generic.List<Method>();
+        public MethodGroup(Method first) {
+            name = first.getName();
+            paramsCsv = first.RawParams();
+            primary = first;
+            returnTypeName = first.RawReturn();
+            throwsSets.Add(first.RawThrows());
+            members.Add(first);
+        }
+    }
+
+    static java.lang.Class ResolveType(string name) {
+        switch (name) {
+            case "int": case "long": case "short": case "byte": case "char": case "boolean": case "float": case "double": case "void":
+                return java.lang.Class.getPrimitiveClass(name);
+            default:
+                return java.lang.Class.forNameQuietly(name);
+        }
+    }
+
+    static readonly object sync = new object();
+    static System.Reflection.Emit.ModuleBuilder mod;
+    static readonly System.Collections.Generic.Dictionary<string, System.Type> cache = new System.Collections.Generic.Dictionary<string, System.Type>();
+    static readonly System.Collections.Generic.HashSet<System.Type> proxyTypes = new System.Collections.Generic.HashSet<System.Type>();
+    static readonly System.Collections.Generic.List<DispatchEntry> entries = new System.Collections.Generic.List<DispatchEntry>();
+    static int counter;
+
+    static System.Reflection.Emit.ModuleBuilder Module() {
+        if (mod == null) {
+            var an = new System.Reflection.AssemblyName("umig.Proxies.Dynamic");
+            var ab = System.Reflection.Emit.AssemblyBuilder.DefineDynamicAssembly(an, System.Reflection.Emit.AssemblyBuilderAccess.Run);
+            mod = ab.DefineDynamicModule("umig.Proxies.Dynamic");
+        }
+        return mod;
+    }
+
+    static string ParamsKey(java.lang.Class[] ps) {
+        var names = new string[ps.Length];
+        for (int i = 0; i < ps.Length; i++) names[i] = ps[i].getName();
+        return string.Join(",", names);
+    }
+
+    static bool IsObjectOverride(Method m) {
+        string n = m.getName(), ps = m.RawParams();
+        return (n == "hashCode" && ps.Length == 0) || (n == "toString" && ps.Length == 0) || (n == "equals" && ps == "java.lang.Object");
+    }
+
+    static string[] IntersectThrows(System.Collections.Generic.List<string[]> sets) {
+        if (sets.Count == 1) return sets[0];
+        bool allSame = true;
+        for (int i = 1; i < sets.Count && allSame; i++) {
+            if (sets[i].Length != sets[0].Length) { allSame = false; break; }
+            for (int j = 0; j < sets[0].Length; j++) if (sets[i][j] != sets[0][j]) { allSame = false; break; }
+        }
+        if (allSame) return sets[0];
+        var allowed = new System.Collections.Generic.List<string>();
+        var resolvedSets = new System.Collections.Generic.List<java.lang.Class[]>();
+        foreach (var set in sets) {
+            var arr = new java.lang.Class[set.Length];
+            for (int i = 0; i < set.Length; i++) arr[i] = ResolveType(set[i]);
+            resolvedSets.Add(arr);
+        }
+        for (int si = 0; si < resolvedSets.Count; si++) {
+            var set = resolvedSets[si];
+            for (int ei = 0; ei < set.Length; ei++) {
+                var ex = set[ei];
+                bool ok = true;
+                foreach (var other in resolvedSets) {
+                    bool covered = false;
+                    foreach (var cand in other) if (cand.isAssignableFrom(ex)) { covered = true; break; }
+                    if (!covered) { ok = false; break; }
+                }
+                string ename = sets[si][ei];
+                if (ok && !allowed.Contains(ename)) allowed.Add(ename);
+            }
+        }
+        return allowed.ToArray();
+    }
+
+    static java.lang.Class NarrowReturn(java.lang.Class a, java.lang.Class b, string sig) {
+        if (a == b) return a;
+        if (!a.isPrimitive() && !b.isPrimitive()) {
+            if (a.isAssignableFrom(b)) return b;
+            if (b.isAssignableFrom(a)) return a;
+        }
+        throw new java.lang.IllegalArgumentException("methods with same signature " + sig + " but incompatible return types: " + a.getName() + " and others");
+    }
+
+    static java.lang.Class[] ValidateInterfaces(java.lang.Class[] interfaces, out string nonPublicPkg) {
+        JRT.nonNull(interfaces);
+        var copy = (java.lang.Class[])interfaces.Clone();
+        if (copy.Length > 65535) throw new java.lang.IllegalArgumentException("interface limit exceeded: " + copy.Length);
+        var seen = new System.Collections.Generic.HashSet<java.lang.Class>();
+        nonPublicPkg = null;
+        for (int i = 0; i < copy.Length; i++) {
+            var c = copy[i];
+            if (c == null) throw new java.lang.NullPointerException();
+            if (!c.isInterface()) throw new java.lang.IllegalArgumentException(c.getName() + " is not an interface");
+            if (!seen.Add(c)) throw new java.lang.IllegalArgumentException("repeated interface: " + c.getName());
+            if ((c.getModifiers() & 1) == 0) {
+                string pkg = c.getPackageName();
+                if (nonPublicPkg == null) nonPublicPkg = pkg;
+                else if (nonPublicPkg != pkg) throw new java.lang.IllegalArgumentException("non-public interfaces from different packages");
+            }
+        }
+        return copy;
+    }
+
+    static string CacheKey(java.lang.ClassLoader loader, java.lang.Class[] interfaces) {
+        var sb = new System.Text.StringBuilder();
+        sb.Append(loader == null ? "<boot>" : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(loader).ToString());
+        foreach (var c in interfaces) sb.Append(';').Append(c.getName());
+        return sb.ToString();
+    }
+
+    static int RegisterEntry(DispatchEntry e) {
+        lock (sync) { entries.Add(e); return entries.Count - 1; }
+    }
+
+    /// <summary>Called by generated proxy method bodies to route invocation through InvocationHandler.</summary>
+    public static object Dispatch(Proxy self, int entryId, object[] args) {
+        DispatchEntry e;
+        lock (sync) e = entries[entryId];
+        object[] passed = (args == null || args.Length == 0) ? null : args;
+        if (passed != null) for (int i = 0; i < passed.Length; i++) passed[i] = Box(passed[i]);
+        object result;
+        try {
+            result = self.h.invoke(self, e.method, passed);
+        } catch (System.Exception ex) {
+            if (JRT_Exceptions.Trapped(ex)) throw;
+            var t = JRT_Exceptions.Map(ex);
+            if (t is java.lang.RuntimeException || t is java.lang.Error) throw t;
+            foreach (var ok in e.AllowedExceptions) if (ok.isInstance(t)) throw t;
+            throw new UndeclaredThrowableException(t);
+        }
+        return ConvertReturn(result, e.ReturnType);
+    }
+
+    static object Box(object v) {
+        if (v == null || !v.GetType().IsPrimitive) return v;
+        switch (v) {
+            case bool x: return java.lang.Boolean.valueOf(x);
+            case sbyte x: return java.lang.Byte.valueOf(x);
+            case short x: return java.lang.Short.valueOf(x);
+            case char x: return java.lang.Character.valueOf(x);
+            case int x: return java.lang.Integer.valueOf(x);
+            case long x: return java.lang.Long.valueOf(x);
+            case float x: return java.lang.Float.valueOf(x);
+            case double x: return java.lang.Double.valueOf(x);
+            default: return v;
+        }
+    }
+
+    static object ConvertReturn(object v, java.lang.Class ret) {
+        string rn = ret.getName();
+        if (rn == "void") return null;
+        if (!ret.isPrimitive()) {
+            if (v == null) return null;
+            if (!ret.isInstance(v)) throw new java.lang.ClassCastException("class " + JRT.javaName(v.GetType()) + " cannot be cast to class " + rn);
+            return v;
+        }
+        // JDK 17 proxy bytecode checks the exact wrapper type before unboxing (no numeric widening).
+        if (v == null) throw new java.lang.NullPointerException();
+        switch (rn) {
+            case "boolean": if (v is java.lang.Boolean z) return z.booleanValue(); break;
+            case "byte": if (v is java.lang.Byte b) return b.byteValue(); break;
+            case "short": if (v is java.lang.Short s) return s.shortValue(); break;
+            case "char": if (v is java.lang.Character ch) return ch.charValue(); break;
+            case "int": if (v is java.lang.Integer i) return i.intValue(); break;
+            case "long": if (v is java.lang.Long l) return l.longValue(); break;
+            case "float": if (v is java.lang.Float f) return f.floatValue(); break;
+            case "double": if (v is java.lang.Double d) return d.doubleValue(); break;
+        }
+        throw new java.lang.ClassCastException("class " + JRT.javaName(v.GetType()) + " cannot be cast to " + rn);
+    }
+
+    static System.Type Plain(System.Type t) { while (t.IsArray) t = t.GetElementType(); return t; }
+
+    static System.Reflection.MethodInfo FindClrInterfaceMethod(System.Type iface, Method jm, out bool translated) {
+        string jname = jm.getName();
+        string rname = jm.RawReturn();
+        string pcsv = jm.RawParams();
+        string csName = jname;
+        translated = jm.RawTranslated();
+        var ma = (JavaMethodsAttribute)System.Attribute.GetCustomAttribute(iface, typeof(JavaMethodsAttribute), false);
+        if (ma != null) {
+            foreach (var entry in ma.All) {
+                var parts = entry.Split('|');
+                if (parts.Length < 6 || (int.Parse(parts[0]) & 0x40) != 0) continue;
+                if (parts[2] == jname && parts[5] == pcsv && parts[4] == rname) {
+                    csName = parts[3];
+                    translated = parts[1] == "r";
+                    break;
+                }
+            }
+        }
+        if (!translated) return null;
+        var ps = jm.getParameterTypes();
+        foreach (var mi in iface.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)) {
+            if (mi.Name != csName) continue;
+            var mp = mi.GetParameters();
+            if (mp.Length != ps.Length) continue;
+            bool exact = true;
+            for (int i = 0; i < ps.Length; i++) {
+                var want = ps[i].type;
+                if (mp[i].ParameterType != want && Plain(mp[i].ParameterType) != typeof(object)) { exact = false; break; }
+            }
+            if (exact) return mi;
+        }
+        // An interface overriding a superinterface method shares the root interface's CLR slot.
+        foreach (var sup in iface.GetInterfaces()) {
+            foreach (var mi in sup.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)) {
+                if (mi.Name != csName) continue;
+                var mp = mi.GetParameters();
+                if (mp.Length != ps.Length) continue;
+                bool exact = true;
+                for (int i = 0; i < ps.Length; i++) {
+                    var want = ps[i].type;
+                    if (mp[i].ParameterType != want && Plain(mp[i].ParameterType) != typeof(object)) { exact = false; break; }
+                }
+                if (exact) return mi;
+            }
+        }
+        return null;
+    }
+
+    static System.Type BuildProxyType(java.lang.Class[] interfaces, string nonPublicPkg) {
+        var objClass = java.lang.Class.of(typeof(object));
+        var groups = new System.Collections.Generic.Dictionary<string, MethodGroup>();
+        var sigReturn = new System.Collections.Generic.Dictionary<string, string>();
+        var order = new System.Collections.Generic.List<MethodGroup>();
+
+        // JDK 17 order: Object's hashCode, equals, toString first, then interface methods in interface order.
+        foreach (var m in new[] {
+            objClass.getMethod("hashCode", new java.lang.Class[0]),
+            objClass.getMethod("equals", new[] { objClass }),
+            objClass.getMethod("toString", new java.lang.Class[0])
+        }) {
+            var g = new MethodGroup(m);
+            string sig = m.getName() + "(" + g.paramsCsv + ")";
+            sigReturn[sig] = g.returnTypeName;
+            string k = sig + ")" + g.returnTypeName;
+            groups[k] = g; order.Add(g);
+        }
+
+        foreach (var iface in interfaces) {
+            foreach (var m in iface.getMethods()) {
+                if ((m.getModifiers() & 8) != 0) continue; // static interface methods are not proxied
+                string pk = m.RawParams();
+                string sig = m.getName() + "(" + pk + ")";
+                string retName = m.RawReturn();
+                if (sigReturn.TryGetValue(sig, out var prevRet)) {
+                    if (prevRet != retName) sigReturn[sig] = NarrowReturn(ResolveType(prevRet), ResolveType(retName), sig).getName();
+                } else {
+                    sigReturn[sig] = retName;
+                }
+                if (IsObjectOverride(m)) {
+                    string ok = sig + ")" + retName;
+                    groups[ok].throwsSets.Add(m.RawThrows());
+                    continue;
+                }
+                // JDK 17 keys proxy methods by (name, param types, return type) so covariant overrides keep distinct Method objects.
+                string k = sig + ")" + retName;
+                if (!groups.TryGetValue(k, out var g)) {
+                    g = new MethodGroup(m);
+                    groups[k] = g; order.Add(g);
+                } else {
+                    g.throwsSets.Add(m.RawThrows());
+                    g.members.Add(m);
+                }
+            }
+        }
+
+        bool allPublic = nonPublicPkg == null;
+        string proxyPkg = allPublic ? "jdk.proxy1." : (nonPublicPkg.Length == 0 ? "" : nonPublicPkg + ".");
+        string proxyName = proxyPkg + "$Proxy" + counter++;
+        var tb = Module().DefineType(proxyName,
+            System.Reflection.TypeAttributes.Public | System.Reflection.TypeAttributes.Sealed | System.Reflection.TypeAttributes.Class,
+            typeof(Proxy));
+        foreach (var iface in interfaces) tb.AddInterfaceImplementation(iface.type);
+
+        // Attach UMIG reflection attributes so Class.getName/getInterfaces/getModifiers/getConstructors/getMethods work.
+        tb.SetCustomAttribute(new System.Reflection.Emit.CustomAttributeBuilder(
+            typeof(JavaProxyAttribute).GetConstructor(System.Type.EmptyTypes), new object[0]));
+        tb.SetCustomAttribute(new System.Reflection.Emit.CustomAttributeBuilder(
+            typeof(JavaNameAttribute).GetConstructor(new[] { typeof(string) }), new object[] { proxyName }));
+        tb.SetCustomAttribute(new System.Reflection.Emit.CustomAttributeBuilder(
+            typeof(JavaModifiersAttribute).GetConstructor(new[] { typeof(int) }), new object[] { allPublic ? 0x11 : 0x10 })); // (PUBLIC |) FINAL
+        tb.SetCustomAttribute(new System.Reflection.Emit.CustomAttributeBuilder(
+            typeof(JavaInterfacesAttribute).GetConstructor(new[] { typeof(System.Type[]) }),
+            new object[] { System.Array.ConvertAll(interfaces, c => c.type) }));
+        tb.SetCustomAttribute(new System.Reflection.Emit.CustomAttributeBuilder(
+            typeof(JavaConstructorsAttribute).GetConstructor(new[] { typeof(bool), typeof(string[]) }),
+            new object[] { false, new[] { "1rjava.lang.reflect.InvocationHandler" } }));
+
+        // Constructor: public $ProxyN(InvocationHandler h) : base(h) { }
+        var baseCtor = typeof(Proxy).GetConstructor(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance, null, new[] { typeof(InvocationHandler) }, null);
+        var cb = tb.DefineConstructor(System.Reflection.MethodAttributes.Public, System.Reflection.CallingConventions.Standard, new[] { typeof(InvocationHandler) });
+        var cg = cb.GetILGenerator();
+        cg.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+        cg.Emit(System.Reflection.Emit.OpCodes.Ldarg_1);
+        cg.Emit(System.Reflection.Emit.OpCodes.Call, baseCtor);
+        cg.Emit(System.Reflection.Emit.OpCodes.Ret);
+
+        var dispatchMethod = typeof(Proxy).GetMethod("Dispatch", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+        var methodEntries = new System.Collections.Generic.List<string>();
+
+        // Emit Object overrides (GetHashCode, Equals, ToString).
+        EmitObjectOverride(tb, dispatchMethod, "GetHashCode", typeof(int), System.Type.EmptyTypes, groups["hashCode())int"], methodEntries);
+        EmitObjectOverride(tb, dispatchMethod, "Equals", typeof(bool), new[] { typeof(object) }, groups["equals(java.lang.Object))boolean"], methodEntries);
+        EmitObjectOverride(tb, dispatchMethod, "ToString", typeof(string), System.Type.EmptyTypes, groups["toString())java.lang.String"], methodEntries);
+
+        // Emit every distinct CLR interface method slot and wire overrides across all requested interfaces.
+        var emitted = new System.Collections.Generic.HashSet<System.Reflection.MethodInfo>();
+        foreach (var g in order) {
+            if (IsObjectOverride(g.primary)) continue;
+            var allowed = IntersectThrows(g.throwsSets);
+            int entryId = RegisterEntry(new DispatchEntry(g.primary, g.returnTypeName, allowed));
+            string csSlotName = "";
+            bool anySlot = false;
+            foreach (var jm in g.members) {
+                var declType = jm.getDeclaringClass().type;
+                var clrMethod = FindClrInterfaceMethod(declType, jm, out bool translated);
+                if (clrMethod == null) {
+                    if (!translated) continue; // untranslated interface method has no CLR slot; reflection calls trap loudly
+                    throw JRT.Trap("Proxy cannot map interface method " + declType.FullName + "." + jm.getName());
+                }
+                if (!emitted.Add(clrMethod)) continue;
+                var paramTypes = System.Array.ConvertAll(clrMethod.GetParameters(), p => p.ParameterType);
+                string implName = declType.FullName + "." + clrMethod.Name;
+                var mb = tb.DefineMethod(implName,
+                    System.Reflection.MethodAttributes.Private | System.Reflection.MethodAttributes.Virtual | System.Reflection.MethodAttributes.Final | System.Reflection.MethodAttributes.HideBySig | System.Reflection.MethodAttributes.NewSlot,
+                    clrMethod.ReturnType, paramTypes);
+                EmitDispatchBody(mb.GetILGenerator(), dispatchMethod, entryId, clrMethod.ReturnType, paramTypes);
+                tb.DefineMethodOverride(mb, clrMethod);
+                if (!anySlot) { csSlotName = implName; anySlot = true; }
+            }
+            string thrownCsv = string.Join(",", allowed);
+            methodEntries.Add("17|" + (anySlot ? "r" : "-") + "|" + g.name + "|" + csSlotName + "|" + g.returnTypeName + "|" + g.paramsCsv + "|" + thrownCsv + "|||");
+        }
+        tb.SetCustomAttribute(new System.Reflection.Emit.CustomAttributeBuilder(
+            typeof(JavaMethodsAttribute).GetConstructor(new[] { typeof(bool), typeof(string[]) }),
+            new object[] { false, methodEntries.ToArray() }));
+
+        var built = tb.CreateType();
+        proxyTypes.Add(built);
+        return built;
+    }
+
+    static void EmitObjectOverride(System.Reflection.Emit.TypeBuilder tb, System.Reflection.MethodInfo dispatch, string clrName, System.Type ret, System.Type[] ps, MethodGroup g, System.Collections.Generic.List<string> methodEntries) {
+        var allowed = IntersectThrows(g.throwsSets);
+        int entryId = RegisterEntry(new DispatchEntry(g.primary, g.returnTypeName, allowed));
+        var baseMethod = typeof(object).GetMethod(clrName, ps);
+        var mb = tb.DefineMethod(clrName,
+            System.Reflection.MethodAttributes.Public | System.Reflection.MethodAttributes.Virtual | System.Reflection.MethodAttributes.HideBySig,
+            ret, ps);
+        EmitDispatchBody(mb.GetILGenerator(), dispatch, entryId, ret, ps);
+        tb.DefineMethodOverride(mb, baseMethod);
+        string thrownCsv = string.Join(",", allowed);
+        methodEntries.Add("17|r|" + g.name + "|" + clrName + "|" + g.returnTypeName + "|" + g.paramsCsv + "|" + thrownCsv + "|||");
+    }
+
+    static void EmitDispatchBody(System.Reflection.Emit.ILGenerator ig, System.Reflection.MethodInfo dispatch, int entryId, System.Type ret, System.Type[] ps) {
+        ig.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+        ig.Emit(System.Reflection.Emit.OpCodes.Ldc_I4, entryId);
+        if (ps.Length == 0) {
+            ig.Emit(System.Reflection.Emit.OpCodes.Ldnull);
+        } else {
+            ig.Emit(System.Reflection.Emit.OpCodes.Ldc_I4, ps.Length);
+            ig.Emit(System.Reflection.Emit.OpCodes.Newarr, typeof(object));
+            for (int i = 0; i < ps.Length; i++) {
+                ig.Emit(System.Reflection.Emit.OpCodes.Dup);
+                ig.Emit(System.Reflection.Emit.OpCodes.Ldc_I4, i);
+                ig.Emit(System.Reflection.Emit.OpCodes.Ldarg, i + 1);
+                if (ps[i].IsValueType) ig.Emit(System.Reflection.Emit.OpCodes.Box, ps[i]);
+                ig.Emit(System.Reflection.Emit.OpCodes.Stelem_Ref);
+            }
+        }
+        ig.Emit(System.Reflection.Emit.OpCodes.Call, dispatch);
+        if (ret == typeof(void)) ig.Emit(System.Reflection.Emit.OpCodes.Pop);
+        else if (ret.IsValueType) ig.Emit(System.Reflection.Emit.OpCodes.Unbox_Any, ret);
+        else if (ret != typeof(object)) ig.Emit(System.Reflection.Emit.OpCodes.Castclass, ret);
+        ig.Emit(System.Reflection.Emit.OpCodes.Ret);
+    }
+
+    public static java.lang.Class getProxyClass(java.lang.ClassLoader loader, java.lang.Class[] interfaces) {
+        var valid = ValidateInterfaces(interfaces, out string nonPublicPkg);
+        string key = CacheKey(loader, valid);
+        lock (sync) {
+            if (!cache.TryGetValue(key, out var t)) cache[key] = t = BuildProxyType(valid, nonPublicPkg);
+            return java.lang.Class.of(t);
+        }
+    }
+
+    public static object newProxyInstance(java.lang.ClassLoader loader, java.lang.Class[] interfaces, InvocationHandler h) {
+        JRT.nonNull(h);
+        var cls = getProxyClass(loader, interfaces);
+        return System.Activator.CreateInstance(cls.type, new object[] { h });
+    }
+
+    public static bool isProxyClass(java.lang.Class cl) {
+        JRT.nonNull(cl);
+        lock (sync) return proxyTypes.Contains(cl.type);
+    }
+
+    public static InvocationHandler getInvocationHandler(object proxy) {
+        if (!isProxyClass(java.lang.Class.of(JRT.nonNull(proxy).GetType())))
+            throw new java.lang.IllegalArgumentException("not a proxy instance");
+        return ((Proxy)proxy).h;
+    }
+}

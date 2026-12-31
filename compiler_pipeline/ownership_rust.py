@@ -3,7 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from semantic_core import _run, _tool
+from compiler_pipeline.native.semantic_core import _run, _tool
 
 
 def _classify_single_owner(events):
@@ -31,6 +31,18 @@ def _classify_single_owner(events):
             direct_vars.add(var)
             direct_sites.add(site)
     return direct_vars, direct_sites
+
+
+def verify_rust_lowering_memory(report, literal_stores):
+    """Verify via umig-lir-v1 and memory-model equivalence that Rust lowering preserves ownership/aliasing."""
+    from compiler_pipeline import lir, memory_model
+
+    src_lir = lir.from_ownership_report(report, language='c', literal_stores=literal_stores)
+    tgt_lir = lir.lower_lir_for_target(src_lir, lir.contract_for_language('rust'))
+    eq = memory_model.verify_memory_equivalence(src_lir, tgt_lir)
+    if eq['status'] != 'EQUIVALENT':
+        raise ValueError(f'Rust ownership lowering failed memory-model equivalence: {eq["status"]}')
+    return eq
 
 
 def emit(report, literal_stores):

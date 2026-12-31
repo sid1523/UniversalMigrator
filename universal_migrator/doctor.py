@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
 import platform
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 from compiler_pipeline.native_tools import rust_linker_available
 
@@ -35,6 +35,7 @@ _TOOLS: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 _PYTHON_PACKAGES: tuple[tuple[str, str], ...] = (
     ("pygments", "core"),
+    ("pycparser", "c-rust"),
     ("pytest", "dev"),
     ("ruff", "dev"),
     ("pyright", "dev"),
@@ -49,6 +50,9 @@ _PYTHON_PACKAGES: tuple[tuple[str, str], ...] = (
 
 def _probe_tool(name: str, version_args: tuple[str, ...]) -> dict[str, object]:
     path = shutil.which(name)
+    if not path and name == "csc":   # Visual Studio does not put its compiler on PATH
+        from compiler_pipeline.routes.roslyn_toolchain import find_csc
+        path = next(iter(find_csc() or ()), None)
     if not path:
         return {"available": False, "path": None, "version": None}
     version = None
@@ -98,13 +102,45 @@ def collect_report() -> dict[str, object]:
 
     has_c_compiler = bool(tools["clang"]["available"] or tools["gcc"]["available"])
     has_cpp_compiler = bool(tools["clang++"]["available"] or tools["g++"]["available"])
-    from universal_migrator.uir.frontends.ecma import typescript_path
+    from compiler_pipeline.routes.node_toolchain import find_typescript
     try:
-        compiler = str(typescript_path())
+        compiler = str(find_typescript())
     except ValueError:
         compiler = None
+    tools["typescript"] = {"available": compiler is not None, "path": compiler, "version": None}
+    from pathlib import Path
+
+    from compiler_pipeline.java_csharp import JavaCSharpError, _jdk
+    from compiler_pipeline.routes.roslyn_toolchain import find_csc
+    try:
+        jdk = bool(_jdk())
+    except (JavaCSharpError, OSError, subprocess.SubprocessError):
+        jdk = False
+    from compiler_pipeline.routes.javac_toolchain import find_jdk17
+    try:
+        jdk17_ok = bool(find_jdk17())
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        jdk17_ok = False
+    csc_cmd = find_csc()
+    roslyn_dlls_ok = bool(
+        csc_cmd and (Path(csc_cmd[0]).resolve().parent / "Microsoft.CodeAnalysis.CSharp.dll").is_file()
+    )
 
     capabilities = {
+        "c_rust": {
+            "ready": bool(packages["pycparser"]["available"] and rust_can_link),
+            "requires": ["pycparser>=3", "rustc with linker"],
+            "comparison_ready": bool(packages["pycparser"]["available"] and rust_can_link and has_c_compiler),
+        },
+        "c_rust_clang": {
+            "ready": bool(tools["clang"]["available"] and rust_can_link),
+            "requires": ["clang", "rustc with linker"],
+        },
+        "c_python": {
+            "ready": bool(tools["gcc"]["available"]),
+            "requires": ["gcc (C11)", "python>=3.12"],
+            "ub_checks_ready": bool(packages["pycparser"]["available"]),
+        },
         "javascript_typescript_input": {
             "ready": bool(tools["node"]["available"] and compiler),
             "requires": ["node", "typescript"],
@@ -113,6 +149,58 @@ def collect_report() -> dict[str, object]:
         "strict_java_to_python": {
             "ready": bool(tools["javac"]["available"]),
             "requires": ["javac>=17"],
+        },
+        "java_csharp": {
+            "ready": jdk and csc_cmd is not None,
+            "requires": ["JDK 17", "Roslyn csc (Visual Studio or UMIG_CSC)"],
+        },
+        "java_python": {
+            "ready": jdk17_ok,
+            "requires": ["JDK 17+"],
+        },
+        "ts_python": {
+            "ready": bool(tools["node"]["available"] and compiler),
+            "requires": ["node", "typescript"],
+        },
+        "csharp_java": {
+            "ready": bool(roslyn_dlls_ok and jdk17_ok),
+            "requires": ["Roslyn csc with Microsoft.CodeAnalysis.CSharp.dll", "JDK 17+"],
+        },
+        "rust_java": {
+            "ready": bool(tools["rustc"]["available"] and jdk17_ok),
+            "requires": ["rustc", "JDK 17+"],
+            "comparison_ready": bool(rust_can_link and jdk17_ok),
+        },
+        "cpp_csharp": {
+            "ready": bool(has_cpp_compiler and csc_cmd is not None),
+            "requires": ["g++ or clang++", "Roslyn csc (Visual Studio or UMIG_CSC)"],
+        },
+        "rust_c": {
+            "ready": bool(tools["rustc"]["available"] and has_c_compiler),
+            "requires": ["rustc", "gcc or clang"],
+            "comparison_ready": bool(rust_can_link and has_c_compiler),
+        },
+        "rust_cpp": {
+            "ready": bool(tools["rustc"]["available"] and has_cpp_compiler),
+            "requires": ["rustc", "g++ or clang++"],
+            "comparison_ready": bool(rust_can_link and has_cpp_compiler),
+        },
+        "python_java": {
+            "ready": jdk17_ok,
+            "requires": ["python>=3.12", "JDK 17+"],
+        },
+        "py_migrate": {
+            "ready": True,
+            "requires": ["python>=3.12 (target compiler for --compare)"],
+            "targets": {
+                "c": has_c_compiler,
+                "cpp": has_cpp_compiler,
+                "java": jdk17_ok,
+                "rust": rust_can_link,
+                "csharp": bool(tools["dotnet"]["available"] or csc_cmd is not None),
+                "javascript": bool(tools["node"]["available"]),
+                "typescript": bool(tools["node"]["available"] and compiler),
+            },
         },
         "strict_csharp_to_python": {
             "ready": bool(tools["dotnet"]["available"]),
@@ -160,7 +248,27 @@ def collect_report() -> dict[str, object]:
         },
         "uir_experimental": {
             "ready": True,
+            "tier": "frozen-deprecated",
             "requires": ["python>=3.12"],
+            "note": (
+                "Frozen/deprecated UIR engine. Prefer compiler-backed routes: "
+                "java-csharp, c-rust, java-python, ts-python, csharp-java, "
+                "cpp-csharp, rust-c, rust-cpp, or opt-in --chained."
+            ),
+        },
+        "legacy_portable": {
+            "ready": True,
+            "tier": "frozen-deprecated",
+            "requires": ["python>=3.12"],
+            "note": (
+                "Frozen/deprecated --legacy-portable compatibility tier; "
+                "source equivalence is not established."
+            ),
+        },
+        "unified_lir_verification": {
+            "ready": True,
+            "requires": ["python>=3.12"],
+            "smt_escalation": bool(packages["z3"]["available"]),
         },
     }
 
@@ -200,9 +308,14 @@ def format_text(report: dict[str, object]) -> str:
     lines.append("")
     lines.append("Capabilities:")
     for cap, info in report["capabilities"].items():
-        mark = "[ready]  " if info["ready"] else "[blocked]"
+        tier = info.get("tier")
+        if tier == "frozen-deprecated":
+            mark = "[frozen] "
+        else:
+            mark = "[ready]  " if info["ready"] else "[blocked]"
         req = ", ".join(info["requires"])
-        lines.append(f"  {mark} {cap} (requires: {req})")
+        suffix = f" -- {info['note']}" if info.get("note") else ""
+        lines.append(f"  {mark} {cap} (requires: {req}){suffix}")
     if report["warnings"]:
         lines.append("")
         lines.append("Warnings:")

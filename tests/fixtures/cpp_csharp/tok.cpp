@@ -1,0 +1,6 @@
+#include <bits/stdc++.h>
+enum class T { Num, Id, Op, End };
+struct Token { T type; std::string text; int line; };
+class Lexer { public: Lexer(std::string src) : src_(std::move(src)) {} std::vector<Token> run() { std::vector<Token> out; while (pos_ < src_.length()) { char c = src_[pos_]; if (c == '\n') { ++line_; ++pos_; } else if (isspace(c)) { ++pos_; } else if (isdigit(c)) out.push_back(number()); else if (isalpha(c) || c == '_') { std::string w; do { w += src_[pos_++]; } while (pos_ < src_.size() && (isalnum(src_[pos_]) || src_[pos_] == '_')); out.push_back(Token{T::Id, w, line_}); } else { out.push_back({T::Op, std::string(1, c), line_}); pos_++; } } out.push_back({T::End, "", line_}); return out; } private: Token number() { size_t start = pos_; while (pos_ < src_.size() && isdigit(src_[pos_])) pos_++; return {T::Num, src_.substr(start, pos_ - start), line_}; } std::string src_; size_t pos_ = 0; int line_ = 1; };
+std::ostream& operator<<(std::ostream& os, const Token& t) { static const char* names[] = {"num", "id", "op", "end"}; return os << names[static_cast<int>(t.type)] << '(' << t.text << ")@" << t.line; }
+int main() { for (const Token& t : Lexer("foo = 12 +\n _b2*3;\n").run()) std::cout << t << ' '; std::cout << '\n'; }

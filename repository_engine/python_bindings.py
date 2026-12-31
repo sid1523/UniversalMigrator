@@ -1,10 +1,9 @@
 """Conservative CPython AST/symtable binding candidates, not runtime resolution."""
 import ast
-from collections import defaultdict, Counter
-from pathlib import PurePosixPath as P
 import symtable
 import sys
-
+from collections import Counter, defaultdict
+from pathlib import PurePosixPath as P
 
 _NON_BODY_COMP = frozenset((ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp))
 _DEF_NODES = frozenset((ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))

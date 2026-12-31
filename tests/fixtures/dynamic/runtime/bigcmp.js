@@ -1,0 +1,1 @@
+var b = 2n ** 53n + 1n, f = 2 ** 53; console.log(b > f, b < f, b == f, f < b, f == b, b >= f, b <= f, -b < -f, -b == -f, 10n ** 400n > Infinity, 10n ** 400n < Infinity, 1n < 1.5, 2n > 1.5, 1n == 1, 1n < NaN, 1n > NaN, 10n ** 400n > 1e308, 10n ** 22n == 1e22, 10n ** 23n == 1e23, 1n == "1", 2n > "1", 0n == -0, 0n == "", 1n == true);

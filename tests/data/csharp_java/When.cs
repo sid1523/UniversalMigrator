@@ -1,0 +1,1 @@
+using System; class When { static void F(int n) { try { if (n > 0) throw new InvalidOperationException("e" + n); } catch (InvalidOperationException e) when (n == 1) { Console.WriteLine("one " + e.Message); } catch (Exception e) { Console.WriteLine("other " + e.Message); } } static void Main() { F(0); F(1); F(2); } }

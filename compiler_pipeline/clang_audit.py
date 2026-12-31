@@ -2,11 +2,12 @@
 The latter accepts only straight-line local malloc/copy/free/null operations.
 Unknown constructs reject the ownership model rather than disappearing from it.
 """
-from pathlib import Path
 import json
-import subprocess
 import shutil
-from ownership_flow import Block, Event, analyze
+import subprocess
+from pathlib import Path
+
+from compiler_pipeline.native.ownership_flow import Block, Event, analyze
 
 
 def children(node):
@@ -85,7 +86,7 @@ def audit(path, language, names, *, trusted=False, timeout=30):
                 raise ValueError('parameters or attributes require review')
             events = []
             variables = {}
-            def refvar(n):
+            def refvar(n, *, variables=variables):
                 r = unwrap(n).get('referencedDecl', {})
                 if r.get('id') not in variables:
                     raise ValueError('nonlocal pointer reference')

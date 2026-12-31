@@ -2,10 +2,11 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
+
 from adapter_catalogs import c, cpp, rust
 
 
@@ -101,6 +102,7 @@ def collection_source(language):
 def run_collections(*, trusted=False):
     if not trusted:
         raise ValueError('trusted bundled fixtures required')
+    from .native_tools import msvc_rust_env
     cpp_tool = shutil.which('g++') or shutil.which('clang++')
     rust_tool = shutil.which('rustc')
     if not cpp_tool or not rust_tool:
@@ -116,6 +118,7 @@ def run_collections(*, trusted=False):
             executable = path.with_suffix('.exe')
             path.write_text(collection_source(language), encoding='utf-8')
             build = subprocess.run([*compiler, str(path), '-o', str(executable)],
+                                   env=msvc_rust_env() if language == 'rust' else None,
                                    capture_output=True, timeout=30)
             if build.returncode:
                 return {'status': 'COMPILER_REJECTED', 'language': language,

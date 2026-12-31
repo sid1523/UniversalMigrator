@@ -2,13 +2,19 @@
 
 import argparse
 import hashlib
-from pathlib import Path, PurePosixPath
 import sys
+from pathlib import Path, PurePosixPath
 
-from discover import _discovery_manifest, _module_name, _python_dependencies, _source_root
-from frontend import Unsupported
-from project import EXT, MODULE_NAME
-from workspace import _migrate_workspace
+from universal_migrator.legacy.discover import (
+    _discovery_manifest,
+    _module_name,
+    _python_dependencies,
+    _source_root,
+)
+from universal_migrator.errors import Unsupported
+from universal_migrator.legacy.project import EXT, MODULE_NAME
+from universal_migrator.legacy.workspace import _migrate_workspace
+
 from .engine import analyze
 from .inventory import read_regular
 
@@ -118,7 +124,8 @@ def main(argv):
     parser.add_argument('target_id')
     parser.add_argument('output', type=Path)
     parser.add_argument('--to', choices=EXT, required=True)
-    parser.add_argument('--legacy-portable', action='store_true', required=True)
+    parser.add_argument('--legacy-portable', action='store_true', required=True,
+                        help='(deprecated) opt into unverified legacy portable generation')
     parser.add_argument('--no-opt', action='store_true')
     args = parser.parse_args(argv)
     try:

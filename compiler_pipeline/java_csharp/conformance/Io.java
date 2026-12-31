@@ -1,0 +1,9 @@
+import java.io.*;
+import java.util.*;
+class Io {
+    public static void main(String[] args) throws IOException {
+        BufferedReader r = new BufferedReader(new StringReader("line1\nline2\n\nlast")); String l; int n = 0; while ((l = r.readLine()) != null) { n++; System.out.print("[" + l + "]"); } System.out.println(n); StringWriter w = new StringWriter(); PrintWriter p = new PrintWriter(w); p.printf("%d-%s", 5, "x"); p.print('c'); p.print(2.5); p.flush(); System.out.println(w + " " + w.getBuffer().length());
+        ByteArrayOutputStream o = new ByteArrayOutputStream(); DataOutputStream d = new DataOutputStream(o); d.writeInt(-2); d.writeUTF("h\u00e9"); d.writeDouble(1.5); d.writeLong(1L << 40); d.writeByte(200); byte[] b = o.toByteArray(); System.out.println(b.length + " " + Arrays.toString(b)); DataInputStream in = new DataInputStream(new ByteArrayInputStream(b)); System.out.println(in.readInt() + in.readUTF().length() + " " + in.readDouble() + " " + in.readLong() + " " + in.readUnsignedByte() + " " + in.read()); try { in.readInt(); } catch (EOFException e) { System.out.println("eof " + e.getMessage()); }
+        PushbackReader pr = new PushbackReader(new StringReader("ab")); int c = pr.read(); pr.unread(c); System.out.println((char) pr.read() + "" + (char) pr.read() + pr.read()); PrintStream ps = new PrintStream(o, true); o.reset(); ps.println("into"); System.out.println(o.toString().trim() + o.size()); System.out.println(Base64.getEncoder().encodeToString("hello world!".getBytes()) + " " + new String(Base64.getDecoder().decode("aGk="))); Writer bw = new BufferedWriter(new OutputStreamWriter(o, "UTF-8")); bw.write("\u20ac!"); bw.flush(); System.out.println(o.size()); try { throw new UncheckedIOException(new IOException("inner")); } catch (UncheckedIOException e) { System.out.println(e.getMessage()); }
+    }
+}

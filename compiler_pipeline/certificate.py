@@ -1,15 +1,14 @@
 """Sign and independently verify migration evidence and its artifact hashes."""
 import argparse
-from base64 import b64decode, b64encode
 import hashlib
-from pathlib import Path, PurePosixPath
 import re
 import stat
 import sys
+from base64 import b64decode, b64encode
+from pathlib import Path, PurePosixPath
 
-from migration_io import is_linked, json_bytes, write_new_file
 from repository_engine.inventory import read_manifest, read_regular
-
+from universal_migrator.io import is_linked, json_bytes, write_new_file
 
 SCHEMA = 'umig-equivalence-certificate-v1'
 _MAX_DOCUMENT = 4 * 1024 * 1024
@@ -20,8 +19,8 @@ _PART = re.compile(r'[A-Za-z0-9_.-]+')
 _EVIDENCE_REQUIRED = frozenset(('semantic_digest', 'provenance_digest', 'functions', 'toolchains'))
 _EVIDENCE_ALL = _EVIDENCE_REQUIRED | frozenset(('semantic_artifact',))
 _FINITE_PROOF_KEYS = frozenset(('certificate', 'left_source', 'right_source'))
-_AFFINE_MIN_KEYS = frozenset(('certificate',))
-_AFFINE_ALL_KEYS = frozenset(('certificate', 'left_source', 'right_source'))
+_AFFINE_KEYS = frozenset(('certificate', 'left_source', 'right_source'))
+_PROOF_CLAIM_KEYS = frozenset(('finite_proof', 'affine_proof', 'native_finite_proof', 'smt_proof', 'lir_equivalence_proof'))
 
 
 def _artifact_paths(root, names):
@@ -90,7 +89,7 @@ def _validate_evidence(evidence):
             if type(count) is not int or count < 1:
                 raise ValueError(f'positive bound required for {name}')
         elif status == 'proved':
-            if not any(k in claim for k in ('finite_proof', 'affine_proof', 'native_finite_proof', 'smt_proof')):
+            if not any(k in claim for k in _PROOF_CLAIM_KEYS):
                 raise ValueError(f'proved status requires verifiable proof payload for {name}')
         elif status not in ('tested-only', 'unverified'):
             raise ValueError(f'invalid verification status for {name}')
@@ -99,7 +98,7 @@ def _validate_evidence(evidence):
 
 
 def _deserialize_function_ir(payload):
-    import semantic_core as core
+    import compiler_pipeline.native.semantic_core as core
 
     int_types = {}
 
@@ -150,8 +149,8 @@ def _replay_finite_proofs(evidence, root, artifacts):
         return data.decode('utf-8')
 
     if 'semantic_artifact' in evidence:
-        from proof import read_proof_json
-        import semantic_core as core
+        import compiler_pipeline.native.semantic_core as core
+        from compiler_pipeline.native.proof import read_proof_json
 
         payload = read_proof_json(read_bound_artifact(evidence['semantic_artifact']))
         if not isinstance(payload, dict):
@@ -171,16 +170,17 @@ def _replay_finite_proofs(evidence, root, artifacts):
     affine_claims = [(name, claim) for name, claim in evidence['functions'].items() if 'affine_proof' in claim]
     native_claims = [(name, claim) for name, claim in evidence['functions'].items() if 'native_finite_proof' in claim]
     smt_claims = [(name, claim) for name, claim in evidence['functions'].items() if 'smt_proof' in claim]
-    total = len(finite_claims) + len(affine_claims) + len(native_claims) + len(smt_claims)
+    lir_claims = [(name, claim) for name, claim in evidence['functions'].items() if 'lir_equivalence_proof' in claim]
+    total = len(finite_claims) + len(affine_claims) + len(native_claims) + len(smt_claims) + len(lir_claims)
     if not total:
         return
     if total > _MAX_FINITE_PROOFS:
         raise ValueError('too many replay proofs in one certificate')
 
-    from proof import read_proof_json
+    from compiler_pipeline.native.proof import read_proof_json
 
     if finite_claims:
-        from verify_program import verify as verify_finite
+        from compiler_pipeline.native.verify_program import verify as verify_finite
 
         for name, claim in finite_claims:
             reference = claim['finite_proof']
@@ -198,19 +198,18 @@ def _replay_finite_proofs(evidence, root, artifacts):
                 raise ValueError(f'finite proof replay failed for {name}')
 
     if affine_claims:
-        from proof import verify as verify_affine
+        from compiler_pipeline.native.proof import verify as verify_affine
 
         for name, claim in affine_claims:
             reference = claim['affine_proof']
             if (claim['status'] != 'proved' or not isinstance(reference, dict)
-                    or not (_AFFINE_MIN_KEYS <= reference.keys() <= _AFFINE_ALL_KEYS)):
+                    or reference.keys() != _AFFINE_KEYS):
                 raise ValueError(f'invalid affine proof reference for {name}')
             cert = read_proof_json(read_bound_artifact(reference['certificate']))
             if not isinstance(cert, dict):
                 raise ValueError(f'invalid affine proof payload for {name}')
             for side in ('left', 'right'):
-                key = f'{side}_source'
-                if key in reference and cert.get(side) != read_bound_artifact(reference[key]).strip():
+                if cert.get(side) != read_bound_artifact(reference[f'{side}_source']).strip():
                     raise ValueError(f'affine proof {side} expression mismatch for {name}')
             if not verify_affine(cert):
                 raise ValueError(f'affine proof replay failed for {name}')
@@ -245,9 +244,38 @@ def _replay_finite_proofs(evidence, root, artifacts):
             right_fn = _deserialize_function_ir(read_proof_json(read_bound_artifact(reference['right_ir'])))
             if right_fn.name != name or left_fn.parameters != right_fn.parameters:
                 raise ValueError(f'SMT proof signature mismatch for {name}')
+            if left_fn.returns != right_fn.returns or left_fn.source != right_fn.source:
+                # verify_smt reads both bodies with one set of language rules.
+                raise ValueError(f'SMT proof return type or language rules differ for {name}')
             result = verify_smt(left_fn.body, right_fn.body, left_fn.parameters, left_fn.source, prove_defined=True)
             if result['status'] != 'equivalent':
                 raise ValueError(f'SMT proof replay failed for {name}: {result["status"]}')
+
+    if lir_claims:
+        from compiler_pipeline.ir_verify import verify_lir_transformation
+        from compiler_pipeline.memory_model import verify_memory_equivalence
+
+        for name, claim in lir_claims:
+            reference = claim['lir_equivalence_proof']
+            if (claim['status'] not in ('proved', 'bounded') or not isinstance(reference, dict)
+                    or set(reference) != {'left_lir', 'right_lir'}):
+                raise ValueError(f'invalid LIR equivalence proof reference for {name}')
+            left_lir = read_proof_json(read_bound_artifact(reference['left_lir']))
+            right_lir = read_proof_json(read_bound_artifact(reference['right_lir']))
+            if any(name not in (side.get('functions') or {}) for side in (left_lir, right_lir)):
+                raise ValueError(f'LIR equivalence proof has no function {name}')
+            mem_res = verify_memory_equivalence(left_lir, right_lir)
+            if mem_res['status'] != 'EQUIVALENT':
+                raise ValueError(f'LIR memory equivalence replay failed for {name}: {mem_res["status"]}')
+            res = verify_lir_transformation(left_lir, right_lir)
+            fn_res = res['functions'][name]
+            if claim['status'] == 'proved':
+                if res['status'] != 'PROVED' or fn_res['status'] != 'PROVED':
+                    raise ValueError(f'LIR equivalence proof replay failed for {name}: {res["status"]}')
+            else:
+                if (res['status'] not in ('PROVED', 'PROVED_BOUNDED', 'BOUNDED_MATCH')
+                        or (res['status'] != 'PROVED' and fn_res.get('cases_tested', 0) < claim['bound'])):
+                    raise ValueError(f'LIR bounded equivalence replay failed for {name}: {res["status"]}')
 
 
 def sign(evidence, artifact_root, artifact_names, private_key):
@@ -294,7 +322,10 @@ def main(argv=None, *, verify_only=False):
     options = parser.parse_args(argv)
     try:
         from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+            Ed25519PublicKey,
+        )
 
         data = read_manifest(options.input, _MAX_DOCUMENT)
         key_bytes = read_regular(options.key, 16384)
@@ -305,7 +336,7 @@ def main(argv=None, *, verify_only=False):
             statement = verify(data, options.artifact_root, key)
             print(f"Verified signature and {len(statement['artifacts'])} artifact digests.")
             proofs = sum(
-                any(k in claim for k in ('finite_proof', 'affine_proof', 'native_finite_proof', 'smt_proof'))
+                any(k in claim for k in _PROOF_CLAIM_KEYS)
                 for claim in statement['evidence']['functions'].values()
             )
             if proofs:

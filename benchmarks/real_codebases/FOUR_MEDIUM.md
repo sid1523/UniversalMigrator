@@ -12,7 +12,7 @@ Forty pinned upstream repositories were tested, ten in each source language. Eac
 | C# | 10 | 50 | 100 | 0 |
 | Total | 40 | 200 | 670 | 0 |
 
-All 870 attempts returned structured rejections. The selected-file runs cover strict and legacy default, plus applicable rich and advanced modes. C# uses its dedicated frontend, so its selected-file matrix has fewer modes. All four bundled compiler controls passed. [Raw unchanged results](../../benchmark-cache/four-medium/unchanged.json)
+All 870 attempts returned structured rejections. The selected-file runs cover strict and legacy default, plus applicable rich and advanced modes. C# uses its dedicated frontend, so its selected-file matrix has fewer modes. All four bundled compiler controls passed. Raw unchanged results (not in the repository)
 
 - Java discovery hit external imports, interfaces, and mixed-language helper scripts.
 - C++ discovery hit preprocessor directives, external headers, and Python build or documentation tools.
@@ -37,7 +37,7 @@ All 40 upstream reference probes built. All 200 generated programs passed their 
 | C# | 50 | 319 | 1,595 | Noda Time tick arithmetic, MoreLINQ padding, Math.NET signed modulus, command-line arity validation |
 | Total | 200 | 1,688 | 8,440 | |
 
-These results cover the selected behaviors and tested inputs. Whole repositories, package APIs, and dependency graphs remain outside the adapted runs. The Commons Codec and Guava Java references used small wrappers for exception construction and the imported `min` function, respectively. The final report points to the successful reruns and the artifacts for every target. [Verified results and artifact paths](../../benchmark-cache/four-medium/verified-results.json)
+These results cover the selected behaviors and tested inputs. Whole repositories, package APIs, and dependency graphs remain outside the adapted runs. The Commons Codec and Guava Java references used small wrappers for exception construction and the imported `min` function, respectively. The final report points to the successful reruns and the artifacts for every target. Verified results and artifact paths (not in the repository)
 
 ## Reproduce
 

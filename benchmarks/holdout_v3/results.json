@@ -1,0 +1,512 @@
+{
+  "by_language": {
+    "c": {
+      "matched": 7,
+      "mismatches": 0,
+      "refused": 0,
+      "total": 7
+    },
+    "cpp": {
+      "matched": 6,
+      "mismatches": 0,
+      "refused": 0,
+      "total": 6
+    },
+    "csharp": {
+      "matched": 6,
+      "mismatches": 0,
+      "refused": 0,
+      "total": 6
+    },
+    "java": {
+      "matched": 0,
+      "mismatches": 0,
+      "refused": 6,
+      "total": 6
+    },
+    "javascript": {
+      "matched": 6,
+      "mismatches": 0,
+      "refused": 0,
+      "total": 6
+    },
+    "python": {
+      "matched": 7,
+      "mismatches": 0,
+      "refused": 0,
+      "total": 7
+    },
+    "rust": {
+      "matched": 6,
+      "mismatches": 0,
+      "refused": 0,
+      "total": 6
+    },
+    "typescript": {
+      "matched": 6,
+      "mismatches": 0,
+      "refused": 0,
+      "total": 6
+    }
+  },
+  "results": [
+    {
+      "duration_ms": 4179.6,
+      "id": "py_01_collatz",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "python",
+      "status": "tested-only",
+      "target_lang": "rust"
+    },
+    {
+      "duration_ms": 4180.1,
+      "id": "py_02_kadane",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "python",
+      "status": "tested-only",
+      "target_lang": "rust"
+    },
+    {
+      "duration_ms": 3257.4,
+      "id": "py_03_sieve",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "python",
+      "status": "tested-only",
+      "target_lang": "rust"
+    },
+    {
+      "duration_ms": 3057.1,
+      "id": "py_04_modpow",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "python",
+      "status": "tested-only",
+      "target_lang": "rust"
+    },
+    {
+      "duration_ms": 3086.1,
+      "id": "py_05_rle",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "python",
+      "status": "tested-only",
+      "target_lang": "rust"
+    },
+    {
+      "duration_ms": 2989.7,
+      "id": "py_06_gcd_lcm",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "python",
+      "status": "tested-only",
+      "target_lang": "rust"
+    },
+    {
+      "duration_ms": 3604.7,
+      "id": "py_07_edit_dist",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "python",
+      "status": "tested-only",
+      "target_lang": "rust"
+    },
+    {
+      "duration_ms": 1059.0,
+      "id": "c_01_popcount",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "c",
+      "status": "tested-only",
+      "target_lang": "rust"
+    },
+    {
+      "duration_ms": 837.6,
+      "id": "c_02_digital_root",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "c",
+      "status": "tested-only",
+      "target_lang": "rust"
+    },
+    {
+      "duration_ms": 863.7,
+      "id": "c_03_bsearch",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "c",
+      "status": "tested-only",
+      "target_lang": "rust"
+    },
+    {
+      "duration_ms": 807.7,
+      "id": "c_04_fib_iter",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "c",
+      "status": "tested-only",
+      "target_lang": "rust"
+    },
+    {
+      "duration_ms": 876.0,
+      "id": "c_05_is_palin",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "c",
+      "status": "tested-only",
+      "target_lang": "rust"
+    },
+    {
+      "duration_ms": 878.1,
+      "id": "c_06_fnv1a",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "c",
+      "status": "tested-only",
+      "target_lang": "rust"
+    },
+    {
+      "duration_ms": 828.5,
+      "id": "c_07_tri_num",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "c",
+      "status": "tested-only",
+      "target_lang": "rust"
+    },
+    {
+      "duration_ms": 3186.0,
+      "id": "cpp_01_gcd",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "cpp",
+      "status": "tested-only",
+      "target_lang": "csharp"
+    },
+    {
+      "duration_ms": 3015.6,
+      "id": "cpp_02_power",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "cpp",
+      "status": "tested-only",
+      "target_lang": "csharp"
+    },
+    {
+      "duration_ms": 3076.9,
+      "id": "cpp_03_sum_sq",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "cpp",
+      "status": "tested-only",
+      "target_lang": "csharp"
+    },
+    {
+      "duration_ms": 3085.0,
+      "id": "cpp_04_factorial",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "cpp",
+      "status": "tested-only",
+      "target_lang": "csharp"
+    },
+    {
+      "duration_ms": 3168.6,
+      "id": "cpp_05_is_prime",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "cpp",
+      "status": "tested-only",
+      "target_lang": "csharp"
+    },
+    {
+      "duration_ms": 3077.7,
+      "id": "cpp_06_collatz",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "cpp",
+      "status": "tested-only",
+      "target_lang": "csharp"
+    },
+    {
+      "duration_ms": 22093.2,
+      "id": "Java01Gcd",
+      "matched": false,
+      "silent_mismatch": false,
+      "source_lang": "java",
+      "status": "compiled",
+      "target_lang": "csharp"
+    },
+    {
+      "duration_ms": 31225.4,
+      "id": "Java02Fib",
+      "matched": false,
+      "silent_mismatch": false,
+      "source_lang": "java",
+      "status": "compiled",
+      "target_lang": "csharp"
+    },
+    {
+      "duration_ms": 17486.2,
+      "id": "Java03DigitSum",
+      "matched": false,
+      "silent_mismatch": false,
+      "source_lang": "java",
+      "status": "compiled",
+      "target_lang": "csharp"
+    },
+    {
+      "duration_ms": 14989.3,
+      "id": "Java04Primes",
+      "matched": false,
+      "silent_mismatch": false,
+      "source_lang": "java",
+      "status": "compiled",
+      "target_lang": "csharp"
+    },
+    {
+      "duration_ms": 14103.3,
+      "id": "Java05Reverse",
+      "matched": false,
+      "silent_mismatch": false,
+      "source_lang": "java",
+      "status": "compiled",
+      "target_lang": "csharp"
+    },
+    {
+      "duration_ms": 13605.9,
+      "id": "Java06ModPow",
+      "matched": false,
+      "silent_mismatch": false,
+      "source_lang": "java",
+      "status": "compiled",
+      "target_lang": "csharp"
+    },
+    {
+      "duration_ms": 2324.8,
+      "id": "Cs01Sum",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "csharp",
+      "status": "tested-only",
+      "target_lang": "java"
+    },
+    {
+      "duration_ms": 1393.9,
+      "id": "Cs02Gcd",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "csharp",
+      "status": "tested-only",
+      "target_lang": "java"
+    },
+    {
+      "duration_ms": 1461.8,
+      "id": "Cs03Fib",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "csharp",
+      "status": "tested-only",
+      "target_lang": "java"
+    },
+    {
+      "duration_ms": 1533.1,
+      "id": "Cs04Collatz",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "csharp",
+      "status": "tested-only",
+      "target_lang": "java"
+    },
+    {
+      "duration_ms": 1475.8,
+      "id": "Cs05Fact",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "csharp",
+      "status": "tested-only",
+      "target_lang": "java"
+    },
+    {
+      "duration_ms": 1467.2,
+      "id": "Cs06Squares",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "csharp",
+      "status": "tested-only",
+      "target_lang": "java"
+    },
+    {
+      "duration_ms": 1220.9,
+      "id": "rs_01_gcd",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "rust",
+      "status": "tested-only",
+      "target_lang": "c"
+    },
+    {
+      "duration_ms": 1107.7,
+      "id": "rs_02_fib",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "rust",
+      "status": "tested-only",
+      "target_lang": "c"
+    },
+    {
+      "duration_ms": 1038.7,
+      "id": "rs_03_collatz",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "rust",
+      "status": "tested-only",
+      "target_lang": "c"
+    },
+    {
+      "duration_ms": 1078.9,
+      "id": "rs_04_fact",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "rust",
+      "status": "tested-only",
+      "target_lang": "c"
+    },
+    {
+      "duration_ms": 1072.8,
+      "id": "rs_05_sumsq",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "rust",
+      "status": "tested-only",
+      "target_lang": "c"
+    },
+    {
+      "duration_ms": 1076.3,
+      "id": "rs_06_is_prime",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "rust",
+      "status": "tested-only",
+      "target_lang": "c"
+    },
+    {
+      "duration_ms": 1990.8,
+      "id": "js_01_gcd",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "javascript",
+      "status": "tested-only",
+      "target_lang": "python"
+    },
+    {
+      "duration_ms": 2247.8,
+      "id": "js_02_fib",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "javascript",
+      "status": "tested-only",
+      "target_lang": "python"
+    },
+    {
+      "duration_ms": 648.2,
+      "id": "js_03_collatz",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "javascript",
+      "status": "tested-only",
+      "target_lang": "python"
+    },
+    {
+      "duration_ms": 615.9,
+      "id": "js_04_sum_even",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "javascript",
+      "status": "tested-only",
+      "target_lang": "python"
+    },
+    {
+      "duration_ms": 621.7,
+      "id": "js_05_digit_sum",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "javascript",
+      "status": "tested-only",
+      "target_lang": "python"
+    },
+    {
+      "duration_ms": 694.0,
+      "id": "js_06_is_prime",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "javascript",
+      "status": "tested-only",
+      "target_lang": "python"
+    },
+    {
+      "duration_ms": 741.2,
+      "id": "ts_01_gcd",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "typescript",
+      "status": "tested-only",
+      "target_lang": "python"
+    },
+    {
+      "duration_ms": 764.0,
+      "id": "ts_02_fib",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "typescript",
+      "status": "tested-only",
+      "target_lang": "python"
+    },
+    {
+      "duration_ms": 765.1,
+      "id": "ts_03_sum_sq",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "typescript",
+      "status": "tested-only",
+      "target_lang": "python"
+    },
+    {
+      "duration_ms": 748.1,
+      "id": "ts_04_fact",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "typescript",
+      "status": "tested-only",
+      "target_lang": "python"
+    },
+    {
+      "duration_ms": 760.9,
+      "id": "ts_05_tri",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "typescript",
+      "status": "tested-only",
+      "target_lang": "python"
+    },
+    {
+      "duration_ms": 704.2,
+      "id": "ts_06_is_prime",
+      "matched": true,
+      "silent_mismatch": false,
+      "source_lang": "typescript",
+      "status": "tested-only",
+      "target_lang": "python"
+    }
+  ],
+  "schema": "holdout-v3-results-v1",
+  "summary": {
+    "match_pct": 88.0,
+    "matched": 44,
+    "refused": 0,
+    "silent_mismatches": 0,
+    "total": 50
+  }
+}

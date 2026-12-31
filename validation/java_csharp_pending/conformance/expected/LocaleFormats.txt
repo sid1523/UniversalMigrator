@@ -1,0 +1,180 @@
+de-DE.symbols.chars = dec=,|grp=.|minus=-|pct=%|pmil=\u2030|zero=0|mdec=,|mgrp=.
+de-DE.symbols.strings = cur=\u20AC|icur=EUR|exp=E|nan=NaN|inf=\u221E
+de-DE.num.0 = 0
+de-DE.num.1 = -0
+de-DE.num.2 = 1.234,568
+de-DE.num.3 = -987.654,321
+de-DE.num.4 = NaN
+de-DE.num.5 = \u221E
+de-DE.num.long = 1.234.567.890
+de-DE.num.pattern = #,##0.###
+de-DE.num.parseRoundTrip = 1234.567
+de-DE.num.parseBad ! java.text.ParseException: Unparseable number: "XYZ" [offset=0]
+de-DE.int.values = 1.234|1.235|-2
+de-DE.pct.values = 0\u00A0%|26\u00A0%|150\u00A0%|-8\u00A0%
+de-DE.cur.meta = EUR|frac=2|name=Euro
+de-DE.cur.pattern = #,##0.00\u00A0\u00A4
+de-DE.cur.0 = 0,00\u00A0\u20AC
+de-DE.cur.1 = 1.234,56\u00A0\u20AC
+de-DE.cur.2 = 1.234,57\u00A0\u20AC
+de-DE.cur.3 = -12,50\u00A0\u20AC
+de-DE.cur.parseRoundTrip = 1234.56
+de-DE.cur.parseBad ! java.text.ParseException: Unparseable number: "1234.56"
+de-DE.compact.short = 999|1.000|2\u00A0Mio.|2\u00A0Mrd.
+de-DE.compact.long = 1 Tausend|2 Million
+de-DE.date.FULL = Donnerstag, 29. Februar 2024|pat=EEEE, d. MMMM y
+de-DE.time.FULL = 03:05:45 Mitteleurop\u00E4ische Normalzeit|pat=HH:mm:ss zzzz
+de-DE.date.LONG = 29. Februar 2024|pat=d. MMMM y
+de-DE.time.LONG = 03:05:45 MEZ|pat=HH:mm:ss z
+de-DE.date.MEDIUM = 29.02.2024|pat=dd.MM.y
+de-DE.time.MEDIUM = 03:05:45|pat=HH:mm:ss
+de-DE.date.SHORT = 29.02.24|pat=dd.MM.yy
+de-DE.time.SHORT = 03:05|pat=HH:mm
+de-DE.datetime.LONG_SHORT = 29. Februar 2024, 03:05
+de-DE.datetime.parseRoundTrip = 1709172300000
+de-DE.sdf.custom = Donnerstag, 29 Februar 2024 n. Chr. 03:05:45 Mitteleurop\u00E4ische Normalzeit
+de-DE.sdf.parseBad ! java.text.ParseException: Unparseable date: "not-a-date"
+de-DE.jtime.date.FULL = Donnerstag, 29. Februar 2024
+de-DE.jtime.date.LONG = 29. Februar 2024
+de-DE.jtime.date.MEDIUM = 29.02.2024
+de-DE.jtime.date.SHORT = 29.02.24
+de-DE.jtime.pattern = Sonntag 15 September 2024 n. Chr. 14:07
+de-DE.jtime.monthDay = September|Fr.
+de-DE.strfmt = 1.234.567,89|+42|Sonntag|September
+de-DE.msgfmt = 1.234,50\u00A0\u20AC|123.450\u00A0%|29. Februar 2024
+de-DE.weekFields = MONDAY|minDays=4
+fr-FR.symbols.chars = dec=,|grp=\u202F|minus=-|pct=%|pmil=\u2030|zero=0|mdec=,|mgrp=\u202F
+fr-FR.symbols.strings = cur=\u20AC|icur=EUR|exp=E|nan=NaN|inf=\u221E
+fr-FR.num.0 = 0
+fr-FR.num.1 = -0
+fr-FR.num.2 = 1\u202F234,568
+fr-FR.num.3 = -987\u202F654,321
+fr-FR.num.4 = NaN
+fr-FR.num.5 = \u221E
+fr-FR.num.long = 1\u202F234\u202F567\u202F890
+fr-FR.num.pattern = #,##0.###
+fr-FR.num.parseRoundTrip = 1234.567
+fr-FR.num.parseBad ! java.text.ParseException: Unparseable number: "XYZ" [offset=0]
+fr-FR.int.values = 1\u202F234|1\u202F235|-2
+fr-FR.pct.values = 0\u00A0%|26\u00A0%|150\u00A0%|-8\u00A0%
+fr-FR.cur.meta = EUR|frac=2|name=euro
+fr-FR.cur.pattern = #,##0.00\u00A0\u00A4
+fr-FR.cur.0 = 0,00\u00A0\u20AC
+fr-FR.cur.1 = 1\u202F234,56\u00A0\u20AC
+fr-FR.cur.2 = 1\u202F234,57\u00A0\u20AC
+fr-FR.cur.3 = -12,50\u00A0\u20AC
+fr-FR.cur.parseRoundTrip = 1234.56
+fr-FR.cur.parseBad ! java.text.ParseException: Unparseable number: "1234.56"
+fr-FR.compact.short = 999|1\u00A0k|2\u00A0M|2\u00A0Md
+fr-FR.compact.long = 1 millier|2 million
+fr-FR.date.FULL = jeudi 29 f\u00E9vrier 2024|pat=EEEE d MMMM y
+fr-FR.time.FULL = 03:05:45 heure normale d\u2019Europe centrale|pat=HH:mm:ss zzzz
+fr-FR.date.LONG = 29 f\u00E9vrier 2024|pat=d MMMM y
+fr-FR.time.LONG = 03:05:45 CET|pat=HH:mm:ss z
+fr-FR.date.MEDIUM = 29 f\u00E9vr. 2024|pat=d MMM y
+fr-FR.time.MEDIUM = 03:05:45|pat=HH:mm:ss
+fr-FR.date.SHORT = 29/02/2024|pat=dd/MM/y
+fr-FR.time.SHORT = 03:05|pat=HH:mm
+fr-FR.datetime.LONG_SHORT = 29 f\u00E9vrier 2024 03:05
+fr-FR.datetime.parseRoundTrip = 1709172300000
+fr-FR.sdf.custom = jeudi, 29 f\u00E9vrier 2024 ap. J.-C. 03:05:45 heure normale d\u2019Europe centrale
+fr-FR.sdf.parseBad ! java.text.ParseException: Unparseable date: "not-a-date"
+fr-FR.jtime.date.FULL = jeudi 29 f\u00E9vrier 2024
+fr-FR.jtime.date.LONG = 29 f\u00E9vrier 2024
+fr-FR.jtime.date.MEDIUM = 29 f\u00E9vr. 2024
+fr-FR.jtime.date.SHORT = 29/02/2024
+fr-FR.jtime.pattern = dimanche 15 septembre 2024 ap. J.-C. 14:07
+fr-FR.jtime.monthDay = septembre|ven.
+fr-FR.strfmt = 1\u202F234\u202F567,89|+42|dimanche|septembre
+fr-FR.msgfmt = 1\u202F234,50\u00A0\u20AC|123\u202F450\u00A0%|29 f\u00E9vrier 2024
+fr-FR.weekFields = MONDAY|minDays=4
+ja-JP.symbols.chars = dec=.|grp=,|minus=-|pct=%|pmil=\u2030|zero=0|mdec=.|mgrp=,
+ja-JP.symbols.strings = cur=\uFFE5|icur=JPY|exp=E|nan=NaN|inf=\u221E
+ja-JP.num.0 = 0
+ja-JP.num.1 = -0
+ja-JP.num.2 = 1,234.568
+ja-JP.num.3 = -987,654.321
+ja-JP.num.4 = NaN
+ja-JP.num.5 = \u221E
+ja-JP.num.long = 1,234,567,890
+ja-JP.num.pattern = #,##0.###
+ja-JP.num.parseRoundTrip = 1234.567
+ja-JP.num.parseBad ! java.text.ParseException: Unparseable number: "XYZ" [offset=0]
+ja-JP.int.values = 1,234|1,235|-2
+ja-JP.pct.values = 0%|26%|150%|-8%
+ja-JP.cur.meta = JPY|frac=0|name=\u65E5\u672C\u5186
+ja-JP.cur.pattern = \u00A4#,##0
+ja-JP.cur.0 = \uFFE50
+ja-JP.cur.1 = \uFFE51,235
+ja-JP.cur.2 = \uFFE51,235
+ja-JP.cur.3 = -\uFFE512
+ja-JP.cur.parseRoundTrip = 1235
+ja-JP.cur.parseBad ! java.text.ParseException: Unparseable number: "1234.56"
+ja-JP.compact.short = 999|1,000|150\u4E07|20\u5104
+ja-JP.compact.long = 1,000|150\u4E07
+ja-JP.date.FULL = 2024\u5E742\u670829\u65E5\u6728\u66DC\u65E5|pat=y\u5E74M\u6708d\u65E5EEEE
+ja-JP.time.FULL = 11\u664205\u520645\u79D2 \u65E5\u672C\u6A19\u6E96\u6642|pat=H\u6642mm\u5206ss\u79D2 zzzz
+ja-JP.date.LONG = 2024\u5E742\u670829\u65E5|pat=y\u5E74M\u6708d\u65E5
+ja-JP.time.LONG = 11:05:45 JST|pat=H:mm:ss z
+ja-JP.date.MEDIUM = 2024/02/29|pat=y/MM/dd
+ja-JP.time.MEDIUM = 11:05:45|pat=H:mm:ss
+ja-JP.date.SHORT = 2024/02/29|pat=y/MM/dd
+ja-JP.time.SHORT = 11:05|pat=H:mm
+ja-JP.datetime.LONG_SHORT = 2024\u5E742\u670829\u65E5 11:05
+ja-JP.datetime.parseRoundTrip = 1709172300000
+ja-JP.sdf.custom = \u6728\u66DC\u65E5, 29 2\u6708 2024 \u897F\u66A6 11:05:45 \u65E5\u672C\u6A19\u6E96\u6642
+ja-JP.sdf.parseBad ! java.text.ParseException: Unparseable date: "not-a-date"
+ja-JP.jtime.date.FULL = 2024\u5E742\u670829\u65E5\u6728\u66DC\u65E5
+ja-JP.jtime.date.LONG = 2024\u5E742\u670829\u65E5
+ja-JP.jtime.date.MEDIUM = 2024/02/29
+ja-JP.jtime.date.SHORT = 2024/02/29
+ja-JP.jtime.pattern = \u65E5\u66DC\u65E5 15 9\u6708 2024 \u897F\u66A6 14:07
+ja-JP.jtime.monthDay = 9\u6708|\u91D1
+ja-JP.strfmt = 1,234,567.89|+42|\u65E5\u66DC\u65E5|9\u6708
+ja-JP.msgfmt = \uFFE51,234|123,450%|2024\u5E742\u670829\u65E5
+ja-JP.weekFields = SUNDAY|minDays=1
+ar-EG.symbols.chars = dec=\u066B|grp=\u066C|minus=-|pct=\u066A|pmil=\u0609|zero=\u0660|mdec=\u066B|mgrp=\u066C
+ar-EG.symbols.strings = cur=\u062C.\u0645.\u200F|icur=EGP|exp=\u0627\u0633|nan=\u0644\u064A\u0633\u00A0\u0631\u0642\u0645|inf=\u221E
+ar-EG.num.0 = \u0660
+ar-EG.num.1 = \u061C-\u0660
+ar-EG.num.2 = \u0661\u066C\u0662\u0663\u0664\u066B\u0665\u0666\u0668
+ar-EG.num.3 = \u061C-\u0669\u0668\u0667\u066C\u0666\u0665\u0664\u066B\u0663\u0662\u0661
+ar-EG.num.4 = \u0644\u064A\u0633\u00A0\u0631\u0642\u0645
+ar-EG.num.5 = \u221E
+ar-EG.num.long = \u0661\u066C\u0662\u0663\u0664\u066C\u0665\u0666\u0667\u066C\u0668\u0669\u0660
+ar-EG.num.pattern = #,##0.###
+ar-EG.num.parseRoundTrip = 1234.567
+ar-EG.num.parseBad ! java.text.ParseException: Unparseable number: "XYZ" [offset=0]
+ar-EG.int.values = \u0661\u066C\u0662\u0663\u0664|\u0661\u066C\u0662\u0663\u0665|\u061C-\u0662
+ar-EG.pct.values = \u0660\u066A\u061C|\u0662\u0666\u066A\u061C|\u0661\u0665\u0660\u066A\u061C|\u061C-\u0668\u066A\u061C
+ar-EG.cur.meta = EGP|frac=2|name=\u062C\u0646\u064A\u0647 \u0645\u0635\u0631\u064A
+ar-EG.cur.pattern = #,##0.00\u00A0\u00A4
+ar-EG.cur.0 = \u0660\u066B\u0660\u0660\u00A0\u062C.\u0645.\u200F
+ar-EG.cur.1 = \u0661\u066C\u0662\u0663\u0664\u066B\u0665\u0666\u00A0\u062C.\u0645.\u200F
+ar-EG.cur.2 = \u0661\u066C\u0662\u0663\u0664\u066B\u0665\u0667\u00A0\u062C.\u0645.\u200F
+ar-EG.cur.3 = \u061C-\u0661\u0662\u066B\u0665\u0660\u00A0\u062C.\u0645.\u200F
+ar-EG.cur.parseRoundTrip = 1234.56
+ar-EG.cur.parseBad ! java.text.ParseException: Unparseable number: "1234.56"
+ar-EG.compact.short = \u0669\u0669\u0669|\u0661\u00A0\u0623\u0644\u0641|\u0662\u00A0\u0645\u0644\u064A\u0648\u0646|\u0662\u00A0\u0645\u0644\u064A\u0627\u0631
+ar-EG.compact.long = \u0661 \u0623\u0644\u0641|\u0662 \u0645\u0644\u064A\u0648\u0646
+ar-EG.date.FULL = \u0627\u0644\u062E\u0645\u064A\u0633\u060C \u0662\u0669 \u0641\u0628\u0631\u0627\u064A\u0631 \u0662\u0660\u0662\u0664|pat=EEEE\u060C d MMMM y
+ar-EG.time.FULL = \u0664:\u0660\u0665:\u0664\u0665 \u0635 \u062A\u0648\u0642\u064A\u062A \u0634\u0631\u0642 \u0623\u0648\u0631\u0648\u0628\u0627 \u0627\u0644\u0631\u0633\u0645\u064A|pat=h:mm:ss a zzzz
+ar-EG.date.LONG = \u0662\u0669 \u0641\u0628\u0631\u0627\u064A\u0631 \u0662\u0660\u0662\u0664|pat=d MMMM y
+ar-EG.time.LONG = \u0664:\u0660\u0665:\u0664\u0665 \u0635 EET|pat=h:mm:ss a z
+ar-EG.date.MEDIUM = \u0662\u0669\u200F/\u0660\u0662\u200F/\u0662\u0660\u0662\u0664|pat=dd\u200F/MM\u200F/y
+ar-EG.time.MEDIUM = \u0664:\u0660\u0665:\u0664\u0665 \u0635|pat=h:mm:ss a
+ar-EG.date.SHORT = \u0662\u0669\u200F/\u0662\u200F/\u0662\u0660\u0662\u0664|pat=d\u200F/M\u200F/y
+ar-EG.time.SHORT = \u0664:\u0660\u0665 \u0635|pat=h:mm a
+ar-EG.datetime.LONG_SHORT = \u0662\u0669 \u0641\u0628\u0631\u0627\u064A\u0631 \u0662\u0660\u0662\u0664, \u0664:\u0660\u0665 \u0635
+ar-EG.datetime.parseRoundTrip = 1709172300000
+ar-EG.sdf.custom = \u0627\u0644\u062E\u0645\u064A\u0633, \u0662\u0669 \u0641\u0628\u0631\u0627\u064A\u0631 \u0662\u0660\u0662\u0664 \u0645 \u0660\u0664:\u0660\u0665:\u0664\u0665 \u062A\u0648\u0642\u064A\u062A \u0634\u0631\u0642 \u0623\u0648\u0631\u0648\u0628\u0627 \u0627\u0644\u0631\u0633\u0645\u064A
+ar-EG.sdf.parseBad ! java.text.ParseException: Unparseable date: "not-a-date"
+ar-EG.jtime.date.FULL = \u0627\u0644\u062E\u0645\u064A\u0633\u060C 29 \u0641\u0628\u0631\u0627\u064A\u0631 2024
+ar-EG.jtime.date.LONG = 29 \u0641\u0628\u0631\u0627\u064A\u0631 2024
+ar-EG.jtime.date.MEDIUM = 29\u200F/02\u200F/2024
+ar-EG.jtime.date.SHORT = 29\u200F/2\u200F/2024
+ar-EG.jtime.pattern = \u0627\u0644\u0623\u062D\u062F 15 \u0633\u0628\u062A\u0645\u0628\u0631 2024 \u0645 14:07
+ar-EG.jtime.monthDay = \u0633\u0628\u062A\u0645\u0628\u0631|\u0627\u0644\u062C\u0645\u0639\u0629
+ar-EG.strfmt = \u0661\u066C\u0662\u0663\u0664\u066C\u0665\u0666\u0667\u066B\u0668\u0669|+\u0664\u0662|\u0627\u0644\u0623\u062D\u062F|\u0633\u0628\u062A\u0645\u0628\u0631
+ar-EG.msgfmt = \u0661\u066C\u0662\u0663\u0664\u066B\u0665\u0660\u00A0\u062C.\u0645.\u200F|\u0661\u0662\u0663\u066C\u0664\u0665\u0660\u066A\u061C|\u0662\u0669 \u0641\u0628\u0631\u0627\u064A\u0631 \u0662\u0660\u0662\u0664
+ar-EG.weekFields = SATURDAY|minDays=1

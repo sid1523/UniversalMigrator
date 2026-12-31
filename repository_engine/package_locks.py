@@ -1,7 +1,8 @@
 """Package records and candidate dependency links from static lockfiles."""
 import tomllib
 
-from migration_io import parse_manifest
+from universal_migrator.io import parse_manifest
+
 from .resolution import compatible, normalize
 
 

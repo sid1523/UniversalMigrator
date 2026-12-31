@@ -1,0 +1,57 @@
+{
+  "pack_name": "testing",
+  "version": "1.0.0",
+  "description": "Test framework assertion bridges across JUnit 5, pytest, xUnit, and Jest/Vitest.",
+  "rules": [
+    {
+      "id": "test-java-junit-assertequals-py",
+      "source_lang": "java",
+      "target_lang": "python",
+      "source_symbol": "org.junit.jupiter.api.Assertions.assertEquals",
+      "target_template": "assert {1} == {0}",
+      "imports": ["import pytest"],
+      "review_required": false,
+      "notes": "Maps JUnit assertEquals(expected, actual) to pytest assertion"
+    },
+    {
+      "id": "test-java-junit-asserttrue-py",
+      "source_lang": "java",
+      "target_lang": "python",
+      "source_symbol": "org.junit.jupiter.api.Assertions.assertTrue",
+      "target_template": "assert {0}",
+      "imports": ["import pytest"],
+      "review_required": false,
+      "notes": "Maps JUnit assertTrue(cond) to pytest assertion"
+    },
+    {
+      "id": "test-cs-xunit-equal-java",
+      "source_lang": "csharp",
+      "target_lang": "java",
+      "source_symbol": "Xunit.Assert.Equal",
+      "target_template": "org.junit.jupiter.api.Assertions.assertEquals({0}, {1})",
+      "imports": ["import org.junit.jupiter.api.Assertions;"],
+      "review_required": false,
+      "notes": "Maps xUnit Assert.Equal to JUnit 5 assertEquals"
+    },
+    {
+      "id": "test-js-assert-strictequal-py",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "source_symbol": "assert.strictEqual",
+      "target_template": "assert {0} == {1}",
+      "imports": ["import pytest"],
+      "review_required": false,
+      "notes": "Maps Node assert.strictEqual to pytest assertion"
+    },
+    {
+      "id": "test-ts-expect-tobe-py",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "source_symbol": "expect.toBe",
+      "target_template": "assert {0} == {1}",
+      "imports": ["import pytest"],
+      "review_required": false,
+      "notes": "Maps Jest/Vitest expect().toBe() to pytest assertion"
+    }
+  ]
+}

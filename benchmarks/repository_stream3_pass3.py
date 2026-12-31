@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 ROOT=Path(__file__).resolve().parent.parent; sys.path.insert(0,str(ROOT))
 from repository_engine.engine import analyze, report
 from repository_engine.evaluated import cargo, nuget, msbuild, connect_msbuild
-from migration_io import write_new_directory, json_bytes
+from universal_migrator.io import write_new_directory, json_bytes
 
 
 def put(root,rel,text):

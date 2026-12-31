@@ -3,161 +3,232 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 
-from migration_io import parse_manifest, read_bounded_bytes
+from universal_migrator.io import parse_manifest, read_bounded_bytes
 
-SCHEMAS: dict[str, dict] = {
-    "doctor-report-v1": {
+def _schema(name: str, required: list[str], properties: dict[str, str | dict]) -> dict:
+    """An object schema. A property given as text is any value of that type."""
+    return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "doctor-report-v1",
+        "title": name,
         "type": "object",
-        "required": ["schema", "python", "tools", "packages", "capabilities", "warnings"],
-        "properties": {
-            "schema": {"type": "string", "const": "doctor-report-v1"},
-            "python": {"type": "object", "required": ["version", "executable", "platform"]},
-            "tools": {"type": "object"},
-            "packages": {"type": "object"},
-            "capabilities": {"type": "object"},
-            "warnings": {"type": "array"},
+        "required": required,
+        "properties": {key: {"type": kind} if isinstance(kind, str) else kind for key, kind in properties.items()},
+    }
+
+
+def _report(name: str, required: list[str], properties: dict[str, str | dict]) -> dict:
+    """A schema whose documents name it in their ``schema`` field."""
+    return _schema(name, ["schema", *required], {"schema": {"type": "string", "const": name}, **properties})
+
+
+def _route(name: str, source: str | None, target: str | None) -> dict:
+    """The report of a compiler-backed route; None is a language that varies."""
+    def language(value: str | None) -> dict:
+        return {"type": "string"} if value is None else {"type": "string", "const": value}
+
+    return _report(
+        name,
+        ["status", "source_language", "target_language", "frontend", "files", "traps", "errors", "proof"],
+        {
+            "status": "string", "source_language": language(source), "target_language": language(target),
+            "frontend": "string", "files": "array", "traps": "object", "errors": "array", "counts": "object",
+            "comparison": "object", "proof": "boolean",
         },
-    },
-    "repository-suite-report-v1": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "repository-suite-report-v1",
-        "type": "object",
-        "required": ["schema", "image", "matched", "cases", "proof"],
-        "properties": {
-            "schema": {"type": "string", "const": "repository-suite-report-v1"},
-            "image": {"type": "string"},
-            "matched": {"type": "boolean"},
-            "proof": {"type": "boolean"},
-            "cases": {"type": "array"},
+    )
+
+
+SCHEMAS: dict[str, dict] = {schema["title"]: schema for schema in (
+    _report(
+        "doctor-report-v1",
+        ["python", "tools", "packages", "capabilities", "warnings"],
+        {
+            "python": {"type": "object", "required": ["version", "executable", "platform"]}, "tools": "object",
+            "packages": "object", "capabilities": "object", "warnings": "array",
         },
-    },
-    "repository-suite-discovery-v1": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "repository-suite-discovery-v1",
-        "type": "object",
-        "required": ["schema", "root", "candidates"],
-        "properties": {
-            "schema": {"type": "string", "const": "repository-suite-discovery-v1"},
-            "root": {"type": "string"},
-            "candidates": {"type": "array"},
+    ),
+    _report(
+        "repository-suite-report-v1",
+        ["image", "matched", "cases", "proof"],
+        {"image": "string", "matched": "boolean", "proof": "boolean", "cases": "array"},
+    ),
+    _report(
+        "repository-suite-discovery-v1",
+        ["root", "candidates"],
+        {"root": "string", "candidates": "array"},
+    ),
+    _report(
+        "assess-report-v1",
+        ["root", "target_language", "summary", "ranked_blockers", "suite_candidates", "recommendations"],
+        {
+            "root": "string", "target_language": {"type": ["string", "null"]}, "summary": "object",
+            "ranked_blockers": "array", "suite_candidates": "array", "recommendations": "array",
         },
-    },
-    "assess-report-v1": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "assess-report-v1",
-        "type": "object",
-        "required": ["schema", "root", "target_language", "summary", "ranked_blockers", "suite_candidates", "recommendations"],
-        "properties": {
-            "schema": {"type": "string", "const": "assess-report-v1"},
-            "root": {"type": "string"},
-            "target_language": {"type": ["string", "null"]},
-            "summary": {"type": "object"},
-            "ranked_blockers": {"type": "array"},
-            "suite_candidates": {"type": "array"},
-            "recommendations": {"type": "array"},
+    ),
+    _report(
+        "scalar-mir-v1",
+        ["functions"],
+        {"functions": "object"},
+    ),
+    _report(
+        "scalar-mir-v2",
+        ["functions"],
+        {"functions": "object"},
+    ),
+    _report(
+        "umig-lir-v1",
+        ["ir_version", "name", "source_contract", "target_contract", "functions", "semantic_digest"],
+        {
+            "ir_version": "integer", "name": "string", "source_contract": "object", "target_contract": "object",
+            "functions": "object", "call_graph": "object", "effects": "object", "semantic_digest": "string",
         },
-    },
-    "scalar-mir-v1": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "scalar-mir-v1",
-        "type": "object",
-        "required": ["schema", "functions"],
-        "properties": {
-            "schema": {"type": "string", "const": "scalar-mir-v1"},
-            "functions": {"type": "object"},
+    ),
+    _report(
+        "umig-memory-equivalence-v1",
+        ["version", "status", "proof_level", "dimensions", "limitations"],
+        {
+            "version": "integer", "status": "string", "proof_level": "string",
+            "dimensions": {"type": "object", "required": ["pointers", "ownership", "aliasing", "lifetimes", "object_mutation"]},
+            "limitations": "array",
         },
-    },
-    "scalar-mir-v2": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "scalar-mir-v2",
-        "type": "object",
-        "required": ["schema", "functions"],
-        "properties": {
-            "schema": {"type": "string", "const": "scalar-mir-v2"},
-            "functions": {"type": "object"},
+    ),
+    _report(
+        "umig-ir-verification-v1",
+        ["version", "status"],
+        {
+            "version": "integer", "status": "string", "before_digest": "string", "after_digest": "string",
+            "semantic_variants": "object", "memory_equivalence": "object", "functions": "object",
+            "stages": "array",
         },
-    },
-    "migration-certificate-v1": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "migration-certificate-v1",
-        "type": "object",
-        "required": ["statement", "signature"],
-        "properties": {
-            "statement": {
-                "type": "object",
-                "required": ["schema", "evidence", "artifacts", "artifact_digest"],
-                "properties": {
-                    "schema": {"type": "string"},
-                    "evidence": {
-                        "type": "object",
-                        "required": ["semantic_digest", "provenance_digest", "toolchains", "functions"],
-                    },
-                    "artifacts": {"type": "object"},
-                    "artifact_digest": {"type": "string"},
-                },
-            },
-            "signature": {"type": "string"},
+    ),
+    _schema(
+        "migration-certificate-v1",
+        ["statement", "signature"],
+        {
+            "statement": {"type": "object", "required": ["schema", "evidence", "artifacts", "artifact_digest"], "properties": {"schema": {"type": "string"}, "evidence": {"type": "object", "required": ["semantic_digest", "provenance_digest", "toolchains", "functions"]}, "artifacts": {"type": "object"}, "artifact_digest": {"type": "string"}}},
+            "signature": "string",
         },
-    },
-    "strangle-plan-v1": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "strangle-plan-v1",
-        "type": "object",
-        "required": ["schema", "root", "target_language", "step_count", "steps", "authorization"],
-        "properties": {
-            "schema": {"type": "string", "const": "strangle-plan-v1"},
-            "root": {"type": "string"},
-            "target_language": {"type": "string"},
-            "step_count": {"type": "integer"},
-            "steps": {"type": "array"},
+    ),
+    _report(
+        "strangle-plan-v1",
+        ["root", "target_language", "step_count", "steps", "authorization"],
+        {
+            "root": "string", "target_language": "string", "step_count": "integer", "steps": "array",
             "authorization": {"type": "boolean", "const": False},
         },
-    },
-    "uir-report-v1": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "uir-report-v1",
-        "type": "object",
-        "required": [
-            "schema", "fidelity", "experimental", "source_language",
-            "target_language", "source_files", "output_file", "output_digest",
+    ),
+    _report(
+        "uir-report-v1",
+        [
+            "fidelity", "experimental", "source_language", "target_language", "source_files", "output_file",
+            "output_digest",
         ],
-        "properties": {
-            "schema": {"type": "string", "const": "uir-report-v1"},
-            "fidelity": {"type": "string", "const": "unverified"},
-            "experimental": {"type": "boolean"},
-            "source_language": {"type": "string"},
-            "target_language": {"type": "string"},
-            "source_files": {"type": "array"},
-            "output_file": {"type": "string"},
-            "output_digest": {"type": "string"},
+        {
+            "fidelity": {"type": "string", "const": "unverified"}, "experimental": "boolean",
+            "source_language": "string", "target_language": "string", "source_files": "array",
+            "output_file": "string", "output_digest": "string",
         },
-    },
-    "uir-repo-report-v1": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "uir-repo-report-v1",
-        "type": "object",
-        "required": [
-            "schema", "source_dir", "output_dir", "source_language", "target_language",
-            "total_files", "migrated_files", "failed_files", "files",
+    ),
+    _report(
+        "c-rust-v1",
+        ["kind", "status", "inputs", "functions", "tables", "files", "proof"],
+        {
+            "kind": "string", "status": "string", "inputs": "array", "functions": "object", "tables": "array",
+            "structs": "array", "enums": "array", "c_abi": "boolean", "files": "object", "comparison": "object",
+            "proof": "boolean",
+        },
+    ),
+    _report(
+        "uir-repo-report-v1",
+        [
+            "source_dir", "output_dir", "source_language", "target_language", "total_files", "migrated_files",
+            "failed_files", "files",
         ],
-        "properties": {
-            "schema": {"type": "string", "const": "uir-repo-report-v1"},
-            "source_dir": {"type": "string"},
-            "output_dir": {"type": "string"},
-            "source_language": {"type": "string"},
-            "target_language": {"type": "string"},
-            "total_files": {"type": "integer"},
-            "migrated_files": {"type": "integer"},
-            "failed_files": {"type": "integer"},
-            "files": {"type": "array"},
+        {
+            "source_dir": "string", "output_dir": "string", "source_language": "string",
+            "target_language": "string", "total_files": "integer", "migrated_files": "integer",
+            "failed_files": "integer", "files": "array",
         },
-    },
-}
+    ),
+    _report(
+        "strangle-execution-v1",
+        ["root", "output", "target_language", "dry_run", "status", "step_count", "steps", "proof"],
+        {
+            "root": "string", "output": "string", "target_language": "string", "dry_run": "boolean",
+            "status": "string", "step_count": "integer", "steps": "array", "proof": "boolean",
+        },
+    ),
+    _route("c-cpp-v1", "c", "cpp"),
+    _route("java-python-v1", "java", "python"),
+    _route("ts-python-v1", None, "python"),
+    _route("csharp-java-v1", "csharp", "java"),
+    _route("cpp-csharp-v1", "cpp", "csharp"),
+    _route("rust-c-v1", "rust", "c"),
+    _route("rust-cpp-v1", "rust", "cpp"),
+    _route("c-python-v1", "c", "python"),
+    _route("rust-java-v1", "rust", "java"),
+    _route("python-java-v1", "python", "java"),
+    _route("py-target-v1", "python", None),
+    _route("java-csharp-v1", "java", "csharp"),
+    _route("dynamic-v1", None, None),
+    _report(
+        "migrate-plan-v1",
+        ["mode", "valid", "source", "target", "tier", "reasons", "proof"],
+        {"mode": "string", "valid": "boolean", "source": "string", "target": "string", "tier": {"type": ["string", "null"]}, "reasons": "array", "proof": "boolean"},
+    ),
+    _report(
+        "chained-plan-v1",
+        ["source", "pivot", "target", "valid", "reasons", "direct_route_available", "alternative_pivots", "hops", "proof"],
+        {"source": "string", "pivot": "string", "target": "string", "valid": "boolean", "reasons": "array", "direct_route_available": "boolean", "alternative_pivots": "array", "hops": "array", "proof": "boolean"},
+    ),
+    _report(
+        "route-oracle-v1",
+        ["route", "source_language", "target_language", "trusted", "mode", "generator", "total_seeds", "counts", "zero_silent_mismatch", "elapsed_s", "reproducers", "results"],
+        {"route": "string", "source_language": "string", "target_language": "string", "trusted": "boolean", "mode": "string", "generator": "string", "total_seeds": "integer", "counts": "object", "zero_silent_mismatch": "boolean", "elapsed_s": "number", "reproducers": "array", "results": "array"},
+    ),
+    _report(
+        "umig-oracle-nightly-v1",
+        ["timestamp", "mode", "engine", "toolchains", "unavailable", "totals", "directions", "total_mismatches"],
+        {"timestamp": "string", "mode": "string", "engine": "string", "toolchains": "object", "unavailable": "array", "totals": "object", "directions": "array", "total_mismatches": "integer"},
+    ),
+    _report(
+        "umig-verify-functions-v1",
+        ["summary"],
+        {"summary": "object"},
+    ),
+    _report(
+        "uir-verification-v1",
+        ["solver", "scope", "functions"],
+        {"solver": "string", "scope": "string", "functions": "object"},
+    ),
+    _report(
+        "c-rust-static-analysis-v1",
+        ["frontend", "memory_recommendation", "flat_reasons", "functions", "summary", "authorization"],
+        {"frontend": "string", "memory_recommendation": "string", "flat_reasons": "array", "functions": "object", "summary": "object", "authorization": "boolean"},
+    ),
+    _report(
+        "polish-report-v1",
+        ["status", "proof", "gate", "dry_run", "published", "files_changed", "gates"],
+        {"status": "string", "proof": "boolean", "gate": {"type": ["string", "null"]}, "dry_run": "boolean", "published": "boolean", "files_changed": "array", "gates": {"type": ["array", "object"]}},
+    ),
+    _report(
+        "polish-layer3-report-v1",
+        ["status", "proof", "language", "provider", "model_calls", "base_sha256", "patch_sha256", "output_sha256", "files_changed", "accepted_count", "reverted_count", "functions"],
+        {"status": "string", "proof": "boolean", "language": "string", "provider": "string", "model_calls": "integer", "base_sha256": "string", "patch_sha256": "string", "output_sha256": "string", "files_changed": "array", "accepted_count": "integer", "reverted_count": "integer", "functions": "array"},
+    ),
+    _report(
+        "polish-manifest-v1",
+        ["language", "provider", "base_sha256", "patch_sha256", "output_sha256", "changed_files", "files", "proof"],
+        {"language": "string", "provider": "string", "base_sha256": "string", "patch_sha256": "string", "output_sha256": "string", "changed_files": "array", "files": {"type": ["array", "object"]}, "proof": "boolean"},
+    ),
+    _report(
+        "polish-replay-report-v1",
+        ["status", "provider", "model_calls", "proof", "manifest_verified", "base_sha256", "patch_sha256", "output_sha256", "files_changed", "output"],
+        {"status": "string", "provider": "string", "model_calls": "integer", "proof": "boolean", "manifest_verified": "boolean", "base_sha256": "string", "patch_sha256": "string", "output_sha256": "string", "files_changed": "array", "output": "string"},
+    ),
+)}
 
 _PY_TYPES = {
     "object": dict,

@@ -1,0 +1,1 @@
+using System; class Rethrow { static void F() { try { throw new ArgumentException("bad"); } catch (Exception) { Console.WriteLine("log"); throw; } } static void Main() { try { F(); } catch (ArgumentException e) { Console.WriteLine("got " + e.Message); } } }

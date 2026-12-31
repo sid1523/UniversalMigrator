@@ -1,12 +1,11 @@
 """Fuel-metered differential execution of core Wasm and WIT integer exports."""
 import argparse
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 
-from migration_io import json_bytes, write_new_file
 from repository_engine.inventory import read_manifest, read_regular
-
+from universal_migrator.io import json_bytes, write_new_file
 
 CORE_HEADER = b'\x00asm\x01\x00\x00\x00'
 COMPONENT_HEADER = b'\x00asm\x0d\x00\x01\x00'

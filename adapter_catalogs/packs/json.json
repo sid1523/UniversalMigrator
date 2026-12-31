@@ -1,0 +1,67 @@
+{
+  "pack_name": "json",
+  "version": "1.0.0",
+  "description": "JSON serialization bridges across Jackson, Gson, System.Text.Json, Python json, serde_json, and JS JSON.",
+  "rules": [
+    {
+      "id": "json-java-gson-tojson-py",
+      "source_lang": "java",
+      "target_lang": "python",
+      "source_symbol": "com.google.gson.Gson.toJson",
+      "target_template": "json.dumps({0})",
+      "imports": ["import json"],
+      "review_required": false,
+      "notes": "Maps Gson.toJson() to Python json.dumps()"
+    },
+    {
+      "id": "json-java-gson-fromjson-py",
+      "source_lang": "java",
+      "target_lang": "python",
+      "source_symbol": "com.google.gson.Gson.fromJson",
+      "target_template": "json.loads({0})",
+      "imports": ["import json"],
+      "review_required": true,
+      "notes": "Review target schema binding for deserialization"
+    },
+    {
+      "id": "json-java-jackson-write-cs",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "source_symbol": "com.fasterxml.jackson.databind.ObjectMapper.writeValueAsString",
+      "target_template": "System.Text.Json.JsonSerializer.Serialize({0})",
+      "imports": ["using System.Text.Json;"],
+      "review_required": false,
+      "notes": "Maps Jackson writeValueAsString() to System.Text.Json"
+    },
+    {
+      "id": "json-py-dumps-rust",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "source_symbol": "json.dumps",
+      "target_template": "serde_json::to_string(&{0}).unwrap()",
+      "imports": [],
+      "review_required": true,
+      "notes": "Requires serde_json dependency in Cargo.toml"
+    },
+    {
+      "id": "json-js-stringify-py",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "source_symbol": "JSON.stringify",
+      "target_template": "json.dumps({0})",
+      "imports": ["import json"],
+      "review_required": false,
+      "notes": "Maps JSON.stringify() to Python json.dumps()"
+    },
+    {
+      "id": "json-js-parse-py",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "source_symbol": "JSON.parse",
+      "target_template": "json.loads({0})",
+      "imports": ["import json"],
+      "review_required": false,
+      "notes": "Maps JSON.parse() to Python json.loads()"
+    }
+  ]
+}

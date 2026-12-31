@@ -1,0 +1,1006 @@
+{
+  "schema": "p5-corpus-manifest-v1",
+  "count": 100,
+  "items": [
+    {
+      "id": "python_01_base64_codec",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/python/base64_codec.py",
+      "license": "MIT",
+      "loc": 51,
+      "sha256": "d34ba5929c4c84cecd1ae7e18d5051c39fe8057ba12650ee016070da8854b474"
+    },
+    {
+      "id": "python_02_bfs_maze",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/python/bfs_maze.py",
+      "license": "MIT",
+      "loc": 45,
+      "sha256": "001035878d9881e6e1c1414fa9310c2fb319445fbcbc951691e2d9f5ce469253"
+    },
+    {
+      "id": "python_03_diff_lcs",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/python/diff_lcs.py",
+      "license": "MIT",
+      "loc": 49,
+      "sha256": "6b6c924b50e86cf2e56d85857e7e2622aca5e9c67e600c51984e28dc17e5c4e4"
+    },
+    {
+      "id": "python_04_semver_matcher",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/python/semver_matcher.py",
+      "license": "MIT",
+      "loc": 71,
+      "sha256": "b4735337ddc585aaa736151d75ef3fb06a794024c02d3a5743715b6f64d485ed"
+    },
+    {
+      "id": "python_05_ledger",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/unseen/ledger.py",
+      "license": "MIT",
+      "loc": 34,
+      "sha256": "3907c23697d5c8004d407a5877d9a47d6a350cc83c0f54bbcb4ffabc809d9136"
+    },
+    {
+      "id": "python_06_lru",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/unseen/lru.py",
+      "license": "MIT",
+      "loc": 44,
+      "sha256": "b51dabbd6366ac1e4ee9e8770a17b3a693a3895d132a55b24a3cd55dbbbdb1dc"
+    },
+    {
+      "id": "python_07_primes",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/unseen/primes.py",
+      "license": "MIT",
+      "loc": 37,
+      "sha256": "b1af0b1cbe0c185619969c969b5e7dec7ea73bf078df42d3bd7aec1014e4c9ce"
+    },
+    {
+      "id": "python_08_stats",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/unseen/stats.py",
+      "license": "MIT",
+      "loc": 39,
+      "sha256": "765aea2090fe010972ad81a6ac458290f4366873208083a6c838003ae387719a"
+    },
+    {
+      "id": "python_09_collect",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/holdout_v2/collect.py",
+      "license": "MIT",
+      "loc": 153,
+      "sha256": "792be495bcf331091cf748a81bf58add2bf3fbf72fa107d61bcce87c163ddc01"
+    },
+    {
+      "id": "python_10_api_probes",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/api_probes.py",
+      "license": "MIT",
+      "loc": 37,
+      "sha256": "75c6fdd2e94fdb94c97a37c3ef16e3d81f42c8e3cfea9838090aae0b8699d7c4"
+    },
+    {
+      "id": "python_11_capability_expansion",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/capability_expansion.py",
+      "license": "MIT",
+      "loc": 104,
+      "sha256": "730ef3b390ae5d735bba9cad743c8f378aaa7a3890cc158c99cdf3a532bb98d6"
+    },
+    {
+      "id": "python_12_capability_expansion_round2",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/capability_expansion_round2.py",
+      "license": "MIT",
+      "loc": 36,
+      "sha256": "79b02dd91fe667bbfe8f81ff70acdb0f209382a0c2574d86cb4c0ae7464c0fde"
+    },
+    {
+      "id": "python_13_capability_expansion_round3",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/capability_expansion_round3.py",
+      "license": "MIT",
+      "loc": 35,
+      "sha256": "50d48f49bd17834aa77e0bccea8a4875a8b79ca42eea91470bc949763c98d1a3"
+    },
+    {
+      "id": "c_01_smaz",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "source_kind": "upstream-repo",
+      "path": "build/upstream/antirez__smaz/smaz-master/smaz.c",
+      "license": "BSD-3-Clause",
+      "loc": 194,
+      "sha256": "bf293e4c530338069c451e76339560514ec8cd0ae3dca72aa0d9ffc5d26529f2"
+    },
+    {
+      "id": "c_02_ini",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "source_kind": "upstream-repo",
+      "path": "build/upstream/benhoyt__inih/inih-r58/ini.c",
+      "license": "BSD-3-Clause",
+      "loc": 304,
+      "sha256": "217fa78f0380669c91a565f3e414d0a8be0f7a7fdfd1e3839f213e86aa574a95"
+    },
+    {
+      "id": "c_03_re",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "source_kind": "upstream-repo",
+      "path": "build/upstream/kokke__tiny-regex-c/tiny-regex-c-master/re.c",
+      "license": "Unlicense",
+      "loc": 528,
+      "sha256": "846f87cd2527d7e1cdacddbcfed973cf953e50ba5d3ef50b69f592ed8622a34e"
+    },
+    {
+      "id": "c_04_aes",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "source_kind": "upstream-repo",
+      "path": "build/upstream/kokke__tiny-AES-c/tiny-AES-c-master/aes.c",
+      "license": "Unlicense",
+      "loc": 572,
+      "sha256": "f7f78b44654efd3542b6886923dd05194286807ebcfeb078ea05d21fe901ee9e"
+    },
+    {
+      "id": "c_05_cJSON",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "source_kind": "upstream-repo",
+      "path": "build/upstream/DaveGamble__cJSON/cJSON-1.7.18/cJSON.c",
+      "license": "MIT",
+      "loc": 3143,
+      "sha256": "75c51de8fa40ac9d7a99319c6330719bd692eb81c0a869265f3d4c682533f9b9"
+    },
+    {
+      "id": "c_06_parson",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "source_kind": "upstream-repo",
+      "path": "build/upstream/kgabis__parson/parson-master/parson.c",
+      "license": "MIT",
+      "loc": 2494,
+      "sha256": "a61370722e98609342278591c755a1632bf52281b0a054f2ef8a550ef456e799"
+    },
+    {
+      "id": "c_07_xsum_bench",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "source_kind": "upstream-repo",
+      "path": "build/upstream/Cyan4973__xxHash/xxHash-0.8.2/cli/xsum_bench.c",
+      "license": "BSD-2-Clause",
+      "loc": 448,
+      "sha256": "96ebfa685e9fc0c7fe00b5cb9008d76d815e980b239ad92cdcfa9ae3579a7426"
+    },
+    {
+      "id": "c_08_01_int_wrap",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/c_python_new/01_int_wrap.c",
+      "license": "MIT",
+      "loc": 41,
+      "sha256": "0728a53e6f919d45baf15a6866de98c2deac9a90f341deb09086ac531d241671"
+    },
+    {
+      "id": "c_09_02_div_shifts",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/c_python_new/02_div_shifts.c",
+      "license": "MIT",
+      "loc": 39,
+      "sha256": "ec8c1257308ffc5086efcf887e109cffb9b01e13c50a24e845271b9899a83b1e"
+    },
+    {
+      "id": "c_10_03_structs_copy_vs_ptr",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/c_python_new/03_structs_copy_vs_ptr.c",
+      "license": "MIT",
+      "loc": 44,
+      "sha256": "d8f5a49b9fc60acd4337f5ad11d994e5eba87a2df74528fdc6d1985cb12f2a5f"
+    },
+    {
+      "id": "c_11_04_arrays_ptr_walk",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/c_python_new/04_arrays_ptr_walk.c",
+      "license": "MIT",
+      "loc": 42,
+      "sha256": "a3b0a8a968919e77834fc18224e991dcc430b0688743e650143040f8795da56b"
+    },
+    {
+      "id": "c_12_05_char_buffers",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/c_python_new/05_char_buffers.c",
+      "license": "MIT",
+      "loc": 39,
+      "sha256": "884c722a8a1795533aca50956609a0ceb653f4a0c3bc860b9cd623fc47da71f7"
+    },
+    {
+      "id": "c_13_06_malloc_free",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/c_python_new/06_malloc_free.c",
+      "license": "MIT",
+      "loc": 53,
+      "sha256": "cee73f90b34a5d58319efeae5f34b83677034d20a22b3349278ce8ed56a67296"
+    },
+    {
+      "id": "cpp_01_bank",
+      "source_lang": "cpp",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/cpp_csharp_new/bank.cpp",
+      "license": "MIT",
+      "loc": 71,
+      "sha256": "1c7fde2f490b8f3e390c2fd960bcab3e9058420a3809009ff96cb709ea58d304"
+    },
+    {
+      "id": "cpp_02_hashing",
+      "source_lang": "cpp",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/cpp_csharp_new/hashing.cpp",
+      "license": "MIT",
+      "loc": 44,
+      "sha256": "fcf1634c78904f929aad2458c78a9696414166d289b7be74a4e0da3a763dbdc9"
+    },
+    {
+      "id": "cpp_03_lambdas",
+      "source_lang": "cpp",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/cpp_csharp_new/lambdas.cpp",
+      "license": "MIT",
+      "loc": 39,
+      "sha256": "307e508a4bb739739035d42ca2db25e48c2ebac7051c49cf4813716bcb4c9358"
+    },
+    {
+      "id": "cpp_04_matrix_ops",
+      "source_lang": "cpp",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/cpp_csharp_new/matrix_ops.cpp",
+      "license": "MIT",
+      "loc": 52,
+      "sha256": "703f69fdf6d2a7ec65eb99e6575503ce681a611a38413bb3a26e6042b1bb410f"
+    },
+    {
+      "id": "cpp_05_raii",
+      "source_lang": "cpp",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/cpp_csharp_new/raii.cpp",
+      "license": "MIT",
+      "loc": 47,
+      "sha256": "26e95d8786b67decfbba7445e4576bdc05b6a26bb1f27f51557ea7b8adca7f1b"
+    },
+    {
+      "id": "cpp_06_shapes",
+      "source_lang": "cpp",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/cpp_csharp_new/shapes.cpp",
+      "license": "MIT",
+      "loc": 50,
+      "sha256": "72493b15e4f99b51ff75a7178db30608f5a281dce6a8dacf7f6b04abc7d21af8"
+    },
+    {
+      "id": "cpp_07_shared_graph",
+      "source_lang": "cpp",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/cpp_csharp_new/shared_graph.cpp",
+      "license": "MIT",
+      "loc": 56,
+      "sha256": "719ce94a1d90602b11ffebd277c1bdc6439482eb02947c3a2cecf23f6b28edd0"
+    },
+    {
+      "id": "cpp_08_templates",
+      "source_lang": "cpp",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/cpp_csharp_new/templates.cpp",
+      "license": "MIT",
+      "loc": 49,
+      "sha256": "ec7cd10a082a4b4097f239cf0ad05081a25f3b349d72d76d0944eb4e7b45c0ae"
+    },
+    {
+      "id": "cpp_09_value_copy",
+      "source_lang": "cpp",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/cpp_csharp_new/value_copy.cpp",
+      "license": "MIT",
+      "loc": 56,
+      "sha256": "6c9c5e1234b9cc91d9ef5c7a95c9cc3707619398183b3097af617cfb4586b828"
+    },
+    {
+      "id": "cpp_10_word_count",
+      "source_lang": "cpp",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/cpp_csharp_new/word_count.cpp",
+      "license": "MIT",
+      "loc": 41,
+      "sha256": "015dcb679ec722d56f384279d1d91844d8bf1a60afa19340bcdf1183f0b18623"
+    },
+    {
+      "id": "cpp_11_dijkstra",
+      "source_lang": "cpp",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/cpp/dijkstra.cpp",
+      "license": "MIT",
+      "loc": 62,
+      "sha256": "92de5a59f2f7e72007dfdd4551a88a6475b3fb85403f2544c88fc154c0baf952"
+    },
+    {
+      "id": "cpp_12_fenwick_tree",
+      "source_lang": "cpp",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/cpp/fenwick_tree.cpp",
+      "license": "MIT",
+      "loc": 57,
+      "sha256": "92d70878792f057d346b0cdad4b57617f78a65d81679e85bd7759ce9c960c980"
+    },
+    {
+      "id": "cpp_13_ini_parser",
+      "source_lang": "cpp",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/cpp/ini_parser.cpp",
+      "license": "MIT",
+      "loc": 83,
+      "sha256": "acf23383a0e40c8ff0eccc1c59f2a228aff4b4e2cf830f0c2fb6685f1b96cbcb"
+    },
+    {
+      "id": "java_01_Base16",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "source_kind": "upstream-repo",
+      "path": "build/upstream/apache__commons-codec/commons-codec-rel-commons-codec-1.17.1/src/main/java/org/apache/commons/codec/binary/Base16.java",
+      "license": "Apache-2.0",
+      "loc": 249,
+      "sha256": "445d6ef35d69f418bdc3765045f029b0aa42d10aeebc4039fd2d993b03b4971b"
+    },
+    {
+      "id": "java_02_Base16InputStream",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "source_kind": "upstream-repo",
+      "path": "build/upstream/apache__commons-codec/commons-codec-rel-commons-codec-1.17.1/src/main/java/org/apache/commons/codec/binary/Base16InputStream.java",
+      "license": "Apache-2.0",
+      "loc": 81,
+      "sha256": "d7055cf1f807a45f3db8a32cf207a84cbca2c6b6457a0cb34d5e9bec676db469"
+    },
+    {
+      "id": "java_03_Constants",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "source_kind": "upstream-repo",
+      "path": "build/upstream/commons-csv-e14ef86d34211f9d1b9b6040c5f6dbafc93ba907/src/main/java/org/apache/commons/csv/Constants.java",
+      "license": "Apache-2.0",
+      "loc": 90,
+      "sha256": "db9407b0944ad55bbf16f8098380b4241258d8a452ba0bf014d2997f6b8698c7"
+    },
+    {
+      "id": "java_04_CSVException",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "source_kind": "upstream-repo",
+      "path": "build/upstream/commons-csv-e14ef86d34211f9d1b9b6040c5f6dbafc93ba907/src/main/java/org/apache/commons/csv/CSVException.java",
+      "license": "Apache-2.0",
+      "loc": 46,
+      "sha256": "71a061f8624b527222e2a5054f5605874ca6511a0923edcc76dc803f9911b0f3"
+    },
+    {
+      "id": "java_05_AnnotationUtils",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "source_kind": "upstream-repo",
+      "path": "build/upstream/commons-lang-29ccc7665f3bc5d84155a3092ab2209a053324e6/src/main/java/org/apache/commons/lang3/AnnotationUtils.java",
+      "license": "Apache-2.0",
+      "loc": 358,
+      "sha256": "beea9fc0361f06a9d1aa2f3c700e77d3b2c32f7b101bb07104777743f1121cdb"
+    },
+    {
+      "id": "java_06_AppendableJoiner",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "source_kind": "upstream-repo",
+      "path": "build/upstream/commons-lang-29ccc7665f3bc5d84155a3092ab2209a053324e6/src/main/java/org/apache/commons/lang3/AppendableJoiner.java",
+      "license": "Apache-2.0",
+      "loc": 313,
+      "sha256": "bb5a9762fa8614c2a49e5ccb770f1378c60d5fdb7b8679039c85bdabe7f57315"
+    },
+    {
+      "id": "java_07_CsvQuoteParser",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/java/CsvQuoteParser.java",
+      "license": "MIT",
+      "loc": 66,
+      "sha256": "51d306858089cee6c482aafcbd69f691ecf6e720c3e6259e404d64bd0e71ffe8"
+    },
+    {
+      "id": "java_08_IntervalMerger",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/java/IntervalMerger.java",
+      "license": "MIT",
+      "loc": 60,
+      "sha256": "7a66f7a813645f055b6a119a9318637618dcfac8489f8396bd725c382dcf7d3b"
+    },
+    {
+      "id": "java_09_LruCache",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/java/LruCache.java",
+      "license": "MIT",
+      "loc": 89,
+      "sha256": "e9b9e2e08bf768eb4eefba59c9514439de8317a28a7b7e51bc94243fc2232d80"
+    },
+    {
+      "id": "java_10_TriePrefix",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/java/TriePrefix.java",
+      "license": "MIT",
+      "loc": 75,
+      "sha256": "cd9a1ab1e50f60b258f22acc9ab163597071bd83948d23f4be450dc6b73224d1"
+    },
+    {
+      "id": "java_11_Main",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "examples/strict_java/Main.java",
+      "license": "MIT",
+      "loc": 7,
+      "sha256": "2e9c3fa0d834bb3b293a469b2c711e0cb0736b59544efba9623ff58677850ce5"
+    },
+    {
+      "id": "csharp_01_CliFlagParser",
+      "source_lang": "csharp",
+      "target_lang": "java",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/csharp/CliFlagParser.cs",
+      "license": "MIT",
+      "loc": 68,
+      "sha256": "e8021070418a390ce4383232854a2e6dd7dcad974df813616e161967b6995a77"
+    },
+    {
+      "id": "csharp_02_DateArithmetic",
+      "source_lang": "csharp",
+      "target_lang": "java",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/csharp/DateArithmetic.cs",
+      "license": "MIT",
+      "loc": 91,
+      "sha256": "79b5f9ce0f10238317e23863b64e64889e8dd5a59183ed6fcaa9f56f7ca75fa2"
+    },
+    {
+      "id": "csharp_03_GlobMatcher",
+      "source_lang": "csharp",
+      "target_lang": "java",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/csharp/GlobMatcher.cs",
+      "license": "MIT",
+      "loc": 83,
+      "sha256": "cf23a5fb765033a62b2a423991d2f54e74e6ac70581efe1497e9d39eab481353"
+    },
+    {
+      "id": "csharp_04_StateMachine",
+      "source_lang": "csharp",
+      "target_lang": "java",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/csharp/StateMachine.cs",
+      "license": "MIT",
+      "loc": 116,
+      "sha256": "6232e5b2b7d7f1d9c7ef3d8b1a8ffbff41ca869e86e33e66ebc3ca3854bb885c"
+    },
+    {
+      "id": "csharp_05_bank",
+      "source_lang": "csharp",
+      "target_lang": "java",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/routes/csharp/bank.cs",
+      "license": "MIT",
+      "loc": 52,
+      "sha256": "87d07cad764eaf00eeefee9b1a195fbbcef6aec3a956ae77f89872cea9c6acbd"
+    },
+    {
+      "id": "csharp_06_calc",
+      "source_lang": "csharp",
+      "target_lang": "java",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/routes/csharp/calc.cs",
+      "license": "MIT",
+      "loc": 62,
+      "sha256": "1bb2c4ac8aaefd54938d02c19e3ba30b516893ec4d24e5845ab9f06acafc74cf"
+    },
+    {
+      "id": "csharp_07_numbers",
+      "source_lang": "csharp",
+      "target_lang": "java",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/routes/csharp/numbers.cs",
+      "license": "MIT",
+      "loc": 41,
+      "sha256": "114e6c7a4a64a9b7dea435f689d148535cfc84a764b88d170a3b9dee34b5b175"
+    },
+    {
+      "id": "csharp_08_shapes",
+      "source_lang": "csharp",
+      "target_lang": "java",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/routes/csharp/shapes.cs",
+      "license": "MIT",
+      "loc": 37,
+      "sha256": "c41e05ee0c305aec1e16c8ee1a8c2c1d925f66f9c47a88490cec2c0d8c5433eb"
+    },
+    {
+      "id": "csharp_09_words",
+      "source_lang": "csharp",
+      "target_lang": "java",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/routes/csharp/words.cs",
+      "license": "MIT",
+      "loc": 30,
+      "sha256": "a68f030c78be6bedf0c1e89c7a9229c3c03a53b8d8374a98acb3cf7b1df884e4"
+    },
+    {
+      "id": "csharp_10_Bank",
+      "source_lang": "csharp",
+      "target_lang": "java",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/unseen/Bank.cs",
+      "license": "MIT",
+      "loc": 44,
+      "sha256": "a93c8215bee71c3149c89e3bf8e6156820f3d60ae7c3326a1ae41a30af3bbf04"
+    },
+    {
+      "id": "csharp_11_Shapes",
+      "source_lang": "csharp",
+      "target_lang": "java",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/unseen/Shapes.cs",
+      "license": "MIT",
+      "loc": 32,
+      "sha256": "fac9932eaf21946e603c1661e9494b534e5dfea9fdf8c444a32ec8ee0fbd8546"
+    },
+    {
+      "id": "csharp_12_Temps",
+      "source_lang": "csharp",
+      "target_lang": "java",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/unseen/Temps.cs",
+      "license": "MIT",
+      "loc": 30,
+      "sha256": "476a8062d69905ec739775a7d2faaa9f39c7df8109ba509d6de7836de3f94aa1"
+    },
+    {
+      "id": "rust_01_bloom_filter",
+      "source_lang": "rust",
+      "target_lang": "c",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/rust/bloom_filter.rs",
+      "license": "MIT",
+      "loc": 82,
+      "sha256": "13b5ae0e02bdc334af8168456cf7336742bad531cd5bbb1007c52c00a1f48869"
+    },
+    {
+      "id": "rust_02_huffman",
+      "source_lang": "rust",
+      "target_lang": "c",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/rust/huffman.rs",
+      "license": "MIT",
+      "loc": 67,
+      "sha256": "7b69c5e56ba7b4b2d3e87d1c4d3d8223ed5da905d34ec57e2d53100f24ba8d1d"
+    },
+    {
+      "id": "rust_03_json_tokenizer",
+      "source_lang": "rust",
+      "target_lang": "c",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/rust/json_tokenizer.rs",
+      "license": "MIT",
+      "loc": 95,
+      "sha256": "039212bac30637c2e38fa714f3207033b3bda36805bccbf4e9b3506669a5674e"
+    },
+    {
+      "id": "rust_04_siphash",
+      "source_lang": "rust",
+      "target_lang": "c",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/rust/siphash.rs",
+      "license": "MIT",
+      "loc": 73,
+      "sha256": "62d655e1ab3b15c36e7f29f6aceadd610b4727c5a1ada5fc499d6a7cb2eade21"
+    },
+    {
+      "id": "rust_05_bank",
+      "source_lang": "rust",
+      "target_lang": "c",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/routes/rust/bank.rs",
+      "license": "MIT",
+      "loc": 60,
+      "sha256": "3f04dffce7b9e72bf7f8f374b5d1e820655c6b993791884cbf7c4d7393306bcd"
+    },
+    {
+      "id": "rust_06_calc",
+      "source_lang": "rust",
+      "target_lang": "c",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/routes/rust/calc.rs",
+      "license": "MIT",
+      "loc": 55,
+      "sha256": "9a7cd4ee1fd1cd946074746c90c466cd71bf6558d5fde408ba5ad5b8e983107a"
+    },
+    {
+      "id": "rust_07_numbers",
+      "source_lang": "rust",
+      "target_lang": "c",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/routes/rust/numbers.rs",
+      "license": "MIT",
+      "loc": 40,
+      "sha256": "c3302f987b2b4fa9234e952a2e480ce10c10754ef0e3781adabab4fabe769aab"
+    },
+    {
+      "id": "rust_08_shapes",
+      "source_lang": "rust",
+      "target_lang": "c",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/routes/rust/shapes.rs",
+      "license": "MIT",
+      "loc": 35,
+      "sha256": "3de6f16f259f9d4ffef854fe83458ad05f9ac698db456b6d3803f6015fdd0262"
+    },
+    {
+      "id": "rust_09_words",
+      "source_lang": "rust",
+      "target_lang": "c",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/routes/rust/words.rs",
+      "license": "MIT",
+      "loc": 20,
+      "sha256": "f42dcd1db08c9e11bb184352e2d3baa0319810f4d1ff07de3b5c6e9944aba8b7"
+    },
+    {
+      "id": "rust_10_01_arith_checked",
+      "source_lang": "rust",
+      "target_lang": "c",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/rust_java_new/01_arith_checked.rs",
+      "license": "MIT",
+      "loc": 38,
+      "sha256": "6ffbfb1b24c640ca5b2a972b5611b9dadb8e5342638ea9e642fe91cde9938e07"
+    },
+    {
+      "id": "rust_11_02_unsigned_bits",
+      "source_lang": "rust",
+      "target_lang": "c",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/rust_java_new/02_unsigned_bits.rs",
+      "license": "MIT",
+      "loc": 37,
+      "sha256": "b1d8d13bc84fe85bbf404bf3f30f275618ab3f3fb32fcca58928cd7120d2e595"
+    },
+    {
+      "id": "rust_12_03_casts_saturating",
+      "source_lang": "rust",
+      "target_lang": "c",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/rust_java_new/03_casts_saturating.rs",
+      "license": "MIT",
+      "loc": 42,
+      "sha256": "e39e50f1d628d6c8197c8af68279f1db03a1644479c3542add502c2da6274117"
+    },
+    {
+      "id": "javascript_01_index",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "source_kind": "upstream-repo",
+      "path": "build/upstream/vercel__ms/ms-2.1.3/index.js",
+      "license": "MIT",
+      "loc": 162,
+      "sha256": "e5f0b6a946a9b2b356a28557728410717df54ea2f599edb619f9839df6b7b0e9"
+    },
+    {
+      "id": "javascript_02_index",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "source_kind": "upstream-repo",
+      "path": "build/upstream/visionmedia__bytes.js/bytes.js-3.1.2/index.js",
+      "license": "MIT",
+      "loc": 170,
+      "sha256": "893fcbbbe962dc00e40dc2e4b20e76e92d874dd257345003c6575d940e91a37f"
+    },
+    {
+      "id": "javascript_03_.commitlintrc",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "source_kind": "upstream-repo",
+      "path": "build/upstream/npm__node-semver/node-semver-7.6.3/.commitlintrc.js",
+      "license": "ISC",
+      "loc": 11,
+      "sha256": "90adbd300f03e5d8cd297d97d7fbc303d9f2ccdfe0db34b573e908f2c2ad9350"
+    },
+    {
+      "id": "javascript_04_.eslintrc",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "source_kind": "upstream-repo",
+      "path": "build/upstream/npm__node-semver/node-semver-7.6.3/.eslintrc.js",
+      "license": "ISC",
+      "loc": 20,
+      "sha256": "f657c383617ff6cbc0c07602543b6480cc0d85869d5d5028e93cfaf9d9ff3bc6"
+    },
+    {
+      "id": "javascript_05_.eslintrc.local",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "source_kind": "upstream-repo",
+      "path": "build/upstream/npm__node-semver/node-semver-7.6.3/.eslintrc.local.js",
+      "license": "ISC",
+      "loc": 18,
+      "sha256": "89f62c235e1aca9b756629004298b6b2d72b912831d3c16ff99d6e7ba9b7af42"
+    },
+    {
+      "id": "javascript_06_lru_ttl",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/javascript/lru_ttl.mjs",
+      "license": "MIT",
+      "loc": 48,
+      "sha256": "c8d4876e14d5c0d311b846c7f9ec71cde466dba37a609a5d83932153e57d06be"
+    },
+    {
+      "id": "javascript_07_markdown_table",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/javascript/markdown_table.mjs",
+      "license": "MIT",
+      "loc": 56,
+      "sha256": "aba71ca0a56c0e3be32011e76d10d1d9673509ef74c2a82af571517988dda8be"
+    },
+    {
+      "id": "javascript_08_template_engine",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/javascript/template_engine.mjs",
+      "license": "MIT",
+      "loc": 44,
+      "sha256": "38f303e0cafcb4bf25d44d3e91b20d53eac629e16eaf81d5cd1f311a23a15795"
+    },
+    {
+      "id": "javascript_09_url_query_parser",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/javascript/url_query_parser.mjs",
+      "license": "MIT",
+      "loc": 36,
+      "sha256": "83959ddd843c27a4273aabc3b6c49ddfb57fcbe98a4e8422c10817ba38c2826c"
+    },
+    {
+      "id": "javascript_10_grid",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/unseen/grid.js",
+      "license": "MIT",
+      "loc": 25,
+      "sha256": "7f50f00de8f2076ed72edb0e44451091910555600fe4a69319113397bdc10dc8"
+    },
+    {
+      "id": "javascript_11_text",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/unseen/text.js",
+      "license": "MIT",
+      "loc": 32,
+      "sha256": "58cf3f4147eea1a6f581bc0a4006663b03a008a24c4418f19696f8b7e77e26f6"
+    },
+    {
+      "id": "javascript_12_bank",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/routes/javascript/bank.mjs",
+      "license": "MIT",
+      "loc": 38,
+      "sha256": "11eaa28f031c608ec2da7a65e1bc7c7d72c7b6a3c0b2dcc3a689c0df4a77a451"
+    },
+    {
+      "id": "typescript_01_cron_parser",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/typescript/cron_parser.ts",
+      "license": "MIT",
+      "loc": 68,
+      "sha256": "88404bc6376f7d97b34a3c674dc1ca7becfcf86de5ea1a3638191885143a236d"
+    },
+    {
+      "id": "typescript_02_event_scheduler",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/typescript/event_scheduler.ts",
+      "license": "MIT",
+      "loc": 75,
+      "sha256": "f0b5ce3fe79123a4ccc99a36b663aa558c353d575e7a6abd078e92425577e02a"
+    },
+    {
+      "id": "typescript_03_roman_numerals",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/typescript/roman_numerals.ts",
+      "license": "MIT",
+      "loc": 43,
+      "sha256": "4ba939f5d89174fa024f735d779c2bc1a259585949b56e071306bdc07690870f"
+    },
+    {
+      "id": "typescript_04_union_find",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/regression_holdout_v1/typescript/union_find.ts",
+      "license": "MIT",
+      "loc": 74,
+      "sha256": "28141ae0dcbd13bf3dd09a6af115f8e7cfdabd526e4be1fd7827cf50457833f3"
+    },
+    {
+      "id": "typescript_05_bank",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/routes/typescript/bank.ts",
+      "license": "MIT",
+      "loc": 42,
+      "sha256": "45616508e73c22ea5ceb8cd6692f015205f93bcad2d671f9a4b0db3c34910e94"
+    },
+    {
+      "id": "typescript_06_calc",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/routes/typescript/calc.ts",
+      "license": "MIT",
+      "loc": 48,
+      "sha256": "2d4f861d6b895160c2cb783f747f4854cb8ae23973c2e6f9a5538b31cea04a6f"
+    },
+    {
+      "id": "typescript_07_numbers",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/routes/typescript/numbers.ts",
+      "license": "MIT",
+      "loc": 22,
+      "sha256": "96bbb4f3ec41614b2b45f218e462d038c1938a02d296d2897d856b3296e030b2"
+    },
+    {
+      "id": "typescript_08_shapes",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/routes/typescript/shapes.ts",
+      "license": "MIT",
+      "loc": 21,
+      "sha256": "205ee88d19ef0fd470ce9db10f2657e41fe4e870ed140d02b483165872ea8b0e"
+    },
+    {
+      "id": "typescript_09_words",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/routes/typescript/words.ts",
+      "license": "MIT",
+      "loc": 17,
+      "sha256": "2f33964166b34df5c6359f3e8bd77510fe6e88125bdec4e8c9a9d7a5910c476b"
+    },
+    {
+      "id": "typescript_10_events",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/unseen/events.ts",
+      "license": "MIT",
+      "loc": 34,
+      "sha256": "127916121025f05f81d8df8938a0e8825a77422948e4e57e654aec778f0316ed"
+    },
+    {
+      "id": "typescript_11_stack",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "source_kind": "benchmark-module",
+      "path": "benchmarks/unseen/stack.ts",
+      "license": "MIT",
+      "loc": 23,
+      "sha256": "800c5e4043df846c9956228475ea647d40121fce89f747eb0ad78f538c91fc27"
+    },
+    {
+      "id": "java_12_AnnotationPlaces",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "compiler_pipeline/java_csharp/conformance/AnnotationPlaces.java",
+      "license": "MIT",
+      "loc": 28,
+      "sha256": "b8fa48ce9ba37835ed38188fd2b484daebcf0fdb30d3fc47e0f99500c90f06e7"
+    },
+    {
+      "id": "java_13_Annotations",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "source_kind": "benchmark-module",
+      "path": "compiler_pipeline/java_csharp/conformance/Annotations.java",
+      "license": "MIT",
+      "loc": 251,
+      "sha256": "71a9658056d4f106b20b790d69f78f93e89f55042ddb71a786190de72f58b2a1"
+    },
+    {
+      "id": "typescript_12_py_rt",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "source_kind": "benchmark-module",
+      "path": "compiler_pipeline/py_direct/runtime/py_rt.ts",
+      "license": "MIT",
+      "loc": 1254,
+      "sha256": "3ec4402c8e58b580ff85a195108f125d9e0c2e812c46e48f2286a6324ebacb8a"
+    }
+  ]
+}

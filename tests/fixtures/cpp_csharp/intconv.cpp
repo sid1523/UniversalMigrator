@@ -1,0 +1,2 @@
+#include <bits/stdc++.h>
+int f(long x){return 1;} int f(int x){return 2;} int f(unsigned x){return 3;} int main(){ short s=1; std::cout<<f(s)<<f(1L)<<f(1u)<<f(sizeof(int)>2?1:0); long long a=2147483647; a=a+1; std::cout<<a; unsigned char c=300&0xff; int x=c<<4; std::cout<<x; std::size_t n=3; for(std::size_t i=n;i-->0;) std::cout<<i; int d=n-5; std::cout<<d; std::cout<<(n-5>0); long q=n*-1; std::cout<<q; }

@@ -1,0 +1,47 @@
+{
+  "schema": "umig-handoff-library-mapping-v1",
+  "source_language": "typescript",
+  "target_language": "python",
+  "tested_runtimes": {
+    "node": "v22.16.0",
+    "typescript": "installed compiler API",
+    "python": "CPython 3.13.14"
+  },
+  "note": "Exactness refers to the compiler-backed umig ts-python runtime (compiler_pipeline/ts_python/runtime/js_rt.py).",
+  "summary": {
+    "total": 26,
+    "exact": 26,
+    "differs": 0,
+    "none": 0,
+    "tested": 26,
+    "untested": 0
+  },
+  "rows": [
+    {"id": "ts2py.date.utc", "category": "date", "source": {"call": "Date.UTC(y, m, d, h, min, s, ms)", "types": "-> number", "imports": []}, "target": {"code": "JSDate.UTC(y, m, d, h, min, s, ms)", "imports": ["js_rt"]}, "relation": "exact", "differences": {"month_index": "0-based month handled in JSDate"}, "verification": "tested"},
+    {"id": "ts2py.date.toISOString", "category": "date", "source": {"call": "d.toISOString()", "types": "-> string", "imports": []}, "target": {"code": "d.toISOString()", "imports": ["js_rt"]}, "relation": "exact", "differences": {"format": "Fixed YYYY-MM-DDTHH:mm:ss.sssZ"}, "verification": "tested"},
+    {"id": "ts2py.url.parse", "category": "url", "source": {"call": "new URL(url, base?)", "types": "-> URL", "imports": []}, "target": {"code": "JSURL(url, base)", "imports": ["js_rt"]}, "relation": "exact", "differences": {"protocol": "Includes trailing colon"}, "verification": "tested"},
+    {"id": "ts2py.url.searchParams", "category": "url", "source": {"call": "new URLSearchParams(init)", "types": "-> URLSearchParams", "imports": []}, "target": {"code": "JSURLSearchParams(init)", "imports": ["js_rt"]}, "relation": "exact", "differences": {"encoding": "quote_via=quote_plus"}, "verification": "tested"},
+    {"id": "ts2py.codec.textEncoder", "category": "codec", "source": {"call": "new TextEncoder().encode(s)", "types": "-> Uint8Array", "imports": []}, "target": {"code": "JSTextEncoder().encode(s)", "imports": ["js_rt"]}, "relation": "exact", "differences": {"encoding": "UTF-8"}, "verification": "tested"},
+    {"id": "ts2py.codec.textDecoder", "category": "codec", "source": {"call": "new TextDecoder(label).decode(b)", "types": "-> string", "imports": []}, "target": {"code": "JSTextDecoder(label).decode(b)", "imports": ["js_rt"]}, "relation": "exact", "differences": {"errors": "replacement decoding"}, "verification": "tested"},
+    {"id": "ts2py.buffer.from", "category": "buffer", "source": {"call": "Buffer.from(data, enc)", "types": "-> Buffer", "imports": ["node:buffer"]}, "target": {"code": "JSBuffer.from_(data, enc)", "imports": ["js_rt"]}, "relation": "exact", "differences": {"encodings": "utf8, hex, base64, base64url, latin1, ascii"}, "verification": "tested"},
+    {"id": "ts2py.buffer.alloc", "category": "buffer", "source": {"call": "Buffer.alloc(size, fill)", "types": "-> Buffer", "imports": ["node:buffer"]}, "target": {"code": "JSBuffer.alloc(size, fill)", "imports": ["js_rt"]}, "relation": "exact", "differences": {"fill": "masked to 0xFF"}, "verification": "tested"},
+    {"id": "ts2py.buffer.concat", "category": "buffer", "source": {"call": "Buffer.concat(list)", "types": "-> Buffer", "imports": ["node:buffer"]}, "target": {"code": "JSBuffer.concat(list)", "imports": ["js_rt"]}, "relation": "exact", "differences": {}, "verification": "tested"},
+    {"id": "ts2py.buffer.byteLength", "category": "buffer", "source": {"call": "Buffer.byteLength(s, enc)", "types": "-> number", "imports": ["node:buffer"]}, "target": {"code": "JSBuffer.byteLength(s, enc)", "imports": ["js_rt"]}, "relation": "exact", "differences": {}, "verification": "tested"},
+    {"id": "ts2py.buffer.readUInt32BE", "category": "buffer", "source": {"call": "buf.readUInt32BE(off)", "types": "-> number", "imports": []}, "target": {"code": "buf.readUInt32BE(off)", "imports": ["js_rt"]}, "relation": "exact", "differences": {}, "verification": "tested"},
+    {"id": "ts2py.buffer.readUInt32LE", "category": "buffer", "source": {"call": "buf.readUInt32LE(off)", "types": "-> number", "imports": []}, "target": {"code": "buf.readUInt32LE(off)", "imports": ["js_rt"]}, "relation": "exact", "differences": {}, "verification": "tested"},
+    {"id": "ts2py.crypto.createHash", "category": "crypto", "source": {"call": "crypto.createHash(alg)", "types": "-> Hash", "imports": ["node:crypto"]}, "target": {"code": "JSNodeCrypto.createHash(alg)", "imports": ["js_rt"]}, "relation": "exact", "differences": {"algorithms": "md5, sha1, sha256, sha512"}, "verification": "tested"},
+    {"id": "ts2py.crypto.createHmac", "category": "crypto", "source": {"call": "crypto.createHmac(alg, key)", "types": "-> Hmac", "imports": ["node:crypto"]}, "target": {"code": "JSNodeCrypto.createHmac(alg, key)", "imports": ["js_rt"]}, "relation": "exact", "differences": {"algorithms": "md5, sha1, sha256, sha512"}, "verification": "tested"},
+    {"id": "ts2py.path.posix.join", "category": "path", "source": {"call": "path.posix.join(...parts)", "types": "-> string", "imports": ["node:path"]}, "target": {"code": "JSNodePath.posix.join(*parts)", "imports": ["js_rt"]}, "relation": "exact", "differences": {"separator": "always POSIX /"}, "verification": "tested"},
+    {"id": "ts2py.path.posix.dirname", "category": "path", "source": {"call": "path.posix.dirname(p)", "types": "-> string", "imports": ["node:path"]}, "target": {"code": "JSNodePath.posix.dirname(p)", "imports": ["js_rt"]}, "relation": "exact", "differences": {}, "verification": "tested"},
+    {"id": "ts2py.path.posix.basename", "category": "path", "source": {"call": "path.posix.basename(p, ext?)", "types": "-> string", "imports": ["node:path"]}, "target": {"code": "JSNodePath.posix.basename(p, ext)", "imports": ["js_rt"]}, "relation": "exact", "differences": {}, "verification": "tested"},
+    {"id": "ts2py.path.posix.extname", "category": "path", "source": {"call": "path.posix.extname(p)", "types": "-> string", "imports": ["node:path"]}, "target": {"code": "JSNodePath.posix.extname(p)", "imports": ["js_rt"]}, "relation": "exact", "differences": {}, "verification": "tested"},
+    {"id": "ts2py.array.at", "category": "array", "source": {"call": "arr.at(i)", "types": "-> T | undefined", "imports": []}, "target": {"code": "arr.at(i)", "imports": ["js_rt"]}, "relation": "exact", "differences": {"oob": "returns UNDEFINED"}, "verification": "tested"},
+    {"id": "ts2py.array.findLast", "category": "array", "source": {"call": "arr.findLast(fn)", "types": "-> T | undefined", "imports": []}, "target": {"code": "arr.findLast(fn)", "imports": ["js_rt"]}, "relation": "exact", "differences": {}, "verification": "tested"},
+    {"id": "ts2py.array.findLastIndex", "category": "array", "source": {"call": "arr.findLastIndex(fn)", "types": "-> number", "imports": []}, "target": {"code": "arr.findLastIndex(fn)", "imports": ["js_rt"]}, "relation": "exact", "differences": {}, "verification": "tested"},
+    {"id": "ts2py.array.toSorted", "category": "array", "source": {"call": "arr.toSorted(cmp?)", "types": "-> T[]", "imports": []}, "target": {"code": "arr.toSorted(cmp)", "imports": ["js_rt"]}, "relation": "exact", "differences": {"mutation": "non-mutating copy"}, "verification": "tested"},
+    {"id": "ts2py.array.toReversed", "category": "array", "source": {"call": "arr.toReversed()", "types": "-> T[]", "imports": []}, "target": {"code": "arr.toReversed()", "imports": ["js_rt"]}, "relation": "exact", "differences": {"mutation": "non-mutating copy"}, "verification": "tested"},
+    {"id": "ts2py.array.reduceRight", "category": "array", "source": {"call": "arr.reduceRight(fn, init?)", "types": "-> U", "imports": []}, "target": {"code": "arr.reduceRight(fn, init)", "imports": ["js_rt"]}, "relation": "exact", "differences": {}, "verification": "tested"},
+    {"id": "ts2py.string.fromCharCode", "category": "text", "source": {"call": "String.fromCharCode(...codes)", "types": "-> string", "imports": []}, "target": {"code": "js_str_from_char_code(*codes)", "imports": ["js_rt"]}, "relation": "exact", "differences": {"width": "masked to 0xFFFF"}, "verification": "tested"},
+    {"id": "ts2py.number.toRadix", "category": "math", "source": {"call": "n.toString(radix)", "types": "-> string", "imports": []}, "target": {"code": "js_num_to_radix(n, radix)", "imports": ["js_rt"]}, "relation": "exact", "differences": {}, "verification": "tested"}
+  ]
+}

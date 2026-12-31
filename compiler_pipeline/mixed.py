@@ -4,18 +4,18 @@ Only closed scalar selections are translated. The remainder is retained, not
 counted as translated; the original translation unit is never modified.
 """
 import argparse
-from ctypes import sizeof, c_long, c_void_p
 import hashlib
 import os
 import re
-import sys
-from pathlib import Path
 import subprocess
+import sys
 import tempfile
+from pathlib import Path
 
-import flow_engine as flow
-from migration_io import json_bytes, write_new_directory
-import semantic_core as core
+import compiler_pipeline.native.flow_engine as flow
+import compiler_pipeline.native.semantic_core as core
+from compiler_pipeline.scalar_ir import host_abi
+from universal_migrator.io import json_bytes, write_new_directory
 
 PRIMITIVES = frozenset(('signed char', 'unsigned char', 'short', 'short int',
     'unsigned short', 'unsigned short int', 'int', 'unsigned int', 'long',
@@ -25,10 +25,6 @@ IDENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\Z')
 PROJECTED_PARAMETER = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?\Z')
 
 
-def _host_abi():
-    return 'ILP32' if sizeof(c_void_p) == 4 else 'LP64' if sizeof(c_long) == 8 else 'LLP64'
-
-
 def _bridge_type(typ):
     base = {8: 'char', 16: 'short', 32: 'int', 64: 'long long'}[typ.width]
     return ('signed ' if typ.width == 8 else '') + base if typ.signed else 'unsigned ' + base
@@ -36,7 +32,7 @@ def _bridge_type(typ):
 
 def generate(path, names, *, trusted=False, signed_wrap=False, include_dirs=(), defines=(),
              allow_constant_macros=False, target='cpp'):
-    profile = core.SemanticProfile('c', _host_abi(), signed_wrap=signed_wrap)
+    profile = core.SemanticProfile('c', host_abi(), signed_wrap=signed_wrap)
     unit = flow.prepare_clang_unit(path, profile, trusted=trusted, include_dirs=include_dirs, defines=defines)
     return _generate(unit, names, target=target, allow_constant_macros=allow_constant_macros)
 
@@ -77,7 +73,7 @@ def _generate(unit, names, *, target, allow_constant_macros, layout_cache=None):
         names = ', '.join(n for n,_ in params)
         abi_checks = []
         for spelling, record in interface['records']:
-            from record_layout import compare
+            from compiler_pipeline.native.record_layout import compare
             if not _scalar_spelling(spelling) and spelling != 'struct '+record.name:
                 raise ValueError('unsupported record parameter spelling: '+spelling)
             if record not in layouts:
@@ -217,7 +213,7 @@ def automatic(path, *, trusted=False, signed_wrap=False, include_dirs=(), define
     from compiler_pipeline.clang_audit import callee, children, walk
     from repository_engine.schedule import dependency_components
 
-    profile = core.SemanticProfile('c', _host_abi(), signed_wrap=signed_wrap)
+    profile = core.SemanticProfile('c', host_abi(), signed_wrap=signed_wrap)
     unit = flow.prepare_clang_unit(path, profile, trusted=trusted, include_dirs=include_dirs, defines=defines)
     opts = dict(target=target, allow_constant_macros=allow_constant_macros,layout_cache={})
     definitions = {}

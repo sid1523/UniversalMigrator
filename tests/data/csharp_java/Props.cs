@@ -1,0 +1,1 @@
+using System; class T { public int A { get; private set; } = 3; public string B { get; init; } = "d"; int c; public int C { get => c; set { c = value * 2; } } public static int S { get; set; } public void Up() { A++; C += 1; S -= 2; } } class Props { static void Main() { var t = new T { B = "x", C = 4 }; t.Up(); Console.WriteLine(t.A + t.B + t.C + T.S); } }

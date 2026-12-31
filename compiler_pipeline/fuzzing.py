@@ -1,14 +1,14 @@
 """Differential numeric workloads and a native libFuzzer entry point generator."""
 import argparse
-from pathlib import Path
 import re
 import subprocess
 import sys
+from pathlib import Path
 
-from migration_io import json_bytes, write_new_file
-from project_migration import profile
+from compiler_pipeline.native.project_migration import profile
+from compiler_pipeline.native.semantic_core import differential_verify
 from repository_engine.inventory import read_manifest, read_regular
-from semantic_core import differential_verify
+from universal_migrator.io import json_bytes, write_new_file
 
 
 def hypothesis_runner(bounds, max_examples=64):
@@ -83,8 +83,38 @@ def main(argv=None):
     harness=commands.add_parser('libfuzzer-harness')
     harness.add_argument('manifest',type=Path)
     harness.add_argument('output',type=Path)
+    oracle_cmd=commands.add_parser('oracle')
+    oracle_cmd.add_argument('--src',required=True)
+    oracle_cmd.add_argument('--dst',required=True)
+    oracle_cmd.add_argument('--count',type=int,default=100)
+    oracle_cmd.add_argument('--exec-count',type=int,default=0)
+    oracle_cmd.add_argument('--mode',dest='oracle_mode',choices=('lir','exec','hybrid'),default='lir')
+    oracle_cmd.add_argument('--seed',type=int,default=1)
+    oracle_cmd.add_argument('--complexity',type=int,default=2)
+    oracle_cmd.add_argument('--output',type=Path,default=None)
+    oracle_cmd.add_argument('--append-stability',type=Path,default=None)
+    oracle_cmd.add_argument('--fail-on-mismatch',action='store_true')
     options=parser.parse_args(argv)
     try:
+        if options.mode=='oracle':
+            from compiler_pipeline.oracle import (
+                append_stability_cases,
+                run_direction_oracle,
+            )
+            report=run_direction_oracle(
+                options.src,options.dst,count=options.count,exec_count=options.exec_count,
+                mode=options.oracle_mode,
+                base_seed=options.seed,complexity=options.complexity,
+            )
+            if options.append_stability is not None and report['mismatches']:
+                report['appended_stability_cases']=append_stability_cases(options.append_stability,report['mismatches'])
+            if options.output is not None:
+                write_new_file(options.output,json_bytes(report))
+            else:
+                print(json_bytes(report).decode('utf-8'))
+            if options.fail_on_mismatch and report['accepted'] and report['matched']<report['accepted']:
+                return 1
+            return 0
         spec=read_manifest(options.manifest,1024*1024)
         if options.mode=='libfuzzer-harness':
             write_new_file(options.output,libfuzzer_harness(**spec).encode())

@@ -2,16 +2,31 @@
 Int64 and binary64 only; avoids implicitly widening source types.
 """
 import re
-from frontend import Unsupported
-from universal_migrator.emit.portable import RichEmit
-from universal_migrator.frontends import brace_expressions, brace_preamble, brace_statements
-from universal_migrator.frontends.brace_grammar import OPS as OPS, T
-from universal_migrator.frontends.brace_lexer import (
-    c_include_guard as c_include_guard, java_text as java_text, lex,
-)
-from universal_migrator.frontends.python import RichParser, always_returns, has_declaration
-from universal_migrator.ir.portable import TypedIR
 
+from universal_migrator.emit.portable import RichEmit
+from universal_migrator.frontends import (
+    brace_expressions,
+    brace_preamble,
+    brace_statements,
+)
+from universal_migrator.frontends.brace_grammar import OPS as OPS
+from universal_migrator.frontends.brace_grammar import T
+from universal_migrator.frontends.brace_lexer import (
+    c_include_guard as c_include_guard,
+)
+from universal_migrator.frontends.brace_lexer import (
+    java_text as java_text,
+)
+from universal_migrator.frontends.brace_lexer import (
+    lex,
+)
+from universal_migrator.frontends.python import (
+    RichParser,
+    always_returns,
+    has_declaration,
+)
+from universal_migrator.ir.portable import TypedIR
+from universal_migrator.errors import Unsupported
 
 _IDENT_FULL_RE = re.compile(r'[A-Za-z_][A-Za-z_0-9]*')
 _BASE_RESERVED = frozenset({
@@ -204,7 +219,7 @@ class BraceParser(RichParser):
 
 def translate_brace(source,lang,target,*,optimize_ir=True):
     if lang in ('c','cpp'):
-        from workspace import UnitParser
+        from universal_migrator.legacy.workspace import UnitParser
         parsed=UnitParser(source,lang).program()
         if not parsed.has_main:raise Unsupported('missing main')
         if parsed.protos:
@@ -213,6 +228,6 @@ def translate_brace(source,lang,target,*,optimize_ir=True):
         parsed=BraceParser(source,lang).program()
     ir=TypedIR({'entry':parsed},'entry')
     if optimize_ir:
-        from optimizer import optimize_typed
+        from universal_migrator.legacy.optimizer import optimize_typed
         optimize_typed(ir)
     return RichEmit(target).render(ir)

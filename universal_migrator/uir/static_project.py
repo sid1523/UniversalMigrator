@@ -1,11 +1,12 @@
 """Bind direct calls in same-package static utility classes and local Rust modules."""
 from __future__ import annotations
 
-from dataclasses import fields, is_dataclass
 from pathlib import Path
 from typing import Callable
 
 from universal_migrator.uir import nodes as ir
+from universal_migrator.uir.binding import recover_call
+from universal_migrator.uir.closure import local_names, rewrite_children
 from universal_migrator.uir.frontends import parse_to_uir
 from universal_migrator.uir.frontends.brace_tokens import tokenize
 
@@ -43,6 +44,7 @@ def link_static(entry: Path, lang: str, read: Callable[[Path], str]) -> ir.UIRMo
     loaded: dict[Path, dict[str, str]] = {}
     package = None
     allocated: set[str] = set()
+    functions = {}
 
     def load(path: Path, owner: str | None = None, depth: int = 0) -> dict[str, str]:
         nonlocal package
@@ -72,10 +74,11 @@ def link_static(entry: Path, lang: str, read: Callable[[Path], str]) -> ir.UIRMo
             names[item.name] = candidate
             item.name = candidate
             item.is_public = path == entry
+        functions.update((f.name, f) for f in mod.functions)
         loaded[path] = names
         local_symbols = set()
 
-        def resolve(module: str, member: str) -> str:
+        def resolve(module: str, member: str, args=None) -> str:
             if module == class_name or (lang == "rust" and module == "self"):
                 available = names
             else:
@@ -92,45 +95,32 @@ def link_static(entry: Path, lang: str, read: Callable[[Path], str]) -> ir.UIRMo
                 if len(matches) != 1:
                     raise ValueError(f"{path}: missing or ambiguous module {module}")
                 available = load(matches[0], module, depth + 1)
+            if args is not None and member not in available:
+                hidden = local_symbols if available is names else ()
+                member = recover_call(member, args, available, functions, hidden, linked.resolutions,
+                                      f"{path.name} ({module})")
             if member not in available:
                 raise ValueError(f"{path}: missing symbol {module}.{member}")
             return available[member]
 
         def rewrite(node):
-            if isinstance(node, list):
-                return [rewrite(n) for n in node]
-            if isinstance(node, tuple):
-                return tuple(rewrite(n) for n in node)
             if isinstance(node, ir.StaticCall):
-                return ir.Call(resolve(node.owner, node.method), rewrite(node.args))
+                return ir.Call(resolve(node.owner, node.method, node.args), rewrite(node.args))
             if isinstance(node, (ir.MethodCall, ir.FieldAccess)) and isinstance(node.receiver, ir.Var):
                 owner = node.receiver.name
                 if owner not in local_symbols and owner not in names:
                     if isinstance(node, ir.MethodCall):
-                        return ir.Call(resolve(owner, node.method), rewrite(node.args))
+                        return ir.Call(resolve(owner, node.method, node.args), rewrite(node.args))
                     return ir.Var(resolve(owner, node.field_name))
             if isinstance(node, ir.Call):
-                if node.callee not in names:
-                    raise ValueError(f"{path}: unresolved call {node.callee}")
-                node.callee = names[node.callee]
+                node.callee = resolve(class_name, node.callee, node.args)
             elif isinstance(node, ir.Var) and node.name not in local_symbols:
                 node.name = names.get(node.name, node.name)
-            if is_dataclass(node) and not isinstance(node, ir.UIRType):
-                for field in fields(node):
-                    value = getattr(node, field.name)
-                    if isinstance(value, (list, tuple, ir.UIRExpr, ir.UIRStmt)):
-                        setattr(node, field.name, rewrite(value))
-            return node
+            return rewrite_children(node, rewrite)
 
         def bind(body, params):
-            from universal_migrator.uir.typecheck import _iter_stmts
-            local_symbols.clear()
-            local_symbols.update(p.name for p in params)
-            for stmt in _iter_stmts(body):
-                if isinstance(stmt, ir.Decl):
-                    local_symbols.add(stmt.name)
-                elif isinstance(stmt, (ir.ForRange, ir.ForEach)):
-                    local_symbols.add(stmt.var)
+            nonlocal local_symbols
+            local_symbols = local_names(body, params)
             return rewrite(body)
 
         for constant in mod.constants:

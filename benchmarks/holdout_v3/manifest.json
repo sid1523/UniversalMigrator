@@ -1,0 +1,418 @@
+{
+  "schema": "holdout-v3-manifest-v1",
+  "count": 50,
+  "items": [
+    {
+      "id": "py_01_collatz",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "file": "py_01_collatz.py",
+      "license": "MIT",
+      "sha256": "e6d765de08c3eb3593527026e68bbdb80e7414e002b15f5be9370b2033c6894a"
+    },
+    {
+      "id": "py_02_kadane",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "file": "py_02_kadane.py",
+      "license": "MIT",
+      "sha256": "413339179e2d164b6895d3b5629dbccf4a6948024feaf65311180bc0b13fbac8"
+    },
+    {
+      "id": "py_03_sieve",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "file": "py_03_sieve.py",
+      "license": "MIT",
+      "sha256": "5fd27e0a89c524e799d01c8f59b7198e44a3badc96106de1b49e904a1621b43b"
+    },
+    {
+      "id": "py_04_modpow",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "file": "py_04_modpow.py",
+      "license": "MIT",
+      "sha256": "e296686ec35f443766916aec7d176ee7ea9a666ef8cc9b4956f47e030c2ab62f"
+    },
+    {
+      "id": "py_05_rle",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "file": "py_05_rle.py",
+      "license": "MIT",
+      "sha256": "d2e7196161b520ecce7d95246be1dc23044542689ebdb7d1ec14d707281e8c1f"
+    },
+    {
+      "id": "py_06_gcd_lcm",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "file": "py_06_gcd_lcm.py",
+      "license": "MIT",
+      "sha256": "e63ebddce36b16f8be4bafa2addbfffe390fff6c49baef4e191b34b2435f450c"
+    },
+    {
+      "id": "py_07_edit_dist",
+      "source_lang": "python",
+      "target_lang": "rust",
+      "file": "py_07_edit_dist.py",
+      "license": "MIT",
+      "sha256": "00d5a97b1a2ba2360edd4314758c3a7ea23c6b2c8fed45b433ac3004814fc3ee"
+    },
+    {
+      "id": "c_01_popcount",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "file": "c_01_popcount.c",
+      "license": "MIT",
+      "sha256": "19988e8ff04536fec645bea8392185549e3be79a2417a4b0f2c8b34ff0381396"
+    },
+    {
+      "id": "c_02_digital_root",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "file": "c_02_digital_root.c",
+      "license": "MIT",
+      "sha256": "87e679f357d644785d673758f5c0016e0e983dd00423a8438846f1354bd4de88"
+    },
+    {
+      "id": "c_03_bsearch",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "file": "c_03_bsearch.c",
+      "license": "MIT",
+      "sha256": "cb351f2b7ffe54b5f1de31de2510f6340fc6956e80898efc5cc3b38d07cad99b"
+    },
+    {
+      "id": "c_04_fib_iter",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "file": "c_04_fib_iter.c",
+      "license": "MIT",
+      "sha256": "990c2e9440e2164a42f09f79d3ada57f6275c998817fbbd03f6bcab2a3c2a3f4"
+    },
+    {
+      "id": "c_05_is_palin",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "file": "c_05_is_palin.c",
+      "license": "MIT",
+      "sha256": "c8b88742a484b7fbd40aaa5521eef68b67abef627823b611959198baed116509"
+    },
+    {
+      "id": "c_06_fnv1a",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "file": "c_06_fnv1a.c",
+      "license": "MIT",
+      "sha256": "af0acf4787304740b919da4f681db16dbfdc4c41623ec1e068e5c68821c94bdf"
+    },
+    {
+      "id": "c_07_tri_num",
+      "source_lang": "c",
+      "target_lang": "rust",
+      "file": "c_07_tri_num.c",
+      "license": "MIT",
+      "sha256": "11992794a9c22d2a121b7f0f25a32ddacb57b2ee0ac0e8a5f233d20a1b9331c0"
+    },
+    {
+      "id": "cpp_01_gcd",
+      "source_lang": "cpp",
+      "target_lang": "csharp",
+      "file": "cpp_01_gcd.cpp",
+      "license": "MIT",
+      "sha256": "ec90d09e9b4d1c75f8533119a242be6bdde183d6736f387fca3f104b598d6a9b"
+    },
+    {
+      "id": "cpp_02_power",
+      "source_lang": "cpp",
+      "target_lang": "csharp",
+      "file": "cpp_02_power.cpp",
+      "license": "MIT",
+      "sha256": "779bcfef0d261f4fba58a731a176c144b85c9015069d613e761cf26577931873"
+    },
+    {
+      "id": "cpp_03_sum_sq",
+      "source_lang": "cpp",
+      "target_lang": "csharp",
+      "file": "cpp_03_sum_sq.cpp",
+      "license": "MIT",
+      "sha256": "abc23bafe60929d431476a5211bf1c0c41a5d9fa091f79f2ce0e8e497a43c9a2"
+    },
+    {
+      "id": "cpp_04_factorial",
+      "source_lang": "cpp",
+      "target_lang": "csharp",
+      "file": "cpp_04_factorial.cpp",
+      "license": "MIT",
+      "sha256": "87753a7b8d257782ecb188669c376d88ec1d4f8680a4d31a30c9d7906268b041"
+    },
+    {
+      "id": "cpp_05_is_prime",
+      "source_lang": "cpp",
+      "target_lang": "csharp",
+      "file": "cpp_05_is_prime.cpp",
+      "license": "MIT",
+      "sha256": "ff06b81e5ba92be9abe13056863d6980de2ebb2de6e7f45c446086a15c4c1578"
+    },
+    {
+      "id": "cpp_06_collatz",
+      "source_lang": "cpp",
+      "target_lang": "csharp",
+      "file": "cpp_06_collatz.cpp",
+      "license": "MIT",
+      "sha256": "974318258e8837c2bb9d7571ab122fff424af35daec4cce3989a5ec77da02e06"
+    },
+    {
+      "id": "Java01Gcd",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "file": "Java01Gcd.java",
+      "license": "MIT",
+      "sha256": "345330eb4af64035a0fad17801ce72d3a0a31d2caae372655799a3a001427c18",
+      "main": "Java01Gcd"
+    },
+    {
+      "id": "Java02Fib",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "file": "Java02Fib.java",
+      "license": "MIT",
+      "sha256": "3d2d87037d24c88d7dae63723a6a9fa611f5d59d9b0a62ad5bf22c33ab4ef961",
+      "main": "Java02Fib"
+    },
+    {
+      "id": "Java03DigitSum",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "file": "Java03DigitSum.java",
+      "license": "MIT",
+      "sha256": "ac5365397ed6a93c63da733c133542523e95d9be3dd162d5bda224f2562d3100",
+      "main": "Java03DigitSum"
+    },
+    {
+      "id": "Java04Primes",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "file": "Java04Primes.java",
+      "license": "MIT",
+      "sha256": "cc857aa852924dc26ab2c56633965e30808c51c8b62d2111a92f0fcc929d0045",
+      "main": "Java04Primes"
+    },
+    {
+      "id": "Java05Reverse",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "file": "Java05Reverse.java",
+      "license": "MIT",
+      "sha256": "9a6b1aa52925a557a9d58c2bec2412e57099cc2598f7bfa015c3975a7968134d",
+      "main": "Java05Reverse"
+    },
+    {
+      "id": "Java06ModPow",
+      "source_lang": "java",
+      "target_lang": "csharp",
+      "file": "Java06ModPow.java",
+      "license": "MIT",
+      "sha256": "b0ea70648c7453cfcab6218081bde2ac46264db97c30bd3904cc9c21a9d449c3",
+      "main": "Java06ModPow"
+    },
+    {
+      "id": "Cs01Sum",
+      "source_lang": "csharp",
+      "target_lang": "java",
+      "file": "Cs01Sum.cs",
+      "license": "MIT",
+      "sha256": "a383859d089c58a8bcdea84dbc42b56d740bb76ecb821331e6e9044fd583cea2",
+      "main": "Cs01Sum"
+    },
+    {
+      "id": "Cs02Gcd",
+      "source_lang": "csharp",
+      "target_lang": "java",
+      "file": "Cs02Gcd.cs",
+      "license": "MIT",
+      "sha256": "4ddfe0aeb1d402d0eb089c641455d682972a2540f57852c0f8e4bc152653e71c",
+      "main": "Cs02Gcd"
+    },
+    {
+      "id": "Cs03Fib",
+      "source_lang": "csharp",
+      "target_lang": "java",
+      "file": "Cs03Fib.cs",
+      "license": "MIT",
+      "sha256": "b1c8ac589a096b7e0775609a2e01c0b8632ec0f065b6302fba66ea6c1bdf5dad",
+      "main": "Cs03Fib"
+    },
+    {
+      "id": "Cs04Collatz",
+      "source_lang": "csharp",
+      "target_lang": "java",
+      "file": "Cs04Collatz.cs",
+      "license": "MIT",
+      "sha256": "c2423c9ce02f8a6183194a92b4673aabc275103c90aa4720ae1578af25ad47ed",
+      "main": "Cs04Collatz"
+    },
+    {
+      "id": "Cs05Fact",
+      "source_lang": "csharp",
+      "target_lang": "java",
+      "file": "Cs05Fact.cs",
+      "license": "MIT",
+      "sha256": "2d9119964733adaa06a5244f2b41c16fd0d38a9f097d155b0bb2ebdeddbc9843",
+      "main": "Cs05Fact"
+    },
+    {
+      "id": "Cs06Squares",
+      "source_lang": "csharp",
+      "target_lang": "java",
+      "file": "Cs06Squares.cs",
+      "license": "MIT",
+      "sha256": "75cbdb8fbe85b38350b92e73ebcc2a0304d82c3a0374a80959306fa1d00e4cb2",
+      "main": "Cs06Squares"
+    },
+    {
+      "id": "rs_01_gcd",
+      "source_lang": "rust",
+      "target_lang": "c",
+      "file": "rs_01_gcd.rs",
+      "license": "MIT",
+      "sha256": "aaa3d3a56159296a9eea9167ea9d7a2d35ca73bdf897facf4aff19092374bb3f"
+    },
+    {
+      "id": "rs_02_fib",
+      "source_lang": "rust",
+      "target_lang": "c",
+      "file": "rs_02_fib.rs",
+      "license": "MIT",
+      "sha256": "6795d5bd100a5e44350b29ccefd856caa21f5a0bbabaffcb652038aa53f464cb"
+    },
+    {
+      "id": "rs_03_collatz",
+      "source_lang": "rust",
+      "target_lang": "c",
+      "file": "rs_03_collatz.rs",
+      "license": "MIT",
+      "sha256": "05af724227a145681502606b4c96a22d9e4c137c63f35a94f4603e54b9f04822"
+    },
+    {
+      "id": "rs_04_fact",
+      "source_lang": "rust",
+      "target_lang": "c",
+      "file": "rs_04_fact.rs",
+      "license": "MIT",
+      "sha256": "3b7c1414948bd2bb4987ba84ae728cc6024a77a1dd3beb79b565c6ee478d6150"
+    },
+    {
+      "id": "rs_05_sumsq",
+      "source_lang": "rust",
+      "target_lang": "c",
+      "file": "rs_05_sumsq.rs",
+      "license": "MIT",
+      "sha256": "70787f59e1c740efba80b60d77ecf8470548710bbaaabb4af0b9bd444b2169ae"
+    },
+    {
+      "id": "rs_06_is_prime",
+      "source_lang": "rust",
+      "target_lang": "c",
+      "file": "rs_06_is_prime.rs",
+      "license": "MIT",
+      "sha256": "8ccd5381af8b3bc47fdd41893972b5dc66e1d5cdaedfeaadc34d8f8b30a2cb73"
+    },
+    {
+      "id": "js_01_gcd",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "file": "js_01_gcd.js",
+      "license": "MIT",
+      "sha256": "1a5534df868f4f722170fb58d5b8ee344d0e31ae9511aab3303d019362592193"
+    },
+    {
+      "id": "js_02_fib",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "file": "js_02_fib.js",
+      "license": "MIT",
+      "sha256": "7d8139695ce7b443b68252367468dc90d510a95ad91ccc2b041949d2cd653c94"
+    },
+    {
+      "id": "js_03_collatz",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "file": "js_03_collatz.js",
+      "license": "MIT",
+      "sha256": "f995a827ac593a0d7ede24940cdd7401d9eabade9c7938add8966604332cbcfc"
+    },
+    {
+      "id": "js_04_sum_even",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "file": "js_04_sum_even.js",
+      "license": "MIT",
+      "sha256": "07c3e151bb9e019a82cc7b0d96dc182d2a97ddac45dbfc80131c1a4c66a42359"
+    },
+    {
+      "id": "js_05_digit_sum",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "file": "js_05_digit_sum.js",
+      "license": "MIT",
+      "sha256": "85bbebf38f9a63fdec61bccc7eca497799dafc277c66afd2be65bd9aca9bbe14"
+    },
+    {
+      "id": "js_06_is_prime",
+      "source_lang": "javascript",
+      "target_lang": "python",
+      "file": "js_06_is_prime.js",
+      "license": "MIT",
+      "sha256": "a73a2e41bf771fdd5e95aaaa977931c3899aae1407013f103851d45d46206a47"
+    },
+    {
+      "id": "ts_01_gcd",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "file": "ts_01_gcd.ts",
+      "license": "MIT",
+      "sha256": "79274e1e4d314f2361fce6a1fe5da95945eccd9ffb3a35d59196e3c7ef67dcc5"
+    },
+    {
+      "id": "ts_02_fib",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "file": "ts_02_fib.ts",
+      "license": "MIT",
+      "sha256": "948e163724efb9def28b206b312a00801fa62c6b7076ea7cdba6e8634390b2f3"
+    },
+    {
+      "id": "ts_03_sum_sq",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "file": "ts_03_sum_sq.ts",
+      "license": "MIT",
+      "sha256": "4fa1360e7436c6609f13c860344cbb5fe709815863b56915364c39fa3d376f07"
+    },
+    {
+      "id": "ts_04_fact",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "file": "ts_04_fact.ts",
+      "license": "MIT",
+      "sha256": "60f009691adf1629b8dca65ebe00477fbe5f52caca14bc57ce596ad4b1f8b901"
+    },
+    {
+      "id": "ts_05_tri",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "file": "ts_05_tri.ts",
+      "license": "MIT",
+      "sha256": "b21c5de41a5f2e2d387081f9440c48a408755afc55c3035f5026b1508912e55f"
+    },
+    {
+      "id": "ts_06_is_prime",
+      "source_lang": "typescript",
+      "target_lang": "python",
+      "file": "ts_06_is_prime.ts",
+      "license": "MIT",
+      "sha256": "61672a58c8d5a7802f4cd89b590e089efd8eea572ea9bbccec134ed56fb9f040"
+    }
+  ]
+}

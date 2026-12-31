@@ -1,0 +1,1753 @@
+{
+  "library": "python-semver/python-semver",
+  "version": "3.2.0",
+  "commit": "5e3598e1663ddb153633fa8aa9f6ecd50b2ddc3a",
+  "archive_sha256": "d9513b9a98b1ea6f227ee66f8cbfae8c5fd86523ddaff488f9cd6c54b77e73bf",
+  "directions": [
+    "python->cpp",
+    "python->rust"
+  ],
+  "python": "3.13.14",
+  "case_count": 255,
+  "cases": [
+    {
+      "op": "is_valid",
+      "input": "0.0.0",
+      "expected": true
+    },
+    {
+      "op": "parse",
+      "input": "0.0.0",
+      "expected": [
+        0,
+        0,
+        0,
+        null,
+        null
+      ]
+    },
+    {
+      "op": "parse_str",
+      "input": "0.0.0",
+      "expected": "0.0.0"
+    },
+    {
+      "op": "parse_dict",
+      "input": "0.0.0",
+      "expected": {
+        "major": 0,
+        "minor": 0,
+        "patch": 0,
+        "prerelease": null,
+        "build": null
+      }
+    },
+    {
+      "op": "is_valid",
+      "input": "1.2.3",
+      "expected": true
+    },
+    {
+      "op": "parse",
+      "input": "1.2.3",
+      "expected": [
+        1,
+        2,
+        3,
+        null,
+        null
+      ]
+    },
+    {
+      "op": "parse_str",
+      "input": "1.2.3",
+      "expected": "1.2.3"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.2.3",
+      "expected": {
+        "major": 1,
+        "minor": 2,
+        "patch": 3,
+        "prerelease": null,
+        "build": null
+      }
+    },
+    {
+      "op": "is_valid",
+      "input": "10.20.30",
+      "expected": true
+    },
+    {
+      "op": "parse",
+      "input": "10.20.30",
+      "expected": [
+        10,
+        20,
+        30,
+        null,
+        null
+      ]
+    },
+    {
+      "op": "parse_str",
+      "input": "10.20.30",
+      "expected": "10.20.30"
+    },
+    {
+      "op": "parse_dict",
+      "input": "10.20.30",
+      "expected": {
+        "major": 10,
+        "minor": 20,
+        "patch": 30,
+        "prerelease": null,
+        "build": null
+      }
+    },
+    {
+      "op": "is_valid",
+      "input": "1.2.3-alpha",
+      "expected": true
+    },
+    {
+      "op": "parse",
+      "input": "1.2.3-alpha",
+      "expected": [
+        1,
+        2,
+        3,
+        "alpha",
+        null
+      ]
+    },
+    {
+      "op": "parse_str",
+      "input": "1.2.3-alpha",
+      "expected": "1.2.3-alpha"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.2.3-alpha",
+      "expected": {
+        "major": 1,
+        "minor": 2,
+        "patch": 3,
+        "prerelease": "alpha",
+        "build": null
+      }
+    },
+    {
+      "op": "is_valid",
+      "input": "1.2.3-alpha.1",
+      "expected": true
+    },
+    {
+      "op": "parse",
+      "input": "1.2.3-alpha.1",
+      "expected": [
+        1,
+        2,
+        3,
+        "alpha.1",
+        null
+      ]
+    },
+    {
+      "op": "parse_str",
+      "input": "1.2.3-alpha.1",
+      "expected": "1.2.3-alpha.1"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.2.3-alpha.1",
+      "expected": {
+        "major": 1,
+        "minor": 2,
+        "patch": 3,
+        "prerelease": "alpha.1",
+        "build": null
+      }
+    },
+    {
+      "op": "is_valid",
+      "input": "1.2.3-0.3.7",
+      "expected": true
+    },
+    {
+      "op": "parse",
+      "input": "1.2.3-0.3.7",
+      "expected": [
+        1,
+        2,
+        3,
+        "0.3.7",
+        null
+      ]
+    },
+    {
+      "op": "parse_str",
+      "input": "1.2.3-0.3.7",
+      "expected": "1.2.3-0.3.7"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.2.3-0.3.7",
+      "expected": {
+        "major": 1,
+        "minor": 2,
+        "patch": 3,
+        "prerelease": "0.3.7",
+        "build": null
+      }
+    },
+    {
+      "op": "is_valid",
+      "input": "1.2.3-x.7.z.92",
+      "expected": true
+    },
+    {
+      "op": "parse",
+      "input": "1.2.3-x.7.z.92",
+      "expected": [
+        1,
+        2,
+        3,
+        "x.7.z.92",
+        null
+      ]
+    },
+    {
+      "op": "parse_str",
+      "input": "1.2.3-x.7.z.92",
+      "expected": "1.2.3-x.7.z.92"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.2.3-x.7.z.92",
+      "expected": {
+        "major": 1,
+        "minor": 2,
+        "patch": 3,
+        "prerelease": "x.7.z.92",
+        "build": null
+      }
+    },
+    {
+      "op": "is_valid",
+      "input": "1.2.3-x-y-z.--",
+      "expected": true
+    },
+    {
+      "op": "parse",
+      "input": "1.2.3-x-y-z.--",
+      "expected": [
+        1,
+        2,
+        3,
+        "x-y-z.--",
+        null
+      ]
+    },
+    {
+      "op": "parse_str",
+      "input": "1.2.3-x-y-z.--",
+      "expected": "1.2.3-x-y-z.--"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.2.3-x-y-z.--",
+      "expected": {
+        "major": 1,
+        "minor": 2,
+        "patch": 3,
+        "prerelease": "x-y-z.--",
+        "build": null
+      }
+    },
+    {
+      "op": "is_valid",
+      "input": "1.2.3+20130313144700",
+      "expected": true
+    },
+    {
+      "op": "parse",
+      "input": "1.2.3+20130313144700",
+      "expected": [
+        1,
+        2,
+        3,
+        null,
+        "20130313144700"
+      ]
+    },
+    {
+      "op": "parse_str",
+      "input": "1.2.3+20130313144700",
+      "expected": "1.2.3+20130313144700"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.2.3+20130313144700",
+      "expected": {
+        "major": 1,
+        "minor": 2,
+        "patch": 3,
+        "prerelease": null,
+        "build": "20130313144700"
+      }
+    },
+    {
+      "op": "is_valid",
+      "input": "1.2.3-beta+exp.sha.5114f85",
+      "expected": true
+    },
+    {
+      "op": "parse",
+      "input": "1.2.3-beta+exp.sha.5114f85",
+      "expected": [
+        1,
+        2,
+        3,
+        "beta",
+        "exp.sha.5114f85"
+      ]
+    },
+    {
+      "op": "parse_str",
+      "input": "1.2.3-beta+exp.sha.5114f85",
+      "expected": "1.2.3-beta+exp.sha.5114f85"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.2.3-beta+exp.sha.5114f85",
+      "expected": {
+        "major": 1,
+        "minor": 2,
+        "patch": 3,
+        "prerelease": "beta",
+        "build": "exp.sha.5114f85"
+      }
+    },
+    {
+      "op": "is_valid",
+      "input": "1.2.3+21AF26D3----117B344092BD",
+      "expected": true
+    },
+    {
+      "op": "parse",
+      "input": "1.2.3+21AF26D3----117B344092BD",
+      "expected": [
+        1,
+        2,
+        3,
+        null,
+        "21AF26D3----117B344092BD"
+      ]
+    },
+    {
+      "op": "parse_str",
+      "input": "1.2.3+21AF26D3----117B344092BD",
+      "expected": "1.2.3+21AF26D3----117B344092BD"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.2.3+21AF26D3----117B344092BD",
+      "expected": {
+        "major": 1,
+        "minor": 2,
+        "patch": 3,
+        "prerelease": null,
+        "build": "21AF26D3----117B344092BD"
+      }
+    },
+    {
+      "op": "is_valid",
+      "input": "1.0.0-alpha.0valid",
+      "expected": true
+    },
+    {
+      "op": "parse",
+      "input": "1.0.0-alpha.0valid",
+      "expected": [
+        1,
+        0,
+        0,
+        "alpha.0valid",
+        null
+      ]
+    },
+    {
+      "op": "parse_str",
+      "input": "1.0.0-alpha.0valid",
+      "expected": "1.0.0-alpha.0valid"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.0.0-alpha.0valid",
+      "expected": {
+        "major": 1,
+        "minor": 0,
+        "patch": 0,
+        "prerelease": "alpha.0valid",
+        "build": null
+      }
+    },
+    {
+      "op": "is_valid",
+      "input": "",
+      "expected": false
+    },
+    {
+      "op": "parse",
+      "input": "",
+      "error": "ValueError",
+      "message": " is not valid SemVer string"
+    },
+    {
+      "op": "parse_str",
+      "input": "",
+      "error": "ValueError",
+      "message": " is not valid SemVer string"
+    },
+    {
+      "op": "parse_dict",
+      "input": "",
+      "error": "ValueError",
+      "message": " is not valid SemVer string"
+    },
+    {
+      "op": "is_valid",
+      "input": "1",
+      "expected": false
+    },
+    {
+      "op": "parse",
+      "input": "1",
+      "error": "ValueError",
+      "message": "1 is not valid SemVer string"
+    },
+    {
+      "op": "parse_str",
+      "input": "1",
+      "error": "ValueError",
+      "message": "1 is not valid SemVer string"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1",
+      "error": "ValueError",
+      "message": "1 is not valid SemVer string"
+    },
+    {
+      "op": "is_valid",
+      "input": "1.2",
+      "expected": false
+    },
+    {
+      "op": "parse",
+      "input": "1.2",
+      "error": "ValueError",
+      "message": "1.2 is not valid SemVer string"
+    },
+    {
+      "op": "parse_str",
+      "input": "1.2",
+      "error": "ValueError",
+      "message": "1.2 is not valid SemVer string"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.2",
+      "error": "ValueError",
+      "message": "1.2 is not valid SemVer string"
+    },
+    {
+      "op": "is_valid",
+      "input": "1.2.3.4",
+      "expected": false
+    },
+    {
+      "op": "parse",
+      "input": "1.2.3.4",
+      "error": "ValueError",
+      "message": "1.2.3.4 is not valid SemVer string"
+    },
+    {
+      "op": "parse_str",
+      "input": "1.2.3.4",
+      "error": "ValueError",
+      "message": "1.2.3.4 is not valid SemVer string"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.2.3.4",
+      "error": "ValueError",
+      "message": "1.2.3.4 is not valid SemVer string"
+    },
+    {
+      "op": "is_valid",
+      "input": "01.2.3",
+      "expected": false
+    },
+    {
+      "op": "parse",
+      "input": "01.2.3",
+      "error": "ValueError",
+      "message": "01.2.3 is not valid SemVer string"
+    },
+    {
+      "op": "parse_str",
+      "input": "01.2.3",
+      "error": "ValueError",
+      "message": "01.2.3 is not valid SemVer string"
+    },
+    {
+      "op": "parse_dict",
+      "input": "01.2.3",
+      "error": "ValueError",
+      "message": "01.2.3 is not valid SemVer string"
+    },
+    {
+      "op": "is_valid",
+      "input": "1.02.3",
+      "expected": false
+    },
+    {
+      "op": "parse",
+      "input": "1.02.3",
+      "error": "ValueError",
+      "message": "1.02.3 is not valid SemVer string"
+    },
+    {
+      "op": "parse_str",
+      "input": "1.02.3",
+      "error": "ValueError",
+      "message": "1.02.3 is not valid SemVer string"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.02.3",
+      "error": "ValueError",
+      "message": "1.02.3 is not valid SemVer string"
+    },
+    {
+      "op": "is_valid",
+      "input": "1.2.03",
+      "expected": false
+    },
+    {
+      "op": "parse",
+      "input": "1.2.03",
+      "error": "ValueError",
+      "message": "1.2.03 is not valid SemVer string"
+    },
+    {
+      "op": "parse_str",
+      "input": "1.2.03",
+      "error": "ValueError",
+      "message": "1.2.03 is not valid SemVer string"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.2.03",
+      "error": "ValueError",
+      "message": "1.2.03 is not valid SemVer string"
+    },
+    {
+      "op": "is_valid",
+      "input": "1.2.3-01",
+      "expected": false
+    },
+    {
+      "op": "parse",
+      "input": "1.2.3-01",
+      "error": "ValueError",
+      "message": "1.2.3-01 is not valid SemVer string"
+    },
+    {
+      "op": "parse_str",
+      "input": "1.2.3-01",
+      "error": "ValueError",
+      "message": "1.2.3-01 is not valid SemVer string"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.2.3-01",
+      "error": "ValueError",
+      "message": "1.2.3-01 is not valid SemVer string"
+    },
+    {
+      "op": "is_valid",
+      "input": "1.2.3-",
+      "expected": false
+    },
+    {
+      "op": "parse",
+      "input": "1.2.3-",
+      "error": "ValueError",
+      "message": "1.2.3- is not valid SemVer string"
+    },
+    {
+      "op": "parse_str",
+      "input": "1.2.3-",
+      "error": "ValueError",
+      "message": "1.2.3- is not valid SemVer string"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.2.3-",
+      "error": "ValueError",
+      "message": "1.2.3- is not valid SemVer string"
+    },
+    {
+      "op": "is_valid",
+      "input": "1.2.3+",
+      "expected": false
+    },
+    {
+      "op": "parse",
+      "input": "1.2.3+",
+      "error": "ValueError",
+      "message": "1.2.3+ is not valid SemVer string"
+    },
+    {
+      "op": "parse_str",
+      "input": "1.2.3+",
+      "error": "ValueError",
+      "message": "1.2.3+ is not valid SemVer string"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.2.3+",
+      "error": "ValueError",
+      "message": "1.2.3+ is not valid SemVer string"
+    },
+    {
+      "op": "is_valid",
+      "input": "1.2.3-alpha..1",
+      "expected": false
+    },
+    {
+      "op": "parse",
+      "input": "1.2.3-alpha..1",
+      "error": "ValueError",
+      "message": "1.2.3-alpha..1 is not valid SemVer string"
+    },
+    {
+      "op": "parse_str",
+      "input": "1.2.3-alpha..1",
+      "error": "ValueError",
+      "message": "1.2.3-alpha..1 is not valid SemVer string"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.2.3-alpha..1",
+      "error": "ValueError",
+      "message": "1.2.3-alpha..1 is not valid SemVer string"
+    },
+    {
+      "op": "is_valid",
+      "input": "1.2.3+build..1",
+      "expected": false
+    },
+    {
+      "op": "parse",
+      "input": "1.2.3+build..1",
+      "error": "ValueError",
+      "message": "1.2.3+build..1 is not valid SemVer string"
+    },
+    {
+      "op": "parse_str",
+      "input": "1.2.3+build..1",
+      "error": "ValueError",
+      "message": "1.2.3+build..1 is not valid SemVer string"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.2.3+build..1",
+      "error": "ValueError",
+      "message": "1.2.3+build..1 is not valid SemVer string"
+    },
+    {
+      "op": "is_valid",
+      "input": "v1.2.3",
+      "expected": false
+    },
+    {
+      "op": "parse",
+      "input": "v1.2.3",
+      "error": "ValueError",
+      "message": "v1.2.3 is not valid SemVer string"
+    },
+    {
+      "op": "parse_str",
+      "input": "v1.2.3",
+      "error": "ValueError",
+      "message": "v1.2.3 is not valid SemVer string"
+    },
+    {
+      "op": "parse_dict",
+      "input": "v1.2.3",
+      "error": "ValueError",
+      "message": "v1.2.3 is not valid SemVer string"
+    },
+    {
+      "op": "is_valid",
+      "input": "1.2.3-alpha_beta",
+      "expected": false
+    },
+    {
+      "op": "parse",
+      "input": "1.2.3-alpha_beta",
+      "error": "ValueError",
+      "message": "1.2.3-alpha_beta is not valid SemVer string"
+    },
+    {
+      "op": "parse_str",
+      "input": "1.2.3-alpha_beta",
+      "error": "ValueError",
+      "message": "1.2.3-alpha_beta is not valid SemVer string"
+    },
+    {
+      "op": "parse_dict",
+      "input": "1.2.3-alpha_beta",
+      "error": "ValueError",
+      "message": "1.2.3-alpha_beta is not valid SemVer string"
+    },
+    {
+      "op": "is_valid",
+      "input": " 1.2.3",
+      "expected": false
+    },
+    {
+      "op": "parse",
+      "input": " 1.2.3",
+      "error": "ValueError",
+      "message": " 1.2.3 is not valid SemVer string"
+    },
+    {
+      "op": "parse_str",
+      "input": " 1.2.3",
+      "error": "ValueError",
+      "message": " 1.2.3 is not valid SemVer string"
+    },
+    {
+      "op": "parse_dict",
+      "input": " 1.2.3",
+      "error": "ValueError",
+      "message": " 1.2.3 is not valid SemVer string"
+    },
+    {
+      "op": "parse_optional",
+      "input": "1",
+      "expected": "1.0.0"
+    },
+    {
+      "op": "parse_optional",
+      "input": "1.2",
+      "expected": "1.2.0"
+    },
+    {
+      "op": "parse_optional",
+      "input": "1.2.3",
+      "expected": "1.2.3"
+    },
+    {
+      "op": "parse_optional",
+      "input": "1-alpha",
+      "expected": "1.0.0-alpha"
+    },
+    {
+      "op": "parse_optional",
+      "input": "1.2+build",
+      "expected": "1.2.0+build"
+    },
+    {
+      "op": "parse_optional",
+      "input": "01",
+      "error": "ValueError",
+      "message": "01 is not valid SemVer string"
+    },
+    {
+      "op": "parse_optional",
+      "input": "",
+      "error": "ValueError",
+      "message": " is not valid SemVer string"
+    },
+    {
+      "op": "compare",
+      "input": [
+        "1.0.0",
+        "2.0.0"
+      ],
+      "expected": -1
+    },
+    {
+      "op": "compare_rev",
+      "input": [
+        "2.0.0",
+        "1.0.0"
+      ],
+      "expected": 1
+    },
+    {
+      "op": "eq",
+      "input": [
+        "1.0.0",
+        "2.0.0"
+      ],
+      "expected": false
+    },
+    {
+      "op": "lt",
+      "input": [
+        "1.0.0",
+        "2.0.0"
+      ],
+      "expected": true
+    },
+    {
+      "op": "compare",
+      "input": [
+        "2.0.0",
+        "2.1.0"
+      ],
+      "expected": -1
+    },
+    {
+      "op": "compare_rev",
+      "input": [
+        "2.1.0",
+        "2.0.0"
+      ],
+      "expected": 1
+    },
+    {
+      "op": "eq",
+      "input": [
+        "2.0.0",
+        "2.1.0"
+      ],
+      "expected": false
+    },
+    {
+      "op": "lt",
+      "input": [
+        "2.0.0",
+        "2.1.0"
+      ],
+      "expected": true
+    },
+    {
+      "op": "compare",
+      "input": [
+        "2.1.0",
+        "2.1.1"
+      ],
+      "expected": -1
+    },
+    {
+      "op": "compare_rev",
+      "input": [
+        "2.1.1",
+        "2.1.0"
+      ],
+      "expected": 1
+    },
+    {
+      "op": "eq",
+      "input": [
+        "2.1.0",
+        "2.1.1"
+      ],
+      "expected": false
+    },
+    {
+      "op": "lt",
+      "input": [
+        "2.1.0",
+        "2.1.1"
+      ],
+      "expected": true
+    },
+    {
+      "op": "compare",
+      "input": [
+        "1.0.0-alpha",
+        "1.0.0"
+      ],
+      "expected": -1
+    },
+    {
+      "op": "compare_rev",
+      "input": [
+        "1.0.0",
+        "1.0.0-alpha"
+      ],
+      "expected": 1
+    },
+    {
+      "op": "eq",
+      "input": [
+        "1.0.0-alpha",
+        "1.0.0"
+      ],
+      "expected": false
+    },
+    {
+      "op": "lt",
+      "input": [
+        "1.0.0-alpha",
+        "1.0.0"
+      ],
+      "expected": true
+    },
+    {
+      "op": "compare",
+      "input": [
+        "1.0.0-alpha",
+        "1.0.0-alpha.1"
+      ],
+      "expected": -1
+    },
+    {
+      "op": "compare_rev",
+      "input": [
+        "1.0.0-alpha.1",
+        "1.0.0-alpha"
+      ],
+      "expected": 1
+    },
+    {
+      "op": "eq",
+      "input": [
+        "1.0.0-alpha",
+        "1.0.0-alpha.1"
+      ],
+      "expected": false
+    },
+    {
+      "op": "lt",
+      "input": [
+        "1.0.0-alpha",
+        "1.0.0-alpha.1"
+      ],
+      "expected": true
+    },
+    {
+      "op": "compare",
+      "input": [
+        "1.0.0-alpha.1",
+        "1.0.0-alpha.beta"
+      ],
+      "expected": -1
+    },
+    {
+      "op": "compare_rev",
+      "input": [
+        "1.0.0-alpha.beta",
+        "1.0.0-alpha.1"
+      ],
+      "expected": 1
+    },
+    {
+      "op": "eq",
+      "input": [
+        "1.0.0-alpha.1",
+        "1.0.0-alpha.beta"
+      ],
+      "expected": false
+    },
+    {
+      "op": "lt",
+      "input": [
+        "1.0.0-alpha.1",
+        "1.0.0-alpha.beta"
+      ],
+      "expected": true
+    },
+    {
+      "op": "compare",
+      "input": [
+        "1.0.0-alpha.beta",
+        "1.0.0-beta"
+      ],
+      "expected": -1
+    },
+    {
+      "op": "compare_rev",
+      "input": [
+        "1.0.0-beta",
+        "1.0.0-alpha.beta"
+      ],
+      "expected": 1
+    },
+    {
+      "op": "eq",
+      "input": [
+        "1.0.0-alpha.beta",
+        "1.0.0-beta"
+      ],
+      "expected": false
+    },
+    {
+      "op": "lt",
+      "input": [
+        "1.0.0-alpha.beta",
+        "1.0.0-beta"
+      ],
+      "expected": true
+    },
+    {
+      "op": "compare",
+      "input": [
+        "1.0.0-beta",
+        "1.0.0-beta.2"
+      ],
+      "expected": -1
+    },
+    {
+      "op": "compare_rev",
+      "input": [
+        "1.0.0-beta.2",
+        "1.0.0-beta"
+      ],
+      "expected": 1
+    },
+    {
+      "op": "eq",
+      "input": [
+        "1.0.0-beta",
+        "1.0.0-beta.2"
+      ],
+      "expected": false
+    },
+    {
+      "op": "lt",
+      "input": [
+        "1.0.0-beta",
+        "1.0.0-beta.2"
+      ],
+      "expected": true
+    },
+    {
+      "op": "compare",
+      "input": [
+        "1.0.0-beta.2",
+        "1.0.0-beta.11"
+      ],
+      "expected": -1
+    },
+    {
+      "op": "compare_rev",
+      "input": [
+        "1.0.0-beta.11",
+        "1.0.0-beta.2"
+      ],
+      "expected": 1
+    },
+    {
+      "op": "eq",
+      "input": [
+        "1.0.0-beta.2",
+        "1.0.0-beta.11"
+      ],
+      "expected": false
+    },
+    {
+      "op": "lt",
+      "input": [
+        "1.0.0-beta.2",
+        "1.0.0-beta.11"
+      ],
+      "expected": true
+    },
+    {
+      "op": "compare",
+      "input": [
+        "1.0.0-beta.11",
+        "1.0.0-rc.1"
+      ],
+      "expected": -1
+    },
+    {
+      "op": "compare_rev",
+      "input": [
+        "1.0.0-rc.1",
+        "1.0.0-beta.11"
+      ],
+      "expected": 1
+    },
+    {
+      "op": "eq",
+      "input": [
+        "1.0.0-beta.11",
+        "1.0.0-rc.1"
+      ],
+      "expected": false
+    },
+    {
+      "op": "lt",
+      "input": [
+        "1.0.0-beta.11",
+        "1.0.0-rc.1"
+      ],
+      "expected": true
+    },
+    {
+      "op": "compare",
+      "input": [
+        "1.0.0-rc.1",
+        "1.0.0"
+      ],
+      "expected": -1
+    },
+    {
+      "op": "compare_rev",
+      "input": [
+        "1.0.0",
+        "1.0.0-rc.1"
+      ],
+      "expected": 1
+    },
+    {
+      "op": "eq",
+      "input": [
+        "1.0.0-rc.1",
+        "1.0.0"
+      ],
+      "expected": false
+    },
+    {
+      "op": "lt",
+      "input": [
+        "1.0.0-rc.1",
+        "1.0.0"
+      ],
+      "expected": true
+    },
+    {
+      "op": "compare",
+      "input": [
+        "1.0.0-1",
+        "1.0.0-alpha"
+      ],
+      "expected": -1
+    },
+    {
+      "op": "compare_rev",
+      "input": [
+        "1.0.0-alpha",
+        "1.0.0-1"
+      ],
+      "expected": 1
+    },
+    {
+      "op": "eq",
+      "input": [
+        "1.0.0-1",
+        "1.0.0-alpha"
+      ],
+      "expected": false
+    },
+    {
+      "op": "lt",
+      "input": [
+        "1.0.0-1",
+        "1.0.0-alpha"
+      ],
+      "expected": true
+    },
+    {
+      "op": "compare",
+      "input": [
+        "1.0.0-alpha.1",
+        "1.0.0-alpha.01a"
+      ],
+      "expected": -1
+    },
+    {
+      "op": "compare_rev",
+      "input": [
+        "1.0.0-alpha.01a",
+        "1.0.0-alpha.1"
+      ],
+      "expected": 1
+    },
+    {
+      "op": "eq",
+      "input": [
+        "1.0.0-alpha.1",
+        "1.0.0-alpha.01a"
+      ],
+      "expected": false
+    },
+    {
+      "op": "lt",
+      "input": [
+        "1.0.0-alpha.1",
+        "1.0.0-alpha.01a"
+      ],
+      "expected": true
+    },
+    {
+      "op": "compare",
+      "input": [
+        "1.0.0+20130313144700",
+        "1.0.0+21AF26D3"
+      ],
+      "expected": 0
+    },
+    {
+      "op": "compare_rev",
+      "input": [
+        "1.0.0+21AF26D3",
+        "1.0.0+20130313144700"
+      ],
+      "expected": 0
+    },
+    {
+      "op": "eq",
+      "input": [
+        "1.0.0+20130313144700",
+        "1.0.0+21AF26D3"
+      ],
+      "expected": true
+    },
+    {
+      "op": "lt",
+      "input": [
+        "1.0.0+20130313144700",
+        "1.0.0+21AF26D3"
+      ],
+      "expected": false
+    },
+    {
+      "op": "compare",
+      "input": [
+        "1.0.0-alpha+build.1",
+        "1.0.0-alpha+build.2"
+      ],
+      "expected": 0
+    },
+    {
+      "op": "compare_rev",
+      "input": [
+        "1.0.0-alpha+build.2",
+        "1.0.0-alpha+build.1"
+      ],
+      "expected": 0
+    },
+    {
+      "op": "eq",
+      "input": [
+        "1.0.0-alpha+build.1",
+        "1.0.0-alpha+build.2"
+      ],
+      "expected": true
+    },
+    {
+      "op": "lt",
+      "input": [
+        "1.0.0-alpha+build.1",
+        "1.0.0-alpha+build.2"
+      ],
+      "expected": false
+    },
+    {
+      "op": "compare",
+      "input": [
+        "1.0.0-0",
+        "1.0.0-00a"
+      ],
+      "expected": -1
+    },
+    {
+      "op": "compare_rev",
+      "input": [
+        "1.0.0-00a",
+        "1.0.0-0"
+      ],
+      "expected": 1
+    },
+    {
+      "op": "eq",
+      "input": [
+        "1.0.0-0",
+        "1.0.0-00a"
+      ],
+      "expected": false
+    },
+    {
+      "op": "lt",
+      "input": [
+        "1.0.0-0",
+        "1.0.0-00a"
+      ],
+      "expected": true
+    },
+    {
+      "op": "compare",
+      "input": [
+        "10.0.0",
+        "2.0.0"
+      ],
+      "expected": 1
+    },
+    {
+      "op": "compare_rev",
+      "input": [
+        "2.0.0",
+        "10.0.0"
+      ],
+      "expected": -1
+    },
+    {
+      "op": "eq",
+      "input": [
+        "10.0.0",
+        "2.0.0"
+      ],
+      "expected": false
+    },
+    {
+      "op": "lt",
+      "input": [
+        "10.0.0",
+        "2.0.0"
+      ],
+      "expected": false
+    },
+    {
+      "op": "compare",
+      "input": [
+        "0.0.0",
+        "0.0.0"
+      ],
+      "expected": 0
+    },
+    {
+      "op": "compare_rev",
+      "input": [
+        "0.0.0",
+        "0.0.0"
+      ],
+      "expected": 0
+    },
+    {
+      "op": "eq",
+      "input": [
+        "0.0.0",
+        "0.0.0"
+      ],
+      "expected": true
+    },
+    {
+      "op": "lt",
+      "input": [
+        "0.0.0",
+        "0.0.0"
+      ],
+      "expected": false
+    },
+    {
+      "op": "bump_major",
+      "input": "0.0.0",
+      "expected": "1.0.0"
+    },
+    {
+      "op": "bump_minor",
+      "input": "0.0.0",
+      "expected": "0.1.0"
+    },
+    {
+      "op": "bump_patch",
+      "input": "0.0.0",
+      "expected": "0.0.1"
+    },
+    {
+      "op": "bump_prerelease",
+      "input": "0.0.0",
+      "expected": "0.0.0-rc.1"
+    },
+    {
+      "op": "bump_build",
+      "input": "0.0.0",
+      "expected": "0.0.0+build.1"
+    },
+    {
+      "op": "finalize_version",
+      "input": "0.0.0",
+      "expected": "0.0.0"
+    },
+    {
+      "op": "bump_major",
+      "input": "1.2.3",
+      "expected": "2.0.0"
+    },
+    {
+      "op": "bump_minor",
+      "input": "1.2.3",
+      "expected": "1.3.0"
+    },
+    {
+      "op": "bump_patch",
+      "input": "1.2.3",
+      "expected": "1.2.4"
+    },
+    {
+      "op": "bump_prerelease",
+      "input": "1.2.3",
+      "expected": "1.2.3-rc.1"
+    },
+    {
+      "op": "bump_build",
+      "input": "1.2.3",
+      "expected": "1.2.3+build.1"
+    },
+    {
+      "op": "finalize_version",
+      "input": "1.2.3",
+      "expected": "1.2.3"
+    },
+    {
+      "op": "bump_major",
+      "input": "1.2.3-alpha",
+      "expected": "2.0.0"
+    },
+    {
+      "op": "bump_minor",
+      "input": "1.2.3-alpha",
+      "expected": "1.3.0"
+    },
+    {
+      "op": "bump_patch",
+      "input": "1.2.3-alpha",
+      "expected": "1.2.4"
+    },
+    {
+      "op": "bump_prerelease",
+      "input": "1.2.3-alpha",
+      "expected": "1.2.3-alpha.0"
+    },
+    {
+      "op": "bump_build",
+      "input": "1.2.3-alpha",
+      "expected": "1.2.3-alpha+build.1"
+    },
+    {
+      "op": "finalize_version",
+      "input": "1.2.3-alpha",
+      "expected": "1.2.3"
+    },
+    {
+      "op": "bump_major",
+      "input": "1.2.3-alpha.1",
+      "expected": "2.0.0"
+    },
+    {
+      "op": "bump_minor",
+      "input": "1.2.3-alpha.1",
+      "expected": "1.3.0"
+    },
+    {
+      "op": "bump_patch",
+      "input": "1.2.3-alpha.1",
+      "expected": "1.2.4"
+    },
+    {
+      "op": "bump_prerelease",
+      "input": "1.2.3-alpha.1",
+      "expected": "1.2.3-alpha.2"
+    },
+    {
+      "op": "bump_build",
+      "input": "1.2.3-alpha.1",
+      "expected": "1.2.3-alpha.1+build.1"
+    },
+    {
+      "op": "finalize_version",
+      "input": "1.2.3-alpha.1",
+      "expected": "1.2.3"
+    },
+    {
+      "op": "bump_major",
+      "input": "1.2.3-alpha.9+build.5",
+      "expected": "2.0.0"
+    },
+    {
+      "op": "bump_minor",
+      "input": "1.2.3-alpha.9+build.5",
+      "expected": "1.3.0"
+    },
+    {
+      "op": "bump_patch",
+      "input": "1.2.3-alpha.9+build.5",
+      "expected": "1.2.4"
+    },
+    {
+      "op": "bump_prerelease",
+      "input": "1.2.3-alpha.9+build.5",
+      "expected": "1.2.3-alpha.10"
+    },
+    {
+      "op": "bump_build",
+      "input": "1.2.3-alpha.9+build.5",
+      "expected": "1.2.3-alpha.9+build.6"
+    },
+    {
+      "op": "finalize_version",
+      "input": "1.2.3-alpha.9+build.5",
+      "expected": "1.2.3"
+    },
+    {
+      "op": "bump_major",
+      "input": "1.2.3+build.1",
+      "expected": "2.0.0"
+    },
+    {
+      "op": "bump_minor",
+      "input": "1.2.3+build.1",
+      "expected": "1.3.0"
+    },
+    {
+      "op": "bump_patch",
+      "input": "1.2.3+build.1",
+      "expected": "1.2.4"
+    },
+    {
+      "op": "bump_prerelease",
+      "input": "1.2.3+build.1",
+      "expected": "1.2.3-rc.1"
+    },
+    {
+      "op": "bump_build",
+      "input": "1.2.3+build.1",
+      "expected": "1.2.3+build.2"
+    },
+    {
+      "op": "finalize_version",
+      "input": "1.2.3+build.1",
+      "expected": "1.2.3"
+    },
+    {
+      "op": "bump_major",
+      "input": "1.2.3+build.001",
+      "expected": "2.0.0"
+    },
+    {
+      "op": "bump_minor",
+      "input": "1.2.3+build.001",
+      "expected": "1.3.0"
+    },
+    {
+      "op": "bump_patch",
+      "input": "1.2.3+build.001",
+      "expected": "1.2.4"
+    },
+    {
+      "op": "bump_prerelease",
+      "input": "1.2.3+build.001",
+      "expected": "1.2.3-rc.1"
+    },
+    {
+      "op": "bump_build",
+      "input": "1.2.3+build.001",
+      "expected": "1.2.3+build.002"
+    },
+    {
+      "op": "finalize_version",
+      "input": "1.2.3+build.001",
+      "expected": "1.2.3"
+    },
+    {
+      "op": "bump_prerelease_token",
+      "input": [
+        "1.2.3",
+        "alpha"
+      ],
+      "expected": "1.2.3-alpha.1"
+    },
+    {
+      "op": "bump_build_token",
+      "input": [
+        "1.2.3",
+        "exp"
+      ],
+      "expected": "1.2.3+exp.1"
+    },
+    {
+      "op": "next_version_major",
+      "input": "1.2.3-rc.1",
+      "expected": "2.0.0"
+    },
+    {
+      "op": "next_version_minor",
+      "input": "1.2.3-rc.1",
+      "expected": "1.3.0"
+    },
+    {
+      "op": "next_version_patch",
+      "input": "1.2.3-rc.1",
+      "expected": "1.2.3"
+    },
+    {
+      "op": "next_version_patch_final",
+      "input": "1.2.3",
+      "expected": "1.2.4"
+    },
+    {
+      "op": "next_version_pre",
+      "input": "1.2.3",
+      "expected": "1.2.4-rc.1"
+    },
+    {
+      "op": "next_version_pre_custom",
+      "input": [
+        "1.2.3-rc.1",
+        "alpha"
+      ],
+      "expected": "1.2.4-alpha.1"
+    },
+    {
+      "op": "next_version_invalid",
+      "input": [
+        "1.2.3",
+        "bogus"
+      ],
+      "error": "ValueError",
+      "message": "Invalid part. Expected one of ('major', 'minor', 'patch', 'prerelease'), but got 'bogus'"
+    },
+    {
+      "op": "match",
+      "input": [
+        "1.2.3",
+        ">=1.0.0"
+      ],
+      "expected": true
+    },
+    {
+      "op": "match",
+      "input": [
+        "1.2.3",
+        "<=1.2.3"
+      ],
+      "expected": true
+    },
+    {
+      "op": "match",
+      "input": [
+        "1.2.3",
+        "==1.2.3"
+      ],
+      "expected": true
+    },
+    {
+      "op": "match",
+      "input": [
+        "1.2.3",
+        "!=1.2.4"
+      ],
+      "expected": true
+    },
+    {
+      "op": "match",
+      "input": [
+        "1.2.3",
+        ">1.2.3"
+      ],
+      "expected": false
+    },
+    {
+      "op": "match",
+      "input": [
+        "1.2.3",
+        "<1.2.3"
+      ],
+      "expected": false
+    },
+    {
+      "op": "match",
+      "input": [
+        "1.2.3+b1",
+        "==1.2.3+b2"
+      ],
+      "expected": true
+    },
+    {
+      "op": "match",
+      "input": [
+        "1.2.3-alpha.1",
+        ">=1.2.3-alpha"
+      ],
+      "expected": true
+    },
+    {
+      "op": "match",
+      "input": [
+        "1.2.3-alpha.1",
+        "<1.2.3"
+      ],
+      "expected": true
+    },
+    {
+      "op": "match",
+      "input": [
+        "1.2.3",
+        "1.2.3"
+      ],
+      "expected": true
+    },
+    {
+      "op": "match",
+      "input": [
+        "1.2.3",
+        "~=1.2.3"
+      ],
+      "error": "ValueError",
+      "message": "match_expr parameter should be in format <op><ver>, where <op> is one of ['<', '>', '==', '<=', '>=', '!=']. You provided: '~=1.2.3'"
+    },
+    {
+      "op": "match",
+      "input": [
+        "1.2.3",
+        ">=notaversion"
+      ],
+      "error": "ValueError",
+      "message": "notaversion is not valid SemVer string"
+    },
+    {
+      "op": "replace_minor",
+      "input": "1.2.3-rc.1+b1",
+      "expected": "1.9.3-rc.1+b1"
+    },
+    {
+      "op": "replace_clear_pre",
+      "input": "1.2.3-rc.1+b1",
+      "expected": "1.2.3+b1"
+    },
+    {
+      "op": "replace_neg_major",
+      "input": "1.2.3",
+      "error": "ValueError",
+      "message": "'major' is negative. A version can only be positive."
+    },
+    {
+      "op": "ctor_neg_patch",
+      "input": [
+        1,
+        2,
+        -1
+      ],
+      "error": "ValueError",
+      "message": "'patch' is negative. A version can only be positive."
+    },
+    {
+      "op": "ctor_default",
+      "input": [],
+      "expected": "0.0.0"
+    }
+  ]
+}

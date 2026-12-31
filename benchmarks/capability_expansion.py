@@ -13,13 +13,14 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT))
 from migrator import LANGS
 from test_capability_expansion import ARRAY_SOURCES, COLLECTION_SOURCE, java_main
 
 RUN_TRANSLATE = '''import json,sys
 from migrator import translate, translate_legacy
-from frontend import Unsupported
+from universal_migrator.errors import Unsupported
 record=json.load(sys.stdin)
 try:
     fn=translate if record['strict'] else translate_legacy

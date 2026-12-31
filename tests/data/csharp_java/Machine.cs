@@ -1,0 +1,7 @@
+using System; using System.Collections.Generic;
+interface ILogger { void Log(string m); } class ConsoleLogger : ILogger { int n; public void Log(string m) => Console.WriteLine($"[{++n:D3}] {m}"); }
+class Vend { enum S { Idle, HasCoin, Sold } S state = S.Idle; readonly ILogger log; int stock; readonly Dictionary<S, string> names = new Dictionary<S, string> { [S.Idle] = "idle", [S.HasCoin] = "coin", [S.Sold] = "sold" };
+ public Vend(int stock, ILogger log) { this.stock = stock; this.log = log; }
+ public bool Coin() { switch (state) { case S.Idle when stock > 0: state = S.HasCoin; log.Log("coin ok"); return true; case S.Idle: log.Log("empty"); return false; default: log.Log("busy " + names[state]); return false; } }
+ public void Turn() { if (state != S.HasCoin) { log.Log("no coin in " + state); return; } state = S.Sold; stock--; log.Log($"vend, left {stock}"); state = stock >= 0 ? S.Idle : S.Sold; } }
+class Machine { static void Main() { var v = new Vend(2, new ConsoleLogger()); v.Turn(); v.Coin(); v.Coin(); v.Turn(); v.Coin(); v.Turn(); Console.WriteLine(v.Coin()); uint h = 2166136261; foreach (char c in "hash me") { h ^= c; h *= 16777619; } Console.WriteLine(h); ulong u = ulong.MaxValue; Console.WriteLine(u / 3); long L = 1L << 40; Console.WriteLine(L >> 3); byte b = 250; b += 10; Console.WriteLine(b); Console.WriteLine(-7 / 2 + " " + -7 % 2); Console.WriteLine(0.1 + 0.2); Console.WriteLine(1.0f / 3); Console.WriteLine((int)3.99 + " " + (char)66); } }

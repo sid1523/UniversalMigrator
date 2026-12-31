@@ -1,16 +1,15 @@
 """Source evidence extraction. Python uses CPython's AST; other evidence is lexical
 and deliberately never promoted to compiler-resolved symbols."""
 import ast
-from bisect import bisect_right
-from collections import OrderedDict, defaultdict
 import hashlib
-from pathlib import PurePosixPath as P
 import posixpath
 import re
 import sys
 import tokenize
+from bisect import bisect_right
+from collections import OrderedDict, defaultdict
 from io import BytesIO
-
+from pathlib import PurePosixPath as P
 
 _DYNAMIC_CALL_NAMES = frozenset((
     '__import__', 'import_module', 'exec', 'eval', 'getattr', 'setattr', 'CDLL', 'PyDLL', 'dlopen'
@@ -359,26 +358,53 @@ def _cached_lexer(name):
     return lexer
 
 
-def lexical_facts(lang, data):
+# Comments, literals and directives of Java and C/C++, as Pygments delimits them. Pygments tries
+# many rules at every token; these jump from one masked span to the next. What they do not cover
+# is ``odd``, and then Pygments reads the file.
+_JAVA_MASK_RE = re.compile(r"""
+    //[^\n]*(?=\n) | /\*.*?\*/
+  | \"{3}\n(?:[^\\"]++|\\[\\"]?+|"(?!""))*+\"{3}
+  | "(?:[^\\"]++|\\[\\"]?+)*+"
+  | '\\.' | '[^\\]' | '\\u[0-9a-fA-F]{4}'
+  # After these words Pygments waits for a name, and reads quotes and comments before it differently.
+  | (?P<odd>["']|/[/*]|(?<![\w$.])(?:class|interface|module|record|var|package|import)\b(?!\s+[^\W\d]))
+""", re.VERBOSE | re.DOTALL)
+_C_MASK_RE = re.compile(r"""
+    ^[^\S\n]*\#[^\S\n]*include[^\S\n]*(?:"[^"\n]+"|<[^>\n]+>)[^\n]*(?<!\\)$
+  | ^[^\S\n]*\#(?![^\S\n]*(?:include|if\s+0))(?:[^/\n\\]++|\\\n?+|/\*.*?\*/|/(?![/*]))*+(?://[^\n]*(?=\n)|$)
+  | //(?:[^\n]|(?<=\\)\n)*(?=\n) | /\*.*?\*/
+  | (?<![\w$])(?:[LuU]|u8)?"(?:[^\\"\n]++|\\.)*+"
+  | (?<![\w$])(?:[LuU]|u8)?'(?:\\.|\\[0-7]{1,3}|\\x[a-fA-F0-9]{1,2}|[^\\'\n])'
+  | (?P<odd>["'#]|/[/*]|/\\\n)
+""", re.VERBOSE | re.DOTALL | re.MULTILINE)
+
+
+def _blank(text):
+    return _NON_NL_RE.sub(' ', text) if '\n' in text else ' ' * len(text)
+
+
+def _fast_mask(lang, text):
+    """The masked text and the offset of each directive, or None if Pygments has to decide."""
+    java = lang == 'java'
+    parts, directives, last = [], [], 0
+    for m in (_JAVA_MASK_RE if java else _C_MASK_RE).finditer(text):
+        if m['odd']:
+            return None
+        value = m[0]
+        if not java and value.lstrip()[0] == '#':
+            if re.search(r'\n\s*#', value):   # a directive's own continuation line looks like one
+                return None
+            directives.append(m.start())
+        parts += text[last:m.start()], _blank(value)
+        last = m.end()
+    return ''.join((*parts, text[last:])), directives
+
+
+def _pygments_mask(lexer, text):
+    """The same for any language Pygments knows."""
     from pygments import lex
     from pygments.token import Comment, String
-    text = data.decode('utf-8-sig')
-    if '\r' in text:
-        text = text.replace('\r\n', '\n').replace('\r', '\n')
-    lexer = {'c-header': 'c', 'cpp-header': 'cpp', 'csharp': 'csharp'}.get(lang, lang)
-    facts = {'parser': 'lexical-candidate', 'imports': [], 'symbols': [], 'calls': [], 'flags': [], 'entry': False}
-    parts = []
-    offset = 0
-    directives = []
-    starts = [0]
-    pos = text.find('\n')
-    while pos != -1:
-        starts.append(pos + 1)
-        pos = text.find('\n', pos + 1)
-
-    def line_at(pos):
-        return bisect_right(starts, pos)
-
+    parts, directives, offset = [], [], 0
     tok_cache = _TOK_CLASS_CACHE
     for tok, val in lex(text, _cached_lexer(lexer)):
         cls = tok_cache.get(tok)
@@ -388,15 +414,31 @@ def lexical_facts(lang, data):
             cls = 2 if is_preproc else (1 if is_masked else 0)
             tok_cache[tok] = cls
         if cls == 2:
-            directives.append((offset, val))
-        if cls:
-            parts.append(_NON_NL_RE.sub(' ', val) if '\n' in val else ' ' * len(val))
-        else:
-            parts.append(val)
+            directives.append(offset)
+        parts.append(_blank(val) if cls else val)
         offset += len(val)
-    clean = ''.join(parts)
+    return ''.join(parts), directives
+
+
+def lexical_facts(lang, data):
+    text = data.decode('utf-8-sig')
+    if '\r' in text:
+        text = text.replace('\r\n', '\n').replace('\r', '\n')
+    lexer = {'c-header': 'c', 'cpp-header': 'cpp', 'csharp': 'csharp'}.get(lang, lang)
+    facts = {'parser': 'lexical-candidate', 'imports': [], 'symbols': [], 'calls': [], 'flags': [], 'entry': False}
+    starts = [0]
+    pos = text.find('\n')
+    while pos != -1:
+        starts.append(pos + 1)
+        pos = text.find('\n', pos + 1)
+
+    def line_at(pos):
+        return bisect_right(starts, pos)
+
+    masked = _fast_mask(lang, text) if lexer in ('java', 'c', 'cpp') else None
+    clean, directives = masked or _pygments_mask(lexer, text)
     if lang in ('c', 'cpp', 'c-header', 'cpp-header'):
-        lines = {starts[line_at(off) - 1] for off, _ in directives}
+        lines = {starts[line_at(off) - 1] for off in directives}
         for start in sorted(lines):
             end = text.find('\n', start)
             raw = text[start:] if end < 0 else text[start:end]
@@ -480,7 +522,7 @@ def module_names(path):
 
 def resolve(graph, facts):
     nodes=graph.nodes; files={v['path']:k for k,v in nodes.items() if v['kind']=='file'}
-    from .python_bindings import project_names, imported_modules, attach
+    from .python_bindings import attach, imported_modules, project_names
     identities,py=project_names(graph,facts); managed=defaultdict(set)
     # Cargo targets declare crate roots even when they are not named lib.rs or
     # main.rs. A crate root resolves `mod x;` relative to its own directory.

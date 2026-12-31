@@ -1,11 +1,12 @@
 """Download and inspect pinned source archives without running their contents."""
-from pathlib import Path, PurePosixPath
-from contextlib import nullcontext
 import hashlib
 import re
 import tempfile
 import zipfile
+from contextlib import nullcontext
+from pathlib import Path, PurePosixPath
 from urllib.request import Request, urlopen
+
 from compiler_pipeline.corpus import EXTENSIONS
 
 
@@ -47,6 +48,7 @@ def download(entry, cache, *, max_bytes=100*1024*1024, opener=urlopen):
         if expected and digest!=expected: raise ValueError('archive checksum mismatch')
         with zipfile.ZipFile(tmp) as z:
             if not z.infolist(): raise ValueError('empty archive')
+        tmp.chmod(0o644)  # temporary files are owner-only; the offline container reads as another user
         tmp.replace(dest)
         return dest,digest
     finally:
@@ -56,7 +58,7 @@ def download(entry, cache, *, max_bytes=100*1024*1024, opener=urlopen):
 
 def archive_entries(manifest,cache, *, max_bytes=512000, max_entries=100000, in_memory=False):
     """Yield temporary regular source files from hash-verified archives, never extract arbitrary paths."""
-    from migration_io import is_linked, load_manifest
+    from universal_migrator.io import is_linked, load_manifest
     payload=load_manifest(manifest)
     identities=set()
     for entry in payload['entries']:

@@ -5,10 +5,11 @@ Cache files are not authentication artifacts and are never used by handoff.
 """
 import hashlib
 import json
-from pathlib import Path
 import sqlite3
 import sys
-from importlib.metadata import version, PackageNotFoundError
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+
 from .sources import ParseCache
 
 

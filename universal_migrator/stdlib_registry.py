@@ -1,16 +1,17 @@
-"""Unified 6-language standard library and function mapping registry.
+"""Unified 8-language standard library and function mapping registry.
 
-Single source of truth mapping standard library functions across all 6 target
-languages: python, c, cpp, java, rust, and csharp.
+Single source of truth mapping standard library functions across all 8 frozen
+languages: python, c, cpp, java, rust, csharp, javascript, and typescript.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
+import re
 from string import Formatter
 from typing import Mapping
 
-LANGUAGES: tuple[str, ...] = ('python', 'c', 'cpp', 'java', 'rust', 'csharp')
+LANGUAGES: tuple[str, ...] = ('python', 'c', 'cpp', 'java', 'rust', 'csharp', 'javascript', 'typescript')
 
 _CONTRACTS: dict[str, tuple[str, ...]] = {
     'F': ('operands_f64', 'floating_point_accuracy_and_special_values_contract_preserved', 'errno_and_floating_environment_not_observed'),
@@ -55,17 +56,17 @@ class StdlibOp:
 # (op_id, params, returns, contract | (contract, effect[, form]), (py, c, cpp, java, rust, csharp))
 # Each language entry is (template, symbol_or_tuple[, import_or_tuple]).
 _OP_SPECS: tuple[tuple[object, ...], ...] = (
-    ('bitwise.bit_length', ('x',), 'i64', 'B', (('({x}).bit_length()', 'int.bit_length'), ('((uint64_t)({x}) == 0 ? 0 : 64 - __builtin_clzll((unsigned long long)({x})))', 'bit_length'), ('std::bit_width((uint64_t)({x}))', 'std::bit_width', 'bit'), ('(64 - Long.numberOfLeadingZeros({x}))', 'bit_length'), ('(64 - ({x}).leading_zeros()) as i64', 'bit_length'), ('(64 - BitOperations.LeadingZeroCount((ulong)({x})))', 'bit_length', 'System.Numerics'))),
+    ('bitwise.bit_length', ('x',), 'i64', 'B', (('({x}).bit_length()', 'int.bit_length'), ('((uint64_t)({x}) == 0 ? 0 : 64 - __builtin_clzll((unsigned long long)({x})))', 'bit_length'), ('([](std::uint64_t v) {{ int r = 0; while (v) {{ ++r; v >>= 1; }} return r; }}({x}))', 'std::bit_width', 'cstdint'), ('(64 - Long.numberOfLeadingZeros({x}))', 'bit_length'), ('(64 - ({x}).leading_zeros()) as i64', 'bit_length'), ('(64 - BitOperations.LeadingZeroCount((ulong)({x})))', 'bit_length', 'System.Numerics'))),
     ('bitwise.bswap16', ('x',), 'u16', 'B', (('int.from_bytes((({x}) & 0xFFFF).to_bytes(2, "big"), "little")', 'bswap16'), ('__builtin_bswap16((uint16_t)({x}))', '__builtin_bswap16', 'stdint.h'), ('__builtin_bswap16((uint16_t)({x}))', '__builtin_bswap16', 'cstdint'), ('Short.reverseBytes((short)({x}))', 'Short.reverseBytes'), ('(({x}) as u16).swap_bytes()', 'u16::swap_bytes'), ('BinaryPrimitives.ReverseEndianness((ushort)({x}))', 'BinaryPrimitives.ReverseEndianness', 'System.Buffers.Binary'))),
     ('bitwise.bswap32', ('x',), 'u32', 'B', (('int.from_bytes((({x}) & 0xFFFFFFFF).to_bytes(4, "big"), "little")', 'bswap32'), ('__builtin_bswap32((uint32_t)({x}))', '__builtin_bswap32', 'stdint.h'), ('__builtin_bswap32((uint32_t)({x}))', '__builtin_bswap32', 'cstdint'), ('Integer.reverseBytes((int)({x}))', 'Integer.reverseBytes'), ('(({x}) as u32).swap_bytes()', 'u32::swap_bytes'), ('BinaryPrimitives.ReverseEndianness((uint)({x}))', 'BinaryPrimitives.ReverseEndianness', 'System.Buffers.Binary'))),
     ('bitwise.bswap64', ('x',), 'u64', 'B', (('int.from_bytes((({x}) & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "big"), "little")', 'bswap64'), ('__builtin_bswap64((uint64_t)({x}))', '__builtin_bswap64', 'stdint.h'), ('__builtin_bswap64((uint64_t)({x}))', '__builtin_bswap64', 'cstdint'), ('Long.reverseBytes({x})', 'Long.reverseBytes'), ('(({x}) as u64).swap_bytes()', 'u64::swap_bytes'), ('BinaryPrimitives.ReverseEndianness((ulong)({x}))', 'BinaryPrimitives.ReverseEndianness', 'System.Buffers.Binary'))),
-    ('bitwise.clz', ('x',), 'i64', 'B', (('(64 - (({x}) & 0xFFFFFFFFFFFFFFFF).bit_length())', 'clz64'), ('((uint64_t)({x}) == 0 ? 64 : __builtin_clzll((unsigned long long)({x})))', '__builtin_clzll'), ('std::countl_zero((uint64_t)({x}))', 'std::countl_zero', 'bit'), ('Long.numberOfLeadingZeros({x})', 'Long.numberOfLeadingZeros'), ('({x}).leading_zeros() as i64', 'u64::leading_zeros'), ('BitOperations.LeadingZeroCount((ulong)({x}))', 'BitOperations.LeadingZeroCount', 'System.Numerics'))),
-    ('bitwise.ctz', ('x',), 'i64', 'B', (('(64 if (({x}) & 0xFFFFFFFFFFFFFFFF) == 0 else ((({x}) & -({x})).bit_length() - 1))', 'ctz64'), ('((uint64_t)({x}) == 0 ? 64 : __builtin_ctzll((unsigned long long)({x})))', '__builtin_ctzll'), ('std::countr_zero((uint64_t)({x}))', 'std::countr_zero', 'bit'), ('Long.numberOfTrailingZeros({x})', 'Long.numberOfTrailingZeros'), ('({x}).trailing_zeros() as i64', 'u64::trailing_zeros'), ('BitOperations.TrailingZeroCount((ulong)({x}))', 'BitOperations.TrailingZeroCount', 'System.Numerics'))),
-    ('bitwise.popcount', ('x',), 'i64', 'B', (('(({x}) & 0xFFFFFFFFFFFFFFFF).bit_count()', 'int.bit_count'), ('__builtin_popcountll((unsigned long long)({x}))', '__builtin_popcountll'), ('std::popcount((uint64_t)({x}))', 'std::popcount', 'bit'), ('Long.bitCount({x})', 'Long.bitCount'), ('({x}).count_ones() as i64', 'u64::count_ones'), ('BitOperations.PopCount((ulong)({x}))', 'BitOperations.PopCount', 'System.Numerics'))),
-    ('bitwise.rotl32', ('x', 'n'), 'u32', 'B', (('(((({x}) & 0xFFFFFFFF) << (({n}) & 31)) | ((({x}) & 0xFFFFFFFF) >> ((32 - (({n}) & 31)) & 31))) & 0xFFFFFFFF', 'rotl32'), ('(((uint32_t)({x}) << (({n}) & 31)) | ((uint32_t)({x}) >> ((32 - (({n}) & 31)) & 31)))', 'rotl32', 'stdint.h'), ('std::rotl((uint32_t)({x}), (int)({n}))', 'std::rotl', 'bit'), ('Integer.rotateLeft((int)({x}), (int)({n}))', 'Integer.rotateLeft'), ('(({x}) as u32).rotate_left(({n}) as u32)', 'u32::rotate_left'), ('BitOperations.RotateLeft((uint)({x}), (int)({n}))', 'BitOperations.RotateLeft', 'System.Numerics'))),
-    ('bitwise.rotl64', ('x', 'n'), 'u64', 'B', (('(((({x}) & 0xFFFFFFFFFFFFFFFF) << (({n}) & 63)) | ((({x}) & 0xFFFFFFFFFFFFFFFF) >> ((64 - (({n}) & 63)) & 63))) & 0xFFFFFFFFFFFFFFFF', 'rotl64'), ('(((uint64_t)({x}) << (({n}) & 63)) | ((uint64_t)({x}) >> ((64 - (({n}) & 63)) & 63)))', 'rotl64', 'stdint.h'), ('std::rotl((uint64_t)({x}), (int)({n}))', 'std::rotl', 'bit'), ('Long.rotateLeft({x}, (int)({n}))', 'Long.rotateLeft'), ('(({x}) as u64).rotate_left(({n}) as u32)', 'u64::rotate_left'), ('BitOperations.RotateLeft((ulong)({x}), (int)({n}))', 'BitOperations.RotateLeft', 'System.Numerics'))),
-    ('bitwise.rotr32', ('x', 'n'), 'u32', 'B', (('(((({x}) & 0xFFFFFFFF) >> (({n}) & 31)) | ((({x}) & 0xFFFFFFFF) << ((32 - (({n}) & 31)) & 31))) & 0xFFFFFFFF', 'rotr32'), ('(((uint32_t)({x}) >> (({n}) & 31)) | ((uint32_t)({x}) << ((32 - (({n}) & 31)) & 31)))', 'rotr32', 'stdint.h'), ('std::rotr((uint32_t)({x}), (int)({n}))', 'std::rotr', 'bit'), ('Integer.rotateRight((int)({x}), (int)({n}))', 'Integer.rotateRight'), ('(({x}) as u32).rotate_right(({n}) as u32)', 'u32::rotate_right'), ('BitOperations.RotateRight((uint)({x}), (int)({n}))', 'BitOperations.RotateRight', 'System.Numerics'))),
-    ('bitwise.rotr64', ('x', 'n'), 'u64', 'B', (('(((({x}) & 0xFFFFFFFFFFFFFFFF) >> (({n}) & 63)) | ((({x}) & 0xFFFFFFFFFFFFFFFF) << ((64 - (({n}) & 63)) & 63))) & 0xFFFFFFFFFFFFFFFF', 'rotr64'), ('(((uint64_t)({x}) >> (({n}) & 63)) | ((uint64_t)({x}) << ((64 - (({n}) & 63)) & 63)))', 'rotr64', 'stdint.h'), ('std::rotr((uint64_t)({x}), (int)({n}))', 'std::rotr', 'bit'), ('Long.rotateRight({x}, (int)({n}))', 'Long.rotateRight'), ('(({x}) as u64).rotate_right(({n}) as u32)', 'u64::rotate_right'), ('BitOperations.RotateRight((ulong)({x}), (int)({n}))', 'BitOperations.RotateRight', 'System.Numerics'))),
+    ('bitwise.clz', ('x',), 'i64', 'B', (('(64 - (({x}) & 0xFFFFFFFFFFFFFFFF).bit_length())', 'clz64'), ('((uint64_t)({x}) == 0 ? 64 : __builtin_clzll((unsigned long long)({x})))', '__builtin_clzll'), ('([](std::uint64_t v) {{ int r = 64; while (v) {{ --r; v >>= 1; }} return r; }}({x}))', 'std::countl_zero', 'cstdint'), ('Long.numberOfLeadingZeros({x})', 'Long.numberOfLeadingZeros'), ('({x}).leading_zeros() as i64', 'u64::leading_zeros'), ('BitOperations.LeadingZeroCount((ulong)({x}))', 'BitOperations.LeadingZeroCount', 'System.Numerics'))),
+    ('bitwise.ctz', ('x',), 'i64', 'B', (('(64 if (({x}) & 0xFFFFFFFFFFFFFFFF) == 0 else ((({x}) & -({x})).bit_length() - 1))', 'ctz64'), ('((uint64_t)({x}) == 0 ? 64 : __builtin_ctzll((unsigned long long)({x})))', '__builtin_ctzll'), ('([](std::uint64_t v) {{ int r = 0; if (!v) return 64; while (!(v & 1)) {{ ++r; v >>= 1; }} return r; }}({x}))', 'std::countr_zero', 'cstdint'), ('Long.numberOfTrailingZeros({x})', 'Long.numberOfTrailingZeros'), ('({x}).trailing_zeros() as i64', 'u64::trailing_zeros'), ('BitOperations.TrailingZeroCount((ulong)({x}))', 'BitOperations.TrailingZeroCount', 'System.Numerics'))),
+    ('bitwise.popcount', ('x',), 'i64', 'B', (('(({x}) & 0xFFFFFFFFFFFFFFFF).bit_count()', 'int.bit_count'), ('__builtin_popcountll((unsigned long long)({x}))', '__builtin_popcountll'), ('std::bitset<64>((unsigned long long)({x})).count()', 'std::popcount', 'bitset'), ('Long.bitCount({x})', 'Long.bitCount'), ('({x}).count_ones() as i64', 'u64::count_ones'), ('BitOperations.PopCount((ulong)({x}))', 'BitOperations.PopCount', 'System.Numerics'))),
+    ('bitwise.rotl32', ('x', 'n'), 'u32', 'B', (('(((({x}) & 0xFFFFFFFF) << (({n}) & 31)) | ((({x}) & 0xFFFFFFFF) >> ((32 - (({n}) & 31)) & 31))) & 0xFFFFFFFF', 'rotl32'), ('(((uint32_t)({x}) << (({n}) & 31)) | ((uint32_t)({x}) >> ((32 - (({n}) & 31)) & 31)))', 'rotl32', 'stdint.h'), ('([](std::uint32_t v, unsigned n) {{ n &= 31; return (v << n) | (v >> ((0u - n) & 31)); }}({x}, {n}))', 'std::rotl', 'cstdint'), ('Integer.rotateLeft((int)({x}), (int)({n}))', 'Integer.rotateLeft'), ('(({x}) as u32).rotate_left(({n}) as u32)', 'u32::rotate_left'), ('BitOperations.RotateLeft((uint)({x}), (int)({n}))', 'BitOperations.RotateLeft', 'System.Numerics'))),
+    ('bitwise.rotl64', ('x', 'n'), 'u64', 'B', (('(((({x}) & 0xFFFFFFFFFFFFFFFF) << (({n}) & 63)) | ((({x}) & 0xFFFFFFFFFFFFFFFF) >> ((64 - (({n}) & 63)) & 63))) & 0xFFFFFFFFFFFFFFFF', 'rotl64'), ('(((uint64_t)({x}) << (({n}) & 63)) | ((uint64_t)({x}) >> ((64 - (({n}) & 63)) & 63)))', 'rotl64', 'stdint.h'), ('([](std::uint64_t v, unsigned n) {{ n &= 63; return (v << n) | (v >> ((0u - n) & 63)); }}({x}, {n}))', 'std::rotl', 'cstdint'), ('Long.rotateLeft({x}, (int)({n}))', 'Long.rotateLeft'), ('(({x}) as u64).rotate_left(({n}) as u32)', 'u64::rotate_left'), ('BitOperations.RotateLeft((ulong)({x}), (int)({n}))', 'BitOperations.RotateLeft', 'System.Numerics'))),
+    ('bitwise.rotr32', ('x', 'n'), 'u32', 'B', (('(((({x}) & 0xFFFFFFFF) >> (({n}) & 31)) | ((({x}) & 0xFFFFFFFF) << ((32 - (({n}) & 31)) & 31))) & 0xFFFFFFFF', 'rotr32'), ('(((uint32_t)({x}) >> (({n}) & 31)) | ((uint32_t)({x}) << ((32 - (({n}) & 31)) & 31)))', 'rotr32', 'stdint.h'), ('([](std::uint32_t v, unsigned n) {{ n &= 31; return (v >> n) | (v << ((0u - n) & 31)); }}({x}, {n}))', 'std::rotr', 'cstdint'), ('Integer.rotateRight((int)({x}), (int)({n}))', 'Integer.rotateRight'), ('(({x}) as u32).rotate_right(({n}) as u32)', 'u32::rotate_right'), ('BitOperations.RotateRight((uint)({x}), (int)({n}))', 'BitOperations.RotateRight', 'System.Numerics'))),
+    ('bitwise.rotr64', ('x', 'n'), 'u64', 'B', (('(((({x}) & 0xFFFFFFFFFFFFFFFF) >> (({n}) & 63)) | ((({x}) & 0xFFFFFFFFFFFFFFFF) << ((64 - (({n}) & 63)) & 63))) & 0xFFFFFFFFFFFFFFFF', 'rotr64'), ('(((uint64_t)({x}) >> (({n}) & 63)) | ((uint64_t)({x}) << ((64 - (({n}) & 63)) & 63)))', 'rotr64', 'stdint.h'), ('([](std::uint64_t v, unsigned n) {{ n &= 63; return (v >> n) | (v << ((0u - n) & 63)); }}({x}, {n}))', 'std::rotr', 'cstdint'), ('Long.rotateRight({x}, (int)({n}))', 'Long.rotateRight'), ('(({x}) as u64).rotate_right(({n}) as u32)', 'u64::rotate_right'), ('BitOperations.RotateRight((ulong)({x}), (int)({n}))', 'BitOperations.RotateRight', 'System.Numerics'))),
     ('bitwise.saturating_add', ('a', 'b'), 'i64', 'B', (('max(-(1 << 63), min((1 << 63) - 1, ({a}) + ({b})))', 'saturating_add'), ('_um_sat_add_i64({a}, {b})', '_um_sat_add_i64', 'stdint.h'), ('_um_sat_add_i64({a}, {b})', '_um_sat_add_i64', 'cstdint'), ('_umSatAddI64({a}, {b})', '_umSatAddI64'), ('({a}).saturating_add({b})', 'i64::saturating_add'), ('_UmSatAddI64({a}, {b})', '_UmSatAddI64'))),
     ('bitwise.saturating_mul', ('a', 'b'), 'i64', 'B', (('max(-(1 << 63), min((1 << 63) - 1, ({a}) * ({b})))', 'saturating_mul'), ('_um_sat_mul_i64({a}, {b})', '_um_sat_mul_i64', 'stdint.h'), ('_um_sat_mul_i64({a}, {b})', '_um_sat_mul_i64', 'cstdint'), ('_umSatMulI64({a}, {b})', '_umSatMulI64'), ('({a}).saturating_mul({b})', 'i64::saturating_mul'), ('_UmSatMulI64({a}, {b})', '_UmSatMulI64'))),
     ('bitwise.saturating_sub', ('a', 'b'), 'i64', 'B', (('max(-(1 << 63), min((1 << 63) - 1, ({a}) - ({b})))', 'saturating_sub'), ('_um_sat_sub_i64({a}, {b})', '_um_sat_sub_i64', 'stdint.h'), ('_um_sat_sub_i64({a}, {b})', '_um_sat_sub_i64', 'cstdint'), ('_umSatSubI64({a}, {b})', '_umSatSubI64'), ('({a}).saturating_sub({b})', 'i64::saturating_sub'), ('_UmSatSubI64({a}, {b})', '_UmSatSubI64'))),
@@ -125,7 +126,7 @@ _OP_SPECS: tuple[tuple[object, ...], ...] = (
     ('math.f64.atanh', ('x',), 'f64', 'F', (('math.atanh({x})', 'math.atanh', 'math'), ('atanh({x})', 'atanh', 'math.h'), ('std::atanh({x})', ('std::atanh', 'atanh'), 'cmath'), ('(0.5 * Math.log((1.0 + ({x})) / (1.0 - ({x}))))', 'atanh', 'java.lang.Math'), ('({x}).atanh()', ('f64::atanh', 'atanh')), ('Math.Atanh({x})', 'Math.Atanh', 'System'))),
     ('math.f64.cbrt', ('x',), 'f64', 'F', (('math.cbrt({x})', 'math.cbrt', 'math'), ('cbrt({x})', 'cbrt', 'math.h'), ('std::cbrt({x})', ('std::cbrt', 'cbrt'), 'cmath'), ('Math.cbrt({x})', 'Math.cbrt', 'java.lang.Math'), ('({x}).cbrt()', ('f64::cbrt', 'cbrt')), ('Math.Cbrt({x})', 'Math.Cbrt', 'System'))),
     ('math.f64.ceil', ('x',), 'f64', 'F', (('math.ceil({x})', 'math.ceil', 'math'), ('ceil({x})', 'ceil', 'math.h'), ('std::ceil({x})', ('std::ceil', 'ceil'), 'cmath'), ('Math.ceil({x})', 'Math.ceil', 'java.lang.Math'), ('({x}).ceil()', ('f64::ceil', 'ceil')), ('Math.Ceiling({x})', 'Math.Ceiling', 'System'))),
-    ('math.f64.clamp', ('x', 'lo', 'hi'), 'f64', 'F', (('max({lo}, min({hi}, {x}))', 'clamp_f64'), ('fmax({lo}, fmin({hi}, {x}))', 'fclamp', 'math.h'), ('std::clamp({x}, {lo}, {hi})', 'std::clamp', 'algorithm'), ('Math.clamp({x}, {lo}, {hi})', 'Math.clamp', 'java.lang.Math'), ('({x}).clamp({lo}, {hi})', 'f64::clamp'), ('Math.Clamp({x}, {lo}, {hi})', 'Math.Clamp', 'System'))),
+    ('math.f64.clamp', ('x', 'lo', 'hi'), 'f64', 'F', (('max({lo}, min({hi}, {x}))', 'clamp_f64'), ('fmax({lo}, fmin({hi}, {x}))', 'fclamp', 'math.h'), ('std::clamp({x}, {lo}, {hi})', 'std::clamp', 'algorithm'), ('Math.max({lo}, Math.min({hi}, {x}))', 'Math.clamp', 'java.lang.Math'), ('({x}).clamp({lo}, {hi})', 'f64::clamp'), ('Math.Clamp({x}, {lo}, {hi})', 'Math.Clamp', 'System'))),
     ('math.f64.copysign', ('a', 'b'), 'f64', 'F', (('math.copysign({a}, {b})', 'math.copysign', 'math'), ('copysign({a}, {b})', 'copysign', 'math.h'), ('std::copysign({a}, {b})', ('std::copysign', 'copysign'), 'cmath'), ('Math.copySign({a}, {b})', 'Math.copySign', 'java.lang.Math'), ('({a}).copysign({b})', 'f64::copysign'), ('Math.CopySign({a}, {b})', 'Math.CopySign', 'System'))),
     ('math.f64.cos', ('x',), 'f64', 'F', (('math.cos({x})', 'math.cos', 'math'), ('cos({x})', 'cos', 'math.h'), ('std::cos({x})', ('std::cos', 'cos'), 'cmath'), ('Math.cos({x})', 'Math.cos', 'java.lang.Math'), ('({x}).cos()', ('f64::cos', 'cos')), ('Math.Cos({x})', 'Math.Cos', 'System'))),
     ('math.f64.cosh', ('x',), 'f64', 'F', (('math.cosh({x})', 'math.cosh', 'math'), ('cosh({x})', 'cosh', 'math.h'), ('std::cosh({x})', ('std::cosh', 'cosh'), 'cmath'), ('Math.cosh({x})', 'Math.cosh', 'java.lang.Math'), ('({x}).cosh()', ('f64::cosh', 'cosh')), ('Math.Cosh({x})', 'Math.Cosh', 'System'))),
@@ -160,7 +161,7 @@ _OP_SPECS: tuple[tuple[object, ...], ...] = (
     ('math.f64.tau', (), 'f64', 'F', (('math.tau', 'math.tau', 'math'), ('6.28318530717958647692', 'M_TAU', 'math.h'), ('6.28318530717958647692', 'M_TAU', 'cmath'), ('(2.0 * Math.PI)', 'Math.TAU', 'java.lang.Math'), ('std::f64::consts::TAU', 'std::f64::consts::TAU'), ('Math.Tau', 'Math.Tau', 'System'))),
     ('math.f64.trunc', ('x',), 'f64', 'F', (('math.trunc({x})', 'math.trunc', 'math'), ('trunc({x})', 'trunc', 'math.h'), ('std::trunc({x})', ('std::trunc', 'trunc'), 'cmath'), ('(({x}) >= 0.0 ? Math.floor({x}) : Math.ceil({x}))', 'trunc', 'java.lang.Math'), ('({x}).trunc()', ('f64::trunc', 'trunc')), ('Math.Truncate({x})', 'Math.Truncate', 'System'))),
     ('math.int.abs', ('x',), 'i64', 'I', (('abs({x})', 'abs'), ('llabs({x})', 'llabs', 'stdlib.h'), ('std::llabs({x})', ('std::llabs', 'std::abs'), 'cstdlib'), ('Math.abs({x})', 'Math.abs', 'java.lang.Math'), ('({x}).abs()', 'i64::abs'), ('Math.Abs({x})', 'Math.Abs', 'System'))),
-    ('math.int.clamp', ('x', 'lo', 'hi'), 'i64', 'I', (('max({lo}, min({hi}, {x}))', 'clamp_i64'), ('(({x}) < ({lo}) ? ({lo}) : (({x}) > ({hi}) ? ({hi}) : ({x})))', 'clamp_i64'), ('std::clamp({x}, {lo}, {hi})', 'std::clamp', 'algorithm'), ('Math.clamp({x}, {lo}, {hi})', 'Math.clamp', 'java.lang.Math'), ('({x}).clamp({lo}, {hi})', 'i64::clamp'), ('Math.Clamp({x}, {lo}, {hi})', 'Math.Clamp', 'System'))),
+    ('math.int.clamp', ('x', 'lo', 'hi'), 'i64', 'I', (('max({lo}, min({hi}, {x}))', 'clamp_i64'), ('(({x}) < ({lo}) ? ({lo}) : (({x}) > ({hi}) ? ({hi}) : ({x})))', 'clamp_i64'), ('std::clamp({x}, {lo}, {hi})', 'std::clamp', 'algorithm'), ('Math.max({lo}, Math.min({hi}, {x}))', 'Math.clamp', 'java.lang.Math'), ('({x}).clamp({lo}, {hi})', 'i64::clamp'), ('Math.Clamp({x}, {lo}, {hi})', 'Math.Clamp', 'System'))),
     ('math.int.divmod', ('a', 'b'), 'tuple_i64_i64', 'I', (('divmod({a}, {b})', 'divmod'), ('lldiv({a}, {b})', 'lldiv', 'stdlib.h'), ('std::lldiv({a}, {b})', 'std::lldiv', 'cstdlib'), ('new long[]{{Math.floorDiv({a}, {b}), Math.floorMod({a}, {b})}}', 'Math.floorDiv'), ('(({a}).div_euclid({b}), ({a}).rem_euclid({b}))', 'i64::div_euclid'), ('Math.DivRem({a}, {b})', 'Math.DivRem', 'System'))),
     ('math.int.gcd', ('a', 'b'), 'i64', 'I', (('math.gcd({a}, {b})', 'math.gcd', 'math'), ('_um_gcd({a}, {b})', '_um_gcd'), ('std::gcd({a}, {b})', 'std::gcd', 'numeric'), ('_umGcd({a}, {b})', '_umGcd'), ('_um_gcd({a}, {b})', '_um_gcd'), ('_UmGcd({a}, {b})', '_UmGcd'))),
     ('math.int.isqrt', ('x',), 'i64', 'I', (('math.isqrt({x})', 'math.isqrt', 'math'), ('_um_isqrt({x})', '_um_isqrt'), ('_um_isqrt({x})', '_um_isqrt'), ('_umIsqrt({x})', '_umIsqrt'), ('({x}).isqrt()', 'i64::isqrt'), ('_UmIsqrt({x})', '_UmIsqrt'))),
@@ -219,21 +220,246 @@ _OP_SPECS: tuple[tuple[object, ...], ...] = (
 )
 
 
+_EXTRA_OP_SPECS: tuple[tuple[object, ...], ...] = (
+    ('bitwise.clz32', ('x',), 'i64', 'B', (
+        ('(32 - (({x}) & 0xFFFFFFFF).bit_length())', 'clz32'),
+        ('((uint32_t)({x}) == 0 ? 32 : __builtin_clz((unsigned int)({x})))', '__builtin_clz'),
+        ('([](std::uint32_t v) {{ int r = 32; while (v) {{ --r; v >>= 1; }} return r; }}({x}))', 'std::countl_zero', 'cstdint'),
+        ('Integer.numberOfLeadingZeros((int)({x}))', 'Integer.numberOfLeadingZeros'),
+        ('(({x}) as u32).leading_zeros() as i64', 'u32::leading_zeros'),
+        ('BitOperations.LeadingZeroCount((uint)({x}))', 'BitOperations.LeadingZeroCount', 'System.Numerics'),
+    )),
+    ('bitwise.ctz32', ('x',), 'i64', 'B', (
+        ('(32 if (({x}) & 0xFFFFFFFF) == 0 else (((({x}) & 0xFFFFFFFF) & -(({x}) & 0xFFFFFFFF)).bit_length() - 1))', 'ctz32'),
+        ('((uint32_t)({x}) == 0 ? 32 : __builtin_ctz((unsigned int)({x})))', '__builtin_ctz'),
+        ('([](std::uint32_t v) {{ int r = 0; if (!v) return 32; while (!(v & 1)) {{ ++r; v >>= 1; }} return r; }}({x}))', 'std::countr_zero', 'cstdint'),
+        ('Integer.numberOfTrailingZeros((int)({x}))', 'Integer.numberOfTrailingZeros'),
+        ('(({x}) as u32).trailing_zeros() as i64', 'u32::trailing_zeros'),
+        ('BitOperations.TrailingZeroCount((uint)({x}))', 'BitOperations.TrailingZeroCount', 'System.Numerics'),
+    )),
+    ('bitwise.wrapping_add32', ('a', 'b'), 'u32', 'B', (
+        ('((({a}) + ({b})) & 0xFFFFFFFF)', 'wrapping_add32'),
+        ('((uint32_t)((uint32_t)({a}) + (uint32_t)({b})))', 'wrapping_add32', 'stdint.h'),
+        ('static_cast<uint32_t>(static_cast<uint32_t>({a}) + static_cast<uint32_t>({b}))', 'wrapping_add32', 'cstdint'),
+        ('((int)({a}) + (int)({b}))', 'wrapping_add32'),
+        ('(({a}) as u32).wrapping_add(({b}) as u32)', 'u32::wrapping_add'),
+        ('unchecked((uint)({a}) + (uint)({b}))', 'wrapping_add32'),
+    )),
+    ('bitwise.wrapping_sub32', ('a', 'b'), 'u32', 'B', (
+        ('((({a}) - ({b})) & 0xFFFFFFFF)', 'wrapping_sub32'),
+        ('((uint32_t)((uint32_t)({a}) - (uint32_t)({b})))', 'wrapping_sub32', 'stdint.h'),
+        ('static_cast<uint32_t>(static_cast<uint32_t>({a}) - static_cast<uint32_t>({b}))', 'wrapping_sub32', 'cstdint'),
+        ('((int)({a}) - (int)({b}))', 'wrapping_sub32'),
+        ('(({a}) as u32).wrapping_sub(({b}) as u32)', 'u32::wrapping_sub'),
+        ('unchecked((uint)({a}) - (uint)({b}))', 'wrapping_sub32'),
+    )),
+    ('bitwise.saturating_add32', ('a', 'b'), 'u32', 'B', (
+        ('min(0xFFFFFFFF, max(0, ({a}) + ({b})))', 'saturating_add32'),
+        ('((uint64_t)(uint32_t)({a}) + (uint64_t)(uint32_t)({b}) > UINT32_MAX ? UINT32_MAX : (uint32_t)({a}) + (uint32_t)({b}))', 'saturating_add32', 'stdint.h'),
+        ('static_cast<uint32_t>(std::min<uint64_t>(UINT32_MAX, static_cast<uint64_t>(static_cast<uint32_t>({a})) + static_cast<uint64_t>(static_cast<uint32_t>({b}))))', 'saturating_add32', ('cstdint', 'algorithm')),
+        ('(int)Math.min(0xFFFFFFFFL, Integer.toUnsignedLong((int)({a})) + Integer.toUnsignedLong((int)({b})))', 'saturating_add32'),
+        ('(({a}) as u32).saturating_add(({b}) as u32)', 'u32::saturating_add'),
+        ('(uint)Math.Min(uint.MaxValue, (ulong)(uint)({a}) + (ulong)(uint)({b}))', 'saturating_add32', 'System'),
+    )),
+)
+
+# Shared JS/TS specifications (same template/symbols/imports for javascript and typescript).
+_ECMA_SPECS: dict[str, tuple[object, ...]] = {
+    'bitwise.bit_length': ('(64 - _umClz64({x}))', 'bit_length'),
+    'bitwise.bswap16': ('_umBswap16({x})', 'bswap16'),
+    'bitwise.bswap32': ('_umBswap32({x})', 'bswap32'),
+    'bitwise.bswap64': ('_umBswap64({x})', 'bswap64'),
+    'bitwise.clz': ('_umClz64({x})', 'clz64'),
+    'bitwise.clz32': ('Math.clz32({x})', 'Math.clz32'),
+    'bitwise.ctz': ('_umCtz64({x})', 'ctz64'),
+    'bitwise.ctz32': ('_umCtz32({x})', 'ctz32'),
+    'bitwise.popcount': ('_umPopcount64({x})', 'popcount64'),
+    'bitwise.rotl32': ('(((({x}) << (({n}) & 31)) | (({x}) >>> ((32 - (({n}) & 31)) & 31))) >>> 0)', 'rotl32'),
+    'bitwise.rotl64': ('_umRotl64({x}, {n})', 'rotl64'),
+    'bitwise.rotr32': ('(((({x}) >>> (({n}) & 31)) | (({x}) << ((32 - (({n}) & 31)) & 31))) >>> 0)', 'rotr32'),
+    'bitwise.rotr64': ('_umRotr64({x}, {n})', 'rotr64'),
+    'bitwise.saturating_add': ('_umSatAddI64({a}, {b})', 'saturating_add'),
+    'bitwise.saturating_add32': ('Math.min(0xFFFFFFFF, Math.max(0, (({a}) >>> 0) + (({b}) >>> 0)))', 'saturating_add32'),
+    'bitwise.saturating_mul': ('_umSatMulI64({a}, {b})', 'saturating_mul'),
+    'bitwise.saturating_sub': ('_umSatSubI64({a}, {b})', 'saturating_sub'),
+    'bitwise.wrapping_add': ('BigInt.asIntN(64, BigInt({a}) + BigInt({b}))', 'BigInt.asIntN'),
+    'bitwise.wrapping_add32': ('((({a}) + ({b})) >>> 0)', 'wrapping_add32'),
+    'bitwise.wrapping_mul': ('BigInt.asIntN(64, BigInt({a}) * BigInt({b}))', 'BigInt.asIntN'),
+    'bitwise.wrapping_sub': ('BigInt.asIntN(64, BigInt({a}) - BigInt({b}))', 'BigInt.asIntN'),
+    'bitwise.wrapping_sub32': ('((({a}) - ({b})) >>> 0)', 'wrapping_sub32'),
+    'bytes.fill': ('({b}).fill(({val}) & 0xFF);', 'Uint8Array.fill'),
+    'bytes.from_utf8': ('new TextEncoder().encode({s})', 'TextEncoder.encode'),
+    'bytes.len': ('({b}).length', 'Uint8Array.length'),
+    'bytes.new': ('new Uint8Array({n})', 'Uint8Array'),
+    'bytes.to_hex': ('Buffer.from({b}).toString("hex")', 'Buffer.toString', 'node:buffer'),
+    'bytes.to_utf8': ('new TextDecoder("utf-8", {{ fatal: true }}).decode({b})', 'TextDecoder.decode'),
+    'char.chr': ('String.fromCodePoint({code})', 'String.fromCodePoint'),
+    'char.is_alnum': ('/^[\\p{{L}}\\p{{N}}]$/u.test({ch})', 'char_is_alnum'),
+    'char.is_alpha': ('/^\\p{{L}}$/u.test({ch})', 'char_is_alpha'),
+    'char.is_digit': ('/^\\p{{Nd}}$/u.test({ch})', 'char_is_digit'),
+    'char.is_space': ('/^\\s$/u.test({ch})', 'char_is_space'),
+    'char.ord': ('({ch}).codePointAt(0)', 'String.codePointAt'),
+    'char.to_lower': ('({ch}).toLowerCase()', 'String.toLowerCase'),
+    'char.to_upper': ('({ch}).toUpperCase()', 'String.toUpperCase'),
+    'dict.clear': ('({m}).clear();', 'Map.clear'),
+    'dict.contains': ('({m}).has({k})', 'Map.has'),
+    'dict.get_default': ('(({m}).has({k}) ? ({m}).get({k}) : ({default}))', 'Map.get'),
+    'dict.keys': ('Array.from(({m}).keys())', 'Map.keys'),
+    'dict.len': ('({m}).size', 'Map.size'),
+    'dict.remove': ('({m}).delete({k});', 'Map.delete'),
+    'dict.set': ('({m}).set({k}, {v});', 'Map.set'),
+    'encoding.base64_decode': ('new Uint8Array(Buffer.from({s}, "base64"))', 'Buffer.from', 'node:buffer'),
+    'encoding.base64_encode': ('Buffer.from({b}).toString("base64")', 'Buffer.toString', 'node:buffer'),
+    'encoding.json_parse': ('JSON.parse({s})', 'JSON.parse'),
+    'encoding.json_stringify': ('JSON.stringify({v})', 'JSON.stringify'),
+    'encoding.sha256_hex': ('crypto.createHash("sha256").update({b}).digest("hex")', 'crypto.createHash', 'node:crypto'),
+    'io.eprintln': ('console.error({x});', 'console.error'),
+    'io.file_exists': ('fs.existsSync({path})', 'fs.existsSync', 'node:fs'),
+    'io.file_read_text': ('fs.readFileSync({path}, "utf8")', 'fs.readFileSync', 'node:fs'),
+    'io.file_remove': ('fs.unlinkSync({path});', 'fs.unlinkSync', 'node:fs'),
+    'io.file_rename': ('fs.renameSync({src}, {dst});', 'fs.renameSync', 'node:fs'),
+    'io.file_write_text': ('fs.writeFileSync({path}, {content}, "utf8");', 'fs.writeFileSync', 'node:fs'),
+    'io.println': ('console.log({x});', 'console.log'),
+    'list.bisect_left': ('_umBisectLeft({xs}, {val})', '_umBisectLeft'),
+    'list.bisect_right': ('_umBisectRight({xs}, {val})', '_umBisectRight'),
+    'list.clear': ('({xs}).length = 0;', 'Array.clear'),
+    'list.contains': ('({xs}).includes({val})', 'Array.includes'),
+    'list.len': ('({xs}).length', 'Array.length'),
+    'list.pop': ('({xs}).pop()', 'Array.pop'),
+    'list.push': ('({xs}).push({val});', 'Array.push'),
+    'list.reverse': ('({xs}).reverse();', 'Array.reverse'),
+    'list.sort': ('({xs}).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));', 'Array.sort'),
+    'list.sum': ('({xs}).reduce((a, b) => a + b, 0)', 'Array.reduce'),
+    'math.f64.abs': ('Math.abs({x})', 'Math.abs'),
+    'math.f64.acos': ('Math.acos({x})', 'Math.acos'),
+    'math.f64.acosh': ('Math.acosh({x})', 'Math.acosh'),
+    'math.f64.asin': ('Math.asin({x})', 'Math.asin'),
+    'math.f64.asinh': ('Math.asinh({x})', 'Math.asinh'),
+    'math.f64.atan': ('Math.atan({x})', 'Math.atan'),
+    'math.f64.atan2': ('Math.atan2({a}, {b})', 'Math.atan2'),
+    'math.f64.atanh': ('Math.atanh({x})', 'Math.atanh'),
+    'math.f64.cbrt': ('Math.cbrt({x})', 'Math.cbrt'),
+    'math.f64.ceil': ('Math.ceil({x})', 'Math.ceil'),
+    'math.f64.clamp': ('Math.max({lo}, Math.min({hi}, {x}))', 'Math.clamp'),
+    'math.f64.copysign': ('(Object.is({b}, -0) || ({b}) < 0 ? -Math.abs({a}) : Math.abs({a}))', 'copysign'),
+    'math.f64.cos': ('Math.cos({x})', 'Math.cos'),
+    'math.f64.cosh': ('Math.cosh({x})', 'Math.cosh'),
+    'math.f64.degrees': ('(({x}) * (180 / Math.PI))', 'degrees'),
+    'math.f64.e': ('Math.E', 'Math.E'),
+    'math.f64.exp': ('Math.exp({x})', 'Math.exp'),
+    'math.f64.expm1': ('Math.expm1({x})', 'Math.expm1'),
+    'math.f64.floor': ('Math.floor({x})', 'Math.floor'),
+    'math.f64.fma': ('(({a}) * ({b}) + ({c}))', 'fma'),
+    'math.f64.fmod': ('(({a}) % ({b}))', 'fmod'),
+    'math.f64.hypot': ('Math.hypot({a}, {b})', 'Math.hypot'),
+    'math.f64.inf': ('Infinity', 'Infinity'),
+    'math.f64.is_finite': ('Number.isFinite({x})', 'Number.isFinite'),
+    'math.f64.is_infinite': ('(!Number.isFinite({x}) && !Number.isNaN({x}))', 'isInfinite'),
+    'math.f64.is_nan': ('Number.isNaN({x})', 'Number.isNaN'),
+    'math.f64.ln': ('Math.log({x})', 'Math.log'),
+    'math.f64.log10': ('Math.log10({x})', 'Math.log10'),
+    'math.f64.log1p': ('Math.log1p({x})', 'Math.log1p'),
+    'math.f64.log2': ('Math.log2({x})', 'Math.log2'),
+    'math.f64.max': ('Math.max({a}, {b})', 'Math.max'),
+    'math.f64.min': ('Math.min({a}, {b})', 'Math.min'),
+    'math.f64.nan': ('NaN', 'NaN'),
+    'math.f64.pi': ('Math.PI', 'Math.PI'),
+    'math.f64.pow': ('Math.pow({a}, {b})', 'Math.pow'),
+    'math.f64.radians': ('(({x}) * (Math.PI / 180))', 'radians'),
+    'math.f64.round': ('Math.round({x})', 'Math.round'),
+    'math.f64.sin': ('Math.sin({x})', 'Math.sin'),
+    'math.f64.sinh': ('Math.sinh({x})', 'Math.sinh'),
+    'math.f64.sqrt': ('Math.sqrt({x})', 'Math.sqrt'),
+    'math.f64.tan': ('Math.tan({x})', 'Math.tan'),
+    'math.f64.tanh': ('Math.tanh({x})', 'Math.tanh'),
+    'math.f64.tau': ('(2 * Math.PI)', 'TAU'),
+    'math.f64.trunc': ('Math.trunc({x})', 'Math.trunc'),
+    'math.int.abs': ('Math.abs({x})', 'Math.abs'),
+    'math.int.clamp': ('Math.max({lo}, Math.min({hi}, {x}))', 'Math.clamp'),
+    'math.int.divmod': ('[Math.floor(({a}) / ({b})), ((((({a}) % ({b})) + ({b})) % ({b})))]', 'divmod'),
+    'math.int.gcd': ('_umGcd({a}, {b})', '_umGcd'),
+    'math.int.isqrt': ('_umIsqrt({x})', '_umIsqrt'),
+    'math.int.lcm': ('_umLcm({a}, {b})', '_umLcm'),
+    'math.int.max': ('Math.max({a}, {b})', 'Math.max'),
+    'math.int.min': ('Math.min({a}, {b})', 'Math.min'),
+    'math.int.pow_mod': ('_umPowMod({base}, {exp}, {mod})', '_umPowMod'),
+    'math.int.sign': ('Math.sign({x})', 'Math.sign'),
+    'path.basename': ('path.basename({p})', 'path.basename', 'node:path'),
+    'path.dirname': ('path.dirname({p})', 'path.dirname', 'node:path'),
+    'path.ext': ('path.extname({p})', 'path.extname', 'node:path'),
+    'path.join': ('path.join({a}, {b})', 'path.join', 'node:path'),
+    'random.range_int': ('(({lo}) + Math.floor(Math.random() * (({hi}) - ({lo}))))', 'Math.random'),
+    'regex.replace': ('({text}).replace(new RegExp({pattern}, "g"), {repl})', 'String.replace'),
+    'regex.search': ('new RegExp({pattern}).test({text})', 'RegExp.test'),
+    'set.add': ('({s}).add({v});', 'Set.add'),
+    'set.contains': ('({s}).has({v})', 'Set.has'),
+    'set.remove': ('({s}).delete({v});', 'Set.delete'),
+    'string.char_at': ('({s}).charAt({i})', 'String.charAt'),
+    'string.concat': ('({a} + {b})', 'String.concat'),
+    'string.contains': ('({s}).includes({sub})', 'String.includes'),
+    'string.count': ('_umStrCount({s}, {sub})', '_umStrCount'),
+    'string.endswith': ('({s}).endsWith({suffix})', 'String.endsWith'),
+    'string.find': ('({s}).indexOf({sub})', 'String.indexOf'),
+    'string.format_hex': ('({x}).toString(16)', 'Number.toString'),
+    'string.from_float': ('String({x})', 'String'),
+    'string.from_int': ('String({x})', 'String'),
+    'string.is_alnum': ('/^[\\p{{L}}\\p{{N}}]+$/u.test({s})', 'str_is_alnum'),
+    'string.is_alpha': ('/^\\p{{L}}+$/u.test({s})', 'str_is_alpha'),
+    'string.is_digit': ('/^\\p{{Nd}}+$/u.test({s})', 'str_is_digit'),
+    'string.is_lower': ('({s}.toLowerCase() === {s} && {s}.toUpperCase() !== {s})', 'str_is_lower'),
+    'string.is_space': ('/^\\s+$/.test({s})', 'str_is_space'),
+    'string.is_upper': ('({s}.toUpperCase() === {s} && {s}.toLowerCase() !== {s})', 'str_is_upper'),
+    'string.join': ('({items}).join({sep})', 'Array.join'),
+    'string.len': ('({s}).length', 'String.length'),
+    'string.lower': ('({s}).toLowerCase()', 'String.toLowerCase'),
+    'string.lstrip': ('({s}).trimStart()', 'String.trimStart'),
+    'string.repeat': ('({s}).repeat({n})', 'String.repeat'),
+    'string.replace': ('({s}).replaceAll({old}, {new})', 'String.replaceAll'),
+    'string.reverse': ('Array.from({s}).reverse().join("")', 'str_reverse'),
+    'string.rfind': ('({s}).lastIndexOf({sub})', 'String.lastIndexOf'),
+    'string.rstrip': ('({s}).trimEnd()', 'String.trimEnd'),
+    'string.slice': ('({s}).slice({start}, {end})', 'String.slice'),
+    'string.split': ('({s}).split({sep})', 'String.split'),
+    'string.splitlines': ('({s}).split(/\\r?\\n/)', 'String.splitlines'),
+    'string.startswith': ('({s}).startsWith({prefix})', 'String.startsWith'),
+    'string.strip': ('({s}).trim()', 'String.trim'),
+    'string.to_float': ('Number.parseFloat({s})', 'Number.parseFloat'),
+    'string.to_int': ('Number.parseInt({s}, 10)', 'Number.parseInt'),
+    'string.upper': ('({s}).toUpperCase()', 'String.toUpperCase'),
+    'sys.cwd': ('process.cwd()', 'process.cwd'),
+    'sys.env_get': ('(process.env[{name}] ?? ({default}))', 'process.env'),
+    'sys.exit': ('process.exit({code});', 'process.exit'),
+    'time.epoch_secs': ('Math.floor(Date.now() / 1000)', 'Date.now'),
+    'time.monotonic_nanos': ('Number(process.hrtime.bigint())', 'process.hrtime.bigint'),
+}
+
+
 def _to_tuple(val: str | tuple[str, ...]) -> tuple[str, ...]:
     return (val,) if isinstance(val, str) else tuple(val)
 
 
 def _build_registry() -> dict[str, StdlibOp]:
     registry: dict[str, StdlibOp] = {}
-    for op_id, params, returns, meta, specs in _OP_SPECS:
+    for op_id, params, returns, meta, specs in (*_OP_SPECS, *_EXTRA_OP_SPECS):
+        if op_id in registry:
+            raise ValueError(f"duplicate standard operation: {op_id}")
         if isinstance(meta, str):
             req, effect, form = _CONTRACTS[meta], 'pure', 'expression'
         elif len(meta) == 2:
             req, effect, form = _CONTRACTS[meta[0]], meta[1], 'expression'
         else:
             req, effect, form = _CONTRACTS[meta[0]], meta[1], meta[2]
+        if len(specs) == 6:
+            ecma = _ECMA_SPECS.get(op_id)
+            if ecma is None:
+                raise ValueError(f"missing javascript/typescript spec for {op_id}")
+            full_specs = (*specs, ecma, ecma)
+        elif len(specs) == 8:
+            full_specs = specs
+        else:
+            raise ValueError(f"{op_id}: expected 6 or 8 language specs, got {len(specs)}")
         langs = {}
-        for lang, raw in zip(LANGUAGES, specs):
+        for lang, raw in zip(LANGUAGES, full_specs, strict=True):
             tmpl = raw[0]
             syms = _to_tuple(raw[1])
             imps = _to_tuple(raw[2]) if len(raw) > 2 else ()
@@ -266,9 +492,28 @@ def resolve_symbol(language: str, symbol: str) -> tuple[str, ...]:
 
 
 @lru_cache(maxsize=512)
-def _template_fields(template: str) -> tuple[tuple[str, ...], frozenset[str]]:
+def template_fields(template: str) -> tuple[tuple[str, ...], frozenset[str]]:
     fields = sorted({field for _, field, _, _ in Formatter().parse(template) if field is not None})
     return tuple(fields), frozenset(fields)
+
+
+@lru_cache(maxsize=512)
+def repeated_fields(template: str) -> tuple[str, ...]:
+    names = [key for _, key, _, _ in Formatter().parse(template) if key is not None]
+    return tuple(sorted({key for key in names if names.count(key) > 1}))
+
+
+_SIMPLE_VALUE = re.compile(r"(?:[a-zA-Z_]\w*|[+-]?(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\.[0-9]*)?)(?:[uUlLfF]+)?)")
+
+
+def render_template(template: str, arguments: Mapping[str, str]) -> str:
+    """Require a stable binding wherever a template may read an input twice."""
+    if any(not isinstance(v, str) or not v.strip() for v in arguments.values()):
+        raise ValueError("expected nonempty argument expressions")
+    for field in repeated_fields(template):
+        if not _SIMPLE_VALUE.fullmatch(arguments[field].strip()):
+            raise ValueError(f"bind {field} to a temporary before repeated evaluation")
+    return template.format(**arguments)
 
 
 def translate_call(
@@ -283,13 +528,15 @@ def translate_call(
     op = REGISTRY.get(symbol_or_op)
     if op is None:
         matches = resolve_symbol(source_lang, symbol_or_op)
+        if len(matches) > 1 and isinstance(arguments, Mapping):
+            matches = tuple(key for key in matches if arguments.keys() == set(REGISTRY[key].parameters))
         if len(matches) != 1:
             raise KeyError(
                 f'unresolved or ambiguous stdlib symbol {symbol_or_op!r} for {source_lang}->{target_lang}: {matches}'
             )
         op = REGISTRY[matches[0]]
     dst = op.langs[target_lang]
-    expected_list, expected_set = _template_fields(dst.template)
+    expected_list, expected_set = template_fields(dst.template)
     if not isinstance(arguments, Mapping) or arguments.keys() != expected_set:
         raise ValueError(f'{op.op_id}: expected arguments {list(expected_list)}, got {sorted(arguments)}')
     return {
@@ -297,7 +544,8 @@ def translate_call(
         'category': op.category,
         'source_language': source_lang,
         'target_language': target_lang,
-        'target_expression': dst.template.format(**arguments),
+        'target_expression': render_template(dst.template, arguments),
+        'repeated_parameters': list(repeated_fields(dst.template)),
         'target_imports': list(dst.imports),
         'preconditions': list(dst.requirements),
         'effect': dst.effect,
@@ -330,7 +578,7 @@ def as_adapter_operations(language: str) -> dict[str, dict[str, object]]:
 
 
 def coverage_report() -> dict[str, object]:
-    """Return coverage statistics verifying 100% 6-language completeness."""
+    """Count declared templates only. Execution requires independent evidence."""
     by_category: dict[str, int] = {}
     missing: list[tuple[str, str]] = []
     for op_id, entry in REGISTRY.items():
@@ -342,6 +590,8 @@ def coverage_report() -> dict[str, object]:
         'languages': list(LANGUAGES),
         'total_operations': len(REGISTRY),
         'categories': dict(sorted(by_category.items())),
-        'complete_6x6': not missing,
+        'scope': 'template_presence_only',
+        'complete_6x6': not any(lang in LANGUAGES[:6] for _, lang in missing),
+        'complete_8x8': not missing,
         'missing': missing,
     }

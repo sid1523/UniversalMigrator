@@ -6,8 +6,8 @@ from time import perf_counter
 from unittest.mock import patch
 
 from compiler_pipeline import mir
-from flow_engine import Call, Function, Program, Statement, Value
-from semantic_core import Expr, IntegerType, SemanticProfile, Span
+from compiler_pipeline.native.flow_engine import Call, Function, Program, Statement, Value
+from compiler_pipeline.native.semantic_core import Expr, IntegerType, SemanticProfile, Span
 
 
 def chain(size):

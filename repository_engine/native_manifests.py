@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 
-from migration_io import parse_manifest
+from universal_migrator.io import parse_manifest
 
 _CMAKE_TOKEN_RE = re.compile(r'\s+|#[^\n]*|"(?:[^"\\]*(?:\\.[^"\\]*)*)"|[()]|[^\s()"#]+')
 _CMAKE_COMMENT_BRACKET_RE = re.compile(r'#\[=*\[')

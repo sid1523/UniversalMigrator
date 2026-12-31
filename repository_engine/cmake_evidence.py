@@ -6,8 +6,10 @@ model is separate from static target guesses. No reply constitutes emission auth
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
+
+from universal_migrator.io import parse_manifest
+
 from .inventory import read_regular
-from migration_io import parse_manifest
 
 
 def attach(graph, root, index_path):

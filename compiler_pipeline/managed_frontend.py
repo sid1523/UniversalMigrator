@@ -1,21 +1,22 @@
 """Compiler tree extraction using javac and Roslyn."""
 import atexit
-from pathlib import Path
 import base64
+import hashlib
+import json
+import queue
 import shutil
 import subprocess
 import tempfile
 import threading
-import hashlib
-import json
-import queue
+from pathlib import Path
 
-from dotnet import TARGET_FRAMEWORK
+from universal_migrator.bridges.dotnet import TARGET_FRAMEWORK
 
 _JAVA_CACHE = {}
 _JAVA_SERVERS = {}
 _JAVA_LOCK = threading.Lock()
 _CSHARP_CACHE = {}
+_CSHARP_LOCK = threading.Lock()
 
 
 def _stop_java_servers():
@@ -58,7 +59,7 @@ def _java_ast_via_server(tool, compiled_dir, path_str, tmp_str, source_text, tim
                 [tool, '-Xmx128m', '-Xss4m', '-cp', str(compiled_dir), 'JavaAst', '--server'],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,  # errors come back on stdout; an unread pipe would fill up and block
                 text=True,
                 encoding='utf-8',
             )
@@ -150,7 +151,7 @@ def java_ast(path, *, trusted=False, timeout=30, source_text=False):
     tool = jdk_launcher()
     if not tool:
         return {'status': 'UNAVAILABLE', 'reason': 'JDK required'}
-    from migration_io import read_bounded_bytes
+    from universal_migrator.io import read_bounded_bytes
     raw_path = Path(path)
     data = read_bounded_bytes(raw_path, 4 * 1024 * 1024, reject_links=True, error_cls=ValueError)
     path = raw_path.resolve()
@@ -203,6 +204,34 @@ def java_ast(path, *, trusted=False, timeout=30, source_text=False):
             'nodes': nodes, 'tree': roots, 'migration_authorized': False}
 
 
+def _csharp_helper(cache_key, compiler, refs, reference_dir, helper, sdk_version, timeout):
+    """The folder of the built Roslyn helper, or the UNAVAILABLE result."""
+    tool = cache_key[0]
+    cached = _CSHARP_CACHE.get(cache_key)
+    if cached and (cached / 'Analyzer.dll').is_file():
+        return cached
+    work = Path(tempfile.mkdtemp(prefix='umig-roslynast-'))
+    references = sorted(reference_dir.glob('*.dll')) + [compiler/(name+'.dll') for name in refs]
+    # A response file avoids Windows command-line length limits for SDK paths.
+    options = ['/nostdlib+', '/target:exe', '/nullable:enable', '/deterministic+', '/out:Analyzer.dll']
+    options.extend(f'/reference:"{reference}"' for reference in references)
+    options.append(f'"{helper}"')
+    (work/'compile.rsp').write_text('\n'.join(options), encoding='utf-8')
+    run = subprocess.run([tool, str(compiler/'csc.dll'), '/noconfig', '/nologo', '@compile.rsp'],
+                         cwd=work,capture_output=True,timeout=timeout)
+    if run.returncode:
+        shutil.rmtree(work, ignore_errors=True)
+        return {'status':'UNAVAILABLE','reason':(run.stderr or run.stdout).decode(errors='replace')[:8000]}
+    (work/'Analyzer.runtimeconfig.json').write_text(json.dumps({'runtimeOptions': {
+        'tfm': TARGET_FRAMEWORK,
+        'framework': {'name': 'Microsoft.NETCore.App', 'version': f'{sdk_version}.0.0'},
+    }}), encoding='utf-8')
+    for name in refs:
+        shutil.copyfile(compiler/(name+'.dll'), work/(name+'.dll'))
+    _CSHARP_CACHE[cache_key] = work
+    return work
+
+
 def csharp_ast(path, *, trusted=False, timeout=60, executable=False):
     if not trusted:
         raise ValueError('trusted source required')
@@ -229,36 +258,17 @@ def csharp_ast(path, *, trusted=False, timeout=60, executable=False):
     if not reference_dirs:
         return {'status': 'UNAVAILABLE', 'reason': 'selected SDK has no .NET reference assemblies'}
     reference_dir = max(reference_dirs, key=lambda p: tuple(map(int, p.parent.parent.name.split('.'))))
-    from migration_io import read_bounded_bytes
+    from universal_migrator.io import read_bounded_bytes
     raw_path = Path(path)
     data = read_bounded_bytes(raw_path, 2 * 1024 * 1024, reject_links=True, error_cls=ValueError)
     path = raw_path.resolve()
     helper = Path(__file__).with_name('RoslynAst.cs')
     helper_digest = hashlib.sha256(helper.read_bytes()).hexdigest()
     cache_key = (tool, version, str(reference_dir), helper_digest)
-    cached = _CSHARP_CACHE.get(cache_key)
-    if cached and (cached / 'Analyzer.dll').is_file():
-        work = cached
-    else:
-        work = Path(tempfile.mkdtemp(prefix='umig-roslynast-'))
-        references = sorted(reference_dir.glob('*.dll')) + [compiler/(name+'.dll') for name in refs]
-        # A response file avoids Windows command-line length limits for SDK paths.
-        options = ['/nostdlib+', '/target:exe', '/nullable:enable', '/deterministic+', '/out:Analyzer.dll']
-        options.extend(f'/reference:"{reference}"' for reference in references)
-        options.append(f'"{helper}"')
-        (work/'compile.rsp').write_text('\n'.join(options), encoding='utf-8')
-        run = subprocess.run([tool, str(compiler/'csc.dll'), '/noconfig', '/nologo', '@compile.rsp'],
-                             cwd=work,capture_output=True,timeout=timeout)
-        if run.returncode:
-            shutil.rmtree(work, ignore_errors=True)
-            return {'status':'UNAVAILABLE','reason':(run.stderr or run.stdout).decode(errors='replace')[:8000]}
-        (work/'Analyzer.runtimeconfig.json').write_text(json.dumps({'runtimeOptions': {
-            'tfm': TARGET_FRAMEWORK,
-            'framework': {'name': 'Microsoft.NETCore.App', 'version': f'{sdk_version}.0.0'},
-        }}), encoding='utf-8')
-        for name in refs:
-            shutil.copyfile(compiler/(name+'.dll'), work/(name+'.dll'))
-        _CSHARP_CACHE[cache_key] = work
+    with _CSHARP_LOCK:   # one build per key, also when several threads ask at once
+        work = _csharp_helper(cache_key, compiler, refs, reference_dir, helper, sdk_version, timeout)
+    if isinstance(work, dict):
+        return work
     args = [tool, str(work/'Analyzer.dll'), str(path)]
     if executable:
         args.append('--executable')

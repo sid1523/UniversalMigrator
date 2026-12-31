@@ -1,13 +1,35 @@
 """Typed representation and semantic checks for portable programs."""
 from functools import lru_cache
 
-from frontend import Unsupported
-from portable_argparse import INTEGER_LIMIT_TEXT
-from portable_cli_algorithms import SOURCE as CLI_LIBRARY_SOURCE
-from portable_collections import ARRAY_MUTATIONS, ARRAY_VALUES, STRING_TRIM, resolve_method
-from portable_inference import resolve_signatures
-from portable_library import MODULE as LIBRARY_MODULE, SOURCE as LIBRARY_SOURCE, resolve as resolve_library
 from universal_migrator.frontends.python import RichParser, lowercase_boolean
+from universal_migrator.errors import Unsupported
+from universal_migrator.legacy.portable_argparse import INTEGER_LIMIT_TEXT
+from universal_migrator.legacy.portable_cli_algorithms import (
+    SOURCE as CLI_LIBRARY_SOURCE,
+)
+from universal_migrator.legacy.portable_collections import (
+    ARRAY_MUTATIONS,
+    ARRAY_VALUES,
+    STRING_TRIM,
+    resolve_method,
+)
+from universal_migrator.legacy.portable_inference import resolve_signatures
+from universal_migrator.legacy.portable_library import MODULE as LIBRARY_MODULE
+from universal_migrator.legacy.portable_library import SOURCE as LIBRARY_SOURCE
+from universal_migrator.legacy.portable_library import resolve as resolve_library
+
+
+@lru_cache(maxsize=1)
+def _uppercase_tables():
+    # Pin the host Python Unicode mapping, including multi-scalar expansions.
+    keys, values = [], []
+    for n in range(0x110000):
+        char = chr(n)
+        upper = char.upper()
+        if char != upper:
+            keys.append(char)
+            values.append(upper.ljust(3))
+    return ''.join(keys), ''.join(values)
 
 
 @lru_cache(maxsize=2)
@@ -242,7 +264,7 @@ class TypedIR:
                           ints(data.positions), lit('str', data.labels), ints(data.required), ints(data.switches),
                           lit('int', data.count), lit('str', data.program), lit('str', data.usage),
                           lit('str', data.help), lit('bool', data.abbreviate), lit('bool', data.legacy_short_options),
-                          lit('bool', data.eager_ambiguity),
+                          lit('bool', data.eager_ambiguity), ints(data.positional),
                           ('unicode_digits',), ('unicode_ranges',))
         if ty != 'cli_namespace':
             raise Unsupported('argparse field requires an initialized parser namespace')
@@ -410,6 +432,10 @@ class TypedIR:
                 typed = [self.expr(arg, env) for arg in operands]
                 arg_types = tuple(t for t, _ in typed)
                 arg_vals = tuple(v for _, v in typed)
+            if e[2] == 'upper' and receiver == 'str' and not operands:
+                keys, values = _uppercase_tables()
+                return 'str', ('library_op', self.q(LIBRARY_MODULE, 'upper_text'),
+                               (value, ('literal', 'str', keys), ('literal', 'str', values)))
             if e[2] in STRING_TRIM:
                 if receiver != 'str' or arg_types not in ((), ('str',)):
                     raise Unsupported('text trimming accepts zero or one string argument')
@@ -714,7 +740,7 @@ class TypedIR:
                 _, call = self.function_call(n[1], tuple(t for t, _ in values), tuple(v for _, v in values))
                 out.append((k, call))
             elif k == 'cli_exit':
-                if ret_type not in (None, 'void'):
+                if ret_type not in (None, 'void') and self.source_lang != 'python':
                     raise Unsupported('sys.exit is restricted to entry statements and procedures')
                 t, value = self.expr(n[1], env)
                 if t not in ('int', 'str'):

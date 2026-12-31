@@ -2,15 +2,16 @@
 import argparse
 import ast
 import builtins
-from collections import Counter, defaultdict
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import zipfile
+from collections import Counter, defaultdict
+from pathlib import Path
+
 from adapter_catalogs import c, cpp, rust
 
 EXTENSIONS = {'.c':'c','.h':'c','.cc':'cpp','.cpp':'cpp','.cxx':'cpp','.hpp':'cpp','.hh':'cpp','.hxx':'cpp','.rs':'rust','.java':'java','.cs':'csharp','.py':'python'}
@@ -98,7 +99,7 @@ def _feature_matchers():
 
 def lexical_scan(language, text):
     from pygments import lex
-    from pygments.token import Comment, String, Error
+    from pygments.token import Comment, Error, String
     parts, features = [], Counter()
     for token, value in lex(text, _get_lexer(language)):
         if token in String: features['string_token'] += 1
@@ -150,7 +151,8 @@ def scan_file(path, language, *, semantic=False):
 
 def scan_bytes(data, language, *, semantic_path=None):
     if language=='python':
-        import io, tokenize
+        import io
+        import tokenize
         encoding,_=tokenize.detect_encoding(io.BytesIO(data).readline)
         text=data.decode(encoding,errors='strict')
     else:
@@ -203,7 +205,7 @@ def scan_entries(entries, *, semantic=False, max_files=10000, max_bytes=512000):
                     raise ValueError('in-memory source requires a bounded non-semantic scan')
                 row = scan_bytes(path, language)
             else:
-                from migration_io import is_linked
+                from universal_migrator.io import is_linked
                 if is_linked(path.lstat()) or not path.is_file() or path.stat().st_size > max_bytes:
                     raise ValueError('symlink, missing file, or size limit')
                 row = scan_file(path,language,semantic=semantic)
@@ -245,7 +247,7 @@ def directory_entries(roots):
         root = root.resolve()
         if not root.is_dir(): raise ValueError('missing or invalid scan root: '+str(root))
         def onerror(error): raise error
-        from migration_io import is_linked
+        from universal_migrator.io import is_linked
         for base, dirs, files in os.walk(root,followlinks=False,onerror=onerror):
             dirs[:] = sorted(d for d in dirs if d not in {'.git','node_modules','target','build','__pycache__','.venv'} and not is_linked((Path(base)/d).lstat()))
             for name in sorted(files):
@@ -278,6 +280,7 @@ def main(argv=None):
     if a.manifest and a.semantic: p.error('archive scanning is lexical/AST-only; unpack trusted build context for semantic scans')
     if a.max_files < 1: p.error('--max-files must be positive')
     from itertools import chain
+
     from compiler_pipeline.corpus_archives import archive_entries
     entries=chain(directory_entries(a.roots),installed_entries() if a.installed else (),archive_entries(a.manifest,a.cache) if a.manifest else ())
     try:

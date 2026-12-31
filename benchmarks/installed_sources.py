@@ -8,8 +8,8 @@ import hashlib
 import json
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-import flow_engine as flow
-import semantic_core as core
+import compiler_pipeline.native.flow_engine as flow
+import compiler_pipeline.native.semantic_core as core
 
 CASES = [
  ('biopython','Bio/Cluster/cluster.c','getclustercentroids',()),

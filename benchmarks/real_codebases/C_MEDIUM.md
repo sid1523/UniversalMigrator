@@ -19,13 +19,13 @@ The migrator rejected **50 of 50 whole-repository attempts** and **190 of 190 se
 | [yyjson](https://github.com/ibireme/yyjson/tree/be9bd74bb3c96e00006c2075c330a6b8b90123dc) | `src/yyjson.c` | Mixed-language discovery finds `test/compile_ansi.cpp` | Line, column, and character numbering around UTF-8 sequences, newlines, a BOM, and out-of-range positions |
 | [fastbase64](https://github.com/lemire/fastbase64/tree/a2e0967dfcb8f0129ea45b9b24cc410e4cac117f) | `src/scalarbase64.c` | Mixed-language discovery finds `src/neonbase64.cc` | Exact padded Base64 encoding for zero to six bytes using the upstream scalar encoder |
 
-All ten isolated implementations also stopped at preprocessor directives in the legacy default mode. Those directives included local and standard-library headers, include guards and a compiler conditional. [Complete unchanged-run diagnostics](../../benchmark-cache/c-medium/unchanged.json)
+All ten isolated implementations also stopped at preprocessor directives in the legacy default mode. Those directives included local and standard-library headers, include guards and a compiler conditional. Complete unchanged-run diagnostics (not in the repository)
 
 ## Adapted C cores
 
 Each reference probe builds with GCC against the pinned source. The runner first verifies the manually constrained C version against that executable, then sends the C version through the migrator's legacy scalar frontend. The generated Python is syntax-checked, C++ and Rust are linked, Java is compiled with `javac`, and C# is built with .NET. Outputs are compared by scenario. Short byte inputs use integer encodings so they can cross the scalar frontend. For Smaz and fastbase64, the output encoding preserves all bytes and their length.
 
-All ten upstream C reference probes built and ran. All 50 adapted programs passed their target build or syntax check and matched the reference output in 2,910 comparisons across 582 scenarios. In table order, the ten scenario counts are 100, 84, 108, 66, 18, 42, 46, 19, 61 and 38. [Verified run results and artifact paths](../../benchmark-cache/c-medium/verified-results.json)
+All ten upstream C reference probes built and ran. All 50 adapted programs passed their target build or syntax check and matched the reference output in 2,910 comparisons across 582 scenarios. In table order, the ten scenario counts are 100, 84, 108, 66, 18, 42, 46, 19, 61 and 38. Verified run results and artifact paths (not in the repository)
 
 On Windows, the klib probe supplies an aborting link stub for `drand48`, which the header references in its unrelated shuffle and sampling functions. Kth-smallest selection never calls that stub.
 

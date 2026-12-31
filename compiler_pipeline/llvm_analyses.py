@@ -4,9 +4,9 @@ not a stable machine-readable interface or migration authorization.
 """
 import ctypes as C
 import ctypes.util
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 PASSES = 'function(sroa,instcombine,simplifycfg,aa-eval,print<memoryssa>,print<scalar-evolution>)'
 

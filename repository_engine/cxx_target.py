@@ -1,23 +1,29 @@
 """Reconstruct a CMake executable and its selected local C archives as C++."""
 
 import argparse
-from collections import defaultdict
-from dataclasses import asdict
 import hashlib
 import os
-from pathlib import Path, PurePosixPath
+import platform
 import re
 import shlex
 import sys
+from collections import defaultdict
+from dataclasses import asdict
+from pathlib import Path, PurePosixPath
 
-from cxx_port import C_STANDARDS, UnitOptions, project_definitions, render_cxx_units
-from build_context import load as compile_context
-from frontend import Unsupported
-from migration_io import json_bytes, write_new_directory
+from compiler_pipeline.native.build_context import load as compile_context
+from compiler_pipeline.native.cxx_port import (
+    C_STANDARDS,
+    UnitOptions,
+    project_definitions,
+    render_cxx_units,
+)
+from universal_migrator.io import json_bytes, write_new_directory
+from universal_migrator.errors import Unsupported
+
 from .cmake_evidence import attach
 from .inventory import Limits, inventory, read_manifest
 from .model import Graph
-
 
 _COMPILE_GROUP = re.compile(r'File API compile group (\d+)')
 _CMAKE_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_.+-]*')
@@ -29,11 +35,30 @@ _SYSTEM_LIBRARIES = {'-lm': 'm', '-lpthread': 'pthread', '-ldl': 'dl', '-lz': 'z
 _LOCAL_LIBRARIES = {'static_library', 'shared_library', 'object_library'}
 
 
+# CMake adds these to every Windows link line itself, in the generated project too.
+_WINDOWS_DEFAULT_LIBRARIES = {'-l' + name for name in ('kernel32', 'user32', 'gdi32', 'winspool', 'shell32', 'ole32', 'oleaut32', 'uuid', 'comdlg32', 'advapi32')}
+_MAC_DEFAULT_LINK_FLAGS = {'-Wl,-search_paths_first', '-Wl,-headerpad_max_install_names'}
+
+
+def _without_host_defaults(tokens):
+    """Leave out what CMake adds by itself for the machine it runs on."""
+    result, position = [], 0
+    while position < len(tokens):
+        if sys.platform == 'darwin' and tokens[position:position + 2] == ['-arch', platform.machine()]:
+            position += 2
+            continue
+        if not ((sys.platform == 'darwin' and tokens[position] in _MAC_DEFAULT_LINK_FLAGS)
+                or (os.name == 'nt' and tokens[position] in _WINDOWS_DEFAULT_LIBRARIES)):
+            result.append(tokens[position])
+        position += 1
+    return result
+
+
 def _split_fragment(fragment):
     tokens = shlex.split(fragment, posix=os.name != 'nt')
     if os.name == 'nt':
-        return [tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'") else tok for tok in tokens]
-    return tokens
+        return _without_host_defaults([tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'") else tok for tok in tokens])
+    return _without_host_defaults(tokens)
 
 
 def _unit_options(root, group):

@@ -1,13 +1,15 @@
 """Compare fixed-width scalar IR over the declared input domain."""
 from __future__ import annotations
+
 import random
+
 from .scalar_ir import (
     SemanticError,
-    digest,
+    _evaluate_validated,
     _interval,
     _ir_to_dict,
+    digest,
     validate_ir,
-    _evaluate_validated,
 )
 
 
@@ -29,7 +31,8 @@ def verify_models(source, target, *, exhaustive_limit=10000, count=256, seed=0):
     shrunk deterministically toward zero/boundaries. Model-only, never native proof.
     Exceptions/undefined behavior are inconclusive, even if their labels match.
     """
-    import itertools, math
+    import itertools
+    import math
     a=validate_ir(source); b=validate_ir(target)
     if [(k,p.type,_interval(p.type,p.bounds)) for k,p in a.items()]!=[(k,p.type,_interval(p.type,p.bounds)) for k,p in b.items()] or source.returns!=target.returns:
         raise SemanticError('MODEL_SIGNATURE_MISMATCH','types, names and declared domains must match')

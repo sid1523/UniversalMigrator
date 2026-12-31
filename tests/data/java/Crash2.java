@@ -1,0 +1,1 @@
+public class Crash2 { static class E1 extends Exception { E1(String m) { super(m); } } static int d(int n) { return d(n + 1) + 1; } public static void main(String[] a) throws Exception { try { d(0); } catch (StackOverflowError e) { System.out.println("so"); } if (a.length == 0) throw new E1("bye: now"); } }

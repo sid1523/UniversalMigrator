@@ -1,8 +1,18 @@
 """Expressions in the portable C# grammar."""
-import math, re
-from frontend import Unsupported
-from .csharp_grammar import _OPS, _KEYWORDS
-from .csharp_lexer import _DOUBLE, _INTEGER, _STRING_START, _decode_string_segment, _scan_string, lex_csharp
+import math
+import re
+
+from universal_migrator.errors import Unsupported
+
+from .csharp_grammar import _KEYWORDS, _OPS
+from .csharp_lexer import (
+    _DOUBLE,
+    _INTEGER,
+    _STRING_START,
+    _decode_string_segment,
+    _scan_string,
+    lex_csharp,
+)
 
 _CSHARP_IDENT_RE = re.compile(r'[A-Za-z_][A-Za-z_0-9]*')
 

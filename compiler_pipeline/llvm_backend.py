@@ -1,9 +1,9 @@
 """Actual LLVM inspection of trusted C/C++ units, not source equivalence proof."""
 import hashlib
-from pathlib import Path
-import subprocess
 import shutil
+import subprocess
 import tempfile
+from pathlib import Path
 
 
 def inspect_native(path, language, *, trusted=False, timeout=30):

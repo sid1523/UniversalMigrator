@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 from feedback import record_target_stages
 from stages import measure, run_original
-from migration_io import json_bytes, write_new_file
+from universal_migrator.io import json_bytes, write_new_file
 
 
 APP = '''import sys as command

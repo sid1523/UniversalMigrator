@@ -5,8 +5,8 @@ import json
 from pathlib import Path
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from framework_functions import PARAMETERS, FUNCTION_IMPORTS, lower_function
-from framework_migration import OPERATIONS,TYPES
+from universal_migrator.frameworks.functions import PARAMETERS, FUNCTION_IMPORTS, lower_function
+from universal_migrator.frameworks.migration import OPERATIONS,TYPES
 
 
 def report():

@@ -126,6 +126,8 @@ C_PARALLEL=r'''
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <process.h>
+#elif defined(__APPLE__) /* no C11 threads there */
+#include <pthread.h>
 #else
 #include <threads.h>
 #endif
@@ -144,6 +146,15 @@ static void task_start(MigThread *id, Task *task) {
 }
 static void task_join(MigThread id) {
     if (WaitForSingleObject(id, INFINITE) != WAIT_OBJECT_0 || !CloseHandle(id)) trap();
+}
+#elif defined(__APPLE__)
+typedef pthread_t MigThread;
+static void *task_run(void *p) { task_apply(p); return NULL; }
+static void task_start(MigThread *id, Task *task) {
+    if (pthread_create(id, NULL, task_run, task)) trap();
+}
+static void task_join(MigThread id) {
+    if (pthread_join(id, NULL)) trap();
 }
 #else
 typedef thrd_t MigThread;
