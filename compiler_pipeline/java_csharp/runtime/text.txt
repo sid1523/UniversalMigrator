@@ -153,7 +153,11 @@ public class SecureRandom : java.util.Random {
     public override string ToString() => throw JRT.Trap("java.security.SecureRandom#toString()"); public SecureRandom() : base(0L) { } public SecureRandom(sbyte[] seed) : base(0L) { } public override void setSeed(long s) { }
     public override void nextBytes(sbyte[] b) => g.GetBytes((byte[])(object)b); public override int next(int bits) { var b = new byte[4]; g.GetBytes(b); return (int)(System.BitConverter.ToUInt32(b, 0) >> (32 - bits)); }
     public static SecureRandom getInstanceStrong() => new SecureRandom();
+//@host windows
     public string getAlgorithm() => "Windows-PRNG";
+//@host unix
+    public string getAlgorithm() => "NativePRNG";
+//@host any
 }
 //@drop java.security.MessageDigest#<clinit>
 //@drop javax.crypto.spec.SecretKeySpec#<clinit>
