@@ -252,6 +252,7 @@ static partial class CSharpJavaTranslator
     {
         var sb = new StringBuilder("{\n");
         sb.Append("  \"status\": ").Append(Json(status)).Append(",\n");
+        sb.Append("  \"runtime_major\": ").Append(Environment.Version.Major).Append(",\n");
         sb.Append("  \"entry_class\": ").Append(entryClass == null ? "null" : Json(entryClass)).Append(",\n");
         sb.Append("  \"baseline_emitted\": ").Append(baselineEmitted ? "true" : "false").Append(",\n");
         if (_refused > 0)   // the refused reason is the lowering's; what it therefore left behind is no news
