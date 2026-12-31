@@ -31,7 +31,7 @@ def main():
     parser.add_argument('base')
     parser.add_argument('--minimum', type=int, default=80)
     parser.add_argument('--only', default='', help='count only paths that start with this')
-    parser.add_argument('--skip', help='leave out paths that start with this, which another job measures')
+    parser.add_argument('--skip', action='append', default=[], help='leave out paths that start with this: another job measures them, or they never run as Python')
     options = parser.parse_args()
     if not 0 <= options.minimum <= 100:
         parser.error('--minimum must be between 0 and 100')
@@ -43,7 +43,7 @@ def main():
     covered = total = 0
     unmeasured, gaps = [], []
     for path, lines in changed_lines(options.base):
-        if not path.startswith(options.only) or options.skip and path.startswith(options.skip):
+        if not path.startswith(options.only) or path.startswith(tuple(options.skip)):
             continue
         if path not in files:
             unmeasured.append(path)

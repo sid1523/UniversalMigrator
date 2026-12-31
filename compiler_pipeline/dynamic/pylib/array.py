@@ -1,8 +1,10 @@
 """The array module, over a list and struct."""
 import struct
+import sys
 from _umig import trap
 
 typecodes = "bBuwhHiIlLqQfd"
+_LONG = {} if sys.platform == "win32" else {"l": "q", "L": "Q"}   # a long of C has 32 bits on Windows, and 64 elsewhere
 
 
 class array:
@@ -10,7 +12,7 @@ class array:
         if typecode not in "bBhHiIlLqQfd":
             raise ValueError("bad typecode (must be b, B, u, w, h, H, i, I, l, L, q, Q, f or d)")
         self.typecode = typecode
-        self.itemsize = struct.calcsize("=" + typecode)
+        self.itemsize = struct.calcsize("=" + _LONG.get(typecode, typecode))
         self._a = []
         if isinstance(initializer, (bytes, bytearray)):
             self.frombytes(initializer)
@@ -32,6 +34,8 @@ class array:
         if x < lo or x > hi:
             name = {"b": "signed char", "B": "unsigned byte integer", "h": "signed short integer", "H": "unsigned short"}.get(t)
             if name is None:
+                if t == "i" and _LONG and -(2 ** 63) <= x < 2 ** 63:
+                    raise OverflowError(f"signed integer is {'less than minimum' if x < lo else 'greater than maximum'}")
                 raise OverflowError("Python int too large to convert to C long" if t in "il" else "int too big to convert")
             raise OverflowError(f"{name} is {'less than minimum' if x < lo else 'greater than maximum'}")
         return int(x)
@@ -85,15 +89,15 @@ class array:
         return list(self._a)
 
     def tobytes(self):
-        return struct.pack(f"={len(self._a)}{self.typecode}", *self._a)
+        return struct.pack(f"={len(self._a)}{_LONG.get(self.typecode, self.typecode)}", *self._a)
 
     def frombytes(self, data):
         if len(data) % self.itemsize:
             raise ValueError("bytes length not a multiple of item size")
-        self._a += struct.unpack(f"={len(data) // self.itemsize}{self.typecode}", bytes(data))
+        self._a += struct.unpack(f"={len(data) // self.itemsize}{_LONG.get(self.typecode, self.typecode)}", bytes(data))
 
     def byteswap(self):
-        self._a = list(struct.unpack(f">{len(self._a)}{self.typecode}", struct.pack(f"<{len(self._a)}{self.typecode}", *self._a)))
+        self._a = list(struct.unpack(f">{len(self._a)}{_LONG.get(self.typecode, self.typecode)}", struct.pack(f"<{len(self._a)}{_LONG.get(self.typecode, self.typecode)}", *self._a)))
 
     def buffer_info(self):
         trap("the address of an array")
