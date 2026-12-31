@@ -11,7 +11,7 @@ class Store
     public async Task<string> Get(int id, CancellationToken ct = default)
     {
         if (cache.TryGetValue(id, out var hit)) return hit;
-        await Task.Delay(5, ct);
+        await Task.Delay(id == 99 ? 5000 : 5, ct);
         Loads++;
         return cache[id] = "item" + id;
     }

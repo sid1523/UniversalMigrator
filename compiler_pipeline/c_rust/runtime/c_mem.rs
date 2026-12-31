@@ -27,7 +27,7 @@ pub mod c_mem {
 
     /// The result of a math function, with errno set as the C library of this system does.
     pub fn checked(value: f64, args: &[f64]) -> f64 {
-        if args.iter().all(|a| a.is_finite()) {
+        if !cfg!(target_vendor = "apple") && args.iter().all(|a| a.is_finite()) {   // there, the functions of <math.h> leave errno alone
             let vanished = value == 0.0 && args.iter().all(|a| *a != 0.0 && a.abs() > 1.0);
             if value.is_nan() { c_rt::set_errno(33); }
             else if value.is_infinite() && (args.len() == 1 || !cfg!(windows)) || vanished && !cfg!(windows) { c_rt::set_errno(34); }
@@ -377,7 +377,7 @@ pub mod c_mem {
         pub fn atof(&self, p: u64) -> f64 { Self::real(self.text(p)).0 }
 
         pub fn srand(&mut self, seed: u32) {
-            if cfg!(windows) { self.random = vec![seed]; return; }
+            if cfg!(any(windows, target_vendor = "apple")) { self.random = vec![seed]; return; }
             let mut r = vec![if seed == 0 { 1 } else { seed as i32 } as i64];
             for i in 1..31 { let v = 16807 * r[i - 1] % 2147483647; r.push(if v < 0 { v + 2147483647 } else { v }); }
             self.random = r.iter().map(|&v| v as u32).collect();
@@ -389,6 +389,12 @@ pub mod c_mem {
             if cfg!(windows) {
                 self.random[0] = self.random[0].wrapping_mul(214013).wrapping_add(2531011);
                 return ((self.random[0] >> 16) & 0x7fff) as i32;
+            }
+            if cfg!(target_vendor = "apple") {
+                let x = if self.random[0] == 0 { 123459876 } else { self.random[0] as i64 };
+                let next = 16807 * (x % 127773) - 2836 * (x / 127773);
+                self.random[0] = (if next < 0 { next + 0x7fff_ffff } else { next }) as u32;
+                return (self.random[0] & 0x7fff_ffff) as i32;
             }
             let n = self.random.len();
             let next = self.random[n - 31].wrapping_add(self.random[n - 3]);

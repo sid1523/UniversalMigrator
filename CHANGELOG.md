@@ -18,11 +18,16 @@ On Linux:
 
 - `py-cpp` output did not compile where `int64_t` is `long`. C# output of the dynamic engine starts with a .NET newer than 8.
 - `java-csharp` needs no `lib/tzmappings`, which only the JDK for Windows has. `c-cpp --compare` links the maths library.
+- `java-csharp` has its own code for files and `java.nio.file.Path` with the JDK of Linux and macOS, which follows Java's rules for Unix. Before, programs stopped at a class that only the JDK for Windows has.
+- `Math.cbrt` in Python output is computed as Java and V8 do it; the C library gave another last digit for about a third of the values, on Linux even for 27.
 - CI fetches the crates of the Rust front end, so its tests run there.
 
 On macOS and Windows:
 
-- C output of the dynamic engine compiles where the C library has no `<uchar.h>`; `c-rust` reads the headers of macOS without their checked `memcpy`.
+- C output of the dynamic engine compiles where the C library has no `<uchar.h>`; `c-rust --frontend clang` reads the headers of macOS without their checked `memcpy`.
+- `c-rust` on macOS: `rand` gives the numbers of its C library, and the functions of `<math.h>` leave `errno` alone. The original is compiled without fused multiply-add, which Clang uses on ARM.
+- `csharp-java` follows .NET 10 when that is installed: the message for an empty sequence, and the sign of numbers that round to zero. C# is read as version 13 at most.
+- `ts-python --tests` no longer looks through the folder for temporary files, where other programs delete things meanwhile.
 - Stopping a trusted tool on macOS no longer fails when its processes have ended.
 - `c-rust --compare` names the first line that differs, and `ts-python --tests` says why pytest did not run.
 

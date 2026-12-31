@@ -975,6 +975,7 @@ def parse_c_with_clang(
             "-std=c11",
             "-D_GNU_SOURCE",
             "-D_USE_MATH_DEFINES",
+            "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0",   # the headers of macOS turn memcpy into __builtin___memcpy_chk otherwise
             "-fsigned-char",
             "-fsyntax-only",
             "-isystem", stub_dir,

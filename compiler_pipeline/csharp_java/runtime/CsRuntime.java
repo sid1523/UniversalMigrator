@@ -18,6 +18,8 @@ import java.math.RoundingMode;
  */
 public final class CsRuntime {
     public static final int TRAP_EXIT_CODE = 70;
+    /** The .NET whose texts and formats this file follows; the translator writes 10 when it runs on that one. */
+    static final int NET = 8;
 
     public static <T> T trap(String member) {
         System.err.println("TRAP: unmapped .NET BCL member: " + member);
@@ -564,6 +566,7 @@ public final class CsRuntime {
                 else if (c != ',') out.append(c);
             }
             // a double that rounds to nothing keeps its sign, if there is anything to put it before
+            if (NET >= 10 && v.signum() == 0 && sections.size() > 1) return out.toString();   // not in .NET 10 with several sections
             return negative && at == 0 && (v.signum() != 0 || binary && out.length() > 0) ? "-" + out : out.toString();
         }
     }
@@ -1700,7 +1703,7 @@ public final class CsRuntime {
         public static <T> boolean all(Iterable<T> src, Predicate<T> test) { for (T x : given(src)) if (!test.test(x)) return false; return true; }
         public static <T> boolean contains(Iterable<T> src, T item) { for (T x : given(src)) if (Objects.equals(x, item)) return true; return false; }
         public static <T> boolean sequenceEqual(Iterable<T> first, Iterable<T> second) { return new ArrayList<>(toList(first)).equals(toList(second)); }
-        private static CsException none() { return new CsInvalidOperationException("Sequence contains no elements"); }
+        private static CsException none() { return new CsInvalidOperationException("Sequence contains no elements" + (NET >= 10 ? "." : "")); }
         public static <T> T first(Iterable<T> src) { Iterator<T> i = given(src).iterator(); if (!i.hasNext()) throw none(); return i.next(); }
         public static <T> T firstOrDefault(Iterable<T> src, T other) { Iterator<T> i = given(src).iterator(); return i.hasNext() ? i.next() : other; }
         public static <T> T last(Iterable<T> src) { List<T> l = all(given(src)); if (l.isEmpty()) throw none(); return l.get(l.size() - 1); }

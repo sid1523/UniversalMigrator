@@ -133,20 +133,29 @@ def _cached_jdk17() -> tuple[Path, str]:
     return _jdk17_cached(shutil.which("javac"))
 
 
+def _runtime_java(tfm: str) -> bytes:
+    """Return the Java runtime, set to the .NET that the C# program runs on here."""
+    text = RUNTIME_JAVA.read_bytes()
+    return text.replace(b"int NET = 8;", b"int NET = 10;") if tfm.startswith("net10") else text
+
+
 @lru_cache(maxsize=8)
-def _runtime_jar_cached(jdk_home_str: str, umig_cache: str | None, mtime_ns: int, size: int) -> Path:
+def _runtime_jar_cached(jdk_home_str: str, umig_cache: str | None, mtime_ns: int, size: int, tfm: str) -> Path:
     del umig_cache, mtime_ns, size
-    return compile_helper_jar(
-        Path(jdk_home_str),
-        [RUNTIME_JAVA],
-        route_cache_root("csharp-java"),
-        jar_name="cs-runtime.jar",
-    )
+    with TemporaryDirectory(prefix="umig-csj-rt-") as tmp:
+        source = Path(tmp) / RUNTIME_JAVA.name
+        source.write_bytes(_runtime_java(tfm))
+        return compile_helper_jar(
+            Path(jdk_home_str),
+            [source],
+            route_cache_root("csharp-java"),
+            jar_name="cs-runtime.jar",
+        )
 
 
-def _cached_runtime_jar(jdk_home: Path) -> Path:
+def _cached_runtime_jar(jdk_home: Path, tfm: str) -> Path:
     st = RUNTIME_JAVA.stat()
-    key = (str(jdk_home), os.environ.get("UMIG_CACHE"), st.st_mtime_ns, st.st_size)
+    key = (str(jdk_home), os.environ.get("UMIG_CACHE"), st.st_mtime_ns, st.st_size, tfm)
     jar = _runtime_jar_cached(*key)
     if not jar.is_file():
         _runtime_jar_cached.cache_clear()
@@ -400,14 +409,14 @@ def migrate(
         raw, files = read_translation(gen_dir, proc, route="csharp-java", tool="CSharpJavaTranslator")
 
         rt_rel = "umig/rt/CsRuntime.java"
-        outputs = {rt_rel: RUNTIME_JAVA.read_bytes(), **files}
+        outputs = {rt_rel: _runtime_java(tfm), **files}
         java_files = sorted(k for k in outputs if k.endswith(".java"))
 
         status = "generated"
         comparison = None
         if build or compare_runs:
             assert jdk_home is not None
-            rt_jar = _cached_runtime_jar(jdk_home)
+            rt_jar = _cached_runtime_jar(jdk_home, tfm)
             if compare_runs:
                 entry_class = raw.get("entry_class")
                 if not entry_class:

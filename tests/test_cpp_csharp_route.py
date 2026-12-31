@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -27,7 +28,8 @@ from pools import pool_size
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "cpp_csharp"
-GXX = shutil.which("g++")
+# On macOS, g++ is Clang with its own library, whose hash tables have another order; the output follows the library of GCC.
+GXX = next(filter(None, map(shutil.which, ("g++-15", "g++-14", "g++-13", "g++-12") if sys.platform == "darwin" else ("g++",))), None)
 READY = bool(GXX and find_csc())
 
 REFUSED = {  # program -> words of the reason
@@ -100,19 +102,10 @@ def _compile_cs(
     return proc, [] if library else [str(out_bin)]
 
 
-STANDARD_HEADERS = (
-    "algorithm", "array", "bitset", "cassert", "cctype", "cerrno", "cfloat", "chrono", "climits", "cmath", "complex", "cstdint", "cstdio", "cstdlib",
-    "cstring", "deque", "exception", "forward_list", "fstream", "functional", "initializer_list", "iomanip", "iostream", "iterator", "limits", "list",
-    "locale", "map", "memory", "numeric", "optional", "ostream", "queue", "random", "regex", "set", "sstream", "stack", "stdexcept", "string",
-    "string_view", "tuple", "type_traits", "typeinfo", "unordered_map", "unordered_set", "utility", "variant", "vector",
-)
-
-
 def prepare(work: Path) -> None:
     """Build what every program shares once: the C++ standard headers and the C# runtime."""
     (work / "bits").mkdir()
-    own = "".join(f"#include <{name}>\n" for name in STANDARD_HEADERS)   # the library of macOS has no such header
-    (work / "bits" / "stdc++.h").write_text(f"#if __has_include_next(<bits/stdc++.h>)\n#include_next <bits/stdc++.h>\n#else\n{own}#endif\n", encoding="utf-8")
+    (work / "bits" / "stdc++.h").write_text("#include_next <bits/stdc++.h>\n", encoding="utf-8")
     header = ["-std=c++17", "-x", "c++-header", str(work / "bits" / "stdc++.h"), "-o", str(work / "bits" / "stdc++.h.gch")]
     subprocess.run([GXX, *header], check=True, capture_output=True, timeout=120)
     (work / "Std.cs").write_text(USINGS.replace("using Std;", "") + RUNTIME.read_text(encoding="utf-8"), encoding="utf-8")
@@ -133,8 +126,8 @@ def compare(source: Path, work: Path) -> str | None:
     data = given.read_bytes().replace(b"\r\n", b"\n") if given.exists() else b""
     runs = [subprocess.run(cmd, input=data, capture_output=True, timeout=60) for cmd in ([f"{base}_cpp.exe"], cs_cmd)]
     want, got = ((r.returncode, r.stdout.replace(b"\r\n", b"\n").replace(b"-nan", b"nan")) for r in runs)   # C++ leaves the sign of a NaN open
-    if want[0] == 0xC0000409:   # abort() of the Universal CRT: another exit code than msvcrt's 3, and what is buffered is lost
-        want = (3, got[1] if got[1].startswith(want[1]) else want[1])
+    if want[0] in (0xC0000409, -6):   # abort(): each system has its own exit code, and what is buffered is lost
+        want = (3 if want[0] > 0 else 134, got[1] if got[1].startswith(want[1]) else want[1])
     return None if want == got else f"wanted {want}, got {got}"
 
 
