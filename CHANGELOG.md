@@ -6,7 +6,13 @@ Release history from v0.6 on. See [docs/HISTORY.md](docs/HISTORY.md) for the v0.
 
 - **Every one of the 56 pairs has a route.** The 20 that had none (`c`, `cpp`, `csharp` and `rust` to the rest) have the tier `composed`: the typed engine
   prints the target where it can, and otherwise the program goes over other registered routes. `--compare` runs the original program against the result.
-  C++ is the weak one: apart from very small programs its six new routes still refuse, because Java merges the `long` and `ulong` overloads of the C++ runtime.
+  C++ goes over C# to Java: overloads that Java would merge get names of their own, and containers, streams, virtual classes and exceptions work.
+- **The library that everyday programs use**, measured with 112 snippets (`benchmarks/everyday`) from Java and Python to JavaScript: 64 behaved the same before, 109 after.
+  The other three (`Math.fma`, `SplittableRandom`, `zlib.compress`) stop with an error.
+  - Java: `BigDecimal`, `java.time` (UTC and fixed offsets), digests, `ByteBuffer`, `BitSet`, executors, `CompletableFuture`, locks and more.
+  - Python: `decimal`, `fractions`, `statistics`, `random`, `calendar`, `html` and others are CPython's own files, translated like the program; threads, complex numbers and `memoryview` work.
+- **Fixed:** `Math.Min` and `Math.Max` of `ulong` compared as signed numbers in Java output of `csharp-java`. More of `Array`, `Environment`, `Console` and `BitConverter` is mapped,
+  lambda parameters that hide a name are renamed, and `f(x).Field += y` works.
 - Routes of the dynamic engine now report the tier `dynamic`, also when they take over from a typed route.
 - **Fixed:** an array inside a structure started empty in Java, C#, JavaScript, TypeScript and C++ output of the typed engine. `sizeof` of a fixed array is known in C.
 

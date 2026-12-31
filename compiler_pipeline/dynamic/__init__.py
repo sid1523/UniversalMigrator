@@ -194,6 +194,9 @@ def _lower_java(files: list[Path], main: Path, into: Path, library: bool, timeou
     if not names:
         raise RouteError("no classes in the Java sources")
     runtime = (HERE / "jrt.js").read_text(encoding="utf-8")
+    used = {n for f in names for n in re.findall(r'"L?(java\.[\w.$]+)"', (into / f).read_text(encoding="utf-8"))}
+    if any(f'"{n}"' not in runtime for n in used):
+        runtime = runtime.replace("/* ---- start ---- */", (HERE / "jlib.js").read_text(encoding="utf-8") + "\n/* ---- start ---- */")
     (into / "jrt.js").write_text(runtime, encoding="utf-8", newline="\n")
     first = names[0]
     if not library:

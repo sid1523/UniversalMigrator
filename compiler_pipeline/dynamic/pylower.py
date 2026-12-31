@@ -5,6 +5,7 @@ import ast
 import json
 import re
 import sys
+import sysconfig
 from pathlib import Path
 
 RESERVED = frozenset(
@@ -258,7 +259,7 @@ class Lower:
         if v is Ellipsis:
             return "$.b.Ellipsis"
         if isinstance(v, complex):
-            return '$.trap("complex numbers")'
+            return f"$.cx({self.const(v.imag)}.v)"
         raise Unsupported(f"constant {type(v).__name__}")
 
     def e_Name(self, n) -> str:
@@ -988,7 +989,15 @@ class Project:
             for q in (p / "__init__.py", p.with_suffix(".py")):
                 if q.is_file():
                     return q
-        return None
+        return self.standard(name)
+
+    def standard(self, name: str) -> Path | None:
+        """The file of a standard module that CPython itself keeps as Python source, which is translated like the program."""
+        if name in STANDARD:
+            p = Path(sysconfig.get_paths()["stdlib"]).joinpath(*STANDARD[name].split("."))
+        else:  # what CPython has in C, or over the threads of the system
+            p = Path(__file__).with_name("pylib").joinpath(*name.split("."))
+        return next((q for q in (p / "__init__.py", p.with_suffix(".py")) if q.is_file()), None)
 
     def add_imports(self, limit: int = 200) -> None:
         """Follow the imports to the project's other files."""
@@ -1055,6 +1064,13 @@ class Project:
     def locate_dir(self, name: str) -> bool:
         return any(n.startswith(name + ".") for n in self.names)
 
+
+# Standard modules taken from the library of the Python that runs the translator, instead of written again in pyrt.js.
+STANDARD = {
+    "decimal": "_pydecimal", "fractions": "fractions", "statistics": "statistics", "calendar": "calendar", "html": "html",
+    "html.entities": "html.entities", "colorsys": "colorsys", "graphlib": "graphlib", "numbers": "numbers",
+    "posixpath": "posixpath", "genericpath": "genericpath", "stat": "stat", "random": "random",
+}
 
 CHUNK = re.compile(r'(?:mod\("|\{ const old = lazy\.\w+; mod\(")([\w.]+)"')
 

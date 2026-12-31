@@ -539,6 +539,11 @@ public final class JavaJs {
                 if (isRecord && (s.flags() & (Flags.COMPACT_RECORD_CONSTRUCTOR | Flags.GENERATEDCONSTR)) != 0)
                     for (JCTree t : c.defs)
                         if (t instanceof JCVariableDecl v && v.sym != null && !v.sym.isStatic()) w("this." + field(v.sym) + " = " + safe(v.name.toString()) + ";");
+            } else if ((s.flags() & Flags.SYNCHRONIZED) != 0) {
+                w("$.held++;");
+                w("try {");
+                block(m.body);
+                w("} finally { $.held--; }");
             } else for (JCStatement x : m.body.stats) stat(x);
         });
         w((s.isStatic() ? "C" : "p") + "[" + quote(key(s)) + "] = function (" + String.join(", ", params) + ") {");
@@ -637,7 +642,10 @@ public final class JavaJs {
             choose(x.selector, x.cases, false);
         } else if (s instanceof JCSynchronized y) {
             w("$.nn(" + e(y.lock) + ");");
-            stat(y.body);
+            w("$.held++;");
+            w("try {");
+            block(y.body);
+            w("} finally { $.held--; }");
         } else if (s instanceof JCClassDecl c) {
             localClass(c);
         } else if (s instanceof JCSkip || s instanceof JCAssert) {
