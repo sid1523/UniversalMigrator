@@ -557,7 +557,7 @@ def _make_parse_fn(mod: N.UIRModule, kind: str) -> None:
         ]
         mod.functions.insert(0, N.UIRFunc(fname, [N.UIRParam("s", N.T_STR)], res_ty, body))
         return
-    n_var = N.Var("n", N.T_I64)
+    n_var, data = N.Var("n", N.T_I64), N.Var("data", N.T_BYTES)
     i_var = N.Var("i", N.T_I64)
     ch_var = N.Var("c", N.T_I64)
     neg_var = N.Var("neg", N.T_BOOL)
@@ -568,15 +568,16 @@ def _make_parse_fn(mod: N.UIRModule, kind: str) -> None:
         u_ten = N.Lit(N.T_U64, 10)
         u_max_div10 = N.Lit(N.T_U64, ((1 << 64) - 1) // 10)
         body = [
-            N.Decl("n", N.T_I64, N.Intrinsic("str_byte_len", [s], N.T_I64)),
+            N.Decl("data", N.T_BYTES, N.Intrinsic("str_to_bytes", [s], N.T_BYTES)),
+            N.Decl("n", N.T_I64, N.Intrinsic("bytes_len", [data], N.T_I64)),
             N.If(N.Binary("==", n_var, N.Lit(N.T_I64, 0), N.T_BOOL), [err_ret("cannot parse integer from empty string")], []),
             N.Decl("i", N.T_I64, N.Lit(N.T_I64, 0)),
-            N.If(N.Binary("==", N.Intrinsic("ord", [N.Intrinsic("str_char_at", [s, i_var], N.T_STR)], N.T_I64), N.Lit(N.T_I64, 43), N.T_BOOL),
+            N.If(N.Binary("==", N.Cast(N.Index(data, i_var, N.T_U8), N.T_I64), N.Lit(N.T_I64, 43), N.T_BOOL),
                  [N.Assign(i_var, N.Lit(N.T_I64, 1))], []),
             N.If(N.Binary(">=", i_var, n_var, N.T_BOOL), [err_ret("invalid digit found in string")], []),
             N.Decl("acc", N.T_U64, N.Lit(N.T_U64, 0)),
             N.While(N.Binary("<", i_var, n_var, N.T_BOOL), [
-                N.Decl("c", N.T_I64, N.Intrinsic("ord", [N.Intrinsic("str_char_at", [s, i_var], N.T_STR)], N.T_I64)),
+                N.Decl("c", N.T_I64, N.Cast(N.Index(data, i_var, N.T_U8), N.T_I64)),
                 N.If(N.Binary("||", N.Binary("<", ch_var, N.Lit(N.T_I64, 48), N.T_BOOL), N.Binary(">", ch_var, N.Lit(N.T_I64, 57), N.T_BOOL), N.T_BOOL),
                      [err_ret("invalid digit found in string")], []),
                 N.Decl("d", N.T_U64, N.Cast(N.Binary("-", ch_var, N.Lit(N.T_I64, 48), N.T_I64), N.T_U64)),
@@ -596,13 +597,14 @@ def _make_parse_fn(mod: N.UIRModule, kind: str) -> None:
         min_div10 = N.Lit(N.T_I64, -(9223372036854775807 // 10))
         sign_stmts: list[N.UIRStmt] = [
             N.Decl("neg", N.T_BOOL, N.Lit(N.T_BOOL, False)),
-            N.Decl("first", N.T_I64, N.Intrinsic("ord", [N.Intrinsic("str_char_at", [s, i_var], N.T_STR)], N.T_I64)),
+            N.Decl("first", N.T_I64, N.Cast(N.Index(data, i_var, N.T_U8), N.T_I64)),
             N.If(N.Binary("==", N.Var("first", N.T_I64), N.Lit(N.T_I64, 43), N.T_BOOL), [N.Assign(i_var, N.Lit(N.T_I64, 1))], []),
         ]
         if signed:
             sign_stmts.append(N.If(N.Binary("==", N.Var("first", N.T_I64), N.Lit(N.T_I64, 45), N.T_BOOL), [N.Assign(neg_var, N.Lit(N.T_BOOL, True)), N.Assign(i_var, N.Lit(N.T_I64, 1))], []))
         body = [
-            N.Decl("n", N.T_I64, N.Intrinsic("str_byte_len", [s], N.T_I64)),
+            N.Decl("data", N.T_BYTES, N.Intrinsic("str_to_bytes", [s], N.T_BYTES)),
+            N.Decl("n", N.T_I64, N.Intrinsic("bytes_len", [data], N.T_I64)),
             N.If(N.Binary("==", n_var, N.Lit(N.T_I64, 0), N.T_BOOL), [err_ret("cannot parse integer from empty string")], []),
             N.Decl("i", N.T_I64, N.Lit(N.T_I64, 0)),
             *sign_stmts,
@@ -610,14 +612,14 @@ def _make_parse_fn(mod: N.UIRModule, kind: str) -> None:
             N.Decl("least", N.T_I64, N.Ternary(neg_var, N.Lit(N.T_I64, tmin), N.Lit(N.T_I64, -tmax), N.T_I64)),
             N.Decl("acc", N.T_I64, N.Lit(N.T_I64, 0)),
             N.While(N.Binary("<", i_var, n_var, N.T_BOOL), [
-                N.Decl("c", N.T_I64, N.Intrinsic("ord", [N.Intrinsic("str_char_at", [s, i_var], N.T_STR)], N.T_I64)),
+                N.Decl("c", N.T_I64, N.Cast(N.Index(data, i_var, N.T_U8), N.T_I64)),
                 N.If(N.Binary("||", N.Binary("<", ch_var, N.Lit(N.T_I64, 48), N.T_BOOL), N.Binary(">", ch_var, N.Lit(N.T_I64, 57), N.T_BOOL), N.T_BOOL),
                      [err_ret("invalid digit found in string")], []),
                 N.Decl("d", N.T_I64, N.Binary("-", ch_var, N.Lit(N.T_I64, 48), N.T_I64)),
                 N.If(N.Binary("||", N.Binary("<", acc_i, min_div10, N.T_BOOL),
-                              N.Binary("<", N.Intrinsic("wrap_mul64", [acc_i, N.Lit(N.T_I64, 10)], N.T_I64), N.Binary("+", least, d_i, N.T_I64), N.T_BOOL), N.T_BOOL),
-                     [err_ret("number overflow")], []),
-                N.Assign(acc_i, N.Intrinsic("wrap_sub64", [N.Intrinsic("wrap_mul64", [acc_i, N.Lit(N.T_I64, 10)], N.T_I64), d_i], N.T_I64)),
+                              N.Binary("<", N.Binary("*", acc_i, N.Lit(N.T_I64, 10), N.T_I64), N.Binary("+", least, d_i, N.T_I64), N.T_BOOL), N.T_BOOL),
+                     [N.If(neg_var, [err_ret("number too small to fit in target type")], [err_ret("number too large to fit in target type")])], []),
+                N.Assign(acc_i, N.Binary("-", N.Binary("*", acc_i, N.Lit(N.T_I64, 10), N.T_I64), d_i, N.T_I64)),   # checked just before
                 N.AugAssign(i_var, "+", N.Lit(N.T_I64, 1)),
             ]),
             N.Decl("res", N.T_I64, N.Ternary(neg_var, acc_i, N.Unary("-", acc_i, N.T_I64), N.T_I64)),

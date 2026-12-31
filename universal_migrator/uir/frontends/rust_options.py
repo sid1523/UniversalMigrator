@@ -33,8 +33,12 @@ class Options:
 
     options: dict[str, N.UIRType]
 
+    def words(self) -> list[str]:
+        """The text of each token, without that of literals: ``'{'`` opens nothing."""
+        return ["" if t.kind in ("STR", "CHAR", "BSTR", "BCHAR", "ISTR") else t.text for t in self.tokens]
+
     def find_options(self) -> None:
-        texts = self._texts = [t.text for t in self.tokens]
+        texts = self._texts = self.words()
         self.options = {}
         self._own_fns = {b for a, b in zip(texts, texts[1:]) if a == "fn"}
         self.struct_names |= {b for a, b, c in zip(texts, texts[1:], texts[2:]) if a == "struct" and c in ("{", "(", ";")}   # also those further down

@@ -188,6 +188,10 @@ class BraceBaseParser:
         self._pending_stmts = []
         return out
 
+    def part_of(self, of: UIRExpr, start: UIRExpr | None, stop: UIRExpr | None, closed: bool) -> UIRExpr:
+        """``of[start..stop]``"""
+        return Slice(of, start, stop, None)
+
     def cur(self) -> Tok:
         return self.tokens[self.i] if self.i < self._n else self.tokens[-1]
 
@@ -769,11 +773,12 @@ class BraceBaseParser:
                 self.pop()
                 if self.lang in ("rust", "csharp") and self.peek() in ("..", "..="):
                     self.pop()
+                    closed = self.lang == "rust" and self.tokens[self.i - 1].text == "..="
                     stop_e = None if self.peek() == "]" else self.parse_expr()
                     self.need("]")
-                    expr = Slice(expr, None, stop_e, None)
+                    expr = self.part_of(expr, None, stop_e, closed)
                     continue
-                idx = self.parse_expr()
+                idx = self.parse_expr(4) if self.lang == "rust" else self.parse_expr()
                 if self.lang == "csharp" and self.peek() == ",":
                     idxs = [idx]
                     while self.take(","):
@@ -784,9 +789,10 @@ class BraceBaseParser:
                     continue
                 if self.lang in ("rust", "csharp") and self.peek() in ("..", "..="):
                     self.pop()
+                    closed = self.lang == "rust" and self.tokens[self.i - 1].text == "..="
                     stop_e = None if self.peek() == "]" else self.parse_expr()
                     self.need("]")
-                    expr = Slice(expr, idx, stop_e, None)
+                    expr = self.part_of(expr, idx, stop_e, closed)
                     continue
                 self.need("]")
                 expr = Index(expr, idx)
@@ -1151,7 +1157,10 @@ class BraceBaseParser:
             self.skip_balanced("{", "}")
             return self.unparsed("block used as a value")
         if self.lang == "rust" and t.text == "match" and hasattr(self, "_parse_match"):
-            self._pending_stmts.append(self._parse_match(implicit_return=False))
+            if self.rich():
+                self._pending_stmts.extend(self.rich_match(False))
+            else:
+                self._pending_stmts.append(self._parse_match(implicit_return=False))
             return self.unparsed("match used as a value")
         if self.lang == "rust" and t.text == "if" and hasattr(self, "parse_if"):
             if hasattr(self, "_parse_rust_if_expr"):

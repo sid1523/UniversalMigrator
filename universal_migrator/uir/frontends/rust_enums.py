@@ -45,7 +45,7 @@ class Enums:
 
     def find_enums(self, mod: N.UIRModule) -> None:
         """Read before everything else, since a function may use an enum that stands below it."""
-        texts = [t.text for t in self.tokens]
+        texts = self.words()
         having = {texts[k + 1] for k in range(len(texts) - 1) if texts[k] in ("impl", "for")}
         self.data_enums: dict[str, dict[str, tuple[int, list]]] = {}
         self.result_fns: dict[int, tuple] = {}
@@ -219,13 +219,13 @@ class Enums:
         return test, names
 
     def rich(self) -> bool:
-        """Whether a pattern of the ``match`` that stands here takes a value apart."""
-        k, depth = self.i, 0
-        while self.tokens[k].text != "{":
+        """Whether a pattern of the ``match`` that stands here takes a value apart, or an arm leaves a loop."""
+        k, depth, words = self.i, 0, self.words()
+        while words[k] != "{":
             k += 1
         begin = True
         while k < len(self.tokens):
-            text = self.tokens[k].text
+            text = words[k]
             if begin and depth == 1:
                 at, self.i = self.i, k
                 while self.take("|") or self.take("&"):
@@ -234,7 +234,9 @@ class Enums:
                 self.i = at
                 if found:
                     return True
-            if depth == 1 and text == "if" and self.tokens[k - 1].text not in ("=>", ","):   # a condition on a pattern
+            if text == "break":   # it leaves the loop around the match, and would leave only a switch
+                return True
+            if depth == 1 and text == "if" and words[k - 1] not in ("=>", ","):   # a condition on a pattern
                 return True
             was = depth
             depth += text in ("{", "(", "[")
@@ -489,6 +491,10 @@ class Results(_Flags):
             leave: list = [N.Throw("RuntimeError", N.Lit(N.T_STR, "unwrap of an error"))]
         elif self.func is None:
             leave = self.stop()
+        elif isinstance(e, N.Intrinsic) and len(e.args) == 2:   # map_err(|_| other)?
+            if self.own is None or self.any(e.args[1]) or not (e.args[1].ty == self.own[1] or (isinstance(e.args[1], N.NewStruct) and e.args[1].struct_name == self.own[1].name)):
+                raise ValueError(f"{_FAIL}map_err to something else than the error of the function")
+            leave = [N.Return(self.wrong(e.args[1]))]
         elif self.own is None or _code(self.own[1]) != _code(kind[1]):
             raise ValueError(f"{_FAIL}? that turns an error into another one")
         else:

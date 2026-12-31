@@ -11,6 +11,11 @@ Release history from v0.6 on. See [docs/HISTORY.md](docs/HISTORY.md) for the v0.
   The other three (`Math.fma`, `SplittableRandom`, `zlib.compress`) stop with an error.
   - Java: `BigDecimal`, `java.time` (UTC and fixed offsets), digests, `ByteBuffer`, `BitSet`, executors, `CompletableFuture`, locks and more.
   - Python: `decimal`, `fractions`, `statistics`, `random`, `calendar`, `html` and others are CPython's own files, translated like the program; threads, complex numbers and `memoryview` work.
+- Rust to the same languages: parts of text, bytes and lists that are read (`&s[a..b]`, counted in bytes, and stopping where Rust panics), `std::str::from_utf8(..).unwrap()`,
+  `let n: i64 = text.parse().map_err(|_| ..)?`, byte literals that are brackets in a `match`, statements as arms, and `is_ascii_lowercase` and its kin.
+  A part of a list that is changed in place is refused.
+- **Fixed wrong output:** `break` in an arm of a Rust `match` left only the match and not the loop; the text of a failed `parse` for a number out of range; `Character.toString(int)` from Java
+  to JavaScript gave the number. `parse` stopped with an overflow on valid positive numbers in JavaScript and Python, and some shared reads were printed without a declaration.
 - Rust to Java, C#, JavaScript, TypeScript and Python: `sort_by_key`, byte strings and byte patterns, `{:x}` of a `u64`, and `+=` on an element with a cast in its index.
 - C and C++ output of the dynamic engine works out numbers without calling its runtime: a numeric test program went from about 5.4 seconds to under 1 (median of three runs).
 - **Fixed:** `Math.Min` and `Math.Max` of `ulong` compared as signed numbers in Java output of `csharp-java`. More of `Array`, `Environment`, `Console` and `BitConverter` is mapped,

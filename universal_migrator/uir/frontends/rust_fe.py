@@ -994,8 +994,7 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
             elif self.peek() in ("println", "print", "eprintln", "eprint") and self.peek(1) == "!" and not implicit_return:
                 body = [self._parse_print()]
             else:
-                e = self.parse_expr()
-                body = [implied(e)] if implicit_return else [ExprStmt(e)]
+                body = self.one_statement(implicit_return)
             self.take(",")
             cases.append(SwitchCase([] if is_def else vals, body))
         return Switch(scrut, cases)
@@ -1011,8 +1010,51 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
             return args[0]
         return super().map_static_call(owner, method, args)
 
+    def part_of(self, of: UIRExpr, start: UIRExpr | None, stop: UIRExpr | None, closed: bool) -> UIRExpr:
+        """A part that is only read. One that is changed is a place in the whole, not a copy."""
+        k, depth = self.i - 1, 0
+        while True:   # back over the brackets, and then over the name before them
+            depth += (self.tokens[k].kind == "OP") * ((self.tokens[k].text == "]") - (self.tokens[k].text == "["))
+            if not depth:
+                break
+            k -= 1
+        while k > 0 and (self.tokens[k - 1].kind == "IDENT" or self.tokens[k - 1].text == ".") and self.tokens[k - 1].text != "mut":
+            k -= 1
+        if self.tokens[k - 1].text == "mut" or (self.peek() == "." and re.match(r"sort|reverse|swap|fill|rotate|copy_|clone_from|select_|\w+_mut$", self.peek(1))):
+            return self.unparsed("a part of a list that is changed")
+        first = Lit(T_I64, 0) if start is None else Cast(start, T_I64)
+        if stop is None:
+            return MethodCall(of, "in part", [first])
+        last = Cast(stop, T_I64)
+        return MethodCall(of, "in part", [first, Binary("+", last, Lit(T_I64, 1), T_I64) if closed else last])
+
+    def _parsed_as(self) -> UIRType | None:
+        """The type of the variable, for ``let n: i64 = text.parse().map_err(...)?;``"""
+        k, words = self.i, self.words()
+        while words[k] == "?" or (words[k] == "." and words[k + 1] in ("map_err", "unwrap", "expect", "unwrap_or") and words[k + 2] == "("):
+            if words[k] == "?":
+                k += 1
+                continue
+            k, depth = k + 3, 1
+            while depth and k < len(words):
+                depth += (words[k] in ("(", "[", "{")) - (words[k] in (")", "]", "}"))
+                k += 1
+        return self._let_ty if k > self.i and words[k] == ";" else None
+
     def map_member_call(self, recv: UIRExpr, method: str, args: list[UIRExpr]) -> UIRExpr:
         fish, self._fish = self._fish, None
+        if method == "parse" and fish is None and self._let_ty is not None:
+            fish = self._parsed_as()
+        if method == "map_err" and len(args) == 1 and self.peek() == "?" and (told := getattr(args[0], "closure", None)) and len(told[0]) == 1 and isinstance(told[0][0], str):
+            if any(isinstance(n, Var) and n.name == told[0][0] for n in walk(told[1])):
+                return self.unparsed("map_err that uses the first error")
+            self.pop()
+            return Intrinsic("rust_try", [recv, told[1]])
+        if method == "from_utf8" and len(args) == 1 and ((isinstance(recv, FieldAccess) and recv.field_name == "str" and isinstance(recv.receiver, Var) and recv.receiver.name in ("std", "core"))
+                                                         or (isinstance(recv, Var) and recv.name in ("str", "String"))):
+            return Call("_um_rust_from_utf8", args)
+        if method in ("unwrap", "expect") and isinstance(recv, Call) and recv.callee == "_um_rust_from_utf8":
+            return Call("_um_rust_text", recv.args, T_STR)
         if (made := self.chain_call(recv, method, args, fish)) is not None:
             return made
         if method == "wrapping_add" and len(args) == 1:

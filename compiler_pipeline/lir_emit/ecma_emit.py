@@ -512,8 +512,12 @@ class JavaScriptEmitter(BaseUIREmitter):
             return f"Uint8Array.from({args[0]}, (b) => Number(b))"
         if n == "bytes_from_list":
             return f"Uint8Array.from({args[0]}, (b) => Number(b))"
+        if n in ("bytes_slice", "list_slice") and len(args) == 3 and self.big and not self.python:   # the bounds are checked before
+            return f"{args[0]}.slice(Number({args[1]}), Number({args[2]}))"
         if n == "bytes_to_str":
-            return f'new TextDecoder("utf-8", {{ fatal: true }}).decode({args[0]})'
+            if self.big and not self.python:   # a Vec<u8> may be a plain array
+                args[0] = f"Uint8Array.from({args[0]}, (b) => Number(b))"
+            return f'new TextDecoder("utf-8", {{ fatal: true, ignoreBOM: true }}).decode({args[0]})'
         if n in ("bytes_hex", "bytes_to_hex"):
             return f'Array.from({args[0]}, (b) => b.toString(16).padStart(2, "0")).join("")'
         if n == "gcd" and len(args) == 2:
