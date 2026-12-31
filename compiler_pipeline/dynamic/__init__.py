@@ -11,19 +11,34 @@ the same way through ``java/JavaJs.java``, from javac's attributed tree, over ``
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from itertools import zip_longest
+from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 
 from compiler_pipeline.routes.conformance import compare_outputs, utf8_env
-from compiler_pipeline.routes.contract import RouteError, build_report, new_destination, publish_outputs, read_translation, source_files
+from compiler_pipeline.routes.contract import (
+    RouteError,
+    build_report,
+    new_destination,
+    publish_outputs,
+    read_translation,
+    source_files,
+)
 from compiler_pipeline.routes.javac_toolchain import route_cache_root
 from compiler_pipeline.routes.node_toolchain import find_node_and_typescript
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 HERE = Path(__file__).resolve().parent
 SCHEMA = "dynamic-v1"
@@ -33,6 +48,7 @@ JS = frozenset({".js", ".jsx", ".mjs", ".cjs"})
 TS = frozenset({".ts", ".tsx", ".mts", ".cts"})
 PY = frozenset({".py"})
 JAVA = frozenset({".java"})
+ENGINE_FILES = frozenset({"js_runtime", "prelude", "jrt_js", "pyrt_js"})
 TARGETS = ("c", "cpp", "csharp", "java", "javascript", "python", "rust", "typescript")
 
 
@@ -53,6 +69,39 @@ def _java() -> str:
     return str(beside) if beside.is_file() else _tool("java")
 
 
+def _objects(compiler: str, flags: list[str], sources: list[str], out: Path, timeout: int) -> list[str]:
+    """Compile C or C++ ``sources`` side by side. The objects of the engine's own files, which most programs share, are kept."""
+    version = _run([compiler, "--version"], out, timeout).stdout
+    headers = b"".join(p.name.encode() + b"\0" + p.read_bytes() for p in sorted(out.glob("*.h")))
+    base = hashlib.sha256(repr((compiler, flags)).encode() + version + headers)
+    store = route_cache_root("dynamic") / "objects"
+
+    def compile_one(name: str) -> str:
+        obj = f"{name}.o"
+        kept = None
+        if Path(name).stem in ENGINE_FILES:
+            key = base.copy()
+            key.update(name.encode() + b"\0" + (out / name).read_bytes())
+            kept = store / f"{key.hexdigest()}.o"
+            if kept.is_file():
+                shutil.copyfile(kept, out / obj)
+                return obj
+        done = _run([compiler, *flags, "-c", name, "-o", obj], out, timeout)
+        if done.returncode:
+            message = f"{Path(compiler).stem} cannot compile {name}"
+            raise RouteError(message, [(done.stderr or done.stdout).decode("utf-8", "replace")[-4000:]])
+        if kept is not None:
+            store.mkdir(parents=True, exist_ok=True)
+            handle, part = tempfile.mkstemp(dir=store)
+            os.close(handle)
+            shutil.copyfile(out / obj, part)
+            Path(part).replace(kept)   # in one step: another run may read it at the same time
+        return obj
+
+    with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+        return list(pool.map(compile_one, sources))
+
+
 def build_output(target: str, out: Path, *, library: bool, timeout: int = 600) -> list[str]:
     """Build the generated program in ``out``; the command that starts it (empty for a library)."""
     here = [p.name for p in sorted(out.iterdir()) if p.is_file()]
@@ -70,7 +119,10 @@ def build_output(target: str, out: Path, *, library: bool, timeout: int = 600) -
         compiler, std, ext = ("gcc", "-std=c11", ".c") if target == "c" else ("g++", "-std=c++17", ".cpp")
         exe = out / ("migrated.exe" if os.name == "nt" else "migrated")
         sources = [n for n in here if n.endswith(ext)]
-        argv = [_tool(compiler), std, "-O1", *(["-fsyntax-only"] if library else ["-o", exe.name]), *sources, *([] if library else ["-lm", "-lpthread"])]
+        if library:
+            argv = [_tool(compiler), std, "-O1", "-fsyntax-only", *sources]
+        else:
+            argv = [_tool(compiler), "-o", exe.name, *_objects(_tool(compiler), [std, "-O1"], sources, out, timeout), "-lm", "-lpthread"]
         start = [str(exe)]
     elif target == "python":
         argv = [sys.executable, "-m", "py_compile", *(n for n in here if n.endswith(".py"))]
@@ -117,7 +169,13 @@ def _lower_python(files: list[Path], main: Path, into: Path, node: str, library:
 
 def _lower_java(files: list[Path], main: Path, into: Path, library: bool, timeout: int) -> tuple[list[Path], Path, dict[str, str]]:
     """The JavaScript of a Java program in ``into``: every file, the one to start with, and what the class path does not have."""
-    from compiler_pipeline.routes.javac_toolchain import DEFAULT_JVM_FLAGS, JAVAC_EXPORTS, compile_helper_jar, find_jdk17, java_binary
+    from compiler_pipeline.routes.javac_toolchain import (
+        DEFAULT_JVM_FLAGS,
+        JAVAC_EXPORTS,
+        compile_helper_jar,
+        find_jdk17,
+        java_binary,
+    )
 
     home, _ = find_jdk17()
     jar = compile_helper_jar(home, [HERE / "java" / "JavaJs.java"], route_cache_root("java-dynamic"), jar_name="java-js.jar")
@@ -158,6 +216,24 @@ def _without_frames(stderr: bytes) -> bytes:
         if not line.startswith((b"\tat ", b"\t... ")) and (not inside or not line.startswith(b"  ")):
             kept.append(line)
     return b"\n".join(kept)
+
+
+def _without_node_place(stderr: bytes) -> bytes:
+    """Drop what names the source from a JavaScript program's standard error: stack frames, and Node's report around an uncaught error."""
+    text = re.sub(rb"(?m)^ +at .*(?:\n|\Z)", b"", stderr.replace(b"\r\n", b"\n"))
+    node = re.search(rb"(?ms)(?:^\n)?^[^\n]+:\d+\n[^\n]*\n[ \t]*\^+\n\n?(.*?)\n(?:\(Use `node --trace-uncaught [^\n]*\n)?\nNode\.js v[^\n]*\n\Z", text)
+    if node:
+        return text[:node.start()] + node[1].rstrip(b"\n") + b"\n"
+    return re.sub(rb"(?ms)^Uncaught (?=[^\n]*(?:\n(?!Uncaught )[^\n]*)*\Z)", b"", text)
+
+
+def _first_difference(expected: subprocess.CompletedProcess[bytes], actual: subprocess.CompletedProcess[bytes], errors: Callable[[bytes], bytes]) -> str:
+    for name, a, b in (("standard output", expected.stdout, actual.stdout), ("standard error", errors(expected.stderr), errors(actual.stderr))):
+        left, right = (x.decode("utf-8", "replace").replace("\r\n", "\n").split("\n") for x in (a, b))
+        for n, (x, y) in enumerate(zip_longest(left, right, fillvalue="(nothing)"), 1):
+            if x != y:
+                return f"line {n} of {name}: {x[:400]!r} became {y[:400]!r}"
+    return f"exit code {expected.returncode} became {actual.returncode}"
 
 
 def migrate(
@@ -241,11 +317,12 @@ def migrate(
                     run_source = [_java(), "-Dfile.encoding=UTF-8", "-cp", classes, package[1].replace("/", ".") + named[1]]
                 expected = _run(run_source, original.parent, timeout, env=utf8_env())
                 actual = _run(start, original.parent, timeout, env=utf8_env())
-                errors = (_without_frames if lowered else bytes)
+                errors = _without_frames if lowered else _without_node_place
                 comparison = compare_outputs(
                     (expected.returncode, expected.stdout, errors(expected.stderr)), (actual.returncode, actual.stdout, errors(actual.stderr)))
                 if not comparison.get("matched"):
-                    raise RouteError(f"{source}-{target}: the two programs behave differently", [json.dumps(comparison)[:4000]])
+                    where = _first_difference(expected, actual, errors)
+                    raise RouteError(f"{source}-{target}: the two programs behave differently", [where, json.dumps(comparison)[:4000]])
     report = build_report(
         SCHEMA, status=status, source_language=source, target_language=target, frontend=TEXT_FRONTEND if text else FRONTEND,
         files=sorted(outputs), traps={**(raw.get("traps") or {}), **broken}, counts=raw.get("counts"), comparison=comparison,

@@ -396,7 +396,13 @@ public static class Js {
 
     /* ---- calls ---- */
     static bool callable(object f) { return f is Fn || (f is Proxy && ((Proxy)f).callable); }
-    static object run(Fn f, object self, object[] args) { System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack(); return f.code(f, self, args); }
+    static int depth;
+    /// <summary>The depth is counted: .NET runs a catch block on top of the stack that overflowed, which has to leave room for it.</summary>
+    static object run(Fn f, object self, object[] args) {
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+        int before = depth++;
+        try { if (before == 10400) throw error("RangeError", "Maximum call stack size exceeded"); return f.code(f, self, args); } finally { depth = before; }
+    }
     public static object call(object f, object self, params object[] args) {
         Fn g = f as Fn; if (g != null) return run(g, self, args);
         if (f is Missing) return trap(((Missing)f).name);
@@ -491,7 +497,21 @@ public static class Js {
     public static object n_code(object s, object i) { return (double)((string)s)[(int)(double)i]; }
     public static object n_index(object s, object t, object i) { return (double)((string)s).IndexOf((string)t, (int)(double)i, StringComparison.Ordinal); }
     public static object n_fromCodes(object v) { Arr a = (Arr)v; char[] c = new char[a.n]; for (int i = 0; i < c.Length; i++) c[i] = unchecked((char)int32(toNum(a.a[i]))); return new string(c); }
-    public static object n_lower(object s) { string r = ((string)s).ToLowerInvariant(); return r.IndexOf('\u0130') >= 0 ? r.Replace("\u0130", "i\u0307") : r; }
+    static bool cased(char c) { return char.IsUpper(c) || char.IsLower(c); }
+    static bool lookedPast(char c) {
+        var k = char.GetUnicodeCategory(c);
+        return k == System.Globalization.UnicodeCategory.NonSpacingMark || k == System.Globalization.UnicodeCategory.EnclosingMark || k == System.Globalization.UnicodeCategory.Format || k == System.Globalization.UnicodeCategory.ModifierLetter || k == System.Globalization.UnicodeCategory.ModifierSymbol || "'.:\u00b7\u2018\u2019\u2024\u2027".IndexOf(c) >= 0;
+    }
+    /// <summary>A capital sigma at the end of a word becomes another letter than inside it.</summary>
+    static string finalSigmas(string s, string r) {
+        char[] d = r.ToCharArray();
+        for (int i = s.IndexOf('\u03a3'); i >= 0; i = s.IndexOf('\u03a3', i + 1)) {
+            int a = i - 1, b = i + 1; while (a >= 0 && lookedPast(s[a])) a--; while (b < s.Length && lookedPast(s[b])) b++;
+            if (a >= 0 && cased(s[a]) && !(b < s.Length && cased(s[b]))) d[i] = '\u03c2';
+        }
+        return new string(d);
+    }
+    public static object n_lower(object s) { string r = ((string)s).ToLowerInvariant(); if (((string)s).IndexOf('\u03a3') >= 0) r = finalSigmas((string)s, r); return r.IndexOf('\u0130') >= 0 ? r.Replace("\u0130", "i\u0307") : r; }
     public static object n_upper(object s) { string r = ((string)s).ToUpperInvariant(); return r.IndexOf('\u00df') >= 0 ? r.Replace("\u00df", "SS") : r; }
     public static object n_norm(object s, object f) { string g = (string)f; return ((string)s).Normalize(g == "NFC" ? NormalizationForm.FormC : g == "NFD" ? NormalizationForm.FormD : g == "NFKC" ? NormalizationForm.FormKC : NormalizationForm.FormKD); }
     public static object n_join(object v, object sep) { Arr a = (Arr)v; StringBuilder b = new StringBuilder(); for (int i = 0; i < a.n; i++) { if (i > 0) b.Append((string)sep); b.Append((string)a.a[i]); } return b.ToString(); }

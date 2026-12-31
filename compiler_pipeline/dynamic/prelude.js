@@ -509,9 +509,10 @@ function sci(x, p) {
   var s = __n.exact(x), dot = s.indexOf("."), all = s.slice(0, dot) + s.slice(dot + 1), first = 0;
   while (first < all.length && all.charAt(first) === "0") first++;
   var e = dot - 1 - first;
-  if (first + p >= all.length || e < -40) { // too small for the plain text: scale it first
-    var t = ("" + x).split("e"), m = t[0].replace(".", ""), q = 0; while (m.charAt(q) === "0") q++; m = m.slice(q);
-    return [pad(roundText("0." + m + "0", p).slice(2), p, "0"), +t[1]];
+  if (first + p >= all.length || e < -40) { // too small for the plain text: x is m / 2^k, so its digits are those of m * 5^k
+    var m = x, k = 0; while (m !== __n.math(0, m)) { m *= 2; k++; }
+    var big = __n.bigFrom(m), five = __n.bigFrom(5), left = k; while (left > 0) { if (left & 1) big = big * five; five = five * five; left >>= 1; }
+    all = __n.bigStr(big, 10); first = 0; e = all.length - 1 - k; all += repeat("0", p + 1);
   }
   var r = roundText(all.slice(first, first + p) + "." + all.slice(first + p), 0);
   if (r.length > p) { r = r.slice(0, p); e++; }
@@ -523,7 +524,7 @@ function radix(x, r) {
   if (x !== x) return "NaN"; if (x === Infinity) return "Infinity"; if (x === -Infinity) return "-Infinity";
   var neg = x < 0, D = "0123456789abcdefghijklmnopqrstuvwxyz"; if (neg) x = -x;
   var i = __n.math(0, x), f = x - i, s = "";
-  if (i === 0) s = "0"; while (i > 0) { var m = i % r; s = D.charAt(m) + s; i = (i - m) / r; }
+  if (i === 0) s = "0"; while (i >= 9007199254740992 * r) { i /= r; s = "0" + s; } while (i > 0) { var m = i % r; s = D.charAt(__n.math(0, m)) + s; i = (i - m) / r; }
   if (f > 0) { // as few digits as tell the number apart from its neighbours
     var delta = Math.max(0.5 * (nextUp(x) - x), 5e-324), out = [];
     do { f *= r; delta *= r; var dg = __n.math(0, f); out.push(dg); f -= dg; if (f > 0.5 || (f === 0.5 && (dg & 1))) { if (f + delta > 1) { for (var j = out.length - 1; ; j--) { if (j < 0) { s = radix(__n.math(0, x) + 1, r); break; } if (out[j] + 1 < r) { out[j]++; break; } out.pop(); } break; } } } while (f >= delta);

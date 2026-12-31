@@ -179,6 +179,26 @@ static Big *big_div(Big *a, Big *b, Big **rest) {
     q->neg = a->neg != b->neg; r->neg = a->neg; *rest = big_trim(r); return big_trim(q);
 }
 static Big *big_pow(Big *a, long long e) { Big *r = big_int(1); while (e) { if (e & 1) r = big_mul(r, a); a = big_mul(a, a); e >>= 1; } return r; }
+/* a & b, a | b and a ^ b (op 5, 6 and 7) on two's complement in 16-bit pieces. */
+static void big_words(Big *a, uint16_t *w, int n) {
+    int *d = (int *)malloc(sizeof(int) * (size_t)(a->n + 1)), i, k, carry = 1; memcpy(d, a->d, sizeof(int) * (size_t)a->n);
+    for (k = 0; k < n; k++) {
+        int rest = 0; for (i = a->n - 1; i >= 0; i--) { int v = rest * 10000 + d[i]; d[i] = v / 65536; rest = v % 65536; }
+        if (a->neg) { rest = (rest ^ 0xffff) + carry; carry = rest >> 16; rest &= 0xffff; }
+        w[k] = (uint16_t)rest;
+    }
+    free(d);
+}
+static Big *big_bits(int op, Big *a, Big *b) {
+    int n = (a->n > b->n ? a->n : b->n) + 1, i, j, used = 0, neg, carry = 1; Big *r = big_new(n * 5 / 4 + 2);
+    uint16_t *x = (uint16_t *)malloc(sizeof(uint16_t) * (size_t)n * 2), *y = x + n;
+    big_words(a, x, n); big_words(b, y, n);
+    for (i = 0; i < n; i++) x[i] = (uint16_t)(op == 5 ? x[i] & y[i] : op == 6 ? x[i] | y[i] : x[i] ^ y[i]);
+    neg = x[n - 1] >> 15;
+    if (neg) for (i = 0; i < n; i++) { int v = (x[i] ^ 0xffff) + carry; carry = v >> 16; x[i] = (uint16_t)v; }
+    for (i = n - 1; i >= 0; i--) { long long c = x[i]; for (j = 0; j < used || c; j++) { c += (long long)r->d[j] * 65536; r->d[j] = (int)(c % 10000); c /= 10000; } used = j; }
+    free(x); r->neg = neg; return big_trim(r);
+}
 static double big_num(Big *a) { char *s = (char *)malloc((size_t)a->n * 4 + 2), *p = s; double d; int i; for (i = a->n - 1; i >= 0; i--) p += sprintf(p, "%04d", a->d[i]); *p = 0; d = strtod(s, NULL); free(s); return a->neg ? -d : d; }
 static Big *big_text(Str *s, int from, int radix) {
     Big *r = big_int(0), *m = big_int(radix); int i, neg = 0; if (radix == 10 && from < s->len && (s->d[from] == '-' || s->d[from] == '+')) neg = s->d[from++] == '-';
@@ -295,7 +315,7 @@ static Val arith(int op, Val a, Val b) {
             case 0: return big_val(big_add(p, q, 1)); case 1: return big_val(big_mul(p, q)); case 2: return big_val(big_div(p, q, &r)); case 3: big_div(p, q, &r); return big_val(r);
             case 4: if (q->neg) return error3("RangeError", ascii("Exponent must be non-negative")); return big_val(big_pow(p, big_small(q)));
             case 8: case 9: { long long s = big_small(q); if (op == 9) s = -s; if (s >= 0) return big_val(big_mul(p, big_pow(big_int(2), s))); { Big *d = big_div(p, big_pow(big_int(2), -s), &r); return big_val(r->n && p->neg ? big_add(d, big_int(1), 1) : d); } }
-            case 10: return type_error("BigInts have no unsigned right shift, use >> instead"); default: return trap("a bitwise operation on a BigInt");
+            case 10: return type_error("BigInts have no unsigned right shift, use >> instead"); default: return big_val(big_bits(op, p, q));
         }
     }
     x = a.u.n; y = b.u.n; if (op == 4) return js_n_pow(a, b);
@@ -321,6 +341,14 @@ Val js_dec(Val v) { if (v.t == T_NUM) return js_num(v.u.n - 1); v = numeric(v); 
 static int same(Val a, Val b) { if (a.t != b.t) return 0; switch (a.t) { case T_NUM: return a.u.n == b.u.n; case T_BOOL: return a.u.b == b.u.b; case T_STR: return same_str(a.u.s, b.u.s); case T_BIG: return !big_cmp(a.u.g, b.u.g); case T_OBJ: case T_SYM: return a.u.p == b.u.p; default: return 1; } }
 Val js_seq(Val a, Val b) { return js_bool(same(a, b)); }
 Val js_sne(Val a, Val b) { return js_bool(!same(a, b)); }
+/* The exact order of a BigInt and a number: as a double, 2^53 + 1 would equal 2^53. 2 when there is none. */
+static int big_vs(Big *a, double y) {
+    char s[400]; double x;
+    if (y != y) return 2;
+    if (isinf(y)) return y > 0 ? -1 : 1;
+    if (fabs(y) < 9007199254740992.0) { x = big_num(a); return x < y ? -1 : x > y; }
+    snprintf(s, sizeof s, "%.0f", y); return big_cmp(a, big_text(ascii(s), 0, 10));
+}
 Val js_eq(Val a, Val b) {
     int p = a.t == T_UNDEF || a.t == T_NULL, q = b.t == T_UNDEF || b.t == T_NULL;
     if (p || q) { MISSING(a); MISSING(b); return js_bool(p && q); }
@@ -328,7 +356,9 @@ Val js_eq(Val a, Val b) {
     if (IS_OBJ(a)) { a = js_n_prim(a, S("default")); FAIL; return js_eq(a, b); }
     if (IS_OBJ(b)) { b = js_n_prim(b, S("default")); FAIL; return js_eq(a, b); }
     if (a.t == T_SYM || b.t == T_SYM) return JS_FALSE;
-    return js_bool((a.t == T_BIG ? big_num(a.u.g) : to_num(a)) == (b.t == T_BIG ? big_num(b.u.g) : to_num(b)));
+    if (a.t == T_BIG) return js_bool(!big_vs(a.u.g, to_num(b)));
+    if (b.t == T_BIG) return js_bool(!big_vs(b.u.g, to_num(a)));
+    return js_bool(to_num(a) == to_num(b));
 }
 Val js_ne(Val a, Val b) { a = js_eq(a, b); return js_bool(!a.u.b); }
 static int order(Val a, Val b) { /* 2 when the two have no order */
@@ -338,7 +368,9 @@ static int order(Val a, Val b) { /* 2 when the two have no order */
         if (a.t == T_STR && b.t == T_STR) { Str *s = a.u.s, *t = b.u.s; for (i = 0; i < s->len && i < t->len; i++) if (s->d[i] != t->d[i]) return s->d[i] < t->d[i] ? -1 : 1; return s->len < t->len ? -1 : s->len > t->len; }
         if (a.t == T_BIG && b.t == T_BIG) return big_cmp(a.u.g, b.u.g);
     }
-    x = a.t == T_BIG ? big_num(a.u.g) : to_num(a); if (js_failed) return 2; y = b.t == T_BIG ? big_num(b.u.g) : to_num(b); if (js_failed) return 2;
+    if (a.t == T_BIG) { y = to_num(b); return js_failed ? 2 : big_vs(a.u.g, y); }
+    if (b.t == T_BIG) { x = to_num(a); if (js_failed) return 2; i = big_vs(b.u.g, x); return i == 2 ? 2 : -i; }
+    x = to_num(a); if (js_failed) return 2; y = to_num(b); if (js_failed) return 2;
     return x < y ? -1 : x > y ? 1 : x == y ? 0 : 2;
 }
 Val js_lt(Val a, Val b) { return js_bool(order(a, b) == -1); }
@@ -590,14 +622,21 @@ static int fold(int c, int up) { /* the case of the alphabets that are kept here
     if (c < 0xc0) return up && c == 0xb5 ? 0x39c : c;
     if (c < 0x100) return up ? (c >= 0xe0 && c != 0xf7 && c != 0xff ? c - 32 : c == 0xff ? 0x178 : c) : c < 0xdf && c != 0xd7 ? c + 32 : c;
     if (c < 0x180) { if (c == 0x130 || c == 0x149 || (up && c == 0x131)) return c == 0x131 ? 'I' : -1; if (c == 0x131 || c == 0x138) return c; if (c == 0x178) return up ? c : 0xff; if (c == 0x17f) return up ? 'S' : c; if ((c >= 0x139 && c <= 0x148) || c > 0x178) return up ? (c & 1 ? c : c - 1) : c & 1 ? c + 1 : c; return up ? c & ~1 : c | 1; }
-    if (c >= 0x391 && c <= 0x3c9 && c != 0x3b0) { if (up) return c == 0x3c2 ? 0x3a3 : c >= 0x3b1 ? c - 32 : c >= 0x3ac ? (c == 0x3ac ? 0x386 : c - 37) : c; if (c == 0x3a3) return -1; return c <= 0x3a9 ? c + 32 : c; }
+    if (c >= 0x391 && c <= 0x3c9 && c != 0x3b0) { if (up) return c == 0x3c2 ? 0x3a3 : c >= 0x3b1 ? c - 32 : c >= 0x3ac ? (c == 0x3ac ? 0x386 : c - 37) : c; if (c == 0x3a3) return -1; return c <= 0x3ab && c != 0x3a2 ? c + 32 : c; }
     if (c >= 0x400 && c < 0x460) return up ? (c >= 0x450 ? c - 80 : c >= 0x430 ? c - 32 : c) : c < 0x410 ? c + 80 : c < 0x430 ? c + 32 : c;
     if (c >= 0x1e00 && c < 0x1e96) return up ? c & ~1 : c | 1;
     if (c >= 0x1ea0 && c < 0x1f00) return up ? c & ~1 : c | 1;
     if ((c >= 0x180 && c < 0x250) || (c >= 0x250 && c < 0x2b0 && up) || (c >= 0x345 && c < 0x530) || (c >= 0x530 && c < 0x590) || (c >= 0x10a0 && c < 0x1100) || (c >= 0x13a0 && c < 0x1400) || (c >= 0x1c80 && c < 0x2000) || (c >= 0x2126 && c < 0x2190) || (c >= 0x24b6 && c < 0x24ea) || (c >= 0x2c00 && c < 0x2d30) || (c >= 0xa640 && c < 0xa800) || (c >= 0xab30 && c < 0xabc0) || (c >= 0xfb00 && c < 0xfb18) || (c >= 0xff21 && c < 0xff5b) || (c >= 0xd801 && c <= 0xd83a && c != 0xd835)) return -1;
     return c;
 }
-static Val change_case(Str *s, int up) { int i, k = 0; char16_t *d; Str *r = new_str(s->len * 2, &d); for (i = 0; i < s->len; i++) { int c = s->d[i]; if (up && c == 0xdf) { d[k++] = 'S'; d[k++] = 'S'; continue; } c = fold(c, up); if (c < 0) trap("the case of a letter of this alphabet"); d[k++] = (char16_t)c; } r->len = k; return js_str(r); }
+/* A capital sigma ends a word as another letter. Next to a mark that Unicode looks past, it stops the program. */
+static int cased(int c) { return fold(c, 0) != c || fold(c, 1) != c; }
+static int looked_past(int c) { return c == '\'' || c == '.' || c == ':' || c == '^' || c == '`' || c == 0xa8 || c == 0xad || c == 0xaf || c == 0xb4 || c == 0xb7 || c == 0xb8 || (c >= 0x2b0 && c < 0x370) || (c >= 0x483 && c < 0x48a) || (c >= 0x2010 && c < 0x2030) || c >= 0xd800; }
+static int small_sigma(Str *s, int i) {
+    int before = i ? s->d[i - 1] : ' ', after = i + 1 < s->len ? s->d[i + 1] : ' ';
+    return looked_past(before) || looked_past(after) ? -1 : cased(before) && !cased(after) ? 0x3c2 : 0x3c3;
+}
+static Val change_case(Str *s, int up) { int i, k = 0; char16_t *d; Str *r = new_str(s->len * 2, &d); for (i = 0; i < s->len; i++) { int c = s->d[i]; if (up && c == 0xdf) { d[k++] = 'S'; d[k++] = 'S'; continue; } c = !up && c == 0x3a3 ? small_sigma(s, i) : fold(c, up); if (c < 0) trap("the case of a letter of this alphabet"); d[k++] = (char16_t)c; } r->len = k; return js_str(r); }
 Val js_n_lower(Val s) { return change_case(s.u.s, 0); }
 Val js_n_upper(Val s) { return change_case(s.u.s, 1); }
 Val js_n_norm(Val s, Val f) { int i, top = same_str(f.u.s, ascii("NFC")) ? 0x300 : 0x80; for (i = 0; i < s.u.s->len; i++) if (s.u.s->d[i] >= top) return trap("Unicode normalization"); return s; }

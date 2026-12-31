@@ -326,6 +326,7 @@ methods(WeakSet.prototype, { add: function (k) { __n.mapSet(mapOf(this, "WeakSet
 
 /* ---- Promise, microtasks and timers ---- */
 var micro = [], microAt = 0, timers = [], timerId = 0, clock = 0;
+var ticks = []; // process.nextTick: all of them run before the next promise job
 function queueMicrotask(f) { micro.push(callable(f)); }
 function Promise(f) {
   if (!(isObj(this) && this instanceof Promise)) fail(TypeError, "Promise constructor cannot be invoked without 'new'");
@@ -391,7 +392,7 @@ function setInterval(f, ms) { return addTimer(f, ms, __n.slice(arguments, 2, arg
 function setImmediate(f) { var t = addTimer(f, 1, __n.slice(arguments, 1, arguments.length), false); timers[timers.length - 1].at = 0; return t; }
 function clearTimer(t) { if (t === undefined || t === null) return; var id = +t; for (var i = 0; i < timers.length; i++) if (timers[i].n === id) { timers.splice(i, 1); return; } }
 function drain() {
-  while (microAt < micro.length) { var f = micro[microAt++]; if (microAt > 1000) { micro.splice(0, microAt); microAt = 0; } f(); }
+  while (ticks.length || microAt < micro.length) { while (ticks.length) ticks.shift()(); if (microAt >= micro.length) break; do { var f = micro[microAt++]; if (microAt > 1000) { micro.splice(0, microAt); microAt = 0; } f(); } while (microAt < micro.length); }
   for (var i = 0; i < rejected.length; i++) if (!__n.slot(rejected[i]).h) { var e = __n.slot(rejected[i]).v; rejected = []; throw e; }
   rejected = [];
 }

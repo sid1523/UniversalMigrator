@@ -200,6 +200,23 @@ fn big_div(a: &Big, b: &Big) -> (Big, Big) {
     r.neg = a.neg; (trim(Big { neg: a.neg != b.neg, d: q }), trim(r))
 }
 fn big_pow(a: &Big, mut e: i64) -> Big { let (mut r, mut a) = (big_int(1), a.clone()); while e > 0 { if e & 1 == 1 { r = big_mul(&r, &a); } e >>= 1; if e > 0 { a = big_mul(&a, &a); } } r }
+/// `a & b`, `a | b` and `a ^ b` (op 5, 6 and 7) on two's complement in 16-bit pieces.
+fn big_words(a: &Big, n: usize) -> Vec<u32> {
+    let (mut d, mut carry) = (a.d.clone(), 1);
+    (0..n).map(|_| {
+        let mut rest = 0u64; for x in d.iter_mut().rev() { let v = rest * BASE + *x as u64; *x = (v >> 16) as u32; rest = v & 0xffff; }
+        let mut w = rest as u32; if a.neg { w = (w ^ 0xffff) + carry; carry = w >> 16; w &= 0xffff; } w
+    }).collect()
+}
+fn big_bits(op: i32, a: &Big, b: &Big) -> Big {
+    let n = a.d.len().max(b.d.len()) * 2 + 1;
+    let mut w: Vec<u32> = big_words(a, n).iter().zip(big_words(b, n)).map(|(x, y)| match op { 5 => x & y, 6 => x | y, _ => x ^ y }).collect();
+    let neg = w[n - 1] >> 15 == 1;
+    if neg { let mut carry = 1; for x in w.iter_mut() { let v = (*x ^ 0xffff) + carry; carry = v >> 16; *x = v & 0xffff; } }
+    let mut d: Vec<u32> = vec![];
+    for x in w.iter().rev() { let mut c = *x as u64; for v in d.iter_mut() { c += (*v as u64) << 16; *v = (c % BASE) as u32; c /= BASE; } if c > 0 { d.push(c as u32); } }
+    trim(Big { neg, d })
+}
 fn big_dec(a: &Big) -> String { let mut s = String::new(); if a.neg { s.push('-'); } match a.d.last() { None => s.push('0'), Some(t) => { s += &t.to_string(); for x in a.d.iter().rev().skip(1) { s += &format!("{:09}", x); } } } s }
 fn big_num(a: &Big) -> f64 { big_dec(a).parse().unwrap_or(f64::NAN) }
 fn big_text(s: &str, radix: u32) -> Option<Big> {
@@ -278,7 +295,7 @@ fn arith(op: u8, a: &Val, b: &Val) -> Res {
             0 => big_add(p, &neg(q)), 1 => big_mul(p, q), 2 => big_div(p, q).0, 3 => big_div(p, q).1,
             4 => { if q.neg { return error("RangeError", "Exponent must be non-negative"); } big_pow(p, big_small(q)) }
             8 | 9 => { let s = if op == 9 { -big_small(q) } else { big_small(q) }; if s >= 0 { big_mul(p, &big_pow(&big_int(2), s)) } else { let (d, r) = big_div(p, &big_pow(&big_int(2), -s)); if !r.d.is_empty() && p.neg { big_add(&d, &big_int(-1)) } else { d } } }
-            10 => return type_error("BigInts have no unsigned right shift, use >> instead"), _ => stop("a bitwise operation on a BigInt"),
+            10 => return type_error("BigInts have no unsigned right shift, use >> instead"), _ => big_bits(op as i32, p, q),
         }));
     }
     let (x, y) = (to_num(&a)?, to_num(&b)?); let (i, j) = (int32(x), int32(y));
@@ -302,6 +319,12 @@ pub fn dec(v: &Val) -> Res { Ok(match numeric(v)? { Val::Big(b) => big(big_add(&
 fn same(a: &Val, b: &Val) -> bool { match (a, b) { (Num(x), Num(y)) => x == y, (Bool(x), Bool(y)) => x == y, (Val::Str(x), Val::Str(y)) => Rc::ptr_eq(x, y) || (x.len == y.len && x.d() == y.d()), (Val::Big(x), Val::Big(y)) => x.neg == y.neg && x.d == y.d, (Val::Obj(x), Val::Obj(y)) => Rc::ptr_eq(x, y), (Val::Sym(x), Val::Sym(y)) => Rc::ptr_eq(x, y), (Undef, Undef) | (Null, Null) => true, _ => false } }
 pub fn seq(a: &Val, b: &Val) -> Val { Bool(same(a, b)) }
 pub fn sne(a: &Val, b: &Val) -> Val { Bool(!same(a, b)) }
+/// The exact order of a BigInt and a number: as an f64, 2^53 + 1 would equal 2^53.
+fn big_vs(a: &Big, y: f64) -> Option<std::cmp::Ordering> {
+    if y.is_infinite() { return Some(if y > 0.0 { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }); }
+    if y.is_nan() || y.abs() < 9007199254740992.0 { return big_num(a).partial_cmp(&y); }
+    big_text(&format!("{:.0}", y), 10).map(|b| big_cmp(a, &b))
+}
 fn loose(a: &Val, b: &Val) -> Result<bool, Val> {
     let (p, q) = (matches!(a, Undef | Null), matches!(b, Undef | Null));
     if p || q { check(a); check(b); return Ok(p && q); }
@@ -309,8 +332,10 @@ fn loose(a: &Val, b: &Val) -> Result<bool, Val> {
     if matches!(a, Val::Obj(_)) { return loose(&to_prim(a, "default")?, b); }
     if matches!(b, Val::Obj(_)) { return loose(a, &to_prim(b, "default")?); }
     if matches!(a, Val::Sym(_)) || matches!(b, Val::Sym(_)) { return Ok(false); }
-    let n = |v: &Val| if let Val::Big(x) = v { Ok(big_num(x)) } else { to_num(v) };
-    Ok(n(a)? == n(b)?)
+    let same = Some(std::cmp::Ordering::Equal);
+    if let Val::Big(x) = a { return Ok(big_vs(x, to_num(b)?) == same); }
+    if let Val::Big(y) = b { return Ok(big_vs(y, to_num(a)?) == same); }
+    Ok(to_num(a)? == to_num(b)?)
 }
 pub fn eq(a: &Val, b: &Val) -> Res { Ok(Bool(loose(a, b)?)) }
 pub fn ne(a: &Val, b: &Val) -> Res { Ok(Bool(!loose(a, b)?)) }
@@ -319,8 +344,9 @@ fn order(a: &Val, b: &Val) -> Result<Option<std::cmp::Ordering>, Val> {
     let (a, b) = (to_prim(a, "number")?, to_prim(b, "number")?);
     if let (Val::Str(x), Val::Str(y)) = (&a, &b) { return Ok(Some(x.d().cmp(y.d()))); }
     if let (Val::Big(x), Val::Big(y)) = (&a, &b) { return Ok(Some(big_cmp(x, y))); }
-    let n = |v: &Val| if let Val::Big(x) = v { Ok(big_num(x)) } else { to_num(v) };
-    Ok(n(&a)?.partial_cmp(&n(&b)?))
+    if let Val::Big(x) = &a { return Ok(big_vs(x, to_num(&b)?)); }
+    if let Val::Big(y) = &b { return Ok(big_vs(y, to_num(&a)?).map(|o| o.reverse())); }
+    Ok(to_num(&a)?.partial_cmp(&to_num(&b)?))
 }
 pub fn lt(a: &Val, b: &Val) -> Res { Ok(Bool(order(a, b)? == Some(std::cmp::Ordering::Less))) }
 pub fn gt(a: &Val, b: &Val) -> Res { Ok(Bool(order(a, b)? == Some(std::cmp::Ordering::Greater))) }

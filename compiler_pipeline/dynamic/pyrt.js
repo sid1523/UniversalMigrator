@@ -551,7 +551,7 @@ function eqv(a, b) { return a === b || truth($.eq(a, b)); }
 function sameList(x, y) { if (x.length !== y.length) return false; for (let i = 0; i < x.length; i++) if (!eqv(x[i], y[i])) return false; return true; }
 function equal(x, y) {
   const a = raw(x), b = raw(y);
-  if (isNum(a) && isNum(b)) { if (isInt(a) && isInt(b)) return typeof a === "bigint" || typeof b === "bigint" ? BigInt(a) === BigInt(b) : Number(a) === Number(b); return typeof a === "bigint" || typeof b === "bigint" ? (isFinite(flo0(a)) && flo0(a) === flo0(b)) : flo(a) === flo(b); }
+  if (isNum(a) && isNum(b)) { if (isInt(a) && isInt(b)) return typeof a === "bigint" || typeof b === "bigint" ? BigInt(a) === BigInt(b) : Number(a) === Number(b); return typeof a === "bigint" ? a == flo0(b) : typeof b === "bigint" ? flo0(a) == b : flo(a) === flo(b); }
   if (typeof a === "string" || typeof b === "string") return a === b;
   if (Array.isArray(a) && Array.isArray(b)) return sameList(a, b);
   if (a instanceof PyTuple && b instanceof PyTuple) return sameList(a.a, b.a);

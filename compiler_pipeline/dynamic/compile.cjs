@@ -27,6 +27,32 @@ function resolveFile(from, spec) {
   return null;
 }
 
+/**
+ * `super.x` and `super.x = v` become calls of __superGet and __superSet: TypeScript's own ES5 looks x up on the parent's
+ * prototype with that prototype as `this`, so accessors of the parent see the wrong object.
+ */
+const SUPER_HELPERS = "\nfunction __superGet(o, t, k) { return Reflect.get(o, k, t); }\nfunction __superSet(o, t, k, v) { Reflect.set(o, k, v, t); return v; }\n";
+function superAccess(ts) {
+  const K = ts.SyntaxKind, compound = { [K.PlusEqualsToken]: K.PlusToken, [K.MinusEqualsToken]: K.MinusToken, [K.AsteriskEqualsToken]: K.AsteriskToken, [K.SlashEqualsToken]: K.SlashToken };
+  const isSuper = (n) => (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && n.expression.kind === K.SuperKeyword;
+  return (context) => (file) => {
+    const f = context.factory;
+    const call = (name, args) => f.createCallExpression(f.createPropertyAccessExpression(f.createSuper(), name), undefined, args);
+    const key = (n) => ts.isPropertyAccessExpression(n) ? f.createStringLiteral(n.name.text) : ts.visitNode(n.argumentExpression, visit);
+    const visit = (n) => {
+      if (ts.isCallExpression(n) && isSuper(n.expression)) return f.updateCallExpression(n, n.expression, n.typeArguments, ts.visitNodes(n.arguments, visit));
+      if (ts.isBinaryExpression(n) && isSuper(n.left)) {
+        const op = n.operatorToken.kind, value = ts.visitNode(n.right, visit);
+        if (op === K.EqualsToken) return call("__superSet", [key(n.left), value]);
+        if (compound[op] && ts.isPropertyAccessExpression(n.left)) return call("__superSet", [key(n.left), f.createBinaryExpression(call("__superGet", [key(n.left)]), compound[op], value)]);
+      }
+      if (isSuper(n)) return call("__superGet", [key(n)]);
+      return ts.visitEachChild(n, visit, context);
+    };
+    return ts.visitNode(file, visit);
+  };
+}
+
 function toEs5(ts, file, text) {
   const ext = path.extname(file).toLowerCase();
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
@@ -40,7 +66,7 @@ function toEs5(ts, file, text) {
     target: ts.ScriptTarget.ES5, module: ts.ModuleKind.CommonJS, downlevelIteration: true, esModuleInterop: true, allowJs: true, jsx: ts.JsxEmit.React,
     experimentalDecorators: true, removeComments: true, ignoreDeprecations: "5.0", useDefineForClassFields: true, newLine: ts.NewLineKind.LineFeed,
   };
-  const attempt = (name) => ts.transpileModule(text, { compilerOptions: options, fileName: name, reportDiagnostics: true });
+  const attempt = (name) => ts.transpileModule(text, { compilerOptions: options, fileName: name, reportDiagnostics: true, transformers: /\bsuper\s*[.[]/.test(text) ? { before: [superAccess(ts)] } : undefined });
   let r = attempt(file.replace(/\.[cm]([jt]s)$/, ".$1")); // by their own names these would keep `export`
   // JavaScript allows octal escapes and literals where TypeScript does not; their values are the same.
   let bad = (r.diagnostics || []).filter((d) => d.category === ts.DiagnosticCategory.Error && !(/js/.test(ext) && [1121, 1487, 1488].includes(d.code)));
@@ -52,7 +78,8 @@ function toEs5(ts, file, text) {
     const d = bad[0], at = d.file && d.start !== undefined ? ":" + (d.file.getLineAndCharacterOfPosition(d.start).line + 1) : "";
     throw new LowerError(`${path.basename(file)}${at}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`);
   }
-  return r.outputText;
+  const out = r.outputText.replace(/([\w$.]+)\.__super(Get|Set)\.call\(/g, "__super$2($1, ");
+  return out === r.outputText ? out : out + SUPER_HELPERS;
 }
 
 function compileText(ts, title, text, unit, params) {
@@ -212,7 +239,7 @@ function shell(ts, lang, mods, entry, library) {
   return {
     "Cargo.toml": `[package]\nname = "migrated"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n\n[profile.release]\nopt-level = 0\n\n[workspace]\n`,
     "src/js.rs": names(rt("js.rs")), "src/prelude.rs": lib,
-    ...(library ? { "src/lib.rs": head } : { "src/main.rs": head + `\nfn main() {\n    std::thread::Builder::new().stack_size(1 << 30).spawn(|| {\n        modules();\n        js::run(${quote(entry)});\n    }).unwrap().join().ok();\n}\n` }),
+    ...(library ? { "src/lib.rs": head } : { "src/main.rs": head + `\nfn main() {\n    std::thread::Builder::new().stack_size(1 << 30).spawn(|| {\n        modules();\n        js::run(${quote(entry)});\n    }).unwrap().join().unwrap_or_else(|_| std::process::exit(101));\n}\n` }),
   };
 }
 

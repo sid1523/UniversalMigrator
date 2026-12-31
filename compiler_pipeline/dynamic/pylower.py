@@ -3,15 +3,12 @@ from __future__ import annotations
 
 import ast
 import json
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 
 RESERVED = frozenset(
-    "abstract arguments await async boolean break byte case catch char class const continue debugger default delete do double else enum eval export "
-    "extends false final finally float for function goto if implements import in instanceof int interface let long native new null package private "
-    "protected public return short static super switch synchronized this throw throws transient true try typeof undefined var void volatile while "
-    "with yield NaN Infinity module exports require of get set __proto__ constructor prototype Object Array globalThis".split())
+    ["abstract", "arguments", "await", "async", "boolean", "break", "byte", "case", "catch", "char", "class", "const", "continue", "debugger", "default", "delete", "do", "double", "else", "enum", "eval", "export", "extends", "false", "final", "finally", "float", "for", "function", "goto", "if", "implements", "import", "in", "instanceof", "int", "interface", "let", "long", "native", "new", "null", "package", "private", "protected", "public", "return", "short", "static", "super", "switch", "synchronized", "this", "throw", "throws", "transient", "true", "try", "typeof", "undefined", "var", "void", "volatile", "while", "with", "yield", "NaN", "Infinity", "module", "exports", "require", "of", "get", "set", "__proto__", "constructor", "prototype", "Object", "Array", "globalThis"])
 BIN = {
     ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul", ast.Div: "div", ast.FloorDiv: "fdiv", ast.Mod: "mod", ast.Pow: "pow", ast.LShift: "shl",
     ast.RShift: "shr", ast.BitOr: "bor", ast.BitXor: "bxor", ast.BitAnd: "band", ast.MatMult: "matmul",
@@ -43,7 +40,7 @@ def member(name: str) -> str:
 
 
 class Scope:
-    def __init__(self, kind: str, parent: "Scope | None"):
+    def __init__(self, kind: str, parent: Scope | None):
         self.kind, self.parent = kind, parent
         self.bound: set[str] = set()
         self.globals: set[str] = set()
@@ -52,7 +49,7 @@ class Scope:
         self.is_async = self.is_gen = False
         self.private: str | None = parent.private if parent else None
 
-    def function(self) -> "Scope":
+    def function(self) -> Scope:
         s = self
         while s.kind == "comp" and s.parent:
             s = s.parent
@@ -98,9 +95,7 @@ def collect(body, scope: Scope) -> None:
             for a in n.names:
                 if a.name != "*":
                     scope.bound.add(a.asname or a.name.split(".")[0])
-        elif isinstance(n, ast.ExceptHandler) and n.name:
-            scope.bound.add(n.name)
-        elif isinstance(n, (ast.MatchAs, ast.MatchStar)) and n.name:
+        elif (isinstance(n, ast.ExceptHandler) and n.name) or (isinstance(n, (ast.MatchAs, ast.MatchStar)) and n.name):
             scope.bound.add(n.name)
         elif isinstance(n, ast.MatchMapping) and n.rest:
             scope.bound.add(n.rest)
@@ -127,7 +122,7 @@ def _awaits(n) -> bool:
 
 
 class Lower:
-    def __init__(self, name: str, text: str, project: "Project", package: bool):
+    def __init__(self, name: str, text: str, project: Project, package: bool):
         self.name, self.project, self.package = name, project, package
         self.tree = ast.parse(text)
         self.out: list[str] = []

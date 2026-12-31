@@ -25,13 +25,26 @@ with exit code 70 and its name when it is *used*; the report lists it under `tra
 ## Checks
 
 `compare=True, trusted=True` runs both programs and fails unless exit code, standard output and standard error (without stack
-frames) are equal. It is not available for TypeScript output.
+frames) are equal. It is not available for TypeScript output. For JavaScript, what Node prints around an uncaught error (file,
+line, `Node.js v22`) is left out; the error itself is compared.
+
+`tests/test_dynamic_engine.py` runs the programs of `tests/fixtures/dynamic` this way. Those in `runtime/` are aimed at the parts
+written by hand for each language, and are compared in C, C++, Rust and C#.
+
+The engine's own C and C++ files take over a minute to compile and are the same for most programs, so their objects are kept in
+the cache directory (`UMIG_CACHE`), by the text of the file and its headers, the compiler's version and the options.
 
 ## Known differences
 
 - JavaScript: a `let` can be read before its declaration (it is `undefined`); `arguments` does not follow assignments to
-  parameters; the text of "is not a function" errors names less of the expression.
+  parameters; the text of "is not a function" errors names less of the expression, and so does that of a write to a read-only property;
+  `console.log` shows a class as a function.
+- `Math.sin`, `exp`, `pow` and the like come from the library of the target language, and the last digit can differ from Node's.
+  JavaScript allows that. Of 1,200 values in C, 57 differed for `sin`, 218 for `exp`, 63 for `log` and none for `sqrt`; the
+  hyperbolic functions differ more often. Java output has it too (57, 110 and 63).
 - C and C++ output never frees memory. In Rust, local time needs `TZ=UTC`. In C, changing the case of rare alphabets traps.
+- C#: the upper case of ligatures such as `ﬁ` stays one letter.
+- Java programs: the message of a `ClassCastException` leaves out the modules, and storing a wrong type in an array is not noticed.
 - Python: `hash()` of a string and the order of sets are the engine's own, stable from run to run; frames in tracebacks are
   left out; `argparse` help and seeded random numbers trap.
 - Java:

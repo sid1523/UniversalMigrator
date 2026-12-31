@@ -74,6 +74,85 @@ def test_java_program_behaves_the_same(tmp_path, target):
     assert report["comparison"]["matched"]
 
 
+def same_as_the_source(tmp_path, target: str, sources, entry: Path) -> None:
+    report = dynamic.migrate(sources, tmp_path / "out", target=target, entry=entry, compare=True, trusted=True)
+    assert report["comparison"]["matched"]
+
+
+@pytest.mark.parametrize("target", ["c", "cpp", "rust", "csharp"])
+def test_javascript_program_for_the_runtime_behaves_the_same(tmp_path, target):
+    """numbers, strings, objects, promises, deep recursion and more, as one program: see fixtures/dynamic/runtime/all.js."""
+    need(target)
+    same_as_the_source(tmp_path, target, [*sorted((FIXTURES / "runtime").glob("*.js")), FIXTURES / "features.js", FIXTURES / "finally.js"], FIXTURES / "runtime" / "all.js")
+
+
+@pytest.mark.parametrize("target", ["c", "cpp", "rust", "csharp"])
+def test_python_program_for_the_runtime_behaves_the_same(tmp_path, target):
+    need(target)
+    same_as_the_source(tmp_path, target, sorted((FIXTURES / "runtime").glob("*.py")), FIXTURES / "runtime" / "all.py")
+
+
+@pytest.mark.parametrize("target", ["c", "cpp", "rust", "csharp"])
+def test_java_program_for_the_runtime_behaves_the_same(tmp_path, target):
+    need("java")
+    need(target)
+    same_as_the_source(tmp_path, target, [FIXTURES / "runtime" / "Low.java"], FIXTURES / "runtime" / "Low.java")
+
+
+@pytest.mark.parametrize("name", ["features.py", "library.py", "Features.java", "More.java", "Bank.java", "Maps.java", "Tricky.java"])
+def test_older_programs_behave_the_same_in_c(tmp_path, name):
+    need("java")
+    need("c")
+    same_as_the_source(tmp_path, "c", [FIXTURES / name], FIXTURES / name)
+
+
+def test_comparison_sees_a_runtime_that_is_wrong(tmp_path, monkeypatch):
+    need("c")
+    (tmp_path / "main.js").write_text("console.log(6 * 7);\n", encoding="utf-8")
+    build = dynamic.build_output
+
+    def break_and_build(target, out, **options):
+        runtime = out / "js_runtime.c"
+        text = runtime.read_text(encoding="utf-8")
+        assert text.count("Val js_mul(Val a, Val b) {") == 1
+        runtime.write_text(text.replace("Val js_mul(Val a, Val b) {", "Val js_mul(Val a, Val b) { return js_num(41);"), encoding="utf-8")
+        return build(target, out, **options)
+
+    monkeypatch.setattr(dynamic, "build_output", break_and_build)
+    with pytest.raises(RouteError, match="line 1 of standard output: '42' became '41'"):
+        dynamic.migrate([tmp_path / "main.js"], tmp_path / "out", target="c", compare=True, trusted=True)
+
+
+@pytest.mark.parametrize("last", ["throw new RangeError('late');", "Promise.reject(new Error('lost'));", "throw { a: 1 };", "console.error('Uncaught x'); throw 5;"])
+def test_javascript_that_ends_with_an_error_can_be_compared(tmp_path, last):
+    (tmp_path / "main.js").write_text(f"console.log('before');\n{last}\n", encoding="utf-8")
+    report = dynamic.migrate([tmp_path / "main.js"], tmp_path / "out", target="python", compare=True, trusted=True)
+    assert report["comparison"]["matched"]
+
+
+def test_the_error_itself_is_still_compared():
+    node = b"C:\\a b\\m.js:1\r\nthrow new Error('x')\r\n^\r\n\r\nError: x\r\n    at m.js:1:7\r\n\r\nNode.js v22.16.0\r\n"
+    assert dynamic._without_node_place(node) == dynamic._without_node_place(b"Uncaught Error: x\n    at <anonymous>\n") == b"Error: x\n"
+    assert dynamic._without_node_place(node) != dynamic._without_node_place(b"Uncaught Error: y\n    at <anonymous>\n")
+    assert dynamic._without_node_place(b"warning\n" + node) == b"warning\nError: x\n"
+
+
+def test_kept_objects_do_not_hide_a_changed_header(tmp_path, monkeypatch):
+    need("c")
+    monkeypatch.setenv("UMIG_CACHE", str(tmp_path / "cache"))
+
+    def built(name, value):
+        out = tmp_path / name
+        out.mkdir()
+        (out / "js_runtime.h").write_text(f"#define VALUE {value}\n", encoding="utf-8")
+        (out / "js_runtime.c").write_text('#include "js_runtime.h"\nint value(void) { return VALUE; }\n', encoding="utf-8")
+        (out / "main.c").write_text("int value(void);\nint main(void) { return value(); }\n", encoding="utf-8")
+        return run(dynamic.build_output("c", out, library=False))[0]
+
+    assert [built("a", 3), built("b", 3), built("c", 4)] == [3, 3, 4]
+    assert len(list((tmp_path / "cache" / "dynamic" / "objects").iterdir())) == 2
+
+
 JAVA_WITH_A_MISSING_PACKAGE = """package app;
 import org.gone.Client;
 public class Main {
@@ -211,3 +290,18 @@ def test_the_engine_takes_over_what_a_typed_route_refuses(tmp_path):
 def test_comparison_needs_trust(tmp_path):
     with pytest.raises(RouteError):
         dynamic.migrate([FIXTURES / "features.py"], tmp_path / "out", target="javascript", compare=True)
+
+
+def test_rust_program_that_panics_does_not_succeed(tmp_path):
+    need("rust")
+    (tmp_path / "main.js").write_text("console.log('started');\n", encoding="utf-8")
+    dynamic.migrate([tmp_path / "main.js"], tmp_path / "out", target="rust")
+    main = tmp_path / "out" / "src" / "main.rs"
+    text = main.read_text(encoding="utf-8")
+    assert text.count("        js::run(") == 1
+    main.write_text(text.replace("        js::run(", '        if std::env::args().count() > 1 { panic!("broken runtime"); }\n        js::run('), encoding="utf-8")
+    built = subprocess.run(["cargo", "build", "--offline", "--quiet"], cwd=tmp_path / "out", capture_output=True, timeout=600)
+    assert built.returncode == 0, built.stderr.decode("utf-8", "replace")[-2000:]
+    program = next(p for p in (tmp_path / "out" / "target" / "debug").iterdir() if p.stem == "migrated" and p.suffix in ("", ".exe"))
+    assert run([program]) == (0, "started\n")
+    assert run([program, "panic"])[0] == 101

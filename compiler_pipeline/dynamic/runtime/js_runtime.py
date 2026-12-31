@@ -17,7 +17,7 @@ from decimal import Decimal
 NAN = math.nan
 INF = math.inf
 T = True
-UNMAPPED = frozenset("@UNMAPPED@".split(" "))
+UNMAPPED = frozenset(["@UNMAPPED@"])
 
 
 class _Null:
@@ -45,14 +45,15 @@ class Sym:
 
 class Prop:
     """A property with an accessor or with other than the usual attributes."""
-    __slots__ = ("value", "get", "set", "flags")
+
+    __slots__ = ("flags", "get", "set", "value")
 
     def __init__(self, value, flags, get=None, set_=None):
         self.value, self.flags, self.get, self.set = value, flags, get, set_
 
 
 class Obj:
-    __slots__ = ("proto", "props", "cls", "slot", "fixed")
+    __slots__ = ("cls", "fixed", "props", "proto", "slot")
 
     def __init__(self, proto):
         self.proto, self.props, self.cls, self.slot, self.fixed = proto, {}, "Object", None, False
@@ -104,6 +105,7 @@ class Proxy(Obj):
 
 class Missing(Obj):
     """Stands for a module or global that the output does not have."""
+
     __slots__ = ("name",)
 
     def __init__(self, name):
@@ -1294,6 +1296,7 @@ def n_bigFrom(v):
 
 class Table(Obj):
     """Insertion-ordered table behind Map and Set; removed places stay so that running iterators keep their position."""
+
     __slots__ = ("at", "ks", "vs")
 
     def __init__(self):

@@ -91,12 +91,7 @@ class PersistentJsonWorker:
         self._proc = None
         if proc is None:
             return
-        for stream in (proc.stdin, proc.stdout, proc.stderr):
-            if stream is not None:
-                try:
-                    stream.close()
-                except Exception:
-                    pass
+        # Kill first: close() waits for the lock that a thread blocked in readline() holds until the pipe ends.
         if proc.poll() is None:
             try:
                 proc.kill()
@@ -106,6 +101,12 @@ class PersistentJsonWorker:
                 proc.wait(timeout=2)
             except Exception:
                 pass
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
 
     def _stderr_summary(self) -> str:
         return "\n".join(self._stderr_tail)[-2000:]
