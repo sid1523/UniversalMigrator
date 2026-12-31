@@ -39,9 +39,11 @@ This is the only roadmap of the repository. Finished milestones are in [HISTORY.
 ## Open after v1.0
 
 - **Compare more corpus programs with their source.** 1,302 corpus targets got through the dynamic engine. A first batch of 12 small modules without
-  dependencies, called with fixed inputs, gave the same output in 48 of 72 translations, and in 63 after fixes. Of the other nine, six differ in the last digit of
-  `sin` and `cos`, and three in the case of rare letters in C, C++ and C#. Whole repositories have not been compared.
+  dependencies, called with fixed inputs, gave the same output in 48 of 72 translations, and in 63 after fixes. Of the other nine, six differed in the last digit of
+  `sin` and `cos`, and three in the case of rare letters in C, C++ and C#; both causes are fixed, but the batch has not been run again. Whole repositories have not been compared.
 - **C, C++, C# and Rust sources of the corpus** have not been run with the current code. The dynamic engine has no front end for them; C# would be the next one, over Roslyn.
+- **Last digits in `java-csharp`:** `sin`, `cos`, `tan`, `exp`, `log`, `log10` and `pow` of `Math` can differ from Java, which has its own machine code for them.
+- **BigInt in `ts-python`:** `console.log(2n)` prints `2`, not `2n`.
 - **CI on GitHub:** runs on Linux, Windows and macOS since 31 December; not all of it passes yet.
 - **Type errors:** `ci/pyright_baseline.json` records the ones that are left. Most come from nodes whose base class does not declare its fields (`UIRExpr`), and from mixins. New ones fail CI.
 - **Large files:** `java_python/tests_gate.py`, `routes/polish.py`, `lir_adapters.py` and `oracle.py` have been split. What is left over 1,500 lines is mostly one class a file (`Walker`, `CEmitter`, `BraceBaseParser`, `Expressions`, `Translator`, `Body`, `Rust`, `Parser`) or a runtime that is copied into the output as one file.

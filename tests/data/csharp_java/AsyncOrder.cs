@@ -3,8 +3,8 @@ using System; using System.Collections.Generic; using System.Linq; using System.
 class AsyncOrder {
   static object l = new object(); static List<string> log = new List<string>();
   static void L(string s) { lock (l) log.Add(s); }
-  static async Task W(string n, Task g) { await g; if (n == "w1") Thread.Sleep(50); L(n); Thread.Sleep(n == "w1" ? 50 : 200); L(n + "'"); }
-  static void Show(string n) { Thread.Sleep(300); Console.WriteLine(n + ": " + string.Join(" ", log)); log.Clear(); }
+  static async Task W(string n, Task g) { await g; if (n == "w1") Thread.Sleep(200); L(n); Thread.Sleep(n == "w1" ? 200 : 1000); L(n + "'"); }
+  static void Show(string n) { Thread.Sleep(1300); Console.WriteLine(n + ": " + string.Join(" ", log)); log.Clear(); }
   static void Main() {
     
     foreach (var k in new[] { 1, 2 }) { var t = new TaskCompletionSource<int>(); for (int i = 0; i < k; i++) W("w" + i, t.Task); t.SetResult(1); L("set"); Show("tcs" + k); }

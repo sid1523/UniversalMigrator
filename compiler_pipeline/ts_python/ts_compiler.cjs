@@ -1860,7 +1860,7 @@ function translateConfig(cfg, ts) {
       case ts.SyntaxKind.GreaterThanGreaterThanEqualsToken: rhs = big ? `js_bigint_shr(${lv}, ${rv})` : `js_i32(js_i32(${lv}) >> (js_u32(${rv}) & 31))`; break;
       case ts.SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken: rhs = `(js_u32(${lv}) >> (js_u32(${rv}) & 31))`; break;
       case ts.SyntaxKind.QuestionQuestionEqualsToken: rhs = `(${rv} if (${lv} is None or ${lv} is UNDEFINED) else ${lv})`; break;
-      case ts.SyntaxKind.AsteriskAsteriskEqualsToken: rhs = big ? `(${lv} ** ${rv})` : `(js_num(${lv}) ** js_num(${rv}))`; break;
+      case ts.SyntaxKind.AsteriskAsteriskEqualsToken: rhs = big ? `(${lv} ** ${rv})` : `JSMath.pow(${lv}, ${rv})`; break;
       case ts.SyntaxKind.AmpersandAmpersandEqualsToken: rhs = `(${rv} if js_truthy(${lv}) else ${lv})`; break;
       case ts.SyntaxKind.BarBarEqualsToken: rhs = `(${lv} if js_truthy(${lv}) else ${rv})`; break;
       default:
@@ -2208,7 +2208,7 @@ function translateConfig(cfg, ts) {
         return `js_add(${l}, ${r})`;
       case ts.SyntaxKind.MinusToken: return big ? `(${l} - ${r})` : `(js_num(${l}) - js_num(${r}))`;
       case ts.SyntaxKind.AsteriskToken: return big ? `(${l} * ${r})` : `(js_num(${l}) * js_num(${r}))`;
-      case ts.SyntaxKind.AsteriskAsteriskToken: return big ? `(${l} ** ${r})` : `(js_num(${l}) ** js_num(${r}))`;
+      case ts.SyntaxKind.AsteriskAsteriskToken: return big ? `(${l} ** ${r})` : `JSMath.pow(${l}, ${r})`;
       case ts.SyntaxKind.SlashToken: return big ? `js_bigint_div(${l}, ${r})` : `js_div(${l}, ${r})`;
       case ts.SyntaxKind.PercentToken: return big ? `js_bigint_mod(${l}, ${r})` : `js_mod(${l}, ${r})`;
       case ts.SyntaxKind.EqualsEqualsEqualsToken: return `js_strict_eq(${l}, ${r})`;

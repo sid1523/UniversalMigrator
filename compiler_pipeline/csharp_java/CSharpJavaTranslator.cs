@@ -253,6 +253,7 @@ static partial class CSharpJavaTranslator
     {
         var sb = new StringBuilder("{\n");
         sb.Append("  \"status\": ").Append(Json(status)).Append(",\n");
+        sb.Append("  \"runtime_major\": ").Append(Environment.Version.Major).Append(",\n");
         sb.Append("  \"entry_class\": ").Append(entryClass == null ? "null" : Json(entryClass)).Append(",\n");
         sb.Append("  \"baseline_emitted\": ").Append(baselineEmitted ? "true" : "false").Append(",\n");
         if (_refused > 0)   // the refused reason is the lowering's; what it therefore left behind is no news
@@ -338,7 +339,10 @@ static partial class CSharpJavaTranslator
             }
             Directory.CreateDirectory(outDir);
 
-            var parseOpts = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest).WithPreprocessorSymbols(defined);
+            // C# 14 binds calls on arrays to the methods of spans, which have no counterpart here
+            var newest = LanguageVersion.Latest.MapSpecifiedToEffectiveVersion();
+            if ((int)newest > 1300) newest = (LanguageVersion)1300;
+            var parseOpts = CSharpParseOptions.Default.WithLanguageVersion(newest).WithPreprocessorSymbols(defined);
             var trees = sources.Select(s => CSharpSyntaxTree.ParseText(File.ReadAllText(s, Encoding.UTF8), parseOpts, s)).ToArray();
             if (implicitUsings.Count > 0) trees = trees.Append(ImplicitUsings(implicitUsings, trees, parseOpts)).ToArray();
 

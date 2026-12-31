@@ -24,7 +24,18 @@ public class FileOutputStream : OutputStream {
 //@native umig.Files
 /// <summary>File system primitives behind java.io, with Windows' own error texts.</summary>
 public static class JRT_Files {
+//@host windows
     public static string Why(System.Exception e, string n) => e is System.UnauthorizedAccessException ? "Access is denied" : e is System.IO.DirectoryNotFoundException ? "The system cannot find the path specified" : e is System.IO.FileNotFoundException ? "The system cannot find the file specified" : e.Message;
+//@host unix
+    public static string Why(System.Exception e, string n) => System.IO.Directory.Exists(n) ? "Is a directory" : e is System.UnauthorizedAccessException ? "Permission denied" : e is System.IO.DirectoryNotFoundException || e is System.IO.FileNotFoundException ? "No such file or directory" : e.Message;
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "access")] public static extern int Access(string path, int mode);
+    /// <summary>The path without links, as realpath gives it; what does not exist stays as it is written.</summary>
+    public static string Real(string p, int links) {
+        if (links > 40) throw new System.IO.IOException("Too many levels of symbolic links"); string done = "/";
+        foreach (string part in System.IO.Path.GetFullPath(p).Split('/')) if (part.Length > 0) { string next = System.IO.Path.Combine(done, part), to = Info(next).LinkTarget; done = to == null ? next : Real(System.IO.Path.Combine(done, to), links + 1); }
+        return done;
+    }
+//@host any
     public static bool Try(System.Action a) { try { a(); return true; } catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException || e is System.ArgumentException || e is System.NotSupportedException) { return false; } }
     public static T Get<T>(System.Func<T> f, T failed) { try { return f(); } catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException || e is System.ArgumentException || e is System.NotSupportedException) { return failed; } }
     public static System.IO.FileSystemInfo Info(string p) => System.IO.Directory.Exists(p) ? new System.IO.DirectoryInfo(p) : (System.IO.FileSystemInfo)new System.IO.FileInfo(p);
@@ -32,15 +43,34 @@ public static class JRT_Files {
 }
 //@replace java.io.DefaultFileSystem#getFileSystem() uses java.io.WinNTFileSystem#<init>()
     public static FileSystem getFileSystem() => new WinNTFileSystem();
+//@host windows
 //@replace java.io.WinNTFileSystem#<init>() uses java.io.FileSystem#<init>() java.io.WinNTFileSystem#semicolon java.io.WinNTFileSystem#slash java.io.WinNTFileSystem#altSlash java.io.WinNTFileSystem#userDir
     public WinNTFileSystem() { _slash = '\\'; _semicolon = ';'; _altSlash = '/'; _userDir = System.Environment.CurrentDirectory; }
+//@host unix
+//@replace java.io.WinNTFileSystem#<init>() uses java.io.FileSystem#<init>() java.io.WinNTFileSystem#slash java.io.WinNTFileSystem#colon java.io.WinNTFileSystem#userDir
+    public WinNTFileSystem() { _slash = '/'; _colon = ':'; _userDir = System.Environment.CurrentDirectory; }
+//@host any
 //@drop java.io.WinNTFileSystem#<clinit>
+//@host windows
 //@replace java.io.WinNTFileSystem#canonicalize(java.lang.String) uses java.io.IOException#<init>(java.lang.String)
     public override string canonicalize(string p) { try { return System.IO.Path.GetFullPath(p); } catch (System.Exception e) { throw new IOException(e.Message); } }
+//@host unix
+//@replace java.io.WinNTFileSystem#canonicalize(java.lang.String) uses java.io.IOException#<init>(java.lang.String) umig.Files
+    public override string canonicalize(string p) { try { return JRT_Files.Real(p, 0); } catch (System.Exception e) { throw new IOException(e.Message); } }
+//@host any
 //@replace java.io.WinNTFileSystem#getBooleanAttributes(java.io.File) uses java.io.File#getPath() umig.Files
     public override int getBooleanAttributes(File f) => JRT_Files.Get(() => { var i = JRT_Files.Info(f.getPath()); if (!i.Exists) return 0; return 1 | (i is System.IO.DirectoryInfo ? 4 : 2) | ((i.Attributes & System.IO.FileAttributes.Hidden) != 0 ? 8 : 0); }, 0);
+//@host unix
+//@replace java.io.WinNTFileSystem#getBooleanAttributes0(java.io.File) uses java.io.File#getPath() umig.Files
+    public int getBooleanAttributes0(File f) => getBooleanAttributes(f) & 7;
+//@host any
+//@host windows
 //@replace java.io.WinNTFileSystem#checkAccess(java.io.File,int) uses java.io.File#getPath() umig.Files
     public override bool checkAccess(File f, int a) => JRT_Files.Get(() => { var i = JRT_Files.Info(f.getPath()); return i.Exists && ((a & 2) == 0 || i is System.IO.DirectoryInfo || (i.Attributes & System.IO.FileAttributes.ReadOnly) == 0); }, false);
+//@host unix
+//@replace java.io.WinNTFileSystem#checkAccess(java.io.File,int) uses java.io.File#getPath() umig.Files
+    public override bool checkAccess(File f, int a) => JRT_Files.Access(f.getPath(), a) == 0;
+//@host any
 //@replace java.io.WinNTFileSystem#getLastModifiedTime(java.io.File) uses java.io.File#getPath() umig.Files
     public override long getLastModifiedTime(File f) => JRT_Files.Get(() => { var i = JRT_Files.Info(f.getPath()); return i.Exists ? (i.LastWriteTimeUtc - JRT_Files.Epoch).Ticks / 10000 : 0L; }, 0L);
 //@replace java.io.WinNTFileSystem#getLength(java.io.File) uses java.io.File#getPath() umig.Files
@@ -75,6 +105,7 @@ public static class Path_ { public static Path of(string a, string[] more) => ne
 /*if java.nio.file.Path#of(java.net.URI)*/    public static Path of(java.net.URI uri) => OfUri(uri.ToString());
 }
 /*if java.nio.file.Path#toUri()*/public partial interface Path { java.net.URI toUri(); }
+//@host windows
 public sealed class JRT_Path : JavaObject, Path {
 /*if java.nio.file.Path#toUri()*/    public java.net.URI toUri() { string a = toAbsolutePath().ToString(); if (a.StartsWith("\\\\")) throw JRT.Trap("the URI of a network path"); return new java.net.URI("file", "", "/" + a.Replace('\\', '/') + (System.IO.Directory.Exists(a) && !a.EndsWith("\\") ? "/" : ""), null); }
     readonly string p; public JRT_Path(string a, params string[] more) { p = a; foreach (var m in more) if (m.Length > 0) p = p.Length == 0 ? m : p + "\\" + m; p = parse(p); }
@@ -162,6 +193,65 @@ public sealed class JRT_Path : JavaObject, Path {
         var up = new System.Text.StringBuilder(); for (int j = i; j < a.Length; j++) up.Append("..\\"); up.Append(rest); if (rest.Length == 0) up.Length--; return of(up.ToString());
     }
 }
+//@host unix
+/// <summary>Follows Java's UnixPath, member by member.</summary>
+public sealed class JRT_Path : JavaObject, Path {
+/*if java.nio.file.Path#toUri()*/    public java.net.URI toUri() { string a = toAbsolutePath().ToString(); foreach (char c in a) if (c > 126) throw JRT.Trap("the URI of a path with the character " + c); return new java.net.URI("file", "", a + (System.IO.Directory.Exists(a) && a != "/" ? "/" : ""), null); }
+    readonly string p; public JRT_Path(string a, params string[] more) { p = a; foreach (var m in more) if (m.Length > 0) p = p.Length == 0 ? m : p + "/" + m; p = parse(p); }
+    static string parse(string s) {
+        int nul = s.IndexOf('\0'); if (nul >= 0) throw new InvalidPathException(s, "Nul character not allowed");
+        for (int i = 0; i < s.Length; i++) if (char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) i++; else if (char.IsSurrogate(s[i])) throw new InvalidPathException(s, "Malformed input or input contains unmappable characters");
+        if (Mac) s = form(s, System.Text.NormalizationForm.FormC);
+        var o = new System.Text.StringBuilder(); foreach (char c in s) if (c != '/' || o.Length == 0 || o[o.Length - 1] != '/') o.Append(c);
+        if (o.Length > 1 && o[o.Length - 1] == '/') o.Length--; return o.ToString();
+    }
+    /// <summary>On macOS Java keeps the bytes of the decomposed name, and shows the composed one.</summary>
+    static string form(string s, System.Text.NormalizationForm f) => string.Join("\ufffe", System.Array.ConvertAll(s.Split('\ufffe'), x => x.Normalize(f)));   // .NET refuses this one character
+    static readonly bool Mac = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.OSX);
+    string[] names { get { if (p.Length == 0) return new[] { "" }; string r = isAbsolute() ? p.Substring(1) : p; return r.Length == 0 ? new string[0] : r.Split('/'); } }
+    static T nn<T>(T o) where T : class => o ?? throw new java.lang.NullPointerException();
+    static JRT_Path of(string s) => new JRT_Path(s);
+    public override string ToString() => p; public override bool Equals(object o) => o is JRT_Path q && p == q.p;
+    public override int GetHashCode() { int h = 0; foreach (byte b in System.Text.Encoding.UTF8.GetBytes(Mac ? form(p, System.Text.NormalizationForm.FormD) : p)) h = unchecked(31 * h + b); return h; }
+    public java.io.File toFile() => new java.io.File(p); public bool isAbsolute() => p.StartsWith("/", System.StringComparison.Ordinal);
+    public Path getRoot() => isAbsolute() ? of("/") : null;
+    public Path getFileName() { var n = names; return n.Length == 0 ? null : of(n[n.Length - 1]); }
+    public Path getParent() { if (p == "/") return null; int i = p.LastIndexOf('/'); return i <= 0 ? getRoot() : of(p.Substring(0, i)); }
+    public int getNameCount() => names.Length;
+    public Path getName(int i) { var n = names; if (i < 0 || i >= n.Length) throw new java.lang.IllegalArgumentException(); return of(n[i]); }
+    public Path subpath(int from, int to) { var n = names; if (from < 0 || from >= n.Length || to > n.Length || from >= to) throw new java.lang.IllegalArgumentException(); return of(string.Join("/", n, from, to - from)); }
+    public Path resolve(string s) => resolve(of(nn(s)));
+    public Path resolve(Path other) { var o = (JRT_Path)nn(other); return o.isAbsolute() || p.Length == 0 ? o : o.p.Length == 0 ? this : of(p + "/" + o.p); }
+    public Path resolveSibling(string s) => resolveSibling(of(nn(s))); public Path resolveSibling(Path o) { nn(o); var up = getParent(); return up == null ? o : up.resolve(o); }
+    public Path toAbsolutePath() => isAbsolute() ? this : of(System.Environment.CurrentDirectory).resolve(this);
+    public Path normalize() {
+        var n = names; if (n.Length == 0 || p.Length == 0) return this; var kept = new System.Collections.Generic.List<string>();
+        foreach (string x in n) if (x == ".") { } else if (x != "..") kept.Add(x); else if (kept.Count > 0 && kept[kept.Count - 1] != "..") kept.RemoveAt(kept.Count - 1); else if (!isAbsolute()) kept.Add(x);
+        return kept.Count == n.Length ? this : of((isAbsolute() ? "/" : "") + string.Join("/", kept));
+    }
+    public bool startsWith(string s) => startsWith(of(nn(s)));
+    public bool startsWith(Path other) {
+        var o = (JRT_Path)nn(other); if (o.isAbsolute() != isAbsolute()) return false; string[] a = names, b = o.names;
+        if (b.Length > a.Length) return false; for (int i = 0; i < b.Length; i++) if (a[i] != b[i]) return false; return true;
+    }
+    public bool endsWith(string s) => endsWith(of(nn(s)));
+    public bool endsWith(Path other) {
+        var o = (JRT_Path)nn(other); if (o.p.Length > p.Length) return false; if (o.p.Length == 0) return p.Length == 0; string[] a = names, b = o.names;
+        if (b.Length > a.Length || o.isAbsolute() && (!isAbsolute() || b.Length < a.Length)) return false;
+        for (int i = 0; i < b.Length; i++) if (a[a.Length - b.Length + i] != b[i]) return false; return true;
+    }
+    public Path relativize(Path other) {
+        var o = (JRT_Path)nn(other); if (Equals(o)) return of(""); if (isAbsolute() != o.isAbsolute()) throw new java.lang.IllegalArgumentException("'other' is different type of Path"); if (p.Length == 0) return o;
+        string[] a = names, b = o.names; System.Predicate<string> dots = x => x == "." || x == "..";
+        if (System.Array.Exists(a, dots) || System.Array.Exists(b, dots)) { a = ((JRT_Path)normalize()).names; b = ((JRT_Path)o.normalize()).names; }
+        int i = 0; while (i < a.Length && i < b.Length && a[i] == b[i]) i++;
+        string rest = string.Join("/", b, i, b.Length - i); if (i == a.Length) return of(rest);
+        for (int j = i; j < a.Length; j++) if (dots(a[j])) throw new java.lang.IllegalArgumentException("Unable to compute relative  path from " + this + " to " + other);
+        if (string.Join("/", a, i, a.Length - i).Length == 0) return of(rest);
+        var up = new System.Text.StringBuilder(); for (int j = i; j < a.Length; j++) up.Append("../"); up.Append(rest); if (rest.Length == 0) up.Length--; return of(up.ToString());
+    }
+}
+//@host any
 //@native java.nio.file.Paths uses java.nio.file.Path
 public static class Paths { public static Path get(string a, string[] more) => Path_.of(a, more);
 /*if java.nio.file.Paths#get(java.net.URI)*/    public static Path get(java.net.URI uri) => Path_.OfUri(uri.ToString());
@@ -267,7 +357,11 @@ public class InetAddress : JavaObject {
     static System.Net.IPAddress[] resolve(string n) {
         try { var r = System.Net.Dns.GetHostAddresses(n); System.Net.IPAddress[] four = System.Array.FindAll(r, x => x.GetAddressBytes().Length == 4), six = System.Array.FindAll(r, x => x.GetAddressBytes().Length == 16); var o = new System.Net.IPAddress[four.Length + six.Length]; four.CopyTo(o, 0); six.CopyTo(o, four.Length); if (o.Length > 0) return o; }
         catch (System.Net.Sockets.SocketException e) when (e.SocketErrorCode != System.Net.Sockets.SocketError.HostNotFound && e.SocketErrorCode != System.Net.Sockets.SocketError.NoData) { throw JRT.Trap("the resolver's error " + e.SocketErrorCode); } catch (System.Net.Sockets.SocketException) { }
+//@host windows
         throw new UnknownHostException("No such host is known (" + n + ")");
+//@host unix
+        throw new UnknownHostException(n + (System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.OSX) ? ": nodename nor servname provided, or not known" : ": Name or service not known"));
+//@host any
     }
     public static InetAddress[] getAllByName(string n) { if (string.IsNullOrEmpty(n)) return new[] { getLoopbackAddress() }; var x = literal(n); return x != null ? new[] { of(null, x) } : System.Array.ConvertAll(resolve(n), a => of(n, a)); }
     public static InetAddress getByName(string n) => getAllByName(n)[0];

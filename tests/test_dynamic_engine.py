@@ -326,3 +326,45 @@ def test_python_shows_the_characters_that_python_does_not_print(tmp_path):
 def test_java_patterns_match_whole_characters(tmp_path):
     need("java")
     same_as_the_source(tmp_path, "javascript", [FIXTURES / "Wide.java"], FIXTURES / "Wide.java")
+
+
+@pytest.mark.parametrize("target", ["java", "csharp", "python", "c", "cpp", "rust"])
+def test_the_functions_of_math_are_those_of_v8(tmp_path, target):
+    """To the last digit: C libraries differ from each other."""
+    need(target)
+    same_as_the_source(tmp_path, target, [FIXTURES / "maths.js"], FIXTURES / "maths.js")
+
+
+@pytest.mark.parametrize("target", ["c", "csharp"])
+def test_the_case_of_every_letter(tmp_path, target):
+    """Only where the runtime has the tables of Unicode 16; Java, Python and Rust know the letters of their own version."""
+    need(target)
+    if subprocess.run(["node", "-p", "process.versions.unicode"], capture_output=True, text=True, check=True).stdout.strip() != "16.0":
+        pytest.skip("this Node.js knows other letters")
+    same_as_the_source(tmp_path, target, [FIXTURES / "letters.js"], FIXTURES / "letters.js")
+
+
+def test_the_cube_root_of_a_java_program_is_that_of_java(tmp_path):
+    need("java")
+    same_as_the_source(tmp_path, "javascript", [FIXTURES / "Cube.java"], FIXTURES / "Cube.java")
+
+
+def test_a_python_program_keeps_the_functions_of_the_c_library(tmp_path):
+    source = tmp_path / "m.py"
+    source.write_text("import math\nprint(math.sin(1.0))\n", encoding="utf-8")
+    for target, name, line in (("c", "js_runtime.c", "#define SYSTEM_MATH 1"), ("rust", "src/js.rs", "SYSTEM_MATH: bool = true"), ("java", "Js.java", "SYSTEM_MATH = true"), ("csharp", "Js.cs", "SYSTEM_MATH = true")):
+        dynamic.migrate([source], tmp_path / target, target=target, build=False)
+        assert line in (tmp_path / target / name).read_text(encoding="utf-8")
+
+
+def test_the_generated_maths_is_up_to_date():
+    assert subprocess.run([sys.executable, str(Path(__file__).parent.parent / "ci" / "make_math.py"), "--check"], check=False).returncode == 0
+
+
+@pytest.mark.parametrize("name", ["features.js", "finally.js", "maths.js", "Features.java", "More.java", "Maps.java", "Tricky.java"])
+def test_python_output_runs_with_the_runtime_of_the_repository(tmp_path, name):
+    """The output holds a copy of the runtime; here the file itself runs, so that its lines are measured."""
+    dynamic.migrate([FIXTURES / name], tmp_path / "out", target="python", entry=FIXTURES / name)
+    here = Path(dynamic.__file__).parent / "runtime"
+    start = "import sys, runpy; sys.path.insert(0, sys.argv[1]); import js_runtime; sys.path.insert(0, sys.argv[2]); sys.argv = [sys.argv[2] + '/main.py']; runpy.run_path(sys.argv[0], run_name='__main__')"
+    assert run([sys.executable, "-c", start, here, tmp_path / "out"]) == run([sys.executable, tmp_path / "out" / "main.py"])

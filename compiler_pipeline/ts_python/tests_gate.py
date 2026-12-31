@@ -391,7 +391,7 @@ def run_ts_python_tests_gate(
         py_env = utf8_env()
         py_env["PYTHONPATH"] = str(out_dir.resolve())
         proc = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "--tb=no", str(out_py)],
+            [sys.executable, "-m", "pytest", "-q", "--tb=no", f"--rootdir={tests_out}", "-p", "no:cacheprovider", str(out_py)],   # else it looks through the folders above
             capture_output=True,
             text=True,
             encoding="utf-8",

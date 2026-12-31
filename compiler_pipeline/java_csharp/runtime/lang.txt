@@ -120,7 +120,7 @@ public static class JavaSystem {
     /// <summary>Windows' own answer, as Java takes it: Path.GetTempPath would spell out a short name such as RUNNER~1.</summary>
     internal static string temp() {
 #if !NETFRAMEWORK
-        if (!global::System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(global::System.Runtime.InteropServices.OSPlatform.Windows)) return global::System.IO.Path.GetTempPath();
+        if (!global::System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(global::System.Runtime.InteropServices.OSPlatform.Windows)) return global::System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(global::System.Runtime.InteropServices.OSPlatform.OSX) ? global::System.IO.Path.GetTempPath() : "/tmp";
 #endif
         var b = new global::System.Text.StringBuilder(261); GetTempPathW(261, b); return b.ToString();
     }
@@ -159,8 +159,17 @@ public static class JavaSystem {
 #endif
         } else {
             r["java.library.path"] = home + ":" + (global::System.Environment.GetEnvironmentVariable("LD_LIBRARY_PATH") ?? "") + ":.";
-            r["os.name"] = global::System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(global::System.Runtime.InteropServices.OSPlatform.OSX) ? "Mac OS X" : "Linux";
-            r["os.version"] = global::System.Environment.OSVersion.Version.ToString();
+            bool mac = global::System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(global::System.Runtime.InteropServices.OSPlatform.OSX);
+            r["os.name"] = mac ? "Mac OS X" : "Linux";
+            // Java asks the list of accounts, not HOME, and says "?" for a user who is not in it
+            string account = r["user.name"];
+            if (string.IsNullOrEmpty(account)) { r["user.name"] = "?"; if (!mac) r["user.home"] = "?"; }
+            else if (!mac && global::System.IO.File.Exists("/etc/passwd"))
+                foreach (var entry in global::System.IO.File.ReadAllLines("/etc/passwd")) { var part = entry.Split(':'); if (part.Length > 5 && part[0] == account) { r["user.home"] = part[5]; break; } }
+            r["os.version"] = global::System.IO.File.Exists("/proc/sys/kernel/osrelease") ? global::System.IO.File.ReadAllText("/proc/sys/kernel/osrelease").Trim() : global::System.Environment.OSVersion.Version.ToString();
+            string locale = null; foreach (var n in new[] { "LC_ALL", "LC_CTYPE", "LANG" }) if (string.IsNullOrEmpty(locale)) locale = global::System.Environment.GetEnvironmentVariable(n);
+            bool utf8 = string.IsNullOrEmpty(locale) ? mac : locale.Replace("-", "").ToUpperInvariant().EndsWith("UTF8");
+            r["native.encoding"] = r["sun.jnu.encoding"] = utf8 ? "UTF-8" : mac ? "US-ASCII" : "ANSI_X3.4-1968";
             r["os.arch"] = global::System.Runtime.InteropServices.RuntimeInformation.OSArchitecture switch {
                 global::System.Runtime.InteropServices.Architecture.Arm64 => "aarch64",
                 global::System.Runtime.InteropServices.Architecture.Arm => "arm",
@@ -936,14 +945,6 @@ public static class VM { public static string getSavedProperty(string n) => null
     public static double cos(double a) => global::System.Math.Cos(a);
 //@replace java.lang.Math#tan(double)
     public static double tan(double a) => global::System.Math.Tan(a);
-//@replace java.lang.Math#asin(double)
-    public static double asin(double a) => global::System.Math.Asin(a);
-//@replace java.lang.Math#acos(double)
-    public static double acos(double a) => global::System.Math.Acos(a);
-//@replace java.lang.Math#atan(double)
-    public static double atan(double a) => global::System.Math.Atan(a);
-//@replace java.lang.Math#atan2(double,double)
-    public static double atan2(double a, double b) => global::System.Math.Atan2(a, b);
 //@replace java.lang.Math#exp(double)
     public static double exp(double a) => global::System.Math.Exp(a);
 //@replace java.lang.Math#log(double)

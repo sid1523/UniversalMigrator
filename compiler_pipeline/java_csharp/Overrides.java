@@ -10,12 +10,18 @@ final class Overrides {
     final Set<String> traps = new LinkedHashSet<>(), drops = new LinkedHashSet<>(), allows = new LinkedHashSet<>();
     final List<String> roots = new ArrayList<>();
 
+    /** Lines after {@code //@host windows} or {@code //@host unix} count for a JDK of that system only, until {@code //@host any}. */
+    static final boolean UNIX = java.io.File.separatorChar == '/';
+
     static Overrides load(List<Path> files) throws Exception {
         Overrides o = new Overrides();
         for (Path file : files) {
-            Section s = null; int n = 0;
+            Section s = null; int n = 0; boolean other = false;
             for (String line : Files.readAllLines(file)) {
                 n++;
+                if (line.startsWith("//@host ")) { other = line.endsWith(UNIX ? " windows" : " unix"); continue; }
+                if (other) continue;
+                if (UNIX) line = line.replace("WinNTFileSystem", "UnixFileSystem");
                 if (!line.startsWith("//@")) { if (s != null) s.text.append(line).append('\n'); continue; }
                 String[] w = line.substring(3).trim().split("\\s+");
                 s = null;

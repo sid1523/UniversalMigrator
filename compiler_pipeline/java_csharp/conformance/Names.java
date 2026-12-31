@@ -94,11 +94,11 @@ public class Names {
         add("a").add("b").add(log.append("c").toString()).mark(add("d").count);
         none().mark(none().count + 1);
         System.out.println(log + " " + count);
-        URL base = new URL("http://user@example.org:81/a/b/c?q=1#r");
+        URL base = new URL("http://user@example.invalid:81/a/b/c?q=1#r");
         for (String s : new String[] {"http://apache.org", "HTTP://Apache.org/x", "https://a.b/c/../d/./e?x=y?z#f#g", "foo.bar", "foo://bar", "file:/C:/a b/c.txt", "file:///x/y", "ftp://me:pw@h/f", "mailto:a@b.c", "jar:file:/x.jar!/a/b", "  url:http://h/  ", "http://[::1]:80/i", "http://h:-2/", "http://h:x/", "", "http:"})
             System.out.println(parse(null, s));
         for (String s : new String[] {"d", "../d", "../../../d", "/d?e", "?z", "#s", "//other/p", "./", "http:rel", "file:/z"}) System.out.println(parse(base, s));
-        System.out.println(base.equals(new URL("http://user@EXAMPLE.org:81/a/b/c?q=1#r")) + " " + base.equals(new URL("http://user@example.org:82/a/b/c?q=1#r")) + " " + base.sameFile(new URL("http://user@example.org:81/a/b/c?q=1#other")) + " " + new URL("http://h/").equals(new URL("http://h:80/")));
+        System.out.println(base.equals(new URL("http://user@EXAMPLE.invalid:81/a/b/c?q=1#r")) + " " + base.equals(new URL("http://user@example.invalid:82/a/b/c?q=1#r")) + " " + base.sameFile(new URL("http://user@example.invalid:81/a/b/c?q=1#other")) + " " + new URL("http://h/").equals(new URL("http://h:80/")));
         System.out.println(new URL("file:/a/b#c").hashCode() + " " + new URL("file:/a/b").toURI() + " " + new URI("http://x.y/z?q").toURL());
         for (String n : new String[] {"java.lang.String", "java.lang.Object", "java.lang.Integer", "Names", "Names$Inner", "Names$Inner$Deep", "Names$Nope", "Nope", "System.DateTime", "no.such.Thing"}) if (!n.equals("Names$Nope")) System.out.println(find(n));
         System.out.println(int[][].class.getCanonicalName() + " " + Shape[].class.getCanonicalName() + " " + new Object() { }.getClass().getCanonicalName() + " " + Inner.Deep.class.getCanonicalName());

@@ -77,7 +77,7 @@ def _compile_c(root, files, drivers, flags=()):
     compiler = _tool("gcc", "clang")
     includes = [f"-I{d}" for d in [*sorted({p.parent for p in files}), *project_include_dirs(files)]]
     includes += [f"-fmacro-prefix-map={d}{os.sep}=" for d in sorted({p.parent for p in files + drivers})]     # __FILE__ is a name
-    _compile([compiler, "-std=c11", "-D_GNU_SOURCE", "-D_USE_MATH_DEFINES", "-fsigned-char", "-Werror=implicit-function-declaration",
+    _compile([compiler, "-std=c11", "-D_GNU_SOURCE", "-D_USE_MATH_DEFINES", "-fsigned-char", "-ffp-contract=off", "-Werror=implicit-function-declaration",
               *includes, *flags, *map(str, files + drivers), *([] if os.name == "nt" else ["-lm"]), "-o", str(original)], root)
     return original, compiler
 

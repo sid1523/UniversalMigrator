@@ -680,7 +680,6 @@ def translate(paths, tests=(), *, c_abi=False, frontend="auto", compile_commands
                 if flag.startswith("-D"):
                     name, equals, value = flag[2:].partition("=")
                     defines[name] = value if equals else "1"
-            defines["_FORTIFY_SOURCE"] = "0"   # the headers of macOS turn memcpy into __builtin___memcpy_chk otherwise
             preprocessor = Preprocessor(include_dirs=[*roots, *(Path(f[2:]) for f in flags if f.startswith("-I"))], defines=defines, read_include=read)
             preprocessor.keep_lines = preprocessor.line_markers = True
             source = preprocessor.process(read(path), path)

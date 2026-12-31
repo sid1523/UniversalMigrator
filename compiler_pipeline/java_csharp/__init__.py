@@ -410,7 +410,6 @@ def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep
         raise JavaCSharpError("migration rejected", report["errors"])
     if bcl_enabled:
         report["native_bcl"] = {"enabled": True, "types": bcl_enabled}
-        report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     shutil.copyfile(HERE / "runtime" / "JRT.cs", destination / "JRT.cs")
     if idiomatic or idiomatic_bounded:
         from .idiomatic import merge_ast_counts, rewrite_files
@@ -421,7 +420,7 @@ def migrate(sources, destination, *, main=None, libraries=(), classpath=(), keep
             include_bounded=idiomatic_bounded,
         )
         report["idiomatic_rewrites"] = merge_ast_counts(text_summary, ast_counts)
-        report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")   # the same text as from the cache
     files = [destination / "JRT.cs"] + [destination / f for f in report["files"]]
     tables = {}
     table_root = None

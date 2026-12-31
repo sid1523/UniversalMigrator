@@ -14,6 +14,8 @@ import time
 import unicodedata
 from decimal import Decimal
 
+import js_math
+
 NAN = math.nan
 INF = math.inf
 T = True
@@ -1228,7 +1230,14 @@ def _ceil(x):
     return x if x != x or x in (INF, -INF) or x == 0 else math.copysign(float(math.ceil(x)), x)
 
 
-_MATH = [_floor, _ceil, math.sqrt, getattr(math, "cbrt", None) or (lambda x: math.copysign(abs(x) ** (1 / 3), x)), math.sin, math.cos, math.tan, math.asin, math.acos, math.atan, math.sinh, math.cosh, math.tanh, math.asinh, math.acosh, math.atanh, math.exp, math.expm1, _log(math.log), _log(math.log2), _log(math.log10), lambda x: -INF if x == -1 else math.log1p(x), _fround]
+_MATH = [_floor, _ceil, math.sqrt, getattr(math, "cbrt", js_math.m_cbrt), math.sin, math.cos, math.tan, math.asin, math.acos, math.atan, math.sinh, math.cosh, math.tanh, math.asinh, math.acosh, math.atanh, math.exp, math.expm1, _log(math.log), _log(math.log2), _log(math.log10), lambda x: -INF if x == -1 else math.log1p(x), _fround]
+
+
+# V8 computes these alike on every system; a Python program gets those of the C library, as CPython does.
+SYSTEM_MATH = False
+if not SYSTEM_MATH:
+    n_pow = js_math.m_pow
+    _MATH[3:22] = [js_math.m_cbrt, js_math.m_sin, js_math.m_cos, js_math.m_tan, js_math.m_asin, js_math.m_acos, js_math.m_atan, js_math.m_sinh, js_math.m_cosh, js_math.m_tanh, js_math.m_asinh, js_math.m_acosh, js_math.m_atanh, js_math.m_exp, js_math.m_expm1, js_math.m_log, js_math.m_log2, js_math.m_log10, js_math.m_log1p]
 
 
 def n_math(which, x):
@@ -1241,7 +1250,7 @@ def n_math(which, x):
 
 
 def n_atan2(a, b):
-    return math.atan2(a, b)
+    return math.atan2(a, b) if SYSTEM_MATH else js_math.m_atan2(a, b)
 
 
 def n_random():
