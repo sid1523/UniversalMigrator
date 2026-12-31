@@ -32,6 +32,7 @@ def test_composed_routes_are_no_pivots():
 
 @pytest.mark.parametrize(("name", "target"), [
     ("c/ring_buffer.c", "java"), ("c/crc32_fnv.c", "javascript"), ("csharp/StateMachine.cs", "javascript"), ("rust/bloom_filter.rs", "python"),
+    ("rust/siphash.rs", "csharp"), ("rust/huffman.rs", "javascript"),
 ])
 def test_output_behaves_like_the_source(tmp_path, name, target):
     source = HOLDOUT / name
@@ -64,3 +65,10 @@ def test_plain_csharp_and_java_type_parameters():
     java = "public final class Vec<T> {\n    public static Vec<T> Of(T... items) { return null; }\n    static int Room(long n) { return 0; }\n}\n"
     fixed = own_type_parameters(java)
     assert "public static <T> Vec<T> Of(" in fixed and "static int Room(" in fixed
+
+
+@pytest.mark.parametrize("target", ["javascript", "python"])
+def test_rust_sorts_by_keys_and_reads_bytes(tmp_path, target):
+    """Equal keys keep their order; ``{:x}`` of a u64 above i64; bytes in patterns."""
+    source = Path(__file__).resolve().parent / "fixtures" / "everyday" / "ordering.rs"
+    assert composed.migrate([source], tmp_path / "out", source="rust", target=target, compare=True, trusted=True)["comparison"]["matched"]

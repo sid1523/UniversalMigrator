@@ -517,6 +517,8 @@ def _plain(e) -> bool:
         return _plain(e.receiver)
     if isinstance(e, N.Index):
         return _plain(e.receiver) and _plain(e.index)
+    if isinstance(e, N.Cast):
+        return e.expr.ty.is_int and e.ty.is_int and _plain(e.expr)
     return isinstance(e, (N.Var, N.Lit)) or (isinstance(e, N.Binary) and _plain(e.left) and _plain(e.right))
 
 

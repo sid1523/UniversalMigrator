@@ -669,12 +669,38 @@ def _narrow_rust_intrinsics(mod: N.UIRModule, loose: dict[int, object] | None = 
     return changed
 
 
+def _order_helper(kinds: list[str]) -> tuple[str, str]:
+    """A stable merge sort of the positions of the items by their keys, the first list first."""
+    name = "_um_order_" + "_".join(kinds)
+    params = ", ".join(f"k{i}: &Vec<{k}>" for i, k in enumerate(kinds))
+    steps = "".join(f"    if k{i}[y as usize] < k{i}[x as usize] {{ return true; }}\n    if k{i}[y as usize] > k{i}[x as usize] {{ return false; }}\n" for i in range(len(kinds)))
+    given = ", ".join(f"k{i}" for i in range(len(kinds)))
+    return name, (
+        f"fn {name}_before({params}, y: i64, x: i64) -> bool {{\n{steps}    return false;\n}}\n"
+        f"fn {name}({params}) -> Vec<i64> {{\n"
+        "    let n: i64 = k0.len() as i64;\n    let mut a: Vec<i64> = Vec::new();\n    let mut i: i64 = 0;\n    while i < n { a.push(i); i += 1; }\n"
+        "    let mut width: i64 = 1;\n    while width < n {\n        let mut b: Vec<i64> = Vec::new();\n        let mut lo: i64 = 0;\n        while lo < n {\n"
+        "            let mut mid: i64 = lo + width;\n            if mid > n { mid = n; }\n            let mut hi: i64 = lo + width * 2;\n            if hi > n { hi = n; }\n"
+        "            let mut l: i64 = lo;\n            let mut r: i64 = mid;\n            while l < mid || r < hi {\n"
+        "                let mut right: bool = l >= mid;\n"
+        f"                if l < mid && r < hi {{ right = {name}_before({given}, a[r as usize], a[l as usize]); }}\n"
+        "                if right { b.push(a[r as usize]); r += 1; } else { b.push(a[l as usize]); l += 1; }\n"
+        "            }\n            lo = hi;\n        }\n        a = b;\n        width = width * 2;\n    }\n    return a;\n}\n")
+
+
 def settle_rust_numbers(mod: N.UIRModule, loose: dict[int, object] | None = None) -> None:
     """Lower Rust exact-width arithmetic/bit methods and ``str::parse`` helpers after type inference."""
     if mod.source_lang != "rust":
         return
     from universal_migrator.uir.frontends.rust_fe import parse_rust_to_uir
     from universal_migrator.uir.typecheck import infer_types
+
+    # ``&[]`` for a parameter of bytes
+    takes = {f.name: [p.ty for p in f.params] for f in mod.functions}
+    for n in walk([mod.constants, mod.structs, mod.functions, mod.main_body]):
+        if isinstance(n, N.Call) and n.callee in takes:
+            n.args = [N.Intrinsic("bytes_new", [N.Lit(N.T_I64, 0)], N.T_BYTES) if ty == N.T_BYTES and isinstance(a, N.ListLit) and not a.items else a
+                      for a, ty in zip(n.args, takes[n.callee])] if len(n.args) == len(takes[n.callee]) else n.args
 
     # 1. Inject any str::parse helpers referenced during parsing.
     parse_kinds: set[str] = set()
@@ -705,6 +731,16 @@ def settle_rust_numbers(mod: N.UIRModule, loose: dict[int, object] | None = None
 
         def rewrite_node(e):
             nonlocal pass_changed
+            if isinstance(e, N.Call) and e.callee == "_um_rust_order":
+                from universal_migrator.uir.library import item_type
+
+                kinds = [item_type(a.ty).kind for a in e.args]
+                if not set(kinds) <= _INT_META.keys():
+                    return e
+                name, text = _order_helper(kinds)
+                helpers.setdefault(name, ("rust", text))
+                pass_changed = True
+                return N.Call(name, e.args, N.t_list(N.T_I64))
             if not isinstance(e, N.MethodCall) or e.method not in _RUST_NUM_METHODS:
                 return e
             kind = e.receiver.ty.kind

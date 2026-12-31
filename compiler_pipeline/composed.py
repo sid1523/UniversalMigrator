@@ -121,6 +121,9 @@ def _step(route, files: list[Path], folder: Path, *, build: bool, library: bool)
     from compiler_pipeline import dynamic
     from compiler_pipeline.routes.dispatch import invoke_route
 
+    if route.name == "cpp-csharp" and any(p.name == "umig_rust_rt.hpp" for f in files for p in f.parent.parent.rglob("*.hpp")):
+        # Clang's dump of the runtime that the Rust route writes takes gigabytes
+        return invoke_route(route, files, folder, build=build, library=library, frontend="builtin")
     if route.source != "java" or library:
         return invoke_route(route, files, folder, build=build, library=library)
     starts = [p for p in files if re.search(r"\bpublic\s+static\s+void\s+main\s*\(", p.read_text(encoding="utf-8"))]

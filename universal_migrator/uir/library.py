@@ -188,6 +188,21 @@ def _um_hex(value: int, width: int, fill: str, capital: bool) -> str:
         out = fill + out
     return out
 ''',
+    "_um_hex_bits": '''
+def _um_hex_bits(value: int, width: int, fill: str, capital: bool) -> str:
+    digits: str = "0123456789abcdef"
+    if capital:
+        digits = "0123456789ABCDEF"
+    left: int = value
+    out: str = ""
+    while left != 0 or len(out) == 0:
+        at: int = left & 15
+        out = digits[at] + out
+        left = (left >> 4) & 1152921504606846975
+    while len(out) < width:
+        out = fill + out
+    return out
+''',
     "_um_plain_words": '''
 def _um_plain_words(text: str) -> list[str]:
     out: list[str] = []
@@ -608,6 +623,8 @@ _RUST = {
     ("str", "split", 1): _js_split,
     **{(kind, "in debug", 0): lambda r, a: N.Cast(r, T_STR) if r.ty.bits != N.T_LETTER.bits else None for kind in ("i32", "i64", "u32", "u64", "bool")}, ("list", "in debug", 0): _debug_list,
     **{(kind, "in hex", 3): lambda r, a: N.Call("_um_hex", [N.Cast(r, T_I64), *a], T_STR) for kind in ("u8", "u16", "u32", "i32", "i64")},
+    ("u64", "in hex", 3): lambda r, a: N.Call("_um_hex_bits", [N.Cast(r, T_I64), *a], T_STR),
+    ("bytes", "len", 0): _to("bytes_len", T_I64), ("bytes", "is_empty", 0): _is_empty("bytes_len"),
     ("str", "replace", 2): _replace, ("str", "repeat", 1): _rust_repeat,
     **{("str", name, 0): _itself for name in ("as_str", "to_owned", "to_string", "clone", "into", "as_ref")},
     ("list", "contains", 1): _to("list_contains", T_BOOL), ("list", "join", 1): _join, ("list", "clone", 0): _copy, ("list", "to_vec", 0): _copy, ("list", "iter", 0): _itself,

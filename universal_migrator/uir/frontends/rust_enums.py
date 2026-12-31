@@ -169,7 +169,7 @@ class Enums:
         if self.peek() == "_":
             self.pop()
             return None, []
-        if self.peek_kind() in ("INT", "NUM", "STR", "CHAR") or self.peek() in ("-", "true", "false"):
+        if self.peek_kind() in ("INT", "NUM", "STR", "CHAR", "BCHAR") or self.peek() in ("-", "true", "false"):
             value = self.parse_unary()
             if isinstance(value, N.Lit) or (isinstance(value, N.Unary) and isinstance(value.operand, N.Lit)):
                 if self.take("..="):

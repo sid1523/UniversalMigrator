@@ -29,12 +29,15 @@ from universal_migrator.uir.nodes import (
     Lit,
     MethodCall,
     StaticCall,
+    TupleLit,
     UIRExpr,
     UIRFunc,
     UIRParam,
     UIRStmt,
     Unary,
     Var,
+    While,
+    t_list,
 )
 
 
@@ -146,6 +149,8 @@ class Chains:
             return self._trimmed(recv, *closure) if closure and len(closure[0]) == 1 else None
         if method == "is_alphabetic" and not args:
             return Call("_um_plain_letter", [Cast(Cast(recv, T_U32), T_I64)], T_BOOL)
+        if method == "sort_by_key" and len(args) == 1 and closure and len(closure[0]) == 1 and isinstance(closure[0][0], str) and isinstance(recv, Var) and self.peek() == ";":
+            return self._sorted_by(recv, closure[0][0], closure[1])
         if (chain := self._stages(recv)) is None:
             return None
         out = self._fresh("out")
@@ -181,6 +186,24 @@ class Chains:
             made.best = (chain, method)
             return made
         return None
+
+    def _sorted_by(self, items: Var, param: str, key: UIRExpr) -> UIRExpr:
+        """The keys in lists of their own, the order that they give, and the items put back in that order."""
+        parts = key.items if isinstance(key, TupleLit) else [key]
+        keys = [self._fresh("keys") for _ in parts]
+        order, old, at = self._fresh("order"), self._fresh("old"), self._fresh("at")
+        size = Intrinsic("list_len", [Var(order, t_list(T_I64))], T_I64)
+        self._hoist([
+            *(Decl(k, T_ANY, ListLit(T_ANY, [])) for k in keys), Decl(old, T_ANY, ListLit(T_ANY, [])),
+            ForEach(param, T_ANY, deepcopy(items), [ExprStmt(MethodCall(Var(old), "push", [Var(param)])),
+                                                   *(ExprStmt(MethodCall(Var(k), "push", [deepcopy(p)])) for k, p in zip(keys, parts))]),
+            Decl(order, t_list(T_I64), Call("_um_rust_order", [Var(k) for k in keys], t_list(T_I64))),
+            Decl(at, T_I64, Lit(T_I64, 0)),
+            While(Binary("<", Var(at, T_I64), size, T_BOOL), [
+                Assign(Index(deepcopy(items), Var(at, T_I64)), Index(Var(old), Index(Var(order, t_list(T_I64)), Var(at, T_I64), T_I64))),
+                Assign(Var(at, T_I64), Binary("+", Var(at, T_I64), Lit(T_I64, 1), T_I64))]),
+        ], items)
+        return Lit(T_I64, 0)   # the statement itself has nothing left to do
 
     def _best(self, chain, method: str, other: list[UIRExpr]) -> UIRExpr | None:
         """The first item, and then each that is better. An empty list stops at the first item, as unwrap does."""
