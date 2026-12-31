@@ -3711,7 +3711,23 @@ class JMath:
 
     @staticmethod
     def cbrt(x: float) -> float:
-        return math.cbrt(x)
+        """Compute the cube root as Java and V8 do, by fdlibm; the C library of Linux gives 3.0000000000000004 for 27."""
+        if x == 0.0 or not math.isfinite(x):
+            return x
+        a = abs(x)
+        if a < sys.float_info.min:
+            bits = struct.unpack("<Q", struct.pack("<d", 18014398509481984.0 * a))[0]
+            bits = ((bits >> 32) // 3 + 696219795) << 32 | bits & 0xFFFFFFFF
+        else:
+            bits = ((struct.unpack("<Q", struct.pack("<d", a))[0] >> 32) // 3 + 715094163) << 32
+        t = struct.unpack("<d", struct.pack("<Q", bits))[0]
+        s = 19 / 35 + t * t / a * t
+        t *= 5 / 14 + 45 / 28 / (s + 99 / 70 + -864 / 1225 / s)
+        bits = ((struct.unpack("<Q", struct.pack("<d", t))[0] >> 32) + 1) << 32
+        t = struct.unpack("<d", struct.pack("<Q", bits))[0]
+        r = a / (t * t)
+        t += t * ((r - t) / (t + t + r))
+        return math.copysign(t, x)
 
     @staticmethod
     def hypot(x: float, y: float) -> float:

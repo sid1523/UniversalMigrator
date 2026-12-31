@@ -326,3 +326,12 @@ def test_python_shows_the_characters_that_python_does_not_print(tmp_path):
 def test_java_patterns_match_whole_characters(tmp_path):
     need("java")
     same_as_the_source(tmp_path, "javascript", [FIXTURES / "Wide.java"], FIXTURES / "Wide.java")
+
+
+@pytest.mark.parametrize("name", ["features.js", "finally.js", "Features.java", "More.java", "Maps.java", "Tricky.java"])
+def test_python_output_runs_with_the_runtime_of_the_repository(tmp_path, name):
+    """The output holds a copy of the runtime; here the file itself runs, so that its lines are measured."""
+    dynamic.migrate([FIXTURES / name], tmp_path / "out", target="python", entry=FIXTURES / name)
+    here = Path(dynamic.__file__).parent / "runtime"
+    start = "import sys, runpy; sys.path.insert(0, sys.argv[1]); import js_runtime; sys.path.insert(0, sys.argv[2]); sys.argv = [sys.argv[2] + '/main.py']; runpy.run_path(sys.argv[0], run_name='__main__')"
+    assert run([sys.executable, "-c", start, here, tmp_path / "out"]) == run([sys.executable, tmp_path / "out" / "main.py"])
