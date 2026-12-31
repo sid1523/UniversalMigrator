@@ -1088,6 +1088,8 @@ def _other_kinds(mod: N.UIRModule, functions: dict, structs: dict) -> list[str]:
     def check(where: str, want: N.UIRType, value: Any) -> None:
         got = getattr(value, "ty", N.T_ANY)
         kinds = {want.kind, got.kind}
+        if kinds == {"list", "bytes"} and N.T_U8 in (*want.params, *got.params):   # one of bytes is written as a list
+            return
         if want.kind == got.kind == "list" and want.params and got.params and not (isinstance(value, N.ListLit) and not value.items):
             kinds = {want.params[0].kind, got.params[0].kind}
         if len(kinds) == 2 and kinds & _WHOLE and not kinds & {"any", "void"} and not (isinstance(value, N.Lit) and value.value is None):
