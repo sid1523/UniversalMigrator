@@ -26,11 +26,11 @@ class CompilerRoute:
     target: str
     command: str
     frontend: str
-    status: str  # "flagship" | "compiler-backed"
+    status: str  # "flagship" | "compiler-backed" | "composed"
     schema: str
     module: str
     description: str
-    tier: str = "direct-compiler"  # "direct-compiler" | "uir-engine"
+    tier: str = "direct-compiler"  # "direct-compiler" | "uir-engine" | "dynamic" | "composed"
 
 
 COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
@@ -231,7 +231,7 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
             schema="dynamic-v1",
             module="compiler_pipeline.dynamic",
             description=f"Java 17 to {label} with Java's own values, objects and library in the target's runtime.",
-            tier="direct-compiler",
+            tier="dynamic",
         )
         for t, label in (("c", "C11"), ("cpp", "C++17"), ("rust", "safe Rust 2021"), ("javascript", "JavaScript"), ("typescript", "TypeScript"))
     ),
@@ -250,7 +250,7 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
             schema="dynamic-v1",
             module="compiler_pipeline.dynamic",
             description=text,
-            tier="direct-compiler",
+            tier="dynamic",
         )
         for source, short, label in (("javascript", "js", "JavaScript"), ("typescript", "ts", "TypeScript"))
         for t, text in (
@@ -263,6 +263,27 @@ COMPILER_ROUTES: tuple[CompilerRoute, ...] = (
             if source == "javascript"
             else ("javascript", "TypeScript to JavaScript modules with the types erased and the module names resolved."),
         )
+    ),
+    *(
+        CompilerRoute(
+            name=f"{source}-{target}",
+            source=source,
+            target=target,
+            command=f"umig migrate --from {source} --to {target}",
+            frontend=f"the registered {source} front end, then a path of registered routes",
+            status="composed",
+            schema="composed-v1",
+            module="compiler_pipeline.composed",
+            description=f"{source} to {target} over other registered routes; what comes out is compared with the original program.",
+            tier="composed",
+        )
+        for source, targets in (
+            ("c", ("csharp", "java", "javascript", "typescript")),
+            ("cpp", ("c", "java", "javascript", "python", "rust", "typescript")),
+            ("csharp", ("c", "cpp", "javascript", "python", "rust", "typescript")),
+            ("rust", ("csharp", "javascript", "python", "typescript")),
+        )
+        for target in targets
     ),
 )
 
@@ -327,7 +348,7 @@ def find_pivot_candidates(source: str, target: str) -> list[str]:
             continue
         r1 = get_route(src, pivot)
         r2 = get_route(pivot, dst)
-        if r1 is None or r2 is None:
+        if r1 is None or r2 is None or "composed" in (r1.tier, r2.tier):
             continue
         flagship_score = -sum(1 for r in (r1, r2) if r.status == "flagship")
         hub_score = 0 if pivot == "python" else 1

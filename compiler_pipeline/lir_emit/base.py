@@ -133,6 +133,20 @@ class BaseUIREmitter:
             taken.add(candidate)
             self._identifiers[name] = candidate
 
+    def array_field(self, f) -> str | None:
+        """What a field that is an array of known length starts with, or None for any other field."""
+        from universal_migrator.uir.nodes import T_BYTES, T_I64, Intrinsic, Lit
+
+        length = getattr(f, "length", None)
+        if not isinstance(length, int) or length <= 0 or f.ty == T_BYTES or f.ty.kind != "list" or not f.ty.params:
+            return None
+        separate = getattr(self, "separate_items", None)
+        if separate and f.ty.params[0].kind in ("list", "dict", "struct"):   # the fill of this language repeats one object
+            if length > 4096:
+                raise ValueError(f"field {f.name}: an array of {length} structures is too long to write out")
+            return separate(f.ty, length)
+        return self.expr(Intrinsic("list_zeros", [Lit(T_I64, length)], f.ty))
+
     @staticmethod
     def uses(mod, prefix: str) -> bool:
         """Whether a program calls an intrinsic of this family."""

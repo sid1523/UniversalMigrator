@@ -571,7 +571,7 @@ class CppEmitter(BaseUIREmitter):
         for c in st.constants:
             lines.append(f"    static inline {self.cpp_type(c.ty)} {self.id(c.name)} = {self._coerce_to_type(c.value, c.ty)};")
         for f in st.fields:
-            dv = self._coerce_to_type(f.default, f.ty) if f.default is not None else self.default_val(f.ty)
+            dv = self._coerce_to_type(f.default, f.ty) if f.default is not None else self.array_field(f) or self.default_val(f.ty)
             lines.append(f"    {self.cpp_type(f.ty)} {self.id(f.name)} = {dv};")
         has_ctor = any(m.is_ctor for m in st.methods)
         if not has_ctor and st.fields:

@@ -227,6 +227,9 @@ class CSharpEmitter(BaseUIREmitter):
             return self.id(ty.name)
         return "object"
 
+    def separate_items(self, ty, length):
+        return f"new {self.cs_type(ty)} {{ {', '.join([self.default_val(ty.params[0])] * length)} }}"
+
     def default_val(self, ty: UIRType) -> str:
         if ty == T_I64 or ty == T_ANY or ty == T_CHAR: return "0L"
         if ty == T_I32: return "0"
@@ -320,7 +323,7 @@ class CSharpEmitter(BaseUIREmitter):
                 cv = f"unchecked(({self.cs_type(c.ty)})({cv}))"
             lines.append(f"        public static readonly {self.cs_type(c.ty)} {self.id(c.name)} = {cv};")
         for f in st.fields:
-            dv = self.expr(f.default) if f.default is not None else self.default_val(f.ty)
+            dv = self.expr(f.default) if f.default is not None else self.array_field(f) or self.default_val(f.ty)
             lines.append(f"        public {self.cs_type(f.ty)} {self.id(f.name)} = {dv};")
         has_ctor = any(m.is_ctor for m in st.methods)
         if not has_ctor:

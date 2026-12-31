@@ -40,6 +40,7 @@ cpp-csharp-v1
 csharp-java-v1
 doctor-report-v1
 dynamic-v1
+composed-v1
 java-csharp-v1
 java-python-v1
 migrate-plan-v1

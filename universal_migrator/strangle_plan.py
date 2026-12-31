@@ -51,14 +51,14 @@ def _route_suggestion(source: str, target: str) -> str | None:
         return _STRANGLER_ANNOTATIONS[pair]
     route = get_route(pair[0], pair[1])
     # The dynamic engine writes whole programs around its own runtime, so one module of them cannot be replaced.
-    return route.command if route is not None and route.module != "compiler_pipeline.dynamic" else None
+    return route.command if route is not None and route.module not in ("compiler_pipeline.dynamic", "compiler_pipeline.composed") else None
 
 
 def _build_routes_table() -> dict[tuple[str, str], str]:
     table: dict[tuple[str, str], str] = {
         (route.source.lower(), route.target.lower()): route.command
         for route in COMPILER_ROUTES
-        if route.module != "compiler_pipeline.dynamic"
+        if route.module not in ("compiler_pipeline.dynamic", "compiler_pipeline.composed")
     }
     table.update(_STRANGLER_ANNOTATIONS)
     table.update(_STRANGLER_ONLY_ROUTES)

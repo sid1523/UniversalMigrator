@@ -565,6 +565,32 @@ class BraceBaseParser:
             found = True
         return found
 
+    def _array_element_size(self, name: str) -> int | None:
+        """The size of one element of ``name`` where that is only ever an array of known length of a type with a fixed size."""
+        if not self._is_fixed_array(name):
+            return None
+        sizes = set()
+        for k in range(1, self._n - 1):
+            if self.tokens[k].text != name or self.tokens[k + 1].text != "[" or self.tokens[k - 1].kind != "IDENT" or self.tokens[k - 1].text in (
+                    "return", "sizeof", "case", "else", "do", "goto"):
+                continue
+            words, at = [], k - 1
+            while at >= 0 and self.tokens[at].kind == "IDENT":
+                words.insert(0, self.tokens[at].text)
+                at -= 1
+            end = k + 1
+            depth = 0
+            while end < self._n:
+                depth += {"[": 1, "]": -1}.get(self.tokens[end].text, 0)
+                end += 1
+                if depth == 0:
+                    break
+            many = self.tokens[k + 2:end]
+            if any(t.text == "[" for t in many):
+                return None   # an array of arrays
+            sizes.add(_SIZES.get(" ".join(w for w in words if w not in ("static", "const", "signed", "unsigned", "register", "volatile")) or "int"))
+        return sizes.pop() if len(sizes) == 1 else None
+
     def parse_unary(self) -> UIRExpr:
         tok = self.peek()
         kind = self.peek_kind()
@@ -629,6 +655,8 @@ class BraceBaseParser:
                 while words.count("(") == 0 or words.count("(") != words.count(")"):
                     words.append(self.pop().text)
                 size = _SIZES.get(" ".join(w for w in words[1:-1] if w not in ("const", "signed", "unsigned")) or "int")
+                if not size and len(words) == 3 and (element := self._array_element_size(words[1])):
+                    return Binary("*", Cast(Intrinsic("list_len", [Var(words[1])], T_I64), T_U64), Lit(T_U64, element), T_U64)
                 if not size and self.lang == "c":
                     return Var("sizeof " + ("*" + words[2] if words[1] == "*" else " ".join(words[1:-1])))   # only malloc and calloc take this
             elif self.lang == "c" and self.peek() == "*" and self.peek_kind(1) == "IDENT":

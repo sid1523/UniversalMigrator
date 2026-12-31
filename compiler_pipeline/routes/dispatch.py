@@ -20,13 +20,14 @@ _DYNAMIC_FALLBACK = frozenset({
     "compiler_pipeline.python_java",
     "compiler_pipeline.ts_python",
 })
-_BY_TARGET = frozenset({"compiler_pipeline.rust_c", "compiler_pipeline.py_target", "compiler_pipeline.dynamic"})
+_BY_TARGET = frozenset({"compiler_pipeline.rust_c", "compiler_pipeline.py_target", "compiler_pipeline.dynamic", "compiler_pipeline.composed"})
 _INCLUDE_DIRS = frozenset({
     "compiler_pipeline.c_python",
     "compiler_pipeline.cpp_csharp",
     "compiler_pipeline.routes.c_cpp",
 })
 _LIBRARY = frozenset({
+    "compiler_pipeline.composed",
     "compiler_pipeline.dynamic",
     "compiler_pipeline.py_target",
     "compiler_pipeline.c_python",
@@ -47,7 +48,7 @@ def _dynamic(route: CompilerRoute, sources: Sequence[Path], out_dir: Path, fresh
     except RouteError as also:
         raise RouteError(str(refused), [f"the dynamic engine: {also}"]) from refused
     report["fallback_from"] = {"route": route.name, "reason": str(refused)[:2000]}
-    report.setdefault("tier", route.tier)
+    report["tier"] = "dynamic"
     return report
 
 
@@ -94,6 +95,8 @@ def invoke_route(
         options["build"] = build
     if route.module in _BY_TARGET:
         options["target"] = route.target
+    if route.module == "compiler_pipeline.composed":
+        options["source"] = route.source
     if route.module in _LIBRARY:
         options["library"] = library
     found: list[Path] = []

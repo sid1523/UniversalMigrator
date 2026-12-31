@@ -127,7 +127,7 @@ def plan_migration(
 
     info = describe_route(src, dst)
     direct = get_route(src, dst)
-    if direct is not None:
+    if direct is not None and not (fallback == "uir" and direct.tier == "composed"):
         return {
             "schema": "migrate-plan-v1",
             "mode": "direct",

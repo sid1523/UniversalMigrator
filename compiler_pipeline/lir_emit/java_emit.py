@@ -236,6 +236,9 @@ class JavaEmitter(BaseUIREmitter):
             return self.id(ty.name)
         return "Object"
 
+    def separate_items(self, ty, length):
+        return f"new ArrayList<>(Arrays.asList({', '.join([self.default_val(ty.params[0])] * length)}))"
+
     def default_val(self, ty: UIRType) -> str:
         if ty in (T_I64, T_ANY, T_U64, T_U32, T_CHAR): return "0L"
         if ty in (T_I32, T_U8, T_U16): return "0"
@@ -316,7 +319,7 @@ class JavaEmitter(BaseUIREmitter):
                 if f.ty in (T_I32, T_U8, T_U16, T_U32):
                     dv = self._cast_val(dv, f.ty)
             else:
-                dv = self.default_val(f.ty)
+                dv = self.array_field(f) or self.default_val(f.ty)
             lines.append(f"        public {self.java_type(f.ty)} {self.id(f.name)} = {dv};")
         has_ctor = any(m.is_ctor for m in st.methods)
         if not has_ctor:

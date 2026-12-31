@@ -173,6 +173,7 @@ SCHEMAS: dict[str, dict] = {schema["title"]: schema for schema in (
     _route("py-target-v1", "python", None),
     _route("java-csharp-v1", "java", "csharp"),
     _route("dynamic-v1", None, None),
+    _route("composed-v1", None, None),
     _report(
         "migrate-plan-v1",
         ["mode", "valid", "source", "target", "tier", "reasons", "proof"],

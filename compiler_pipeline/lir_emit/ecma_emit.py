@@ -241,7 +241,7 @@ class JavaScriptEmitter(BaseUIREmitter):
         if len(makers) > 1 or len({m.name for m in [*st.methods, *st.static_methods]}) != len(st.methods) + len(st.static_methods):
             raise ValueError(f"JS/TS has no overloaded methods: {st.name}")
         if not makers and st.fields:
-            lines.append("    constructor(" + ", ".join(f"_{self.id(f.name)}{self.annotation(f.ty)} = {self.expr(f.default) if f.default is not None else self.zero(f.ty)}" for f in st.fields) + ") {")
+            lines.append("    constructor(" + ", ".join(f"_{self.id(f.name)}{self.annotation(f.ty)} = {self.expr(f.default) if f.default is not None else self.array_field(f) or self.zero(f.ty)}" for f in st.fields) + ") {")
             lines.extend(f"        this.{self.id(f.name)} = _{self.id(f.name)};" for f in st.fields)
             lines.append("    }")
         for method in [*st.methods, *st.static_methods]:
