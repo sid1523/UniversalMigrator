@@ -580,12 +580,14 @@ def _reconstruct_function(
             return stmts, value
         name, init = stmts[0].name, stmts[0].init
         if isinstance(value, ir.Var) and value.name == name:
+            declared.discard(name)   # the code may be written a second time, and then it does need a declaration
             return [], init
         if isinstance(value, ir.Binary) and value.op not in ('&&', '||'):
             sides = [value.left, value.right]
             hit = [isinstance(e, ir.Var) and e.name == name for e in sides]
             if sum(hit) == 1 and isinstance(sides[1 - hit.index(True)], (ir.Var, ir.Lit)):
                 sides[hit.index(True)] = init
+                declared.discard(name)
                 return [], ir.Binary(value.op, sides[0], sides[1], value.ty)
         return stmts, value
 
