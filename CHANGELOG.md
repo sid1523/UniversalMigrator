@@ -6,6 +6,26 @@ Release history from v0.6 on. See [docs/HISTORY.md](docs/HISTORY.md) for the v0.
 
 Phases 7–12 completed on branch `feat/v1.0-complete` across all eight frozen languages (Python, C, C++, Java, Rust, C#, JavaScript, TypeScript).
 
+**Corpus programs compared with their source, and Linux (31 December 2026)**
+
+Twelve library modules of the corpus, four each in JavaScript, Python and Java, were run with fixed inputs beside their translations by the dynamic engine to the other languages. 48 of 72 translations gave the same output, and 63 after these fixes:
+
+- Python: a local variable named `m` hid the module in the output, so a function with one that also used a global stopped with a `NameError`.
+- Python: `repr` and `isprintable` go by Python's own table (Unicode 15.1); spaces such as `\u3000` and characters without a meaning were shown as they are.
+- Java: regular expressions match a character of two units as one, so `replaceAll("[^a-z]", "_")` gives one `_` for an emoji. `Character.toLowerCase` and `toUpperCase` know the letters whose case is two letters in a text (`İ`, `ᾀ`).
+
+On Linux:
+
+- `py-cpp` output did not compile where `int64_t` is `long`. C# output of the dynamic engine starts with a .NET newer than 8.
+- `java-csharp` needs no `lib/tzmappings`, which only the JDK for Windows has. `c-cpp --compare` links the maths library.
+- CI fetches the crates of the Rust front end, so its tests run there.
+
+On macOS and Windows:
+
+- C output of the dynamic engine compiles where the C library has no `<uchar.h>`; `c-rust` reads the headers of macOS without their checked `memcpy`.
+- Stopping a trusted tool on macOS no longer fails when its processes have ended.
+- `c-rust --compare` names the first line that differs, and `ts-python --tests` says why pytest did not run.
+
 **Type errors, large files and documentation (31 December 2026)**
 
 - **Fixed, found by Pyright:**

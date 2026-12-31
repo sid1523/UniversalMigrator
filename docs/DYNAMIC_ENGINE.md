@@ -43,7 +43,7 @@ the cache directory (`UMIG_CACHE`), by the text of the file and its headers, the
   JavaScript allows that. Of 1,200 values in C, 57 differed for `sin`, 218 for `exp`, 63 for `log` and none for `sqrt`; the
   hyperbolic functions differ more often. Java output has it too (57, 110 and 63).
 - C and C++ output never frees memory. In Rust, local time needs `TZ=UTC`. In C, changing the case of rare alphabets traps.
-- C#: the upper case of ligatures such as `ﬁ` stays one letter.
+- C#: the upper case of ligatures such as `ﬁ` stays one letter, and `ı` stays as it is.
 - Java programs: the message of a `ClassCastException` leaves out the modules, and storing a wrong type in an array is not noticed.
 - Python: `hash()` of a string and the order of sets are the engine's own, stable from run to run; frames in tracebacks are
   left out; `argparse` help and seeded random numbers trap.
@@ -51,5 +51,7 @@ the cache directory (`UMIG_CACHE`), by the text of the file and its headers, the
   - one thread: `Thread.start` traps, `synchronized` and locks only check for null, `ConcurrentHashMap` is a plain table;
   - files, sockets, dates and reflection are not there and trap; assertions are off, as in the JVM by default;
   - `Double.toString` gives the shortest digits, as JDK 19 does; JDK 17 sometimes prints one digit more;
+  - in regular expressions, a character of two units (an emoji) counts as two where the pattern ignores case, looks around, has `\b`,
+    or can match nothing (`.?`); `\b` does not take accented letters for letters;
   - a hash table bucket with more than eight entries keeps its order, where the JVM makes a tree of it;
   - sources that javac rejects for a missing package or name are accepted; ones that do not parse are refused.
