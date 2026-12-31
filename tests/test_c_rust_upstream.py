@@ -27,6 +27,7 @@ OWN_TESTS = {"tiny-regex-c": "tests/test1.c", "cJSON": "test.c"}
 NEW_DRIVERS = {"parson": "parson.c", "xxHash": "xxhash.c", "stb": "stb_sprintf.c", "miniz": "miniz.c"}
 
 
+@pytest.mark.upstream_checkout
 @pytest.mark.skipif(not (shutil.which("rustc") and shutil.which("gcc")), reason="requires rustc and gcc")
 @pytest.mark.parametrize("library", LIBRARIES)
 def test_library_behaves_as_in_c(library: str, tmp_path: Path) -> None:

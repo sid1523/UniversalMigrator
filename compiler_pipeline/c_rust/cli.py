@@ -66,7 +66,7 @@ def batch(first, last):
         "    int nums[5] = {3, -1, 7, 12, 4};",
         "    struct Stats st = {0};",
         f"    update_stats(&st, nums, 5, (enum Mode){1 + (first % 3)});",
-        '    printf("stats %d %.2f %u %d %d\\n", st.count, st.sum, st.hash, rec_sum(nums, 5), isdigit(\'7\'));',
+        '    printf("stats %d %.2f %u %d %d\\n", st.count, st.sum, st.hash, rec_sum(nums, 5), isdigit(\'7\') != 0);',
         *calls,
         "    return 0;",
         "}",

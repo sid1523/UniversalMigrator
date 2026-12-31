@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+from itertools import zip_longest
 import os
 import subprocess
 from pathlib import Path
@@ -97,7 +98,11 @@ def _compare(root, files, drivers, binary, flags=(), *, original=None, compiler=
     rc, stdout, stderr = expected
     if actual != expected:
         fields = [name for name, a, b in zip(("exit", "stdout", "stderr"), expected, actual) if a != b]
-        raise CRustError("C and Rust differ in " + ", ".join(fields))
+        where = ""
+        if "stdout" in fields:
+            lines = zip_longest(expected[1].splitlines(), actual[1].splitlines())
+            where = next((f"; line {n} of stdout: {a!r} became {b!r}"[:400] for n, (a, b) in enumerate(lines, 1) if a != b), "")
+        raise CRustError("C and Rust differ in " + ", ".join(fields) + where)
     if not 0 <= rc < 0xC0000000:   # killed by a signal, or by an exception of Windows
         raise CRustError(f"both programs crashed with status {rc}")
     return {"status": "tested-only", "compiler": Path(compiler).stem, "exit": rc,

@@ -8,7 +8,11 @@
 #include <stdint.h>
 #ifndef __cplusplus
 #include <math.h>
+#if defined(__APPLE__) && !__has_include(<uchar.h>)
+typedef __CHAR16_TYPE__ char16_t; /* the C library of macOS came without <uchar.h> */
+#else
 #include <uchar.h>
+#endif
 #elif defined(__GNUC__)
 #ifndef NAN /* all that is needed of <math.h>, which is most of the time a small file takes in C++ */
 #define NAN __builtin_nanf("")

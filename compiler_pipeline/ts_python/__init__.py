@@ -269,10 +269,11 @@ def migrate(
                 raise RouteError("the test gate cannot translate every line of these tests", list(gate_res["untranslated"]))
             if not gate_res["tests"]:
                 raise RouteError("the test files hold no tests that the gate can run")
+            not_run = gate_res.get("not_run")
             if gate_res.get("different"):
                 raise RouteError(
                     "Node and Python test outcomes differ",
-                    [f"different={gate_res['different']}"],
+                    [f"different={gate_res['different']}", *map(str, not_run if isinstance(not_run, list) else [])],
                 )
             status = "tested-only"
         if adapter_set is not None:

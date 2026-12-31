@@ -370,6 +370,7 @@ def run_ts_python_tests_gate(
     py_results: dict[str, bool] = {}
     untranslated: list[str] = []
     generated_files: list[str] = []
+    not_run: list[str] = []
 
     for tf in sorted(test_files):
         raw = tf.read_text(encoding="utf-8-sig")
@@ -409,6 +410,8 @@ def run_ts_python_tests_gate(
             for idx, n in enumerate(names):
                 slug = f"test_{idx}_{_slug(n)}"
                 py_results[f"{tf.name}::{n}"] = slug not in failed_slugs if failed_slugs else False
+        else:
+            not_run.append(f"pytest ended with {proc.returncode} for {out_py.name}: {(proc.stdout + proc.stderr).strip()[-1500:]}")
 
     different = {
         k: {"node": node_results.get(k), "python": py_results.get(k)}
@@ -423,4 +426,5 @@ def run_ts_python_tests_gate(
         "generated_tests": generated_files,
         "different": different,
         "untranslated": untranslated,
+        **({"not_run": not_run} if not_run else {}),
     }

@@ -554,10 +554,11 @@ class Cpp(Emitter):
             return "true" if value else "false"
         if isinstance(value, int):
             if value == -(1 << 63):
-                return "(-9223372036854775807LL - 1LL)"
+                return "(-INT64_C(9223372036854775807) - 1)"
             if value < -(1 << 63) or value >= (1 << 63):
                 raise Unsupported(self.fn.node, f"integer literal {value} out of int64 range")
-            return f"({value}LL)" if value < 0 else f"{value}LL"
+            # int64_t is `long` on Linux and `long long` on Windows and macOS: a suffix would pick another type on one of them.
+            return f"(-INT64_C({-value}))" if value < 0 else f"INT64_C({value})"
         if isinstance(value, float):
             if math.isnan(value):
                 return "std::numeric_limits<double>::quiet_NaN()"
@@ -943,11 +944,11 @@ class Cpp(Emitter):
                 return ['throw std::static_pointer_cast<BaseException>(ValueError::create("range() arg 3 must not be zero"));']
             op = "<" if k > 0 else ">"
             # The step belongs in the head, where `continue` reaches it; a step past the last int ends the loop.
-            room = f"{name} <= std::numeric_limits<int64_t>::max() - {k}LL" if k > 0 else f"{name} >= std::numeric_limits<int64_t>::min() - ({k}LL)"
+            room = f"{name} <= std::numeric_limits<int64_t>::max() - {k}" if k > 0 else f"{name} >= std::numeric_limits<int64_t>::min() - ({k})"
             if stop.op == "const" and isinstance(stop.v, int) and abs(stop.v) < (1 << 62) and abs(k) < (1 << 30):
-                head = f"for (int64_t {name} = {bare(self.x(start))}; {name} {op} {bare(self.x(stop))}; {name} += {k}LL)"
+                head = f"for (int64_t {name} = {bare(self.x(start))}; {name} {op} {bare(self.x(stop))}; {name} += {k})"
                 return self.braces(head, s.body)
-            head = f"for (int64_t {name} = {bare(self.x(start))}, {sv} = {bare(self.x(stop))}; {name} {op} {sv}; {name} = {room} ? {name} + ({k}LL) : {sv})"
+            head = f"for (int64_t {name} = {bare(self.x(start))}, {sv} = {bare(self.x(stop))}; {name} {op} {sv}; {name} = {room} ? {name} + ({k}) : {sv})"
             return self.braces(head, s.body)
         return [
             f"for (int64_t {name} : py_range({bare(self.x(start))}, {bare(self.x(stop))}, {bare(self.x(step))})) {{",

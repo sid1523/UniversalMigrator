@@ -60,7 +60,7 @@ def _link_and_run_c_caller(out: Path, caller: Path, tmp_path: Path) -> str:
         subprocess.run(
             [str(cl), "/nologo", f"/I{out / 'include'}", str(caller), str(lib_path),
              f"/Fe:{exe}", "/link", "kernel32.lib", "ntdll.lib", "userenv.lib",
-             "ws2_32.lib", "dbghelp.lib", "bcrypt.lib", "advapi32.lib"],
+             "ws2_32.lib", "dbghelp.lib", "bcrypt.lib", "advapi32.lib", "synchronization.lib"],
             env=env, cwd=tmp_path, check=True, timeout=60,
         )
     else:

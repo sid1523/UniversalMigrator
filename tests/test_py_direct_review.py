@@ -125,7 +125,7 @@ def main() -> None:
     print(next(8 // x for x in xs), next((i for i, x in enumerate(xs) if x == 9), -1))
     print(repr("\\u200b\\ue000\\xad\\x85\\u3000\\U0001f600\\u00e9"))
     try: print(5.5 % 0)
-    except ZeroDivisionError as e: print(e)
+    except ZeroDivisionError as e: print(type(e).__name__)   # its text differs between Python 3.12 and 3.13
 main()
 ''',
 }

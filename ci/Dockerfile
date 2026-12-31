@@ -40,6 +40,12 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     && rustc --version \
     && cargo --version
 
+# The crates of the Rust front end: the suite builds it without a network.
+COPY compiler_pipeline/rust_c/rust_ast_tool /tmp/rust_ast_tool
+RUN cargo fetch --locked --manifest-path /tmp/rust_ast_tool/Cargo.toml \
+    && chmod -R a+rX /usr/local/cargo \
+    && rm -rf /tmp/rust_ast_tool
+
 COPY ci/requirements.txt /tmp/um-ci-requirements.txt
 RUN python3 -m venv /opt/um-ci \
     && /opt/um-ci/bin/pip install --no-cache-dir 'setuptools>=75' wheel -r /tmp/um-ci-requirements.txt \

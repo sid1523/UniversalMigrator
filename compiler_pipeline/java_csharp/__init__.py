@@ -204,7 +204,10 @@ def _toolchain_cached(
                     shutil.copyfileobj(source, packed)
             (work / f"{name}.txt").unlink()
         for name in ("tzdb.dat", "tzmappings"):
-            shutil.copyfile(home / "lib" / name, work / name)
+            if (home / "lib" / name).is_file() or name == "tzdb.dat":
+                shutil.copyfile(home / "lib" / name, work / name)
+            else:   # only the JDK for Windows maps the names of Windows; the output stops by name if it needs one that is not there
+                (work / name).write_bytes(b"")
 
     root = cache_root()
     tool_dir = root / ("tool-" + digest.hexdigest()[:16])

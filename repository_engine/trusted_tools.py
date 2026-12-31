@@ -80,8 +80,9 @@ def stream(argv, *, timeout, max_output, consume, cwd=None, env=None, idle=False
                 os.killpg(process.pid, signal.SIGKILL)
             elif process.poll() is None:
                 process.kill()
-        except ProcessLookupError:
-            pass
+        except (ProcessLookupError, PermissionError):   # macOS answers EPERM for a group whose processes have ended
+            if process.poll() is None:
+                process.kill()
         process.wait(timeout=5)
         raise
     finally:

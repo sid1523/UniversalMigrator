@@ -90,10 +90,11 @@ class CSharpJavaRouteTests(unittest.TestCase):
                 try:
                     migrate([program], Path(tmp) / "out", compare_runs=[{}], trusted=True)
                 except RouteError as error:
-                    return f"{program.name}: {error}"[:2000]
+                    return f"{program.name}: {error}"
 
         with ThreadPoolExecutor(max_workers=4) as pool:
-            self.assertEqual([], [problem for problem in pool.map(differs, programs) if problem])
+            problems = [problem for problem in pool.map(differs, programs) if problem]
+        self.assertFalse(problems, "\n".join(problems))
 
     def test_types_of_nested_namespaces_are_migrated(self):
         self._diff({"Program.cs": """

@@ -97,8 +97,8 @@ class Pass3(unittest.TestCase):
         manifest,evidence=propose(g,self.root,'target:CMakeLists.txt#a',{'language':'cpp'}); self.assertEqual(evidence['functions'],['calc','inc']); self.assertFalse(evidence['authorization'])
         out=self.work/'out'; result=migrate(self.root,manifest,out,trusted=True,compile_target=True); self.assertEqual(result['status'],'COMPILE_CHECK_PASSED'); self.assertEqual(result['call_graph']['calc'],['inc'])
         if shutil.which('cmake'):
-            subprocess.run(['cmake','-S',str(out),'-B',str(self.work/'cmake-build')],check=True,capture_output=True,timeout=20)
-            subprocess.run(['cmake','--build',str(self.work/'cmake-build')],check=True,capture_output=True,timeout=20)
+            subprocess.run(['cmake','-S',str(out),'-B',str(self.work/'cmake-build')],check=True,capture_output=True,timeout=120)
+            subprocess.run(['cmake','--build',str(self.work/'cmake-build')],check=True,capture_output=True,timeout=120)
         harness='#include <stdio.h>\nunsigned calc(unsigned); int main(void){unsigned x;while(scanf("%u",&x)==1)printf("%u\\n",calc(x));return 0;}'
         for tool,ext,sources in [('clang','c',[a,b]),('clang++','cpp',[out/'src/migrated.cpp'])]:
             h=self.work/('h.'+ext); h.write_text(harness); subprocess.run([tool,*map(str,sources),str(h),'-o',str(self.work/ext)],check=True,timeout=10)

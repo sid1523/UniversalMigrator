@@ -31,10 +31,11 @@ def test_programs_match_in_python(tmp_path):
             report = java_python.migrate([program], tmp_path / program.stem, main=program.stem, compare_runs=[{"stdin": b"line one\nline two\n"}], trusted=True)
             return None if report["status"] == "tested-only" else f"{program.name}: {report['status']}"
         except Exception as error:
-            return f"{program.name}: {error}"[:1500]
+            return f"{program.name}: {error}"
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        assert [problem for problem in pool.map(differs, PROGRAMS) if problem] == []
+        problems = [problem for problem in pool.map(differs, PROGRAMS) if problem]
+    assert not problems, "\n".join(problems)
 
 
 @pytest.mark.parametrize("name", ["Library", "Events", "Vm"])

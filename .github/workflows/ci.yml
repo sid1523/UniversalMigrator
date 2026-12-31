@@ -134,6 +134,8 @@ jobs:
             command -v "$tool" >/dev/null || { echo "Required toolchain binary missing on macOS runner: $tool" >&2; exit 1; }
           done
       - run: python -m pip install 'setuptools>=75' wheel -r ci/requirements.txt
+      - name: Fetch the crates of the Rust front end
+        run: cargo fetch --locked --manifest-path compiler_pipeline/rust_c/rust_ast_tool/Cargo.toml
       - name: Windows full toolchain suite
         if: runner.os == 'Windows'
         shell: pwsh

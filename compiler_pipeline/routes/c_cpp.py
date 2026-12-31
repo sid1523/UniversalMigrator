@@ -157,6 +157,8 @@ def _build_c_original(
     for dfn in defines:
         cmd.append(f"-D{dfn}")
     cmd.extend(str(p) for p in c_units)
+    if sys.platform != "win32":
+        cmd.append("-lm")   # part of the C library on Windows only
     cmd.extend(["-o", str(exe)])
     proc = subprocess.run(cmd, cwd=work, capture_output=True, text=True, timeout=60)
     if proc.returncode != 0:

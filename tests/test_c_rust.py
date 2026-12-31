@@ -408,7 +408,7 @@ int main(void) {
         if cl.is_file():
             subprocess.run([str(cl), "/nologo", f"/I{out / 'include'}", str(caller), str(lib_path),
                             f"/Fe:{exe}", "/link", "kernel32.lib", "ntdll.lib", "userenv.lib",
-                            "ws2_32.lib", "dbghelp.lib", "bcrypt.lib", "advapi32.lib"],
+                            "ws2_32.lib", "dbghelp.lib", "bcrypt.lib", "advapi32.lib", "synchronization.lib"],
                            env=env, cwd=tmp_path, check=True, timeout=60)
             res = subprocess.run([str(exe)], capture_output=True, text=True, check=True, timeout=20)
             assert res.stdout.strip() == "bridge 398"
