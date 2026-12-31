@@ -75,7 +75,7 @@ class JavaCSharp(unittest.TestCase):
 
     def _check_conformance_shard(self, shard: int, total: int, *, idiomatic: bool = False):
         names = sorted(p.stem for p in CONFORMANCE.glob('*.java') if p.stem != 'Runner')
-        self.assertEqual(len(names), 38)
+        self.assertEqual(len(names), 39)
         subset = [n for idx, n in enumerate(names) if idx % total == shard]
         self.assertTrue(subset)
         label = f'idiom-conf-{shard}' if idiomatic else f'conf-{shard}'

@@ -148,7 +148,7 @@ function translate(cfg, ts) {
   let common = path.dirname(all[0]);
   for (const f of all) while (!(f + path.sep).startsWith(common.endsWith(path.sep) ? common : common + path.sep)) common = path.dirname(common);
   const ids = new Map(all.map((f) => [f, path.relative(common, f).split(path.sep).join("/")]));
-  const taken = new Set(["js", "prelude", "main", "modules", "js_runtime", "lib"]);
+  const taken = new Set(["js", "prelude", "main", "modules", "js_runtime", "js_math", "jsmath", "lib"]);
   const mods = [];
   for (const f of all) {
     const id = ids.get(f);
@@ -194,12 +194,14 @@ function translate(cfg, ts) {
 function shell(ts, lang, mods, entry, library) {
   const rt = (f) => fs.readFileSync(path.join(__dirname, "runtime", f), "utf8");
   const un = JSON.stringify([...UNMAPPED].join(" "));
-  const names = (s) => s.replace("@UNMAPPED@", un.slice(1, -1));
+  // the C library computes the functions of math for a Python program, as for CPython; all others get those of V8
+  const system = mods.some((m) => /(^|\/)pyrt\.js$/.test(m.id));
+  const names = (s) => (system ? s.replace(/(SYSTEM_MATH(?:: bool)?(?: =)? )(false|False|0)\b/, (_, a, b) => a + { false: "true", False: "True", 0: "1" }[b]) : s).replace("@UNMAPPED@", un.slice(1, -1));
   const lib = prelude(ts, lang);
   if (lang === "java") {
     const load = mods.map((m) => `        Js.define(${quote(m.id)}, ${m.cls}::load);`).join("\n");
     const f = {
-      "Js.java": names(rt("Js.java")), "Prelude.java": lib,
+      "Js.java": names(rt("Js.java")), "JsMath.java": rt("JsMath.java"), "Prelude.java": lib,
       "Modules.java": `/** Every module of the program; \`require\` gives the exports of one. */\nfinal class Modules {\n    static {\n        Js.start(Prelude::load);\n${load}\n    }\n    static Object require(String id) {\n        return Js.require(id);\n    }\n    static void run(String id) {\n        Js.run(id);\n    }\n}\n`,
     };
     if (!library) f["Main.java"] = `final class Main {\n    public static void main(String[] args) {\n        Js.argv = args;\n        Js.guard(() -> Modules.run(${quote(entry)}));\n    }\n}\n`;
@@ -208,7 +210,7 @@ function shell(ts, lang, mods, entry, library) {
   if (lang === "csharp") {
     const load = mods.map((m) => `        Js.define(${quote(m.id)}, ${m.cls}.load);`).join("\n");
     const f = {
-      "Js.cs": names(rt("Js.cs")), "Prelude.cs": lib,
+      "Js.cs": names(rt("Js.cs")), "JsMath.cs": rt("JsMath.cs"), "Prelude.cs": lib,
       "Modules.cs": `/// <summary>Every module of the program; require gives the exports of one.</summary>\npublic static class Modules {\n    static Modules() {\n        Js.start(Prelude.load);\n${load}\n    }\n    public static object require(string id) { return Js.require(id); }\n    public static void run(string id) { Js.run(id); }\n}\n`,
       "Migrated.csproj": `<Project Sdk="Microsoft.NET.Sdk">\n  <PropertyGroup>\n    <TargetFramework>net8.0</TargetFramework>\n    <RollForward>LatestMajor</RollForward>\n    <OutputType>${library ? "Library" : "Exe"}</OutputType>\n    <Nullable>disable</Nullable>\n    <ImplicitUsings>disable</ImplicitUsings>\n    <InvariantGlobalization>true</InvariantGlobalization>\n    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>\n    <UseAppHost>false</UseAppHost>\n    <EnableDefaultItems>false</EnableDefaultItems>\n    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>\n  </PropertyGroup>\n  <ItemGroup>\n    <Compile Include="*.cs" />\n  </ItemGroup>\n</Project>\n`,
     };
@@ -218,7 +220,7 @@ function shell(ts, lang, mods, entry, library) {
   if (lang === "python") {
     const load = mods.map((m) => `js.define(${quote(m.id)}, ${m.cls}.load)`).join("\n");
     const f = {
-      "js_runtime.py": names(rt("js_runtime.py")), "prelude.py": lib,
+      "js_runtime.py": names(rt("js_runtime.py")), "js_math.py": rt("js_math.py"), "prelude.py": lib,
       "modules.py": `"""Every module of the program; \`require\` gives the exports of one."""\nimport js_runtime as js\nimport prelude\n${mods.map((m) => "import " + m.cls).join("\n")}\n\njs.start(prelude.load)\n${load}\n\n\ndef require(name):\n    return js.require(name)\n`,
     };
     if (!library) f["main.py"] = `import js_runtime as js\nimport modules\n\nif __name__ == "__main__":\n    js.guard(${quote(entry)})\n`;
@@ -227,7 +229,7 @@ function shell(ts, lang, mods, entry, library) {
   if (lang === "c" || lang === "cpp") {
     const x = SUFFIX[lang];
     const f = {
-      "js_runtime.h": rt("js_runtime.h"), ["js_runtime" + x]: names(rt("js_runtime.c")), ["prelude" + x]: lib,
+      "js_runtime.h": rt("js_runtime.h"), ["js_runtime" + x]: names(rt("js_runtime.c")), ["js_math" + x]: rt("js_math.c"), ["prelude" + x]: lib,
       ["modules" + x]: `/* Every module of the program; js_require gives the exports of one. */\n#include "js_runtime.h"\n\nVal js_module_Prelude(void);\n${mods.map((m) => `Val js_module_${m.cls}(void);`).join("\n")}\n\nvoid js_modules(void) {\n    js_init();\n    js_start(js_module_Prelude());\n${mods.map((m) => `    js_define(${quote(m.id)}, js_module_${m.cls}());`).join("\n")}\n}\n`,
     };
     if (!library) f["main" + x] = `#include "js_runtime.h"\n\nint main(int argc, char **argv) {\n    js_boot(argc, argv);\n    return js_main(js_modules, ${quote(entry)});\n}\n`;
@@ -235,10 +237,10 @@ function shell(ts, lang, mods, entry, library) {
   }
   const load = mods.map((m) => `    js::module(${quote(m.id)}, ${m.cls}::module());`).join("\n");
   const list = ["prelude", ...mods.map((m) => m.cls)].map((m) => `mod ${m};`).join("\n");
-  const head = `#![forbid(unsafe_code)]\n#![allow(warnings)]\n#[macro_use]\npub mod js;\n${list}\n\n/// Every module of the program; \`js::require\` gives the exports of one.\npub fn modules() {\n    js::start(prelude::module());\n${load}\n}\n`;
+  const head = `#![forbid(unsafe_code)]\n#![allow(warnings)]\n#[macro_use]\npub mod js;\nmod js_math;\n${list}\n\n/// Every module of the program; \`js::require\` gives the exports of one.\npub fn modules() {\n    js::start(prelude::module());\n${load}\n}\n`;
   return {
     "Cargo.toml": `[package]\nname = "migrated"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n\n[profile.release]\nopt-level = 0\n\n[workspace]\n`,
-    "src/js.rs": names(rt("js.rs")), "src/prelude.rs": lib,
+    "src/js.rs": names(rt("js.rs")), "src/js_math.rs": rt("js_math.rs"), "src/prelude.rs": lib,
     ...(library ? { "src/lib.rs": head } : { "src/main.rs": head + `\nfn main() {\n    std::thread::Builder::new().stack_size(1 << 30).spawn(|| {\n        modules();\n        js::run(${quote(entry)});\n    }).unwrap().join().unwrap_or_else(|_| std::process::exit(101));\n}\n` }),
   };
 }

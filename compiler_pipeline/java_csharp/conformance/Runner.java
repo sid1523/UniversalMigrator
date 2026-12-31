@@ -25,6 +25,7 @@ public class Runner {
             case "Serialization" -> Serialization.main(rest);
             case "StreamBytes" -> StreamBytes.main(rest);
             case "StreamLibrary" -> StreamLibrary.main(rest);
+            case "Fdlibm" -> Fdlibm.main(rest);
             case "Files_" -> Files_.main(rest);
             case "Formats" -> Formats.main(rest);
             case "Groups" -> Groups.main(rest);

@@ -6,6 +6,13 @@ Release history from v0.6 on. See [docs/HISTORY.md](docs/HISTORY.md) for the v0.
 
 Phases 7–12 completed on branch `feat/v1.0-complete` across all eight frozen languages (Python, C, C++, Java, Rust, C#, JavaScript, TypeScript).
 
+**Maths and letter case as in Node and Java (1 January 2027)**
+
+- Dynamic engine: `Math.sin`, `pow` and the other functions of `Math` give the digits of V8 in C, C++, C#, Java, Rust and Python output. They called the C library of each system, which gives another last digit for up to a fifth of the values. The new code follows fdlibm, as V8 does; none of 860,484 results differ from Node's in Python, and none of 800,000 in each of the other languages. Programs in Python keep the C library, as CPython does.
+- Dynamic engine: C, C++ and C# output know the upper and lower case of every letter, including those with more than one (`ß`, `ŉ`) and the final sigma. C output stopped at letters of other alphabets.
+- `ts-python`: the same digits, for `**` too. `asinh`, `cbrt`, `hypot`, `atan2` and others were missing, and `Math.exp(1000)`, `Math.sin(Infinity)` and `10 ** 400` stopped with a Python error.
+- `java-csharp`: `Math.sinh`, `cosh`, `tanh`, `expm1`, `log1p` and most of `StrictMath` stopped the program; they and `asin`, `acos`, `atan` and `atan2` now give the digits of Java. `sin`, `cos`, `tan`, `exp`, `log`, `log10` and `pow` of `Math` still come from .NET: Java has its own machine code for them.
+
 **Corpus programs compared with their source, and Linux (31 December 2026)**
 
 Twelve library modules of the corpus, four each in JavaScript, Python and Java, were run with fixed inputs beside their translations by the dynamic engine to the other languages. 48 of 72 translations gave the same output, and 63 after these fixes:
@@ -19,7 +26,7 @@ On Linux:
 - `py-cpp` output did not compile where `int64_t` is `long`. C# output of the dynamic engine starts with a .NET newer than 8.
 - `java-csharp` needs no `lib/tzmappings`, which only the JDK for Windows has. `c-cpp --compare` links the maths library.
 - `java-csharp` has its own code for files and `java.nio.file.Path` with the JDK of Linux and macOS, which follows Java's rules for Unix. Before, programs stopped at a class that only the JDK for Windows has.
-- `Math.cbrt` in Python output is computed as Java and V8 do it; the C library gave another last digit for about a third of the values, on Linux even for 27.
+- `Math.cbrt` in Python output of `java-python` is computed as Java does it; the C library gave another last digit for about a third of the values, on Linux even for 27.
 - CI fetches the crates of the Rust front end, so its tests run there.
 
 On macOS and Windows:

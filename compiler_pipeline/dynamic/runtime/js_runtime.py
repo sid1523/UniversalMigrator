@@ -14,6 +14,8 @@ import time
 import unicodedata
 from decimal import Decimal
 
+import js_math
+
 NAN = math.nan
 INF = math.inf
 T = True
@@ -1228,27 +1230,14 @@ def _ceil(x):
     return x if x != x or x in (INF, -INF) or x == 0 else math.copysign(float(math.ceil(x)), x)
 
 
-def _cbrt(x: float) -> float:
-    """Compute the cube root as Java and V8 do, by fdlibm; the C library of Linux gives 3.0000000000000004 for 27."""
-    if x == 0.0 or not math.isfinite(x):
-        return x
-    a = abs(x)
-    if a < sys.float_info.min:
-        bits = struct.unpack("<Q", struct.pack("<d", 18014398509481984.0 * a))[0]
-        bits = ((bits >> 32) // 3 + 696219795) << 32 | bits & 0xFFFFFFFF
-    else:
-        bits = ((struct.unpack("<Q", struct.pack("<d", a))[0] >> 32) // 3 + 715094163) << 32
-    t = struct.unpack("<d", struct.pack("<Q", bits))[0]
-    s = 19 / 35 + t * t / a * t
-    t *= 5 / 14 + 45 / 28 / (s + 99 / 70 + -864 / 1225 / s)
-    bits = ((struct.unpack("<Q", struct.pack("<d", t))[0] >> 32) + 1) << 32
-    t = struct.unpack("<d", struct.pack("<Q", bits))[0]
-    r = a / (t * t)
-    t += t * ((r - t) / (t + t + r))
-    return math.copysign(t, x)
+_MATH = [_floor, _ceil, math.sqrt, getattr(math, "cbrt", js_math.m_cbrt), math.sin, math.cos, math.tan, math.asin, math.acos, math.atan, math.sinh, math.cosh, math.tanh, math.asinh, math.acosh, math.atanh, math.exp, math.expm1, _log(math.log), _log(math.log2), _log(math.log10), lambda x: -INF if x == -1 else math.log1p(x), _fround]
 
 
-_MATH = [_floor, _ceil, math.sqrt, _cbrt, math.sin, math.cos, math.tan, math.asin, math.acos, math.atan, math.sinh, math.cosh, math.tanh, math.asinh, math.acosh, math.atanh, math.exp, math.expm1, _log(math.log), _log(math.log2), _log(math.log10), lambda x: -INF if x == -1 else math.log1p(x), _fround]
+# V8 computes these alike on every system; a Python program gets those of the C library, as CPython does.
+SYSTEM_MATH = False
+if not SYSTEM_MATH:
+    n_pow = js_math.m_pow
+    _MATH[3:22] = [js_math.m_cbrt, js_math.m_sin, js_math.m_cos, js_math.m_tan, js_math.m_asin, js_math.m_acos, js_math.m_atan, js_math.m_sinh, js_math.m_cosh, js_math.m_tanh, js_math.m_asinh, js_math.m_acosh, js_math.m_atanh, js_math.m_exp, js_math.m_expm1, js_math.m_log, js_math.m_log2, js_math.m_log10, js_math.m_log1p]
 
 
 def n_math(which, x):
@@ -1261,7 +1250,7 @@ def n_math(which, x):
 
 
 def n_atan2(a, b):
-    return math.atan2(a, b)
+    return math.atan2(a, b) if SYSTEM_MATH else js_math.m_atan2(a, b)
 
 
 def n_random():

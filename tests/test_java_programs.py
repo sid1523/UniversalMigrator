@@ -67,9 +67,8 @@ def test_programs_run_with_the_runtime_of_the_repository(tmp_path):
 
 
 def test_the_cube_root_is_that_of_java():
-    from compiler_pipeline.dynamic.runtime import js_runtime
     from compiler_pipeline.java_python.runtime import java_rt
 
     java = next(v for v in vars(java_rt).values() if isinstance(v, type) and "cbrt" in vars(v)).cbrt
     for x, want in ((27.0, 3.0), (-27.0, -3.0), (1e-320, 2.1544266950262728e-107), (2.0, 1.2599210498948732), (0.0, 0.0), (float("inf"), float("inf"))):
-        assert (java(x), js_runtime._cbrt(x)) == (want, want)
+        assert java(x) == want

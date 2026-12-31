@@ -274,7 +274,7 @@ final class Js {
     static Object shl(Object a, Object b) { return arith(8, a, b); }
     static Object shr(Object a, Object b) { return arith(9, a, b); }
     static Object ushr(Object a, Object b) { return arith(10, a, b); }
-    static Object n_pow(Object a, Object b) { double x = (Double) a, y = (Double) b; return y != y || (Math.abs(x) == 1 && Double.isInfinite(y)) ? Double.NaN : Math.pow(x, y); }
+    static Object n_pow(Object a, Object b) { double x = (Double) a, y = (Double) b; if (!SYSTEM_MATH) return JsMath.m_pow(x, y); return y != y || (Math.abs(x) == 1 && Double.isInfinite(y)) ? Double.NaN : Math.pow(x, y); }
     static Object num(Object v) { v = n_prim(v, "number"); if (v instanceof BigInteger) throw error("TypeError", "Cannot convert a BigInt value to a number"); return toNum(v); }
     static Object neg(Object v) { v = numeric(v); return v instanceof BigInteger ? ((BigInteger) v).negate() : (Object) (-(Double) v); }
     static Object bitnot(Object v) { v = numeric(v); return v instanceof BigInteger ? ((BigInteger) v).not() : (Object) (double) ~int32((Double) v); }
@@ -628,8 +628,13 @@ final class Js {
     static Object n_norm(Object s, Object f) { return java.text.Normalizer.normalize((String) s, java.text.Normalizer.Form.valueOf((String) f)); }
     static Object n_join(Object v, Object sep) { Arr a = (Arr) v; StringBuilder b = new StringBuilder(); String s = (String) sep; for (int i = 0; i < a.n; i++) { if (i > 0) b.append(s); b.append((String) a.a[i]); } return b.toString(); }
     static Object n_exact(Object x) { return new BigDecimal((Double) x).setScale(60, RoundingMode.HALF_EVEN).toPlainString(); }
+    /** V8 computes these alike on every system; a Python program gets those of the C library, as CPython does. */
+    static final boolean SYSTEM_MATH = false;
+    static double v8Math(int id, double x) {
+        switch (id) { case 3: return JsMath.m_cbrt(x); case 4: return JsMath.m_sin(x); case 5: return JsMath.m_cos(x); case 6: return JsMath.m_tan(x); case 7: return JsMath.m_asin(x); case 8: return JsMath.m_acos(x); case 9: return JsMath.m_atan(x); case 10: return JsMath.m_sinh(x); case 11: return JsMath.m_cosh(x); case 12: return JsMath.m_tanh(x); case 13: return JsMath.m_asinh(x); case 14: return JsMath.m_acosh(x); case 15: return JsMath.m_atanh(x); case 16: return JsMath.m_exp(x); case 17: return JsMath.m_expm1(x); case 18: return JsMath.m_log(x); case 19: return JsMath.m_log2(x); case 20: return JsMath.m_log10(x); case 21: return JsMath.m_log1p(x); default: return x; }
+    }
     static Object n_math(Object id, Object v) {
-        double x = (Double) v;
+        double x = (Double) v; if (!SYSTEM_MATH && (Double) id > 2 && (Double) id < 22) return v8Math((int) (double) (Double) id, x);
         switch ((int) (double) (Double) id) {
             case 0: return Math.floor(x); case 1: return Math.ceil(x); case 2: return Math.sqrt(x); case 3: return Math.cbrt(x); case 4: return Math.sin(x); case 5: return Math.cos(x); case 6: return Math.tan(x);
             case 7: return Math.asin(x); case 8: return Math.acos(x); case 9: return Math.atan(x); case 10: return Math.sinh(x); case 11: return Math.cosh(x); case 12: return Math.tanh(x);
@@ -639,7 +644,7 @@ final class Js {
             case 20: return Math.log10(x); case 21: return Math.log1p(x); default: return (double) (float) x;
         }
     }
-    static Object n_atan2(Object a, Object b) { return Math.atan2((Double) a, (Double) b); }
+    static Object n_atan2(Object a, Object b) { return SYSTEM_MATH ? Math.atan2((Double) a, (Double) b) : JsMath.m_atan2((Double) a, (Double) b); }
     static Object n_random() { return Math.random(); }
     static Object n_sym(Object text) { return new Sym(text); }
     static Object n_symDesc(Object s) { return ((Sym) s).text; }

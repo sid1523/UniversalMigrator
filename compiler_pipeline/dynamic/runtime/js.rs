@@ -285,7 +285,7 @@ pub fn add(a: &Val, b: &Val) -> Res {
 }
 fn numeric(v: &Val) -> Res { let v = to_prim(v, "number")?; if matches!(v, Val::Big(_)) { Ok(v) } else { num(&v) } }
 fn int32(d: f64) -> i32 { if d >= -2147483648.0 && d <= 2147483647.0 { return d as i32; } if !d.is_finite() { return 0; } let m = d.trunc() % 4294967296.0; (if m < 0.0 { m + 4294967296.0 } else { m }) as u32 as i32 }
-fn power(x: f64, y: f64) -> f64 { if y.is_nan() || (x.abs() == 1.0 && y.is_infinite()) { f64::NAN } else { x.powf(y) } }
+fn power(x: f64, y: f64) -> f64 { if !SYSTEM_MATH { crate::js_math::m_pow(x, y) } else if y.is_nan() || (x.abs() == 1.0 && y.is_infinite()) { f64::NAN } else { x.powf(y) } }
 fn arith(op: u8, a: &Val, b: &Val) -> Res {
     let (a, b) = (numeric(a)?, numeric(b)?);
     mixed(&a, &b)?;
@@ -592,8 +592,11 @@ pub fn n_upper(s: &Val) -> Res { change_case(s, true) }
 pub fn n_norm(s: &Val, form: &Val) -> Res { let top = if describe(form) == "NFC" { 0x300 } else { 0x80 }; if s_of(s).d().iter().any(|c| *c >= top) { stop("Unicode normalization") } Ok(s.clone()) }
 pub fn n_join(a: &Val, sep: &Val) -> Res { let p = s_of(sep); let mut r = vec![]; for (i, v) in the(a).items.borrow().iter().enumerate() { if i > 0 { r.extend_from_slice(p.d()); } r.extend_from_slice(s_of(v).d()); } Ok(Val::Str(Str::new(r))) }
 pub fn n_exact(x: &Val) -> Res { Ok(text(&format!("{:.60}", f(x)))) }
-pub fn n_math(id: &Val, x: &Val) -> Res { let x = f(x); Ok(Num(match int(id) { 0 => x.floor(), 1 => x.ceil(), 2 => x.sqrt(), 3 => x.cbrt(), 4 => x.sin(), 5 => x.cos(), 6 => x.tan(), 7 => x.asin(), 8 => x.acos(), 9 => x.atan(), 10 => x.sinh(), 11 => x.cosh(), 12 => x.tanh(), 13 => x.asinh(), 14 => x.acosh(), 15 => x.atanh(), 16 => x.exp(), 17 => x.exp_m1(), 18 => x.ln(), 19 => x.log2(), 20 => x.log10(), 21 => x.ln_1p(), _ => x as f32 as f64 })) }
-pub fn n_atan2(a: &Val, b: &Val) -> Res { Ok(Num(f(a).atan2(f(b)))) }
+/// V8 computes these alike on every system; a Python program gets those of the C library, as CPython does.
+const SYSTEM_MATH: bool = false;
+fn v8_math(id: i64, x: f64) -> f64 { use crate::js_math::*; match id { 3 => m_cbrt(x), 4 => m_sin(x), 5 => m_cos(x), 6 => m_tan(x), 7 => m_asin(x), 8 => m_acos(x), 9 => m_atan(x), 10 => m_sinh(x), 11 => m_cosh(x), 12 => m_tanh(x), 13 => m_asinh(x), 14 => m_acosh(x), 15 => m_atanh(x), 16 => m_exp(x), 17 => m_expm1(x), 18 => m_log(x), 19 => m_log2(x), 20 => m_log10(x), 21 => m_log1p(x), _ => x } }
+pub fn n_math(id: &Val, x: &Val) -> Res { let x = f(x); let k = int(id) as i64; if !SYSTEM_MATH && k > 2 && k < 22 { return Ok(Num(v8_math(k, x))); } Ok(Num(match int(id) { 0 => x.floor(), 1 => x.ceil(), 2 => x.sqrt(), 3 => x.cbrt(), 4 => x.sin(), 5 => x.cos(), 6 => x.tan(), 7 => x.asin(), 8 => x.acos(), 9 => x.atan(), 10 => x.sinh(), 11 => x.cosh(), 12 => x.tanh(), 13 => x.asinh(), 14 => x.acosh(), 15 => x.atanh(), 16 => x.exp(), 17 => x.exp_m1(), 18 => x.ln(), 19 => x.log2(), 20 => x.log10(), 21 => x.ln_1p(), _ => x as f32 as f64 })) }
+pub fn n_atan2(a: &Val, b: &Val) -> Res { Ok(Num(if SYSTEM_MATH { f(a).atan2(f(b)) } else { crate::js_math::m_atan2(f(a), f(b)) })) }
 pub fn n_pow(a: &Val, b: &Val) -> Res { Ok(Num(power(f(a), f(b)))) }
 pub fn n_random() -> Res { let mut z = rt(|r| { let s = r.seed.get().wrapping_add(0x9e3779b97f4a7c15); r.seed.set(s); s }); z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9); z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb); z ^= z >> 31; Ok(Num((z >> 11) as f64 / 9007199254740992.0)) }
 pub fn n_sym(t: &Val) -> Res { Ok(Val::Sym(Rc::new(Sym { text: t.clone() }))) }

@@ -945,14 +945,6 @@ public static class VM { public static string getSavedProperty(string n) => null
     public static double cos(double a) => global::System.Math.Cos(a);
 //@replace java.lang.Math#tan(double)
     public static double tan(double a) => global::System.Math.Tan(a);
-//@replace java.lang.Math#asin(double)
-    public static double asin(double a) => global::System.Math.Asin(a);
-//@replace java.lang.Math#acos(double)
-    public static double acos(double a) => global::System.Math.Acos(a);
-//@replace java.lang.Math#atan(double)
-    public static double atan(double a) => global::System.Math.Atan(a);
-//@replace java.lang.Math#atan2(double,double)
-    public static double atan2(double a, double b) => global::System.Math.Atan2(a, b);
 //@replace java.lang.Math#exp(double)
     public static double exp(double a) => global::System.Math.Exp(a);
 //@replace java.lang.Math#log(double)

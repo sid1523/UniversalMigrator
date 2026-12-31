@@ -48,7 +48,7 @@ JS = frozenset({".js", ".jsx", ".mjs", ".cjs"})
 TS = frozenset({".ts", ".tsx", ".mts", ".cts"})
 PY = frozenset({".py"})
 JAVA = frozenset({".java"})
-ENGINE_FILES = frozenset({"js_runtime", "prelude", "jrt_js", "pyrt_js"})
+ENGINE_FILES = frozenset({"js_runtime", "js_math", "prelude", "jrt_js", "pyrt_js"})
 TARGETS = ("c", "cpp", "csharp", "java", "javascript", "python", "rust", "typescript")
 
 

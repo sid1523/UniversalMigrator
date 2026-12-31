@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -31,6 +32,9 @@ from .tests_gate import run_ts_python_tests_gate
 HERE = Path(__file__).resolve().parent
 COMPILER_CJS = HERE / "ts_compiler.cjs"
 RUNTIME_PY = HERE / "runtime" / "js_rt.py"
+MATHS_PY = HERE.parent / "dynamic" / "runtime" / "js_math.py"
+# What JSMath takes from js_math.py; a use of Math as a value may be any of them.
+_V8_MATHS = re.compile(r"\bJSMath\b(?!\.)|\bJSMath\.(?:a?(?:sin|cos|tan)h?|atan2|exp|expm1|log|log2|log10|log1p|cbrt|pow)\b")
 SCHEMA = "ts-python-v1"
 FRONTEND = "TypeScript ts.createProgram + TypeChecker"
 SUFFIXES = frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"})
@@ -143,7 +147,7 @@ def migrate(
 
     cache_key: str | None = None
     if not compare and not tests:
-        tool_fp = f"{COMPILER_CJS.stat().st_size}:{RUNTIME_PY.stat().st_size}"
+        tool_fp = f"{COMPILER_CJS.stat().st_size}:{RUNTIME_PY.stat().st_size}:{MATHS_PY.stat().st_size}"
         cache_key = INCREMENTAL_CACHE.key_for(
             "ts-python",
             tool_fp,
@@ -204,6 +208,9 @@ def migrate(
             use_egraph=clean,
             require_smt=require_smt,
         )
+        bodies = (re.sub(r"(?m)^from js_rt import .*$", "", d.decode("utf-8")) for r, d in outputs.items() if r.endswith(".py") and r != "js_rt.py")
+        if any(_V8_MATHS.search(body) for body in bodies):
+            outputs["js_math.py"] = MATHS_PY.read_bytes()
         for rel, data in outputs.items():
             if rel.endswith(".py"):
                 compile(data.decode("utf-8"), rel, "exec")

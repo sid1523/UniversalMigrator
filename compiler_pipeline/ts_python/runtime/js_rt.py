@@ -1684,9 +1684,42 @@ def _js_integral(fn: Any, x: Any) -> float:
     return math.copysign(float(fn(n)), n) if math.isfinite(n) else n
 
 
+def _js_v8(name: str, count: int = 1) -> Callable[..., float]:
+    """Return a function of Math as V8 computes it; the C library of each system gives other last digits, and raises for overflow."""
+    def compute(*args: object) -> float:
+        import js_math  # noqa: PLC0415 (only programs that call one of these get that file)
+
+        given = [js_num(a) for a in args[:count]]
+        return getattr(js_math, f"m_{name}")(*given, *[math.nan] * (count - len(given)))
+    return compute
+
+
+def _js_hypot(*args: object) -> float:
+    given = [abs(js_num(a)) for a in args]
+    if math.inf in given:
+        return math.inf
+    if any(math.isnan(x) for x in given):
+        return math.nan
+    top = max(given, default=0.0)
+    if top == 0:
+        return 0.0
+    total = lost = 0.0
+    for x in given:   # with the digits that each sum loses, as V8 adds them
+        term = x / top * (x / top) - lost
+        lost = total + term - total - term
+        total += term
+    return math.sqrt(total) * top
+
+
 class JSMath:
     PI = math.pi
     E = math.e
+    LN2 = 0.6931471805599453
+    LN10 = 2.302585092994046
+    LOG2E = 1.4426950408889634
+    LOG10E = 0.4342944819032518
+    SQRT2 = 1.4142135623730951
+    SQRT1_2 = 0.7071067811865476
     floor = staticmethod(lambda x: _js_integral(math.floor, x))
     ceil = staticmethod(lambda x: _js_integral(math.ceil, x))
     trunc = staticmethod(lambda x: _js_integral(math.trunc, x))
@@ -1694,13 +1727,29 @@ class JSMath:
     fround = staticmethod(js_fround)
     abs = staticmethod(lambda x: abs(js_num(x)))
     sqrt = staticmethod(lambda x: math.nan if js_num(x) < 0 else math.sqrt(js_num(x)))
-    pow = staticmethod(lambda a, b: math.pow(js_num(a), js_num(b)))
-    sin = staticmethod(lambda x: math.sin(js_num(x)))
-    cos = staticmethod(lambda x: math.cos(js_num(x)))
-    tan = staticmethod(lambda x: math.tan(js_num(x)))
-    log = staticmethod(lambda x: math.nan if js_num(x) < 0 else (-math.inf if js_num(x) == 0 else math.log(js_num(x))))
-    exp = staticmethod(lambda x: math.exp(js_num(x)))
     sign = staticmethod(lambda x: math.nan if math.isnan(js_num(x)) else (0.0 if js_num(x) == 0 else (1.0 if js_num(x) > 0 else -1.0)))
+    sin = staticmethod(_js_v8("sin"))
+    cos = staticmethod(_js_v8("cos"))
+    tan = staticmethod(_js_v8("tan"))
+    asin = staticmethod(_js_v8("asin"))
+    acos = staticmethod(_js_v8("acos"))
+    atan = staticmethod(_js_v8("atan"))
+    sinh = staticmethod(_js_v8("sinh"))
+    cosh = staticmethod(_js_v8("cosh"))
+    tanh = staticmethod(_js_v8("tanh"))
+    asinh = staticmethod(_js_v8("asinh"))
+    acosh = staticmethod(_js_v8("acosh"))
+    atanh = staticmethod(_js_v8("atanh"))
+    exp = staticmethod(_js_v8("exp"))
+    expm1 = staticmethod(_js_v8("expm1"))
+    log = staticmethod(_js_v8("log"))
+    log2 = staticmethod(_js_v8("log2"))
+    log10 = staticmethod(_js_v8("log10"))
+    log1p = staticmethod(_js_v8("log1p"))
+    cbrt = staticmethod(_js_v8("cbrt"))
+    pow = staticmethod(_js_v8("pow", 2))
+    atan2 = staticmethod(_js_v8("atan2", 2))
+    hypot = staticmethod(_js_hypot)
     clz32 = staticmethod(lambda x: 32 - js_u32(x).bit_length())
     imul = staticmethod(lambda a, b: js_i32(js_i32(a) * js_i32(b)))
 
