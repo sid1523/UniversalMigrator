@@ -48,6 +48,7 @@ static inline void *umig_xrealloc(void *ptr, size_t n) {
 }
 
 /* ---- Checked / wrapping / saturating arithmetic ---- */
+/* C widens 8- and 16-bit operands to int: ~ then sets high bits, and a product can overflow. Hence (U)~ and 1U *. */
 #define UMIG_DEF_SIGNED_ARITH(Name, T, U, TMIN, TMAX, BITS) \
     static inline T umig_add_##Name(T a, T b) { \
         if ((b > 0 && a > (T)(TMAX - b)) || (b < 0 && a < (T)(TMIN - b))) \
@@ -63,7 +64,7 @@ static inline void *umig_xrealloc(void *ptr, size_t n) {
         if (a == 0 || b == 0) return 0; \
         if ((a == -1 && b == TMIN) || (b == -1 && a == TMIN)) \
             umig_panic("attempt to multiply with overflow"); \
-        T r = (T)((U)a * (U)b); \
+        T r = (T)(1U * (U)a * (U)b); \
         if (r / b != a) umig_panic("attempt to multiply with overflow"); \
         return r; \
     } \
@@ -83,7 +84,7 @@ static inline void *umig_xrealloc(void *ptr, size_t n) {
     } \
     static inline T umig_wrapping_add_##Name(T a, T b) { return (T)((U)a + (U)b); } \
     static inline T umig_wrapping_sub_##Name(T a, T b) { return (T)((U)a - (U)b); } \
-    static inline T umig_wrapping_mul_##Name(T a, T b) { return (T)((U)a * (U)b); } \
+    static inline T umig_wrapping_mul_##Name(T a, T b) { return (T)(1U * (U)a * (U)b); } \
     static inline T umig_wrapping_neg_##Name(T a) { return (T)(0U - (U)a); } \
     static inline T umig_saturating_add_##Name(T a, T b) { \
         if (b > 0 && a > (T)(TMAX - b)) return TMAX; \
@@ -98,7 +99,7 @@ static inline void *umig_xrealloc(void *ptr, size_t n) {
     static inline T umig_saturating_mul_##Name(T a, T b) { \
         if (a == 0 || b == 0) return 0; \
         if ((a == -1 && b == TMIN) || (b == -1 && a == TMIN)) return TMAX; \
-        T r = (T)((U)a * (U)b); \
+        T r = (T)(1U * (U)a * (U)b); \
         if (r / b != a) return ((a > 0) == (b > 0)) ? TMAX : TMIN; \
         return r; \
     } \
@@ -110,13 +111,13 @@ static inline void *umig_xrealloc(void *ptr, size_t n) {
     static inline T umig_shr_##Name(T a, uint32_t s) { \
         if (s >= (uint32_t)(BITS)) umig_panic("attempt to shift right with overflow"); \
         if (a >= 0) return (T)((U)a >> s); \
-        return (T)(~((~(U)a) >> s)); \
+        return (T)(U)~((U)~(U)a >> s); \
     } \
     static inline T umig_wrapping_shl_##Name(T a, uint32_t s) { return (T)((U)a << (s & ((BITS) - 1))); } \
     static inline T umig_wrapping_shr_##Name(T a, uint32_t s) { \
         uint32_t k = s & ((BITS) - 1); \
         if (a >= 0) return (T)((U)a >> k); \
-        return (T)(~((~(U)a) >> k)); \
+        return (T)(U)~((U)~(U)a >> k); \
     } \
     static inline T umig_abs_##Name(T a) { \
         if (a == TMIN) umig_panic("attempt to negate with overflow"); \
@@ -237,7 +238,7 @@ static inline void *umig_xrealloc(void *ptr, size_t n) {
     } \
     static inline U umig_mul_##Name(U a, U b) { \
         if (a != 0 && b > (U)(UMAX / a)) umig_panic("attempt to multiply with overflow"); \
-        return (U)(a * b); \
+        return (U)(1U * a * b); \
     } \
     static inline U umig_div_##Name(U a, U b) { \
         if (b == 0) umig_panic("attempt to divide by zero"); \
@@ -249,7 +250,7 @@ static inline void *umig_xrealloc(void *ptr, size_t n) {
     } \
     static inline U umig_wrapping_add_##Name(U a, U b) { return (U)(a + b); } \
     static inline U umig_wrapping_sub_##Name(U a, U b) { return (U)(a - b); } \
-    static inline U umig_wrapping_mul_##Name(U a, U b) { return (U)(a * b); } \
+    static inline U umig_wrapping_mul_##Name(U a, U b) { return (U)(1U * a * b); } \
     static inline U umig_wrapping_neg_##Name(U a) { return (U)((U)0 - a); } \
     static inline U umig_saturating_add_##Name(U a, U b) { \
         return (a > (U)(UMAX - b)) ? UMAX : (U)(a + b); \
@@ -257,7 +258,7 @@ static inline void *umig_xrealloc(void *ptr, size_t n) {
     static inline U umig_saturating_sub_##Name(U a, U b) { return a < b ? (U)0 : (U)(a - b); } \
     static inline U umig_saturating_mul_##Name(U a, U b) { \
         if (a != 0 && b > (U)(UMAX / a)) return UMAX; \
-        return (U)(a * b); \
+        return (U)(1U * a * b); \
     } \
     static inline U umig_shl_##Name(U a, uint32_t s) { \
         if (s >= (uint32_t)(BITS)) umig_panic("attempt to shift left with overflow"); \
@@ -1035,7 +1036,7 @@ static inline UmigVecU8 umig_str_as_bytes(UmigStr s) {
     static inline OptT umig_checked_mul_##Name(T a, T b) { \
         if (a == 0 || b == 0) return OptT##_some((T)0); \
         if ((a == -1 && b == TMIN) || (b == -1 && a == TMIN)) return OptT##_none(); \
-        T r = (T)((U)a * (U)b); \
+        T r = (T)(1U * (U)a * (U)b); \
         return r / b != a ? OptT##_none() : OptT##_some(r); \
     } \
     static inline OptT umig_checked_div_##Name(T a, T b) { \
@@ -1055,7 +1056,7 @@ static inline UmigVecU8 umig_str_as_bytes(UmigStr s) {
         return a < b ? OptU##_none() : OptU##_some((U)(a - b)); \
     } \
     static inline OptU umig_checked_mul_##Name(U a, U b) { \
-        return (a != 0 && b > (U)(UMAX / a)) ? OptU##_none() : OptU##_some((U)(a * b)); \
+        return (a != 0 && b > (U)(UMAX / a)) ? OptU##_none() : OptU##_some((U)(1U * a * b)); \
     } \
     static inline OptU umig_checked_div_##Name(U a, U b) { \
         return b == 0 ? OptU##_none() : OptU##_some((U)(a / b)); \

@@ -55,6 +55,30 @@ class _RustTargetTestMixin:
     def _run_diff(self, source: str, extra_files: dict[str, str] | None = None) -> dict[str, object]:
         return _run_diff_case(self, source, self.TARGET, extra_files=extra_files)
 
+    def test_shifts_and_products_of_small_integers(self):
+        self._run_diff(r'''
+fn shr8(a: i8, s: u32) -> i8 { a >> s }
+fn shr16(a: i16, s: u32) -> i16 { a >> s }
+fn mul16(a: i16, b: i16) -> i16 { a * b }
+fn main() {
+    let bytes: [i8; 6] = [-128, -127, -2, -1, 1, 127];
+    let shorts: [i16; 6] = [-32768, -32767, -2, -1, 1, 32767];
+    for s in 0..8u32 {
+        for a in bytes { println!("{} {}", shr8(a, s), a.wrapping_shr(s + 8)); }
+    }
+    for s in 0..16u32 {
+        for a in shorts { println!("{} {}", shr16(a, s), a.wrapping_shr(s + 16)); }
+    }
+    println!("{} {}", mul16(-1, -1), mul16(-181, 181));
+    let x: u16 = 65535; let y: i16 = -32768; let z: i8 = -128;
+    let (a, b): (i32, i64) = (-2147483648, -9223372036854775808);
+    let (c, d) = (-128i8, -9223372036854775808i64);
+    println!("{} {} {} {} {}", z, a, b, c, d);
+    println!("{} {}", x.wrapping_mul(x), y.wrapping_mul(y));
+    println!("{} {}", x.wrapping_pow(3), y.saturating_mul(y));
+}
+''')
+
     def test_integer_literals_take_the_type_their_use_gives_them(self):
         self._run_diff(r'''
 fn half(x: i64) -> i64 { x / 2 }

@@ -7,6 +7,7 @@ outside the supported safe Rust subset (``unsafe``, ``async``/``await``,
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import NoReturn
 
 
 class RustParseError(ValueError):
@@ -531,7 +532,7 @@ class Parser:
             return tok
         return None
 
-    def fail_unsupported(self, what: str, tok: Token | None = None) -> None:
+    def fail_unsupported(self, what: str, tok: Token | None = None) -> NoReturn:
         t = tok or self.peek()
         raise RustParseError(f"unsupported Rust construct: {what}", self.filename, t.line)
 

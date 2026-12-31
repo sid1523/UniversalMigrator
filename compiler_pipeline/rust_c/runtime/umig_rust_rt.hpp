@@ -92,12 +92,12 @@ inline T mul_checked(T a, T b) {
             (b == -1 && a == std::numeric_limits<T>::min())) {
             panic("attempt to multiply with overflow");
         }
-        T r = static_cast<T>(static_cast<U>(a) * static_cast<U>(b));
+        T r = static_cast<T>(1U * static_cast<U>(a) * static_cast<U>(b));
         if (static_cast<T>(r / b) != a) panic("attempt to multiply with overflow");
         return r;
     } else {
         if (b > std::numeric_limits<T>::max() / a) panic("attempt to multiply with overflow");
-        return static_cast<T>(a * b);
+        return static_cast<T>(1U * a * b);
     }
 }
 
@@ -149,7 +149,7 @@ inline T shr_checked(T a, std::uint32_t s) {
     using U = std::make_unsigned_t<T>;
     if constexpr (std::is_signed_v<T>) {
         if (a >= 0) return static_cast<T>(static_cast<U>(a) >> s);
-        return static_cast<T>(~((~static_cast<U>(a)) >> s));
+        return static_cast<T>(static_cast<U>(~(static_cast<U>(~static_cast<U>(a)) >> s)));
     } else {
         return static_cast<T>(a >> s);
     }
@@ -168,7 +168,7 @@ inline T wrapping_sub(T a, T b) {
 template <typename T>
 inline T wrapping_mul(T a, T b) {
     using U = std::make_unsigned_t<T>;
-    return static_cast<T>(static_cast<U>(a) * static_cast<U>(b));
+    return static_cast<T>(1U * static_cast<U>(a) * static_cast<U>(b));
 }
 template <typename T>
 inline T wrapping_neg(T a) {
@@ -188,7 +188,7 @@ inline T wrapping_shr(T a, std::uint32_t s) {
     std::uint32_t k = s & mask;
     if constexpr (std::is_signed_v<T>) {
         if (a >= 0) return static_cast<T>(static_cast<U>(a) >> k);
-        return static_cast<T>(~((~static_cast<U>(a)) >> k));
+        return static_cast<T>(static_cast<U>(~(static_cast<U>(~static_cast<U>(a)) >> k)));
     } else {
         return static_cast<T>(a >> k);
     }
@@ -225,13 +225,13 @@ inline T saturating_mul(T a, T b) {
             (b == -1 && a == std::numeric_limits<T>::min())) {
             return std::numeric_limits<T>::max();
         }
-        T r = static_cast<T>(static_cast<U>(a) * static_cast<U>(b));
+        T r = static_cast<T>(1U * static_cast<U>(a) * static_cast<U>(b));
         if (static_cast<T>(r / b) != a) {
             return ((a > 0) == (b > 0)) ? std::numeric_limits<T>::max() : std::numeric_limits<T>::min();
         }
         return r;
     } else {
-        return (b > std::numeric_limits<T>::max() / a) ? std::numeric_limits<T>::max() : static_cast<T>(a * b);
+        return (b > std::numeric_limits<T>::max() / a) ? std::numeric_limits<T>::max() : static_cast<T>(1U * a * b);
     }
 }
 
@@ -252,9 +252,9 @@ inline T wrapping_pow(T base, std::uint32_t exp) {
     U acc = 1;
     U b = static_cast<U>(base);
     while (exp > 0) {
-        if (exp & 1u) acc = static_cast<U>(acc * b);
+        if (exp & 1u) acc = static_cast<U>(1U * acc * b);
         exp >>= 1;
-        if (exp > 0) b = static_cast<U>(b * b);
+        if (exp > 0) b = static_cast<U>(1U * b * b);
     }
     return static_cast<T>(acc);
 }
@@ -290,12 +290,12 @@ inline std::optional<T> checked_mul(T a, T b) {
     if constexpr (std::is_signed_v<T>) {
         if ((a == -1 && b == std::numeric_limits<T>::min()) ||
             (b == -1 && a == std::numeric_limits<T>::min())) return std::nullopt;
-        T r = static_cast<T>(static_cast<U>(a) * static_cast<U>(b));
+        T r = static_cast<T>(1U * static_cast<U>(a) * static_cast<U>(b));
         if (static_cast<T>(r / b) != a) return std::nullopt;
         return r;
     } else {
         if (b > std::numeric_limits<T>::max() / a) return std::nullopt;
-        return static_cast<T>(a * b);
+        return static_cast<T>(1U * a * b);
     }
 }
 template <typename T>

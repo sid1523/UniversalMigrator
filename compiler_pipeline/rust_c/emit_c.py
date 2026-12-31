@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import NoReturn
 from .emit_common import (
     _ARITH_OP_NAMES,
     _CTRL_KINDS,
@@ -347,7 +348,7 @@ class CEmitter(Emitter):
     def _res_name_of(self, ty: Ty) -> str:
         return self._res_name_for(ty.args[0] if ty.args else TY_I64, ty.args[1] if len(ty.args) > 1 else TY_STRING)
 
-    def _refuse(self, what: str) -> None:
+    def _refuse(self, what: str) -> NoReturn:
         raise RustParseError(f"unsupported Rust construct: {what}", (self.prog.source_files or ["main.rs"])[0])
 
     def _ordered_types(self) -> list[str]:

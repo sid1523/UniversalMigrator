@@ -989,6 +989,10 @@ class Emitter:
         op = d["op"]
         t = self._infer(d["expr"])
         eff = expected if (op == "-" and expected and expected.is_int()) else t
+        if op == "-" and d["expr"].kind == "int" and eff.is_signed():
+            value, bits = int(d["expr"].data["value"]), {"i8": 8, "i16": 16, "i32": 32, "i64": 64, "isize": 64}.get(eff.kind)
+            if bits and value == 1 << (bits - 1):   # the smallest number: without its sign it does not fit the type
+                return self._cast_val(self._target_ty(eff), f"(-{value - 1}{'LL' if bits == 64 else ''} - 1)")
         inner = self._emit_expr(d["expr"], eff if op == "-" else expected, pre)
         if op == "-" and eff.is_int():
             return self._checked_neg(eff, inner)

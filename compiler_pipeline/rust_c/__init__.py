@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import NoReturn
 
 from compiler_pipeline.native_tools import msvc_rust_env
 from compiler_pipeline.routes.conformance import find_tool, observe
@@ -202,7 +203,7 @@ def _publish_source_error(
     target: str,
     frontend: str,
     rs_err: str,
-) -> None:
+) -> NoReturn:
     report = build_report(
         schema,
         status="source_error",
