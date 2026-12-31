@@ -1,22 +1,53 @@
-# Deterministic Migrator Lab v0.18
+# Universal Migrator v1.0
 
-An offline source-to-source migration lab for Python, C, C++, Java, Rust, C#, JavaScript and TypeScript. Each route supports a subset of its source language. The experimental universal engine can link local dependencies into a single target file. A successful translation or compiler check does not establish equivalent behavior.
+Offline, deterministic source-to-source migration between Python, C, C++, Java, Rust, C#, JavaScript and TypeScript. It contains no language model: the same sources give the same output. Each route supports a subset of its source language, and refuses what it cannot translate or stops the program with exit code 70 where such code is reached.
 
-The [upstream repository benchmark index](benchmarks/real_codebases/README.md) summarizes trials on 64 pinned repositories across the six source languages, with separate results for unchanged source and manually adapted cores.
+**A translation that succeeds, or compiles, is not shown to behave like the source.** `--compare --trusted` runs both programs and compares them. Without it, `report.json` says no more than `generated` or `compiled`.
+
+## Quickstart
+
+```sh
+python -m pip install -e .
+umig doctor                                                  # which compilers are here, and what they allow
+umig migrate app.py --from python --to rust -o out
+umig migrate app.py --from python --to rust -o checked --compare --trusted
+```
+
+`umig migrate --from <lang> --to <lang> --plan` shows the route of a pair without running it.
+
+| From \ To | Python | C | C++ | Java | Rust | C# | JS | TS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Python** | | yes | yes | yes | yes | yes | yes | yes |
+| **Java** | yes | yes | yes | | yes | yes | yes | yes |
+| **JavaScript** | yes | yes | yes | yes | yes | yes | | yes |
+| **TypeScript** | yes | yes | yes | yes | yes | yes | yes | |
+| **C** | yes | | yes | 2 steps | yes | 2 steps | 2 steps | 2 steps |
+| **C++** | - | - | | 2 steps | - | yes | - | - |
+| **Rust** | 2 steps | yes | yes | yes | | 2 steps | 2 steps | 2 steps |
+| **C#** | 2 steps | 2 steps | 2 steps | yes | 2 steps | | 2 steps | 2 steps |
+
+36 of the 56 pairs have a route of their own, 15 go through a third language with `--chained`, and 5 from C++ have none.
+
+## Two ways of translating
+
+- **Typed routes** find a type of the target language for each expression. The output can be read and maintained. What they do not model is refused.
+- **[The dynamic engine](docs/DYNAMIC_ENGINE.md)** keeps the values and library of the source language, for sources in Python, Java, JavaScript and TypeScript. It accepts far more programs, but the output is not idiomatic. It is the route for JavaScript and TypeScript, except TypeScript to Python, and for Java to C, C++, Rust, JavaScript and TypeScript. It takes over when a typed route from Python, Java or TypeScript refuses a program; the report then has `fallback_from`.
+
+What has been measured on real code: in a corpus of 400 repositories, 1,302 of the 1,378 targets tried from those four languages got through the dynamic engine. Of these, 1,061 were only compiled and 241 also had one module imported; **none was compared with its source**. The C, C++, C# and Rust sources of that corpus did badly with earlier code and have not been run again. See the [state of the engine](validation/handoff/dynamic-engine-2026-12-30.md) and the [benchmarks on pinned repositories](benchmarks/real_codebases/README.md).
 
 ## Java to C#
 
 The deepest route migrates whole Java programs and libraries — cross-platform on `.NET 8`/`10` (default `--tfm auto`) as well as `.NET Framework 4.8` on Windows — including the parts of the Java library they use:
 
 ```sh
-umig java-csharp src/main/java --tests src/test/java --resources src/main/resources --out out
+umig java-csharp src/main/java --tests src/test/java --resources src/main/resources --out out --trusted
 ```
 
 Apache Commons Codec 1.17.1 migrates with its own test suite: 971 of 973 results are identical, and the other two pass with fewer charsets. Jackson core and ASM produce identical output on the drivers used. Code it cannot translate is an error with every reason listed. Pass `--idiomatic` to apply seven checked ABI-preserving `proved` rewrites (`#6`, `#8`, `#10`, `#11`, `#13`, `#14`, `#15`) to generated user C#, or `--idiomatic-bounded` to also enable four literal-guarded `bounded` rewrites (`#20`–`#23`). All 38 conformance programs (including `Proxies.java`) match JDK 17 call-by-call. See the [guide, results and known differences](docs/JAVA_CSHARP.md).
 
 ## C to Safe Rust
 
-`umig c-rust` translates supported C11 libraries and programs into standalone Cargo projects whose core crate enforces `#![forbid(unsafe_code)]` and `-C overflow-checks=yes`. It supports `--frontend auto|clang|pycparser` (Clang JSON AST + `--compile-commands` when `clang` is installed, `pycparser` fallback), typed scalar and struct slices, `struct`/`enum`/`typedef`, scoped `malloc`/`calloc`/`free` (`Vec<T>`), recursion, safe `<string.h>`/`<ctype.h>`/`<math.h>`/`<stdlib.h>`/`<stdio.h>`/`<memory.h>` helpers, and an opt-in `--c-abi` strangler bridge crate (`ffi/` + `include/migrated.h`). Verified with Ed25519 `source_kind: "upstream-repo"` certificates on 6 unmodified upstream C libraries: `antirez/smaz` (93/93 vectors + `--c-abi`) and 5 `b-con/crypto-algorithms` libraries (`sha256`, `md5`, `sha1`, `rot-13`, `arcfour`). See the [guide, subset and refusals](docs/C_RUST.md).
+`umig c-rust` translates supported C11 libraries and programs into standalone Cargo projects whose core crate enforces `#![forbid(unsafe_code)]` and `-C overflow-checks=yes`. `--memory typed` (the default) writes slices and owned blocks; `--memory flat` keeps C's memory as one checked array and accepts more; `--memory hybrid` chooses per function. It supports `--frontend auto|clang|pycparser` (Clang JSON AST + `--compile-commands` when `clang` is installed, `pycparser` fallback), typed scalar and struct slices, `struct`/`enum`/`typedef`, scoped `malloc`/`calloc`/`free` (`Vec<T>`), recursion, safe `<string.h>`/`<ctype.h>`/`<math.h>`/`<stdlib.h>`/`<stdio.h>`/`<memory.h>` helpers, and an opt-in `--c-abi` strangler bridge crate (`ffi/` + `include/migrated.h`). Verified with Ed25519 `source_kind: "upstream-repo"` certificates on 6 unmodified upstream C libraries: `antirez/smaz` (93/93 vectors + `--c-abi`) and 5 `b-con/crypto-algorithms` libraries (`sha256`, `md5`, `sha1`, `rot-13`, `arcfour`). See the [guide, subset and refusals](docs/C_RUST.md).
 
 ## Compiler-Backed Multi-Language Routes (`compiler_pipeline/routes/`)
 
@@ -30,7 +61,7 @@ Alongside `umig java-csharp` and `umig c-rust`, real compiler-backed direct-emit
 - **`umig c-python`** — C11 (`gcc -std=c11 -fsyntax-only`, `data_model="host"`: LLP64 on Windows x64, LP64 on Linux/macOS) → standalone Python 3 via UIR/LIR fixed-width helpers with UB/data-model refusals and `gcc` differential gate. See [docs/C_PYTHON.md](docs/C_PYTHON.md).
 - **`umig rust-c` & `umig rust-cpp`** — Safe Rust 2021 (`rustc --edition=2021 --emit=metadata` source gate + fail-closed Rust AST parser) → standalone ISO C11 (`rust-c-v1`) and C++17 (`rust-cpp-v1`) with checked/wrapping/saturating arithmetic, exact bit-width intrinsics, saturating float-to-int casts, block-scoped shadowing, structs/impl/traits/ADT enums/match, `Vec`/`String`/`Option`/`Result`+`?`/`HashMap`, multi-file `mod` resolution, exit-70 traps for unmapped `std::*`, `--compare --trusted` against `rustc`, and `--random FIRST:LAST` differential testing (`8/8` test methods, `14/14` subtests passing). See [docs/RUST_C.md](docs/RUST_C.md).
 - **`umig rust-java`** — Safe Rust 2021 (`rustc --edition=2021 --emit=metadata` + UIR/LIR) → standalone Java 17 with `rustc` validation and JVM differential gate. See [docs/RUST_JAVA.md](docs/RUST_JAVA.md).
-- **`umig py-migrate`** — Python 3 (`ast` + `py_target` desugar + UIR/LIR) → standalone C, C++, Rust, C#, JavaScript (ES modules), and TypeScript (strict) with target compiler checks and CPython differential gate. See [docs/PY_MIGRATE.md](docs/PY_MIGRATE.md).
+- **`umig py-migrate`** — Python 3 (`ast` + `py_target` desugar + UIR/LIR) → standalone C, C++, Rust, C#, JavaScript (ES modules), and TypeScript (strict) with target compiler checks and CPython differential gate. One file to Rust, C++, JavaScript or TypeScript uses whole-program type inference (`py_direct`) instead. See [docs/PY_MIGRATE.md](docs/PY_MIGRATE.md).
 - **`umig python-java`** — Python 3 (`ast` + `py_target` desugar + UIR/LIR) → standalone Java 17 on the shared engine harness with CPython differential gate (`python-java-v1`; canonical registry entry for `("python", "java")`). See [docs/PYTHON_JAVA.md](docs/PYTHON_JAVA.md).
 
 ## Complete 8×8 Language Mappings Matrix
@@ -57,10 +88,10 @@ umig migrate app.c --from c --to java --fallback uir -o out   # explicit experim
 The root directory keeps only `migrator.py` as a thin CLI entry and compatibility facade (`umig = "universal_migrator.cli:main"`):
 
 - `universal_migrator/` — `cli.py`, `io.py`, `doctor.py`, `assess.py`, `explain.py`, `schemas.py`, `strangle_plan.py`, `strangle_exec.py`, `frameworks/`, `bridges/`, `legacy/`, `frontends/`, `ir/`, `emit/`, and `uir/`.
-- `compiler_pipeline/` — `routes/`, `java_csharp/`, `java_python/`, `ts_python/`, `csharp_java/`, `cpp_csharp/`, `c_rust/`, `rust_c/`, `lir_emit/`, `native/`, MIR/LIR verification, and certificate tooling (`flagship_cert.py`).
+- `compiler_pipeline/` — `routes/`, `dynamic/`, `py_direct/`, `py_target/`, `java_csharp/`, `java_python/`, `ts_python/`, `csharp_java/`, `cpp_csharp/`, `c_rust/`, `rust_c/`, `lir_emit/`, `native/`, MIR/LIR verification, and certificate tooling (`flagship_cert.py`).
 - `adapter_catalogs/` — language catalogs, `runtime.py`, `c_adapter.py`, `cpp_adapter.py`, `rust_adapter.py`, and `library_rules.json`.
 - `repository_engine/` — static repository inventory, build-graph planning, and offline verification suites.
-- `tests/` — 150 test modules (`tests/conftest.py` keeps repo root and `tests/` importable).
+- `tests/` — the test suite (`tests/conftest.py` keeps repo root and `tests/` importable).
 
 ## Strict-by-default policy
 
@@ -72,11 +103,9 @@ The default single-file CLI and `migrator.translate()` lower javac (JDK 17+) and
 - **Legacy compatibility (`--legacy-portable`):** Explicit opt-in to the frozen prior checked-64-bit portable engine (`--rich`, `--advanced`, `--scalar`, `--discover`, `--project`, `--workspace`, `--cxx-port`, `--cython*`, `--csharp-tasks`). Not equivalence-verified.
 - **Unified IR (`umig universal` / `--universal`, frozen/deprecated experimental)** supports eight source and target languages for small-snippet experimentation. See [project migration](docs/UNIVERSAL.md) for limits.
 
-## Quickstart
+## More commands
 
 ```sh
-python -m pip install -e .
-umig doctor
 umig explain SEMANTIC_PATH_UNAVAILABLE
 umig assess ./checkout --to rust
 umig strangle-plan ./checkout --to rust
@@ -113,12 +142,13 @@ umig repository generate ./checkout 'target:pyproject.toml#demo' ./generated --t
 
 ## Development and Testing
 
-`python -m pip install -e .` installs `umig` (exposing 48 subcommands, `--version`, and 15 `repository` subcommands). Optional extras include `.[certificates]`, `.[packaging]`, `.[llvm]`, `.[smt]`, `.[wasm]`, `.[cython]`, `.[dev]`, and `.[all]`. Run `umig doctor` to inspect locally available compilers (`gcc`, `g++`, `clang`, `javac`, `dotnet`, `rustc`), LLVM/Alive2 tools, and Python extras.
+`python -m pip install -e .` installs `umig` (run `umig --help` for the subcommands). Optional extras include `.[certificates]`, `.[packaging]`, `.[llvm]`, `.[smt]`, `.[wasm]`, `.[cython]`, `.[dev]`, and `.[all]`. Run `umig doctor` to inspect locally available compilers (`gcc`, `g++`, `clang`, `javac`, `dotnet`, `rustc`), LLVM/Alive2 tools, and Python extras.
 
 ```sh
 python -m pytest -ra
-python -m unittest discover -s tests
-ruff check --select E9,F .
+ruff check --select E9,F compiler_pipeline repository_engine universal_migrator adapter_catalogs tests ci
+python ci/lint_ratchet.py ci/lint_baseline.json          # no new Ruff findings
+python ci/pyright_ratchet.py ci/pyright_baseline.json    # no new type errors
 python ci/freeze_check.py --root .
 python ci/uir_matrix.py -o matrix.json
 python ci/uir_bounds.py
@@ -138,7 +168,8 @@ The [toolchain workflow](.github/workflows/ci.yml) checks Linux (`ci/Dockerfile`
 ## Documentation
 
 - [CHANGELOG.md](CHANGELOG.md) — release history
-- [docs/ROADMAP.md](docs/ROADMAP.md) — goals met, missed and open, and the way to v1.0; [docs/HISTORY.md](docs/HISTORY.md) has the milestones up to v0.17
+- [docs/ROADMAP.md](docs/ROADMAP.md) — goals met, missed and open; [docs/HISTORY.md](docs/HISTORY.md) has the milestones up to v0.17
+- [docs/DYNAMIC_ENGINE.md](docs/DYNAMIC_ENGINE.md) — how it works, known differences from each source language
 - [docs/LIMITATIONS.md](docs/LIMITATIONS.md) — what does not work; [validation/ROUTE_FUZZ.md](validation/ROUTE_FUZZ.md) — random programs per route
 - [docs/JAVA_CSHARP.md](docs/JAVA_CSHARP.md) — Java to C#: use, results, known differences
 - [docs/C_RUST.md](docs/C_RUST.md) — C to safe Rust: use, supported subset, `--c-abi` strangler bridge, refusals

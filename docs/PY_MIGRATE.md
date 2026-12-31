@@ -32,6 +32,8 @@ umig py-migrate mathmod.py --to rust --library --out out_lib
 umig py-migrate --to cpp --random 0:10 --trusted
 ```
 
+`--sign-cert`, `--cert-key`, `--verify-functions` and `--adapter-pack` work for one file to Rust, C++, JavaScript or TypeScript. With other targets, several files or `--fallback uir` they are an error.
+
 Pass `--no-build` to skip invoking the target compiler when only generating output files.
 
 ## Generated Artifacts

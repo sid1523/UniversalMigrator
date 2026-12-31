@@ -3,6 +3,9 @@
 Branch `feat/v1.0-complete`, commits `59c3b15` to `d3d5e52` and the one with this file. Nothing is pushed.
 How it works and where it differs from the source languages: [docs/DYNAMIC_ENGINE.md](../../docs/DYNAMIC_ENGINE.md).
 
+> Since then (31 December): the test programs have been compared in Rust, C and C++, and the full suite has been finished. The corpus
+> numbers below still stand. See the [changelog](../../CHANGELOG.md).
+
 ## What there is
 
 `compiler_pipeline/dynamic` translates JavaScript, TypeScript, Python and Java to every other language. It has its own routes

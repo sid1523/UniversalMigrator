@@ -1,13 +1,23 @@
-# Limitations (Draft)
+# Limitations
 
-All statements below are consolidated strictly from the existing repository documentation (`README.md`, `docs/JAVA_CSHARP.md`, `docs/UNIVERSAL.md`, `docs/ROADMAP.md`, `validation/V016.md`). No claims extend beyond those sources.
+What does not work, by route. The page of each route has the details.
 
 ## General Policy & Coverage
 
 - Each route supports a **subset** of its source language. A successful translation or compiler check does **not** establish equivalent behavior (`README.md`).
-- Active P0 freeze (`docs/ROADMAP.md`): eight frozen languages (`python`, `c`, `cpp`, `java`, `rust`, `csharp`, `javascript`, `typescript`); no new languages before P3 exits.
+- Eight languages, and no others ([roadmap](ROADMAP.md)): `python`, `c`, `cpp`, `java`, `rust`, `csharp`, `javascript`, `typescript`.
+- 5 of the 56 pairs have no route at all: C++ to Python, C, Rust, JavaScript and TypeScript.
 - In the [64-repository Windows recheck](../validation/CORPUS_64.md) cited by `README.md`, the portable benchmark matched 15 of 320 whole-repository directions across three repositories.
 - `umig universal`: On 26 small programs in eight languages (`benchmarks/unseen`) it matches 127 of 182 translations, refuses 48, 0 fail to compile, 7 stop with an error and none prints something else. The engine was improved with these programs in view, so expect less on yours: when first tried, the two halves matched 7 and 21 of 91, and the second half had 3 wrong results, since fixed. Not supported yet: JavaScript numbers that are not whole, `foreach` over C# pairs with inferred types, LINQ, `int?`, C# and Java formats with decimals, and Rust tuple patterns.
+
+## The dynamic engine ([DYNAMIC_ENGINE.md](DYNAMIC_ENGINE.md))
+
+- It reads Python, Java, JavaScript and TypeScript. It has no front end for C, C++, C# or Rust.
+- Its output keeps the source language's values and library, so it is not idiomatic code of the target language. C and C++ output never frees memory.
+- Packages that are not among the sources become objects that stop the program (exit code 70) when used. A program that builds can still stop there.
+- Of 1,378 corpus targets, 1,302 got through; 1,061 of these were only compiled, 241 also had one module imported, and none was compared with its source. Behaviour was compared for the test programs only.
+- `--compare` is not available for TypeScript output.
+- Known differences from each source language are listed in [DYNAMIC_ENGINE.md](DYNAMIC_ENGINE.md#known-differences).
 
 ## Strict Default Path (`README.md`)
 
@@ -64,9 +74,9 @@ All statements below are consolidated strictly from the existing repository docu
 
 - `umig cpp-csharp` defaults to `--frontend auto`, using Clang JSON AST (`clang++ -Xclang -ast-dump=json`) when `clang++` is installed and falling back to its builtin C++17 parser only when `clang++` is absent; it refuses what [CPP_CSHARP.md](CPP_CSHARP.md) lists (multiple inheritance, object slicing, template specialization, unordered iteration, and more).
 - `umig c-cpp` requires `clang` and `clang++` on `PATH` for Clang JSON AST analysis and C++17/20 compatibility lowering (`c-cpp-v1`, `proof: false`); when `clang` is absent it fails closed via `RouteError` rather than silently rewriting C as C++.
-- `umig c-rust` offers two `#![forbid(unsafe_code)]` memory modes (`--memory typed|flat`):
+- `umig c-rust` offers `#![forbid(unsafe_code)]` memory modes (`--memory typed|flat|hybrid`; `hybrid` chooses between the first two per function):
   - `--memory typed` (default) turns pointers into slices, references, and owned blocks (`HeapBuf<T>` / `Heap<T>`), covering scalar and struct slices, `struct`/`enum`/`typedef`, file-scope and `static` variables (passed as parameters), function pointers with known targets, `switch` fallthrough, recursion, standard `<string.h>`/`<ctype.h>`/`<math.h>`/`<stdlib.h>`/`<stdio.h>` helpers (including `qsort` and `bsearch` with a named comparison function; equal elements keep their order), and `void*` (unified to one pointee type when all connected uses agree, or kept as bytes and reported under `opaque_pointers` when only passed around; conflicting types are refused by name).
-  - `--memory flat` keeps C memory as one byte array (`c_mem::Mem`) and pointers as byte addresses, adding arbitrary pointer depth, unions, anonymous members, bit fields, pointer casts, custom allocators/pools, variadic functions, any `goto`/`switch` (including Duff's device), `long` (host gcc layout, `long_bytes` in `report.json`), and `FILE*` stdio helpers. Null pointers, out-of-range addresses, invalid frees, mismatched function pointers, signed overflow, division by zero, and stacks over 16 MiB exit with code `101`; cross-object bounds and use-after-free are not caught in `flat` mode. `--c-abi` and the Clang frontend are not supported with `--memory flat`.
+  - `--memory flat` keeps C memory as one byte array (`c_mem::Mem`) and pointers as byte addresses, adding arbitrary pointer depth, unions, anonymous members, bit fields, pointer casts, custom allocators/pools, variadic functions, any `goto`/`switch` (including Duff's device), `long` (host gcc layout, `long_bytes` in `report.json`), and `FILE*` stdio helpers. Null pointers, out-of-range addresses, invalid frees, mismatched function pointers, signed overflow, division by zero, and stacks over 16 MiB exit with code `101`; cross-object bounds and use-after-free are not caught in `flat` mode. Both parsers and `--c-abi` work with it.
 - Opt-in `--c-abi` places `extern "C"` wrappers in a separate `ffi/` `staticlib` crate and generates `include/migrated.h`; ambiguous unbounded mutable pointer parameters without a following length parameter are refused.
 - In `--memory typed`, bare `long`/`unsigned long`, `long double`, multi-level pointers beyond `const char **cursor` parameters, conflicting `void*` types (or `void**`), `FILE*`, unions, variadics, `volatile`/`_Atomic`, blocks with two owners, backward `goto`, and arbitrary incompatible pointer casts (other than `char*` ↔ `unsigned char*`) are refused by name. `--memory flat` accepts most of them, though `long double`, atomics, threads, sockets, SIMD, `setjmp`, signals, and non-C locales remain unsupported.
 - Reports (`c-rust-v1`) record `generated`, `compiled`, or `tested-only` (`proof: false`).

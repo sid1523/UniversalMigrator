@@ -35,17 +35,19 @@ Requirements:
 
 `--compare` and `--tests` execute native code directly on the host and require `--trusted`. Output directories must be new and empty.
 
-## Two kinds of memory (`--memory typed|flat`)
+## Kinds of memory (`--memory typed|flat|hybrid`)
 
 `typed` (the default) turns pointers into slices, references and owned blocks. The Rust reads like Rust, but every pointer needs one type and one owner, and code that does not have that is refused.
 
 `flat` keeps the memory of the C program as one array of bytes (`c_mem::Mem`) and a pointer as an address in it. It is still `#![forbid(unsafe_code)]`, but the result reads like C: `m.w32(v_p.wrapping_add(8), 1i32)`. Use it for code that `typed` refuses, and as a start for rewriting by hand.
 
+`hybrid` decides for each function which of the two it gets.
+
 - **What it adds:** pointers of any depth, unions, anonymous members, bit fields, pointer casts, custom allocators and pools, variadic functions, library functions as values, any `goto` and `switch` (Duff's device too), `long`, and files: `fopen`, `fclose`, `fgets`, `fgetc`, `ungetc`, `fread`, `fwrite`, `fseek`, `ftell`, `fprintf`, `fscanf`, `sscanf`, `feof`, `ferror`, `remove`, `stdin`.
 - **What stops the program (exit 101):** a null pointer, an address outside the memory, freeing what is not a live block, a function pointer of another type, signed overflow, division by zero, a stack of more than 16 MiB.
 - **What it does not notice:** an access past the end of one object that lands in another one, and use after free. They read and write the wrong bytes, as in C, but never outside the array. `typed` does notice them.
 - **Layout** is that of gcc for the system the translator runs on, so `long` has 4 bytes on Windows and 8 elsewhere (`long_bytes` in `report.json`). `--long-bytes 4` or `8` chooses it instead. Packed and aligned structs, and bit fields that compilers place differently, are refused.
-- **Not supported:** `long double`, atomics, threads, sockets, SIMD, `setjmp`, signals, locales other than C, and the Clang frontend.
+- **Not supported:** `long double`, atomics, threads, sockets, SIMD, `setjmp`, signals, and locales other than C.
 - Math functions come from Rust's library; the last digit can differ from the C library (`pow(10, -23)` in mingw).
 
 ## Supported C Subset (`--memory typed`)

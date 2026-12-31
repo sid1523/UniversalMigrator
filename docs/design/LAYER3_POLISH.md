@@ -18,6 +18,9 @@ the exact provider name, endpoint host, and sorted list of file paths and
 requires explicit interactive confirmation (`--yes` is required for scripted
 non-interactive runs; non-TTY / EOF without `--yes` fails closed).
 
+Every provider, and `--build-cmd`, `--test-cmd`, `--baseline-cmd` and
+`--target-cmd`, run the project's code on your computer and need `--trusted`.
+
 ## Verification Gate & Automatic Revert
 
 Layer-3 polish always writes to a separate `--out-polished <dir>` (never

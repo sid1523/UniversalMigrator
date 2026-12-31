@@ -12,10 +12,10 @@ umig java-csharp src/main/java --main com.example.App --out out
 umig java-csharp src/main/java --out out
 
 # run on the JVM and as C#, and compare every method call
-umig java-csharp src/main/java --main com.example.App --out out --compare "first arguments" --compare "other arguments"
+umig java-csharp src/main/java --main com.example.App --out out --compare "first arguments" --compare "other arguments" --trusted
 
 # the project's own JUnit 5 or JUnit 4 tests as the gate
-umig java-csharp src/main/java --tests src/test/java --resources src/main/resources --out out
+umig java-csharp src/main/java --tests src/test/java --resources src/main/resources --out out --trusted
 ```
 
 Needs JDK 17 with `lib/src.zip` and either a cross-platform .NET 8/10 SDK (`dotnet`, override with `UMIG_DOTNET`) or, on Windows, a Roslyn `csc.exe` (Visual Studio or its build tools; override with `UMIG_CSC`). By default `--tfm auto` targets the highest installed `.NET` SDK (`net10.0` or `net8.0`) and falls back cleanly to `net48` when only Windows Framework/VS `csc.exe` is present.
@@ -28,7 +28,7 @@ umig java-csharp src/main/java --main com.example.App --out out --tfm net48
 ```
 
 Use a dedicated output directory. These commands replace generated subdirectories.
-`--compare` and `--tests` run code directly on the host and require trusted inputs.
+`--compare` and `--tests` run code directly on the host, so they need `--trusted`.
 Each JUnit process has a 64 MiB combined output limit. Supply regular resource
 files with relative, slash-separated names.
 
@@ -45,6 +45,7 @@ files with relative, slash-separated names.
 | `--idiomatic-bounded` | also apply opt-in literal-only `bounded` rewrites (`#12`, `#20`–`#25`) to generated user C# |
 | `--compare ARGS` | writes `evidence.json` with a level for every method |
 | `--tests DIR` | writes `tests.json` with both results for every test |
+| `--trusted` | required with `--compare` and `--tests`: they run the program on your computer |
 | `--test-dir DIR` | the directory the tests run in, usually that of the project |
 | `--java-option OPTION` | an option for the JVM that runs the tests, such as the `--add-opens` of the library's own build |
 | `--random A:B` | checks the engine itself on random programs with those seeds |

@@ -8,11 +8,17 @@ Run these from the repository root after `pip install -e .`, which puts `umig` o
 umig --help
 ```
 
-Exit code `0`. Prints the default strict/legacy positional flags (`source output`) plus the 48 subcommands at the bottom:
+Exit code `0`. Prints the 49 subcommands in three groups:
 
 ```text
-Subcommands (run "umig <command> --help"):
-  analyze, assess, c-cpp, c-python, c-rust, chained, collect, corpus, cpp-csharp, csharp-java, cycle, doctor, explain, framework, fuzz, java-csharp, java-python, llvm-compare, managed, memory-compat, migrate, mixed, native, polish, prove, py-migrate, pyo3, python-java, render-report, repository, route-oracle, rust-c, rust-cpp, rust-java, schema, sign-cert, strangle, strangle-plan, strangle-run, synthesize-rules, thinlto, ts-python, universal, verify-cert, verify-functions, verify-ir, verify-proof, wasm-compare
+Tier 1 — Core:
+  migrate, assess, doctor, explain, render-report, strangle-plan, strangle-run, repository, verify-cert, sign-cert
+
+Tier 2 — Direct Routes:
+  java-csharp, c-rust, c-cpp, java-python, ts-python, csharp-java, cpp-csharp, rust-c, rust-cpp, py-migrate, chained, polish, verify-functions
+
+Tier 3 — Lab / Deprecated (via `umig lab <cmd>`):
+  universal, framework, memory-compat, collect, corpus, thinlto, mixed, llvm-compare, synthesize-rules, wasm-compare, fuzz, cycle, pyo3, managed, c-python, rust-java, python-java, analyze, verify-ir, route-oracle, native, schema, strangle, prove, verify-proof
 ```
 
 List JSON report/IR schemas:
@@ -33,6 +39,7 @@ chained-plan-v1
 cpp-csharp-v1
 csharp-java-v1
 doctor-report-v1
+dynamic-v1
 java-csharp-v1
 java-python-v1
 migrate-plan-v1
@@ -194,7 +201,7 @@ python benchmarks/real_codebases/flagship_verify.py --out flagship-out
 
 ```sh
 python -m pytest -ra
-python -m unittest discover -s tests
 python ci/freeze_check.py --root .
-python -m ruff check --select E9,F .
+python ci/lint_ratchet.py ci/lint_baseline.json
+python ci/pyright_ratchet.py ci/pyright_baseline.json
 ```

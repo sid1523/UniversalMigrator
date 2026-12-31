@@ -6,6 +6,39 @@ Release history from v0.6 on. See [docs/HISTORY.md](docs/HISTORY.md) for the v0.
 
 Phases 7–12 completed on branch `feat/v1.0-complete` across all eight frozen languages (Python, C, C++, Java, Rust, C#, JavaScript, TypeScript).
 
+**Type errors, large files and documentation (31 December 2026)**
+
+- **Fixed, found by Pyright:**
+  - `py-migrate --sign-cert` and `--verify-functions` stopped with a `TypeError` for one file to Rust, C++, JavaScript and TypeScript.
+  - A rule set together with an adapter pack stopped `java-python`, `ts-python` and `py-migrate` when called from Python. The caller's own rules now win over a pack's rule of the same id.
+  - `from universal_migrator.uir.frontends import *` failed.
+- `py-migrate` dropped `--sign-cert`, `--cert-key`, `--verify-functions`, `--adapter-pack` and `--adapters` without a word for other targets and for several files. It now passes on `--adapters` and refuses the others.
+- `c-rust --memory flat --frontend clang` knows the types of `<stdint.h>` and `<stddef.h>`.
+- Pyright errors went from 3,734 to 3,404, and CI now fails when a file gains one (`ci/pyright_ratchet.py`, `ci/pyright_baseline.json`). Before, its result was ignored.
+- `routes/polish.py`, `java_python/tests_gate.py`, `lir_adapters.py` and `oracle.py` are split into 13 modules; their definitions are unchanged.
+- README, getting started, limitations, commands, toolchain and roadmap describe v1.0 and the dynamic engine.
+
+**Fixes after an audit (31 December 2026)**
+
+- `rust-c`, `rust-cpp`: `>>` of a negative `i8` or `i16` gave a positive number; products of 16-bit integers were undefined behaviour in C; the smallest literal of a signed type (`-128i8`) stopped the program.
+- `verify-ir`, `verify-functions`: unsigned comparisons were read as signed, and arithmetic that stops on overflow as wrapping, so programs that differ could be `PROVED`. A mismatch of one function could be lost when a later one was looked at.
+- `verify-cert` needs the function that a claim names in its LIR proof, both sources of an affine proof, and one set of language rules in an SMT proof. Older certificates without these are refused.
+- `ts-python --tests` and `csharp-java --tests` refuse tests that they cannot translate or run. They counted some of them as passed.
+- Rust programs of the dynamic engine that panic end with exit code 101, not 0. A translator process that hangs no longer blocks the time limit.
+- `--sign-cert` without `--cert-key` no longer leaves the private key in the output folder: the new key signs once and is not kept. Delete `certificate.key.pem` from older outputs before you share them.
+- **Changed:** `java-csharp --compare` and `--tests`, and `polish` with a command or a provider, need `--trusted`, as the other routes do, because they run the program on your computer.
+- `strangle-plan` names only routes that `strangle-run` has. The cache notices changes of adapter packs and of the C runtime. The wheel has the `Cargo.lock` of the Rust front end.
+
+**The dynamic engine compared in C, C++ and Rust (31 December 2026)**
+
+New programs in JavaScript, Python and Java, aimed at what is written by hand for each language, give the same output, errors and exit code as their source in C, C++, Rust and C#. What they found, now fixed:
+
+- C and Rust: a comparison of a BigInt with a number rounded it, so `2**53 + 1 > float(2**53)` was false; `&`, `|` and `^` of BigInts stopped the program. C: `Ϊ` and `Ϋ` kept their case, and a capital sigma stopped the program.
+- C#: a program that caught a stack overflow crashed. `ΟΔΟΣ` in lower case ended with the wrong sigma.
+- All targets: getters and setters through `super`, `process.nextTick` before promises, `toString(36)` of numbers over 2^53 and `toExponential` of the smallest ones; `10**23 == 1e23` in Python programs; `IntSummaryStatistics` as text and the bit operations of `BigInteger` in Java programs.
+- `compare` works for JavaScript programs that end with an uncaught error, and names the first line that differs.
+- C and C++ programs build in seconds instead of a minute and a half after the first time: the objects of the engine's own files are kept.
+
 **The dynamic engine (30 December 2026)**
 
 JavaScript, TypeScript, Python and Java to every other language with the source language's own values and library ([how](docs/DYNAMIC_ENGINE.md)). It has 17 new routes, and takes over programs that the typed Python, Java and TypeScript routes refuse. Of the 1,378 corpus targets run with it, 1,302 pass; 1,061 of those were compiled and not run. C, C++, C# and Rust sources were not run again ([details](validation/handoff/dynamic-engine-2026-12-30.md)). The 83 below is the count of the code before it.

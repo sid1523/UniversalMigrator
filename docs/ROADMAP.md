@@ -35,3 +35,11 @@ This is the only roadmap of the repository. Finished milestones are in [HISTORY.
 | Holdout v3 (50 fresh programs) | **Done:** Cold baseline in [COLD_BASELINE.md](../benchmarks/holdout_v3/COLD_BASELINE.md) — **44/50 `tested-only`; the 6 Java programs were compiled but not compared**. The programs are very small (gcd, Fibonacci), so this does not measure real code. |
 | 3-tier CLI help, `umig lab`, legacy audit | **Done:** 3-tier `--help` + `umig lab <cmd>` (all legacy aliases preserved). All 16 `universal_migrator/legacy/*.py` modules still have active callers ([LEGACY_AUDIT.md](LEGACY_AUDIT.md)); 0 removed. |
 | Host toolchains & packaging | `clang`/`clang++ 23.1.7`, `.NET 8 SDK 8.0.428` (`--tfm net8.0` matched JVM), `pyright 1.1.414`, `cython 3.3.2`, `wasmtime 51.0.0`, `llvmlite 0.50.0`, `setuptools`/`wheel`/`build`, and `universal_migrator-1.0.0-py3-none-any.whl` clean-venv smoke test all verified locally. Only optional Alive2 tools (`opt`/`llvm-as`/`lli`/`alive-tv`/`FileCheck`/`lit`) remain absent. |
+
+## Open after v1.0
+
+- **Compare corpus programs with their source.** 1,302 corpus targets got through the dynamic engine, and none has been compared.
+- **C, C++, C# and Rust sources of the corpus** have not been run with the current code. The dynamic engine has no front end for them; C# would be the next one, over Roslyn.
+- **CI on GitHub:** the branch has not been pushed, so nothing has run on Linux or macOS.
+- **Type errors:** `ci/pyright_baseline.json` records the ones that are left. Most come from nodes whose base class does not declare its fields (`UIRExpr`), and from mixins. New ones fail CI.
+- **Large files:** `java_python/tests_gate.py`, `routes/polish.py`, `lir_adapters.py` and `oracle.py` have been split. What is left over 1,500 lines is mostly one class a file (`Walker`, `CEmitter`, `BraceBaseParser`, `Expressions`, `Translator`, `Body`, `Rust`, `Parser`) or a runtime that is copied into the output as one file.

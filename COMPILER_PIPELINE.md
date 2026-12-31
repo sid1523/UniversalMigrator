@@ -1,6 +1,8 @@
-# Compiler pipeline — LLVM analysis, managed frontends, and incremental native migration (v0.15)
+# Compiler pipeline — LLVM analysis, managed frontends, and incremental native migration (written for v0.15)
 
-This release extends v0.11's scalar pipeline. It is a tested, incomplete experimental compiler, not a universal translator or production migration certificate.
+This page describes the LLVM, managed and native lab commands. For the routes behind `umig migrate`, see the [README](README.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
+
+That release extended v0.11's scalar pipeline. It is a tested, incomplete experimental compiler, not a universal translator or production migration certificate.
 
 ## Commands
 

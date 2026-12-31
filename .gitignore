@@ -31,3 +31,8 @@ replay_pid*.log
 # Local agent notes and nightly results
 .claude/
 oracle-history/
+
+# Caches, temporary output and corpus data that runs may leave here
+/umig-*/
+/hsperfdata_*/
+/workspace/
