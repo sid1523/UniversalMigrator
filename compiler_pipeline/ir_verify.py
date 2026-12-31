@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from itertools import product
 import operator
-from typing import Any
+from typing import Any, NoReturn
 
 from compiler_pipeline.lir import (
     LIR_SCHEMA,
@@ -245,7 +245,7 @@ def _decode_intrinsic(args: list[str], attrs: dict[str, Any]) -> _Step | None:
                 raise _EvalTrap('exception', 'DIV_BY_ZERO')
         return java_api
 
-    def unknown(env):
+    def unknown(env) -> NoReturn:
         raise _Unsupported(f'INTRINSIC_{name}')
     return unknown
 
@@ -595,9 +595,10 @@ def check_semantic_variant_preservation(
         tfn = tgt_funcs[fname]
         sc, tc = sfn['contract'], tfn['contract']
 
-        tgt_has_ov_check = any(
-            inst['op'] == 'overflow_check'
-            for blk in tfn['blocks'].values() for inst in blk['instructions']
+        src_checks, tgt_checks = (
+            {(inst['attrs'].get('operator', 'add'), inst['attrs'].get('int_kind', 'i64'))
+             for blk in f['blocks'].values() for inst in blk['instructions'] if inst['op'] == 'overflow_check'}
+            for f in (sfn, tfn)
         )
         tgt_by_op: dict[str, list[dict[str, Any]]] = {}
         for blk in tfn['blocks'].values():
@@ -628,7 +629,7 @@ def check_semantic_variant_preservation(
                 if op in ('add', 'sub', 'mul') and is_int_kind(ssem['type']):
                     same_type = [t for t in t_matches if t['type'] == ssem['type']] or t_matches
                     for tsem in same_type:
-                        if tsem['overflow'] not in known[op, ssem['type']] and not (ssem['overflow'] == 'checked' and tgt_has_ov_check):
+                        if tsem['overflow'] not in known[op, ssem['type']] and not (ssem['overflow'] == 'checked' and (op, tsem['type']) in tgt_checks):
                             violations['overflow_variants'].append({
                                 'function': fname,
                                 'location': f'{b}:{i}',
@@ -650,6 +651,13 @@ def check_semantic_variant_preservation(
                                 'location': f'{b}:{i}',
                                 'detail': f'{op} shift mode {ssem["shift_mode"]} -> {tsem["shift_mode"]}',
                             })
+
+        for op, kind in sorted(src_checks - tgt_checks):
+            if any(t['type'] == kind and t['overflow'] in ('wrapping', 'undefined') for t in tgt_by_op.get(op, ())):
+                violations['short_circuit_and_traps'].append({
+                    'function': fname, 'location': 'overflow_check',
+                    'detail': f'overflow check of {op}({kind}) dropped',
+                })
 
         src_exc = sum(1 for blk in sfn['blocks'].values() if blk['terminator'].get('exceptional_targets'))
         tgt_exc = sum(1 for blk in tfn['blocks'].values() if blk['terminator'].get('exceptional_targets'))
@@ -733,9 +741,29 @@ def _is_acyclic_pure_scalar(fn: dict[str, Any]) -> bool:
     return True
 
 
-def _build_symbolic_dag(fn: dict[str, Any]) -> tuple[Any, list[Any]] | None:
+def _may_overflow(op: str, a: Any, b: Any, ty: str, mode: str) -> bool:
+    """Whether arithmetic can stop the program; a sum with 0 and a product with 1 cannot."""
+    if mode in ('wrapping', 'saturating') or op not in ('add', 'sub', 'mul') or not is_int_kind(ty):
+        return False
+    if a[0] == 'const' and b[0] == 'const' and type(a[2]) is int and type(b[2]) is int:
+        return apply_int_arith(op, a[2], b[2], ty, mode)[0] != 'ok'
+    neutral = 1 if op == 'mul' else 0
+    return not (b[0] == 'const' and b[2] == neutral or op != 'sub' and a[0] == 'const' and a[2] == neutral)
+
+
+def _build_symbolic_dag(fn: dict[str, Any]) -> tuple[Any, tuple[Any, ...]] | None:
+    """The value that a function returns, and everything on its paths that can stop it before that.
+
+    The value alone is the result only when nothing stops the function, so arithmetic that traps on overflow
+    is written as wrapping there and its condition is in the second part: ``(how it stops, operation, operands...)``
+    or ``('branch', condition, effects if true, effects if false)``, in the order of the program.
+    """
     blocks = fn['blocks']
     contract = fn['contract']
+    kinds = {p['id']: p['type']['kind'] for p in fn['parameters']}
+    for block in blocks.values():
+        kinds.update({phi['id']: phi['type']['kind'] for phi in block['phis']})
+        kinds.update({inst['id']: inst['type']['kind'] for inst in block['instructions'] if inst['id']})
 
     def norm_expr(node: Any) -> Any:
         if not isinstance(node, tuple):
@@ -783,7 +811,14 @@ def _build_symbolic_dag(fn: dict[str, Any]) -> tuple[Any, list[Any]] | None:
             return ('select', c, t, f)
         return node
 
-    def eval_block(b: str, env: dict[str, Any], checks: list[Any]) -> tuple[Any, list[Any]] | None:
+    def stops(effects: list[Any], how: str, op: str, ty: str, a: Any, b: Any) -> None:
+        """Record an overflow, unless one of the same operands was looked for before."""
+        if op in ('add', 'mul') and repr(b) < repr(a):
+            a, b = b, a
+        if all(e[1:] != (op, ty, a, b) for e in effects):
+            effects.append((how, op, ty, a, b))
+
+    def eval_block(b: str, env: dict[str, Any], effects: list[Any]) -> tuple[Any, tuple[Any, ...]] | None:
         blk = blocks[b]
         env = dict(env)
         for inst in blk['instructions']:
@@ -794,40 +829,60 @@ def _build_symbolic_dag(fn: dict[str, Any]) -> tuple[Any, list[Any]] | None:
             elif op == 'copy':
                 env[iid] = args[0]
             elif op == 'unary':
-                env[iid] = norm_expr(('unary', attrs['operator'], ik, args[0]))
+                uop, ov = attrs['operator'], 'wrapping'
+                if uop == '-' and is_int_kind(ik):
+                    ov = contract['signed_overflow'] if is_signed_int(ik) else contract['unsigned_overflow']
+                    if ov not in ('wrapping', 'saturating'):
+                        stops(effects, 'ub' if ov == 'undefined' else 'trap', 'sub', ik, ('const', ik, 0), args[0])
+                env[iid] = ('unary', uop, ik, 'saturating' if ov == 'saturating' else 'wrapping', args[0])
             elif op == 'binop':
                 bop = attrs['operator']
                 ov = attrs.get('overflow', contract['signed_overflow'] if is_signed_int(ik) else contract['unsigned_overflow'])
                 if bop in ('div', 'fdiv', 'rem'):
                     dmode = 'floor' if bop == 'fdiv' else attrs.get('division', contract['division_mode'])
                     node = ('divop', bop, ik, dmode, args[0], args[1])
+                    if not (args[1][0] == 'const' and args[1][2] not in (0, -1)):
+                        effects.append((attrs.get('invalid_division', contract['invalid_division']), *node))
                 elif bop in ('shl', 'shr', 'ushr'):
                     smode = attrs.get('shift_mode', contract['shift_semantics'])
                     node = ('shiftop', bop, ik, smode, args[0], args[1])
+                    if smode != 'masked' and not (args[1][0] == 'const' and 0 <= args[1][2] < int_width(ik)):
+                        effects.append((smode, *node))
                 else:
-                    node = ('binop', bop, ik, ov, args[0], args[1])
+                    if _may_overflow(bop, args[0], args[1], ik, ov):
+                        stops(effects, 'ub' if ov == 'undefined' else 'trap', bop, ik, args[0], args[1])
+                    node = ('binop', bop, ik, 'saturating' if ov == 'saturating' else 'wrapping', args[0], args[1])
                 env[iid] = norm_expr(node)
             elif op == 'cmp':
-                env[iid] = ('cmp', attrs['operator'], ik, args[0], args[1])
+                kind = kinds[inst['args'][0]]
+                signed = is_signed_int(kind) if is_int_kind(kind) and is_int_kind(kinds[inst['args'][1]]) else None
+                if signed is not None and signed != is_signed_int(kinds[inst['args'][1]]):
+                    signed = None
+                env[iid] = ('cmp', attrs['operator'], ik, signed, args[0], args[1])
             elif op == 'cast':
-                env[iid] = ('cast', ik, args[0])
+                checked = bool(attrs.get('checked'))
+                env[iid] = ('cast', ik, checked, args[0])
+                if checked:
+                    effects.append(('exception', 'cast', ik, args[0]))
             elif op == 'select':
                 env[iid] = norm_expr(('select', args[0], args[1], args[2]))
             elif op == 'overflow_check':
-                checks.append(('overflow_check', attrs.get('operator'), args[0], args[1]))
+                bop, ty = attrs.get('operator', 'add'), attrs.get('int_kind', 'i64')
+                if _may_overflow(bop, args[0], args[1], ty, 'checked'):
+                    stops(effects, 'exception' if attrs.get('on_fail') == 'exception' else 'trap', bop, ty, args[0], args[1])
             else:
                 return None
 
         term = blk['terminator']
         tkind = term['kind']
         if tkind == 'return':
-            return (env[term['value']] if term.get('value') is not None else None), checks
+            return (env[term['value']] if term.get('value') is not None else None), tuple(effects)
         if tkind == 'jump':
             nxt = term['targets'][0]
             nenv = dict(env)
             for phi in blocks[nxt]['phis']:
                 nenv[phi['id']] = env[phi['inputs'][b]]
-            return eval_block(nxt, nenv, checks)
+            return eval_block(nxt, nenv, effects)
         if tkind == 'branch':
             cond = env[term['value']]
             yes_b, no_b = term['targets']
@@ -836,15 +891,36 @@ def _build_symbolic_dag(fn: dict[str, Any]) -> tuple[Any, list[Any]] | None:
                 yenv[phi['id']] = env[phi['inputs'][b]]
             for phi in blocks[no_b]['phis']:
                 nenv[phi['id']] = env[phi['inputs'][b]]
-            yr = eval_block(yes_b, yenv, list(checks))
-            nr = eval_block(no_b, nenv, list(checks))
+            yr = eval_block(yes_b, yenv, list(effects))
+            nr = eval_block(no_b, nenv, list(effects))
             if yr is None or nr is None:
                 return None
-            return norm_expr(('select', cond, yr[0], nr[0])), checks
+            yes, no = yr[1], nr[1]
+            if cond[0] == 'const':
+                after = yes if cond[2] else no
+            elif yes == no:
+                after = yes
+            else:
+                after = (*effects, ('branch', cond, yes[len(effects):], no[len(effects):]))
+            return norm_expr(('select', cond, yr[0], nr[0])), after
         return None
 
     init_env = {p['id']: ('param', p['type']['kind'], p['name']) for p in fn['parameters']}
     return eval_block(fn['entry'], init_env, [])
+
+
+def _same_stops(source: tuple[Any, ...], target: tuple[Any, ...]) -> bool:
+    """Whether two functions stop for the same reasons in the same order."""
+    if len(source) != len(target):
+        return False
+    for s, t in zip(source, target, strict=True):
+        if s[0] == 'branch' and t[0] == 'branch':
+            if s[1] != t[1] or not _same_stops(s[2], t[2]) or not _same_stops(s[3], t[3]):
+                return False
+        # Nothing catches a trap, so an exception for the same error stops the program just the same.
+        elif s[1:] != t[1:] or s[0] != t[0] and (s[0], t[0]) not in (('trap', 'exception'), ('panic', 'exception')):
+            return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -866,20 +942,21 @@ def _z3_encode_dag(node: Any, syms: dict[str, tuple[str, str]]) -> str | None:
             return f'(_ bv{val % (1 << w)} {w})'
         return None
     if tag == 'binop':
-        _, op, ty, _, a, b = node
+        _, op, ty, mode, a, b = node
         ea, eb = _z3_encode_dag(a, syms), _z3_encode_dag(b, syms)
-        if ea is None or eb is None or not is_int_kind(ty):
+        if ea is None or eb is None or not is_int_kind(ty) or mode == 'saturating':
             return None
         zop = {'add': 'bvadd', 'sub': 'bvsub', 'mul': 'bvmul', 'and': 'bvand', 'or': 'bvor', 'xor': 'bvxor'}.get(op)
         return f'({zop} {ea} {eb})' if zop else None
     if tag == 'cmp':
-        _, op, ty, a, b = node
+        _, op, ty, signed, a, b = node
         ea, eb = _z3_encode_dag(a, syms), _z3_encode_dag(b, syms)
-        if ea is None or eb is None:
+        if ea is None or eb is None or (signed is None and op not in ('eq', 'ne')):
             return None
+        s = 's' if signed else 'u'
         cond = {
-            'eq': f'(= {ea} {eb})', 'ne': f'(not (= {ea} {eb}))', 'lt': f'(bvslt {ea} {eb})',
-            'le': f'(bvsle {ea} {eb})', 'gt': f'(bvsgt {ea} {eb})', 'ge': f'(bvsge {ea} {eb})',
+            'eq': f'(= {ea} {eb})', 'ne': f'(not (= {ea} {eb}))', 'lt': f'(bv{s}lt {ea} {eb})',
+            'le': f'(bv{s}le {ea} {eb})', 'gt': f'(bv{s}gt {ea} {eb})', 'ge': f'(bv{s}ge {ea} {eb})',
         }.get(op)
         if cond is None:
             return None
@@ -1031,13 +1108,16 @@ def _verify_function_pair(
     s_dag_pair = _build_symbolic_dag(sfn) if _is_acyclic_pure_scalar(sfn) else None
     t_dag_pair = _build_symbolic_dag(tfn) if _is_acyclic_pure_scalar(tfn) else None
     if s_dag_pair is not None and t_dag_pair is not None:
-        s_dag, t_dag = s_dag_pair[0], t_dag_pair[0]
-        if s_dag == t_dag:
-            return {'status': 'PROVED', 'backend': 'symbolic_dag', 'cases_tested': 0}
-        if use_smt:
-            z3_res = _try_z3_prove(sfn, s_dag, t_dag, bounds)
-            if z3_res is not None:
-                return z3_res
+        (s_dag, s_stops), (t_dag, t_stops) = s_dag_pair, t_dag_pair
+        # The values are compared as if nothing stops the function, so both must stop for the same inputs.
+        if _same_stops(s_stops, t_stops):
+            if s_dag == t_dag:
+                return {'status': 'PROVED', 'backend': 'symbolic_dag', 'cases_tested': 0}
+            if use_smt:
+                z3_res = _try_z3_prove(sfn, s_dag, t_dag, bounds)
+                # A model may be an input for which both stop; then the interpreter below decides.
+                if z3_res is not None and (z3_res['status'] == 'PROVED' or not s_stops):
+                    return z3_res
 
     exhaustive, vectors = _domain_vectors(sfn, bounds, finite_limit)
     if not vectors:
@@ -1157,6 +1237,9 @@ def verify_lir_transformation(
         status = 'COUNTEREXAMPLE'
     elif variant_failed:
         status = 'MISMATCH'
+    elif not per_fn and (after_lir['functions'] or any(
+            (before_lir.get(k) or None) != (after_lir.get(k) or None) for k in ('constants', 'enums', 'structs'))):
+        status = 'INCOMPLETE'   # no function was compared, and the declarations differ
     elif 'INCOMPLETE' in fn_statuses or mem_report['status'] == 'INCOMPLETE':
         status = 'INCOMPLETE'
     elif fn_statuses <= {'PROVED'}:

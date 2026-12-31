@@ -12,10 +12,6 @@ from unittest import mock
 from compiler_pipeline import java_csharp
 from compiler_pipeline.java_csharp import JavaCSharpError
 
-try:
-    java_csharp.toolchain()
-except JavaCSharpError as error:
-    raise unittest.SkipTest(str(error)) from error
 if java_csharp.csc() is None:
     raise unittest.SkipTest("no Roslyn csc compiler")
 
@@ -26,6 +22,14 @@ BASELINE_JDK_FILES = 511
 
 
 class JdkReachabilityPruning(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        try:
+            java_csharp.toolchain()   # not on import: every pytest worker would start its own JVM at once
+        except JavaCSharpError as error:
+            raise unittest.SkipTest(str(error)) from error
+
     def setUp(self) -> None:
         self._tmp = TemporaryDirectory()
         self.root = Path(self._tmp.name)

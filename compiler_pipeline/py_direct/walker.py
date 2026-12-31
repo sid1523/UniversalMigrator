@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 from contextlib import contextmanager
 import re
+from typing import NoReturn
 
 from .builder import (
     ANY_ORDER, COMPARISONS, MIRRORED, OPERATORS, Builder, Class, E, Function, S, _own_nodes,
@@ -896,7 +897,7 @@ class Walker(Builder):
         return E("rt", STR, [value, spec], "format")
 
     @staticmethod
-    def _no(node, what: str):
+    def _no(node, what: str) -> NoReturn:
         raise Unsupported(node, f"{what} is not supported")
 
     def show(self, e: E, how: str, node) -> E:
@@ -2570,10 +2571,10 @@ class Walker(Builder):
         kind = {"vtuple": "tuple", "counter": "dict"}.get(t.k, t.k)
         return _const(any(n == kind or n == "int" and kind == "bool" or n == "object" for n in names))
 
-    def b_type(self, node):
+    def b_type(self, node) -> NoReturn:
         raise Unsupported(node, "type() is only supported as type(x).__name__")
 
-    def b_super(self, node):
+    def b_super(self, node) -> NoReturn:
         raise Unsupported(node, "this use of super() is not supported")
 
     def b_exit(self, node):

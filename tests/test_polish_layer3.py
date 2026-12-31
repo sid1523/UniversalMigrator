@@ -148,13 +148,16 @@ class Layer3PolishTests(unittest.TestCase):
             )
             cmd_spec = f'cmd:"{sys.executable}" "{worker}"'
             test_cmd = f'"{sys.executable}" test_app.py'
-            rc = polish_main([
+            command = [
                 str(base),
                 "--provider", cmd_spec,
                 "--out-polished", str(l3),
                 "--test-cmd", test_cmd,
                 "--json",
-            ])
+            ]
+            self.assertEqual(polish_main(command), 2)   # it runs the project's code, so it needs --trusted
+            self.assertFalse(l3.exists())
+            rc = polish_main([*command, "--trusted"])
             self.assertEqual(rc, 0)
             self.assertTrue((l3 / PATCH_FILENAME).is_file())
             self.assertTrue((l3 / MANIFEST_FILENAME).is_file())

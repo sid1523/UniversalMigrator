@@ -1043,7 +1043,7 @@ def verify_memory_equivalence(
             fn_map = site_map.get(fname) if isinstance(site_map, dict) and isinstance(site_map.get(fname), dict) else site_map
             res = _verify_function_memory(sfn, target_lir['functions'][fname], site_map=fn_map, state_limit=state_limit)
             per_fn[fname] = res
-            statuses.add(res['status'])
+            fn_status = res['status']
             for d in _DIMENSIONS:
                 for v in res['dimensions'][d]['violations']:
                     agg_dims[d].append({'function': fname, **v})
@@ -1057,9 +1057,9 @@ def verify_memory_equivalence(
                 found = set()
             if res['status'] == 'MISMATCH' and (not found or (fname in once and found == {'LIVE_ALLOCATION_AT_EXIT'})):
                 # Otherwise the process ends here, which gives the memory back.
-                statuses.discard('MISMATCH')
-                statuses.add('EQUIVALENT')
-                agg_dims['ownership'] = [v for v in agg_dims['ownership'] if v['function'] != fname]
+                fn_status = 'EQUIVALENT'
+                agg_dims['ownership'] = [v for v in agg_dims['ownership'] if v.get('function') != fname]
+            statuses.add(fn_status)
         if 'UNSOUND_LOWERING' in statuses:
             status = 'UNSOUND_LOWERING'
         elif 'MISMATCH' in statuses:

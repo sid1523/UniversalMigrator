@@ -922,7 +922,7 @@ def apply_int_shift(op: str, a: int, b: int, kind: str, shift_mode: str) -> tupl
     if op == 'shr':
         return ('ok', a >> b)
     u = a & ((1 << w) - 1)
-    return ('ok', u >> b)
+    return ('ok', wrap_int(u >> b, kind))   # a shift by 0 leaves a negative number negative
 
 
 def effective_binop_semantics(inst: dict[str, Any], contract: dict[str, str]) -> dict[str, Any]:

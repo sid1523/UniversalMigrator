@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass, field, fields, is_dataclass
-from typing import Any
+from typing import Any, NoReturn
 
 from universal_migrator.uir import nodes as N
 from universal_migrator.uir.closed import _rewrite, walk
@@ -330,7 +330,7 @@ class _Sharing:
 
     # -- what is refused -----------------------------------------------------------------------------------------------------
 
-    def refuse(self, fn: _Function, what: str) -> None:
+    def refuse(self, fn: _Function, what: str) -> NoReturn:
         name = f"{fn.owner}.{fn.func.name}" if fn.owner else fn.func.name or "main"
         raise ValueError(f"source uses constructs this engine does not model: {name}: {what}, which {self.target} would copy")
 

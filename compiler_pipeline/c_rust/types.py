@@ -2,11 +2,12 @@
 import re
 from dataclasses import dataclass, replace
 from math import prod
+from typing import NoReturn
 
 from pycparser import c_ast as c
 
 
-def reject(node, reason):
+def reject(node, reason) -> NoReturn:
     raise ValueError(f"{getattr(node, 'coord', None) or 'C input'}: {reason}")
 
 

@@ -138,11 +138,7 @@ def _resolve_adapters(adapters: Path | str | AdapterRuleSet | None, adapter_pack
         return None
     if isinstance(adapters, AdapterRuleSet) and not adapter_packs:
         return adapters
-    path = Path(adapters) if isinstance(adapters, (str, Path)) else None
-    merged = merge_adapter_rules(path, tuple(adapter_packs or ()))
-    if isinstance(adapters, AdapterRuleSet):
-        combined = list(adapters.rules) + list(merged.rules)
-        return AdapterRuleSet(rules=tuple(combined), source=merged.source)
+    merged = merge_adapter_rules(adapters, tuple(adapter_packs or ()))
     return merged if merged.rules else None
 
 
@@ -289,10 +285,10 @@ def migrate(
     if verify_functions or sign_cert:
         maybe_verify_and_sign(
             out_dir=out_dir,
-            source_language="python",
-            target_language=target,
+            source_lang="python",
+            target_lang=target,
             source_files=[entry],
-            route_report=report,
+            report=report,
             verify_functions=verify_functions,
             sign_cert=sign_cert,
             cert_key=Path(cert_key) if cert_key else None,

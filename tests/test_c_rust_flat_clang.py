@@ -229,3 +229,15 @@ def test_clang_refuses_attributes_that_change_a_layout(attribute: str, on_field:
     record = {"kind": "RecordDecl", "id": "1", "name": "S", "tagUsed": "struct", "inner": [field] if on_field else [{"kind": attribute}, field]}
     with pytest.raises(ValueError, match=attribute):
         clang_json_to_pycparser({"kind": "TranslationUnitDecl", "inner": [record]})
+
+
+@pytest.mark.skipif(shutil.which("clang") is None, reason="needs clang")
+def test_flat_memory_knows_the_standard_types_with_clang(tmp_path: Path) -> None:
+    source = tmp_path / "types.c"
+    source.write_text(
+        "#include <stdint.h>\n#include <stddef.h>\n"
+        "uint32_t total(const uint8_t *p, size_t n) { uint32_t s = 0; while (n--) s += *p++; return s; }\n",
+        encoding="utf-8",
+    )
+    report = migrate([source], tmp_path / "out", memory="flat", frontend="clang", build=False)
+    assert report["status"] == "generated"

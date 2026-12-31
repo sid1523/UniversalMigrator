@@ -5,6 +5,7 @@ import ast
 import builtins
 import math
 from dataclasses import dataclass
+from typing import NoReturn
 
 from universal_migrator.uir.binding import compatible, recover
 from universal_migrator.uir.classes import caught, is_error
@@ -262,7 +263,7 @@ class PythonFrontend:
             if name not in self._reserved:
                 return name
 
-    def _reject(self, node: ast.AST, reason: str = ""):
+    def _reject(self, node: ast.AST, reason: str = "") -> NoReturn:
         location = f"{self.module_name}:{node.lineno}:{node.col_offset + 1}"
         raise ValueError(f"{location}: unsupported Python {type(node).__name__} {reason}".rstrip())
 

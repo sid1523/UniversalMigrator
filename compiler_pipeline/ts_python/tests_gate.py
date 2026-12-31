@@ -7,6 +7,7 @@ and compares every test case outcome honestly.
 """
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -16,6 +17,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from compiler_pipeline.routes.conformance import utf8_env
+from compiler_pipeline.routes.contract import RouteError
 from compiler_pipeline.routes.node_toolchain import find_node
 
 
@@ -92,6 +94,9 @@ _ASSERT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bt\.strictSame\(([^,]+),\s*([^,\)]+)\)\s*;?"), "assert ({0}) == ({1})"),
     (re.compile(r"\bt\.ok\(([^,\)]+)\)\s*;?"), "assert bool({0})"),
 )
+
+
+UNTRANSLATED = "not translated: "
 
 
 def _js_expr_to_py(expr: str) -> str:
@@ -207,8 +212,32 @@ def _rewrite_assertion_line(line: str) -> str | None:
     return None
 
 
+_NOTHING_TO_RUN = re.compile(
+    r"""(?:['"]use strict['"]|import\b.*|(?:const|let|var)\s+[^=]+=\s*require\([^()]*\)|t\.end\(\)|[{}()\];,\s]*)\s*;?"""
+)
+_TEST_WORDS = re.compile(r"\b(?:test|it|expect|assert(?:\.\w+)*|t\.\w+)\s*(?:\.\w+\s*)*\(")
+
+
+def _without_comments(src: str) -> str:
+    return re.sub(r"/\*.*?\*/|^\s*//[^\n]*", "", src, flags=re.S | re.M)
+
+
+def _outside_tests(src: str, blocks: list[re.Match[str]]) -> list[str]:
+    """Lines with tests or assertions that no translated block holds."""
+    kept, end = [], 0
+    for m in blocks:
+        kept.append(src[end:m.start()])
+        end = m.end()
+    kept.append(src[end:])
+    return [line.strip() for line in "".join(kept).splitlines() if _TEST_WORDS.search(line)]
+
+
 def translate_js_test_to_pytest(src: str, module_import: str = "migrated") -> tuple[str, list[str]]:
-    """Translate a JS/TS test file into a deterministic ``pytest`` module."""
+    """Translate a JS/TS test file into a deterministic ``pytest`` module.
+
+    What cannot be translated fails in the module, so that it never counts as a passed test.
+    """
+    src = _without_comments(src)
     test_names: list[str] = []
     py_lines = [
         "from __future__ import annotations",
@@ -251,14 +280,21 @@ def translate_js_test_to_pytest(src: str, module_import: str = "migrated") -> tu
                 py_lines.append(f"    {rewritten}")
                 emitted += 1
                 matched_line = True
-            if not matched_line and line.startswith(("const ", "let ", "var ")):
+            if not matched_line and line.startswith(("const ", "let ", "var ")) and not _NOTHING_TO_RUN.fullmatch(line):
                 assign_m = re.match(r"(?:const|let|var)\s+([A-Za-z_]\w*)\s*=\s*(.+?)\s*;?$", line)
                 if assign_m:
                     py_lines.append(f"    {assign_m.group(1)} = {_js_expr_to_py(assign_m.group(2))}")
                     emitted += 1
+                    matched_line = True
+            if not matched_line and not _NOTHING_TO_RUN.fullmatch(line):
+                py_lines.append(f"    pytest.fail({UNTRANSLATED + line!r})")
+                emitted += 1
         if emitted == 0:
             py_lines.append("    pass")
         py_lines.append("")
+    for idx, line in enumerate(_outside_tests(src, blocks) if blocks else ()):
+        test_names.append(f"outside_{idx}")
+        py_lines.extend([f"def test_{len(test_names) - 1}_outside_{idx}() -> None:", f"    pytest.fail({UNTRANSLATED + line!r})", ""])
 
     # Inject module attributes (and CommonJS module_exports entries) into global scope.
     prelude = [
@@ -274,8 +310,10 @@ def translate_js_test_to_pytest(src: str, module_import: str = "migrated") -> tu
     return "\n".join(prelude + py_lines[4:]), test_names
 
 
-def _run_node_suite(test_file: Path, source_dir: Path, test_names: list[str]) -> dict[str, bool]:
+def _run_node_suite(test_file: Path, source_dir: Path) -> dict[str, bool]:
     node = find_node()
+    if node is None:
+        raise RouteError("the test gate needs Node.js to run the original tests")
     with TemporaryDirectory(prefix="umig-ts-node-test-") as tmp:
         runner = Path(tmp) / "runner.cjs"
         raw = test_file.read_text(encoding="utf-8")
@@ -312,7 +350,7 @@ def _run_node_suite(test_file: Path, source_dir: Path, test_names: list[str]) ->
             if line.startswith("UMIG_JSON:"):
                 data = json.loads(line[len("UMIG_JSON:"):])
                 return {row["name"]: bool(row["passed"]) for row in data}
-        return {name: proc.returncode == 0 for name in test_names}
+        raise RouteError(f"Node.js did not run the tests of {test_file.name}", [(proc.stderr or proc.stdout)[-2000:]])
 
 
 def run_ts_python_tests_gate(
@@ -330,6 +368,7 @@ def run_ts_python_tests_gate(
     all_cases: list[str] = []
     node_results: dict[str, bool] = {}
     py_results: dict[str, bool] = {}
+    untranslated: list[str] = []
     generated_files: list[str] = []
 
     for tf in sorted(test_files):
@@ -339,9 +378,12 @@ def run_ts_python_tests_gate(
         out_py.write_text(py_src, encoding="utf-8")
         generated_files.append(str(out_py.relative_to(out_dir).as_posix()))
 
-        nr = _run_node_suite(tf, source_dir, names)
+        untranslated.extend(
+            f"{tf.name}: {ast.literal_eval(m)[len(UNTRANSLATED):]}" for m in re.findall(r"^    pytest\.fail\((.+)\)$", py_src, re.M))
+        nr = _run_node_suite(tf, source_dir)
         for n in names:
-            node_results[f"{tf.name}::{n}"] = bool(nr.get(n, False))
+            if n in nr:
+                node_results[f"{tf.name}::{n}"] = nr[n]
             all_cases.append(f"{tf.name}::{n}")
 
         # Run pytest on this translated test file.
@@ -361,7 +403,7 @@ def run_ts_python_tests_gate(
         if proc.returncode == 0:
             for n in names:
                 py_results[f"{tf.name}::{n}"] = True
-        else:
+        elif proc.returncode == 1:   # another code: pytest could not run the module, so there are no results
             # Parse FAILED lines cleanly.
             failed_slugs = set(re.findall(r"FAILED\s+\S+::(test_\d+_[A-Za-z0-9_]+)", proc.stdout + proc.stderr))
             for idx, n in enumerate(names):
@@ -371,7 +413,7 @@ def run_ts_python_tests_gate(
     different = {
         k: {"node": node_results.get(k), "python": py_results.get(k)}
         for k in all_cases
-        if node_results.get(k) != py_results.get(k)
+        if k not in node_results or node_results[k] != py_results.get(k)
     }
     return {
         "tests": len(all_cases),
@@ -380,4 +422,5 @@ def run_ts_python_tests_gate(
         "passed_on_python": sum(1 for v in py_results.values() if v),
         "generated_tests": generated_files,
         "different": different,
+        "untranslated": untranslated,
     }

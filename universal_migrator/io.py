@@ -6,6 +6,7 @@ import math
 import os
 import stat
 from pathlib import Path
+from typing import NoReturn
 
 from universal_migrator.errors import Unsupported
 
@@ -89,7 +90,7 @@ def parse_manifest(text):
             result[key] = value
         return result
 
-    def reject_constant(token):
+    def reject_constant(token) -> NoReturn:
         raise Unsupported(f'invalid JSON constant {token}')
 
     def finite_float(token):

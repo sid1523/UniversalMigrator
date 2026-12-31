@@ -8,6 +8,7 @@ each intermediate and compares the expressions over the complete input box.
 import argparse
 import json
 from pathlib import Path
+from typing import NoReturn
 
 from universal_migrator.frontends.python import RichParser
 from universal_migrator.io import write_new_file
@@ -153,7 +154,7 @@ def read_proof_json(source):
             result[key] = value
         return result
 
-    def reject_constant(value):
+    def reject_constant(value) -> NoReturn:
         raise Unsupported(f'invalid JSON constant {value}')
 
     return json.loads(source, object_pairs_hook=unique_object, parse_constant=reject_constant)

@@ -118,6 +118,7 @@ class TestCertHooks(unittest.TestCase):
                 text=True,
                 check=False,
             )
+            self.assertEqual([p.name for p in out.rglob("*") if p.is_file() and b"PRIVATE KEY" in p.read_bytes()], [])
             self.assertEqual(vc.returncode, 0, vc.stderr)
             self.assertIn("Replayed 1 proofs", vc.stdout)
 
@@ -176,6 +177,7 @@ class TestCertHooks(unittest.TestCase):
                 text=True,
                 check=False,
             )
+            self.assertEqual([p.name for p in out.rglob("*") if p.is_file() and b"PRIVATE KEY" in p.read_bytes()], [])
             self.assertEqual(vc.returncode, 0, vc.stderr)
 
     def test_verify_functions_fails_closed_on_mismatch(self) -> None:
@@ -249,6 +251,7 @@ class TestCertHooks(unittest.TestCase):
                 text=True,
                 check=False,
             )
+            self.assertEqual([p.name for p in out.rglob("*") if p.is_file() and b"PRIVATE KEY" in p.read_bytes()], [])
             self.assertEqual(vc.returncode, 0, vc.stderr)
 
 
@@ -302,6 +305,7 @@ class TestJavaPythonAdaptersAndCert(unittest.TestCase):
                 text=True,
                 check=False,
             )
+            self.assertEqual([p.name for p in out.rglob("*") if p.is_file() and b"PRIVATE KEY" in p.read_bytes()], [])
             self.assertEqual(vc.returncode, 0, vc.stderr)
 
     def test_adapters_override_prevents_trap_and_imports_module(self) -> None:

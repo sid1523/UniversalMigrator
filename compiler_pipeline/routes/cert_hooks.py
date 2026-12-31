@@ -11,14 +11,13 @@ consistent, fail-closed contract:
 - When ``sign_cert=True``: builds and signs a hybrid Ed25519 certificate via
   ``flagship_cert.manifest_from_route_report`` + ``sign_manifest``, writes
   ``manifest.json`` and ``certificate.json`` (never mutating the already-signed
-  ``report.json``), and saves ``certificate.key.pem`` + ``certificate.pub.pem``
-  when generating a fresh keypair (i.e. when ``cert_key`` is omitted).
+  ``report.json``). Without ``cert_key`` it signs with a new key that is used
+  once and never written to disk; only ``certificate.pub.pem`` is saved.
 """
 from __future__ import annotations
 
 from collections.abc import Sequence
 import json
-import os
 from pathlib import Path
 from typing import Any
 
@@ -196,10 +195,7 @@ def _run_function_verification(
     return verify_doc, proof_entries
 
 
-def _load_or_generate_ed25519_key(
-    out_dir: Path,
-    cert_key: Path | None,
-) -> tuple[Any, Path | None, Path | None]:
+def _load_or_generate_ed25519_key(out_dir: Path, cert_key: Path | None) -> tuple[Any, Path | None]:
     try:
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -216,25 +212,17 @@ def _load_or_generate_ed25519_key(
             raise RouteError(f"failed to load --cert-key {key_path}: {exc}") from exc
         if not isinstance(key, Ed25519PrivateKey):
             raise RouteError("an Ed25519 private key PEM is required for --cert-key")
-        return key, None, None
+        return key, None
 
     key = Ed25519PrivateKey.generate()
-    priv_pem = key.private_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PrivateFormat.PKCS8,
-        encryption_algorithm=serialization.NoEncryption(),
-    )
     pub_pem = key.public_key().public_bytes(
         encoding=serialization.Encoding.PEM,
         format=serialization.PublicFormat.SubjectPublicKeyInfo,
     )
-    priv_path = out_dir / "certificate.key.pem"
+    # The private key stays in memory: next to the output, anyone who gets the output could sign a changed copy.
     pub_path = out_dir / "certificate.pub.pem"
-    _write_bytes_overwrite(priv_path, priv_pem)
-    if os.name != "nt":
-        os.chmod(priv_path, 0o600)
     _write_bytes_overwrite(pub_path, pub_pem)
-    return key, priv_path, pub_path
+    return key, pub_path
 
 
 def maybe_verify_and_sign(
@@ -299,7 +287,7 @@ def maybe_verify_and_sign(
         manifest_path = root / "manifest.json"
         _write_bytes_overwrite(manifest_path, json_bytes(manifest))
 
-        private_key, saved_priv, saved_pub = _load_or_generate_ed25519_key(root, cert_key)
+        private_key, saved_pub = _load_or_generate_ed25519_key(root, cert_key)
         try:
             cert = sign_manifest(manifest, root, private_key)
         except Exception as exc:
@@ -317,8 +305,6 @@ def maybe_verify_and_sign(
             cert_meta["omitted_proofs_over_limit"] = omitted_proofs
         if saved_pub is not None:
             cert_meta["public_key"] = str(saved_pub)
-        if saved_priv is not None:
-            cert_meta["private_key"] = str(saved_priv)
         result["certificate"] = cert_meta
 
     return result

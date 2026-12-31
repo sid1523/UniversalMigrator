@@ -11,7 +11,7 @@ import re
 from importlib import import_module
 from string import Formatter
 from types import MethodType
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, NoReturn, Sequence
 
 try:
     from . import semantic_core as semantic
@@ -45,7 +45,7 @@ class Adapter:
         self.SEMANTICS = semantics
         self.KEYWORDS = keywords
 
-    def _fail(self, message: str) -> None:
+    def _fail(self, message: str) -> NoReturn:
         raise self.error_type(f'{self.LANGUAGE}: {message}')
 
 

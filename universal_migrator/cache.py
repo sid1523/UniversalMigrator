@@ -20,7 +20,7 @@ from typing import Any, Callable, TypeVar
 
 T = TypeVar("T")
 
-_ENGINE_SUFFIXES = frozenset({".py", ".java", ".cs", ".cjs", ".mjs", ".js", ".ts", ".rs", ".h", ".hpp", ".txt", ".json", ".toml", ".lock"})
+_ENGINE_SUFFIXES = frozenset({".py", ".c", ".cpp", ".java", ".cs", ".cjs", ".mjs", ".js", ".ts", ".rs", ".h", ".hpp", ".txt", ".json", ".toml", ".lock"})
 _ENGINE_SKIP = frozenset({"__pycache__", "node_modules", "target", "build", "bin", "obj"})
 
 
@@ -29,7 +29,7 @@ def engine_fingerprint() -> str:
     """Hash the text of the engine itself, so that output of another version is never reused."""
     root = Path(__file__).resolve().parent.parent
     digest = hashlib.blake2b(digest_size=16)
-    for package in ("compiler_pipeline", "universal_migrator", "adapters"):
+    for package in ("compiler_pipeline", "universal_migrator", "adapter_catalogs"):
         for folder, folders, names in os.walk(root / package):
             folders[:] = sorted(name for name in folders if name not in _ENGINE_SKIP)
             for name in sorted(names):

@@ -85,6 +85,15 @@ class StranglePlan(unittest.TestCase):
             self.assertFalse(step['route_available'])
             self.assertIn('no incremental route from java to rust', step['suggested_route'])
 
+    def test_every_planned_route_can_run(self):
+        from compiler_pipeline.routes import FROZEN_LANGUAGES
+        from universal_migrator.strangle_exec import _ROUTE_HANDLERS
+        from universal_migrator.strangle_plan import _route_suggestion
+
+        planned = {(s, t) for s in FROZEN_LANGUAGES for t in FROZEN_LANGUAGES if s != t and _route_suggestion(s, t)}
+        # C++ to Rust goes one component at a time through `umig strangle`.
+        self.assertEqual(planned - _ROUTE_HANDLERS.keys(), {('cpp', 'rust')})
+
     def test_a_suite_of_another_language_is_not_a_gate(self):
         self.write({
             'pyproject.toml': '[project]\nname = "p"\nversion = "1"\n',

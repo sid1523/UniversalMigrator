@@ -30,7 +30,7 @@ def main(argv=None) -> int:
     parser.add_argument("--adapter-pack", action="append", default=[], dest="adapter_packs", help="Built-in ecosystem adapter pack (e.g. logging, json, http-client, web-api, testing)")
     parser.add_argument("--verify-functions", action="store_true", help="Run formal per-function equivalence verification sidecar")
     parser.add_argument("--sign-cert", action="store_true", help="Emit a signed Ed25519 certificate (certificate.json)")
-    parser.add_argument("--cert-key", type=Path, help="Ed25519 private PEM key for --sign-cert (generates keypair in --out if omitted)")
+    parser.add_argument("--cert-key", type=Path, help="Ed25519 private PEM key for --sign-cert (if omitted, a new key signs once and is not kept)")
     args = parser.parse_args(argv)
     try:
         stdin_bytes = args.stdin.read_bytes() if args.stdin else b""

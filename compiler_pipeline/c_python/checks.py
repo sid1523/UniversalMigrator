@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+from typing import NoReturn
 
 from compiler_pipeline.routes import engine_route
 from compiler_pipeline.routes.contract import RouteError
@@ -172,7 +173,7 @@ def _loc(node, fallback_file: str) -> str:
     return f"{name}:{line}"
 
 
-def _refuse(node, fallback_file: str, reason: str) -> None:
+def _refuse(node, fallback_file: str, reason: str) -> NoReturn:
     raise ValueError(f"{_loc(node, fallback_file)}: {reason}")
 
 

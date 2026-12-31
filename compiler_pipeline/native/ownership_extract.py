@@ -7,6 +7,7 @@ omitted from the pointer-event graph.
 import hashlib
 import json
 from pathlib import Path
+from typing import NoReturn
 
 from compiler_pipeline.native.ownership_flow import Block, Event, analyze
 from compiler_pipeline.native.semantic_core import SemanticError, _run, _tool, ident
@@ -38,7 +39,7 @@ def extract(path, function, *, trusted=False, state_limit=10000, literal_stores=
         if name==function and any(c.get('kind')=='CompoundStmt' for c in children):
             if current!=path or 'includedFrom' in loc: raise SemanticError('OWNERSHIP_SOURCE_UNSUPPORTED','external function')
             selected.append(node)
-    def fail(node, detail=''):
+    def fail(node, detail='') -> NoReturn:
         raise SemanticError('OWNERSHIP_SOURCE_UNSUPPORTED',node.get('kind','?')+(' '+detail if detail else ''))
     if len(selected)!=1: raise SemanticError('FUNCTION_UNRESOLVED_OR_OVERLOADED',function)
     node=selected[0]; children=node.get('inner',[])

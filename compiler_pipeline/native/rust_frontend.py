@@ -9,6 +9,7 @@ import re
 import tempfile
 from dataclasses import replace
 from pathlib import Path
+from typing import NoReturn
 
 try:
     from . import semantic_core as s
@@ -123,7 +124,7 @@ class Parser:
         self.i=0
         self.let_counter=0
         if len(self.tokens)>20000: self.fail('token limit exceeded')
-    def fail(self,msg): raise s.SemanticError('RUST_SUBSET_UNSUPPORTED',msg)
+    def fail(self,msg) -> NoReturn: raise s.SemanticError('RUST_SUBSET_UNSUPPORTED',msg)
     def peek(self): return self.tokens[self.i][0]
     def take(self,v=None):
         tok=self.peek()

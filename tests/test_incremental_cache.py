@@ -119,3 +119,31 @@ def test_key_changes_with_the_engine(monkeypatch):
     before = DiskIncrementalCache.key_for("r", "t", {}, {"x": "abc"})
     monkeypatch.setattr(cache, "engine_fingerprint", lambda: "two")
     assert DiskIncrementalCache.key_for("r", "t", {}, {"x": "abc"}) != before
+
+
+def test_engine_fingerprint_sees_every_file_of_the_engine(monkeypatch, tmp_path):
+    from universal_migrator import cache
+
+    module = tmp_path / "universal_migrator" / "cache.py"
+    files = [tmp_path / "adapter_catalogs" / "packs" / "json.json", tmp_path / "compiler_pipeline" / "runtime" / "js_runtime.c"]
+    for file in (module, *files):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("1", encoding="utf-8")
+    monkeypatch.setattr(cache, "__file__", str(module))
+    for file in files:
+        before = cache.engine_fingerprint.__wrapped__()
+        file.write_text("2", encoding="utf-8")
+        assert cache.engine_fingerprint.__wrapped__() != before, file.name
+
+
+def test_the_packages_in_the_fingerprint_exist():
+    import inspect
+    from pathlib import Path
+    import re
+
+    from universal_migrator import cache
+
+    names = re.search(r"for package in \(([^)]*)\)", inspect.getsource(cache.engine_fingerprint.__wrapped__))
+    assert names
+    for name in re.findall(r'"(\w+)"', names[1]):
+        assert (Path(cache.__file__).parents[1] / name).is_dir(), name

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Any
+from typing import Any, NoReturn
 
 from universal_migrator.uir import nodes as N
 
@@ -37,7 +37,7 @@ def _changes(part: Any, names: set[str]) -> bool:
     return False
 
 
-def _refuse(name: str, why: str) -> None:
+def _refuse(name: str, why: str) -> NoReturn:
     raise ValueError(f"source uses constructs this engine does not model: the pointer {name}, {why}")
 
 

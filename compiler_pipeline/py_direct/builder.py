@@ -10,6 +10,7 @@ import ast
 import copy
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import NoReturn
 
 from .library import EXCEPTIONS, IGNORED_IMPORTS, PRELUDE
 from .types import NONE, T, Unsupported, keys, res
@@ -339,7 +340,7 @@ class Builder:
         except ValueError:
             raise Unsupported(st, "the fields of a namedtuple must be written out") from None
         names = names.replace(",", " ").split() if isinstance(names, str) else list(names)
-        cls = Class(name, ast.ClassDef(name=ast.literal_eval(args[0]), bases=[], keywords=[], body=[], decorator_list=[], lineno=st.lineno), row=[])
+        cls = Class(name, ast.ClassDef(name=ast.literal_eval(args[0]), bases=[], keywords=[], body=[], decorator_list=[], type_params=[], lineno=st.lineno), row=[])
         self.classes[name] = cls
         self._data_methods(cls, [(n, None) for n in names], {})
         self.tree.body.remove(st)
@@ -449,7 +450,7 @@ class Builder:
         var.ref = to
         self.progress = True
 
-    def conflict(self, places: list[str], a: T, b: T, node) -> None:
+    def conflict(self, places: list[str], a: T, b: T, node) -> NoReturn:
         for key in places:
             name = self.owner.get(key.rstrip("*?"), "")
             if name and name not in self.poly:

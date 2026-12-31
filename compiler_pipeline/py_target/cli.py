@@ -100,7 +100,22 @@ def main(argv: list[str] | None = None) -> int:
             print(str(exc), file=sys.stderr)
             return 1
 
+    ignored = [
+        option
+        for option, given in (
+            ("--adapter-pack", args.adapter_pack),
+            ("--verify-functions", args.verify_functions),
+            ("--sign-cert", args.sign_cert),
+            ("--cert-key", args.cert_key),
+        )
+        if given
+    ]
+    if ignored:
+        parser.error(f"{', '.join(ignored)}: only for one source file to {', '.join(DIRECT_TARGETS)} without --fallback uir")
+
     forwarded = [str(s) for s in args.sources] + ["--to", args.to, "--out", str(args.out)]
+    if args.adapters:
+        forwarded += ["--adapters", str(args.adapters)]
     if args.no_build:
         forwarded.append("--no-build")
     if args.compare:

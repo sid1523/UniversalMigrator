@@ -902,10 +902,10 @@ def load_adapter_pack(name: str) -> AdapterRuleSet:
 
 
 def merge_adapter_rules(
-    adapters_path: Path | None = None,
+    adapters: str | Path | AdapterRuleSet | None = None,
     adapter_packs: Sequence[str] = (),
 ) -> AdapterRuleSet:
-    """Merge zero or more built-in adapter packs with an optional user adapters JSON file."""
+    """Merge built-in adapter packs with the user's own rules, which win over a pack's rule of the same id."""
     merged: list[AdapterRule] = []
     seen_ids: set[str] = set()
     for pack_name in adapter_packs:
@@ -914,14 +914,16 @@ def merge_adapter_rules(
             if rule.rule_id not in seen_ids:
                 seen_ids.add(rule.rule_id)
                 merged.append(rule)
-    if adapters_path is not None:
-        user_set = AdapterRuleSet.from_file(Path(adapters_path))
+    source_path: Path | None = None
+    if adapters is not None:
+        user_set = adapters if isinstance(adapters, AdapterRuleSet) else AdapterRuleSet.from_file(adapters)
+        source_path = user_set.source_path if isinstance(adapters, AdapterRuleSet) else Path(adapters)
         for rule in user_set.rules:
             if rule.rule_id in seen_ids:
                 merged = [r for r in merged if r.rule_id != rule.rule_id]
             seen_ids.add(rule.rule_id)
             merged.append(rule)
-    return AdapterRuleSet(merged, schema=1, source_path=Path(adapters_path) if adapters_path else None)
+    return AdapterRuleSet(merged, schema=1, source_path=source_path)
 
 
 __all__ = [

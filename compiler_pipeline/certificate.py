@@ -19,8 +19,7 @@ _PART = re.compile(r'[A-Za-z0-9_.-]+')
 _EVIDENCE_REQUIRED = frozenset(('semantic_digest', 'provenance_digest', 'functions', 'toolchains'))
 _EVIDENCE_ALL = _EVIDENCE_REQUIRED | frozenset(('semantic_artifact',))
 _FINITE_PROOF_KEYS = frozenset(('certificate', 'left_source', 'right_source'))
-_AFFINE_MIN_KEYS = frozenset(('certificate',))
-_AFFINE_ALL_KEYS = frozenset(('certificate', 'left_source', 'right_source'))
+_AFFINE_KEYS = frozenset(('certificate', 'left_source', 'right_source'))
 _PROOF_CLAIM_KEYS = frozenset(('finite_proof', 'affine_proof', 'native_finite_proof', 'smt_proof', 'lir_equivalence_proof'))
 
 
@@ -204,14 +203,13 @@ def _replay_finite_proofs(evidence, root, artifacts):
         for name, claim in affine_claims:
             reference = claim['affine_proof']
             if (claim['status'] != 'proved' or not isinstance(reference, dict)
-                    or not (_AFFINE_MIN_KEYS <= reference.keys() <= _AFFINE_ALL_KEYS)):
+                    or reference.keys() != _AFFINE_KEYS):
                 raise ValueError(f'invalid affine proof reference for {name}')
             cert = read_proof_json(read_bound_artifact(reference['certificate']))
             if not isinstance(cert, dict):
                 raise ValueError(f'invalid affine proof payload for {name}')
             for side in ('left', 'right'):
-                key = f'{side}_source'
-                if key in reference and cert.get(side) != read_bound_artifact(reference[key]).strip():
+                if cert.get(side) != read_bound_artifact(reference[f'{side}_source']).strip():
                     raise ValueError(f'affine proof {side} expression mismatch for {name}')
             if not verify_affine(cert):
                 raise ValueError(f'affine proof replay failed for {name}')
@@ -246,6 +244,9 @@ def _replay_finite_proofs(evidence, root, artifacts):
             right_fn = _deserialize_function_ir(read_proof_json(read_bound_artifact(reference['right_ir'])))
             if right_fn.name != name or left_fn.parameters != right_fn.parameters:
                 raise ValueError(f'SMT proof signature mismatch for {name}')
+            if left_fn.returns != right_fn.returns or left_fn.source != right_fn.source:
+                # verify_smt reads both bodies with one set of language rules.
+                raise ValueError(f'SMT proof return type or language rules differ for {name}')
             result = verify_smt(left_fn.body, right_fn.body, left_fn.parameters, left_fn.source, prove_defined=True)
             if result['status'] != 'equivalent':
                 raise ValueError(f'SMT proof replay failed for {name}: {result["status"]}')
@@ -261,17 +262,18 @@ def _replay_finite_proofs(evidence, root, artifacts):
                 raise ValueError(f'invalid LIR equivalence proof reference for {name}')
             left_lir = read_proof_json(read_bound_artifact(reference['left_lir']))
             right_lir = read_proof_json(read_bound_artifact(reference['right_lir']))
+            if any(name not in (side.get('functions') or {}) for side in (left_lir, right_lir)):
+                raise ValueError(f'LIR equivalence proof has no function {name}')
             mem_res = verify_memory_equivalence(left_lir, right_lir)
             if mem_res['status'] != 'EQUIVALENT':
                 raise ValueError(f'LIR memory equivalence replay failed for {name}: {mem_res["status"]}')
             res = verify_lir_transformation(left_lir, right_lir)
+            fn_res = res['functions'][name]
             if claim['status'] == 'proved':
-                if res['status'] != 'PROVED':
+                if res['status'] != 'PROVED' or fn_res['status'] != 'PROVED':
                     raise ValueError(f'LIR equivalence proof replay failed for {name}: {res["status"]}')
             else:
-                fn_res = res['functions'].get(name) if name in res['functions'] else next(iter(res['functions'].values()), None)
                 if (res['status'] not in ('PROVED', 'PROVED_BOUNDED', 'BOUNDED_MATCH')
-                        or fn_res is None
                         or (res['status'] != 'PROVED' and fn_res.get('cases_tested', 0) < claim['bound'])):
                     raise ValueError(f'LIR bounded equivalence replay failed for {name}: {res["status"]}')
 

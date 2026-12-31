@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import namedtuple
 import re
+from typing import NoReturn
 
 from .expressions import Expressions, X
 from .library import Library
@@ -103,7 +104,7 @@ class Translator(Expressions, Library):
             except Need:
                 continue
 
-    def box(self, node):
+    def box(self, node) -> NoReturn:
         self.boxed.add(id(node))
         raise Need
 

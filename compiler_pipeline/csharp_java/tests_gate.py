@@ -7,13 +7,15 @@ execution works offline without external JUnit jars on PATH.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
 
+from compiler_pipeline.routes.contract import RouteError
 from compiler_pipeline.routes.javac_toolchain import find_jdk17, javac_binary, run_java
-from compiler_pipeline.routes.roslyn_toolchain import find_csc, run_managed_cmd
+from compiler_pipeline.routes.roslyn_toolchain import find_framework_csc, resolve_tfm
 
 _CS_TEST_SHIM = r"""
 using System;
@@ -127,6 +129,22 @@ def _rewrite_csharp_assertion(line: str) -> str:
     return line
 
 
+def _without_comments(src: str) -> str:
+    return re.sub(r"/\*.*?\*/|^\s*//[^\n]*", "", src, flags=re.S | re.M)
+
+
+def _count_tests(cs_src: str) -> int:
+    """The test cases that the attributes in a file announce, whether or not they can be translated."""
+    src = _without_comments(cs_src)
+    rows = len(re.findall(r"\[\s*(?:InlineData|TestCase)\s*\(", src))
+    alone = 0
+    for m in re.finditer(r"((?:\[[^\]]*\]\s*)+)(?:public|private|internal|protected)\b", src):
+        attributes = m.group(1)
+        if re.search(r"\[\s*(?:Fact|Theory|Test)\b", attributes) and not re.search(r"\[\s*(?:InlineData|TestCase)\s*\(", attributes):
+            alone += 1
+    return rows + alone
+
+
 def translate_csharp_test_to_junit(cs_src: str, class_name: str = "MigratedTests") -> tuple[str, list[dict[str, object]]]:
     """Translate xUnit/NUnit test methods into a JUnit 5 annotated Java class + metadata."""
     methods: list[dict[str, object]] = []
@@ -136,6 +154,7 @@ def translate_csharp_test_to_junit(cs_src: str, class_name: str = "MigratedTests
         re.S,
     )
     java_methods: list[str] = []
+    cs_src = _without_comments(cs_src)
     for m in pat.finditer(cs_src):
         attrs_raw, mname, params_raw, body_raw = m.group(1), m.group(2), m.group(3).strip(), m.group(4)
         inline = re.findall(r"\[(?:InlineData|TestCase)\(([^)]*)\)\]", attrs_raw)
@@ -188,9 +207,8 @@ public final class Assertions {
 
 
 def _run_clr_tests(source_files: list[Path], test_files: list[Path], methods_by_file: dict[str, list[dict[str, object]]]) -> dict[str, bool]:
-    csc = find_csc()
-    if csc is None:
-        return {}
+    from . import _compile_csharp_baseline
+
     results: dict[str, bool] = {}
     with TemporaryDirectory(prefix="umig-cs-test-clr-") as tmp:
         root = Path(tmp)
@@ -209,18 +227,16 @@ def _run_clr_tests(source_files: list[Path], test_files: list[Path], methods_by_
                 label = f"{tf.name}::{m['name']}"
                 call = f"inst_{cname}.{m['method']}({m['args']})"
                 driver_lines.append(
-                    f'    try {{ {call}; Console.WriteLine("PASS|" + "{label}"); }} '
-                    f'catch (Exception) {{ Console.WriteLine("FAIL|" + "{label}"); }}'
+                    f'    try {{ {call}; Console.WriteLine("PASS|" + {json.dumps(label)}); }} '
+                    f'catch (Exception) {{ Console.WriteLine("FAIL|" + {json.dumps(label)}); }}'
                 )
         driver_lines.extend(["  }", "}"])
         driver = root / "Runner.cs"
         driver.write_text("\n".join(driver_lines), encoding="utf-8")
-        exe = root / "tests.exe"
-        all_cs = [str(p) for p in [*source_files, *test_files, shim, driver]]
-        proc = subprocess.run([*csc, "-nologo", "-out:" + str(exe), *all_cs], capture_output=True, text=True, timeout=60, check=False)
-        if proc.returncode != 0:
-            return {f"{tf.name}::{m['name']}": False for tf in test_files for m in methods_by_file.get(tf.name, [])}
-        run_cmd = run_managed_cmd(exe)
+        tfm = resolve_tfm("auto")
+        framework_csc = (find_framework_csc() or []) if tfm == "net48" else []
+        run_cmd = _compile_csharp_baseline(
+            framework_csc, tfm, [*source_files, *test_files, shim, driver], root, 120, options=("-main:__UmigTestRunner",))
         run_proc = subprocess.run(run_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=False)
         for line in (run_proc.stdout or "").splitlines():
             if line.startswith("PASS|"):
@@ -246,11 +262,16 @@ def run_csharp_java_tests_gate(
         cls_m = re.search(r"\bclass\s+(\w+)", raw)
         cname = cls_m.group(1) if cls_m else tf.stem
         java_src, methods = translate_csharp_test_to_junit(raw, class_name=cname)
+        found, translated = _count_tests(raw), len(methods)
+        if found != translated:
+            raise RouteError(f"the test gate can translate {translated} of the {found} tests in {tf.name}")
         methods_by_file[tf.name] = methods
         out_java = tests_out / f"{cname}.java"
         out_java.write_text(java_src, encoding="utf-8")
         generated_files.append(str(out_java.relative_to(out_dir).as_posix()))
 
+    if not any(methods_by_file.values()):
+        raise RouteError("the test files hold no tests that the gate can run")
     clr_results = _run_clr_tests(source_files, test_files, methods_by_file)
     java_results: dict[str, bool] = {}
 
@@ -275,8 +296,8 @@ def run_csharp_java_tests_gate(
                     label = f"{tf.name}::{m['name']}"
                     call = f"inst_{cname}.{m['method']}({m['args']})"
                     runner_lines.append(
-                        f'    try {{ {call}; System.out.println("PASS|" + "{label}"); }} '
-                        f'catch (Throwable t) {{ System.out.println("FAIL|" + "{label}"); }}'
+                        f'    try {{ {call}; System.out.println("PASS|" + {json.dumps(label)}); }} '
+                        f'catch (Throwable t) {{ System.out.println("FAIL|" + {json.dumps(label)}); }}'
                     )
             runner_lines.extend(["  }", "}"])
             runner_java = root / "__UmigJvmRunner.java"
@@ -298,20 +319,22 @@ def run_csharp_java_tests_gate(
                 *(str(p) for p in test_java),
             ]
             cproc = subprocess.run([str(javac), "-d", str(classes_dir), *all_java], capture_output=True, text=True, timeout=60, check=False)
-            if cproc.returncode == 0:
-                rproc = run_java(jdk, classes_dir, "__UmigJvmRunner", cwd=root, timeout=30)
-                stdout_text = rproc.stdout.decode("utf-8", errors="replace") if isinstance(rproc.stdout, bytes) else (rproc.stdout or "")
-                for line in stdout_text.splitlines():
-                    if line.startswith("PASS|"):
-                        java_results[line[5:]] = True
-                    elif line.startswith("FAIL|"):
-                        java_results[line[5:]] = False
+            if cproc.returncode:
+                raise RouteError("javac cannot build the translated tests", [(cproc.stderr or cproc.stdout)[-4000:]])
+            rproc = run_java(jdk, classes_dir, "__UmigJvmRunner", cwd=root, timeout=30)
+            stdout_text = rproc.stdout.decode("utf-8", errors="replace") if isinstance(rproc.stdout, bytes) else (rproc.stdout or "")
+            for line in stdout_text.splitlines():
+                if line.startswith("PASS|"):
+                    java_results[line[5:]] = True
+                elif line.startswith("FAIL|"):
+                    java_results[line[5:]] = False
 
-    all_keys = sorted(set(clr_results) | set(java_results))
+    # Every test that was found counts, also one that gave no result on either side.
+    all_keys = sorted({f"{name}::{m['name']}" for name, methods in methods_by_file.items() for m in methods})
     different = {
         k: {"clr": clr_results.get(k), "java": java_results.get(k)}
         for k in all_keys
-        if clr_results.get(k) != java_results.get(k)
+        if k not in clr_results or clr_results[k] != java_results.get(k)
     }
     return {
         "tests": len(all_keys),

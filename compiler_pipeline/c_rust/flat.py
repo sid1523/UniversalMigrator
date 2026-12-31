@@ -1656,7 +1656,12 @@ def _attributes(source, path):
 def _parse(path, read, include_dirs, flags, long_size, *, frontend="pycparser"):
     if frontend == "clang":
         from .clang_frontend import parse_c_with_clang
-        return parse_c_with_clang(path, include_dirs=include_dirs, extra_flags=flags)
+        tree = parse_c_with_clang(path, include_dirs=include_dirs, extra_flags=flags)
+        # It leaves out what the system's headers define, so the types of <stdint.h> and the like come from here.
+        own = {entry.name for entry in tree.ext if isinstance(entry, c.Typedef)}
+        fixed = [entry for entry in c_parser.CParser().parse(_FIXED).ext if isinstance(entry, c.Typedef) and entry.name not in own]
+        tree.ext = [*fixed, *tree.ext]
+        return tree
     from .project import Preprocessor
 
     defines = dict(f[2:].partition("=")[::2] if "=" in f else (f[2:], "1") for f in flags if f.startswith("-D"))

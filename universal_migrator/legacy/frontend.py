@@ -6,6 +6,7 @@ import token as python_token
 import tokenize
 from dataclasses import dataclass
 from io import StringIO
+from typing import NoReturn
 
 from universal_migrator.errors import Unsupported as Unsupported
 
@@ -202,7 +203,7 @@ class Parser:
             return tokens
         raise AttributeError(f'{type(self).__name__!r} object has no attribute {name!r}')
     def peek(self):return self.tokens[self.i].text
-    def err(self,msg):raise Unsupported(f'line {self.tokens[self.i].line}:{self.tokens[self.i].col}: {msg} (at {self.peek()!r})')
+    def err(self,msg) -> NoReturn:raise Unsupported(f'line {self.tokens[self.i].line}:{self.tokens[self.i].col}: {msg} (at {self.peek()!r})')
     def pop(self):
         x=self.peek()
         if x=='<eof>':self.err('unexpected end of file')

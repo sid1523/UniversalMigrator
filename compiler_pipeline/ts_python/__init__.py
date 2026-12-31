@@ -77,13 +77,6 @@ def _resolve_adapter_set(
     adapter_packs: tuple[str, ...] | list[str] = (),
 ) -> AdapterRuleSet | None:
     if adapter_packs:
-        if isinstance(adapters, AdapterRuleSet):
-            base = adapters
-            try:
-                pack_set = merge_adapter_rules(None, list(adapter_packs))
-            except AdapterValidationError as exc:
-                raise RouteError(f"invalid adapter pack: {exc}") from exc
-            return AdapterRuleSet(rules=(*base.rules, *pack_set.rules), metadata_map=dict(pack_set.metadata_map))
         try:
             return merge_adapter_rules(adapters, list(adapter_packs))
         except AdapterValidationError as exc:
@@ -155,7 +148,7 @@ def migrate(
             "ts-python",
             tool_fp,
             {
-                "entry": entry_file.name,
+                "entry": entry_file.as_posix(),
                 "clean": bool(clean),
                 "require_smt": bool(require_smt),
                 "adapters": adapter_rules,
@@ -272,6 +265,10 @@ def migrate(
                 tp = gen_dir / str(rel_test)
                 if tp.is_file():
                     outputs[str(rel_test)] = tp.read_bytes()
+            if gate_res["untranslated"]:
+                raise RouteError("the test gate cannot translate every line of these tests", list(gate_res["untranslated"]))
+            if not gate_res["tests"]:
+                raise RouteError("the test files hold no tests that the gate can run")
             if gate_res.get("different"):
                 raise RouteError(
                     "Node and Python test outcomes differ",

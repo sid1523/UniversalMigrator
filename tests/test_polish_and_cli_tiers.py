@@ -78,8 +78,21 @@ class PolishAndCliTierTests(unittest.TestCase):
             self.assertTrue(rep["gates"]["test"]["trapped"])
             # Original file must remain byte-for-byte untouched.
             self.assertEqual((root / "app.py").read_text(encoding="utf-8"), orig)
-            rc = polish_main([str(root), "--lang", "python", "--test-cmd", trap_cmd, "--in-place", "--json"])
+            rc = polish_main([str(root), "--lang", "python", "--test-cmd", trap_cmd, "--in-place", "--json", "--trusted"])
             self.assertEqual(rc, 2)
+
+    def test_polish_runs_no_command_without_trusted(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "out"
+            root.mkdir()
+            (root / "app.py").write_text("x = 1\n", encoding="utf-8")
+            marker = Path(tmp) / "ran"
+            command = f'"{sys.executable}" -c "open(r\'{marker}\', \'w\')"'
+            for option in ("--build-cmd", "--test-cmd"):
+                self.assertEqual(polish_main([str(root), "--lang", "python", option, command, "--dry-run"]), 2)
+                self.assertFalse(marker.exists())
+            polish_main([str(root), "--lang", "python", "--test-cmd", command, "--dry-run", "--trusted"])
+            self.assertTrue(marker.exists())
 
     def test_polish_brace_languages_preserve_strings_comments_and_for_headers(self):
         with TemporaryDirectory() as tmp:

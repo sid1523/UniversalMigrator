@@ -4,6 +4,7 @@ Accepts a console class with static methods and Main, or top-level statements.
 Translation uses the shared typed IR and emitter.
 """
 import re
+from typing import NoReturn
 
 from universal_migrator.emit.portable import RichEmit
 from universal_migrator.frontends import csharp_expressions, csharp_statements
@@ -60,7 +61,7 @@ class CSharpParser:
     def peek(self):
         return self.tokens[self.i].text
 
-    def error(self, message):
+    def error(self, message) -> NoReturn:
         token = self.tokens[self.i]
         raise Unsupported(f'line {token.line}:{token.col}: {message} (at {token.text!r})')
 

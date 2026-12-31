@@ -6,6 +6,7 @@ original parser remains available to direct callers during the frontend rollout.
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import NoReturn
 
 import compiler_pipeline.native.semantic_core as core
 from compiler_pipeline.native.java_integer_ops import (
@@ -78,7 +79,7 @@ class ClosedProgram:
             self.active = previous
 
     @staticmethod
-    def fail(detail):
+    def fail(detail) -> NoReturn:
         raise Unsupported('STRICT_JAVA_SUBSET_UNSUPPORTED: ' + detail)
 
     def operation(self, op, a, b):

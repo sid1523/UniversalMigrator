@@ -1,5 +1,6 @@
 """Checked Rust lowering for Python integer and immutable byte-string kernels."""
 import ast
+from typing import NoReturn
 
 SCALARS={'int':'i64','bool':'bool','bytes':'Vec<u8>','float':'f64','str':'String'}
 ARITHMETIC={ast.Add:'checked_add',ast.Sub:'checked_sub',ast.Mult:'checked_mul'}
@@ -23,7 +24,7 @@ class Kernel:
         self.math_import=False
 
     @staticmethod
-    def reject(node):
+    def reject(node) -> NoReturn:
         raise ValueError(f'unsupported native Python kernel operation at line {node.lineno}: {type(node).__name__}')
 
     def integer(self, node, env):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import fields
+from typing import NoReturn
 
 from universal_migrator.uir import nodes as N
 from universal_migrator.uir.closed import (
@@ -36,7 +37,7 @@ def _place(e) -> bool:
     return isinstance(e, N.Var) or (isinstance(e, N.FieldAccess) and _place(e.receiver))
 
 
-def _refuse(what: str):
+def _refuse(what: str) -> NoReturn:
     raise ValueError(f"source uses constructs this engine does not model: {what}")
 
 

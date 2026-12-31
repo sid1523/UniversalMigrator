@@ -6,6 +6,7 @@ import re
 import sys
 from dataclasses import dataclass
 from functools import lru_cache
+from typing import NoReturn
 
 from universal_migrator.errors import Unsupported
 
@@ -33,7 +34,7 @@ class Schema:
     positional: tuple = ()
 
 
-def fail(node, message):
+def fail(node, message) -> NoReturn:
     raise Unsupported(f'line {node.lineno}:{node.col_offset + 1}: argparse {message}')
 
 

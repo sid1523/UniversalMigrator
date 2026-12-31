@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import re
+from typing import NoReturn
 
 from universal_migrator.uir.frontends.brace_tokens import Tok, tokenize
 from universal_migrator.uir.frontends.c_preproc import CPreprocessor
@@ -13,7 +14,7 @@ class Unsupported(ValueError):
     pass
 
 
-def reject(node, reason):
+def reject(node, reason) -> NoReturn:
     where = getattr(node, "at", node if isinstance(node, str) else None) or "C++ input"
     raise Unsupported(f"{where}: {reason}")
 

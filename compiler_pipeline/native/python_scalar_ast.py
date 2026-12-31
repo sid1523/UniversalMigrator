@@ -2,6 +2,7 @@
 import ast
 import re
 import symtable
+from typing import NoReturn
 
 from universal_migrator.errors import Unsupported
 
@@ -10,7 +11,7 @@ COMPARISONS = {ast.Eq:'==',ast.NotEq:'!=',ast.Lt:'<',ast.LtE:'<=',ast.Gt:'>',ast
 RESERVED = set('print int long i64 int64_t fn static true false mut let public void System printf println std __name__'.split())
 
 
-def fail(node, message):
+def fail(node, message) -> NoReturn:
     raise Unsupported(f'line {node.lineno}:{node.col_offset+1}: {message}')
 
 

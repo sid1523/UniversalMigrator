@@ -143,7 +143,7 @@ def migrate(
         raise
     try:
         cache_key: str | None = None
-        if not execute and not analysis and not verify_abi_layout:
+        if not execute and not analysis and not verify_abi_layout and not tests and not compile_commands:
             src_paths = [Path(s) for s in sources]
             resolved_src = [
                 p for s in src_paths for p in ([s] if s.is_file() else sorted(s.rglob("*.c")) + sorted(s.rglob("*.h")))

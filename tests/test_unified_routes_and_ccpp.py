@@ -303,6 +303,9 @@ class StrangleDeduplicationTests(unittest.TestCase):
     def test_strangle_plan_covers_all_compiler_routes_and_preserves_bridges(self):
         for route in COMPILER_ROUTES:
             suggestion = strangle_plan._route_suggestion(route.source, route.target)
+            if route.module == "compiler_pipeline.dynamic" and (route.source, route.target) not in strangle_plan._STRANGLER_ANNOTATIONS:
+                self.assertIsNone(suggestion, f"{route.name} writes whole programs, strangle-run cannot use it")
+                continue
             self.assertIsNotNone(suggestion, f"strangle_plan missing registered route {route.name}")
             if (route.source, route.target) != ("python", "rust"):
                 self.assertIn(route.command, suggestion)

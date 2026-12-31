@@ -200,7 +200,7 @@ def _write_console_setup(folder: Path, tfm: str) -> Path:
     return path
 
 
-def _compile_csharp_baseline(compile_prefix: list[str], tfm: str, cs_files: list[Path], out_dir: Path, timeout: int) -> list[str]:
+def _compile_csharp_baseline(compile_prefix: list[str], tfm: str, cs_files: list[Path], out_dir: Path, timeout: int, *, options: tuple[str, ...] = ()) -> list[str]:
     cs_files = [*cs_files, _write_console_setup(out_dir, tfm)]
     if tfm != "net48":
         dn = find_dotnet_roslyn(preferred_tfm=tfm)
@@ -209,14 +209,14 @@ def _compile_csharp_baseline(compile_prefix: list[str], tfm: str, cs_files: list
         dotnet_exe, roslyn_dir, resolved_tfm, ref_dir = dn
         dll = out_dir / "original.dll"
         refs = [f"-r:{r}" for r in dotnet_reference_dlls(ref_dir)]
-        cmd = [dotnet_exe, str(roslyn_dir / "csc.dll"), "-nologo", "-langversion:latest", "-target:exe", *refs, f"-out:{dll}", *map(str, cs_files)]
+        cmd = [dotnet_exe, str(roslyn_dir / "csc.dll"), "-nologo", "-langversion:latest", "-target:exe", *options, *refs, f"-out:{dll}", *map(str, cs_files)]
         done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
         if done.returncode:
             raise RouteError("csc compilation of original C# failed", [(done.stderr or done.stdout)[-4000:]])
         write_runtimeconfig(dll.with_suffix(".runtimeconfig.json"), resolved_tfm)
         return [dotnet_exe, str(dll)]
     exe = out_dir / "original.exe"
-    cmd = [*compile_prefix, "-nologo", "-langversion:latest", "-platform:x64", "-r:System.Numerics.dll", f"-out:{exe}", *map(str, cs_files)]
+    cmd = [*compile_prefix, "-nologo", "-langversion:latest", "-platform:x64", "-r:System.Numerics.dll", *options, f"-out:{exe}", *map(str, cs_files)]
     done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
     if done.returncode:
         raise RouteError("csc compilation of original C# failed", [(done.stderr or done.stdout)[-4000:]])

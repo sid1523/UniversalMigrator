@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import NoReturn
 
 from compiler_pipeline.managed_frontend import csharp_ast
 from compiler_pipeline.managed_scalar_ir import ScalarLowering
@@ -64,7 +65,7 @@ class Lowering(ScalarLowering):
         self.normalized_block = None
 
     @staticmethod
-    def fail(detail):
+    def fail(detail) -> NoReturn:
         raise Unsupported('STRICT_CSHARP_SUBSET_UNSUPPORTED: ' + detail)
 
     def extract_block(self, tree):

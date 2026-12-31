@@ -56,6 +56,5 @@ def parse_to_uir(
 
 
 __all__ = [
-    "parse_to_uir", "parse_python_to_uir", "parse_c_to_uir", "parse_cpp_to_uir",
-    "parse_java_to_uir", "parse_rust_to_uir", "parse_csharp_to_uir",
+    "parse_to_uir", "parse_python_to_uir", "parse_java_to_uir", "parse_rust_to_uir", "parse_csharp_to_uir",
 ]

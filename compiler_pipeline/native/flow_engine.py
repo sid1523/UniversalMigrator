@@ -9,6 +9,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NoReturn
 
 import compiler_pipeline.native.semantic_core as s
 
@@ -63,7 +64,7 @@ class ClangUnit:
     ast: dict
 
 
-def fail(code,detail): raise s.SemanticError(code,str(detail))
+def fail(code,detail) -> NoReturn: raise s.SemanticError(code,str(detail))
 
 def _name(name):
     s.ident(name)

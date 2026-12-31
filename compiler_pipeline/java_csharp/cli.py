@@ -95,7 +95,11 @@ def main(argv=None) -> int:
     parser.add_argument("--test-dir", type=Path, help="directory that the tests run in, usually that of the project (default: the current one)")
     parser.add_argument("--java-option", action="append", default=[], metavar="OPTION", help="option for the JVM that runs the tests, written --java-option=--add-opens=java.base/java.util=ALL-UNNAMED")
     parser.add_argument("--random", metavar="FIRST:LAST", help="instead of migrating sources, check the engine on random programs with these seeds")
+    parser.add_argument("--trusted", action="store_true", help="required with --compare and --tests, which run the Java program and its C# on this computer")
     options = parser.parse_args(argv)
+    if (options.tests or options.compare is not None) and not options.trusted:
+        sys.stderr.write("--compare and --tests run the program on this computer; add --trusted if you trust its sources\n")
+        return 1
     try:
         if options.random:
             first, _, last = options.random.partition(":")

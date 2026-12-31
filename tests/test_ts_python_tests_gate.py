@@ -6,7 +6,8 @@ import shutil
 
 import pytest
 
-from compiler_pipeline.ts_python import migrate
+from compiler_pipeline.routes.contract import RouteError
+from compiler_pipeline.ts_python import migrate, tests_gate
 from compiler_pipeline.ts_python.tests_gate import run_ts_python_tests_gate, translate_js_test_to_pytest
 
 
@@ -54,3 +55,37 @@ test('add negative', () => {
     assert res["passed_on_node"] == 2
     assert res["passed_on_python"] == 2
     assert res["different"] == {}
+
+
+def gate(tmp_path: Path, tests: str) -> dict[str, object]:
+    src = tmp_path / "lib.js"
+    src.write_text("function add(a, b) { return a + b; }\nmodule.exports = { add };\n", encoding="utf-8")
+    tf = tmp_path / "lib.test.js"
+    tf.write_text("const assert = require('assert');\nconst { add } = require('./lib.js');\n" + tests, encoding="utf-8")
+    return migrate([src], tmp_path / "out", tests=[tf], trusted=True)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node missing")
+@pytest.mark.parametrize("tests", [
+    "test('a', () => {\n  assert.match('abc', /b/);\n});\n",
+    "test('a', () => {\n  assert.strictEqual(add(1, 2), 3);\n  expect(add(1, 2)).not.toBe(4);\n});\n",
+    "test('a', () => {\n  assert.strictEqual(add(1, 2), 3);\n});\ntest('b', function () { assert.ok(add(1, 1)); });\n",
+])
+def test_assertion_that_is_not_translated_refuses_the_gate(tmp_path: Path, tests: str) -> None:
+    with pytest.raises(RouteError, match="cannot translate every line"):
+        gate(tmp_path, tests)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node missing")
+def test_gate_accepts_comments_and_setup_lines(tmp_path: Path) -> None:
+    report = gate(tmp_path, "'use strict';\n/* add */\ntest('a', () => {\n  // sum\n  const s = add(1, 2);\n  assert.strictEqual(s, 3);\n});\n")
+    assert report["status"] == "tested-only"
+    assert report["tests_gate"]["same"] == 1
+
+
+def test_gate_needs_node(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tests_gate, "find_node", lambda: None)
+    tf = tmp_path / "x.test.js"
+    tf.write_text("test('a', () => {\n  assert.ok(1);\n});\n", encoding="utf-8")
+    with pytest.raises(RouteError, match=r"needs Node\.js"):
+        run_ts_python_tests_gate([], [tf], tmp_path)

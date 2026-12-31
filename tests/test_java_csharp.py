@@ -12,10 +12,6 @@ from compiler_pipeline.java_csharp import JavaCSharpError
 from compiler_pipeline.java_csharp.cli import differential, main as cli
 from compiler_pipeline.java_csharp.generate import program
 
-try:
-    java_csharp.toolchain()
-except JavaCSharpError as error:
-    raise unittest.SkipTest(str(error)) from error
 if java_csharp.csc() is None:
     raise unittest.SkipTest('no Roslyn csc compiler')
 
@@ -50,6 +46,14 @@ class WithRule { @Rule public Object r = null; @Test public void ruled() { } }
 
 
 class JavaCSharp(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        try:
+            java_csharp.toolchain()   # not on import: every pytest worker would start its own JVM at once
+        except JavaCSharpError as error:
+            raise unittest.SkipTest(str(error)) from error
+
     def setUp(self):
         self._temporary = TemporaryDirectory()
         self.root = Path(self._temporary.name)
@@ -242,7 +246,7 @@ public class GreetingTest {
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_text(text, encoding='utf-8')
         out = self.root / 'out'
-        self.assertEqual(cli([str(self.root / 'src'), '--tests', str(self.root / 'test'), '--resources', str(self.root / 'src'), '--out', str(out)]), 0)
+        self.assertEqual(cli([str(self.root / 'src'), '--tests', str(self.root / 'test'), '--resources', str(self.root / 'src'), '--out', str(out), '--trusted']), 0)
         result = json.loads((out / 'tests.json').read_text(encoding='utf-8'))
         self.assertEqual((result['tests'], result['same'], result['passed_on_jvm']), (10, 10, 8), result['different'])
 
@@ -257,7 +261,7 @@ public class GreetingTest {
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_text(text, encoding='utf-8')
         out = self.root / 'out'
-        self.assertEqual(cli([str(self.root / 'src'), '--tests', str(self.root / 'test'), '--out', str(out)]), 0)
+        self.assertEqual(cli([str(self.root / 'src'), '--tests', str(self.root / 'test'), '--out', str(out), '--trusted']), 0)
         result = json.loads((out / 'tests.json').read_text(encoding='utf-8'))
         self.assertEqual((result['tests'], result['same'], result['passed_on_jvm']), (9, 9, 4), result['different'])
         self.assertEqual(result['not_run'], {'u.WithRule#ruled': '@Rule', 'u.WithRunner#run': '@RunWith'})

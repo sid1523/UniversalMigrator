@@ -10,6 +10,7 @@ import os
 import stat
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 from universal_migrator.io import is_linked, json_bytes, write_new_file
 
@@ -30,7 +31,7 @@ def tree_snapshot(root, limits=_SNAPSHOT_LIMITS):
     root=Path(root)
     if not root.is_dir() or is_linked(root.lstat()): raise ValueError('snapshot requires real directory')
     result={}; total=0; count=0
-    def fail(exc): raise exc
+    def fail(exc) -> NoReturn: raise exc
     for base,dirs,files in os.walk(root,followlinks=False,onerror=fail):
         dirs.sort(); files.sort()
         for name in dirs+files:

@@ -7,10 +7,6 @@ import unittest
 from compiler_pipeline import java_csharp
 from compiler_pipeline.java_csharp import JavaCSharpError
 
-try:
-    java_csharp.toolchain()
-except JavaCSharpError as error:
-    raise unittest.SkipTest(str(error)) from error
 if java_csharp.csc() is None:
     raise unittest.SkipTest('no Roslyn csc compiler')
 
@@ -18,6 +14,14 @@ PENDING = Path(__file__).resolve().parent.parent / 'validation' / 'java_csharp_p
 
 
 class JavaCSharpPendingBoundaries(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        try:
+            java_csharp.toolchain()   # not on import: every pytest worker would start its own JVM at once
+        except JavaCSharpError as error:
+            raise unittest.SkipTest(str(error)) from error
+
     def setUp(self):
         self._temporary = TemporaryDirectory()
         self.root = Path(self._temporary.name)

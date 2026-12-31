@@ -75,7 +75,7 @@ compiler_pipeline = ["*.java", "*.cs"]
 "compiler_pipeline.java_python" = ["*.java", "runtime/*.py"]
 "compiler_pipeline.ts_python" = ["*.cjs", "runtime/*.py"]
 "compiler_pipeline.csharp_java" = ["*.cs", "runtime/*.java"]
-"compiler_pipeline.rust_c" = ["runtime/*", "rust_ast_tool/Cargo.toml", "rust_ast_tool/src/*.rs"]
+"compiler_pipeline.rust_c" = ["runtime/*", "rust_ast_tool/Cargo.toml", "rust_ast_tool/Cargo.lock", "rust_ast_tool/src/*.rs"]
 "compiler_pipeline.c_rust" = ["runtime/*"]
 "compiler_pipeline.cpp_csharp" = ["runtime/*"]
 "compiler_pipeline.py_direct" = ["runtime/*"]
@@ -124,7 +124,7 @@ omit = [
 
 [tool.ruff]
 target-version = "py312"
-extend-exclude = ["benchmark-cache", "examples", ".venv", "validation/probes/cases"]
+extend-exclude = ["benchmark-cache", "examples", ".venv", "tests/fixtures", "validation/probes/cases"]
 
 [tool.ruff.lint]
 select = ["E9", "F", "B023", "B006", "E711", "E712"]

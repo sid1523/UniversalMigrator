@@ -8,6 +8,7 @@ migrated code and no exponential backtracking at runtime.
 from collections import deque
 from functools import lru_cache
 import re
+from typing import NoReturn
 from universal_migrator.errors import Unsupported
 
 ALPHABET = ''.join(chr(i) for i in range(1, 128))
@@ -17,7 +18,7 @@ _HEX_ESCAPE_WIDTHS = {'x': 2, 'u': 4, 'U': 8}
 _COUNTED_REP_RE = re.compile(r'\{([0-9]*)(?:,([0-9]*))?\}')
 
 
-def reject(detail):
+def reject(detail) -> NoReturn:
     raise Unsupported('portable regex: ' + detail)
 
 

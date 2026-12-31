@@ -943,6 +943,7 @@ def _lift_nested(tree: ast.Module, state: DesugarState) -> None:
                     args=ast.arguments(posonlyargs=[], args=args_list, kwonlyargs=[], kw_defaults=[], defaults=[]),
                     body=[ast.Return(value=lam.body)],
                     decorator_list=[],
+                    type_params=[],
                     returns=_name("int"),
                 )
             )
@@ -995,6 +996,7 @@ def _lift_nested(tree: ast.Module, state: DesugarState) -> None:
                             args=ast.arguments(posonlyargs=[], args=args_list, kwonlyargs=[], kw_defaults=[], defaults=[]),
                             body=[ast.Return(value=lam.body)],
                             decorator_list=[],
+                            type_params=[],
                             returns=_name("int"),
                         )
                     )
@@ -1049,6 +1051,7 @@ def _lower_tuple_returns(tree: ast.Module, state: DesugarState) -> None:
                     keywords=[],
                     body=fields,
                     decorator_list=[_name("dataclass")],
+                    type_params=[],
                 )
                 new_body.append(cls_def)
                 st.returns = _name(cls_name)
