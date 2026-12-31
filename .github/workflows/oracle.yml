@@ -41,23 +41,19 @@ jobs:
           PER_DIR: ${{ github.event.inputs.per_direction || '10000' }}
           EXEC_DIR: ${{ github.event.inputs.exec_per_direction || '200' }}
         run: |
-          history_args=""
-          for f in oracle-history/*/oracle-report.json; do
-            if [ -f "$f" ]; then history_args="$history_args $f"; fi
-          done
-          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/engine" -w /engine umig-ci sh -ec "
+          # Inputs go in as arguments, never into the text of a script.
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/engine" -w /engine umig-ci \
             python ci/oracle_nightly.py \
               --mode hybrid \
-              --per-direction $PER_DIR \
-              --exec-per-direction $EXEC_DIR \
-              --data-per-direction $EXEC_DIR \
+              --per-direction "$PER_DIR" \
+              --exec-per-direction "$EXEC_DIR" \
+              --data-per-direction "$EXEC_DIR" \
               --workers 4 \
               --output ci-results/oracle-report.json \
               --summary-md ci-results/oracle-summary.md \
-              --history $history_args \
+              --history oracle-history/*/oracle-report.json \
               --require-all \
               --fail-on-mismatch
-          "
           cat ci-results/oracle-summary.md >> "$GITHUB_STEP_SUMMARY"
       - name: Compile and run random programs through every direct route
         if: always()
