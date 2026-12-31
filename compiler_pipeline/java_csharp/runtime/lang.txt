@@ -161,6 +161,11 @@ public static class JavaSystem {
             r["java.library.path"] = home + ":" + (global::System.Environment.GetEnvironmentVariable("LD_LIBRARY_PATH") ?? "") + ":.";
             bool mac = global::System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(global::System.Runtime.InteropServices.OSPlatform.OSX);
             r["os.name"] = mac ? "Mac OS X" : "Linux";
+            // Java asks the list of accounts, not HOME, and says "?" for a user who is not in it
+            string account = r["user.name"];
+            if (string.IsNullOrEmpty(account)) { r["user.name"] = "?"; if (!mac) r["user.home"] = "?"; }
+            else if (!mac && global::System.IO.File.Exists("/etc/passwd"))
+                foreach (var entry in global::System.IO.File.ReadAllLines("/etc/passwd")) { var part = entry.Split(':'); if (part.Length > 5 && part[0] == account) { r["user.home"] = part[5]; break; } }
             r["os.version"] = global::System.IO.File.Exists("/proc/sys/kernel/osrelease") ? global::System.IO.File.ReadAllText("/proc/sys/kernel/osrelease").Trim() : global::System.Environment.OSVersion.Version.ToString();
             string locale = null; foreach (var n in new[] { "LC_ALL", "LC_CTYPE", "LANG" }) if (string.IsNullOrEmpty(locale)) locale = global::System.Environment.GetEnvironmentVariable(n);
             bool utf8 = string.IsNullOrEmpty(locale) ? mac : locale.Replace("-", "").ToUpperInvariant().EndsWith("UTF8");
