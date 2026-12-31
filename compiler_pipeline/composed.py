@@ -74,13 +74,16 @@ def _translate(path: tuple[str, ...], sources: list[Path], work: Path, *, librar
         folder = work / f"step{n}"
         last = n == len(path) - 1
         try:
-            reports.append(_step(route, files, folder, build=build and last, library=library))
+            generic = path[max(0, n - 2):n + 1] == ("cpp", "csharp", "java")
+            reports.append(_step(route, files, folder, build=build and last and not generic, library=library))
+            if generic:
+                java = _collect_hop_sources(folder, b)
+                for file in java:
+                    file.write_text(own_type_parameters(file.read_text(encoding="utf-8")), encoding="utf-8", newline="\n")
+                if build or not last:
+                    _check_java(java, work)   # the next step takes some programs that javac does not
             if not last:
                 files = _collect_hop_sources(folder, b)
-                if path[max(0, n - 2):n + 1] == ("cpp", "csharp", "java"):
-                    for file in files:
-                        file.write_text(own_type_parameters(file.read_text(encoding="utf-8")), encoding="utf-8", newline="\n")
-                    _check_java(files, work)   # the next step takes some programs that javac does not
                 if (a, b, path[n + 1]) == ("cpp", "csharp", "java"):
                     for file in files:
                         file.write_text(plain(file.read_text(encoding="utf-8-sig")), encoding="utf-8", newline="\n")
@@ -170,6 +173,14 @@ def _target_command(target: str, folder: Path, report: dict[str, object], work: 
         raise RouteError(f"the {target} output has no file to start")
     if report.get("schema") == dynamic.SCHEMA:
         return dynamic.build_output(target, folder, library=False)
+    if target == "java" and report["source_language"] == "csharp":  # the class with main has the name it has in C#
+        files = list(folder.rglob("*.java"))
+        _check_java(files, work)
+        starts = [p for p in files if re.search(r"\bpublic\s+static\s+void\s+main\s*\(", p.read_text(encoding="utf-8"))]
+        if len(starts) != 1:
+            raise RouteError(f"{len(starts)} Java classes have a main method")
+        package = re.search(r"(?m)^\s*package\s+([\w.]+)\s*;", starts[0].read_text(encoding="utf-8"))
+        return [dynamic._java(), "-Xss512m", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-cp", str(work / "checked"), f"{package[1]}.{starts[0].stem}" if package else starts[0].stem]
     route = get_route(str(report["source_language"]), target)
     assert route is not None
     return _build_hop2_runner(route, target, folder, work)[1]

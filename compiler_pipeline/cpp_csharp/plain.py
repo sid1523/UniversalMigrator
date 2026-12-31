@@ -13,6 +13,23 @@ _ARG = r"((?:[^(),]|\([^()]*\))*)"
 _PLACE = r"[A-Za-z_][\w.]*(?:\[[\w.\s+*%()-]*\])+"
 
 _WHOLE = (
+    ("Array.Empty<T>()", "new T[0]"),
+    # The standard streams as text. What is not UTF-8 stops the program: it would come out as other bytes.
+    ("        readonly System.IO.Stream sink, source;\n", "        readonly int sink; bool source;\n"),
+    ("public Stream(System.IO.Stream sink, System.IO.Stream source) {", "public Stream(int sink, bool source) {"),
+    ("if (sink == null) return this;", "if (sink == 0) return this;"),
+    ("if (sink != null &&", "if (sink != 0 &&"),
+    ("            var bytes = new byte[text.Length];\n            string s = text.ToString();\n            for (int i = 0; i < bytes.Length; i++) bytes[i] = (byte)s[i];\n"
+     "            text.Clear();\n            sink.Write(bytes, 0, bytes.Length);\n            sink.Flush();\n",
+     "            string s = Cpp.Wide(text.ToString());\n            text.Clear();\n            if (sink == 1) Console.Write(s); else Console.Error.Write(s);\n"),
+    ("new Stream(Console.OpenStandardOutput(), null)", "new Stream(1, false)"),
+    ("new Stream(Console.OpenStandardError(), null)", "new Stream(2, false)"),
+    ("new Stream(null, Console.OpenStandardInput())", "new Stream(0, true)"),
+    ("            if (source == null) return -1;\n", "            if (!source) return -1;\n"),
+    ("            var buffer = new byte[1 << 16];\n            int n = source.Read(buffer, 0, buffer.Length);\n            if (n <= 0) return -1;\n",
+     "            source = false;\n            string all = Cpp.Narrow(Console.In.ReadToEnd());\n            if (all.Length == 0) return -1;\n"),
+    ("for (int i = 0; i < n; i++) if (buffer[i] != '\\r' || Environment.NewLine == \"\\n\") text.Append((char)buffer[i]);",
+     "for (int i = 0; i < all.Length; i++) if (all[i] != '\\r' || Environment.NewLine == \"\\n\") text.Append(all[i]);"),
     ("ref T Slot(ulong i) {", "int Slot(ulong i) {"),
     ('" is outside a container of " + n); return ref a[head + (int)i]; }', '" is outside a container of " + n); return head + (int)i; }'),
     ("public ref T At(ulong i, string kind)", "public T At(ulong i, string kind)"),
@@ -58,6 +75,8 @@ _WHOLE = (
      "        public static T[] Items<T>(T[] v) => v;\n"
      "        public static bool IsDigit(int c) =>"),
     ("        public static bool IsDigit(int c) =>",
+     "        public static string Wide(string s) { bool plain = true; foreach (char c in s) if (c > 127) plain = false; if (plain) return s; var b = new byte[s.Length]; for (int i = 0; i < b.Length; i++) b[i] = (byte)s[i]; string t = System.Text.Encoding.UTF8.GetString(b); if (Narrow(t) != s) throw new Trap(\"output that is not UTF-8\"); return t; }\n"
+     "        public static string Narrow(string t) { bool plain = true; foreach (char c in t) if (c > 127) plain = false; if (plain) return t; var b = System.Text.Encoding.UTF8.GetBytes(t); var r = new StringBuilder(); for (int i = 0; i < b.Length; i++) r.Append((char)b[i]); return r.ToString(); }\n"
      "        public static int Small(ulong n) { if (n > 2147483647UL) throw new OverflowException(); return (int)n; }\n"
      "        public static ulong Longer(ulong size, ulong radix, ulong digit) { if (size > (18446744073709551615UL - digit) / radix) throw new OverflowException(); return size * radix + digit; }\n"
      "        public static bool IsDigit(int c) =>"),
@@ -98,6 +117,14 @@ def plain(text: str) -> str:
     text = text.replace("foreach_", "for (var at = Begin; at != End; at = at.Next()) yield return at.V;", 1)
     text = re.sub(r"foreach \((?:ref )?([\w<>\[\], .]+? \w+) in ((?:[^()]|\((?:[^()]|\([^()]*\))*\))+)\)", r"foreach (\1 in Cpp.Items(\2))", text)
     text = _second_of_get(text)
+    # Java's own library has a Map and a Set too
+    text = re.sub(r"(?<![\w.\"])(Map|Set)(?=<|\()(?!\([^)]*\) =>)", r"Cpp\1", text)
+    # a big stack for the program: Java's main thread stops with an error of its own when it is too deep
+    text = text.replace("var thread = new System.Threading.Thread(() =>", "Action body = () =>").replace("}, 256 << 20);\n            thread.Start();\n            thread.Join();", "};\n            body();")
+    # what a copy is checked against matters only for a class that others extend
+    text = re.sub(r"Cpp\.Same\(this, typeof\((\w+)\)\)", lambda m: m[0] if re.search(rf"\b(?:class|struct) \w+[^{{\n]*[:,] *{m[1]}\b", text) else "this", text)
+    if "Cpp.Same(this" not in text:
+        text = re.sub(r"(?m)^ *public static T Same<T>\(T x, Type type\) =>[^\n]*\n", "", text)
     text = re.sub(rf"(?m)(^\s*|\{{ )({_PLACE}) (<<|>>|[-+*/%&|^])= ([^;=]*);", r"\1\2 = \2 \3 (\4);", text)
     return re.sub(rf"(?m)(^\s*|\{{ )({_PLACE})(\+|-)\3;", r"\1\2 = \2 \3 1;", text)
 

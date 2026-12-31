@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Reflection;
 using System.Text;
@@ -360,7 +361,7 @@ static partial class CSharpJavaTranslator
                 return 2;
             }
             var written = comp;
-            comp = MergePartials(comp);
+            comp = Unshadow(Hold(MergePartials(comp)));
             if (_errors.Count == 0) comp = Lower(comp);
             _refused = _errors.Count;
             trees = comp.SyntaxTrees.ToArray();
@@ -1043,11 +1044,11 @@ static partial class CSharpJavaTranslator
                 var xs = (IPropertySymbol)_model.GetDeclaredSymbol(xd);
                 var parms = string.Join(", ", EmitParams(xd.ParameterList.Parameters));
                 var xty = JavaType(xs.Type);
-                if (xd.ExpressionBody != null) sb.Append(ind).Append("    public ").Append(xty).Append(" get_Item(").Append(parms).Append(") { ").Append(EmitReturn(xd.ExpressionBody.Expression, false)).Append(" }\n");
+                if (xd.ExpressionBody != null) sb.Append(ind).Append("    public ").Append(xty).Append(" get" + Item(xs) + "(").Append(parms).Append(") { ").Append(EmitReturn(xd.ExpressionBody.Expression, false)).Append(" }\n");
                 else foreach (var accessor in xd.AccessorList.Accessors)
                 {
                     var reads = accessor.IsKind(SyntaxKind.GetAccessorDeclaration);
-                    sb.Append(ind).Append("    public ").Append(reads ? xty + " get_Item(" + parms : "void set_Item(" + parms + ", " + xty + " value").Append(")");
+                    sb.Append(ind).Append("    public ").Append(reads ? xty + " get" + Item(xs) + "(" + parms : "void set" + Item(xs) + "(" + parms + ", " + xty + " value").Append(")");
                     if (accessor.Body != null) sb.Append(" {\n").Append(EmitBlockBody(accessor.Body.Statements, ind + "        ")).Append(ind).Append("    }\n");
                     else if (accessor.ExpressionBody != null) sb.Append(" { ").Append(EmitReturn(accessor.ExpressionBody.Expression, !reads)).Append(" }\n");
                     else _errors.Add(accessor.GetLocation() + ": unsupported indexer without a body");
@@ -1858,11 +1859,11 @@ static partial class CSharpJavaTranslator
                 var how = asg.OperatorToken.Text.Substring(0, asg.OperatorToken.Text.Length - 1);
                 if (!IsRepeatable(slot.Expression) || !keys.All(a => IsRepeatable(a.Expression)) || !(Kind(item.Type) == SpecialType.System_Int32 || Kind(item.Type) == SpecialType.System_Int64 || Kind(item.Type) == SpecialType.System_Double) || IsChecked(asg))
                     _errors.Add(asg.GetLocation() + ": unsupported update " + asg);
-                var old = on + ".get_Item(" + at + ")";
+                var old = on + ".get" + Item(item) + "(" + at + ")";
                 stored = Kind(item.Type) == SpecialType.System_Double ? "(" + old + " " + how + " " + rhs + ")" : Arithmetic(Kind(item.Type), how, old, rhs);
             }
             if (!(asg.Parent is ExpressionStatementSyntax)) _errors.Add(asg.GetLocation() + ": unsupported value of an assignment to an indexer " + asg);
-            return on + ".set_Item(" + at + ", " + stored + ")";
+            return on + ".set" + Item(item) + "(" + at + ", " + stored + ")";
         }
         if (!asg.IsKind(SyntaxKind.SimpleAssignmentExpression) && UserOperator(asg) is IMethodSymbol user)
         {
@@ -2063,6 +2064,7 @@ static partial class CSharpJavaTranslator
                     if (nm == "Epsilon") return box + ".MIN_VALUE";
                 }
             }
+            if (ownerName == "System.Environment" && nm == "NewLine") return "System.lineSeparator()";
             var trapKey = ownerName + "#" + nm;
             _traps[trapKey] = "unmapped .NET BCL member";
             return "CsRuntime." + TrapType((sym as IPropertySymbol)?.Type ?? (sym as IFieldSymbol)?.Type) + "trap(" + Json(trapKey) + ")";
@@ -2077,7 +2079,7 @@ static partial class CSharpJavaTranslator
         var first = ea.ArgumentList.Arguments[0].Expression;
         if (first is RangeExpressionSyntax || first is PrefixUnaryExpressionSyntax hat && hat.IsKind(SyntaxKind.IndexExpression)) return EmitSlice(ea, obj, first);
         if (_model.GetSymbolInfo(ea).Symbol is IPropertySymbol own && own.IsIndexer && _userTypes.Contains(own.ContainingType))
-            return obj + ".get_Item(" + string.Join(", ", ea.ArgumentList.Arguments.Select((a, i) => EmitExprForType(a.Expression, own.Parameters[i].Type))) + ")";
+            return obj + ".get" + Item(own) + "(" + string.Join(", ", ea.ArgumentList.Arguments.Select((a, i) => EmitExprForType(a.Expression, own.Parameters[i].Type))) + ")";
         if (ea.ArgumentList.Arguments.Count > 1) return obj + string.Concat(ea.ArgumentList.Arguments.Select(a => "[" + EmitExpr(a.Expression) + "]"));
         var idx = EmitExpr(first);
         if (ty?.SpecialType == SpecialType.System_String) return obj + ".charAt(" + idx + ")";
@@ -2188,6 +2190,11 @@ static partial class CSharpJavaTranslator
             var lower = char.ToLowerInvariant(mn[0]) + mn.Substring(1);
             if (new[] { "abs", "round", "floor", "ceiling", "truncate", "sqrt", "pow", "min", "max", "clamp", "sign",
                 "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "log", "log10", "exp", "bigMul" }.Contains(lower))
+                if (args.Count > 0 && Kind(sym.Parameters[0].Type) == SpecialType.System_UInt64)
+                {
+                    if (lower == "min" || lower == "max") return "CsRuntime.CsMath." + lower + "Unsigned(" + string.Join(", ", args) + ")";
+                    return Refuse(inv, "call with ulong " + inv);
+                }
                 return "CsRuntime.CsMath." + lower + "(" + string.Join(", ", args) + ")";
         }
         if (owner == "string" && sym.Parameters.Length > 0 && sym.Parameters[sym.Parameters.Length - 1].Type.ToDisplayString() == "System.StringComparison" && args.Count == sym.Parameters.Length)
@@ -2452,10 +2459,35 @@ static partial class CSharpJavaTranslator
             if (mn == "IndexOf") return "Arrays.asList(" + args[0] + ").indexOf(" + args[1] + ")";
         }
 
+        switch (owner + "#" + mn + "(" + args.Count + ")")
+        {
+            // an array of structs that Java holds as objects would share them after a copy
+            case "System.Array#Copy(3)" when CopiesPlainly(inv, 1): return "CsRuntime.arrayCopy(" + args[0] + ", 0, " + args[1] + ", 0, " + args[2] + ")";
+            case "System.Array#Copy(5)" when CopiesPlainly(inv, 2): return "CsRuntime.arrayCopy(" + string.Join(", ", args) + ")";
+            case "System.Array#Clear(1)" when CopiesPlainly(inv, 0): return "CsRuntime.arrayClear(" + args[0] + ", 0, " + args[0] + ".length)";
+            case "System.Array#Clear(3)" when CopiesPlainly(inv, 0): return "CsRuntime.arrayClear(" + string.Join(", ", args) + ")";
+            case "string#CompareOrdinal(5)": return "CsRuntime.strCompareAt(" + string.Join(", ", args) + ")";
+            case "string#IndexOfAny(1)": return "CsRuntime.strIndexOfAny(" + recvExpr + ", " + args[0] + ")";
+            case "char#ToLowerInvariant(1)": return "Character.toLowerCase(" + args[0] + ")";
+            case "char#ToUpperInvariant(1)": return "Character.toUpperCase(" + args[0] + ")";
+            case "ulong#Parse(1)" when Kind(sym.Parameters[0].Type) == SpecialType.System_String: return "CsRuntime.parseUnsigned(" + args[0] + ", 64)";
+            case "uint#Parse(1)" when Kind(sym.Parameters[0].Type) == SpecialType.System_String: return "CsRuntime.parseUnsigned(" + args[0] + ", 32)";
+            case "System.Text.StringBuilder#ToString(2)": return "CsRuntime.strSubstring(" + recvExpr + ".toString(), " + args[0] + ", " + args[1] + ")";
+            case "System.BitConverter#DoubleToInt64Bits(1)": return "Double.doubleToRawLongBits(" + args[0] + ")";
+            case "System.BitConverter#Int64BitsToDouble(1)": return "Double.longBitsToDouble(" + args[0] + ")";
+            case "System.Environment#Exit(1)": return "CsRuntime.exit(" + args[0] + ")";
+        }
+        if (owner == "System.IO.TextWriter" && (mn == "Write" || mn == "WriteLine") && args.Count == 1 && inv.Expression is MemberAccessExpressionSyntax to && to.Expression.ToString() is "Console.Error" or "System.Console.Error")
+            return "System.err.print" + (mn == "Write" ? "" : "ln") + "(CsRuntime.str(" + args[0] + "))";
+        if (owner == "System.IO.TextReader" && mn == "ReadToEnd" && inv.Expression is MemberAccessExpressionSyntax from && from.Expression.ToString() is "Console.In" or "System.Console.In") return "CsRuntime.readAll()";
+        if (mn == "RemoveRange" && args.Count == 2 && sym.ContainingType.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.List<T>") return "CsRuntime.listRemoveRange(" + recvExpr + ", " + args[0] + ", " + args[1] + ")";
         var trapKey = owner + "#" + mn + "(" + args.Count + ")";
         _traps[trapKey] = "unmapped .NET BCL method";
         return "CsRuntime." + TrapType(sym.ReturnType) + "trap(" + Json(trapKey) + ")";
     }
+
+    static bool CopiesPlainly(InvocationExpressionSyntax inv, int at) => _model.GetTypeInfo(inv.ArgumentList.Arguments[at].Expression).Type is IArrayTypeSymbol array && array.Rank == 1 && !IsCopied(array.ElementType)
+        && (at == 0 || SymbolEqualityComparer.Default.Equals(array, _model.GetTypeInfo(inv.ArgumentList.Arguments[0].Expression).Type));
 
     static bool IsNumericSpecial(SpecialType st)
     {
@@ -2736,6 +2768,61 @@ static partial class CSharpJavaTranslator
         return type == "char" || type == "short" || type == "byte" ? "(" + type + ")0" : DefaultVal(t);
     }
 
+    /// <summary><c>f(x).Field += y;</c> with the object in a local, so that Java reads and writes the field of one object.</summary>
+    static CSharpCompilation Hold(CSharpCompilation comp)
+    {
+        foreach (var tree in comp.SyntaxTrees)
+        {
+            var model = comp.GetSemanticModel(tree);
+            var found = tree.GetRoot().DescendantNodes().OfType<ExpressionStatementSyntax>().Where(s => Updated(s.Expression) is MemberAccessExpressionSyntax place
+                && place.Expression.DescendantNodesAndSelf().Any(n => n is InvocationExpressionSyntax) && model.GetTypeInfo(place.Expression).Type is ITypeSymbol t && t.IsReferenceType && t.TypeKind != TypeKind.Dynamic
+                && model.GetSymbolInfo(place).Symbol is ISymbol f && (f is IFieldSymbol || f is IPropertySymbol)).ToList();
+            if (found.Count == 0) continue;
+            var root = tree.GetRoot().ReplaceNodes(found, (was, now) =>
+            {
+                var name = "held_at" + was.SpanStart;
+                var place = (MemberAccessExpressionSyntax)Updated(now.Expression);
+                var local = SyntaxFactory.ParseStatement("var " + name + " = " + place.Expression.WithoutTrivia().ToFullString() + ";\n");
+                return SyntaxFactory.Block(local, now.ReplaceNode(place.Expression, SyntaxFactory.IdentifierName(name))).WithTriviaFrom(was);
+            });
+            comp = comp.ReplaceSyntaxTree(tree, tree.WithRootAndOptions(root, tree.Options));
+        }
+        return comp;
+    }
+    static ExpressionSyntax Updated(ExpressionSyntax e) => e is AssignmentExpressionSyntax a && !a.IsKind(SyntaxKind.SimpleAssignmentExpression) ? a.Left
+        : e is PostfixUnaryExpressionSyntax p && !p.IsKind(SyntaxKind.SuppressNullableWarningExpression) ? p.Operand
+        : e is PrefixUnaryExpressionSyntax q && (q.IsKind(SyntaxKind.PreIncrementExpression) || q.IsKind(SyntaxKind.PreDecrementExpression)) ? q.Operand : null;
+
+    /// <summary>The trees with other names for the lambda parameters that hide a parameter or a local around them, which Java does not
+    /// allow.</summary>
+    static CSharpCompilation Unshadow(CSharpCompilation comp)
+    {
+        var any = false;
+        var result = new List<SyntaxTree>();
+        foreach (var tree in comp.SyntaxTrees)
+        {
+            var root = tree.GetRoot();
+            var model = comp.GetSemanticModel(tree);
+            var names = new Dictionary<ISymbol, string>(SymbolEqualityComparer.Default);
+            foreach (var inner in root.DescendantNodes().OfType<ParameterSyntax>())
+            {
+                var owner = inner.Ancestors().FirstOrDefault(n => n is AnonymousFunctionExpressionSyntax || n is BaseMethodDeclarationSyntax || n is LocalFunctionStatementSyntax || n is BaseTypeDeclarationSyntax);
+                if (!(owner is AnonymousFunctionExpressionSyntax) || inner.Identifier.Text == "_" || !(model.GetDeclaredSymbol(inner) is IParameterSymbol own)) continue;
+                if (model.LookupSymbols(owner.SpanStart, name: inner.Identifier.Text).Any(o => o is ILocalSymbol || o is IParameterSymbol))
+                    names[own] = inner.Identifier.Text + "_at" + inner.SpanStart;
+            }
+            if (names.Count == 0) { result.Add(tree); continue; }
+            any = true;
+            var tokens = new Dictionary<SyntaxToken, string>();
+            foreach (var node in root.DescendantNodes())
+            {
+                if (node is ParameterSyntax d && model.GetDeclaredSymbol(d) is ISymbol made && names.TryGetValue(made, out var fresh)) tokens[d.Identifier] = fresh;
+                else if (node is IdentifierNameSyntax use && model.GetSymbolInfo(use).Symbol is IParameterSymbol used && names.TryGetValue(used, out var other)) tokens[use.Identifier] = other;
+            }
+            result.Add(tree.WithRootAndOptions(root.ReplaceTokens(tokens.Keys, (t, _) => SyntaxFactory.Identifier(t.LeadingTrivia, tokens[t], t.TrailingTrivia)), tree.Options));
+        }
+        return any ? comp.RemoveAllSyntaxTrees().AddSyntaxTrees(result) : comp;
+    }
     /// <summary>The Java name of a method. Java overrides whatever has the same name and parameters; C# only what says so.</summary>
     static string MethodName(IMethodSymbol m)
     {
@@ -2752,8 +2839,26 @@ static partial class CSharpJavaTranslator
             for (var b = root.ContainingType.BaseType; b != null; b = b.BaseType)
                 if (b.OriginalDefinition.GetMembers(root.Name).OfType<IMethodSymbol>().Any(o => o.Parameters.Length == root.Parameters.Length && o.Parameters.Zip(root.Parameters, (x, y) => JavaType(x.Type) == JavaType(y.Type)).All(x => x)))
                     return SafeId(root.Name) + "_" + SafeId(root.ContainingType.Name);
-        return SafeId(root.Name);
+        return SafeId(root.Name) + Twin(root, root.Parameters);
     }
+    /// <summary>What tells a method or an indexer from an earlier one that has the same parameters once they are Java types: long and ulong
+    /// are both long, and type arguments are erased.</summary>
+    static string Twin(ISymbol member, ImmutableArray<IParameterSymbol> parameters)
+    {
+        if (member.ContainingType == null || member.ContainingType.TypeKind == TypeKind.Interface || !member.DeclaringSyntaxReferences.Any()) return "";
+        string Erased(IParameterSymbol p) { var t = p.RefKind != RefKind.None && p.RefKind != RefKind.In ? "CsRef" : JavaType(p.Type); var at = t.IndexOf('<'); return at < 0 ? t : t.Substring(0, at) + t.Substring(t.LastIndexOf('>') + 1); }
+        var mine = parameters.Select(Erased).ToList();
+        foreach (var other in member.ContainingType.GetMembers(member.Name))
+        {
+            if (SymbolEqualityComparer.Default.Equals(other, member)) return "";
+            var theirs = other is IMethodSymbol m ? m.Parameters : other is IPropertySymbol p ? p.Parameters : ImmutableArray<IParameterSymbol>.Empty;
+            if (theirs.Length != parameters.Length || !theirs.Select(Erased).SequenceEqual(mine)) continue;
+            if (member.ContainingType.AllInterfaces.SelectMany(i => i.GetMembers(member.Name)).Any(i => SymbolEqualityComparer.Default.Equals(member.ContainingType.FindImplementationForInterfaceMember(i), member))) return "";
+            return "_" + string.Concat(string.Join("_", parameters.Select(p => p.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat))).Select(c => char.IsLetterOrDigit(c) ? c : '_'));
+        }
+        return "";
+    }
+    static string Item(IPropertySymbol indexer) { while (indexer.OverriddenProperty != null) indexer = indexer.OverriddenProperty; indexer = indexer.OriginalDefinition; return "_Item" + Twin(indexer, indexer.Parameters); }
     static string OperatorName(IMethodSymbol m) => m.MethodKind == MethodKind.Conversion ? "to_" + string.Concat(JavaType(m.ReturnType, true).Select(c => char.IsLetterOrDigit(c) ? c : '_')) + "_from_" + SafeId(m.Parameters[0].Type.Name) : m.Name;
     static IMethodSymbol UserOperator(ExpressionSyntax e)
         => _model.GetSymbolInfo(e).Symbol is IMethodSymbol m && m.MethodKind == MethodKind.UserDefinedOperator && _userTypes.Contains(m.ContainingType) ? m : null;
