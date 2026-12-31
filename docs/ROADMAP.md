@@ -43,6 +43,8 @@ This is the only roadmap of the repository. Finished milestones are in [HISTORY.
   `sin` and `cos`, and three in the case of rare letters in C, C++ and C#; both causes are fixed, but the batch has not been run again. Whole repositories have not been compared.
 - **C, C++, C# and Rust sources of the corpus** have not been run with the current code. The dynamic engine has no front end for them; C# would be the next one, over Roslyn.
 - **Last digits in `java-csharp`:** `sin`, `cos`, `tan`, `exp`, `log`, `log10` and `pow` of `Math` can differ from Java, which has its own machine code for them.
+- **Regular expressions of the dynamic engine:** groups inside a look-behind are filled from left to right, not from right to left. The matcher is compiled from JavaScript, so long texts take several times as long as in Node.js.
+- **Source text of functions in the dynamic engine:** `String(f)` gives the source only for functions in an array literal; others print `[native code]`.
 - **BigInt in `ts-python`:** `console.log(2n)` prints `2`, not `2n`.
 - **CI on GitHub:** runs on Linux, Windows and macOS since 31 December; not all of it passes yet.
 - **Type errors:** `ci/pyright_baseline.json` records the ones that are left. Most come from nodes whose base class does not declare its fields (`UIRExpr`), and from mixins. New ones fail CI.

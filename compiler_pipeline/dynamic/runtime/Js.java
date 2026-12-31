@@ -368,6 +368,10 @@ final class Js {
                 else if (o instanceof String) { String s = (String) o; if (i < s.length()) return one(s.charAt(i)); }
             }
         }
+        if ("length".equals(k)) {
+            if (o instanceof Arr) return (double) ((Arr) o).n;
+            if (o instanceof String) return (double) ((String) o).length();
+        }
         if (o == UNDEF || o == NULL) throw error("TypeError", "Cannot read properties of " + o + " (reading '" + describe(propkey(k)) + "')");
         k = propkey(k);
         if (o instanceof Obj) return n_getWith(o, k, o);

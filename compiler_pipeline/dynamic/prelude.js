@@ -171,7 +171,7 @@ methods(FnProto, {
     __n.define(bound, "length", n < 0 ? 0 : n, 4);
     return bound;
   },
-  toString: function toString() { return "function " + this.name + "() { [native code] }"; }
+  toString: function toString() { return this.__text !== undefined ? this.__text : "function " + this.name + "() { [native code] }"; }
 });
 function listOf(a) {
   if (!isObj(a)) fail(TypeError, "CreateListFromArrayLike called on non-object");

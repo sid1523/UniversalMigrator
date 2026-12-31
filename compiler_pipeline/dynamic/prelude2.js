@@ -8,7 +8,13 @@ function Pattern(source, flags) {
   this.alt();
   if (this.i < source.length) this.bad(source.charAt(this.i) === ")" ? "Unmatched ')'" : "Unexpected character");
   this.code.push([0]); this.fail = this.code.length; this.code.push([99]);
-  this.size = this.regBase + this.regs;
+  this.size = this.regBase + this.regs; this.turn = 0; this.last = undefined; this.starts = undefined; this.spare = []; this.blank = []; this.first = onlyFirst(this);
+  for (var b = 0; b < this.size; b++) this.blank.push(undefined);
+  for (var k = 0; k < this.code.length; k++) if (this.code[k][0] === 15) {
+    var o = this.code[k], j = k + 1; while (this.code[j][0] === 6) j++;
+    var free = apart(this, o[1], this.code[j]);
+    if (o.length === 5) o.push(free, 0, 0, 0); else if (!free) o[5] = false; // a repeated group holds the same item several times
+  }
 }
 function countGroups(s, names) { var n = 0, cls = false; for (var i = 0; i < s.length; i++) { var c = s.charAt(i); if (c === "\\") i++; else if (cls) { if (c === "]") cls = false; } else if (c === "[") cls = true; else if (c === "(") { if (s.charAt(i + 1) !== "?") n++; else if (s.charAt(i + 2) === "<" && s.charAt(i + 3) !== "=" && s.charAt(i + 3) !== "!") { n++; names.push([s.slice(i + 3, s.indexOf(">", i)), n]); } } } return n; }
 // Instructions: 0 match, 1 char, 2 any, 3 set, 4 split(first, second), 5 jump, 6 save, 7 line start, 8 line end, 9 word edge(negated),
@@ -79,7 +85,8 @@ Pattern.prototype = {
     function put() { var to = self.code.length; if (caps) self.code.push([14, 2 * capFrom, 2 * self.caps]); var base = self.code.length; for (var q = 0; q < body.length; q++) self.code.push(moved(body[q], base - at)); }
     var n; for (n = 0; n < lo; n++) put();
     if (hi === Infinity) { var top = this.code.length, reg = this.regBase + this.regs++; var sp = [4, 0, 0]; this.code.push(sp); this.code.push([12, reg]); put(); this.code.push([13, reg]); this.code.push([5, top]); var out = this.code.length; if (lazyQ) { sp[1] = out; sp[2] = top + 1; } else { sp[1] = top + 1; sp[2] = out; } }
-    else { var sps = []; for (; n < hi; n++) { var s2 = [4, 0, 0]; this.code.push(s2); sps.push([s2, this.code.length]); put(); } var o2 = this.code.length; for (n = 0; n < sps.length; n++) { sps[n][0][lazyQ ? 1 : 2] = o2; sps[n][0][lazyQ ? 2 : 1] = sps[n][1]; } }
+    else { var empty = hi > n && nullable(body, at), mark = empty ? this.regBase + this.regs++ : 0, sps = []; // an optional round that takes nothing does not count
+      for (; n < hi; n++) { var s2 = [4, 0, 0]; this.code.push(s2); sps.push([s2, this.code.length]); if (empty) this.code.push([12, mark]); put(); if (empty) this.code.push([13, mark]); } var o2 = this.code.length; for (n = 0; n < sps.length; n++) { sps[n][0][lazyQ ? 1 : 2] = o2; sps[n][0][lazyQ ? 2 : 1] = sps[n][1]; } }
   },
   escape: function () { // false when the item cannot be repeated
     var c = this.s.charAt(this.i++);
@@ -127,6 +134,19 @@ Pattern.prototype = {
   },
   clsAtom: function (set) { if (this.more("\\")) { this.i++; var sh = this.shorthand(this.s.charAt(this.i)); if (sh) { this.i++; if (this.s.charAt(this.i - 1) !== "p" || true) set.sub.push(sh); return -1; } return this.escaped(true); } return this.ch(); }
 };
+// Whether the instructions, which start at `at`, can be passed without taking a character.
+function nullable(body, at) {
+  var seen = [], todo = [0];
+  while (todo.length) {
+    var pc = todo.pop(); if (pc >= body.length) return true;
+    if (seen[pc]) continue;
+    seen[pc] = true;
+    var op = body[pc], k = op[0];
+    if ((k >= 1 && k <= 3) || k === 99) continue;
+    if (k === 4) todo.push(op[1] - at, op[2] - at); else if (k === 5) todo.push(op[1] - at); else if (k === 10) todo.push(op[3] - at); else if (k !== 15 || op[2] === 0) todo.push(pc + 1);
+  }
+  return false;
+}
 function moved(op, by) { var c = op[0]; if (c === 4) return [4, op[1] + by, op[2] + by]; if (c === 5) return [5, op[1] + by]; if (c === 10) return [10, op[1], op[2], op[3] + by, op[4]]; return op; }
 function shift(code, from, to, at, by) { for (var i = from; i < to; i++) { var o = code[i]; if (o[0] === 4) { o[1] += by; o[2] += by; } else if (o[0] === 5) o[1] += by; else if (o[0] === 10) o[3] += by; } }
 // How many units a look-behind can cover: tried from the shortest.
@@ -134,6 +154,14 @@ function widths(p, a, b) { return [a, b]; }
 function foldChar(c) { if (c < 128) return c >= 65 && c <= 90 ? c + 32 : c; if (c > 65535) return c; var u = __n.upper(__n.fromCodes([c])); if (u.length !== 1) return c; var k = __n.code(u, 0); if (k < 128) return c; var l = __n.lower(u); return l.length === 1 ? __n.code(l, 0) : k; }
 function inRanges(r, c) { for (var i = 0; i < r.length; i += 2) if (c >= r[i] && c <= r[i + 1]) return true; return false; }
 function inSet(set, c, icase) {
+  if (c < 128 && !icase) { // the answer for each letter of ASCII is kept
+    if (set.known === undefined) set.known = [];
+    var was = set.known[c]; if (was === undefined) { was = inWide(set, c, false); set.known[c] = was; }
+    return was;
+  }
+  return inWide(set, c, icase);
+}
+function inWide(set, c, icase) {
   var hit = inRanges(set.r, c);
   if (!hit && icase) { var f = foldChar(c); hit = inRanges(set.r, f); if (!hit) { var u = __n.upper(__n.fromCodes([f])); hit = u.length === 1 && inRanges(set.r, __n.code(u, 0)); } }
   for (var i = 0; !hit && i < set.sub.length; i++) hit = inSet(set.sub[i], c, false);
@@ -141,6 +169,60 @@ function inSet(set, c, icase) {
 }
 function isWord(s, i) { if (i < 0 || i >= s.length) return false; var c = __n.code(s, i); return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || c === 95 || (c >= 97 && c <= 122); }
 function isLine(c) { return c === 10 || c === 13 || c === 0x2028 || c === 0x2029; }
+// Whether no character fits both items. Then a greedy repeat of the first before the second never has to give anything back.
+function apart(p, a, b) {
+  if (p.uni || p.icase || b === undefined) return false;
+  if (b[0] !== 1 && b[0] !== 3) return false;
+  var x = rangesOf(a), y = rangesOf(b);
+  if (x === null || y === null) return false;
+  for (var i = 0; i < x.length; i += 2) for (var j = 0; j < y.length; j += 2) if (x[i] <= y[j + 1] && y[j] <= x[i + 1]) return false;
+  return true;
+}
+function rangesOf(op) { // the ranges of an item, or null
+  if (op[0] === 1) return [op[1], op[1]];
+  if (op[0] !== 3 || op[1].neg) return null;
+  var r = op[1].r;
+  for (var i = 0; i < op[1].sub.length; i++) { if (op[1].sub[i].neg || op[1].sub[i].sub.length) return null; r = r.concat(op[1].sub[i].r); }
+  return r;
+}
+function onlyFirst(p) { // whether a match can start only at the start of the text
+  var seen = [], todo = [0];
+  if (p.multi) return false;
+  while (todo.length) {
+    var pc = todo.pop(), op = p.code[pc], k = op[0];
+    if (seen[pc] || k === 7) continue;
+    seen[pc] = true;
+    if (k === 4) todo.push(op[1], op[2]); else if (k === 5) todo.push(op[1]); else if (k === 6 || k === 12 || k === 14) todo.push(pc + 1); else return false;
+  }
+  return true;
+}
+// Which of the first 128 characters a match can start with; null when it can be empty or starts in another way.
+function startsOf(p) {
+  var items = [], seen = [], todo = [0], i;
+  while (todo.length) {
+    var pc = todo.pop(), op = p.code[pc], k = op[0];
+    if (seen[pc]) continue;
+    seen[pc] = true;
+    if (k >= 1 && k <= 3) items.push(op);
+    else if (k === 4) todo.push(op[1], op[2]);
+    else if (k === 5) todo.push(op[1]);
+    else if (k === 6 || k === 12 || k === 14 || k === 7 || k === 9) todo.push(pc + 1);
+    else if (k === 15) { items.push(op[1]); if (op[2] === 0) todo.push(pc + 1); }
+    else if (k !== 99) return null;
+  }
+  var table = [];
+  for (var c = 0; c < 128; c++) { var s = __n.fromCodes([c]), hit = false; for (i = 0; !hit && i < items.length; i++) hit = one(p, items[i], s, 0) > 0; table[c] = hit; }
+  return table;
+}
+// Where a run of the item from i ends, at most `most` further. The run is kept, so starting inside it costs nothing.
+function reach(p, op, s, i, most) {
+  if (op[6] !== p.turn || i < op[7] || i > op[8]) { op[6] = p.turn; op[7] = i; op[8] = i; }
+  var to = op[8], end = i + most; if (end > s.length) end = s.length;
+  if (to >= end) return end;
+  while (to < end && one(p, op[1], s, to)) to++;
+  op[8] = to;
+  return to;
+}
 // The number of units that a one-character item takes at i, or 0.
 function one(p, op, s, i) {
   if (i >= s.length) return 0;
@@ -150,7 +232,8 @@ function one(p, op, s, i) {
   return inSet(op[1], c, p.icase) ? w : 0;
 }
 function run(p, pc, s, i, caps, goal) {
-  var code = p.code, stack = [], op, w, n, j;
+  // `own`: nothing on the stack refers to this list of captures, so it can be changed in place
+  var code = p.code, stack = pc === 0 ? p.spare : [], top = 0, own = pc === 0, quick = !p.uni && !p.icase, op, w, n, j;
   for (;;) {
     op = code[pc];
     var ok = true;
@@ -158,10 +241,13 @@ function run(p, pc, s, i, caps, goal) {
       case 0: caps[1] = i; return caps;
       case 99: ok = false; break;
       case 16: if (goal < 0 || i === goal) return caps; ok = false; break;
-      case 1: case 2: case 3: w = one(p, op, s, i); if (w) { i += w; pc++; } else ok = false; break;
-      case 4: stack.push(op[2], i, caps, 0); pc = op[1]; break;
+      case 1: if (quick) { if (i < s.length && __n.code(s, i) === op[1]) { i++; pc++; } else ok = false; break; }
+      case 2: case 3: w = one(p, op, s, i); if (w) { i += w; pc++; } else ok = false; break;
+      case 4:
+        if (quick) { n = code[op[1]]; if (n[0] === 1 && (i >= s.length || __n.code(s, i) !== n[1])) { pc = op[2]; break; } }
+        stack[top] = op[2]; stack[top + 1] = i; stack[top + 2] = caps; stack[top + 3] = 0; top += 4; own = false; pc = op[1]; break;
       case 5: pc = op[1]; break;
-      case 6: caps = __n.slice(caps, 0, caps.length); caps[op[1]] = i; pc++; break;
+      case 6: if (!own) { caps = __n.slice(caps, 0, caps.length); own = true; } caps[op[1]] = i; pc++; break;
       case 7: if (i === 0 || (p.multi && isLine(__n.code(s, i - 1)))) pc++; else ok = false; break;
       case 8: if (i === s.length || (p.multi && isLine(__n.code(s, i)))) pc++; else ok = false; break;
       case 9: if ((isWord(s, i - 1) !== isWord(s, i)) !== op[1]) pc++; else ok = false; break;
@@ -169,7 +255,7 @@ function run(p, pc, s, i, caps, goal) {
         var r = null;
         if (op[1]) r = run(p, pc + 1, s, i, caps, -1);
         else for (j = i; j >= 0 && r === null; j--) r = run(p, pc + 1, s, j, caps, i);
-        if ((r !== null) !== op[2]) { if (r !== null) caps = r; pc = op[3]; } else ok = false;
+        if ((r !== null) !== op[2]) { if (r !== null) { caps = r; own = false; } pc = op[3]; } else ok = false;
         break;
       }
       case 11: {
@@ -179,42 +265,56 @@ function run(p, pc, s, i, caps, goal) {
         if (u === t || (p.icase && u !== null && __n.lower(u) === __n.lower(t))) { i += t.length; pc++; } else ok = false;
         break;
       }
-      case 12: caps = __n.slice(caps, 0, caps.length); caps[op[1]] = i; pc++; break;
+      case 12: if (!own) { caps = __n.slice(caps, 0, caps.length); own = true; } caps[op[1]] = i; pc++; break;
       case 13: if (caps[op[1]] === i) ok = false; else pc++; break;
-      case 14: caps = __n.slice(caps, 0, caps.length); for (j = op[1]; j < op[2]; j++) caps[j] = undefined; pc++; break;
+      case 14: if (!own) { caps = __n.slice(caps, 0, caps.length); own = true; } for (j = op[1]; j < op[2]; j++) caps[j] = undefined; pc++; break;
       case 15: {
+        if (!p.uni && !op[4] && op[3] > 8) {
+          j = reach(p, op, s, i, op[3]);
+          if (j - i < op[2]) { ok = false; break; }
+          if (!op[5] && j > i + op[2]) { stack[top] = pc + 1; stack[top + 1] = j; stack[top + 2] = caps; stack[top + 3] = i + op[2] + 1; top += 4; own = false; }
+          i = j; pc++; break;
+        }
         n = 0; j = i;
         while (n < op[2]) { w = one(p, op[1], s, j); if (!w) break; j += w; n++; }
         if (n < op[2]) { ok = false; break; }
-        if (op[4]) { if (n < op[3]) stack.push(-pc - 1, j, caps, n); i = j; pc++; break; }
+        if (op[4]) { if (n < op[3]) { stack[top] = -pc - 1; stack[top + 1] = j; stack[top + 2] = caps; stack[top + 3] = n; top += 4; own = false; } i = j; pc++; break; }
         var min = j;
         while (n < op[3]) { w = one(p, op[1], s, j); if (!w) break; j += w; n++; }
-        if (j > min) stack.push(pc + 1, j, caps, min + 1);
+        if (j > min) { stack[top] = pc + 1; stack[top + 1] = j; stack[top + 2] = caps; stack[top + 3] = min + 1; top += 4; own = false; }
         i = j; pc++; break;
       }
     }
     if (ok) continue;
-    var m = stack.length;
-    if (!m) return null;
-    pc = stack[m - 4]; i = stack[m - 3]; caps = stack[m - 2]; var extra = stack[m - 1];
+    if (!top) return null;
+    pc = stack[top - 4]; i = stack[top - 3]; caps = stack[top - 2]; own = false; var extra = stack[top - 1];
     if (pc < 0) { // one more item of a lazy repeat
       op = code[-pc - 1]; w = one(p, op[1], s, i);
-      if (!w) { stack.length = m - 4; pc = p.fail; }
-      else { i += w; if (extra + 1 < op[3]) { stack[m - 3] = i; stack[m - 1] = extra + 1; } else stack.length = m - 4; pc = -pc; }
+      if (!w) { top -= 4; pc = p.fail; }
+      else { i += w; if (extra + 1 < op[3]) { stack[top - 3] = i; stack[top - 1] = extra + 1; } else top -= 4; pc = -pc; }
     } else if (extra > 0) { // one item less of a greedy repeat
       i--; if (p.uni && i > 0 && i >= extra) { var lo = __n.code(s, i), hi = __n.code(s, i - 1); if (lo >= 0xdc00 && lo < 0xe000 && hi >= 0xd800 && hi < 0xdc00) i--; }
-      if (i > extra - 1) stack[m - 3] = i; else stack.length = m - 4;
-    } else stack.length = m - 4;
+      if (i > extra - 1) stack[top - 3] = i; else top -= 4;
+    } else top -= 4;
   }
 }
+function unitsAt(p, s, i) { return p.uni && i < s.length && codePoint(s, i) > 65535 ? 2 : 1; }
 function matchAt(p, s, from, sticky) {
-  var first = p.code[0], i;
+  var first = p.code[0], i, starts = null;
+  if (p.last !== s) p.turn++;
+  p.last = s; // also when it is equal: comparing a text with itself is quick
+  if (!sticky && s.length - from > 40) { if (p.starts === undefined) p.starts = startsOf(p); starts = p.starts; }
+  if (p.first && from > 0) return null;
   for (i = from; i <= s.length; i++) {
+    if (starts !== null) {
+      while (i < s.length) { var c = __n.code(s, i); if (c > 127 || starts[c]) break; i++; }
+      if (i >= s.length) return null;
+    }
     if (!sticky && first[0] === 1 && !p.icase && first[1] < 65536) { i = __n.index(s, __n.fromCodes([first[1]]), i); if (i < 0) return null; }
-    var caps = []; caps.length = p.size; caps[0] = i;
+    var caps = __n.slice(p.blank, 0, p.size); caps[0] = i;
     var r = run(p, 0, s, i, caps, -1);
     if (r !== null) return r;
-    if (sticky || (first[0] === 7 && !p.multi)) return null;
+    if (sticky || p.first) return null;
   }
   return null;
 }
@@ -238,7 +338,7 @@ function escapeSlash(s) { var r = "", c = false; for (var i = 0; i < s.length; i
 getter(RegExp.prototype, "flags", function () { var r = "", a = "dgimsuvy"; for (var i = 0; i < a.length; i++) if (this.__flags.indexOf(a.charAt(i)) >= 0) r += a.charAt(i); return r; });
 (function (t) { for (var k in t) (function (c, n) { getter(RegExp.prototype, n, function () { return this.__flags === undefined ? undefined : this.__flags.indexOf(c) >= 0; }); })(k, t[k]); })({ g: "global", i: "ignoreCase", m: "multiline", s: "dotAll", u: "unicode", y: "sticky", d: "hasIndices", v: "unicodeSets" });
 function result(p, s, r, want) {
-  var m = [], n = p.total + 1;
+  var n = p.total + 1, m = __n.slice(p.blank, 0, n);
   for (var i = 0; i < n; i++) m[i] = r[2 * i] === undefined || r[2 * i + 1] === undefined ? undefined : __n.sub(s, r[2 * i], r[2 * i + 1]);
   m.index = r[0]; m.input = s; m.groups = undefined;
   if (p.names.length) { m.groups = __n.objNew(null); for (i = 0; i < p.names.length; i++) if (m[p.names[i][1]] !== undefined || !(p.names[i][0] in m.groups)) m.groups[p.names[i][0]] = m[p.names[i][1]]; }
@@ -247,13 +347,16 @@ function result(p, s, r, want) {
 }
 function exec(re, s) {
   var g = re.__flags.indexOf("g") >= 0, y = re.__flags.indexOf("y") >= 0, from = g || y ? toInt(re.lastIndex) : 0;
+  if (from < 0) from = 0;
   if (from > s.length) { re.lastIndex = 0; return null; }
   var p = __n.slot(re), r = matchAt(p, s, from, y);
   if (r === null) { if (g || y) re.lastIndex = 0; return null; }
   if (g || y) re.lastIndex = r[1];
   return result(p, s, r, re.__flags.indexOf("d") >= 0);
 }
-function allMatches(re, s) { var r = [], m; re.lastIndex = 0; while ((m = exec(re, s)) !== null) { r.push(m); if (m[0] === "") re.lastIndex += re.__flags.indexOf("u") >= 0 && codePoint(s, re.lastIndex) > 65535 ? 2 : 1; } return r; }
+// After an empty match the search goes on one character further, which can be two units.
+function stepOver(re, s) { var i = toInt(re.lastIndex), u = re.__flags.indexOf("u") >= 0 || re.__flags.indexOf("v") >= 0; re.lastIndex = i + (u && i < s.length && codePoint(s, i) > 65535 ? 2 : 1); }
+function allMatches(re, s) { var r = [], m; re.lastIndex = 0; while ((m = exec(re, s)) !== null) { r.push(m); if (m[0] === "") stepOver(re, s); } return r; }
 methods(RegExp.prototype, {
   exec: function (s) { return exec(this, text(s)); },
   test: function test(s) { return exec(this, text(s)) !== null; },
@@ -262,7 +365,7 @@ methods(RegExp.prototype, {
 });
 method(RegExp, Symbol.match, function (s) { s = text(s); if (!this.global) return exec(this, s); var a = allMatches(this, s); if (!a.length) return null; for (var i = 0; i < a.length; i++) a[i] = a[i][0]; return a; });
 var MatchIter = iterKind("RegExp String Iterator", function (f) { return f(); });
-method(RegExp, Symbol.matchAll, function (s) { var re = new RegExp(this, this.flags), done = false; s = text(s); re.lastIndex = this.lastIndex; return newIter(MatchIter, function () { var m = done ? null : exec(re, s); if (m === null) { done = true; return { value: undefined, done: true }; } if (m[0] === "") re.lastIndex++; return { value: m, done: false }; }); });
+method(RegExp, Symbol.matchAll, function (s) { var re = new RegExp(this, this.flags), done = false; s = text(s); re.lastIndex = this.lastIndex; return newIter(MatchIter, function () { var m = done ? null : exec(re, s); if (m === null) { done = true; return { value: undefined, done: true }; } if (m[0] === "") stepOver(re, s); return { value: m, done: false }; }); });
 method(RegExp, Symbol.replace, function (s, by) {
   s = text(s); var fn = typeof by === "function"; if (!fn) by = text(by);
   var ms = this.global ? allMatches(this, s) : [], out = [], at = 0;
@@ -281,10 +384,10 @@ method(RegExp, Symbol.split, function (s, limit) {
   while (i < s.length) {
     var m = matchAt(p, s, i, false);
     if (m === null || m[0] >= s.length) break;
-    if (m[1] === at || (m[1] === m[0] && m[0] === at)) { i = i + 1 > m[0] ? i + 1 : m[0] + 1; continue; }
+    if (m[1] === at || (m[1] === m[0] && m[0] === at)) { i = i > m[0] ? i : m[0]; i += unitsAt(p, s, i); continue; }
     r.push(__n.sub(s, at, m[0])); if (r.length === n) return r;
     var c = result(p, s, m, false); for (var j = 1; j < c.length; j++) { r.push(c[j]); if (r.length === n) return r; }
-    at = m[1]; i = m[1] > m[0] ? m[1] : m[1] + 1;
+    at = m[1]; i = m[1] > m[0] ? m[1] : m[1] + unitsAt(p, s, m[1]);
   }
   r.push(__n.sub(s, at, s.length)); return r;
 });

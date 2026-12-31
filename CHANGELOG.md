@@ -6,6 +6,17 @@ Release history from v0.6 on. See [docs/HISTORY.md](docs/HISTORY.md) for the v0.
 
 Phases 7–12 completed on branch `feat/v1.0-complete` across all eight frozen languages (Python, C, C++, Java, Rust, C#, JavaScript, TypeScript).
 
+**`node-semver` from JavaScript to Java (1 January 2027)**
+
+`node-semver` 7.6.3, unmodified, was translated to Java by the dynamic engine. 47 of its 50 test files were translated with it, over a small stand-in for the `tap` library: 8,365 of 8,365 assertions pass, and every line of output is that of Node.js. They take about 100 seconds in Java and 15 in Node.js, nearly all of it for texts of 500,000 characters. The tests of the command line and of its debug output (`test/bin/semver.js`, `test/internal/debug.js`) start programs, so they ran in Node.js and started the Java program: 46 of 46 and 6 of 6 assertions pass, and output and exit codes are the same in all 36 runs. `test/map.js` only looks at the names of the source files.
+
+What this found, for all targets of the dynamic engine:
+
+- Regular expressions on long texts: a pattern such as `(\s*)...` read a run of blanks again from each of its characters, so the texts above did not finish in 400 seconds.
+- Regular expressions: a negative `lastIndex` counts as 0; an optional group that took nothing stays `undefined`; `replace`, `matchAll` and `split` with empty matches do not cut an emoji in half and do not stop at the end of the text.
+- A class called without `new` throws the `TypeError` of JavaScript, and a class without a name has that of what it is assigned to.
+- A function in an array literal prints its source text.
+
 **Maths and letter case as in Node and Java (1 January 2027)**
 
 - Dynamic engine: `Math.sin`, `pow` and the other functions of `Math` give the digits of V8 in C, C++, C#, Java, Rust and Python output. They called the C library of each system, which gives another last digit for up to a fifth of the values. The new code follows fdlibm, as V8 does; none of 860,484 results differ from Node's in Python, and none of 800,000 in each of the other languages. Programs in Python keep the C library, as CPython does. The digits are those of Node for x64; Node for ARM is built with fused multiply-add and gives others for `cos`, `tan`, `sinh`, `acosh`, `expm1` and `log`.
