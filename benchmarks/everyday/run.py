@@ -92,12 +92,12 @@ def main() -> None:
         with ThreadPoolExecutor(6) as pool:
             results = list(pool.map(run, range(len(items))))
     good = 0
-    for (name, _), (want, got) in zip(items, results):
+    for (name, _), (want, got) in zip(items, results, strict=True):
         if want[:2] == got[:2]:
             good += 1
             continue
-        lines = next(((a, b) for a, b in zip(want[1].split("\n") + [""], got[1].split("\n") + [""]) if a != b), ("", ""))
-        at = next((k for k, (x, y) in enumerate(zip(*lines)) if x != y), min(map(len, lines)))
+        lines = next(((a, b) for a, b in zip(want[1].split("\n") + [""], got[1].split("\n") + [""], strict=False) if a != b), ("", ""))
+        at = next((k for k, (x, y) in enumerate(zip(*lines, strict=False)) if x != y), min(map(len, lines)))
         lines = tuple(x[max(0, at - 25):at + 60] for x in lines)
         print(f"{name:16}", f"exit {want[0]}/{got[0]}", "|".join(got[2].strip().split("\n")[-1:])[:170] if got[0] else "", "" if got[0] == 70 else lines, want[2].strip()[-120:] if want[0] else "")
     print(f"{language} to {target}: {good} of {len(items)} snippets behave the same")

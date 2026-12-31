@@ -9,19 +9,24 @@ the same work later or not at all, which only a closure that changes something c
 """
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from dataclasses import replace
 from typing import Any
 
 from universal_migrator.uir import nodes as N
+from universal_migrator.uir import rust_words as W
 from universal_migrator.uir.closed import _rewrite, walk
-from universal_migrator.uir.rust_demand import open_tuple, settle_demands
+from universal_migrator.uir.library import GRID_KINDS
 from universal_migrator.uir.rust_compare import _Maker, _Unknown
+from universal_migrator.uir.rust_demand import open_tuple, settle_demands
 from universal_migrator.uir.source_rules import _plain
+from universal_migrator.uir.steps import _inner
 
 _FAIL = "source uses constructs this engine does not model: "
 SORTED = "sorted"   # the name in the type of a BTreeMap and a BTreeSet, as long as the keys are being put in order
 SET = -9   # ``bits`` of the type of a map that stands for a set, which no comparison of types sees
+HEAP = -11   # ``bits`` of the list that a BinaryHeap is
 _USIZE = N.T_U64
 _NO_STEP = {"iter", "into_iter", "copied", "cloned", "by_ref", "into_boxed_slice", "as_slice"}
 
@@ -105,8 +110,11 @@ _OPTION = {
     ("unwrap_or", 1): "fn NAME(o: Option<T>, other: T) -> T { if o.um_some { return o.um_value; } return other; }",
     ("or", 1): "fn NAME(o: Option<T>, other: Option<T>) -> Option<T> { if o.um_some { return o; } return other; }",
 }
-_MARKED = {"split", "contains", "find", "rfind", "replace", "starts_with", "ends_with", "strip_prefix", "strip_suffix", "split_once", "rsplit_once", "matches", "rsplit", "splitn"}
-_ITEM = {("cmp_max", 1): ""}
+_OF_ANY = {"in format", "from digit", "to_vec", "clone", "to_owned", "into_bytes", "to_uppercase", "to_lowercase", "collect", "first_key_value", "last_key_value", "pop_first", "pop_last", "first", "last", "range",
+           "intersection", "union", "difference", "symmetric_difference", "is_subset", "is_superset", "is_disjoint", "partition_point", "drain", *(name for name, _ in W.LETTER)}
+_MARKED = {"trim_matches", "trim_start_matches", "trim_end_matches", "splitn", "split", "contains", "find", "rfind", "replace", "starts_with", "ends_with", "strip_prefix", "strip_suffix", "split_once", "rsplit_once", "matches", "rsplit", "splitn"}
+_OPERATORS = {"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "rem"}
+_PLACES = {("last", 0), ("find", 1)}   # of a list and a text, and also the end of a chain
 _CLOSURES = {"map", "filter", "filter_map", "flat_map", "take_while", "skip_while"}
 _STAGES = _CLOSURES | {"rev", "enumerate", "skip", "take", "step_by", "flatten", "zip", "chain"} | _NO_STEP
 _ENDS = {"collect": 0, "sum": 0, "product": 0, "count": 0, "min": 0, "max": 0, "last": 0, "next": 0, "nth": 1, "any": 1, "all": 1, "find": 1, "position": 1, "find_map": 1, "fold": 2,
@@ -121,7 +129,7 @@ def _closure(e: Any) -> tuple[list, Any] | None:
 
 def as_kind(e: Any, ty: N.UIRType) -> Any:
     """The same value where a ``ty`` is wanted: a number that is written down has no type of its own in Rust."""
-    if ty.is_int and e.ty.is_int and not (e.ty.kind == ty.kind):
+    if ty.is_int and e.ty.is_int and e.ty.kind != ty.kind:
         sign = isinstance(e, N.Unary) and e.op == "-"
         number = e.operand if sign else e
         if isinstance(number, N.Lit) and isinstance(number.value, int):
@@ -166,7 +174,7 @@ def _put(e: Any) -> Any:
     """``m.insert(k, v);`` whose old value nobody asks for."""
     call = e.expr if isinstance(e, N.ExprStmt) else None
     if isinstance(call, N.MethodCall) and call.method == "insert" and len(call.args) == 2 and call.receiver.ty.kind == "dict" and _Late.clear(call.receiver.ty):
-        key, value = (as_kind(a, t) for a, t in zip(call.args, call.receiver.ty.params))
+        key, value = (as_kind(a, t) for a, t in zip(call.args, call.receiver.ty.params, strict=True))
         return N.Assign(N.Index(call.receiver, key, call.receiver.ty.params[1]), value)
     return e
 
@@ -177,6 +185,7 @@ class _Late:
         self.sure = False
         self.count = 0
         self.known: dict[tuple, str] = {}   # what a function was made for, and its name
+        self.of_program: list[str] = []
         self.waiting: list[tuple[str, dict]] = []   # Rust to read, and what stands for each hole
         self.why = ""
 
@@ -184,6 +193,9 @@ class _Late:
 
     def start(self) -> None:
         self.types = _Maker(self.mod)
+        self.closures: dict[str, Any] = {}
+        self.holds: list = []
+        self.gives: dict[tuple, N.UIRType] = {}   # what each function made of a generic one returns
         self.stubs: dict[str, str] = {}
 
     def text(self, ty: N.UIRType) -> str:
@@ -196,7 +208,7 @@ class _Late:
             kind = "BTree" if ty.name == SORTED else "Hash"
             return f"{kind}Set<{self.text(ty.params[0])}>" if ty.bits == SET else f"{kind}Map<{self.text(ty.params[0])}, {self.text(ty.params[1])}>"
         if ty.kind == "list" and ty.params:
-            return f"Vec<{self.text(ty.params[0])}>"
+            return f"{'BinaryHeap' if ty.bits == HEAP else 'Vec'}<{self.text(ty.params[0])}>"
         if ty.kind == "struct" and ty.name in self.types.records:
             if ty.name not in self.stubs:
                 self.stubs[ty.name] = ""
@@ -236,6 +248,7 @@ class _Late:
         holder = [e]
         for _ in range(6):
             TypeInferencer(self.mod)._infer_expr(holder[0], env)
+            self.lifted(holder)
             before = repr(holder[0])
             _rewrite(holder, self.settle_value)
             if repr(holder[0]) == before:
@@ -260,8 +273,16 @@ class _Late:
         from universal_migrator.uir.frontends.rust_tuples import settle_tuples
         from universal_migrator.uir.typecheck import infer_types
 
-        if not self.waiting:
+        if not self.waiting and not self.of_program:
             return
+        own, self.of_program = self.of_program, []
+        for text in own:   # the program's own function, for these types: it goes the way of all the others
+            read = parse_rust_to_uir("".join(self.stubs.values()) + text, names=set(self.types.records))
+            for s in read.structs:
+                if s.name not in self.types.records:
+                    self.mod.structs.append(s)
+                    self.types.records[s.name] = s
+            self.mod.functions[:0] = read.functions
         waiting, self.waiting = self.waiting, []
         made = parse_rust_to_uir("".join(self.stubs.values()) + "".join(t for t, _ in waiting))
         for s in made.structs:
@@ -287,15 +308,31 @@ class _Late:
 
     def want(self, e: Any, ty: N.UIRType) -> Any:
         """This value goes where a ``ty`` is asked for."""
-        if e is None or not self.clear(ty) and ty.kind != "list" and ty.kind != "dict":
+        if e is None or not self.clear(ty) and ty.kind not in ("list", "dict"):
             return e
         if isinstance(e, N.TupleLit) and ty.kind == "struct" and ty.name.startswith("Tuple_") and len(self.types.records[ty.name].fields) == len(e.items):
-            return N.NewStruct(ty.name, [self.want(i, f.ty) for i, f in zip(e.items, self.types.records[ty.name].fields)])
+            return N.NewStruct(ty.name, [self.want(i, f.ty) for i, f in zip(e.items, self.types.records[ty.name].fields, strict=True)])
         if ty.kind == "struct" and ty.name.startswith("Option_"):
             if isinstance(e, N.Call) and e.callee == "Some" and len(e.args) == 1:
                 return N.NewStruct(ty.name, [N.Lit(N.T_BOOL, True), as_kind(self.want(e.args[0], self.inner(ty)), self.inner(ty))])
             if isinstance(e, N.Var) and e.name == "None":
                 return N.NewStruct(ty.name, [N.Lit(N.T_BOOL, False), self.zero(self.inner(ty))])
+        if isinstance(e, N.Call) and e.callee.split("::")[-1] == "Reverse" and len(e.args) == 1 and ty.name.startswith("Reverse_") and ty.name in self.types.records:
+            inner = self.types.records[ty.name].fields[0].ty
+            return N.NewStruct(ty.name, [as_kind(self.want(e.args[0], inner), inner)])
+        if isinstance(e, N.Call) and e.callee.startswith("um_closure_") and self.clear(ty):
+            made = next((f for f in self.mod.functions if f.name == e.callee), None)
+            if made is not None and made.return_ty == N.T_ANY:
+                made.return_ty, e.ty = ty, ty
+                self.count += 1
+        if isinstance(e, N.MethodCall) and e.method == "collect" and ty.kind == "list" and self.clear(ty) and isinstance(e.receiver, N.MethodCall) and e.receiver.method == "map":
+            told = _closure(e.receiver.args[0]) if e.receiver.args else None
+            if told is not None and isinstance(told[1], (N.MethodCall, N.Call)):   # .map(|row| row.iter().collect()).collect()
+                e.receiver.args[0].args[0] = self.want(told[1], ty.params[0])
+        if isinstance(e, N.MethodCall) and e.method in ("unwrap", "expect", "unwrap_or", "unwrap_or_default", "unwrap_or_else") and _parses(e.receiver):
+            e.receiver = self.parse_as(e.receiver, ty)
+        elif isinstance(e, N.MethodCall) and e.method == "ok" and _parses(e.receiver) and ty.name.startswith("Option_"):
+            e.receiver = self.parse_as(e.receiver, self.inner(ty))
         if isinstance(e, N.Ternary):
             e.then_expr, e.else_expr = self.want(e.then_expr, ty), self.want(e.else_expr, ty)
         elif isinstance(e, N.ListLit) and ty.kind == "list" and ty.params and ty.params[0].kind != "any":
@@ -308,6 +345,172 @@ class _Late:
             e.wanted = ty
             self.want_of_source(e, ty)
         return e
+
+    def parse_as(self, e: N.MethodCall, ty: N.UIRType) -> Any:
+        """``text.parse()`` where this type is asked for."""
+        from universal_migrator.uir.rust_rules import _make_parse_fn
+
+        if ty.kind not in ("i32", "i64", "u8", "u16", "u32", "u64", "bool", "f64") or ty.bits == N.T_LETTER.bits:
+            return e
+        _make_parse_fn(self.mod, ty.kind)
+        self.types.records.update({s.name: s for s in self.mod.structs if s.name not in self.types.records})
+        self.count += 1
+        return N.Call(f"_um_rust_parse_{ty.kind}", [e.receiver], N.t_struct(f"Result_{ty.kind}_str"))
+
+    def called(self, e: N.Call) -> Any:
+        """``add(1)`` of ``let add = |x| x + k;``"""
+        told = self.closures[e.callee]
+        names, body = told.closure
+        if len(names) != len(e.args) or not all(isinstance(n, str) for n in names) or body is None:
+            return None
+        kinds = {}
+        for k, (n, a) in enumerate(zip(names, e.args, strict=True)):
+            asked = getattr(told, "kinds", {}).get(n)
+            if asked is not None:
+                e.args[k] = a = as_kind(self.want(a, asked), asked)
+            if not self.clear(a.ty) or (asked is None and not self.sure and open_tuple(a)):
+                return None
+            kinds[n] = asked or a.ty
+        kinds.pop("_", None)
+        gives = self.type_of(deepcopy(body), kinds)
+        if not self.clear(gives):
+            return None
+        caught, made = self.caught(self.got, kinds), self.got
+        if told.moves and any(isinstance(n, (N.Assign, N.AugAssign)) and isinstance(n.target, N.Var) and n.target.name in caught for n in walk([self.mod.functions, self.mod.structs, self.mod.main_body])):
+            raise ValueError(f"{_FAIL}a closure that moves what is changed elsewhere")
+        self.count += 1
+        hole = f"um_hole_{self.count}"
+        head = ", ".join(f"{n}: {self.text(t)}" for n, t in [*((n if n != "_" else f"um_idle{k}", (getattr(told, "kinds", {}).get(n) or a.ty)) for k, (n, a) in enumerate(zip(names, e.args, strict=True))), *caught.items()])
+        return self.call(("closure", self.count), f"fn NAME({head}) -> {self.text(gives)} {{ return {hole}; }}\n", [*e.args, *(N.Var(n, t) for n, t in caught.items())], gives, {hole: made})
+
+    def generic(self, e: N.Call) -> Any:
+        """A call of ``fn f<T>(..)``: the function is made once for each of the types that it is called with."""
+        from universal_migrator.uir.frontends.rust_fe import parse_rust_to_uir
+
+        names, text, params, parts, functions = self.mod.generics[e.callee]
+        if len(params) != len(e.args):
+            raise ValueError(f"{_FAIL}{e.callee} without all its arguments")
+        found: dict[str, N.UIRType] = {}
+
+        def fit(asked: N.UIRType, ty: N.UIRType) -> None:
+            if asked.kind == "struct" and asked.name in names:
+                if found.setdefault(asked.name, ty) != ty:
+                    raise ValueError(f"{_FAIL}{e.callee} with a {ty.name or ty.kind} and a {found[asked.name].name or found[asked.name].kind}")
+            elif asked.name in parts and ty.name in self.types.records:   # a tuple or an Option
+                inner = parts[asked.name]
+                have = [f.ty for f in self.types.records[ty.name].fields if f.name != "um_some"]
+                for a, t in zip([inner] if isinstance(inner, N.UIRType) else inner, have, strict=True):
+                    fit(a, t)
+            elif asked.kind == ty.kind:
+                for a, t in zip(asked.params, ty.params, strict=False):
+                    fit(a, t)
+
+        for p, a in sorted(((p, a) for k, (p, a) in enumerate(zip(params, e.args, strict=True)) if k not in functions), key=lambda pair: _open(pair[1])):   # f(x, 1): 1 is what x is
+            if p.ty.name in parts or any(n in str(p.ty) for n in names):
+                if _open(a) and p.ty.name in found:
+                    continue
+                if not self.clear(a.ty) or (not self.sure and (open_tuple(a) or _open(a))):
+                    return None
+                fit(p.ty, replace(a.ty, name=_WRITTEN.get(a.ty.kind, a.ty.name)) if a.ty.kind not in ("struct", "dict") else a.ty)
+        def settled(text: str) -> str:
+            for n, t in found.items():
+                text = re.sub(rf"(?<![\w\"'.]){n}(?!\w)", lambda _, t=t: self.text(t), text)
+            return text
+
+        text, more = settled(text), []
+        for k, (takes, gives) in functions.items():
+            made = self.as_function(e.args[k], [settled(t) for t in takes], "" if (wanted := gives in names and gives not in found) else settled(gives), wanted)
+            if made is None:
+                return None
+            called, held, of = made
+            if wanted:
+                found[gives] = of
+                text = settled(text)
+            own = [f"um_cap{len(more) + i}" for i in range(len(held))]
+            text = text.replace(f"UMFN_{params[k].name}(", f"{called}(")
+            text = re.sub(rf"(,?) UMARGS_{params[k].name}\b", lambda m, own=own: m[1] + " " + ", ".join(own) if own else "", text)
+            more += [(n, held_as) for n, held_as in zip(own, held.items(), strict=True)]
+        if set(found) != set(names):
+            raise ValueError(f"{_FAIL}a type of {e.callee} that its arguments do not show")
+        if more:
+            opens = text.index("(")
+            text = f"{text[:opens + 1]}{', '.join(f'{n}: {self.text(t)}' for n, (_, t) in more)}, {text[opens + 1:]}"
+        key = ("generic", e.callee, *(self.types.name(found[n]) for n in names), text if functions else "")
+        if key not in self.known:
+            made = parse_rust_to_uir(text, names=set(self.types.records))   # for the type that it returns
+            if made.structs:
+                self.types.records.update({s.name: s for s in made.structs if s.name not in self.types.records and not self.mod.structs.append(s)})
+            self.gives[key] = made.functions[0].return_ty
+            text = re.sub(rf"\b{e.callee}\b", "NAME", text)
+        kinds = [replace(p.ty, name="") if p.ty.kind == "i64" else p.ty for p in params]
+        args = [as_kind(self.want(a, found[k.name]), found[k.name]) if k.kind == "struct" and k.name in names else as_kind(self.want(a, k), k) if k.is_numeric or k.kind == "struct" else a
+                for i, (k, a) in enumerate(zip(kinds, e.args, strict=True)) if i not in functions]
+        args = [*(N.Var(n, t) for _, (n, t) in more), *args]
+        if key not in self.known:
+            self.count += 1
+            self.known[key] = f"{e.callee}_um_{self.count}"
+            self.of_program.append(text.replace("NAME", self.known[key]))
+        return N.Call(self.known[key], args, self.gives[key])
+
+    def as_function(self, e: Any, takes: list[str], gives: str, wanted: bool = False) -> tuple[str, dict[str, N.UIRType], N.UIRType] | None:
+        """The name of the function that a closure given as an argument becomes, and what it uses from around it."""
+        from universal_migrator.uir.frontends.rust_fe import RustFrontend
+
+        while isinstance(e, N.Unary) and e.op == "&":
+            e = e.operand
+        if isinstance(e, N.Var) and (own := next((f for f in self.mod.functions if f.name == e.name), None)) is not None:
+            return e.name, {}, own.return_ty
+        told = self.closures.get(e.name) if isinstance(e, N.Var) else e
+        if (made := _closure(told)) is None or made[1] is None:
+            raise ValueError(f"{_FAIL}a function as an argument that is not a closure or a function of the program")
+        names, body = made
+        reader = RustFrontend("")
+        reader.struct_names |= set(self.types.records)
+
+        def kind(text: str) -> N.UIRType:
+            own = RustFrontend(text)
+            own.struct_names, own.tuples, own.options, own._impl_name = reader.struct_names, {}, {}, ""
+            return own.try_parse_type() or N.T_ANY
+
+        kinds = {n: t for p, text in zip(names, takes, strict=True) for n, t in self.bound(p, kind(text)).items() if n != "_"}
+        of = self.type_of(deepcopy(body), kinds)
+        if (not self.clear(of) and (gives or wanted)) or (wanted and _open(self.got) and not self.sure):
+            return None
+        gives = self.text(of) if wanted else gives
+        held = self.caught(self.got, kinds)
+        if any(isinstance(n, (N.Assign, N.AugAssign)) and isinstance(n.target, N.Var) and n.target.name in held for n in walk(self.got)):
+            raise ValueError(f"{_FAIL}a closure that changes something outside, as an argument")
+        key = ("as function", id(told), *takes)
+        if key not in self.known:
+            self.count += 1
+            hole = f"um_hole_{self.count}"
+            params = [f"um_arg{i}" if not isinstance(p, str) or p == "_" else p for i, p in enumerate(names)]
+            first = "".join(f"let {_shown(p)} = um_arg{i}; " for i, p in enumerate(names) if not isinstance(p, str))
+            head = ", ".join([*(f"{p}: {t}" for p, t in zip(params, takes, strict=True)), *(f"{n}: {self.text(t)}" for n, t in held.items())])
+            self.holds.append(told)   # so that its id stays its own
+            self.call(key, f"fn NAME({head}) -> {gives} {{ {first}return {hole}; }}\n" if gives else f"fn NAME({head}) {{ {hole}; }}\n", [], N.T_ANY, {hole: self.got})
+        return self.known[key], held, of
+
+    def lifted(self, part: Any) -> bool:
+        """The types of the functions that closures with statements became: what they are called with, and what they return."""
+        found = False
+        by_name = {f.name: f for f in self.mod.functions if f.name.startswith("um_closure_")}
+        for n in walk(part) if by_name else ():
+            if not (isinstance(n, N.Call) and n.callee in by_name):
+                continue
+            f = by_name[n.callee]
+            for k, (p, a) in enumerate(zip(f.params, n.args, strict=True)):
+                if p.ty == N.T_ANY and self.clear(a.ty):
+                    p.ty, found = a.ty, True
+                elif p.ty != N.T_ANY and a.ty.is_int and p.ty.is_int:
+                    n.args[k] = as_kind(a, p.ty)
+            gives = [r.value.ty for r in walk(f.body) if isinstance(r, N.Return) and r.value is not None]
+            if f.return_ty == N.T_ANY and gives and all(self.clear(g) and g == gives[0] for g in gives) and (self.sure or not any(open_tuple(r.value) for r in walk(f.body) if isinstance(r, N.Return) and r.value is not None)):
+                f.return_ty, found = gives[0], True
+            if n.ty == N.T_ANY and f.return_ty != N.T_ANY:
+                n.ty = f.return_ty
+        self.count += found
+        return found
 
     def want_of_source(self, e: N.MethodCall, ty: N.UIRType) -> None:
         """The items of a list that is written at the start of a chain are of the type that comes out at its end."""
@@ -340,7 +543,7 @@ class _Late:
             made = N.DictLit(*ty.params, [])
             made.ty = ty
             return made
-        if ty.kind == "struct" and ty.name in self.types.records and ty.name.startswith(("Tuple_", "Option_")):
+        if ty.kind == "struct" and ty.name in self.types.records and (ty.name.startswith(("Tuple_", "Option_", "Reverse_")) or getattr(self.types.records[ty.name], "variants", None) is not None):
             return N.NewStruct(ty.name, [self.zero(f.ty) for f in self.types.records[ty.name].fields])
         raise _Unknown(f"None of a {ty.name or ty.kind}")
 
@@ -352,6 +555,24 @@ class _Late:
         if isinstance(e, N.ListLit) and e.items and not self.clear(e.ty) and self.clear(e.items[0].ty) and all(i.ty == e.items[0].ty for i in e.items):
             e.elem_ty = e.items[0].ty
             e.ty = N.UIRType("list", (e.elem_ty,), bits=e.ty.bits)
+        if isinstance(e, N.Call) and e.callee.split("::")[-1] == "Reverse" and len(e.args) == 1 and self.clear(e.args[0].ty) and (self.sure or not open_tuple(e.args[0])):
+            inner = e.args[0].ty
+            ty = self.record(f"Reverse_{self.types.name(inner)}", [N.UIRField("um_back", inner)], self.copies(inner))
+            return N.NewStruct(ty.name, [e.args[0]])
+        if isinstance(e, N.Index) and getattr(e, "tuple_part", False) and e.receiver.ty.name.startswith("Reverse_"):
+            return N.FieldAccess(e.receiver, "um_back", e.ty)
+        if isinstance(e, N.Cast) and e.ty.is_int and e.expr.ty.kind == "struct" and getattr(self.types.records.get(e.expr.ty.name), "variants", None) is not None:
+            e.expr = N.FieldAccess(e.expr, self.types.records[e.expr.ty.name].fields[0].name, N.T_I64)   # Colour::Red as i32
+        if isinstance(e, N.Intrinsic) and e.name == "list_fill" and self.clear(e.args[1].ty) and e.args[1].ty.kind in ("struct", "list", "dict", "bytes") and (self.sure or not _open(e.args[1])):
+            item = e.args[1].ty   # each place has its own
+            return self.made(("filled", 2), W.FILLED, {"T": item}, N.t_list(item), [as_kind(e.args[0], _USIZE), e.args[1]])
+        if isinstance(e, N.Intrinsic) and e.name == "grid_fill" and self.clear(e.args[2].ty) and (self.sure or not _open(e.args[2])) and (e.args[2].ty.kind not in GRID_KINDS or e.args[2].ty.bits):
+            item = e.args[2].ty
+            return self.made(("grid", 3), W.GRID, {"T": item}, N.t_list(N.t_list(item)), [as_kind(e.args[0], _USIZE), as_kind(e.args[1], _USIZE), e.args[2]])
+        if isinstance(e, N.Call) and e.callee in self.mod.generics:
+            return self.generic(e) or e
+        if isinstance(e, N.Call) and e.callee in self.closures:
+            return self.called(e) or e
         if isinstance(e, N.Call) and e.callee == "Some" and len(e.args) == 1 and self.clear(e.args[0].ty):
             ty = self.option(e.args[0].ty)
             return N.NewStruct(ty.name, [N.Lit(N.T_BOOL, True), e.args[0]])
@@ -365,7 +586,12 @@ class _Late:
                 e.right = self.want(e.right, e.left.ty)
             elif self.clear(e.right.ty):
                 e.left = self.want(e.left, e.right.ty)
-        if isinstance(e, N.Index) and getattr(e, "tuple_part", False) and e.receiver.ty.kind == "struct" and e.receiver.ty.name.startswith("Tuple_"):
+        if isinstance(e, N.Binary) and e.op in _OPERATORS and e.left.ty.kind == "struct" and (own := self.types.records.get(e.left.ty.name)) is not None:
+            found = next((m for m in own.methods if m.name == _OPERATORS[e.op] and len(m.params) == 2), None)
+            if found is not None:
+                return N.MethodCall(e.left, found.name, [e.right], found.return_ty)
+        if isinstance(e, N.Index) and getattr(e, "tuple_part", False) and e.receiver.ty.kind == "struct" and (
+                e.receiver.ty.name.startswith("Tuple_") or getattr(self.types.records.get(e.receiver.ty.name), "in_order", False)):
             return N.FieldAccess(e.receiver, f"um_{e.index.value}", e.ty)
         if isinstance(e, N.MethodCall):
             return self.method(e) or e
@@ -377,10 +603,23 @@ class _Late:
         kind = e.receiver.ty.kind
         if getattr(e, "of_loop", False):
             return e
-        if e.method in ("clone", "to_owned", "copied", "cloned") and not e.args and (e.receiver.ty.is_int or kind in ("bool", "f64")):
+        if kind == "list" and (e.receiver.ty.bits == HEAP or e.method == "into heap") and self.clear(e.receiver.ty) and (made := self.heap(e)) is not None:
+            return made
+        if e.method in ("clone", "to_owned", "copied", "cloned", "to_vec") and not e.args and (e.receiver.ty.is_int or kind in ("bool", "f64")):
             return e.receiver
+        if e.method in _OF_ANY or e.method == "powi" or (kind == "f64" and (e.method, len(e.args)) in W.FLOAT):
+            try:
+                return self.any_kind(e)
+            except _Unknown as why:
+                self.why = str(why)
+                return None
+        return self.method_of(e)
+
+    def method_of(self, e: N.MethodCall) -> Any:
+        kind = e.receiver.ty.kind
         if kind == "str":   # a character that is written there is a text of one character
             e.args = [N.Lit(N.T_STR, chr(a.value)) if isinstance(a, N.Lit) and a.ty.kind == "i64" and a.ty.bits == N.T_LETTER.bits and e.method in _MARKED else a for a in e.args]
+            e.args = [N.Intrinsic("chr", [a], N.T_STR) if e.method in _MARKED and a.ty.kind == "i64" and a.ty.bits == N.T_LETTER.bits else a for a in e.args]
         if kind == "dict" and e.receiver.ty.bits == SET and e.method == "contains" and len(e.args) == 1:
             return N.MethodCall(e.receiver, "contains_key", e.args, N.T_BOOL)
         if e.method in ("into", "to_owned", "to_string") and not e.args and kind == "str":
@@ -394,31 +633,197 @@ class _Late:
                 return self.shown(e.receiver)
             if e.method in ("retain", "retain_mut") and len(e.args) == 1:
                 return self.retain(e)
-            return self.chain(e) if e.method in _ENDS or getattr(e, "as_list", False) else self.plain(e)
+            made = self.chain(e) if e.method in _ENDS or getattr(e, "as_list", False) else None
+            return self.plain(e) if made is None and not getattr(e, "as_list", False) and (e.method not in _ENDS or (e.method, len(e.args)) in _PLACES) else made
         except _Unknown as why:
             self.why = str(why)
             return None
+
+    def heap(self, e: N.MethodCall) -> Any:
+        """A BinaryHeap is a list in the same order as in Rust, so also those that are equal come out as they do there."""
+        ty, of, key = replace(e.receiver.ty, bits=0), e.receiver, (e.method, len(e.args))
+        if key == ("into heap", 0):
+            made = self.made(key, W.HEAP[key], {"T": ty.params[0]}, ty, [of])
+            made.ty = replace(ty, bits=HEAP)
+            return made
+        if key in W.HEAP:
+            return self.made(key, W.HEAP[key], {"T": ty.params[0]}, ty, [of, *e.args])
+        if key == ("peek", 0):
+            return self.made(("first", 0), _LIST["first", 0], {"T": ty.params[0]}, ty, [of])
+        if key == ("into_vec", 0):
+            return N.Intrinsic("list_copy", [of], ty)
+        if e.method in ("extend", "append", "retain", "drain", "peek_mut", "sort"):
+            raise ValueError(f"{_FAIL}{e.method} of a BinaryHeap")
+        return None
+
+    def any_kind(self, e: N.MethodCall) -> Any:
+        """Methods that are settled by what they are called on; the others go on to the tables."""
+        of, ty, method, count = e.receiver, e.receiver.ty, e.method, len(e.args)
+        letter = ty.kind == "i64" and ty.bits == N.T_LETTER.bits
+        if method == "in format":
+            return self.formatted(e) if ty.kind != "any" and (self.sure or not ty.is_int) else None
+        if (letter or ty == N.T_U8) and (method, count) in W.LETTER:
+            return self.made((method, "of a letter"), W.LETTER[method, count], {"C": ty}, ty, [of, *e.args])
+        if letter and method in ("to_uppercase", "to_lowercase") and not count:
+            return N.Intrinsic("str_upper" if method == "to_uppercase" else "str_lower", [N.Intrinsic("chr", [of], N.T_STR)], N.T_STR)
+        if ty.kind == "str" and method == "collect" and not count and (getattr(e, "wanted", None) or getattr(e, "fish", None)) == N.T_STR:
+            return of   # c.to_uppercase().collect::<String>()
+        if ty.kind == "f64" and method == "powi" and len(e.args) == 1:
+            return self.made((method, 1), W.NUMBER[method, 1], {}, N.T_F64, [of, *e.args])
+        if ty.kind == "f64" and (method, count) in W.FLOAT:
+            return self.made((method, "of a float"), W.FLOAT[method, count], {}, N.T_BOOL if method.startswith("is_") else N.T_F64, [of, *e.args])
+        if ty.is_int and method == "from digit":
+            return self.made((method, 1), W.NUMBER[method, 1], {}, ty, [as_kind(of, N.T_U32), *e.args])
+        if ty.kind == "bytes" and method in ("to_vec", "clone", "to_owned") and not count:
+            return N.Intrinsic("bytes_copy", [of], N.T_BYTES)
+        if ty.kind == "str" and method == "into_bytes":
+            return N.Intrinsic("str_to_bytes", [of], N.T_BYTES)
+        if ty.kind == "dict" and self.clear(ty):
+            made = self.of_keys(e)
+            if made is not None:
+                return made
+        if method == "partition_point" and ty.kind in ("list", "bytes") and count and (told := _closure(e.args[0])) is not None and told[1] is not None:
+            if not _plain(of):
+                raise _Unknown("partition_point of something that is worked out")
+            at = N.MethodCall(N.MethodCall(of, "iter", []), "position", [self.closure(told[0], N.Unary("!", told[1], N.T_BOOL))])
+            return N.MethodCall(at, "unwrap_or", [N.Cast(N.MethodCall(deepcopy(of), "len", [], N.T_I64), _USIZE)])
+        if method == "drain" and count == 1 and ty.kind in ("list", "bytes") and isinstance(part := e.args[0], N.Intrinsic) and part.name == "range_value":
+            if not _plain(of):
+                raise _Unknown("drain of something that is worked out")
+            first, last, closed = part.args
+            first = N.Lit(_USIZE, 0) if first.ty == N.T_VOID else first
+            stop = N.MethodCall(deepcopy(of), "len", [], N.T_I64) if last.ty == N.T_VOID else last
+            return N.MethodCall(of, "drain", [first, N.Binary("+", as_kind(stop, _USIZE), N.Lit(_USIZE, 1), _USIZE) if closed.value else stop])
+        return self.method_of(e)
+
+    @staticmethod
+    def closure(names: list, body: Any) -> N.Intrinsic:
+        made = N.Intrinsic("unparsed:closure", [body], N.T_ANY)
+        made.closure = (names, body)
+        return made
+
+    def of_keys(self, e: N.MethodCall) -> Any:
+        """What maps and sets do by their keys."""
+        of, ty, method, only = e.receiver, e.receiver.ty, e.method, e.receiver.ty.bits == SET
+        in_order, key = ty.name == SORTED, ty.params[0]
+        table = W.SORTED_SET if only else W.SORTED_KEYS
+        if in_order and (method, len(e.args)) in table:
+            if not _plain(of):
+                raise _Unknown(f"{method} of a map that is worked out")
+            return self.made((method, 0), table[method, 0].replace("WHOLE", self.text(ty)), {"K": key, **({} if only else {"V": ty.params[1]})}, ty, [self.keys_of(of), deepcopy(of)])
+        if in_order and only and method in ("first", "last") and not e.args:
+            return N.MethodCall(self.keys_of(of), method, [])
+        if method == "range" and in_order and not only and isinstance(part := e.args[0], N.Intrinsic) and part.name == "range_value":
+            first, last, closed = part.args
+            self.count += 1
+            x = f"um_x{self.count}"
+            tests = [N.Binary(op, N.Var(x, key), as_kind(end, key), N.T_BOOL) for op, end in ((">=", first), ("<=" if closed.value else "<", last)) if end.ty != N.T_VOID]
+            test = N.Lit(N.T_BOOL, True) if not tests else tests[0] if len(tests) == 1 else N.Binary("&&", *tests, N.T_BOOL)
+            return N.MethodCall(N.MethodCall(of, "iter", []), "filter", [self.closure([[x, "_"]], test)])
+        if not only or len(e.args) != 1 or e.args[0].ty.kind != "dict" or not self.clear(e.args[0].ty):
+            return None
+        other = e.args[0]
+        if not _plain(of) or not _plain(other):
+            raise _Unknown(f"{method} of a set that is worked out")
+
+        def test(b: Any, there: bool) -> N.Intrinsic:
+            self.count += 1
+            x = f"um_x{self.count}"
+            has = N.MethodCall(deepcopy(b), "contains_key", [N.Var(x, key)], N.T_BOOL)
+            return self.closure([x], has if there else N.Unary("!", has, N.T_BOOL))
+
+        def items(a: Any, *given: Any) -> N.MethodCall:
+            start = N.MethodCall(deepcopy(a), "iter", [])
+            return N.MethodCall(start, "filter", [test(*given)]) if given else start
+
+        if method in ("intersection", "difference"):
+            return items(of, other, method == "intersection")
+        if method in ("is_subset", "is_superset"):
+            a, b = (of, other) if method == "is_subset" else (other, of)
+            return N.MethodCall(items(a), "all", [test(b, True)])
+        if method == "is_disjoint":
+            return N.MethodCall(items(of), "all", [test(other, False)])
+        if method in ("union", "symmetric_difference"):
+            left, right = items(of, *((other, False) if method != "union" else ())), items(other, of, False)
+            if not in_order:
+                return N.MethodCall(left, "chain", [right])
+            a, b = self.listed(left), self.listed(right)
+            if a is None or b is None:
+                return None
+            made = self.made(("merged", 0), W.MERGED, {"T": key}, a.ty, [a, b])
+            made.ty = a.ty
+            return made
+        return None
+
+    def formatted(self, e: N.MethodCall) -> Any:
+        """``{:>+08.2}`` and its kin, a text."""
+        of, ty, (width, many), spec = e.receiver, e.receiver.ty, e.args, e.spec
+        letter = ty.kind == "i64" and ty.bits == N.T_LETTER.bits
+        number, how, exact = (ty.is_int and not letter) or ty.kind == "f64", spec["how"], None if isinstance(many, N.Lit) and many.value == -1 else many
+
+        def text(key: str, made: str, *given: Any) -> N.Call:
+            call = self.made((key, len(given)), made, {}, N.T_STR, list(given))
+            call.ty = N.T_STR
+            return call
+
+        if how == "?":
+            if spec["alt"] or exact is not None:
+                raise _Unknown("{:#?}")
+            out: Any = N.MethodCall(of, "in debug", [], N.T_STR)
+        elif how:
+            if not ty.is_int or letter:
+                raise _Unknown(f"{{:{how}}} of a {ty.name or ty.kind}")
+            narrow = {"i32": N.T_U32, "i64": N.T_U64}.get(ty.kind)
+            base, mark = {"x": (16, "0x"), "X": (16, "0x"), "o": (8, "0o"), "b": (2, "0b")}[how]
+            bits = N.Cast(of, narrow) if narrow else of
+            out = text(f"in base {how}{spec['alt'] or ''}", W.written_in(base, how == "X", mark if spec["alt"] else "").replace("WIDE", "u64"), bits if bits.ty == N.T_U64 else N.Cast(bits, N.T_U64))
+        elif ty.kind == "f64" and exact is not None:
+            if not isinstance(exact, N.Lit):
+                raise _Unknown("a number of digits that is worked out")
+            out = N.MethodCall(of, "format to", [N.Lit(N.T_STR, f".{exact.value}f")], N.T_STR)
+        elif number or ty.kind == "bool":
+            out = N.Cast(of, N.T_STR)
+        elif letter or ty.kind == "str":
+            out = N.Intrinsic("chr", [of], N.T_STR) if letter else of
+            if exact is not None:
+                out = text("short", W.SHORT, out, as_kind(exact, _USIZE))
+        else:
+            raise _Unknown(f"a width for a {ty.name or ty.kind}")
+        if spec["sign"] and number:
+            out = text("signed", W.SIGNED, out)
+        if isinstance(width, N.Lit) and width.value == 0:
+            return out
+        width = as_kind(width, _USIZE)
+        if spec["zero"] and number:
+            return text("zeroed", W.ZEROED, out, width, N.Lit(_USIZE, int(bool(spec["alt"] and how))))
+        side = {"<": 0, ">": 1, "^": 2}[spec["align"] or (">" if number else "<")]
+        return text("padded", W.PADDED, out, width, N.Lit(N.T_STR, spec["fill"] or " "), N.Lit(N.T_I64, side))
 
     def plain(self, e: N.MethodCall) -> Any:
         ty, args, key = e.receiver.ty, e.args, (e.method, len(e.args))
         given = {}
         if ty.kind == "struct" and ty.name.startswith("Option_") and ty.name in self.types.records:
             return self.of_option(e, self.inner(ty))
-        if ty.kind == "list" and ty.params and self.clear(ty):
-            item = ty.params[0]
+        if ty.kind == "struct" and ty.name.startswith("Result_") and ty.name in self.types.records:
+            return self.of_result(e)
+        if (ty.kind == "list" and ty.params and self.clear(ty)) or ty.kind == "bytes":
+            item = ty.params[0] if ty.kind == "list" else N.T_U8
             text = _TEXTS.get(key) if item == N.T_STR else _DEQUE.get(key) or _LIST.get(key)
-            text = text or _LIST.get(key)
+            text = (W.BYTES.get(key) if ty.kind == "bytes" else None) or text or _LIST.get(key) or W.LIST.get(key)
+            if text and "RESULT" in text:
+                found = self.record("Result_u64_u64", [N.UIRField("um_ok", N.T_BOOL), N.UIRField("um_value", _USIZE), N.UIRField("um_error", _USIZE)], True)
+                text = text.replace("RESULT", self.text(found))
             if text is None or (key[0] == "concat" and item.kind not in ("str", "list")) or (key[0] == "get" and not args[0].ty.is_int):
                 return None
             given = {"T": item}
         elif ty.kind == "str":
-            text = _STR.get(key)
+            text = _STR.get(key) or W.TEXT.get(key)
             if text is None:
                 return None
-            if args and args[0].ty != N.T_STR:
-                if not (args[0].ty.kind == "i64" and args[0].ty.bits == N.T_LETTER.bits) and not getattr(args[0], "is_char", False):
+            if args and args[-1].ty != N.T_STR and text.split(")")[0].endswith("p: &str"):
+                if not (args[-1].ty.kind == "i64" and args[-1].ty.bits == N.T_LETTER.bits) and not getattr(args[-1], "is_char", False):
                     return None
-                args = [N.Intrinsic("chr", [args[0]], N.T_STR)]
+                args = [*args[:-1], N.Intrinsic("chr", [args[-1]], N.T_STR)]
             if key == ("pop", 0):
                 return None
         elif ty.kind == "dict" and self.clear(ty):
@@ -480,7 +885,7 @@ class _Late:
         if ty.kind == "list":
             kinds, params, args = self.bound(told[0][0], ty.params[0]), [f"um_v: &mut {self.text(ty)}"], [e.receiver]
         else:
-            kinds = {n: t for p, k in zip(told[0], ty.params) for n, t in self.bound(p, k).items()}
+            kinds = {n: t for p, k in zip(told[0], ty.params, strict=False) for n, t in self.bound(p, k).items()}
             if not isinstance(e.receiver, (N.Var, N.FieldAccess)):
                 return None
             params, args = [f"um_s: &Vec<{self.text(ty.params[0])}>", f"um_v: &mut {self.text(ty)}"], [self.keys_of(deepcopy(e.receiver)), e.receiver]
@@ -500,10 +905,46 @@ class _Late:
                     f"{self.binding(told[0][0], 'um_k', ty.params[0])} {value} if !{hole} {{ um_v.remove(&um_k); }} um_i += 1; }} }}\n")
         return self.call(("retain", self.count), text, args, N.T_VOID, {hole: body}, "_um_list_sum_" if ty.kind == "dict" else "")
 
+    def of_result(self, e: N.MethodCall) -> Any:
+        """``unwrap_or``, ``ok`` and so on, of a record of a Result."""
+        ty, key = e.receiver.ty, (e.method, len(e.args))
+        fields = {f.name: f.ty for f in self.types.records[ty.name].fields}
+        good, bad = fields.get("um_value"), fields["um_error"]
+        if good is None:
+            return None
+        if key == ("unwrap_or_default", 0):
+            return self.made(("unwrap_or", 1), W.RESULT["unwrap_or", 1].replace("RESULT", self.text(ty)), {"T": good}, ty, [e.receiver, self.zero(good)])
+        if key in W.RESULT:
+            return self.made(key, W.RESULT[key].replace("RESULT", self.text(ty)), {"T": good, "E": bad}, ty, [e.receiver, *e.args])
+        told = _closure(e.args[0]) if key in (("unwrap_or_else", 1), ("map", 1)) else None
+        if told is None or told[1] is None or len(told[0]) != 1 or not isinstance(told[0][0], str) or e.method != "unwrap_or_else":
+            return None
+        kinds = {told[0][0]: bad} if told[0][0] != "_" else {}
+        self.type_of(told[1], kinds)
+        body = as_kind(self.want(self.got, good), good)
+        if body.ty != good:
+            return None
+        caught = self.caught(body, kinds)
+        self.count += 1
+        hole = f"um_hole_{self.count}"
+        head = [f"r: {self.text(ty)}", *(f"{n}: {self.text(t)}" for n, t in caught.items())]
+        return self.call(("closure", self.count), f"fn NAME({', '.join(head)}) -> {self.text(good)} {{ if r.um_ok {{ return r.um_value; }} {self.binding(told[0][0], 'r.um_error', bad)} return {hole}; }}\n",
+                         [e.receiver, *(N.Var(n, t) for n, t in caught.items())], N.T_ANY, {hole: body})
+
     def of_option(self, e: N.MethodCall, inner: N.UIRType) -> Any:
         key = (e.method, len(e.args))
-        if e.method in ("copied", "cloned", "as_ref", "as_deref", "clone", "as_deref_mut") and not e.args:
+        if e.method in ("clone", "cloned") and not e.args and not self.copies(inner) and inner.kind != "str":   # copies.py goes down to the last list
+            return None if e.method == "clone" and e.ty == e.receiver.ty else N.MethodCall(e.receiver, "clone", [], e.receiver.ty)
+        if e.method in ("copied", "cloned", "as_ref", "as_deref", "clone") and not e.args:
             return e.receiver
+        if e.method in ("as_mut", "as_deref_mut") and not e.args:
+            if inner.kind not in ("struct", "list", "dict"):
+                raise ValueError(f"{_FAIL}{e.method} of an Option of a {inner.kind}")
+            return e.receiver
+        if key in W.OPTION:
+            if not _place(e.receiver):
+                raise ValueError(f"{_FAIL}{e.method} of an Option that is worked out")
+            return self.made(key, W.OPTION[key], {"T": inner}, e.receiver.ty, [e.receiver, *e.args])
         if key in _OPTION:
             return self.made(key, _OPTION[key], {"T": inner}, e.receiver.ty, [e.receiver, *e.args])
         if key == ("unwrap_or_default", 0):
@@ -546,13 +987,13 @@ class _Late:
         record = self.types.records.get(ty.name)
         if record is None or not ty.name.startswith("Tuple_") or len(record.fields) != len(param):
             raise _Unknown("a pattern that is not one of a tuple")
-        return {n: t for p, f in zip(param, record.fields) for n, t in self.bound(p, f.ty).items()}
+        return {n: t for p, f in zip(param, record.fields, strict=True) for n, t in self.bound(p, f.ty).items()}
 
     def binding(self, param: Any, at: str, ty: N.UIRType) -> str:
         if isinstance(param, str):
             return "" if param == "_" else f"let {param}: {self.text(ty)} = {at}; "
         fields = self.types.records[ty.name].fields
-        return "".join(self.binding(p, f"{at}.{f.name}", f.ty) for p, f in zip(param, fields))
+        return "".join(self.binding(p, f"{at}.{f.name}", f.ty) for p, f in zip(param, fields, strict=True))
 
     def caught(self, body: Any, own: dict) -> dict[str, N.UIRType]:
         """What a closure uses from around it."""
@@ -570,7 +1011,7 @@ class _Late:
     def source(self, e: Any) -> tuple[list, str, N.UIRType, list] | None:
         """(arguments, the parameters, the type of an item, how an item is reached) of what a chain goes over."""
         if isinstance(e, N.Intrinsic) and e.name == "range_value":
-            ends = [a for a in e.args[:2]]
+            ends = list(e.args[:2])
             ty = next((a.ty for a in ends if a.ty.is_int and not isinstance(a, N.Lit)), getattr(e, "wanted", None) or ends[0].ty)
             if not all(a.ty.is_int for a in ends):
                 return None
@@ -612,7 +1053,7 @@ class _Late:
         while isinstance(at, N.MethodCall) and at.method in _STAGES and not at.receiver.ty.name.startswith("Option_"):
             stages.insert(0, at)
             at = at.receiver
-        if e.method in ("min", "max") and e.args or (at is e.receiver and not (isinstance(at, N.MethodCall) or isinstance(at, N.Intrinsic)) and e.method in ("last", "find")):
+        if e.method in ("min", "max") and e.args or (at is e.receiver and not isinstance(at, (N.MethodCall, N.Intrinsic)) and e.method in ("last", "find")):
             return None
         ranged = self.source(at)
         params, args, lines, holes, self.stop = [], [], [], {}, False
@@ -640,7 +1081,7 @@ class _Late:
                 args, params = [items], [f"um_s: &{self.text(items.ty)}"]
             else:
                 return None
-            back = bool(stages) and stages[0].method in ("rev",)
+            back = bool(stages) and stages[0].method == "rev"
             while stages and stages[0].method in _NO_STEP:
                 stages = stages[1:]
                 back = bool(stages) and stages[0].method == "rev"
@@ -783,6 +1224,14 @@ class _Late:
             return [x], N.Call(f.name, [N.Var(x, item)])
         return None
 
+    def of_two(self, f: Any) -> tuple | None:
+        """``fold(0.0, f64::max)``"""
+        if not (isinstance(f, N.FieldAccess) and isinstance(f.receiver, N.Var) and f.field_name in ("max", "min") and f.receiver.name in ("f64", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "cmp")):
+            return None
+        self.count += 1
+        a, b = f"um_a{self.count}", f"um_b{self.count}"
+        return [a, b], N.Intrinsic(f.field_name, [N.Var(a), N.Var(b)], N.T_ANY)
+
     def nested(self, ty: N.UIRType, what: str, k: int, new: str, inside: list) -> N.UIRType:
         if ty.kind == "struct" and ty.name.startswith("Option_"):
             inner = self.inner(ty)
@@ -879,8 +1328,8 @@ class _Late:
                 final = into if self.clear(into) else N.UIRType("dict", tuple(kinds), name=into.name)
                 out = self.text(final)
                 lines.append(f"let mut out: {out} = {out.split('<')[0]}::new();")
-                casts = [f" as {self.text(w)}" if w.is_int and w.kind != t.kind else "" for t, w in zip(kinds, final.params)]
-                inside += [self.fits(f"{x}.um_{at}", t, w) for at, (t, w) in enumerate(zip(kinds, final.params)) if casts[at]]
+                casts = [f" as {self.text(w)}" if w.is_int and w.kind != t.kind else "" for t, w in zip(kinds, final.params, strict=True)]
+                inside += [self.fits(f"{x}.um_{at}", t, w) for at, (t, w) in enumerate(zip(kinds, final.params, strict=True)) if casts[at]]
                 inside.append(f"out.insert({x}.um_0{casts[0]}, {x}.um_1{casts[1]});")
             else:
                 raise _Unknown(f"collect into a {into.name or into.kind}")
@@ -904,6 +1353,8 @@ class _Late:
             out, final, after, self.stop = "bool", N.T_BOOL, f"return {'false' if method == 'any' else 'true'};", self.stop
             inside.append(f"if {'' if method == 'any' else '!'}{hole} {{ return {'true' if method == 'any' else 'false'}; }}")
         elif method in ("find", "next", "find_map"):
+            if isinstance(e.receiver, (N.Var, N.FieldAccess)):   # the next call would have to go on from here
+                raise ValueError(f"{_FAIL}{method} of an iterator that is kept in a variable")
             kept = self.inner(gives) if method == "find_map" else item
             out, final, after, any_order = f"Option<{self.text(kept)}>", self.option(kept), "return None;", False
             inside.append(f"let um_g: {out} = {hole}; if um_g.um_some {{ return um_g; }}" if method == "find_map" else f"if {hole} {{ return Some({x}); }}" if hole else f"return Some({x});")
@@ -932,15 +1383,18 @@ class _Late:
             inside.append(f"if !{held}.um_some || {better} {{ {put} }}" if better else put)
             any_order = any_order and method != "last"
         elif method == "fold":
-            names, does = _closure(e.args[1]) or (None, None)
-            if names is None or len(names) != 2 or not isinstance(names[0], str) or not self.clear(e.args[0].ty):
+            names, does = _closure(e.args[1]) or self.of_two(e.args[1]) or (None, None)
+            if names is not None and isinstance(e.args[0], N.TupleLit) and self.sure and all(self.clear(i.ty) for i in e.args[0].items):
+                e.args[0] = N.NewStruct(self.tuple([i.ty for i in e.args[0].items]).name, e.args[0].items)
+                e.args[0].ty = N.t_struct(e.args[0].struct_name)
+            if names is None or len(names) != 2 or not self.clear(e.args[0].ty):
                 raise _Unknown("fold with this function")
             into = asked if asked is not None and asked.is_numeric and e.args[0].ty.is_numeric else e.args[0].ty
-            kinds = {names[0]: into, **self.bound(names[1], item)}
+            kinds = {**self.bound(names[0], into), **self.bound(names[1], item)}
             gives = self.type_of(does, kinds)
             if into.is_int and gives.is_int and isinstance(e.args[0], N.Lit) and gives.kind != into.kind and asked is None:
                 into = gives
-                kinds[names[0]] = into
+                kinds.update(self.bound(names[0], into))
                 self.type_of(does, kinds)
             does = as_kind(self.want(self.got, into), into)
             for n, t in self.caught(does, kinds).items():
@@ -952,7 +1406,7 @@ class _Late:
             params.append(f"um_start: {out}")
             args.append(as_kind(e.args[0], into))
             lines.append(f"let mut out: {out} = um_start;")
-            inside.append(f"let {names[0]}: {out} = out; " + self.binding(names[1], x, item) + f"out = {hole};")
+            inside.append(self.binding(names[0], "out", into) + self.binding(names[1], x, item) + f"out = {hole};")
         elif method in ("partition", "unzip"):
             if method == "unzip":
                 if not item.name.startswith("Tuple_") or len(self.types.records[item.name].fields) != 2:
@@ -973,6 +1427,170 @@ class _Late:
         return self.call(("chain", self.count), text, args, final, holes, "_um_list_sum_" if any_order else "")
 
 
+def _place(e: Any) -> bool:
+    """A variable, a field or an item: what a change stays in."""
+    while isinstance(e, (N.FieldAccess, N.Index)):
+        e = e.receiver
+    return isinstance(e, N.Var)
+
+
+def _shown(names: Any) -> str:
+    return names if isinstance(names, str) else f"({', '.join(map(_shown, names))})"
+
+
+_WRITTEN = dict.fromkeys(("i32", "i64", "u8", "u16", "u32", "u64", "f64", "bool", "str"), "")
+
+
+def _open(e: Any) -> bool:
+    """A number, or a list of numbers, that may still get another type."""
+    return isinstance(e, N.Lit) and e.ty.is_int and not e.ty.bits or isinstance(e, N.ListLit) and any(_open(i) for i in e.items)
+
+
+def _parses(e: Any) -> bool:
+    return isinstance(e, N.MethodCall) and e.method == "parse" and not e.args and getattr(e, "fish", None) is None
+
+
+def _bodies(mod: N.UIRModule) -> list[list]:
+    return [mod.main_body, *(f.body for f in mod.functions), *(m.body for s in mod.structs for m in (*s.methods, *s.static_methods))]
+
+
+def _find_closures(late: _Late) -> None:
+    """``let add = |x| x + 1;``. The variable goes away once nothing uses it."""
+    seen: dict[str, int] = {}
+    decls = [(body, d) for body in _bodies(late.mod) for d in walk(body) if isinstance(d, N.Decl)]
+    for body, d in decls:
+        if _closure(d.init) is not None and not d.name.startswith("um_fn_") and sum(o is body and x.name == d.name for o, x in decls) == 1:   # a name of its own
+            late.count += 1
+            old, d.name = d.name, f"um_fn_{late.count}"
+            for n in walk(body):
+                if isinstance(n, N.Var) and n.name == old:
+                    n.name = d.name
+                elif isinstance(n, N.Call) and n.callee == old:
+                    n.callee = d.name
+        seen[d.name] = seen.get(d.name, 0) + 1
+    for body, d in decls:
+        if _closure(d.init) is None:
+            continue
+        nodes = list(walk(body))
+        if any(isinstance(n, N.Var) and n.name == d.name or isinstance(n, N.Call) and n.callee == d.name for n in nodes):
+            if seen[d.name] == 1:
+                late.closures[d.name] = d.init
+        else:
+            for part in [body, *(b for n in nodes for b in _inner(n) if isinstance(n, N.UIRStmt))]:
+                part[:] = [st for st in part if st is not d]
+
+
+def _texts_that_change(late: _Late) -> bool:
+    """``s.pop()`` gives a letter and changes ``s``: here first the one and then the other, where nothing else in the statement uses ``s``."""
+    found = False
+
+    def of(st: Any) -> tuple | None:
+        spot, held = None, [st.init if isinstance(st, N.Decl) else st.value if isinstance(st, N.Assign) else st.expr if isinstance(st, N.ExprStmt) else st]
+        nodes = list(walk(held))
+        for n in nodes:
+            if isinstance(n, N.MethodCall) and (n.method, len(n.args)) in W.CHANGES and n.receiver.ty.kind == "str" and _plain(n.receiver) and not isinstance(n.receiver, N.Lit):
+                if spot is not None:
+                    return None
+                spot = n
+        if spot is None:
+            return None
+        root = spot.receiver
+        while isinstance(root, (N.FieldAccess, N.Index)):
+            root = root.receiver
+        used = sum(isinstance(n, N.Var) and n.name == root.name for n in nodes)
+        return (spot, root) if used == 1 and not (isinstance(st, N.Assign) and any(isinstance(n, N.Var) and n.name == root.name for n in walk(st.target))) else None
+
+    def settle(body: list) -> None:
+        nonlocal found
+        i = 0
+        while i < len(body):
+            st = body[i]
+            if isinstance(st, (N.Decl, N.Assign, N.ExprStmt, N.Print)) and (told := of(st)) is not None:
+                spot, _ = told
+                gives, then = W.CHANGES[spot.method, len(spot.args)]
+                place = deepcopy(spot.receiver)
+                new = N.Lit(N.T_STR, "") if not then else N.MethodCall(deepcopy(place), then, deepcopy(spot.args), N.T_STR)
+                after = N.Assign(place, new)
+                alone = isinstance(st, N.ExprStmt) and st.expr is spot
+                if gives is None and not alone:
+                    raise ValueError(f"{_FAIL}{spot.method} of a text inside of something else")
+                if spot.args and not all(_plain(a) for a in spot.args) and gives is not None:
+                    raise ValueError(f"{_FAIL}{spot.method} of a text at a place that is worked out")
+                if alone and (gives is None or spot.method == "pop"):
+                    body[i] = after
+                else:
+                    spot.method = gives
+                    body.insert(i + 1, after)
+                    i += 1
+                found = True
+            for part in _inner(st):
+                settle(part)
+            i += 1
+
+    for body in _bodies(late.mod):
+        settle(body)
+    return found
+
+
+def _must_be_there(late: _Late, body: list) -> bool:
+    """``*m.get_mut(k).unwrap() = x``: there has to be a k already."""
+    found = False
+    for i, st in reversed(list(enumerate(body))):
+        for part in _inner(st):
+            found = _must_be_there(late, part) or found
+        place = st.target if isinstance(st, N.Assign) else None
+        if isinstance(place, N.Index) and getattr(place, "must", False) and late.clear(place.receiver.ty):
+            place.must = False
+            if place.receiver.ty.kind == "dict":
+                if not _plain(place.receiver) or not _plain(place.index):
+                    raise ValueError(f"{_FAIL}get_mut of something that is worked out")
+                asked = N.MethodCall(deepcopy(place.receiver), "contains_key", [deepcopy(place.index)], N.T_BOOL)
+                body.insert(i, N.If(N.Unary("!", asked, N.T_BOOL), [N.Throw("RuntimeError", N.Lit(N.T_STR, "called `Option::unwrap()` on a `None` value"))], []))
+                found = True
+    return found
+
+
+def _changing_pairs(late: _Late, body: list) -> bool:
+    """``for (k, v) in m.iter_mut()`` and ``for v in m.values_mut()``: ``v`` is written as the place in the map, or in the list."""
+    from universal_migrator.uir.rust_rules import put_place
+
+    found = False
+    for i, st in enumerate(body):
+        if isinstance(st, N.ForEach):
+            of = st.iterable
+            values = isinstance(of, N.MethodCall) and of.method == "values_mut" and not of.args
+            if values:
+                of = of.receiver
+            if (values or getattr(st, "changes", False)) and late.clear(of.ty) and of.ty.kind in ("dict", "list"):
+                if not _plain(of):
+                    raise ValueError(f"{_FAIL}a loop that changes something without a name")
+                late.count += 1
+                key, found = f"um_key{late.count}", True
+                if of.ty.kind == "dict":
+                    ty = of.ty
+                    if values:
+                        put_place(st.body, st.var, N.Index(deepcopy(of), N.Var(key, ty.params[0]), ty.params[1]))
+                    else:
+                        parts, rest = st.body[:st.pairs], st.body[st.pairs:]
+                        for d in parts:
+                            put_place(rest, d.name, N.Var(key, ty.params[0]) if isinstance(d.init, N.Var) or getattr(d.init, "method", "") == "getKey" else N.Index(deepcopy(of), N.Var(key, ty.params[0]), ty.params[1]))
+                        st.body[:] = rest
+                    st.var, st.var_ty, st.iterable, st.over_map, st.changes = key, ty.params[0], late.keys_of(of), False, False
+                    st.pairs = None
+                else:
+                    if not (of.ty.params and of.ty.params[0].name.startswith("Tuple_")):
+                        raise ValueError(f"{_FAIL}a loop over pairs that are not in a map")
+                    fields = late.types.records[of.ty.params[0].name].fields
+                    parts, rest = st.body[:st.pairs], st.body[st.pairs:]
+                    for d in parts:
+                        at = int(d.init.method == "getValue")
+                        put_place(rest, d.name, N.FieldAccess(N.Index(deepcopy(of), N.Var(key, N.T_I64), of.ty.params[0]), f"um_{at}", fields[at].ty))
+                    body[i] = N.ForRange(key, N.T_I64, N.Lit(N.T_I64, 0), N.Intrinsic("list_len", [deepcopy(of)], N.T_I64), None, rest)
+        for part in _inner(body[i]):
+            found = _changing_pairs(late, part) or found
+    return found
+
+
 def _wants(late: _Late) -> None:
     """Tell each value what is asked for where it stands."""
     mod = late.mod
@@ -991,15 +1609,15 @@ def _wants(late: _Late) -> None:
             elif isinstance(n, (N.Call, N.MethodCall)):
                 kinds = takes.get(n.callee if isinstance(n, N.Call) else (n.receiver.ty.name, n.method))
                 if kinds and len(kinds) == len(n.args):
-                    n.args = [late.want(a, t) for a, t in zip(n.args, kinds)]
+                    n.args = [late.want(a, t) for a, t in zip(n.args, kinds, strict=True)]
                 elif isinstance(n, N.MethodCall) and n.args and n.receiver.ty.kind == "list" and n.receiver.ty.params and n.method in ("push", "push_back", "push_front", "insert", "contains"):
                     n.args[-1] = late.want(n.args[-1], n.receiver.ty.params[0])
                 elif isinstance(n, N.MethodCall) and n.args and n.receiver.ty.kind == "dict" and len(n.receiver.ty.params) == 2 and n.method in ("insert", "get_or", "contains_key", "contains", "get", "get_mut", "remove"):
-                    n.args = [as_kind(late.want(a, t), t) for a, t in zip(n.args, n.receiver.ty.params)]
+                    n.args = [as_kind(late.want(a, t), t) for a, t in zip(n.args, n.receiver.ty.params, strict=False)]
             elif isinstance(n, N.Index) and n.receiver.ty.kind == "dict" and late.clear(n.receiver.ty):
                 n.index = as_kind(late.want(n.index, n.receiver.ty.params[0]), n.receiver.ty.params[0])
             elif isinstance(n, N.NewStruct) and n.struct_name in late.types.records and len(n.args) == len(late.types.records[n.struct_name].fields):
-                n.args = [late.want(a, f.ty) for a, f in zip(n.args, late.types.records[n.struct_name].fields)]
+                n.args = [late.want(a, f.ty) for a, f in zip(n.args, late.types.records[n.struct_name].fields, strict=True)]
 
 
 def _without_marks(mod: N.UIRModule) -> None:
@@ -1024,6 +1642,27 @@ def _pairs_of_a_list(loop: N.ForEach, fields: list) -> None:
         return e
 
     _rewrite(loop.body, change)
+    loop.over_map = False
+
+
+def _steps_of_its_own(late: _Late, loop: N.ForEach) -> bool:
+    """A loop over a record with ``impl Iterator``: ``next`` until it gives None."""
+    gives = next(m.return_ty for m in late.types.records[loop.iterable.ty.name].methods if m.name == "next")
+    if gives.name not in late.types.records:
+        return False
+    late.count += 1
+    over, step = N.Var(f"um_over{late.count}", loop.iterable.ty), N.Var(f"um_step{late.count}", gives)
+    inner = late.inner(gives)
+    made = [N.Decl(over.name, over.ty, loop.iterable), N.While(N.Lit(N.T_BOOL, True), [
+        N.Decl(step.name, gives, N.MethodCall(over, "next", [], gives)), N.If(N.Unary("!", N.FieldAccess(step, "um_some", N.T_BOOL), N.T_BOOL), [N.Break()], []),
+        N.Decl(loop.var, inner, N.FieldAccess(step, "um_value", inner)), *loop.body])]
+    for body in _bodies(late.mod):
+        for part in [body, *(b for n in walk(body) if isinstance(n, N.UIRStmt) for b in _inner(n))]:
+            for i, st in enumerate(part):
+                if st is loop:
+                    part[i:i + 1] = made
+                    return True
+    return False
 
 
 def settle_rust_library(mod: N.UIRModule) -> None:
@@ -1040,14 +1679,27 @@ def settle_rust_library(mod: N.UIRModule) -> None:
         seen.open = True
         seen.run()
 
+    from universal_migrator.uir.rust_rules import _make_parse_fn
+
+    for kind in sorted({n.callee.removeprefix("_um_rust_parse_") for n in walk([mod.functions, mod.structs, mod.main_body, mod.constants]) if isinstance(n, N.Call) and n.callee.startswith("_um_rust_parse_")}):
+        _make_parse_fn(mod, kind)
+    empty = {s.name for s in mod.structs if not s.fields and not s.bases or not s.fields and s.name not in getattr(mod, "traits", ())}
+    names = {d.name for d in walk([mod.functions, mod.structs, mod.main_body]) if isinstance(d, N.Decl)}
+    for part in (mod.functions, mod.structs, mod.main_body):   # a value of ``struct Unit;``
+        _rewrite(part, lambda e: N.NewStruct(e.name, []) if isinstance(e, N.Var) and e.name in empty and e.name not in names else e)
     infer()
     late = _Late(mod)
     for _ in range(40):
         late.start()
         late.why = ""
-        _wants(late)
         before = late.count
-        changed = [False]
+        _wants(late)
+        _find_closures(late)
+        changed = [_texts_that_change(late)]
+        for body in _bodies(mod):
+            changed[0] = _changing_pairs(late, body) or changed[0]
+            changed[0] = _must_be_there(late, body) or changed[0]
+        late.lifted([mod.functions, mod.structs, mod.main_body])
 
         def change(e, changed=changed):
             if isinstance(e, N.UIRExpr):
@@ -1066,6 +1718,9 @@ def settle_rust_library(mod: N.UIRModule) -> None:
         letters_of(mod)
         for n in loops:
             of = n.iterable
+            if of.ty.kind == "struct" and (st := late.types.records.get(of.ty.name)) is not None and any(m.name == "next" for m in st.methods):
+                changed[0] = _steps_of_its_own(late, n) or changed[0]
+                continue
             if n.var_ty.kind in ("any", "tuple") and of.ty.kind == "list" and late.clear(of.ty):
                 n.var_ty = of.ty.params[0]
             if of.ty.kind == "list" and of.ty.params and of.ty.params[0].name.startswith("Tuple_") and not isinstance(of, N.Intrinsic):
@@ -1089,6 +1744,8 @@ def settle_rust_library(mod: N.UIRModule) -> None:
         infer()
         settle_tuples(mod, last=False)
         infer()
+    if any(isinstance(n, N.Decl) and getattr(n.init, "heap", False) and n.ty.bits != HEAP for n in walk([mod.functions, mod.structs, mod.main_body])):
+        raise ValueError(f"{_FAIL}a BinaryHeap whose type is not known")
     _without_marks(mod)
     infer_types(mod)
     for n in walk([mod.structs, mod.functions, mod.main_body]):

@@ -278,7 +278,7 @@ function shell(ts, lang, mods, entry, library) {
   const list = ["prelude", ...mods.map((m) => m.cls)].map((m) => `mod ${m};`).join("\n");
   const head = `#![forbid(unsafe_code)]\n#![allow(warnings)]\n#[macro_use]\npub mod js;\nmod js_math;\n${list}\n\n/// Every module of the program; \`js::require\` gives the exports of one.\npub fn modules() {\n    js::start(prelude::module());\n${load}\n}\n`;
   return {
-    "Cargo.toml": `[package]\nname = "migrated"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n\n[profile.release]\nopt-level = 0\n\n[workspace]\n`,
+    "Cargo.toml": `[package]\nname = "migrated"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n\n[profile.dev]\ndebug = 0\n\n[profile.release]\nopt-level = 0\n\n[workspace]\n`,
     "src/js.rs": names(rt("js.rs")), "src/js_math.rs": rt("js_math.rs"), "src/prelude.rs": lib,
     ...(library ? { "src/lib.rs": head } : { "src/main.rs": head + `\nfn main() {\n    std::thread::Builder::new().stack_size(1 << 30).spawn(|| {\n        modules();\n        js::run(${quote(entry)});\n    }).unwrap().join().unwrap_or_else(|_| std::process::exit(101));\n}\n` }),
   };

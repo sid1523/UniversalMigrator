@@ -6,6 +6,7 @@ types are known, and is then the field.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any
 
 from universal_migrator.uir import nodes as N
@@ -39,7 +40,7 @@ class Tuples:
         self.need("(")
         while self.peek() != ")":
             ty = self.try_parse_type()
-            if ty is None or ty == N.T_ANY or ty == N.T_VOID or N.T_ANY in ty.params:
+            if ty is None or ty in (N.T_ANY, N.T_VOID) or N.T_ANY in ty.params:
                 self.i = saved
                 self.skip_balanced("(", ")")
                 return N.T_ANY
@@ -88,7 +89,7 @@ class Tuples:
             if isinstance(name, list):
                 out += self.taken_apart(name, part(of, at))
             elif name != "_":
-                out.append(N.Decl(name, N.T_ANY, part(of, at)))
+                out.append(N.Decl(name, N.T_ANY, part(deepcopy(of), at)))
         return out
 
     def let_tuple(self) -> list | None:
@@ -105,6 +106,9 @@ class Tuples:
         if self.peek() in ("match", "if"):
             return [*self.value_of(whole, ty), *self.taken_apart(names, N.Var(whole))]
         value = self.parse_expr()
+        if isinstance(value, N.Var) and value.name != "None" and value.name not in str(names):
+            self.take(";")
+            return self.taken_apart(names, value)
         if self.peek() == "else":
             self.i = saved
             self._drain_pending()
@@ -112,8 +116,8 @@ class Tuples:
         self.take(";")
         if isinstance(value, N.TupleLit) and len(value.items) == len(names) and ty == N.T_ANY:   # let (a, b) = (b, a);
             held = [self._fresh("part") for _ in names]
-            return [*self._drain_pending(), *(N.Decl(h, i.ty, i) for h, i in zip(held, value.items)),
-                    *(d for h, n in zip(held, names) for d in (self.taken_apart(n, N.Var(h)) if isinstance(n, list) else [N.Decl(n, N.T_ANY, N.Var(h))] if n != "_" else []))]
+            return [*self._drain_pending(), *(N.Decl(h, i.ty, i) for h, i in zip(held, value.items, strict=True)),
+                    *(d for h, n in zip(held, names, strict=True) for d in (self.taken_apart(n, N.Var(h)) if isinstance(n, list) else [N.Decl(n, N.T_ANY, N.Var(h))] if n != "_" else []))]
         return [*self._drain_pending(), N.Decl(whole, ty, value), *self.taken_apart(names, N.Var(whole))]
 
     def _pairs_loop(self, names: list[str], over: Any, body: list, by_reference: bool = False) -> N.ForEach:
@@ -130,7 +134,7 @@ class Tuples:
         """Whether this chain gives pairs, whatever it goes over."""
         while isinstance(over, N.MethodCall) and over.method in ("filter", "rev", "skip", "take", "step_by", "cloned", "copied", "iter", "into_iter", "take_while", "skip_while", "chain"):
             over = over.receiver
-        return isinstance(over, N.MethodCall) and over.method in ("zip", "map", "enumerate", "char_indices", "filter_map", "flat_map", "windows", "chunks")
+        return isinstance(over, N.MethodCall) and over.method in ("values", "into_values", "keys", "into_keys", "zip", "map", "enumerate", "char_indices", "filter_map", "flat_map", "windows", "chunks")
 
 
 def loop_over_tuples(loop: N.ForEach, ty: Any) -> None:
@@ -189,7 +193,7 @@ def type_from_use(body: list, wanted: Any, functions: dict, options: dict) -> No
             if isinstance(n, (N.Call, N.MethodCall, N.StaticCall)):
                 kinds = functions.get(n.callee if isinstance(n, N.Call) else n.method, [])
                 if len(kinds) == 1 and len(kinds[0]) == len(n.args):
-                    found |= {ty for a, ty in zip(n.args, kinds[0]) if isinstance(a, N.Var) and a.name == d.name}
+                    found |= {ty for a, ty in zip(n.args, kinds[0], strict=True) if isinstance(a, N.Var) and a.name == d.name}
         if len(found) != 1:
             continue
         ty = found.pop()
@@ -212,7 +216,7 @@ def split_tuples(body: list) -> None:
         names = [f"{d.name}_um_{k}" for k in range(len(d.init.items))]
         _rewrite(rest, lambda e: N.Var(names[e.index.value]) if id(e) in found else e)   # noqa: B023
         at = next(i for i, st in enumerate(stmts) if st is d)
-        stmts[at:] = [*(N.Decl(n, v.ty, v) for n, v in zip(names, d.init.items)), *rest]
+        stmts[at:] = [*(N.Decl(n, v.ty, v) for n, v in zip(names, d.init.items, strict=True)), *rest]
 
 
 def settle_tuples(mod: N.UIRModule, last: bool = True) -> None:
@@ -220,9 +224,11 @@ def settle_tuples(mod: N.UIRModule, last: bool = True) -> None:
     if mod.source_lang != "rust":
         return
 
+    in_order = {s.name for s in mod.structs if getattr(s, "in_order", False)}
+
     def change(e: Any) -> Any:
         if isinstance(e, N.Index) and getattr(e, "tuple_part", False):
-            if is_tuple(e.receiver.ty):
+            if is_tuple(e.receiver.ty) or e.receiver.ty.name in in_order:
                 return N.FieldAccess(e.receiver, f"um_{e.index.value}", e.ty)
             if last and e.receiver.ty.kind != "struct":
                 raise ValueError(f"{_FAIL}a part of a tuple whose type is not known")

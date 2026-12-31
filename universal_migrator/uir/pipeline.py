@@ -10,6 +10,7 @@ import sys
 from typing import Any
 
 from universal_migrator.cache import TRANSLATION_CACHE, content_digest
+from universal_migrator.errors import Unsupported
 from universal_migrator.io import (
     is_linked,
     json_bytes,
@@ -17,7 +18,6 @@ from universal_migrator.io import (
     read_bounded_bytes,
 )
 from universal_migrator.languages import has_suffix
-from universal_migrator.errors import Unsupported
 from universal_migrator.uir.artifacts import check_path, publish, reserve
 from universal_migrator.uir.check import check_target
 from universal_migrator.uir.closure import prune_to_exports, validate_project_calls
@@ -143,12 +143,9 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
         validate_closed,
     )
     from universal_migrator.uir.copies import settle_clones
-    from universal_migrator.uir.frontends.rust_tuples import settle_tuples
     from universal_migrator.uir.error_flags import lower_errors
+    from universal_migrator.uir.frontends.rust_tuples import settle_tuples
     from universal_migrator.uir.globals import settle_globals
-    from universal_migrator.uir.rust_compare import settle_compared
-    from universal_migrator.uir.rust_keys import settle_keys_of_rust
-    from universal_migrator.uir.rust_library import settle_rust_library
     from universal_migrator.uir.library import settle_keys, settle_library, settle_shown
     from universal_migrator.uir.maps import (
         check_map_loops,
@@ -157,6 +154,9 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
     )
     from universal_migrator.uir.python_rules import settle_python_rules
     from universal_migrator.uir.references import settle_boxes, settle_number_pointers
+    from universal_migrator.uir.rust_compare import settle_compared
+    from universal_migrator.uir.rust_keys import settle_keys_of_rust
+    from universal_migrator.uir.rust_library import settle_rust_library
     from universal_migrator.uir.rust_rules import (
         settle_containers_of_rust,
         settle_rust_numbers,

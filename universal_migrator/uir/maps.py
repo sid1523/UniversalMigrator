@@ -60,6 +60,8 @@ def lower_map_loops(mod: N.UIRModule) -> None:
 
     def loop(st) -> list | None:
         nonlocal count
+        if getattr(st, "changes", False):   # iter_mut: rust_library.py settles it
+            return None
         of, kind = st.iterable, ""
         name = of.method if isinstance(of, N.MethodCall) and not of.args else of.field_name if isinstance(of, N.FieldAccess) else ""
         if name and name not in own and isinstance(of, N.MethodCall) == (name not in ("Keys", "Values")):

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from copy import deepcopy
-
 from dataclasses import replace
 
 from universal_migrator.uir import nodes as N
@@ -106,6 +105,8 @@ def settle_containers_of_rust(mod: N.UIRModule) -> None:
                     fits = [t for t in told if t.kind == want and t.params and not any(p == N.T_ANY or N.T_ANY in p.params for p in t.params)]
                     if want == "dict":   # a BTreeMap stays one, whatever is put into it
                         fits = [replace(t, name=real.init.ty.name) for t in fits]
+                    elif real.init.ty.bits:   # and so does a BinaryHeap
+                        fits = [replace(t, bits=real.init.ty.bits) for t in fits]
                     if fits and all(t == fits[0] for t in fits) and real.ty != fits[0]:
                         _give(real, fits[0])
                         changed = True
@@ -188,7 +189,9 @@ def settle_borrows(mod: N.UIRModule) -> None:
                     of = of.receiver
                 elif getattr(of, "borrowed", "") != "mut":
                     of = None
-                if of is not None:
+                if of is not None and getattr(st, "pairs", None) is not None:   # of a map, or of a list of pairs: rust_library.py knows it
+                    st.iterable, st.changes = of, True
+                elif of is not None:
                     count += 1
                     index = N.Var(f"um_place{count}")
                     put_place(st.body, st.var, N.Index(deepcopy(of), index))
@@ -547,6 +550,21 @@ def _make_parse_fn(mod: N.UIRModule, kind: str) -> None:
     fname = f"_um_rust_parse_{kind}"
     if any(f.name == fname for f in mod.functions):
         return
+    if kind == "f64":
+        from universal_migrator.uir.frontends.rust_fe import parse_rust_to_uir
+        from universal_migrator.uir.rust_words import PARSE_FLOAT
+        from universal_migrator.uir.typecheck import infer_types
+
+        name = "Result_f64_str"
+        text = PARSE_FLOAT.replace("NAME", fname).replace("RESULT", name)
+        made = parse_rust_to_uir(f"struct {name} {{ um_ok: bool, um_value: f64, um_error: String }}\n{text}\n")
+        _rewrite(made.functions, lambda e: N.Intrinsic("str_to_float", e.args, N.T_F64) if isinstance(e, N.Call) and e.callee == "um_float_of"
+                 else N.Intrinsic("bytes_copy", [e.receiver], N.T_BYTES) if isinstance(e, N.MethodCall) and e.method == "to_vec" else e)
+        infer_types(made)
+        if not any(s.name == name for s in mod.structs):
+            mod.structs += made.structs
+        mod.functions[:0] = made.functions
+        return
     signed, _, tmin, tmax, ty, _ = _INT_META.get(kind, (False, 1, 0, 1, N.T_BOOL, N.T_BOOL))
     res_name = f"Result_{kind}_str"
     if not any(s.name == res_name for s in mod.structs):
@@ -711,7 +729,7 @@ def settle_rust_numbers(mod: N.UIRModule, loose: dict[int, object] | None = None
     for n in walk([mod.constants, mod.structs, mod.functions, mod.main_body]):
         if isinstance(n, N.Call) and n.callee in takes:
             n.args = [N.Intrinsic("bytes_new", [N.Lit(N.T_I64, 0)], N.T_BYTES) if ty == N.T_BYTES and isinstance(a, N.ListLit) and not a.items else a
-                      for a, ty in zip(n.args, takes[n.callee])] if len(n.args) == len(takes[n.callee]) else n.args
+                      for a, ty in zip(n.args, takes[n.callee], strict=True)] if len(n.args) == len(takes[n.callee]) else n.args
 
     # 1. Inject any str::parse helpers referenced during parsing.
     parse_kinds: set[str] = set()

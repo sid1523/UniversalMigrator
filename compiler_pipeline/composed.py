@@ -7,6 +7,7 @@ against the final one; a difference is an error and never a reason to try anothe
 """
 from __future__ import annotations
 
+from itertools import pairwise
 from pathlib import Path
 import re
 import shutil
@@ -45,7 +46,7 @@ def paths_for(source: str, target: str) -> list[tuple[str, ...]]:
         found.append((source, target))
     for prefix in PATHS.get(source, ()):
         path = (*prefix, target)
-        steps = [get_route(a, b) for a, b in zip(path, path[1:])]
+        steps = [get_route(a, b) for a, b in pairwise(path)]
         if target not in prefix and all(s is not None and s.tier != TIER for s in steps):
             found.append(path)
     return found
@@ -68,9 +69,10 @@ def _translate(path: tuple[str, ...], sources: list[Path], work: Path, *, librar
             raise RouteError(f"the typed engine: {refused}", list(getattr(refused, "details", ()) or ())) from refused
     files, reports = sources, []
     folder = work
-    for n, (a, b) in enumerate(zip(path, path[1:]), 1):
+    for n, (a, b) in enumerate(pairwise(path), 1):
         route = get_route(a, b)
-        assert route is not None
+        if route is None:
+            raise RouteError(f"no route from {a} to {b}")
         folder = work / f"step{n}"
         last = n == len(path) - 1
         try:
@@ -185,7 +187,8 @@ def _target_command(target: str, folder: Path, report: dict[str, object], work: 
         package = re.search(r"(?m)^\s*package\s+([\w.]+)\s*;", starts[0].read_text(encoding="utf-8"))
         return [dynamic._java(), "-Xss512m", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-cp", str(work / "checked"), f"{package[1]}.{starts[0].stem}" if package else starts[0].stem]
     route = get_route(str(report["source_language"]), target)
-    assert route is not None
+    if route is None:
+        raise RouteError(f"no route from {report['source_language']} to {target}")
     return _build_hop2_runner(route, target, folder, work)[1]
 
 
@@ -204,7 +207,7 @@ def _compare(source: str, target: str, sources: list[Path], folder: Path, report
     # Every step words an uncaught error its own way, so standard error is reported and does not decide.
     verdict = compare_outputs(want, got)
     if want[:2] != got[:2]:
-        details = [f"{name}: {source}={show(a)} {target}={show(b)}" for name, a, b in zip(("exit", "stdout"), want, got) if a != b]
+        details = [f"{name}: {source}={show(a)} {target}={show(b)}" for name, a, b in zip(("exit", "stdout"), want, got, strict=False) if a != b]
         raise RouteError(f"{source}-{target}: the two programs behave differently", [*details, got[2].decode("utf-8", "replace")[-1500:]])
     return {
         "matched": True, "runs": 1, "exit": want[0], "stdout_sha256": sha256_bytes(want[1]),
@@ -258,7 +261,7 @@ def migrate(
                 extra={
                     "tier": TIER, "path": list(path), "library": library, "paths_refused": refused,
                     "steps": [{"source": a, "target": b, "schema": r.get("schema"), "tier": r.get("tier"), "dynamic": r.get("schema") == "dynamic-v1"}
-                              for a, b, r in zip(path, path[1:], reports)],
+                              for a, b, r in zip(path, path[1:], reports, strict=False)],
                     "source_sha256": {p.name: sha256_file(p) for p in files},
                 },
             )

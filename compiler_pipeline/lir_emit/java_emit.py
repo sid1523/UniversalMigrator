@@ -176,7 +176,7 @@ public class Main {
         if (Double.isInfinite(v)) return v < 0 ? "-inf" : "inf";
         if (v == 0) return Double.doubleToRawLongBits(v) < 0 ? "-0" : "0";
         java.math.BigDecimal exact = new java.math.BigDecimal(v), d = exact;
-        for (int p = 1; p <= 17; p++) { d = exact.round(new java.math.MathContext(p, java.math.RoundingMode.HALF_EVEN)); if (d.doubleValue() == v) break; }
+        for (int p = 1; p <= 17; p++) { d = exact.round(new java.math.MathContext(p, java.math.RoundingMode.HALF_UP)); if (d.doubleValue() == v) break; }
         d = d.stripTrailingZeros();
         return d.toPlainString();
     }
@@ -256,6 +256,7 @@ class JavaEmitter(BaseUIREmitter):
         return code if isinstance(e, (Call, MethodCall, StaticCall, NewStruct)) or (isinstance(e, Intrinsic) and e.ty == T_VOID) or (isinstance(e, Intrinsic) and e.name in ("post_inc", "post_dec", "pre_inc", "pre_dec", "list_pop")) else f"_um_unused({code})"
 
     def emit(self, mod: UIRModule, *, include_main: bool = True, class_name: str = "Main") -> str:
+        self.source_lang = mod.source_lang
         self.struct_names = {s.name for s in mod.structs}
         self.enum_names = {e.name for e in mod.enums}
         py_err = mod.source_lang == "python" and self.typed_errors(mod)
@@ -323,7 +324,7 @@ class JavaEmitter(BaseUIREmitter):
                 if f.ty in (T_I32, T_U8, T_U16, T_U32):
                     dv = self._cast_val(dv, f.ty)
             else:
-                dv = self.array_field(f) or self.default_val(f.ty)
+                dv = self.array_field(f) or ("null" if f.ty.kind == "struct" and self.source_lang == "rust" else self.default_val(f.ty))   # Rust sets every field
             lines.append(f"        public {self.java_type(f.ty)} {self.id(f.name)} = {dv};")
         has_ctor = any(m.is_ctor for m in st.methods)
         if not has_ctor:

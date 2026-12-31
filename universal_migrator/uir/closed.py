@@ -222,6 +222,8 @@ def spell_characters(mod: N.UIRModule) -> None:
             return True
         if isinstance(e, (N.Var, N.FieldAccess, N.Call, N.MethodCall)):
             name = next(getattr(e, f) for f in ("name", "field_name", "callee", "method") if hasattr(e, f))
+            if mod.source_lang == "rust" and (letter(e.ty) or e.ty.kind != "i64"):   # its type says it
+                return letter(e.ty)
             if name in mod.char_names and e.ty.kind in SCALARS:
                 if not mod.char_names[name]:
                     raise ValueError(f"source uses constructs this engine does not model: {name} is declared both as a character and as another type")
@@ -457,6 +459,8 @@ def reject_copies(mod: N.UIRModule, target: str) -> None:
         return isinstance(e, (N.Var, N.FieldAccess, N.Index)) and (shared(e.ty) and (mod.source_lang != "csharp" or e.ty.name in values) if mod.source_lang != "rust" else copying(e) and (shared(e.ty) or e.ty.kind == "bytes"))
 
     def passed(name: str, args: list) -> bool:
+        if name.startswith("um_copy_"):   # it makes the copy
+            return False
         for i, arg in enumerate(args):
             if copied(arg) and any(i < len(f.params) and not f.params[i].is_ref and not _only_reads(f, f.params[i].name, calm) for f in called.get(name, ())):
                 if (made := copy(arg)) is None:
@@ -480,7 +484,7 @@ def reject_copies(mod: N.UIRModule, target: str) -> None:
     def all_settled(items: list, start: int = 0) -> bool:
         return any([settled(items, i) for i in range(start, len(items))])
 
-    for func in [*mod.functions, *methods, N.UIRFunc("", [], N.T_VOID, mod.main_body)]:
+    for func in [*(f for f in mod.functions if not f.name.startswith("um_copy_")), *methods, N.UIRFunc("", [], N.T_VOID, mod.main_body)]:
         own = {n.name for n in walk(func.body) if isinstance(n, N.Decl)} | {p.name for p in func.params if not p.is_ref}   # gone once it is returned
         for node in walk(func.body):
             if ((isinstance(node, N.Decl) and not getattr(node, "points", False) and settled(node, "init")) or (isinstance(node, N.Assign) and not getattr(node.value, "address", False) and settled(node, "value"))
@@ -990,7 +994,7 @@ def spell_values(mod: N.UIRModule, target: str) -> None:
             if mod.source_lang == "rust" and target == "java":
                 return N.Intrinsic("str_from_rust_float", [e], N.T_STR)
             if mod.source_lang == "rust" and any(f.name == "_um_show_float" for f in mod.functions):
-                return N.Call("_um_show_float", [N.Intrinsic("str_from_py_float", [e], N.T_STR), N.Lit(N.T_BOOL, False)], N.T_STR)
+                return N.Call("_um_show_float", [e, N.Lit(N.T_BOOL, False)], N.T_STR)
             if mod.source_lang != "python":
                 raise ValueError("source uses constructs this engine does not model: "
                                  f"a decimal number turned into text, which {mod.source_lang} and {target} write differently")
@@ -1074,6 +1078,45 @@ def _plain_finally(node: N.TryCatch) -> bool:
     return bool(node.catch_body) and not leaves and quiet(node.catch_body) and quiet(node.finally_body)
 
 
+_WHOLE = {"list", "dict", "str", "struct"}
+
+
+def _other_kinds(mod: N.UIRModule, functions: dict, structs: dict) -> list[str]:
+    """Places of one kind that get a value of another. The compiler of Rust has checked the program, so a type here is wrong."""
+    found: list[str] = []
+
+    def check(where: str, want: N.UIRType, value: Any) -> None:
+        got = getattr(value, "ty", N.T_ANY)
+        kinds = {want.kind, got.kind}
+        if want.kind == got.kind == "list" and want.params and got.params and not (isinstance(value, N.ListLit) and not value.items):
+            kinds = {want.params[0].kind, got.params[0].kind}
+        if len(kinds) == 2 and kinds & _WHOLE and not kinds & {"any", "void"} and not (isinstance(value, N.Lit) and value.value is None):
+            found.append(f"{where}: a {got} where a {want} is expected")
+
+    def body_of(where: str, body: list, gives: N.UIRType | None) -> None:
+        for n in walk(body):
+            if isinstance(n, N.Return) and n.value is not None and gives is not None:
+                check(where, gives, n.value)
+            elif isinstance(n, N.Decl) and n.init is not None:
+                check(f"{where}.{n.name}", n.ty, n.init)
+            elif isinstance(n, N.Assign):
+                check(where, n.target.ty, n.value)
+            elif isinstance(n, N.Call) and n.callee in functions and len(functions[n.callee].params) == len(n.args):
+                for p, a in zip(functions[n.callee].params, n.args, strict=True):
+                    check(f"{where}: {n.callee}", p.ty, a)
+            elif isinstance(n, N.NewStruct) and n.struct_name in structs and len(structs[n.struct_name].fields) == len(n.args):
+                for f, a in zip(structs[n.struct_name].fields, n.args, strict=True):
+                    check(f"{where}: {n.struct_name}.{f.name}", f.ty, a)
+
+    for f in mod.functions:
+        body_of(f.name, f.body, f.return_ty)
+    for s in mod.structs:
+        for m in (*s.methods, *s.static_methods):
+            body_of(f"{s.name}.{m.name}", m.body, m.return_ty)
+    body_of("main", mod.main_body, None)
+    return found
+
+
 def validate_closed(mod: N.UIRModule, target: str) -> None:
     """Raise ``ValueError`` naming everything in the module that no emitter could know."""
     problems: dict[str, None] = {}
@@ -1119,6 +1162,9 @@ def validate_closed(mod: N.UIRModule, target: str) -> None:
                                     pf.add(param.name); changed = True
     for name in {n for n in functions if sum(f.name == n for f in mod.functions) > 1}:
         problems[f"{name}: overloaded function"] = None
+    if mod.source_lang == "rust":
+        for told in _other_kinds(mod, functions, structs):
+            problems[told] = None
 
     def scope(where: str, func: N.UIRFunc | None, body: list, owner: N.UIRStruct | None) -> None:
         chain = _bases(mod, owner) if owner else []

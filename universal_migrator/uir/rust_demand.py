@@ -90,6 +90,11 @@ class _Demands:
             for k, kind in enumerate(self.records.get(ty.name, ())):
                 self.whole(e, kind, env, (*path, k))
         elif ty.kind == "list" and ty.params:
+            binder = env[e.name][0] if not path and isinstance(e, N.Var) and e.name in env else None
+            if isinstance(binder, N.Decl) and isinstance(binder.init, N.ListLit) and not binder.init.items and N.T_ANY in (binder.init.elem_ty, *binder.init.ty.params) and "any" not in str(ty):
+                binder.init.elem_ty, binder.init.ty = ty.params[0], N.UIRType("list", ty.params, bits=binder.init.ty.bits)   # let mut out = vec![]; f(&mut out)
+                binder.ty = e.ty = binder.init.ty
+                self.changed = True
             self.whole(e, ty.params[0], env, (*path, "item"))
 
     def asked(self, e: Any, env: dict) -> None:
@@ -108,7 +113,7 @@ class _Demands:
         elif isinstance(e, N.Index) and e.receiver.ty.kind == "dict" and e.receiver.ty.params:
             self.whole(e.index, e.receiver.ty.params[0], env)
         if kinds and len(kinds) == len(e.args):
-            for a, ty in zip(e.args, kinds):
+            for a, ty in zip(e.args, kinds, strict=True):
                 self.whole(a, ty, env)
 
     def expression(self, root: Any, env: dict) -> None:

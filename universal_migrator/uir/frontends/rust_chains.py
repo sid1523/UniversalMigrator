@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 from universal_migrator.uir.closed import _rewrite, walk
+from universal_migrator.uir.frontends.rust_tuples import is_tuple, part
 from universal_migrator.uir.nodes import (
     T_ANY,
     T_BOOL,
@@ -28,6 +29,7 @@ from universal_migrator.uir.nodes import (
     ListLit,
     Lit,
     MethodCall,
+    Return,
     StaticCall,
     TupleLit,
     UIRExpr,
@@ -39,8 +41,6 @@ from universal_migrator.uir.nodes import (
     While,
     t_list,
 )
-
-from universal_migrator.uir.frontends.rust_tuples import is_tuple, part
 
 
 def _with_way(key: UIRExpr) -> list[tuple[UIRExpr, bool]]:
@@ -103,33 +103,51 @@ class Chains:
 
     def _closure(self) -> UIRExpr:
         """``|x| x.area()``. It stays an unparsed part unless a chain takes it."""
-        if self.peek() == "move":
-            self.pop()
+        moves = self.take("move")
         params: list = []
+        kinds: dict = {}
         if self.pop().text == "|":
             while not self.take("|") and self.peek_kind() != "EOF":
-                while self.peek() in ("&", "mut", "ref"):
+                while self.peek() in ("&", "&&", "mut", "ref"):
                     self.pop()
                 if self.take("("):
-                    names = []
-                    while not self.take(")") and self.peek_kind() != "EOF":
-                        if (tok := self.pop()).kind == "IDENT" and tok.text != "mut":
-                            names.append(tok.text)
-                    params.append(names)
+                    def inside() -> list:
+                        names: list = []
+                        while not self.take(")") and self.peek_kind() != "EOF":
+                            if self.take("("):
+                                names.append(inside())
+                            elif (tok := self.pop()).kind == "IDENT" and tok.text not in ("mut", "ref"):
+                                names.append(tok.text)
+                        return names
+
+                    params.append(inside())
                 else:
                     params.append(self.pop().text)
-                if self.take(":"):
-                    self.try_parse_type()
+                if self.take(":") and (kind := self.try_parse_type()) is not None and isinstance(params[-1], str):
+                    kinds[params[-1]] = kind
                 self.take(",")
-        plain = self.peek() not in ("{", "->")
+        plain = True
         before = len(self._pending_stmts)
-        if self.take("->"):
-            self.try_parse_type()
+        gives = self.try_parse_type() if self.take("->") else None
         if self.peek() == "{":
-            self.skip_balanced("{", "}")
-            body = None
+            start = self.i
+            body = self.closure_block(params, kinds)
+            if body is None:
+                self.i = start
+                self.skip_balanced("{", "}")
+                plain = False
+            elif gives is not None:
+                self.lifted[-1].return_ty = gives
         else:
             body = self.parse_expr()
+            if len(self._pending_stmts) > before and self.peek() not in ("=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="):   # it needs statements, so it is a block
+                first = self._pending_stmts[before:]
+                del self._pending_stmts[before:]
+                made = self.lift(params, kinds, [*first, Return(body)])
+                if made is None:
+                    self._pending_stmts += first
+                else:
+                    body = made
         does = None
         if body is not None and self.peek() in ("=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="):   # |n| *n += 1
             op = self.pop().text
@@ -154,6 +172,7 @@ class Chains:
         made.does = (params, does) if does is not None and len(self._pending_stmts) == before else None
         if plain and len(self._pending_stmts) == before:
             made.closure = (params, body)
+            made.moves, made.kinds = moves, {own.get(k, k): v for k, v in kinds.items()}
         return made
 
     def _fresh(self, what: str) -> str:
@@ -182,7 +201,10 @@ class Chains:
     @staticmethod
     def _bind(param, item) -> list[UIRStmt] | None:
         if isinstance(param, list):
-            return [Decl(n, T_ANY, i) for n, i in zip(param, item) if n != "_"] if isinstance(item, tuple) and len(item) == len(param) else None
+            if not isinstance(item, tuple) or len(item) != len(param):
+                return None
+            parts = [Chains._bind(n, i) for n, i in zip(param, item, strict=True)]
+            return None if None in parts else [d for p in parts for d in p]
         return None if isinstance(item, tuple) else [Decl(param, T_ANY, item)] if param != "_" else []
 
     def _through(self, item, stages: list, last) -> list[UIRStmt] | None:
@@ -198,7 +220,7 @@ class Chains:
         if isinstance(body, TupleLit):
             names = [self._fresh("item") for _ in body.items]
             inner = self._through(tuple(Var(n) for n in names), rest, last)
-            return None if inner is None else [*bound, *(Decl(n, T_ANY, deepcopy(i)) for n, i in zip(names, body.items)), *inner]
+            return None if inner is None else [*bound, *(Decl(n, T_ANY, deepcopy(i)) for n, i in zip(names, body.items, strict=True)), *inner]
         name = self._fresh("item")
         inner = self._through(Var(name), rest, last)
         return None if inner is None else [*bound, Decl(name, T_ANY, deepcopy(body)), *inner]
@@ -285,7 +307,7 @@ class Chains:
             names = [self._fresh("part"), self._fresh("part")]   # the pairs of a map
             loop = self._pairs_loop(names, deepcopy(chain[0]), [ExprStmt(MethodCall(Var(out), "push", [TupleLit([Var(n) for n in names])]))])
             return self._hoist([Decl(out, asked, ListLit(T_ANY, [])), loop], Var(out))
-        if method == "collect" and not args and (chain[1] or listed) and (fish is None or fish.kind == "list"):
+        if method == "collect" and not args and (chain[1] or listed) and asked is not None and asked.kind == "list":   # collect makes texts, sets and maps as well
             loop = self._over(chain, lambda item: [ExprStmt(MethodCall(Var(out), "push", [TupleLit(list(item)) if isinstance(item, tuple) else item]))])
             return loop and self._hoist([Decl(out, asked if asked is not None and asked.params and is_tuple(asked.params[0]) else T_ANY, ListLit(T_ANY, [])), *loop], Var(out))
         if method in ("max", "min") and not args and all(s[0] == "map" for s in chain[1]):
@@ -352,7 +374,7 @@ class Chains:
             start,
             *(Decl(k, T_ANY, ListLit(T_ANY, [])) for k in keys), Decl(old, T_ANY, ListLit(T_ANY, [])),
             ForEach(param, T_ANY, deepcopy(items), [ExprStmt(MethodCall(Var(old), "push", [Var(param)])),
-                                                   *(ExprStmt(MethodCall(Var(k), "push", [deepcopy(p)])) for k, p in zip(keys, parts))]),
+                                                   *(ExprStmt(MethodCall(Var(k), "push", [deepcopy(p)])) for k, p in zip(keys, parts, strict=True))]),
             Decl(order, t_list(T_I64), Call(order_of, [Var(k) for k in keys], t_list(T_I64))),
             Decl(at, T_I64, Lit(T_I64, 0)),
             While(Binary("<", Var(at, T_I64), size, T_BOOL), [

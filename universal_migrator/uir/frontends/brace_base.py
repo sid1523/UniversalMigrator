@@ -23,6 +23,7 @@ from universal_migrator.uir.nodes import (
     T_U16,
     T_U32,
     T_U64,
+    T_VOID,
     Assign,
     AugAssign,
     Binary,
@@ -190,6 +191,8 @@ class BraceBaseParser:
 
     def part_of(self, of: UIRExpr, start: UIRExpr | None, stop: UIRExpr | None, closed: bool) -> UIRExpr:
         """``of[start..stop]``"""
+        if closed:
+            raise ValueError("a part whose end is included")
         return Slice(of, start, stop, None)
 
     def cur(self) -> Tok:
@@ -356,8 +359,8 @@ class BraceBaseParser:
                 break
             if self.lang == "rust" and op in ("..", "..=") and min_prec <= 3:
                 self.pop()
-                last = self.parse_expr(4) if self.peek() not in (")", "]", "}", ",", ";", "{") else None
-                left = self.unparsed("range used as a value") if last is None or isinstance(left, Intrinsic) else Intrinsic("range_value", [left, last, Lit(T_BOOL, op == "..=")], T_ANY)
+                last = self.parse_expr(4) if self.peek() not in (")", "]", "}", ",", ";", "{") else Lit(T_VOID, None)
+                left = self.unparsed("range used as a value") if isinstance(left, Intrinsic) else Intrinsic("range_value", [left, last, Lit(T_BOOL, op == "..=")], T_ANY)
                 continue
             prec = _RUST_PREC.get(op, BIN_PREC.get(op)) if self.lang == "rust" else BIN_PREC.get(op)
             if prec is None or prec < min_prec:
@@ -739,6 +742,8 @@ class BraceBaseParser:
             ):
                 self.pop()
                 sargs: list[UIRExpr] = []
+                told: list[str] = []
+                rest = None
                 if not self.take("}"):
                     while self.peek() != "}" and self.peek_kind() != "EOF":
                         if hasattr(self, "_skip_attributes"):
@@ -747,13 +752,14 @@ class BraceBaseParser:
                             break
                         if self.take(".."):
                             if self.peek() != "}":
-                                self.parse_expr()
+                                rest = self.parse_expr()
                             self.take(",")
                             break
                         if self.peek_kind() == "IDENT" and self.peek(1) == ":":
-                            self.pop(); self.pop()
+                            told.append(self.pop().text); self.pop()
                             sargs.append(self.parse_expr())
                         elif self.peek_kind() == "IDENT":
+                            told.append(self.peek())
                             sargs.append(Var(self.pop().text))
                         else:
                             sargs.append(self.parse_expr())
@@ -761,7 +767,7 @@ class BraceBaseParser:
                             break
                     self.take("}")
                 sname = expr.name if isinstance(expr, Var) else expr.field_name
-                expr = NewStruct(sname, sargs) if sname in self.struct_names else self.unparsed(f"literal of unknown type {sname}")
+                expr = self.with_fields(sname, told, sargs, rest) if sname in self.struct_names else self.unparsed(f"literal of unknown type {sname}")
             elif kind == "OP" and tok == "[":
                 if self.lang in ("java", "csharp") and self.peek(1) == "]":
                     while self.peek() == "[" and self.peek(1) == "]":
@@ -927,14 +933,14 @@ class BraceBaseParser:
                             self.need(close_ch)
                             if isinstance(value, Intrinsic) and value.name == "list_fill":
                                 return Intrinsic("grid_fill", [count, *value.args], t_list(value.ty))
-                            if not isinstance(value, Lit):
+                            if not isinstance(value, Lit) and self.lang != "rust":
                                 return self.unparsed("vec! of a value that is worked out")
                             return Intrinsic("list_fill", [count, value], t_list(value.ty))
                         if not self.take(","):
                             break
                 self.need(close_ch)
                 if name == "vec":
-                    et = args[0].ty if args else T_I64
+                    et = args[0].ty if args else T_ANY if self.lang == "rust" else T_I64
                     return ListLit(et, args)
                 from universal_migrator.uir.frontends.rust_fe import _format_parts
 
@@ -1134,10 +1140,9 @@ class BraceBaseParser:
         if self.lang == "rust" and (t.text in ("|", "||") or (t.text == "move" and self.peek(1) in ("|", "||"))):
             return self._closure()
         if self.lang == "rust" and t.text in ("..", "..="):
-            self.pop()
-            if self.peek() not in (")", "]", "}", ",", ";", "{"):
-                self.parse_expr(4)
-            return self.unparsed("open range")
+            closed = self.pop().text == "..="
+            last = self.parse_expr(4) if self.peek() not in (")", "]", "}", ",", ";", "{") else Lit(T_VOID, None)
+            return Intrinsic("range_value", [Lit(T_VOID, None), last, Lit(T_BOOL, closed)])
         if self.lang == "rust" and t.text in ("<", "<<"):
             self.skip_angles()
             if self.take("::") and self.peek_kind() == "IDENT":
@@ -1284,7 +1289,7 @@ class BraceBaseParser:
                     self.need("]")
                     if isinstance(first, Intrinsic) and first.name == "list_fill":   # each row is a list of its own
                         made = Intrinsic("grid_fill", [cnt, *first.args], t_list(first.ty))
-                    elif isinstance(first, (Lit, Unary)):
+                    elif isinstance(first, (Lit, Unary)) or self.lang == "rust":
                         made = Intrinsic("list_fill", [cnt, first], t_list(first.ty))
                     else:
                         return self.unparsed("an array of a value that is worked out")
@@ -1509,15 +1514,15 @@ class BraceBaseParser:
                 if self.pop().text != getattr(self, "_block_label", None):
                     self.take(";")
                     return [ExprStmt(self.unparsed("labeled break"))]
-            elif self.lang == "rust" and self.peek_kind() == "LIFETIME":
-                self.pop()
-                self.take(";")
-                return [ExprStmt(self.unparsed("labeled break"))]
+            elif self.lang == "rust":
+                return self.leaving(Break())
             self.take(";")
             return [Break()]
         if tok == "continue":
             self.pop()
-            if self.peek_kind() == ("IDENT" if self.lang == "java" else "LIFETIME"):
+            if self.lang == "rust":
+                return self.leaving(Continue())
+            if self.lang == "java" and self.peek_kind() == "IDENT":
                 self.pop()
                 self.take(";")
                 return [ExprStmt(self.unparsed("labeled continue"))]

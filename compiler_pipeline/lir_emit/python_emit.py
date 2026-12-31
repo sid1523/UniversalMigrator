@@ -459,7 +459,7 @@ class PythonEmitter(BaseUIREmitter):
                     elif op == ">>>" or (op in ("<<", ">>") and self.source_lang in ("java", "csharp")):
                         shifted = self._shift(lhs, op, rhs, st.target.ty, st.target.ty)
                         out.append(f"{pad}{lhs} = {shifted}")
-                    elif op == "/" and self.source_lang == "java" and st.target.ty == T_F64:
+                    elif op == "/" and st.target.ty == T_F64 and self._may_be_zero(st.value):
                         out.append(f"{pad}{lhs} = _um_java_div({lhs}, {rhs})")
                     elif op == "/" and st.target.ty.is_int and self.source_lang != "python":
                         quotient = self._wrap_cast(f"_um_tdiv({lhs}, {rhs})", st.target.ty)
@@ -610,6 +610,14 @@ class PythonEmitter(BaseUIREmitter):
             return f"_um_i32({expr_str})"
         return expr_str
 
+    def _may_be_zero(self, by: UIRExpr) -> bool:
+        """Python stops where the other languages give an infinity or NaN."""
+        if self.source_lang == "java":
+            return True
+        while isinstance(by, Cast):
+            by = by.expr
+        return self.source_lang != "python" and not (isinstance(by, Lit) and by.value != 0)
+
     def _shift(self, left: str, op: str, right: str, operand: UIRType, result: UIRType) -> str:
         managed = self.source_lang in ("java", "csharp")
         width = 32 if operand in (T_I32, T_U32) or (managed and operand in (T_U8, T_U16)) else 64
@@ -667,7 +675,7 @@ class PythonEmitter(BaseUIREmitter):
                 return f"({l} not in {r})"
             if op in ("<<", ">>", ">>>"):
                 return self._shift(l, op, r, e.left.ty, e.ty)
-            if op == "/" and self.source_lang == "java" and e.ty == T_F64:
+            if op == "/" and e.ty == T_F64 and self._may_be_zero(e.right):
                 return f"_um_java_div({l}, {r})"
             if op == "/" and e.left.ty.is_int and e.right.ty.is_int and not (self.source_lang == "python" and e.ty == T_F64):
                 return self._wrap_cast(f"_um_tdiv({l}, {r})", e.ty)

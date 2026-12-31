@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 import subprocess
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,7 @@ def test_every_pair_has_a_route_and_composed_ones_say_so():
             assert route.tier == route.status == "composed"
             assert composed.paths_for(a, b)
             for path in composed.paths_for(a, b)[1:]:
-                assert all(get_route(x, y).tier != "composed" for x, y in zip(path, path[1:]))
+                assert all(get_route(x, y).tier != "composed" for x, y in pairwise(path))
 
 
 def test_composed_routes_are_no_pivots():

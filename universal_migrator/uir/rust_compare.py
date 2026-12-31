@@ -6,6 +6,8 @@ translates those. A type whose rules are not known here (a float shown with ``{:
 """
 from __future__ import annotations
 
+from typing import Any
+
 from universal_migrator.uir import nodes as N
 from universal_migrator.uir.closed import _rewrite, walk
 
@@ -56,12 +58,14 @@ fn _um_show_char(c: char) -> String {
 
 
 _SHOWN_FLOAT = '''
-fn _um_show_float(s: &str, debug: bool) -> String {
+fn _um_show_float(x: f64, debug: bool) -> String {
+    let s: String = um_py_float(x);
     if s == "nan" { return "NaN".to_string(); }
-    if s == "inf" || s == "-inf" { return s.to_string(); }
+    if s == "inf" || s == "-inf" { return s; }
     let mut minus: bool = false;
     let mut few: bool = false;
     let mut after: bool = false;
+    let mut dotted: bool = false;
     let mut digits: String = String::new();
     let mut count: i64 = 0;
     let mut point: i64 = -1;
@@ -69,20 +73,32 @@ fn _um_show_float(s: &str, debug: bool) -> String {
     for c in s.chars() {
         let k: i64 = c as i64;
         if k == 45 { if after { few = true; } else { minus = true; } }
-        else if k == 46 { point = count; }
+        else if k == 46 { point = count; dotted = true; }
         else if k == 101 { after = true; }
         else if k >= 48 && k <= 57 {
             if after { power = power * 10 + (k - 48); }
-            else if count == 0 && k == 48 { if point >= 0 { point -= 1; } else { point = -1; } }
+            else if count == 0 && k == 48 { if dotted { point -= 1; } }
             else { digits.push(c); count += 1; }
         }
     }
-    let whole: bool = _um_float_point(s) < 0;
+    let whole: bool = _um_float_point(&s) < 0;
     if whole { point = count; }
     if few { point -= power; } else { point += power; }
     let mut kept: i64 = 0;
     let mut at: i64 = 0;
     for c in digits.chars() { at += 1; if c as i64 != 48 { kept = at; } }
+    let mut size: f64 = x;
+    if minus { size = -x; }
+    if point < kept && size > 1099511627776.0 && size < 4503599627370496.0 {
+        let all: i64 = size as i64;
+        let part: f64 = all as f64;
+        let mut rest: f64 = size - part;
+        at = point;
+        while at < kept { rest = rest * 10.0; at += 1; }
+        let below: i64 = rest as i64;
+        let under: f64 = below as f64;
+        if rest - under == 0.5 && below % 2 == 0 { digits = _um_float_up(&digits, kept); }
+    }
     let mut out: String = String::new();
     if minus { out.push_str("-"); }
     if kept == 0 { out.push_str("0"); if debug { out.push_str(".0"); } return out; }
@@ -103,6 +119,15 @@ fn _um_show_float(s: &str, debug: bool) -> String {
     at = kept;
     while at < point { out.push_str("0"); at += 1; }
     if debug && point >= kept { out.push_str(".0"); }
+    return out;
+}
+fn _um_float_up(digits: &str, kept: i64) -> String {
+    let mut out: String = String::new();
+    let mut at: i64 = 0;
+    for c in digits.chars() {
+        at += 1;
+        if at == kept { let next: i64 = c as i64 - 48 + 1; out.push_str(&next.to_string()); } else { out.push(c); }
+    }
     return out;
 }
 fn _um_float_point(s: &str) -> i64 {
@@ -155,9 +180,17 @@ class _Maker:
     def fields(self, ty: N.UIRType, trait: str) -> list:
         """The fields, in order, of a tuple, or of a record that derives this."""
         record = self.records.get(ty.name)
-        if record is None or not (ty.name.startswith("Tuple_") or trait in getattr(record, "derives", ())):
+        if record is None or not (ty.name.startswith(("Tuple_", "Reverse_")) or trait in getattr(record, "derives", ())):
             raise _Unknown(f"{ty.name}, which does not derive {trait}")
         return record.fields
+
+    def at(self, ty: N.UIRType, path: str) -> N.UIRType:
+        """The type of a field of a field."""
+        for name in path.split(".")[1:]:
+            ty = next((f.ty for f in self.records[ty.name].fields if f.name == name), None) if ty.name in self.records else None
+            if ty is None:
+                raise _Unknown(f"the field {name} of a cmp")
+        return ty
 
     def put(self, name: str, make) -> str:
         if name not in self.made:
@@ -167,6 +200,14 @@ class _Maker:
 
     def option(self, ty: N.UIRType) -> N.UIRType | None:
         return self.records[ty.name].fields[1].ty if ty.kind == "struct" and ty.name.startswith("Option_") and ty.name in self.records else None
+
+    def of_each(self, ty: N.UIRType, trait: str, asked: Any) -> str:
+        """What is asked of the parts of an enum, for the variant that it is."""
+        kinds, tag, out = {f.name: f.ty for f in self.fields(ty, trait)}, self.records[ty.name].fields[0].name, ""
+        for variant, number, parts, _ in self.records[ty.name].variants:
+            if parts:
+                out += f"    if a.{tag} == {number} {{\n" + "".join(asked(kinds[f"{variant}_{p}"], f"{variant}_{p}") for p in parts) + "    }\n"
+        return out
 
     def same(self, ty: N.UIRType, a: str, b: str) -> str:
         if ty.is_int or ty.kind in ("bool", "f64", "str"):
@@ -181,6 +222,9 @@ class _Maker:
                 item = ty.params[0] if ty.kind == "list" else N.T_U8
                 return head + ("    if a.len() != b.len() { return false; }\n    let mut i: usize = 0;\n    while i < a.len() {\n"
                                f"        if !({self.same(item, 'a[i]', 'b[i]')}) {{ return false; }}\n        i += 1;\n    }}\n    return true;\n}}\n")
+            if getattr(self.records.get(ty.name), "variants", None) is not None:
+                asked = self.of_each(ty, "PartialEq", lambda k, x: f"        if !({self.same(k, f'a.{x}', f'b.{x}')}) {{ return false; }}\n")
+                return head + f"    if a.{self.records[ty.name].fields[0].name} != b.{self.records[ty.name].fields[0].name} {{ return false; }}\n{asked}    return true;\n}}\n"
             return head + "".join(f"    if !({self.same(f.ty, f'a.{f.name}', f'b.{f.name}')}) {{ return false; }}\n" for f in self.fields(ty, "PartialEq")) + "    return true;\n}\n"
 
         return f"{self.put(name, make)}({a}, {b})"
@@ -203,6 +247,19 @@ class _Maker:
                 return head + ("    let mut i: usize = 0;\n    while i < a.len() && i < b.len() {\n"
                                f"        if {self.order(item, 'a[i]', 'b[i]', way)} {{ return true; }}\n        if !({self.same(item, 'a[i]', 'b[i]')}) {{ return false; }}\n        i += 1;\n    }}\n"
                                f"    if a.len() != b.len() {{ return a.len() {'<' if way == 'less' else '>'} b.len(); }}\n    return same;\n}}\n")
+            if (own := getattr(self.records.get(ty.name), "ordered", None)) is not None:   # impl Ord
+                keys = [(self.at(ty, path), path, ("more" if way == "less" else "less") if down else way) for path, down in own]
+            elif ty.name.startswith("Reverse_"):
+                keys = [(f.ty, "." + f.name, "more" if way == "less" else "less") for f in self.fields(ty, "PartialOrd")]
+            else:
+                keys = []
+            if keys:
+                lost = "".join(f"    if a{p} != a{p} || b{p} != b{p} {{ panic!(\"called `Option::unwrap()` on a `None` value\"); }}\n" for k, p, _ in keys if k.kind == "f64")
+                return head + lost + "".join(f"    if {self.order(k, f'a{p}', f'b{p}', to)} {{ return true; }}\n    if !({self.same(k, f'a{p}', f'b{p}')}) {{ return false; }}\n" for k, p, to in keys) + "    return same;\n}\n"
+            if getattr(self.records.get(ty.name), "variants", None) is not None:
+                tag = self.records[ty.name].fields[0].name
+                asked = self.of_each(ty, "PartialOrd", lambda k, x: f"        if {self.order(k, f'a.{x}', f'b.{x}', way)} {{ return true; }}\n        if !({self.same(k, f'a.{x}', f'b.{x}')}) {{ return false; }}\n")
+                return head + f"    if a.{tag} != b.{tag} {{ return a.{tag} {'<' if way == 'less' else '>'} b.{tag}; }}\n{asked}    return same;\n}}\n"
             return head + "".join(f"    if {self.order(f.ty, f'a.{f.name}', f'b.{f.name}', way)} {{ return true; }}\n    if !({self.same(f.ty, f'a.{f.name}', f'b.{f.name}')}) {{ return false; }}\n"
                                   for f in self.fields(ty, "PartialOrd")) + "    return same;\n}\n"
 
@@ -213,7 +270,7 @@ class _Maker:
         name = "_um_sort_" + self.name(item)
 
         def make() -> str:
-            if item.kind == "struct" and not item.name.startswith(("Tuple_", "Option_")):
+            if item.kind == "struct" and not item.name.startswith(("Tuple_", "Option_", "Reverse_")) and getattr(self.records.get(item.name), "ordered", None) is None:
                 self.fields(item, "Ord")
             kind = self.text(item)
             return (f"fn {name}(v: &mut Vec<{kind}>) {{\n    let n: i64 = v.len() as i64;\n    let mut a: Vec<{kind}> = Vec::new();\n    let mut i: i64 = 0;\n"
@@ -243,7 +300,7 @@ class _Maker:
             return f"{a}.to_string()"
         if ty.kind == "f64":
             self.put("_um_show_float", lambda: _SHOWN_FLOAT)
-            return f"_um_show_float(&um_py_float({a}), true)"
+            return f"_um_show_float({a}, true)"
         name = "_um_show_" + self.name(ty)
 
         def put(text: str) -> str:
@@ -257,6 +314,21 @@ class _Maker:
                 item = ty.params[0] if ty.kind == "list" else N.T_U8
                 return head + (f"{put('[')}    let mut i: usize = 0;\n    while i < a.len() {{\n        if i > 0 {{ out.push_str(\", \"); }}\n        out.push_str(&{self.show(item, 'a[i]')});\n"
                                f"        i += 1;\n    }}\n{put(']')}    return out;\n}}\n")
+            if ty.name.startswith("Result_") and (record := self.records.get(ty.name)) is not None:
+                kinds = {f.name: f.ty for f in record.fields}
+                good = f"        out.push_str(&{self.show(kinds['um_value'], 'a.um_value')});\n" if "um_value" in kinds else put("()")
+                return head + (f"    if a.um_ok {{\n{put('Ok(')}{good}{put(')')}        return out;\n    }}\n{put('Err(')}"
+                               f"    out.push_str(&{self.show(kinds['um_error'], 'a.um_error')});\n{put(')')}    return out;\n}}\n")
+            if (record := self.records.get(ty.name)) is not None and getattr(record, "variants", None) is not None:
+                self.fields(ty, "Debug")
+                kinds, steps = {f.name: f.ty for f in record.fields}, ""
+                for variant, tag, parts, close in record.variants:
+                    steps += f"    if a.{record.fields[0].name} == {tag} {{\n" + put(variant + {"": "", ")": "(", "}": " {"}[close])
+                    for k, p in enumerate(parts):
+                        before = (", " if k else "") if close == ")" else ("," if k else "") + f" {p}: "
+                        steps += (put(before) if before else "") + f"        out.push_str(&{self.show(kinds[f'{variant}_{p}'], f'a.{variant}_{p}')});\n"
+                    steps += (put({")": ")", "}": " }"}[close]) if close else "") + "        return out;\n    }\n"
+                return head + steps + "    return out;\n}\n"
             if ty.kind == "dict" and len(ty.params) == 2:
                 key, value = ty.params
                 pair = "" if ty.bits == -9 else f'{put(": ")}        out.push_str(&{self.show(value, "a[&k]")});\n'
@@ -264,11 +336,16 @@ class _Maker:
                                f"        if i > 0 {{ out.push_str(\", \"); }}\n        out.push_str(&{self.show(key, 'k')});\n{pair}        i += 1;\n    }}\n{put('}')}    return out;\n}}\n")
             fields = self.fields(ty, "Debug")
             record = self.records[ty.name]
-            if ty.name.startswith("Tuple_"):
+            if ty.name.startswith("Reverse_"):
+                parts, first, last = [("", fields[0])], "Reverse(", ")"
+            elif getattr(record, "in_order", False):   # struct Metres(f64);
+                parts = [("" if k == 0 else ", ", f) for k, f in enumerate(fields)]
+                first, last = record.told[0] + "(", ")"
+            elif ty.name.startswith("Tuple_"):
                 parts = [("" if k == 0 else ", ", f) for k, f in enumerate(fields)]
                 first, last = "(", ",)" if len(fields) == 1 else ")"
             else:
-                parts = [((" " if k == 0 else ", ") + f"{told}: ", f) for k, (told, f) in enumerate(zip(record.told[1], fields))]
+                parts = [((" " if k == 0 else ", ") + f"{told}: ", f) for k, (told, f) in enumerate(zip(record.told[1], fields, strict=True))]
                 first, last = record.told[0] + (" {" if fields else ""), " }" if fields else ""
             return head + put(first) + "".join(put(before) * bool(before) + f"    out.push_str(&{self.show(f.ty, f'a.{f.name}')});\n" for before, f in parts) + put(last) * bool(last) + "    return out;\n}\n"
 
@@ -282,7 +359,7 @@ class _Maker:
         def make() -> str:
             params = ", ".join(f"k{i}: &Vec<{self.text(k)}>" for i, k in enumerate(kinds))
             steps = "".join(f"    if {self.order(k, f'k{i}[y as usize]', f'k{i}[x as usize]', 'less' if way == 'u' else 'more')} {{ return true; }}\n"
-                            f"    if !({self.same(k, f'k{i}[y as usize]', f'k{i}[x as usize]')}) {{ return false; }}\n" for i, (k, way) in enumerate(zip(kinds, ways)))
+                            f"    if !({self.same(k, f'k{i}[y as usize]', f'k{i}[x as usize]')}) {{ return false; }}\n" for i, (k, way) in enumerate(zip(kinds, ways, strict=True)))
             given = ", ".join(f"k{i}" for i in range(len(kinds)))
             sure = "".join(f"    i = 0;\n    while i < n && n > 1 {{ if k{i}[i as usize] != k{i}[i as usize] {{ panic!(\"called `Option::unwrap()` on a `None` value\"); }} i += 1; }}\n"
                            for i, k in enumerate(kinds) if k.kind == "f64")
@@ -313,6 +390,63 @@ def _as_written(e, ty: N.UIRType) -> None:
                 _as_written(i, ty.params[0])
 
 
+_PARSE_ERRORS = {   # what Display writes, and what {:?} does
+    "cannot parse integer from empty string": "ParseIntError { kind: Empty }", "invalid digit found in string": "ParseIntError { kind: InvalidDigit }",
+    "number too large to fit in target type": "ParseIntError { kind: PosOverflow }", "number too small to fit in target type": "ParseIntError { kind: NegOverflow }",
+    "invalid float literal": "ParseFloatError { kind: Invalid }", "cannot parse float from empty string": "ParseFloatError { kind: Empty }",
+    "provided string was not `true` or `false`": "ParseBoolError",
+}
+_SHOWN_ERROR = "fn _um_show_parse_error(t: &str) -> String {\n" + "".join(f'    if t == "{a}" {{ return "{b}".to_string(); }}\n' for a, b in _PARSE_ERRORS.items()) + "    return t.to_string();\n}\n"
+
+
+def _errors_of_parse(mod: N.UIRModule, maker: Any) -> None:
+    """``{:?}`` of what ``parse`` gives when it fails: the record keeps only the message, which Rust shows in another way."""
+    told = getattr(mod, "failing", {})
+    if not told and not any(isinstance(n, N.Call) and n.callee.startswith("_um_rust_parse_") for n in walk([mod.functions, mod.structs, mod.main_body])):
+        return
+    for body in [mod.main_body, *(f.body for f in mod.functions), *(m.body for s in mod.structs for m in (*s.methods, *s.static_methods))]:
+        inits: dict[str, list] = {}
+        for n in walk(body):
+            if isinstance(n, (N.Decl, N.Assign)) and isinstance(getattr(n, "target", n), (N.Decl, N.Var)):
+                value = n.init if isinstance(n, N.Decl) else n.value
+                inits.setdefault(getattr(n, "target", n).name, []).append(value)
+
+        def result(e: Any, inits: dict = inits) -> str:
+            """Whose error this Result has: ``parse``, ``any``, ``own``, or ``?`` where nothing says it."""
+            if isinstance(e, (N.Call, N.MethodCall, N.StaticCall)):
+                name = e.callee if isinstance(e, N.Call) else e.method
+                return "parse" if name.startswith("_um_rust_parse_") else told.get(name, "own")
+            if isinstance(e, N.NewStruct):
+                return "own"
+            found = {result(i) for i in inits.get(e.name, ()) if i is not None and not isinstance(i, N.Lit)} if isinstance(e, N.Var) else set()
+            return found.pop() if len(found) == 1 else "?"
+
+        def error(e: Any, inits: dict = inits, result: Any = result) -> str:
+            if isinstance(e, N.FieldAccess) and e.field_name == "um_error" and e.ty.kind == "str":
+                return result(e.receiver)
+            found = {error(i) for i in inits.get(e.name, ()) if i is not None} if isinstance(e, N.Var) else set()
+            return "own" if found <= {"own"} else found.pop() if len(found) == 1 else "?"
+
+        def change(e: Any, result: Any = result, error: Any = error) -> Any:
+            if not (isinstance(e, N.MethodCall) and e.method == "in debug" and not e.args):
+                return e
+            of, whole = e.receiver, e.receiver.ty.name.startswith("Result_") and e.receiver.ty.name.endswith("_str")
+            whose = result(of) if whole else error(of) if of.ty.kind == "str" else "own"
+            if whose == "own":
+                return e
+            if whose != "parse":
+                raise ValueError(f"{_FAIL}{{:?}} of an error whose kind is not known")
+            maker.put("_um_show_parse_error", lambda: _SHOWN_ERROR)
+            if not whole:
+                return N.Call("_um_show_parse_error", [of], N.T_STR)
+            name, value = f"_um_show_parsed_{of.ty.name}", next(f.ty for f in maker.records[of.ty.name].fields if f.name == "um_value")
+            maker.put(name, lambda: (f'fn {name}(a: &{maker.text(of.ty)}) -> String {{\n    if a.um_ok {{ return "Ok(".to_string() + &{maker.show(value, "a.um_value")} + ")"; }}\n'
+                                     '    return "Err(".to_string() + &_um_show_parse_error(&a.um_error) + ")";\n}\n'))
+            return N.Call(name, [of], N.T_STR)
+
+        _rewrite(body, change)
+
+
 def settle_compared(mod: N.UIRModule) -> None:
     """Comparisons, sorts, searches and ``{:?}`` of what is not a number or a text, as calls of functions of their own."""
     if mod.source_lang != "rust":
@@ -323,6 +457,7 @@ def settle_compared(mod: N.UIRModule) -> None:
 
     maker = _Maker(mod)
     deep = {"struct", "list", "bytes", "dict", "set"}
+    _errors_of_parse(mod, maker)
 
     def change(e):
         try:
@@ -353,11 +488,14 @@ def settle_compared(mod: N.UIRModule) -> None:
                 if e.args[0].ty != item:
                     raise _Unknown(f"a search for a {e.args[0].ty.name or e.args[0].ty.kind} among {item.name or item.kind}")
                 return N.Call(maker.has(item), [e.receiver, e.args[0]], N.T_BOOL)
+            if e.method == "in debug" and not e.args and ty.kind == "f64":
+                maker.put("_um_show_float", lambda: _SHOWN_FLOAT)
+                return N.Call("_um_show_float", [e.receiver, N.Lit(N.T_BOOL, True)], N.T_STR)
             if e.method == "in debug" and not e.args and ty != N.T_ANY and not (ty.is_int and not _letter(ty)) and ty.kind != "bool":
                 plain = maker.option(ty) or (item_type(ty) if ty.kind == "list" else None)
                 if maker.option(ty) and not any(m.name == "um_debug" for m in maker.records[ty.name].methods):
                     plain = None
-                if plain is not None and (plain.is_int and not _letter(plain) or plain.kind == "bool" and ty.kind == "struct"):
+                if plain is not None and (ty.kind == "struct" or isinstance(e.receiver, (N.Var, N.FieldAccess))) and (plain.is_int and not _letter(plain) or plain.kind == "bool" and ty.kind == "struct"):
                     return e
                 return N.Call(_called(maker.show(ty, "a")), [e.receiver], N.T_STR)
         except _Unknown as why:

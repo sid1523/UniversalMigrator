@@ -252,6 +252,7 @@ class CSharpEmitter(BaseUIREmitter):
         return code if isinstance(e, (Call, MethodCall, StaticCall, NewStruct)) or (isinstance(e, Intrinsic) and e.ty == T_VOID) or (isinstance(e, Intrinsic) and e.name in ("post_inc", "post_dec", "pre_inc", "pre_dec", "list_pop")) else f"_ = {code}"
 
     def emit(self, mod: UIRModule, *, include_main: bool = True) -> str:
+        self.source_lang = mod.source_lang
         self.struct_names = {s.name for s in mod.structs}
         self.enum_names = {e.name for e in mod.enums}
         lines: list[str] = [CSHARP_RUNTIME, "    static void _um_assert(bool b) { if (!b) throw new Exception(\"assertion failed\"); }"]
@@ -324,7 +325,7 @@ class CSharpEmitter(BaseUIREmitter):
                 cv = f"unchecked(({self.cs_type(c.ty)})({cv}))"
             lines.append(f"        public static readonly {self.cs_type(c.ty)} {self.id(c.name)} = {cv};")
         for f in st.fields:
-            dv = self.expr(f.default) if f.default is not None else self.array_field(f) or self.default_val(f.ty)
+            dv = self.expr(f.default) if f.default is not None else self.array_field(f) or ("null" if f.ty.kind == "struct" and self.source_lang == "rust" else self.default_val(f.ty))   # Rust sets every field
             lines.append(f"        public {self.cs_type(f.ty)} {self.id(f.name)} = {dv};")
         has_ctor = any(m.is_ctor for m in st.methods)
         if not has_ctor:

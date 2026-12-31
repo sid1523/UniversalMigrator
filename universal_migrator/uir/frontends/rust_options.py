@@ -12,10 +12,16 @@ from typing import Any
 
 from universal_migrator.uir import nodes as N
 from universal_migrator.uir.closed import SCALARS, walk
-from universal_migrator.uir.frontends.rust_tuples import is_tuple, loop_over_tuples, scopes, split_tuples, type_from_use
+from universal_migrator.uir.frontends.rust_tuples import (
+    is_tuple,
+    loop_over_tuples,
+    scopes,
+    split_tuples,
+    type_from_use,
+)
 
 _FAIL = "source uses constructs this engine does not model: "
-_ASKS = {"to_digit": 1, "get": 1, "get_mut": 1, "first": 0, "last": 0, "front": 0, "back": 0, "pop": 0, "pop_back": 0, "pop_front": 0}
+_ASKS = {"to_digit": 1, "get": 1, "get_mut": 1, "first": 0, "last": 0, "peek": 0, "front": 0, "back": 0, "pop": 0, "pop_back": 0, "pop_front": 0}
 _SAME = ("as_ref", "as_mut", "as_deref", "cloned", "copied")
 _CONTAINERS = {"Vec", "VecDeque", "HashMap", "BTreeMap", "vec", "["}
 SOME, VALUE = "um_some", "um_value"
@@ -41,6 +47,7 @@ class Options:
     def find_options(self) -> None:
         texts = self._texts = self.words()
         self.options = {}
+        self.in_order = {b for a, b, c in zip(texts, texts[1:], texts[2:]) if a == "struct" and c == "("}   # struct Metres(f64);
         self._own_fns = {b for a, b in zip(texts, texts[1:]) if a == "fn"}
         self.struct_names |= {b for a, b, c in zip(texts, texts[1:], texts[2:]) if a == "struct" and c in ("{", "(", ";")}   # also those further down
 
@@ -84,7 +91,7 @@ class Options:
         there = N.MethodCall(deepcopy(of), "has item", deepcopy(e.args))
         if e.method in ("get", "get_mut"):
             item: Any = N.Index(deepcopy(of), deepcopy(e.args[0]))
-        elif e.method in ("first", "front"):
+        elif e.method in ("first", "front", "peek"):
             item = N.Index(deepcopy(of), N.Lit(N.T_I64, 0))
         else:
             item = N.MethodCall(deepcopy(of), {"pop": "pop there", "pop_back": "pop there", "pop_front": "pop_front there"}.get(e.method, "last there"), [])
@@ -129,7 +136,7 @@ def settle_options(mod: N.UIRModule, options: dict[str, N.UIRType], lookups: Opt
 
     def fill(e: Any, ty: Any) -> Any:
         if isinstance(e, N.TupleLit) and is_tuple(ty) and len(tuples[ty.name]) == len(e.items):
-            return N.NewStruct(ty.name, [fill(i, t) for i, t in zip(e.items, tuples[ty.name])])
+            return N.NewStruct(ty.name, [fill(i, t) for i, t in zip(e.items, tuples[ty.name], strict=True)])
         if isinstance(e, N.ListLit) and ty is not None and ty.kind == "list" and ty.params and ty.params[0].kind in ("struct", "list") and (e.items or e.ty != ty):
             e.items, e.elem_ty, e.ty = [fill(i, ty.params[0]) for i in e.items], ty.params[0], ty
             return e

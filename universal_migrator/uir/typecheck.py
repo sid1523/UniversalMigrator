@@ -1014,7 +1014,7 @@ class TypeInferencer:
                 idx = expr.index.value
                 if 0 <= idx < len(rt.params):
                     expr.ty = rt.params[idx]
-            elif rt.kind == "struct" and getattr(expr, "tuple_part", False) and rt.name.startswith("Tuple_") and rt.name in self.structs:
+            elif rt.kind == "struct" and getattr(expr, "tuple_part", False) and rt.name in self.structs and (rt.name.startswith("Tuple_") or getattr(self.structs[rt.name], "in_order", False)):
                 expr.ty = self.structs[rt.name].fields[expr.index.value].ty
             return expr.ty
         if isinstance(expr, Slice):
@@ -1039,7 +1039,7 @@ class TypeInferencer:
             if elem_ty == T_ANY and not self.open:
                 elem_ty = T_I64
             expr.elem_ty = elem_ty
-            expr.ty = t_list(elem_ty)
+            expr.ty = UIRType("list", (elem_ty,), bits=expr.ty.bits if self.mod.source_lang == "rust" and expr.ty.kind == "list" else 0)   # a BinaryHeap stays one
             return expr.ty
         if isinstance(expr, DictLit):
             kt, vt = expr.key_ty, expr.val_ty

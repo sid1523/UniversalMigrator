@@ -126,6 +126,29 @@ class JavaScriptEmitter(BaseUIREmitter):
                 "    return Math.round(q);",
                 "}",
             ])
+        if "bits" in self.helpers:
+            b = ": bigint" if self.typed else ""
+            preamble.extend([
+                f"function _um_rotl(x{b}, w{b}, n{b}){b} {{",
+                "    x = BigInt.asUintN(Number(w), x); n %= w;",
+                "    return n === 0n ? x : BigInt.asUintN(Number(w), (x << n) | (x >> (w - n)));",
+                "}",
+                f"function _um_rotr(x{b}, w{b}, n{b}){b} {{ return _um_rotl(x, w, w - n % w); }}",
+                f"function _um_popcount(x{b}, w{b}){b} {{ return BigInt(BigInt.asUintN(Number(w), x).toString(2).replace(/0/g, '').length); }}",
+                f"function _um_clz(x{b}, w{b}){b} {{",
+                "    x = BigInt.asUintN(Number(w), x);",
+                "    return x === 0n ? w : w - BigInt(x.toString(2).length);",
+                "}",
+                f"function _um_ctz(x{b}, w{b}){b} {{",
+                "    x = BigInt.asUintN(Number(w), x);",
+                "    return x === 0n ? w : BigInt((x & -x).toString(2).length - 1);",
+                "}",
+                f"function _um_bswap(x{b}, w{b}){b} {{",
+                "    let out = 0n;",
+                "    for (let i = 0n; i < w; i += 8n) out = (out << 8n) | ((x >> i) & 255n);",
+                "    return out;",
+                "}",
+            ])
         if "index" in self.helpers:
             a, b = (": ArrayLike<unknown>", ": bigint") if self.typed else ("", "")
             preamble.extend([
@@ -226,7 +249,7 @@ class JavaScriptEmitter(BaseUIREmitter):
         from universal_migrator.uir.closed import walk
 
         by_reference = {p.name for p in fn.params if p.is_ref}
-        return all(p.ty.kind in ("struct", "list", "dict") for p in fn.params if p.is_ref) and not any(
+        return all(p.ty.kind in ("struct", "list", "dict", "bytes") for p in fn.params if p.is_ref) and not any(
             isinstance(n, (ir.Assign, ir.AugAssign)) and isinstance(n.target, ir.Var) and n.target.name in by_reference for n in walk(fn.body))
 
     def zero(self, ty: ir.UIRType) -> str:
@@ -672,7 +695,10 @@ class JavaScriptEmitter(BaseUIREmitter):
             return f"((a{ty}, b{ty}) => a {'>' if n == 'max' else '<'} b ? a : b)({x}, {args[1]})"
         if self.big and n in ("wrap_add32", "wrap_sub32", "wrap_mul32", "wrap_add64", "wrap_sub64", "wrap_mul64"):
             return f"BigInt.asUintN({n[-2:]}, {self.integer(args[0])} {dict(add='+', sub='-', mul='*')[n[5:8]]} {self.integer(args[1])})"
-        if n in ("abs", "max", "min", "sqrt", "sin", "cos", "tan", "log", "exp", "pow", "floor", "ceil", "round"):
+        if n in ("rotl32", "rotr32", "rotl64", "rotr64", "clz32", "clz64", "ctz32", "ctz64", "popcount32", "popcount64", "bswap32", "bswap64") and self.big:
+            self.helpers.add("bits")
+            return f"_um_{n[:-2]}({x}, {n[-2:]}n{', ' + args[1] if len(args) > 1 else ''})"
+        if n in ("abs", "max", "min", "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "log", "log10", "exp", "pow", "floor", "ceil", "round"):
             result = f"Math.{n}({', '.join('Number(' + a + ')' for a in args)})"
             return self.integer(result) if e.ty.is_int else result
         raise ValueError(f"unsupported JS/TS intrinsic: {n}")
