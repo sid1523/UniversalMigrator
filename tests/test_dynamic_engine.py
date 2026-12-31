@@ -332,16 +332,42 @@ def test_java_patterns_match_whole_characters(tmp_path):
 def test_the_functions_of_math_are_those_of_v8(tmp_path, target):
     """To the last digit: C libraries differ from each other."""
     need(target)
-    same_as_the_source(tmp_path, target, [FIXTURES / "maths.js"], FIXTURES / "maths.js")
+    expected = (FIXTURES / "maths.txt").read_text(encoding="utf-8")
+    if subprocess.run(["node", "-p", "process.arch"], capture_output=True, text=True, check=True).stdout.strip() == "x64":
+        assert run(["node", FIXTURES / "maths.js"]) == (0, expected)
+    # Node for ARM is built with fused multiply-add, which changes last digits; the output follows the one for x64 everywhere.
+    dynamic.migrate([FIXTURES / "maths.js"], tmp_path / "out", target=target, build=False)
+    program = dynamic.build_output(target, tmp_path / "out", library=False)
+    assert run(program, cwd=tmp_path / "out") == (0, expected)
 
 
 @pytest.mark.parametrize("target", ["c", "csharp"])
 def test_the_case_of_every_letter(tmp_path, target):
-    """Only where the runtime has the tables of Unicode 16; Java, Python and Rust know the letters of their own version."""
+    """These runtimes have the tables of Unicode 16; Java, Python and Rust know the letters of their own version."""
     need(target)
-    if subprocess.run(["node", "-p", "process.versions.unicode"], capture_output=True, text=True, check=True).stdout.strip() != "16.0":
-        pytest.skip("this Node.js knows other letters")
-    same_as_the_source(tmp_path, target, [FIXTURES / "letters.js"], FIXTURES / "letters.js")
+    expected = (FIXTURES / "letters.txt").read_text(encoding="utf-8")
+    if subprocess.run(["node", "-p", "process.versions.unicode"], capture_output=True, text=True, check=True).stdout.strip() == "16.0":
+        assert run(["node", FIXTURES / "letters.js"]) == (0, expected)
+    # A Node.js of another version knows other letters; the output follows the recorded ones everywhere.
+    dynamic.migrate([FIXTURES / "letters.js"], tmp_path / "out", target=target, build=False)
+    program = dynamic.build_output(target, tmp_path / "out", library=False)
+    assert run(program, cwd=tmp_path / "out") == (0, expected)
+
+
+@pytest.mark.parametrize("name", ["patterns.js", "listed.js"])
+@pytest.mark.parametrize("target", ["c", "csharp", "java", "python", "rust"])
+def test_what_the_migration_of_node_semver_found(tmp_path, target, name):
+    """Random patterns against random texts, and classes and functions as values."""
+    need(target)
+    same_as_the_source(tmp_path, target, [FIXTURES / name], FIXTURES / name)
+
+
+def test_a_pattern_stays_quick_on_a_long_text(tmp_path):
+    """A pattern of node-semver on a long run of blanks: each start must not read the whole run again."""
+    need("java")
+    source = tmp_path / "long.js"
+    source.write_text(r'const s = " ".repeat(100000); console.log((s + "1.2.3").replace(/(\s*)([<>]?=?)\s*(\d+\.\d+)/g, "$1$2$3").length, /^(a|b)$|^$/.test(s), s.replace(/\s+$/, "").length);', encoding="utf-8")
+    same_as_the_source(tmp_path, "java", [source], source)
 
 
 def test_the_cube_root_of_a_java_program_is_that_of_java(tmp_path):

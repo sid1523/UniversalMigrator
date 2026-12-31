@@ -53,7 +53,44 @@ function superAccess(ts) {
   };
 }
 
-function toEs5(ts, file, text) {
+/** What ES5 loses: a function in a list, which is data that programs also print, keeps its source text; a class needs `new`. */
+const TEXT_HELPER = "\nfunction __fnText(f, s) { return Object.defineProperty(f, \"__text\", { value: s }); }\n";
+// A class without a name has that of what it is assigned to, or none; ES5 gives it one such as class_1.
+const NAME_HELPER = "\nfunction __named(C, n) { return Object.defineProperty(C, \"name\", { value: n, configurable: true }); }\n";
+function functionTexts(ts) {
+  return (context) => (file) => {
+    const f = context.factory, names = new Map();
+    const named = (n, made) => !ts.isClassExpression(n) || n.name || n.members.some((m) => m.name && m.name.text === "name" && (m.modifiers || []).some((x) => x.kind === ts.SyntaxKind.StaticKeyword)) ? made
+      : f.createCallExpression(f.createIdentifier("__named"), undefined, [made, f.createStringLiteral(names.get(n) || "")]);
+    const visit = (n) => {
+      const value = ts.isVariableDeclaration(n) || ts.isPropertyAssignment(n) || ts.isPropertyDeclaration(n) ? n.initializer : ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken ? n.right : undefined;
+      const to = value && ts.isClassExpression(value) ? n.name || n.left : undefined;
+      if (to && (ts.isIdentifier(to) || ts.isStringLiteral(to))) names.set(value, to.text);
+      const seen = ts.visitEachChild(n, visit, context), mark = () => f.createExpressionStatement(f.createStringLiteral("use new"));
+      if (ts.isConstructorDeclaration(n) && n.body) return f.updateConstructorDeclaration(seen, seen.modifiers, seen.parameters, f.updateBlock(seen.body, [mark(), ...seen.body.statements]));
+      if (ts.isClassLike(n) && !n.members.some((m) => ts.isConstructorDeclaration(m) && m.body) && !(n.heritageClauses || []).some((h) => h.token === ts.SyntaxKind.ExtendsKeyword)) {
+        const members = [f.createConstructorDeclaration(undefined, [], f.createBlock([mark()], true)), ...seen.members];
+        return named(n, ts.isClassDeclaration(n) ? f.updateClassDeclaration(seen, seen.modifiers, seen.name, seen.typeParameters, seen.heritageClauses, members) : f.updateClassExpression(seen, seen.modifiers, seen.name, seen.typeParameters, seen.heritageClauses, members));
+      }
+      if (ts.isClassExpression(n)) return named(n, seen);
+      if (!ts.isArrayLiteralExpression(n)) return seen;
+      return f.updateArrayLiteralExpression(seen, seen.elements.map((x, i) => {
+        const from = n.elements[i];
+        return ts.isFunctionExpression(from) || ts.isArrowFunction(from) ? f.createCallExpression(f.createIdentifier("__fnText"), undefined, [x, f.createStringLiteral(from.getText(file))]) : x;
+      }));
+    };
+    return ts.visitNode(file, visit);
+  };
+}
+
+/** ES5 has only functions, which can be called without `new`: the constructor of a class checks it before anything else. */
+function needsNew(text) {
+  const check = (name) => `if (!(this instanceof ${name})) throw new TypeError("Class constructor " + ${name}.name + " cannot be invoked without 'new'");`;
+  return text.replace(/(function ([\w$]+)\([^()]*\) \{\s*)"use new";/g, (_, head, name) => head + check(name))
+    .replace(/(function ([\w$]+)\(\) \{\s*)(?=(?:return|var _this =) (?:_super !== null && _super\.apply\(this, arguments\)|_super\.apply\(this, __spreadArray\(\[\], __read\(arguments\), false\)\)) \|\| this;)/g, (_, head, name) => head + check(name) + " ");
+}
+
+function toEs5(ts, file, text, texts) {
   const ext = path.extname(file).toLowerCase();
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
   if (text.startsWith("#!")) text = "//" + text;
@@ -66,7 +103,7 @@ function toEs5(ts, file, text) {
     target: ts.ScriptTarget.ES5, module: ts.ModuleKind.CommonJS, downlevelIteration: true, esModuleInterop: true, allowJs: true, jsx: ts.JsxEmit.React,
     experimentalDecorators: true, removeComments: true, ignoreDeprecations: "5.0", useDefineForClassFields: true, newLine: ts.NewLineKind.LineFeed,
   };
-  const attempt = (name) => ts.transpileModule(text, { compilerOptions: options, fileName: name, reportDiagnostics: true, transformers: /\bsuper\s*[.[]/.test(text) ? { before: [superAccess(ts)] } : undefined });
+  const attempt = (name) => ts.transpileModule(text, { compilerOptions: options, fileName: name, reportDiagnostics: true, transformers: { before: [...(texts ? [functionTexts(ts)] : []), ...(/\bsuper\s*[.[]/.test(text) ? [superAccess(ts)] : [])] } });
   let r = attempt(file.replace(/\.[cm]([jt]s)$/, ".$1")); // by their own names these would keep `export`
   // JavaScript allows octal escapes and literals where TypeScript does not; their values are the same.
   let bad = (r.diagnostics || []).filter((d) => d.category === ts.DiagnosticCategory.Error && !(/js/.test(ext) && [1121, 1487, 1488].includes(d.code)));
@@ -78,8 +115,9 @@ function toEs5(ts, file, text) {
     const d = bad[0], at = d.file && d.start !== undefined ? ":" + (d.file.getLineAndCharacterOfPosition(d.start).line + 1) : "";
     throw new LowerError(`${path.basename(file)}${at}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`);
   }
+  if (texts) r.outputText = needsNew(r.outputText);
   const out = r.outputText.replace(/([\w$.]+)\.__super(Get|Set)\.call\(/g, "__super$2($1, ");
-  return out === r.outputText ? out : out + SUPER_HELPERS;
+  return out + (out === r.outputText ? "" : SUPER_HELPERS) + (/\b__fnText\(/.test(out) ? TEXT_HELPER : "") + (/\b__named\(/.test(out) ? NAME_HELPER : "");
 }
 
 function compileText(ts, title, text, unit, params) {
@@ -128,12 +166,13 @@ function translate(cfg, ts) {
   cacheDir = cfg.cache || null;
   const lang = cfg.target, outDir = cfg.outDir, errors = [], traps = {}, files = {};
   const roots = cfg.sources.map((p) => path.resolve(p)).filter((p) => EXTS.includes(path.extname(p).toLowerCase()) && !p.endsWith(".d.ts"));
+  const own = !roots.some((p) => /^(py|j)rt\.js$/.test(path.basename(p))); // else the lists come from Python or Java
   const queue = [...roots], texts = new Map(), links = new Map();
   while (queue.length) {
     const f = queue.shift();
     if (texts.has(f)) continue;
     let text = "";
-    try { const from = fs.readFileSync(f, "utf8"), lower = () => toEs5(ts, f, from); text = from.length < LARGE ? lower() : cached(ts, ["es5", path.basename(f), from], lower); } catch (e) { errors.push(e instanceof LowerError ? e.message : `${path.basename(f)}: ${e.message}`); }
+    try { const from = fs.readFileSync(f, "utf8"), lower = () => toEs5(ts, f, from, own); text = from.length < LARGE ? lower() : cached(ts, ["es5", String(own), path.basename(f), from], lower); } catch (e) { errors.push(e instanceof LowerError ? e.message : `${path.basename(f)}: ${e.message}`); }
     texts.set(f, text); links.set(f, new Map());
     const re = /\brequire\(\s*(?:"([^"]+)"|'([^']+)')\s*\)/g;
     for (let m; (m = re.exec(text));) {

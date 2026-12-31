@@ -596,6 +596,7 @@ function createLowerer(ts, unit) {
     ir.length = ir.params.length;
     // `if (b === void 0) { b = 2; }` is what a default value became: such a parameter does not count.
     for (const s of body.statements) {
+      if (ts.isIfStatement(s) && ts.isPrefixUnaryExpression(s.expression)) continue; // the check for `new` of a class
       if (!ts.isIfStatement(s) || !ts.isBinaryExpression(s.expression) || !ts.isIdentifier(s.expression.left) || !ts.isVoidExpression(s.expression.right)) break;
       const i = scope.params.indexOf(s.expression.left.text);
       if (i >= 0 && i < ir.length) ir.length = i;
