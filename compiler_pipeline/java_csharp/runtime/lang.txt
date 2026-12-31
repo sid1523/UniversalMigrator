@@ -120,7 +120,7 @@ public static class JavaSystem {
     /// <summary>Windows' own answer, as Java takes it: Path.GetTempPath would spell out a short name such as RUNNER~1.</summary>
     internal static string temp() {
 #if !NETFRAMEWORK
-        if (!global::System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(global::System.Runtime.InteropServices.OSPlatform.Windows)) return global::System.IO.Path.GetTempPath();
+        if (!global::System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(global::System.Runtime.InteropServices.OSPlatform.Windows)) return global::System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(global::System.Runtime.InteropServices.OSPlatform.OSX) ? global::System.IO.Path.GetTempPath() : "/tmp";
 #endif
         var b = new global::System.Text.StringBuilder(261); GetTempPathW(261, b); return b.ToString();
     }
@@ -159,8 +159,12 @@ public static class JavaSystem {
 #endif
         } else {
             r["java.library.path"] = home + ":" + (global::System.Environment.GetEnvironmentVariable("LD_LIBRARY_PATH") ?? "") + ":.";
-            r["os.name"] = global::System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(global::System.Runtime.InteropServices.OSPlatform.OSX) ? "Mac OS X" : "Linux";
-            r["os.version"] = global::System.Environment.OSVersion.Version.ToString();
+            bool mac = global::System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(global::System.Runtime.InteropServices.OSPlatform.OSX);
+            r["os.name"] = mac ? "Mac OS X" : "Linux";
+            r["os.version"] = global::System.IO.File.Exists("/proc/sys/kernel/osrelease") ? global::System.IO.File.ReadAllText("/proc/sys/kernel/osrelease").Trim() : global::System.Environment.OSVersion.Version.ToString();
+            string locale = null; foreach (var n in new[] { "LC_ALL", "LC_CTYPE", "LANG" }) if (string.IsNullOrEmpty(locale)) locale = global::System.Environment.GetEnvironmentVariable(n);
+            bool utf8 = string.IsNullOrEmpty(locale) ? mac : locale.Replace("-", "").ToUpperInvariant().EndsWith("UTF8");
+            r["native.encoding"] = r["sun.jnu.encoding"] = utf8 ? "UTF-8" : mac ? "US-ASCII" : "ANSI_X3.4-1968";
             r["os.arch"] = global::System.Runtime.InteropServices.RuntimeInformation.OSArchitecture switch {
                 global::System.Runtime.InteropServices.Architecture.Arm64 => "aarch64",
                 global::System.Runtime.InteropServices.Architecture.Arm => "arm",
