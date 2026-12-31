@@ -393,7 +393,7 @@ def _run_route_in_process(route: CompilerRoute, src_path: Path, out_dir: Path) -
         mod.migrate([src_path], out_dir, target=route.target, build=False, compare=False)
     elif route.name == "rust-java":
         mod.migrate([src_path], out_dir, build=False, compare=False)
-    elif route.module == "compiler_pipeline.py_target":
+    elif route.module in ("compiler_pipeline.py_target", "compiler_pipeline.dynamic"):
         mod.migrate([src_path], out_dir, target=route.target, build=False, compare=False)
     elif route.name == "python-java":
         mod.migrate([src_path], out_dir, build=False, compare=False)
@@ -405,6 +405,7 @@ def _invoke_worker(route_name: str, src_path: Path, out_dir: Path, hash_seed: st
     env = dict(os.environ)
     env["PYTHONHASHSEED"] = hash_seed
     env["PYTHONUTF8"] = "1"
+    env["UMIG_NO_CACHE"] = "1"   # the second run must translate too, not copy the first
     proc = subprocess.run(
         [
             sys.executable,
