@@ -175,6 +175,7 @@ public class Program {
     static List<V> _um_dict_values<K, V>(Dictionary<K, V> d) { return new List<V>(d.Values); }
     static List<long> _um_list_zeros(long n) { var r = new List<long>((int)n); for (int i = 0; i < (int)n; i++) r.Add(0L); return r; }
     static List<T> _um_list_fill<T>(long n, T v) { var r = new List<T>((int)n); for (int i = 0; i < (int)n; i++) r.Add(v); return r; }
+    static void _um_list_sort<T>(List<T> v) { if (v is List<string> s) s.Sort(_um_str_order); else v.Sort(); }
     /// <summary>Order by whole characters, not by the culture's rules or by halves of a character.</summary>
     static int _um_str_order(string a, string b) { byte[] x = Encoding.UTF32.GetBytes(a), y = Encoding.UTF32.GetBytes(b); for (int i = 0; i < x.Length && i < y.Length; i += 4) { int d = BitConverter.ToInt32(x, i) - BitConverter.ToInt32(y, i); if (d != 0) return d; } return x.Length - y.Length; }
     /// <summary>Python's repr of a float: the fewest digits that read back as the same number.</summary>
@@ -588,7 +589,7 @@ class CSharpEmitter(BaseUIREmitter):
         "bytes_copy": "new List<byte>({0})", "bytes_concat": "_um_list_concat({0}, {1})",
         "list_len": "(long)({0}).Count", "list_get": "({0})[(int)({1})]", "list_set": "({0})[(int)({1})] = ({2})",
         "list_push": "({0}).Add({1})", "list_slice": "_um_list_slice({0}, {1}, {2})",
-        "list_concat": "_um_list_concat({0}, {1})", "list_sort": "({0}).Sort()", "list_reverse": "({0}).Reverse()",
+        "list_concat": "_um_list_concat({0}, {1})", "list_sort": "_um_list_sort({0})", "list_reverse": "({0}).Reverse()",
         "list_contains": "({0}).Contains({1})", "list_find": "(long)({0}).IndexOf({1})",
         "list_fill": "_um_list_fill({0}, {1})", "list_clear": "({0}).Clear()", "list_extend": "({0}).AddRange({1})",
         "dict_keys": "_um_dict_keys({0})", "dict_values": "_um_dict_values({0})", "dict_len": "(long)({0}).Count", "dict_get": "({0})[{1}]",

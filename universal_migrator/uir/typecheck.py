@@ -1014,6 +1014,8 @@ class TypeInferencer:
                 idx = expr.index.value
                 if 0 <= idx < len(rt.params):
                     expr.ty = rt.params[idx]
+            elif rt.kind == "struct" and getattr(expr, "tuple_part", False) and rt.name.startswith("Tuple_") and rt.name in self.structs:
+                expr.ty = self.structs[rt.name].fields[expr.index.value].ty
             return expr.ty
         if isinstance(expr, Slice):
             rt = self._infer_expr(expr.receiver, env)

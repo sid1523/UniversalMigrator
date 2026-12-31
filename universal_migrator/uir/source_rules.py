@@ -50,6 +50,7 @@ def settle_scopes(mod: N.UIRModule) -> dict[str, str]:
 
     def settle(params: list, body: list, hides: set = frozenset()) -> list:
         typed: dict[str, N.UIRType] = {}
+        let: set[str] = set()   # what a let has named, of whatever type
         used = {p.name for p in params} | {n.name for n in walk(body) if isinstance(n, (N.Var, N.Decl))}
 
         def fresh(name: str) -> str:
@@ -67,6 +68,7 @@ def settle_scopes(mod: N.UIRModule) -> dict[str, str]:
                 ty = init.ty if ty == N.T_ANY and init is not None else ty
                 clash = (name in seen and (rust or name not in own)) or (name in typed and (typed[name] != ty or ty == N.T_ANY))
                 typed.setdefault(name, ty)
+                let.add(name)
                 seen.add(name)
                 own.add(name)
                 env.pop(name, None)
@@ -94,7 +96,7 @@ def settle_scopes(mod: N.UIRModule) -> dict[str, str]:
                         if name and name != "_":
                             inner.pop(name, None)
                             ty = st.var_ty if at == "var" else N.T_I64
-                            if name in inner_seen or typed.setdefault(name, ty) != ty:
+                            if name in inner_seen or typed.setdefault(name, ty) != ty or (rust and name in let):
                                 inner[name] = fresh(name)
                                 setattr(st, at, inner[name])
                             inner_seen.add(name)
@@ -519,6 +521,8 @@ def _plain(e) -> bool:
         return _plain(e.receiver) and _plain(e.index)
     if isinstance(e, N.Cast):
         return e.expr.ty.is_int and e.ty.is_int and _plain(e.expr)
+    if isinstance(e, N.Call) and e.callee.startswith("_um_key_"):   # the text of a record that is a key
+        return all(map(_plain, e.args))
     return isinstance(e, (N.Var, N.Lit)) or (isinstance(e, N.Binary) and _plain(e.left) and _plain(e.right))
 
 

@@ -34,6 +34,7 @@ _VAR_SSA_RE = re.compile(r'^[^:]+:(?:v|phi):(.+?)(?::\d+)?$')
 _VAR_PHI_RE = re.compile(r'^[^:]+:phi:(.+)$')
 _VAR_DEF_RE = re.compile(r'^[^:]+:v:(.+):\d+$')
 
+_CHANGEABLE = frozenset({'list', 'dict', 'bytes', 'struct', 'any', 'set'})
 _NOOP_OPS = frozenset(('drop', 'free', 'overflow_check', 'null_check', 'bounds_check', 'assume_nonnull', 'assume_null', 'end_borrow', 'escape'))
 _PURE_FOLDABLE_OPS = frozenset(('const', 'copy', 'unary', 'binop', 'cmp', 'cast', 'select', 'move', 'borrow'))
 
@@ -453,6 +454,25 @@ def _reconstruct_function(
             raise ValueError(f"source uses constructs this engine does not model: a value inside another one that is changed while something else runs, which {target} would copy")
         return quiet
 
+    def _sees_state(node: Any) -> bool:
+        """Whether this expression looks into something that a call or a write can change."""
+        stack = [node]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, ir.Intrinsic) and any(isinstance(a, ir.UIRExpr) and a.ty.kind in _CHANGEABLE for a in item.args):
+                return True
+            if isinstance(item, (list, tuple)):
+                stack.extend(item)
+            elif isinstance(item, ir.UIRExpr):
+                stack.extend(vars(item).values())
+        return False
+
+    def _may_change(inst: dict[str, Any]) -> bool:
+        if inst['op'] == 'call':
+            callee = inst['attrs'].get('callee', '')
+            return not callee.startswith('_um_') or callee.startswith('_um_rs_') or bool((changing or {}).get(callee))
+        return inst['op'] in ('store', 'mutate_container')
+
     def _emit_block_instructions(bname: str, *, skip_tail_copy: bool = False, in_loop: bool = False) -> list[ir.UIRStmt]:
         blk = blocks[bname]
         stmts: list[ir.UIRStmt] = []
@@ -463,10 +483,18 @@ def _reconstruct_function(
             last_id = insts[-1]['id']
             if last_id and last_id in ssa_to_var and _is_temp_var_name(ssa_to_var[last_id]):
                 limit -= 1
+        pending: dict[str, tuple[ir.UIRType, ir.UIRExpr]] = {}   # written where it is used, further down
         for i in range(limit):
             inst = insts[i]
             op = inst['op']
             iid = inst['id']
+            for used in inst['args']:
+                pending.pop(used, None)
+            if pending and _may_change(inst):   # what was read before must not see the change
+                for held, (held_ty, held_expr) in pending.items():
+                    stmts.append(_emit_bind(_sanitize_ssa_name(held), held_ty, held_expr))
+                    block_locals[held] = _var_expr(_sanitize_ssa_name(held), held_ty)
+                pending.clear()
             ty = _lir_type_to_uir(inst['type'])
             attrs = inst['attrs']
             if op in _NOOP_OPS:
@@ -548,6 +576,8 @@ def _reconstruct_function(
                 block_locals[iid] = expr
             elif is_inline_alloc or is_inline_intrinsic or is_inline_postfix_load or (uses == 1 and iid not in used_outside_def_block and not is_side_effect and op not in ('alloc', 'clone')):
                 block_locals[iid] = expr
+                if not is_inline_alloc and not is_inline_postfix_load and ty.kind != 'void' and _sees_state(expr):
+                    pending[iid] = (ty, expr)
             elif uses == 0 and op in _PURE_FOLDABLE_OPS:
                 continue
             elif uses == 0:

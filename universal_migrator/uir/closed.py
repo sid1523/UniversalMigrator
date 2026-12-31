@@ -257,12 +257,17 @@ _KEY_ORDER = {"python": "insertion", "javascript": "insertion", "typescript": "i
 _TARGET_KEY_ORDER = {**_KEY_ORDER, "java": "insertion", "csharp": "insertion"}   # the emitters use LinkedHashMap, and a Dictionary nothing is removed from
 
 
+def _of_a_key(n: N.UIRExpr) -> bool:
+    """The text of a record that is a key: see rust_keys."""
+    return isinstance(n, N.Call) and n.callee.startswith("_um_key_")
+
+
 def _any_order(loop: N.ForEach, body: list, outer: list) -> bool:
     """Whether a loop only adds up whole numbers, so that it does not matter which entry comes first."""
     def adds(stmts) -> bool:
         return all(isinstance(s, (N.Assign, N.Decl)) or (isinstance(s, N.If) and adds(s.then_body) and adds(s.else_body))
                    or (isinstance(s, N.AugAssign) and s.op in ("+", "-", "|", "&", "^") and isinstance(s.target, N.Var) and s.value.ty.is_int) for s in stmts)
-    if not adds(body) or any(isinstance(n, (N.Call, N.MethodCall, N.StaticCall)) for n in walk(body)):
+    if not adds(body) or any(isinstance(n, (N.Call, N.MethodCall, N.StaticCall)) and not _of_a_key(n) for n in walk(body)):
         return False
     sums = {n.target.name for n in walk(body) if isinstance(n, N.AugAssign)}
     own = {n.name if isinstance(n, N.Decl) else getattr(n.target, "name", None) for n in walk(body) if isinstance(n, (N.Assign, N.Decl))} | {loop.var}
@@ -270,6 +275,39 @@ def _any_order(loop: N.ForEach, body: list, outer: list) -> bool:
     inside = {id(n) for n in walk(body)}
     return (None not in own and not own & sums and not any(isinstance(n, N.Var) and n.name in sums and id(n) not in targets for n in walk(body))
             and not any(isinstance(n, N.Var) and n.name in own and id(n) not in inside for n in walk(outer)))
+
+
+def _sorted_at_once(body: list) -> list:
+    """Loops over a map that only fill a list which is sorted before anything reads it: any order gives the same list."""
+    found = []
+    for stmts in [body, *(v for n in walk(body) for v in vars(n).values() if isinstance(v, list) and v and isinstance(v[0], N.UIRStmt))]:
+        for i, loop in enumerate(stmts):
+            if not isinstance(loop, N.ForEach) or loop.index_var is not None:
+                continue
+            pushes = [n for n in walk(loop.body) if isinstance(n, N.Intrinsic) and n.name == "list_push"]
+            into = {getattr(p.args[0], "name", None) for p in pushes}
+            inside = [n for n in walk(loop.body) if isinstance(n, N.UIRStmt)]
+            if (len(into) != 1 or None in into or any(isinstance(n, (N.Call, N.MethodCall, N.StaticCall)) and not _of_a_key(n) for n in walk(loop.body))
+                    or not all(isinstance(s, (N.Decl, N.If)) or (isinstance(s, N.ExprStmt) and s.expr in pushes) for s in inside)
+                    or sum(isinstance(n, N.Var) and n.name in into for n in walk(loop.body)) != len(pushes)):
+                continue
+            name = into.pop()
+            for st in stmts[i + 1:]:
+                if isinstance(st, N.Decl) and isinstance(st.init, N.Var) and st.init.name == name:
+                    name = st.name
+                    continue
+                if (isinstance(st, N.ExprStmt) and isinstance(st.expr, N.Intrinsic) and st.expr.name == "list_sort" and getattr(st.expr.args[0], "name", None) == name
+                        and st.expr.args[0].ty.params and (st.expr.args[0].ty.params[0].is_int or st.expr.args[0].ty.params[0] == N.T_STR)):
+                    found.append(loop)
+                elif isinstance(st, N.ExprStmt) and isinstance(st.expr, N.Call) and st.expr.callee.startswith("_um_sort_") and getattr(st.expr.args[0], "name", None) == name:
+                    found.append(loop)
+                elif (parts := getattr(st, "decided_by", None)) and (by := next((s for s in stmts[i + 1:] if isinstance(s, N.ForEach)), None)) and getattr(by.iterable, "name", None) == name:
+                    made = pushes[0].args[1] if len(pushes) == 1 else None
+                    keyed = isinstance(made, N.NewStruct) and any(isinstance(a, N.Var) and a.name == loop.var and k in parts for k, a in enumerate(made.args))
+                    if "all" in parts or keyed or (isinstance(made, N.NewStruct) and made.args and parts >= set(range(len(made.args)))):
+                        found.append(loop)
+                break
+    return found
 
 
 def settle_containers(mod: N.UIRModule, target: str) -> None:
@@ -280,6 +318,10 @@ def settle_containers(mod: N.UIRModule, target: str) -> None:
     free = {id(part) for body in [mod.main_body, *(f.body for f in mod.functions), *(m.body for s in mod.structs for m in [*s.methods, *s.static_methods])]
             for loop in walk(body) if isinstance(loop, N.ForEach) and loop.index_var is None and _any_order(loop, loop.body, body) for part in (loop, loop.iterable)}
     free |= {id(a) for n in nodes if isinstance(n, N.Call) and n.callee.startswith(("_um_sorted_", "_um_list_sum_")) for a in n.args}   # any order gives the same
+    if mod.source_lang == "rust":
+        for body in [mod.main_body, *(f.body for f in mod.functions), *(m.body for s in mod.structs for m in [*s.methods, *s.static_methods])]:
+            free |= {id(part) for loop in _sorted_at_once(body) for part in (loop, loop.iterable)}
+        free |= {id(a) for n in nodes if id(n) in free and isinstance(n, N.Call) and n.callee.startswith("_um_unkeys_") for a in n.args}
     if any(id(node) not in free for node in listed):
         order = mod.key_order or _KEY_ORDER.get(mod.source_lang)
         removes = target == "csharp" and any((isinstance(n, N.Intrinsic) and n.name == "dict_del") or (isinstance(n, N.MethodCall) and n.method in ("pop", "remove") and n.receiver.ty.kind == "dict") for n in nodes)
@@ -947,6 +989,8 @@ def spell_values(mod: N.UIRModule, target: str) -> None:
                 return N.Intrinsic("str_from_js_number", [e], N.T_STR)
             if mod.source_lang == "rust" and target == "java":
                 return N.Intrinsic("str_from_rust_float", [e], N.T_STR)
+            if mod.source_lang == "rust" and any(f.name == "_um_show_float" for f in mod.functions):
+                return N.Call("_um_show_float", [N.Intrinsic("str_from_py_float", [e], N.T_STR), N.Lit(N.T_BOOL, False)], N.T_STR)
             if mod.source_lang != "python":
                 raise ValueError("source uses constructs this engine does not model: "
                                  f"a decimal number turned into text, which {mod.source_lang} and {target} write differently")

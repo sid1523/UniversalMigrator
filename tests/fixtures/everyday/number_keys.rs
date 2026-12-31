@@ -1,0 +1,2 @@
+use std::collections::BTreeMap;
+fn main() { let mut m: BTreeMap<i32, i32> = BTreeMap::new(); m.insert(-2, 5); m.insert(7, 6); println!("{} {} {} {}", m[&7], m.contains_key(&-2), m.contains_key(&3), m.get(&9).copied().unwrap_or(-1)); if let Some(x) = m.get(&7) { println!("{}", x); } m.remove(&7); println!("{}", m.len()); *m.entry(3).or_insert(0) += 2; for (k, v) in &m { println!("{} {}", k, v); } }

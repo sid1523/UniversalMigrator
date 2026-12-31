@@ -157,6 +157,7 @@ public class Main {
     static ArrayList<Integer> _um_bytes_new(long n) { ArrayList<Integer> a = new ArrayList<>((int)n); for (int i = 0; i < (int)n; i++) a.add(0); return a; }
     /** Order by whole characters, which compareTo does not do above U+FFFF. */
     static int _um_str_order(String a, String b) { return Arrays.compare(a.codePoints().toArray(), b.codePoints().toArray()); }
+    static void _um_text_sort(List<String> v) { v.sort((a, b) -> _um_str_order(a, b)); }
     /** Python's repr of a float: the fewest digits that read back as the same number. */
     static String _um_py_float(double v) {
         if (Double.isNaN(v)) return "nan";
@@ -301,6 +302,9 @@ class JavaEmitter(BaseUIREmitter):
         if include_main and mod.main_body:
             lines.append("    public static void main(String[] args) {")
             lines.append("        _um_args = args;")
+            if mod.source_lang not in ("java", "csharp"):   # these print UTF-8 wherever they run; Java prints what the console of the system says
+                lines.append("        System.setOut(new PrintStream(new FileOutputStream(FileDescriptor.out), true, StandardCharsets.UTF_8));")
+                lines.append("        System.setErr(new PrintStream(new FileOutputStream(FileDescriptor.err), true, StandardCharsets.UTF_8));")
             lines.extend(self.stmts(mod.main_body, indent=2))
             lines.append("    }")
 
@@ -723,6 +727,8 @@ class JavaEmitter(BaseUIREmitter):
     def emit_intrinsic(self, e: Intrinsic) -> str:
         n = e.name
         a = [self.expr(x) for x in e.args]
+        if n == "list_sort" and e.args[0].ty.params == (T_STR,):
+            return f"_um_text_sort({a[0]})"
         if n == "fdiv" and getattr(self, "_py_div", False) and T_F64 not in (e.args[0].ty, e.args[1].ty):
             return f"_um_py_fdiv({a[0]}, {a[1]})"
         if getattr(self, "_py_err", False):

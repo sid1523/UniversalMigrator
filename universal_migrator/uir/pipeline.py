@@ -143,9 +143,13 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
         validate_closed,
     )
     from universal_migrator.uir.copies import settle_clones
+    from universal_migrator.uir.frontends.rust_tuples import settle_tuples
     from universal_migrator.uir.error_flags import lower_errors
     from universal_migrator.uir.globals import settle_globals
-    from universal_migrator.uir.library import settle_library, settle_shown
+    from universal_migrator.uir.rust_compare import settle_compared
+    from universal_migrator.uir.rust_keys import settle_keys_of_rust
+    from universal_migrator.uir.rust_library import settle_rust_library
+    from universal_migrator.uir.library import settle_keys, settle_library, settle_shown
     from universal_migrator.uir.maps import (
         check_map_loops,
         in_key_order,
@@ -192,8 +196,15 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
     lower_map_loops(mod)
     settle_containers_of_rust(mod)
     loose = loose_numbers(mod)
-    infer_types(mod)
+    if mod.source_lang != "rust":   # settle_rust_library does it, more than once
+        infer_types(mod)
+    settle_tuples(mod, last=False)
+    settle_rust_library(mod)
+    settle_tuples(mod)
+    if mod.source_lang == "rust":
+        settle_keys_of_rust(mod)
     settle_rust_numbers(mod, loose)
+    settle_compared(mod)
     settle_c_text(mod)
     check_map_loops(mod)
     settle_counts(mod)
@@ -207,6 +218,7 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
     settle_sequences(mod)
     settle_chosen(mod, target)
     settle_library(mod)
+    settle_keys(mod)
     settle_python_rules(mod, target)
     settle_shown(mod, target)
     settle_source_checks(mod, target)

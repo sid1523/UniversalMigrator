@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 
+from dataclasses import replace
+
 from universal_migrator.uir import nodes as N
 from universal_migrator.uir.closed import _rewrite, walk
 
@@ -89,7 +91,9 @@ def settle_containers_of_rust(mod: N.UIRModule) -> None:
                 if isinstance(n, N.MethodCall) and it(n.receiver) and n.method == "push" and not _loose(n.args[0]):
                     told.append(N.t_list(n.args[0].ty))
                 elif isinstance(n, N.MethodCall) and it(n.receiver) and n.method == "insert" and len(n.args) == 2:
-                    told.append(N.t_dict(n.args[0].ty, n.args[1].ty))
+                    told.append(N.UIRType("dict", (n.args[0].ty, n.args[1].ty)))
+                elif isinstance(n, N.MethodCall) and it(n.receiver) and n.method == "insert" and len(n.args) == 1 and not _loose(n.args[0]):
+                    told.append(N.UIRType("dict", (n.args[0].ty, N.T_BOOL), bits=-9))
                 elif isinstance(n, N.Assign) and isinstance(n.target, N.Index) and it(n.target.receiver) and not _loose(n.value):
                     told.append(N.t_list(n.value.ty))
             for real in walk(parts(mod)[at][1]):
@@ -100,6 +104,8 @@ def settle_containers_of_rust(mod: N.UIRModule) -> None:
                 if isinstance(real, N.Decl) and real.name == name and real.init is not None and _open(real.init):
                     want = "dict" if isinstance(real.init, N.DictLit) else "list"
                     fits = [t for t in told if t.kind == want and t.params and not any(p == N.T_ANY or N.T_ANY in p.params for p in t.params)]
+                    if want == "dict":   # a BTreeMap stays one, whatever is put into it
+                        fits = [replace(t, name=real.init.ty.name) for t in fits]
                     if fits and all(t == fits[0] for t in fits) and real.ty != fits[0]:
                         _give(real, fits[0])
                         changed = True
@@ -160,6 +166,9 @@ def settle_borrows(mod: N.UIRModule) -> None:
         at = 0
         while at < len(body):
             st = body[at]
+            if isinstance(st, N.ExprStmt) and isinstance(st.expr, N.Index) and getattr(st.expr, "borrowed", "") == "mut":
+                del body[at]   # map.entry(k).or_insert(v); has done its work before
+                continue
             if isinstance(st, N.Decl) and getattr(st.init, "borrowed", "") == "mut" and isinstance(st.init, (N.Var, N.FieldAccess, N.Index)):
                 held, step = [], st.init
                 while isinstance(step, (N.FieldAccess, N.Index)):

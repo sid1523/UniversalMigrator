@@ -13,8 +13,12 @@ Release history from v0.6 on. See [docs/HISTORY.md](docs/HISTORY.md) for the v0.
   - Python: `decimal`, `fractions`, `statistics`, `random`, `calendar`, `html` and others are CPython's own files, translated like the program; threads, complex numbers and `memoryview` work.
 - Rust to the same languages: parts of text, bytes and lists that are read (`&s[a..b]`, counted in bytes, and stopping where Rust panics), `std::str::from_utf8(..).unwrap()`,
   `let n: i64 = text.parse().map_err(|_| ..)?`, byte literals that are brackets in a `match`, statements as arms, and `is_ascii_lowercase` and its kin.
-  A part of a list that is changed in place is refused.
-- **Fixed wrong output:** `break` in an arm of a Rust `match` left only the match and not the loop; the text of a failed `parse` for a number out of range; `Character.toString(int)` from Java
+  Tuples as values: in `Result`, `Option`, lists, fields, parameters and patterns. `keys()` and `values()` of a map are collected; from a `HashMap`, only into a list that is
+  sorted before it is read, since Rust gives them in any order. `v[a..b].sort()`, `.reverse()` and `.sort_by_key(..)`; other changes to a part of a list are refused.
+  Tuples, records with `derive`, lists and `Option` are compared, sorted (`sort_by`, `cmp`, `then`, `Reverse`), shown with `{:?}` and used as keys of maps and sets.
+  `HashSet`, `BTreeSet`, `entry(..)` as a place, `retain`, everyday methods of lists, maps, text and `Option`, and chains of iterators with closures. What depends on the order of a `HashMap` is refused.
+- **Fixed wrong output:** `v.len() + take(&mut v)` read the length after the call, in every typed translation; `while let Some((a, b)) = queue.pop_front()` took two items; Java sorted text with characters above U+FFFF by halves;
+  a Rust statement whose first part was put before it could run twice; numbers as keys of a map had the wrong type in Java and C#; `break` in an arm of a Rust `match` left only the match and not the loop; the text of a failed `parse` for a number out of range; `Character.toString(int)` from Java
   to JavaScript gave the number. `parse` stopped with an overflow on valid positive numbers in JavaScript and Python, and some shared reads were printed without a declaration.
 - Rust to Java, C#, JavaScript, TypeScript and Python: `sort_by_key`, byte strings and byte patterns, `{:x}` of a `u64`, and `+=` on an element with a cast in its index.
 - C and C++ output of the dynamic engine works out numbers without calling its runtime: a numeric test program went from about 5.4 seconds to under 1 (median of three runs).

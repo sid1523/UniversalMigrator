@@ -356,9 +356,8 @@ class BraceBaseParser:
                 break
             if self.lang == "rust" and op in ("..", "..=") and min_prec <= 3:
                 self.pop()
-                if self.peek() not in (")", "]", "}", ",", ";", "{"):
-                    self.parse_expr(4)
-                left = self.unparsed("range used as a value")
+                last = self.parse_expr(4) if self.peek() not in (")", "]", "}", ",", ";", "{") else None
+                left = self.unparsed("range used as a value") if last is None or isinstance(left, Intrinsic) else Intrinsic("range_value", [left, last, Lit(T_BOOL, op == "..=")], T_ANY)
                 continue
             prec = _RUST_PREC.get(op, BIN_PREC.get(op)) if self.lang == "rust" else BIN_PREC.get(op)
             if prec is None or prec < min_prec:
@@ -627,6 +626,8 @@ class BraceBaseParser:
                     inner.borrowed = "mut" if changing else "ref"
                 elif isinstance(inner, Var):
                     inner.deref = True
+                elif isinstance(inner, Index):
+                    inner.borrowed = ""   # *map.entry(k).or_insert(0) is what is there now
             cursors = getattr(self, "_char_cursors", ())
             if tok == "*" and cursors:
                 advance = isinstance(inner, Intrinsic) and inner.name == "post_inc"
@@ -723,6 +724,7 @@ class BraceBaseParser:
             elif self.lang == "rust" and kind == "FLOAT" and tok.startswith(".") and tok[1:].isdigit():
                 idx_s = self.pop().text[1:]
                 expr = Index(expr, Lit(T_I64, int(idx_s)))
+                expr.tuple_part = True
             elif self.lang == "cpp" and kind == "OP" and tok == "{" and isinstance(expr, (Var, FieldAccess)):
                 init = self.parse_brace_init()
                 if isinstance(expr, FieldAccess) and isinstance(expr.receiver, Var) and expr.receiver.name == "std" and expr.field_name == "string":

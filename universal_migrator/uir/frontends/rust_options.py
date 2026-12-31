@@ -12,6 +12,7 @@ from typing import Any
 
 from universal_migrator.uir import nodes as N
 from universal_migrator.uir.closed import SCALARS, walk
+from universal_migrator.uir.frontends.rust_tuples import is_tuple, loop_over_tuples, scopes, split_tuples, type_from_use
 
 _FAIL = "source uses constructs this engine does not model: "
 _ASKS = {"to_digit": 1, "get": 1, "get_mut": 1, "first": 0, "last": 0, "front": 0, "back": 0, "pop": 0, "pop_back": 0, "pop_front": 0}
@@ -99,12 +100,16 @@ class Options:
             test, item = N.FieldAccess(deepcopy(subject), SOME), N.FieldAccess(deepcopy(subject), VALUE)
         if not some:
             return N.Unary("!", test, N.T_BOOL), []
-        whole, names = self._parts(test, {"0": item})
-        if getattr(item, "once", False):
+        once = getattr(item, "once", False)
+        held = N.Var(self._fresh("taken")) if once else item
+        whole, names = self._parts(test, {"0": held})
+        if once:   # it is taken away one time, whatever the pattern makes of it
             if whole is not test:
                 raise ValueError(f"{_FAIL}a pattern that looks into what it takes away")
-            if not names:
-                names = [N.Decl(self._fresh("taken"), N.T_ANY, item)]
+            if len(names) == 1 and isinstance(names[0].init, N.Var) and names[0].init.name == held.name:
+                names[0].init = item
+            else:
+                names = [N.Decl(held.name, N.T_ANY, item), *names]
         return whole, names
 
 
@@ -120,7 +125,17 @@ def settle_options(mod: N.UIRModule, options: dict[str, N.UIRType], lookups: Opt
     for f in everything:
         functions.setdefault(f.name, []).append([p.ty for p in f.params if p.name != "self"])
 
+    tuples, results = lookups.tuples, lookups.result_fns
+
     def fill(e: Any, ty: Any) -> Any:
+        if isinstance(e, N.TupleLit) and is_tuple(ty) and len(tuples[ty.name]) == len(e.items):
+            return N.NewStruct(ty.name, [fill(i, t) for i, t in zip(e.items, tuples[ty.name])])
+        if isinstance(e, N.ListLit) and ty is not None and ty.kind == "list" and ty.params and ty.params[0].kind in ("struct", "list") and (e.items or e.ty != ty):
+            e.items, e.elem_ty, e.ty = [fill(i, ty.params[0]) for i in e.items], ty.params[0], ty
+            return e
+        if isinstance(e, N.Ternary) and is_tuple(ty):
+            e.then_expr, e.else_expr = fill(e.then_expr, ty), fill(e.else_expr, ty)
+            return e
         if ty is None or ty.kind != "struct" or ty.name not in options:
             return e
         inner = options[ty.name]
@@ -141,8 +156,53 @@ def settle_options(mod: N.UIRModule, options: dict[str, N.UIRType], lookups: Opt
         known = {p.name: p.ty for p in f.params} if f else {}
         nodes = list(walk(body))
         known |= {d.name: d.ty for d in nodes if isinstance(d, N.Decl) and d.ty != N.T_ANY}
+        wanted = results[id(f)][0] if id(f) in results else f.return_ty if f else None
+        type_from_use(body, wanted, functions, options)
+        env = scopes(body, {p.name: p.ty for p in f.params} if f else {}, {g.name: g.return_ty for g in mod.functions if id(g) not in results})
+
+        def place(e: Any) -> Any:
+            """What the thing that a loop goes over, or a method changes, was declared as."""
+            while isinstance(e, N.MethodCall) and e.method in ("iter", "into_iter", "iter_mut", "clone") and not e.args:
+                e = e.receiver
+            if isinstance(e, N.Call):
+                kinds = {g.return_ty for g in mod.functions if g.name == e.callee}
+            elif isinstance(e, N.Var):
+                return env.get(id(e), {}).get(e.name)   # noqa: B023
+            elif isinstance(e, N.Index):
+                of = place(e.receiver)
+                if of is not None and getattr(e, "tuple_part", False):
+                    return tuples[of.name][e.index.value] if is_tuple(of) and e.index.value < len(tuples[of.name]) else None
+                return of.params[-1] if of is not None and of.kind in ("list", "dict") and of.params else None
+            elif isinstance(e, N.MethodCall):
+                kinds = {m.return_ty for s in mod.structs for m in s.methods if m.name == e.method and id(m) not in results}
+            else:
+                kinds = fields.get(e.field_name, set()) if isinstance(e, N.FieldAccess) else set()
+            return next(iter(kinds)) if len(kinds) == 1 else None
+
+        def ended(e: Any) -> Any:
+            """``Ok`` and ``Err`` of the value of a function."""
+            if isinstance(e, N.Ternary):
+                e.then_expr, e.else_expr = ended(e.then_expr), ended(e.else_expr)
+            elif isinstance(e, N.Call) and e.callee in ("Ok", "Err") and len(e.args) == 1:
+                e.args = [fill(e.args[0], results[id(f)][e.callee == "Err"])]   # noqa: B023
+            return e
+
         for n in nodes:
-            if isinstance(n, N.Return) and n.value is not None and f is not None:
+            if isinstance(n, N.ForEach):
+                loop_over_tuples(n, place(n.iterable))
+            if isinstance(n, N.Binary) and n.op in ("==", "!=", "<", "<=", ">", ">="):
+                if (ty := place(n.left)) is not None:
+                    n.right = fill(n.right, ty)
+                elif (ty := place(n.right)) is not None:
+                    n.left = fill(n.left, ty)
+            if isinstance(n, N.MethodCall) and n.args and (ty := place(n.receiver)) is not None:
+                if ty.kind == "list" and ty.params and n.method in ("push", "push_back", "push_front", "insert", "contains"):
+                    n.args[-1] = fill(n.args[-1], ty.params[0])
+                elif ty.kind == "dict" and len(ty.params) == 2 and n.method == "insert":
+                    n.args[-1] = fill(n.args[-1], ty.params[1])
+            if isinstance(n, N.Return) and n.value is not None and id(f) in results:
+                n.value = ended(n.value)
+            elif isinstance(n, N.Return) and n.value is not None and f is not None:
                 n.value = fill(n.value, f.return_ty)
             elif isinstance(n, N.Decl) and n.init is not None:
                 n.init = fill(n.init, n.ty)
@@ -160,9 +220,14 @@ def settle_options(mod: N.UIRModule, options: dict[str, N.UIRType], lookups: Opt
                 kinds = functions.get(n.callee if isinstance(n, N.Call) else n.method, [])
                 if len(kinds) == 1 and len(kinds[0]) == len(n.args):
                     n.args = [fill(a, ty) for a, ty in zip(n.args, kinds[0])]
+    for body in [*(f.body for f in everything), mod.main_body]:
+        split_tuples(body)
+    for name, kinds in tuples.items():
+        mod.structs.append(N.UIRStruct(name=name, fields=[N.UIRField(f"um_{k}", ty) for k, ty in enumerate(kinds)]))
+        mod.structs[-1].copies = all(ty.kind in SCALARS for ty in kinds)
     for n in walk([mod.structs, mod.functions, mod.main_body, mod.constants]):
-        if (isinstance(n, N.Call) and n.callee == "Some") or (isinstance(n, N.Var) and n.name == "None"):
-            raise ValueError(f"{_FAIL}Some or None whose type is not written down")
+        if isinstance(n, (N.TupleLit, N.Call, N.Var)):
+            break   # rust_library.py settles those that have no type here
 
     no = N.T_BOOL
     for name, inner in options.items():

@@ -30,7 +30,7 @@ def key_order(lang: str, words: set[str]) -> str:
         return "sorted" if "SortedDictionary" in words and not words & {"Dictionary", "ToDictionary", "ConcurrentDictionary"} else ""
     if lang == "cpp":
         return "unknown" if words & {"unordered_map", "greater", "multimap"} else ""
-    return "unknown" if "HashMap" in words else ""
+    return "unknown" if words & {"HashMap", "HashSet"} else ""
 
 
 def _place(e) -> bool:

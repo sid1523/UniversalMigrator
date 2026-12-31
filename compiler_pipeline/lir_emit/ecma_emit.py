@@ -52,6 +52,7 @@ class JavaScriptEmitter(BaseUIREmitter):
     def emit(self, mod: ir.UIRModule, *, include_main: bool = True) -> str:
         self.big = mod.source_lang not in ("javascript", "typescript")
         self.python = mod.source_lang == "python"
+        self.by_character = mod.source_lang in ("rust", "python", "c", "cpp")   # how these order text
         self.suffix = "n" if self.big else ""
         self.helpers: set[str] = set()
         self.struct_names = {s.name for s in mod.structs}
@@ -178,6 +179,18 @@ class JavaScriptEmitter(BaseUIREmitter):
                 "    const result = [];",
                 "    for (; rev ? i > end : i < end; i += step) result.push(xs[Number(i)]);",
                 "    return result;",
+                "}",
+            ])
+        if "str_order" in self.helpers:
+            text, whole, sure = (": string", ": number", "!") if self.typed else ("", "", "")
+            preamble.extend([
+                "/** Order by whole characters. JavaScript compares halves of those above U+FFFF. */",
+                f"function _um_str_order(a{text}, b{text}){whole} {{",
+                "    let i = 0;",
+                "    while (i < a.length && i < b.length && a[i] === b[i]) i++;",
+                "    if (i === a.length || i === b.length) return a.length - b.length;",
+                "    if (i > 0 && /[\\uD800-\\uDBFF]/.test(a.charAt(i - 1))) i--;",
+                f"    return a.codePointAt(i){sure} - b.codePointAt(i){sure};",
                 "}",
             ])
         if "py_ord" in self.helpers:
@@ -394,6 +407,9 @@ class JavaScriptEmitter(BaseUIREmitter):
                 return f"({left}).concat({right})"
             if op == "*" and e.left.ty == ir.T_STR:
                 return f"({left}).repeat(Math.max(0, Number({right})))"
+            if op in ("<", "<=", ">", ">=") and e.left.ty == e.right.ty == ir.T_STR and self.by_character:
+                self.helpers.add("str_order")
+                return f"(_um_str_order({left}, {right}) {op} 0)"
             result = f"({left} {op} {right})"
             if self.big and not self.python and e.ty.is_int and op in ("+", "-", "*", "<<", "/"):
                 return f"BigInt.as{'Uint' if e.ty.is_unsigned else 'Int'}N({e.ty.bit_width}, {result})"

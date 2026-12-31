@@ -629,12 +629,33 @@ def _copy(recv, args):
     return Intrinsic("list_copy", [recv], recv.ty) if recv.ty.kind == "list" else None
 
 
+def _as_one_of(value, ty):
+    """A whole number that is written down, as what the container holds and not as an i64: ``-1``, ``2``"""
+    sign = isinstance(value, N.Unary) and value.op == "-"
+    number = value.operand if sign else value
+    if ty is None or not ty.is_int or not isinstance(number, Lit) or not isinstance(number.value, int) or isinstance(number.value, bool):
+        return value
+    return Lit(ty, -number.value if sign else number.value)
+
+
+def settle_keys(mod: N.UIRModule) -> None:
+    """A key of a map of Rust that is written as a number has the type of the keys. An Integer is never equal to a Long in Java."""
+    from universal_migrator.uir.closed import walk
+
+    if mod.source_lang != "rust":
+        return
+    for n in walk([mod.constants, mod.structs, mod.functions, mod.main_body]):
+        if isinstance(n, N.Index) and n.receiver.ty.kind == "dict" and len(n.receiver.ty.params) == 2:
+            n.index = _as_one_of(n.index, n.receiver.ty.params[0])
+        elif isinstance(n, Intrinsic) and n.name.startswith("dict_") and len(n.args) > 1 and n.args[0].ty.kind == "dict" and len(n.args[0].ty.params) == 2:
+            n.args[1] = _as_one_of(n.args[1], n.args[0].ty.params[0])
+        elif isinstance(n, MethodCall) and n.args and n.receiver.ty.kind == "dict" and len(n.receiver.ty.params) == 2:
+            n.args[0] = _as_one_of(n.args[0], n.receiver.ty.params[0])
+
+
 def _get_or(recv, args):
-    ty, other = item_type(recv.ty), args[1]
-    sign = isinstance(other, N.Unary) and other.op == "-"
-    number = other.operand if sign else other
-    if ty is not None and ty.is_int and isinstance(number, Lit) and isinstance(number.value, int) and not isinstance(number.value, bool):   # -1 is one of the values, not an i64
-        args = [args[0], Lit(ty, -number.value if sign else number.value)]
+    ty = item_type(recv.ty)
+    args = [args[0], _as_one_of(args[1], ty)]
     return Intrinsic("dict_get_or", [recv, *args], ty)
 
 
@@ -737,6 +758,7 @@ _RUST = {
     ("u64", "in hex", 3): lambda r, a: N.Call("_um_hex_bits", [N.Cast(r, T_I64), *a], T_STR),
     ("bytes", "len", 0): _to("bytes_len", T_I64), ("bytes", "is_empty", 0): _is_empty("bytes_len"),
     ("str", "replace", 2): _replace, ("str", "repeat", 1): _rust_repeat,
+    **{(kind, "clone", 0): _itself for kind in ("i32", "i64", "u8", "u16", "u32", "u64", "bool", "f64")},
     **{("str", name, 0): _itself for name in ("as_str", "to_owned", "to_string", "clone", "into", "as_ref")},
     ("list", "contains", 1): _to("list_contains", T_BOOL), ("list", "join", 1): _join, ("list", "clone", 0): _copy, ("list", "to_vec", 0): _copy, ("list", "iter", 0): _itself,
     ("dict", "contains_key", 1): _to("dict_has", T_BOOL), ("dict", "has item", 1): _to("dict_has", T_BOOL), ("list", "last there", 0): _last,
@@ -1019,7 +1041,7 @@ def _fill(mod: N.UIRModule, parts, rewrite, walk) -> None:
         return value
 
     def change(node):
-        if isinstance(node, MethodCall) and node.method == "in debug" and node.receiver.ty.name.startswith("Option_"):
+        if isinstance(node, MethodCall) and node.method == "in debug" and node.receiver.ty.name.startswith("Option_") and mod.source_lang == "rust":
             node.method, node.ty = "um_debug", T_STR
         if not isinstance(node, MethodCall) or node.method != "format to":
             return node

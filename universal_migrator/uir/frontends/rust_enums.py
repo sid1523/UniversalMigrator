@@ -15,6 +15,7 @@ from typing import Any
 from universal_migrator.uir import nodes as N
 from universal_migrator.uir.closed import _rewrite, walk
 from universal_migrator.uir.error_flags import _Flags
+from universal_migrator.uir.frontends.rust_tuples import part
 from universal_migrator.uir.rust_rules import _give, _open, changes, put_place
 
 _FAIL = "source uses constructs this engine does not model: "
@@ -169,6 +170,16 @@ class Enums:
         if self.peek() == "_":
             self.pop()
             return None, []
+        if self.take("("):
+            whole, names, at = None, [], 0
+            while not self.take(")"):
+                test, theirs = self.pattern(part(deepcopy(subject), at))
+                names += theirs
+                whole = test if whole is None else whole if test is None else N.Binary("&&", whole, test, N.T_BOOL)
+                at += 1
+                if not self.take(",") and self.peek() != ")":
+                    raise ValueError(f"{_FAIL}a pattern of a tuple with other choices inside")
+            return whole, names
         if self.peek_kind() in ("INT", "NUM", "STR", "CHAR", "BCHAR") or self.peek() in ("-", "true", "false"):
             value = self.parse_unary()
             if isinstance(value, N.Lit) or (isinstance(value, N.Unary) and isinstance(value.operand, N.Lit)):
@@ -230,7 +241,7 @@ class Enums:
                 at, self.i = self.i, k
                 while self.take("|") or self.take("&"):
                     pass
-                found = self._enum_at() is not None or (self.peek() in ("Ok", "Err", "Some") and self.peek(1) == "(") or self.peek() == "None"
+                found = self._enum_at() is not None or (self.peek() in ("Ok", "Err", "Some") and self.peek(1) == "(") or self.peek() in ("None", "(")
                 self.i = at
                 if found:
                     return True
@@ -261,6 +272,9 @@ class Enums:
             plain = plain.receiver
         if isinstance(plain, N.Var):
             return pre, subject
+        if isinstance(subject, N.TupleLit):   # match (a, b)
+            held = [N.Decl(self._fresh("matched"), item.ty, item) for item in subject.items]
+            return [*pre, *held], N.TupleLit([N.Var(d.name) for d in held])
         name = self._fresh("matched")
         return [*pre, N.Decl(name, N.T_ANY, subject)], N.Var(name)
 
@@ -340,13 +354,14 @@ class Enums:
         if self.peek() == "(" and self.peek(1) == ")":
             self.pop(), self.pop()
             return []
-        saved = self.i
+        saved, waiting = self.i, len(self._pending_stmts)
         target = self.parse_unary()
         if self.peek() in ("=", "+=", "-=", "*=", "/=", "%="):
             op = self.pop().text[:-1]
             value = self.parse_expr()
             return [*self._drain_pending(), N.AugAssign(target, op, value) if op else N.Assign(target, value)]
         self.i = saved
+        del self._pending_stmts[waiting:]   # it is read again, and must not run twice
         value = self.parse_expr()
         return [*self._drain_pending(), implied(value) if implicit_return else N.ExprStmt(value)]
 

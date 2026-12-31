@@ -110,9 +110,9 @@ def test_a_range_that_rust_stops_at_stops(tmp_path, body, said):
     assert done.returncode and done.stdout.strip() == "start" and said in done.stderr
 
 
-def test_a_part_that_is_changed_is_refused(tmp_path):
+def test_a_part_that_is_lent_to_be_changed_is_refused(tmp_path):
     source = tmp_path / "main.rs"
-    source.write_text('fn main() { let mut v: Vec<i32> = vec![3, 2, 1, 0]; v[1..].sort(); println!("{}", v[1]); }\n', encoding="utf-8")
+    source.write_text('fn main() { let mut v: Vec<i32> = vec![3, 2, 1, 0]; for x in &mut v[1..] { *x += 1; } println!("{}", v[1]); }\n', encoding="utf-8")
     with pytest.raises(RouteError):
         composed.migrate([source], tmp_path / "out", source="rust", target="python")
 
@@ -124,3 +124,68 @@ def test_a_java_code_point_as_text(tmp_path):
     source.write_text("public class Main { public static void main(String[] a) { long c = 43L; char q = 'q'; Character b = 'b';\n"
                       "  System.out.println(Character.toString((int) c) + Character.toString(q) + Character.toString(b) + b.toString()); } }\n", encoding="utf-8")
     assert dynamic.migrate([source], tmp_path / "out", target="javascript", compare=True, trusted=True)["comparison"]["matched"]
+
+
+@pytest.mark.parametrize(("name", "target"), [
+    ("tuples", "javascript"), ("tuples", "csharp"), ("tuple_results", "python"), ("tuple_copies", "javascript"), ("tuple_copies", "python"), ("tuple_copies", "csharp"),
+    ("map_keys", "python"), ("number_keys", "csharp"), ("parts_in_place", "javascript"),
+])
+def test_rust_tuples_map_keys_and_parts_in_place(tmp_path, name, target):
+    source = Path(__file__).resolve().parent / "fixtures" / "everyday" / f"{name}.rs"
+    assert composed.migrate([source], tmp_path / "out", source="rust", target=target, compare=True, trusted=True)["comparison"]["matched"]
+
+
+@pytest.mark.parametrize("name", ["tuple_results", "tuple_copies", "map_keys", "number_keys", "parts_in_place"])
+def test_rust_tuples_map_keys_and_parts_in_place_in_java(tmp_path, name):
+    from compiler_pipeline import rust_java
+
+    source = Path(__file__).resolve().parent / "fixtures" / "everyday" / f"{name}.rs"
+    assert rust_java.migrate([source], tmp_path / "out", compare=True, trusted=True)["comparison"]["matched"]
+
+
+@pytest.mark.parametrize("name", ["tuple_order", "sort_by", "entries", "record_keys", "read_first", "lists_in_rust", "maps_and_text_in_rust", "sorted_maps", "text_order"])
+@pytest.mark.parametrize("target", ["java", "javascript", "python", "csharp"])
+def test_everyday_rust(tmp_path, name, target):
+    """Comparing, sorting and printing; lists, maps, sets and iterators. Each program prints what real Rust prints."""
+    from compiler_pipeline import rust_java
+
+    source = Path(__file__).resolve().parent / "fixtures" / "everyday" / f"{name}.rs"
+    made = (rust_java.migrate([source], tmp_path / "out", compare=True, trusted=True) if target == "java"
+            else composed.migrate([source], tmp_path / "out", source="rust", target=target, compare=True, trusted=True))
+    assert made["comparison"]["matched"]
+
+
+@pytest.mark.parametrize(("body", "said"), [
+    ("let k: Vec<String> = m.keys().cloned().collect(); println!(\"{}\", k[0]);", "order of a map's keys"),   # whichever key comes first
+    ("let mut k: Vec<String> = m.keys().cloned().collect(); println!(\"{}\", k[0]); k.sort();", "order of a map's keys"),   # read before it is sorted
+    ("println!(\"{:?}\", m);", "order of a map's keys"),
+    ("let s: HashSet<(i32, i32)> = [(1, 2), (3, 4)].into_iter().collect(); for p in &s { println!(\"{}\", p.0); }", "order of a map's keys"),
+    ("let s: HashSet<i32> = [1, 2].into_iter().collect(); let v: Vec<i32> = s.into_iter().collect(); println!(\"{:?}\", v);", "order of a map's keys"),
+])
+def test_what_rust_leaves_open_is_refused(tmp_path, body, said):
+    source = tmp_path / "main.rs"
+    source.write_text('use std::collections::{HashMap, HashSet};\nfn main() { let mut m: HashMap<String, i32> = HashMap::new(); m.insert("b".to_string(), 2);\n'
+                      f'  m.insert("a".to_string(), 1); println!("{{}}", m["a"]); {body} }}\n', encoding="utf-8")
+    with pytest.raises(RouteError) as refused:
+        composed.migrate([source], tmp_path / "out", source="rust", target="python")
+    assert said in str(refused.value)
+
+
+def test_a_length_that_is_read_before_a_call_changes_it():
+    """``v.size() + add(v)`` reads the size first, whatever the source language is."""
+    from universal_migrator.uir.pipeline import migrate_source
+
+    java = """import java.util.*;
+public class Main {
+    static int put(List<Integer> v, int x) { v.add(x); return v.size(); }
+    public static void main(String[] args) {
+        List<Integer> v = new ArrayList<>();
+        System.out.println(v.size() + " " + put(v, 4) + " " + v.size());
+        int t = v.size() * 100 + put(v, 5);
+        System.out.println(t);
+    }
+}
+"""
+    made = migrate_source(java, "java", "python")
+    done = subprocess.run([sys.executable, "-c", getattr(made, "code", made)], capture_output=True, text=True, timeout=60)
+    assert done.stdout.split("\n")[:2] == ["0 1 1", "102"]

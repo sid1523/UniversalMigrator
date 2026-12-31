@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from copy import deepcopy
 from dataclasses import replace
 
 from universal_migrator.uir.closed import walk
@@ -14,6 +15,7 @@ from universal_migrator.uir.frontends.rust_chains import (
 )
 from universal_migrator.uir.frontends.rust_enums import Enums, implied, settle_results
 from universal_migrator.uir.frontends.rust_options import Options, settle_options
+from universal_migrator.uir.frontends.rust_tuples import Tuples
 from universal_migrator.uir.maps import key_order
 from universal_migrator.uir.nodes import (
     T_ANY,
@@ -72,6 +74,7 @@ from universal_migrator.uir.nodes import (
     t_struct,
 )
 from universal_migrator.uir.rust_rules import settle_borrows
+from universal_migrator.uir.rust_library import SET, SORTED
 from universal_migrator.uir.sequences import DEQUE, ends
 from universal_migrator.uir.source_rules import block
 
@@ -133,9 +136,9 @@ _RUST_PRIM: dict[str, UIRType] = {
 _PANICS = {"panic", "unreachable", "todo", "unimplemented", "assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq", "debug_assert_ne"}
 
 
-class RustFrontend(Enums, Options, Chains, BraceBaseParser):
+class RustFrontend(Tuples, Enums, Options, Chains, BraceBaseParser):
     _chained = False   # a loop was put before the statement being read
-    _fn_ty = _let_ty = None   # what the function returns, and what the variable being read is declared as
+    _fn_ty = _let_ty = _let_all = None   # what the function returns, and what the variable being read is declared as
     _fish = None       # the type in ``.sum::<i32>()``
 
     def __init__(self, text: str, module_name: str = "module") -> None:
@@ -159,6 +162,14 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
         if self.peek() == "(":
             self.skip_balanced("(", ")")
         return True
+
+    def _close(self) -> bool:
+        """The ``>`` that ends a type. A ``>>`` ends this one and the one around it."""
+        if self.peek() in (">>", ">>>"):
+            end = self.tokens[self.i]
+            self.tokens[self.i:self.i + 1] = [replace(end, text=">"), replace(end, text=end.text[1:])]
+            self._n, self._last = self._n + 1, self._last + 1
+        return self.take(">")
 
     def try_parse_type(self) -> UIRType | None:
         saved = self.i
@@ -190,7 +201,7 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
         if self.peek() == "(":
             if self.peek(1) == ")":
                 self.pop(); self.pop(); return T_VOID
-            self.skip_balanced("(", ")"); return T_ANY
+            return self.tuple_type()
         if self.peek() in ("<", "<<"):
             self.skip_angles()
             while self.take("::") and self.peek_kind() == "IDENT":
@@ -221,15 +232,26 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
                 saved_a = self.i
                 self.pop()
                 et = self.try_parse_type() or T_I64
-                if not self.take(">"):
+                if not self._close():
                     self.i = saved_a
                     self.skip_angles()
             return ends(et, DEQUE) if tok == "VecDeque" else T_BYTES if et == T_U8 else t_list(et)
         if tok == "Box" and self.peek(1) == "<":
             self.pop(); self.pop()
             inner = self.try_parse_type() or T_ANY
-            self.take(">")   # a ">>" closes the type around it too, which skips to it
+            self._close()
             return inner
+        if tok in ("HashSet", "BTreeSet") and self.peek(1) != "::":
+            self.pop()
+            kt = T_ANY
+            if self.peek() in ("<", "<<"):
+                saved_a = self.i
+                self.pop()
+                kt = self.try_parse_type() or T_ANY
+                if not self._close():
+                    self.i = saved_a
+                    self.skip_angles()
+            return replace(t_dict(kt, T_BOOL), bits=SET, name=SORTED if tok == "BTreeSet" else "")
         if tok in ("HashMap", "BTreeMap") and self.peek(1) != "::":
             self.pop()
             kt, vt = T_STR, T_I64
@@ -239,10 +261,10 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
                 kt = self.try_parse_type() or T_STR
                 self.take(",")
                 vt = self.try_parse_type() or T_I64
-                if not self.take(">"):
+                if not self._close():
                     self.i = saved_a
                     self.skip_angles()
-            return t_dict(kt, vt)
+            return replace(t_dict(kt, vt), name=SORTED if tok == "BTreeMap" else "")
         if tok in ("Option", "Result") and self.peek(1) != "::":
             self.pop()
             inner = T_ANY
@@ -250,8 +272,7 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
                 saved_a = self.i
                 self.pop()
                 inner = self.try_parse_type() or T_ANY
-                if tok == "Option" and self.peek() == ">":
-                    self.pop()
+                if tok == "Option" and self._close():
                     return self.option_of(inner)
                 self.i = saved_a
                 self.skip_angles()
@@ -289,6 +310,7 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
         mod = UIRModule(name=self.module_name, source_lang="rust", key_order=key_order("rust", {t.text for t in self.tokens}))
         self.traits = {b.text for a, b in zip(self.tokens, self.tokens[1:]) if a.text == "trait"}
         self.struct_names |= self.traits
+        self.tuples: dict[str, list[UIRType]] = {}
         self.find_options()
         self.find_enums(mod)
         self._parse_items(mod)
@@ -367,7 +389,10 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
                 self.take(";"); continue
             if tok == "struct":
                 self._parse_struct(mod)
-                mod.structs[-1].copies = any("derive" in a and "Copy" in a for a in attrs)
+                made = mod.structs[-1]
+                made.copies = any("derive" in a and "Copy" in a for a in attrs)
+                made.derives = {w for a in attrs if "derive" in a for w in re.findall(r"\w+", str(a))}
+                made.told = (made.name, [f.name for f in made.fields])
                 continue
             if tok == "enum":
                 self._parse_enum(mod)
@@ -720,7 +745,11 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
             stmts[mark:mark] = self._drain_pending()
             return len(stmts)
 
+        last = -1
         while not self.take("}") and self.peek_kind() != "EOF":
+            if self.i == last:   # nothing here takes this token
+                raise ValueError(f"rust line {self.cur().line}:{self.cur().col}: unexpected {self.cur().text!r}")
+            last = self.i
             mark = settle()
             self._skip_attributes()
             if self.peek() == "}":
@@ -775,7 +804,7 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
                 if tok == "if" and implicit_return and self.peek() == "}":
                     self._return_results(stmts)
             else:
-                saved = self.i
+                saved, waiting = self.i, len(self._pending_stmts)
                 lhs = self.parse_unary()
                 if self.take("="):
                     val = self.parse_expr()
@@ -788,6 +817,7 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
                     stmts.extend(self.add_or_insert(lhs, op, val) or [AugAssign(lhs, op, val)])
                 else:
                     self.i = saved
+                    del self._pending_stmts[waiting:]   # it is read again, and must not run twice
                     e = self.parse_expr()
                     has_semi = self.take(";")
                     pre = self._drain_pending()
@@ -812,6 +842,8 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
 
     def _parse_let(self) -> list[UIRStmt]:
         self.need("let")
+        if self.peek() == "(" and (taken := self.let_tuple()) is not None:
+            return taken
         if self.peek() in ("(", "{") or (self.peek_kind() == "IDENT" and self.peek(1) in ("(", "{")):
             if self.peek_kind() == "IDENT":
                 self.pop()
@@ -857,9 +889,9 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
         if self.take("="):
             if self.peek() == "match":
                 return self.value_of(name, ty)
-            start, self._let_ty = self.i, ty if ty.is_numeric else None
+            start, self._let_ty, self._let_all = self.i, ty if ty.is_numeric else None, ty
             init = self.parse_expr()
-            self._let_ty = None
+            self._let_ty = self._let_all = None
             if self.tokens[start].text == "if" and any(isinstance(n, Intrinsic) and n.name.startswith("unparsed:") for n in walk(init)):
                 self.i = start
                 self._drain_pending()
@@ -964,7 +996,7 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
                 self.pop()
                 is_def = True
             else:
-                saved_m = self.i
+                saved_m, waiting = self.i, len(self._pending_stmts)
                 try:
                     while True:
                         vals.append(self.parse_expr())
@@ -974,6 +1006,7 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
                             break
                 except ValueError:
                     self.i = saved_m
+                    del self._pending_stmts[waiting:]
                     vals = [self.unparsed("match pattern")]
                 todo, vals = vals, []
                 while todo:   # 2 | 3 is either of the two here
@@ -1003,7 +1036,17 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
         if method == "new" and not args and owner in _NEW and owner not in self.struct_names:
             return _NEW[owner]()
         if method == "from" and owner in ("HashMap", "BTreeMap") and len(args) == 1 and isinstance(args[0], ListLit) and all(isinstance(t, TupleLit) and len(t.items) == 2 for t in args[0].items):
-            return DictLit(T_ANY, T_ANY, [tuple(t.items) for t in args[0].items])
+            made = _empty_map(SORTED if owner == "BTreeMap" else "")
+            made.pairs = [tuple(t.items) for t in args[0].items]
+            return made
+        if method == "with_capacity" and len(args) == 1 and owner in _NEW and owner not in self.struct_names:
+            return _NEW[owner]()
+        if method == "from" and len(args) == 1 and owner in ("Vec", "VecDeque") and isinstance(args[0], ListLit):
+            return args[0]
+        if method == "from" and len(args) == 1 and owner in ("HashSet", "BTreeSet") and isinstance(args[0], ListLit):
+            made = MethodCall(MethodCall(args[0], "into_iter", []), "collect", [])
+            made.fish = replace(t_dict(T_ANY, T_BOOL), bits=SET, name=SORTED if owner == "BTreeSet" else "")
+            return made
         if owner == "Box" and method == "new" and len(args) == 1:
             return args[0]
         if owner == "String" and method == "from" and len(args) == 1:
@@ -1020,6 +1063,8 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
             k -= 1
         while k > 0 and (self.tokens[k - 1].kind == "IDENT" or self.tokens[k - 1].text == ".") and self.tokens[k - 1].text != "mut":
             k -= 1
+        if self.peek() == "." and self.peek(1) in ("sort", "sort_unstable", "reverse", "sort_by_key") and (done := self._part_in_place(of, start, stop, closed)) is not None:
+            return done
         if self.tokens[k - 1].text == "mut" or (self.peek() == "." and re.match(r"sort|reverse|swap|fill|rotate|copy_|clone_from|select_|\w+_mut$", self.peek(1))):
             return self.unparsed("a part of a list that is changed")
         first = Lit(T_I64, 0) if start is None else Cast(start, T_I64)
@@ -1027,6 +1072,26 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
             return MethodCall(of, "in part", [first])
         last = Cast(stop, T_I64)
         return MethodCall(of, "in part", [first, Binary("+", last, Lit(T_I64, 1), T_I64) if closed else last])
+
+    def _part_in_place(self, of: UIRExpr, start: UIRExpr | None, stop: UIRExpr | None, closed: bool) -> UIRExpr | None:
+        """``v[a..b].sort();``: the part is copied, changed, and put back."""
+        if not (isinstance(of, Var) or (isinstance(of, FieldAccess) and isinstance(of.receiver, Var))):
+            return None
+        saved, before = self.i, len(self._pending_stmts)
+        items, first, at = self._fresh("some"), self._fresh("first"), self._fresh("at")
+        last = [] if stop is None else [Binary("+", Cast(stop, T_I64), Lit(T_I64, 1), T_I64) if closed else Cast(stop, T_I64)]
+        self._pending_stmts += [Decl(first, T_I64, Lit(T_I64, 0) if start is None else Cast(start, T_I64)),
+                                Decl(items, T_ANY, MethodCall(deepcopy(of), "in part", [Var(first, T_I64), *last]))]
+        self.pop()
+        method = self.pop().text
+        made = self.map_member_call(Var(items), "sort" if method == "sort_unstable" else method, self.parse_arg_list())
+        if self.peek() != ";":
+            self.i = saved
+            del self._pending_stmts[before:]
+            return None
+        self._pending_stmts += [ExprStmt(made), ForRange(at, T_I64, Lit(T_I64, 0), Cast(MethodCall(Var(items), "len", []), T_I64), None, [
+            Assign(Index(deepcopy(of), Binary("+", Var(first, T_I64), Var(at, T_I64), T_I64)), Index(Var(items), Var(at, T_I64)))])]
+        return Lit(T_I64, 0)   # the statement itself has nothing left to do
 
     def _parsed_as(self) -> UIRType | None:
         """The type of the variable, for ``let n: i64 = text.parse().map_err(...)?;``"""
@@ -1057,15 +1122,19 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
             return Call("_um_rust_text", recv.args, T_STR)
         if (made := self.chain_call(recv, method, args, fish)) is not None:
             return made
+        if fish is not None and method in ("collect", "sum", "product", "into"):
+            made = MethodCall(recv, method, args)
+            made.fish = fish
+            return made
         if method == "wrapping_add" and len(args) == 1:
             return Intrinsic("wrap_add32" if recv.ty in (T_U32, T_I32) else "wrap_add64", [recv, args[0]])
         if method == "wrapping_sub" and len(args) == 1:
             return Intrinsic("wrap_sub32" if recv.ty in (T_U32, T_I32) else "wrap_sub64", [recv, args[0]])
         if method == "wrapping_mul" and len(args) == 1:
             return Intrinsic("wrap_mul32" if recv.ty in (T_U32, T_I32) else "wrap_mul64", [recv, args[0]])
-        if method == "rotate_left" and len(args) == 1:
+        if method == "rotate_left" and len(args) == 1 and recv.ty.is_int:
             return Intrinsic("rotl32" if recv.ty in (T_U32, T_I32) else "rotl64", [recv, args[0]])
-        if method == "rotate_right" and len(args) == 1:
+        if method == "rotate_right" and len(args) == 1 and recv.ty.is_int:
             return Intrinsic("rotr32" if recv.ty in (T_U32, T_I32) else "rotr64", [recv, args[0]])
         if method == "leading_zeros" and not args:
             return Intrinsic("clz32" if recv.ty in (T_U32, T_I32) else "clz64", [recv], T_I64)
@@ -1094,7 +1163,20 @@ class RustFrontend(Enums, Options, Chains, BraceBaseParser):
         return MethodCall(recv, method, args)
 
 
-_NEW = {"Vec": lambda: ListLit(T_ANY, []), "VecDeque": lambda: ListLit(T_ANY, []), "HashMap": lambda: DictLit(T_ANY, T_ANY, []), "BTreeMap": lambda: DictLit(T_ANY, T_ANY, []), "String": lambda: Lit(T_STR, "")}
+_NEW = {"Vec": lambda: ListLit(T_ANY, []), "VecDeque": lambda: ListLit(T_ANY, []), "HashMap": lambda: DictLit(T_ANY, T_ANY, []), "BTreeMap": lambda: _empty_map(SORTED), "String": lambda: Lit(T_STR, ""),
+        "HashSet": lambda: _empty_set(), "BTreeSet": lambda: _empty_set(SORTED)}
+
+
+def _empty_set(name: str = "") -> DictLit:
+    made = DictLit(T_ANY, T_BOOL, [])
+    made.ty = replace(made.ty, bits=SET, name=name)
+    return made
+
+
+def _empty_map(name: str = "") -> DictLit:
+    made = DictLit(T_ANY, T_ANY, [])
+    made.ty = replace(made.ty, name=name)
+    return made
 
 
 def parse_rust_to_uir(source: str, module_name: str = "module") -> UIRModule:
