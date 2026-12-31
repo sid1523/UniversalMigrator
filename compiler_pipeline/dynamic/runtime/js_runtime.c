@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#define JS_RUNTIME_ITSELF
 #include "js_runtime.h"
 
 /* ---- memory ---- */

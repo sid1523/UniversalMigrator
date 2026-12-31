@@ -41,3 +41,12 @@ def test_cpp_containers_and_classes_behave_the_same_in_java(tmp_path, name):
     if not all(map(shutil.which, ("g++", "dotnet"))):
         pytest.skip("needs g++ and dotnet")
     assert composed([PROGRAMS / name], tmp_path / "out", source="cpp", target="java", compare=True, trusted=True)["comparison"]["matched"]
+
+
+@pytest.mark.parametrize("target", ["c", "cpp"])
+def test_operators_on_every_pair_of_values(tmp_path, target):
+    """C and C++ output works out numbers without a call; the other kinds of values must still take the long way."""
+    if not shutil.which("g++" if target == "cpp" else "gcc"):
+        pytest.skip("needs gcc")
+    source = PROGRAMS / "operators.js"
+    assert dynamic.migrate([source], tmp_path / "out", target=target, compare=True, trusted=True)["comparison"]["matched"]

@@ -124,4 +124,44 @@ void js_start(Val prelude);
 void js_define(const char *id, Val load);
 void js_modules(void);
 int js_main(void (*modules)(void), const char *id);
+
+/* The same operators for two numbers without a call; anything else goes to the functions above. */
+#ifndef JS_RUNTIME_ITSELF
+static inline int js_is32(Val v) { return v.t == T_NUM && v.u.n >= -2147483648.0 && v.u.n <= 2147483647.0 && v.u.n == (double)(int32_t)v.u.n; }
+static inline Val js_add_fast(Val a, Val b) { return a.t == T_NUM && b.t == T_NUM ? js_num(a.u.n + b.u.n) : js_add(a, b); }
+static inline Val js_sub_fast(Val a, Val b) { return a.t == T_NUM && b.t == T_NUM ? js_num(a.u.n - b.u.n) : js_sub(a, b); }
+static inline Val js_mul_fast(Val a, Val b) { return a.t == T_NUM && b.t == T_NUM ? js_num(a.u.n * b.u.n) : js_mul(a, b); }
+static inline Val js_div_fast(Val a, Val b) { return a.t == T_NUM && b.t == T_NUM ? js_num(a.u.n / b.u.n) : js_div(a, b); }
+static inline Val js_lt_fast(Val a, Val b) { return a.t == T_NUM && b.t == T_NUM ? js_bool(a.u.n < b.u.n) : js_lt(a, b); }
+static inline Val js_le_fast(Val a, Val b) { return a.t == T_NUM && b.t == T_NUM ? js_bool(a.u.n <= b.u.n) : js_le(a, b); }
+static inline Val js_gt_fast(Val a, Val b) { return a.t == T_NUM && b.t == T_NUM ? js_bool(a.u.n > b.u.n) : js_gt(a, b); }
+static inline Val js_ge_fast(Val a, Val b) { return a.t == T_NUM && b.t == T_NUM ? js_bool(a.u.n >= b.u.n) : js_ge(a, b); }
+static inline Val js_seq_fast(Val a, Val b) { return a.t == T_NUM && b.t == T_NUM ? js_bool(a.u.n == b.u.n) : js_seq(a, b); }
+static inline Val js_sne_fast(Val a, Val b) { return a.t == T_NUM && b.t == T_NUM ? js_bool(a.u.n != b.u.n) : js_sne(a, b); }
+static inline Val js_mod_fast(Val a, Val b) { return js_is32(a) && js_is32(b) && a.u.n > 0 && b.u.n > 0 ? js_num((double)((int32_t)a.u.n % (int32_t)b.u.n)) : js_mod(a, b); }
+static inline Val js_band_fast(Val a, Val b) { return js_is32(a) && js_is32(b) ? js_num((double)((int32_t)a.u.n & (int32_t)b.u.n)) : js_band(a, b); }
+static inline Val js_bor_fast(Val a, Val b) { return js_is32(a) && js_is32(b) ? js_num((double)((int32_t)a.u.n | (int32_t)b.u.n)) : js_bor(a, b); }
+static inline Val js_bxor_fast(Val a, Val b) { return js_is32(a) && js_is32(b) ? js_num((double)((int32_t)a.u.n ^ (int32_t)b.u.n)) : js_bxor(a, b); }
+static inline int js_truthy_fast(Val v) { return v.t == T_BOOL ? v.u.b : js_truthy(v); }
+static inline Val js_inc_fast(Val v) { return v.t == T_NUM ? js_num(v.u.n + 1) : js_inc(v); }
+static inline Val js_dec_fast(Val v) { return v.t == T_NUM ? js_num(v.u.n - 1) : js_dec(v); }
+#define js_inc js_inc_fast
+#define js_dec js_dec_fast
+#define js_add js_add_fast
+#define js_sub js_sub_fast
+#define js_mul js_mul_fast
+#define js_div js_div_fast
+#define js_mod js_mod_fast
+#define js_lt js_lt_fast
+#define js_le js_le_fast
+#define js_gt js_gt_fast
+#define js_ge js_ge_fast
+#define js_seq js_seq_fast
+#define js_sne js_sne_fast
+#define js_band js_band_fast
+#define js_bor js_bor_fast
+#define js_bxor js_bxor_fast
+#define js_truthy js_truthy_fast
+#endif
+
 #endif

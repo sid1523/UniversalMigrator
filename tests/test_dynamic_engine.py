@@ -108,18 +108,18 @@ def test_older_programs_behave_the_same_in_c(tmp_path, name):
 
 def test_comparison_sees_a_runtime_that_is_wrong(tmp_path, monkeypatch):
     need("c")
-    (tmp_path / "main.js").write_text("console.log(6 * 7);\n", encoding="utf-8")
+    (tmp_path / "main.js").write_text("console.log(6 << 3);\n", encoding="utf-8")
     build = dynamic.build_output
 
     def break_and_build(target, out, **options):
         runtime = out / "js_runtime.c"
         text = runtime.read_text(encoding="utf-8")
-        assert text.count("Val js_mul(Val a, Val b) {") == 1
-        runtime.write_text(text.replace("Val js_mul(Val a, Val b) {", "Val js_mul(Val a, Val b) { return js_num(41);"), encoding="utf-8")
+        assert text.count("Val js_shl(Val a, Val b) {") == 1
+        runtime.write_text(text.replace("Val js_shl(Val a, Val b) {", "Val js_shl(Val a, Val b) { return js_num(47);"), encoding="utf-8")
         return build(target, out, **options)
 
     monkeypatch.setattr(dynamic, "build_output", break_and_build)
-    with pytest.raises(RouteError, match="line 1 of standard output: '42' became '41'"):
+    with pytest.raises(RouteError, match="line 1 of standard output: '48' became '47'"):
         dynamic.migrate([tmp_path / "main.js"], tmp_path / "out", target="c", compare=True, trusted=True)
 
 
