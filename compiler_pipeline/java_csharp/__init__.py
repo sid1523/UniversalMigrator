@@ -543,8 +543,8 @@ def compare(sources, destination, *, main, runs=({},), classpath=(), libraries=(
             stale.unlink(missing_ok=True)
         extra = list(map(str, run.get("args", ())))
 
-        def on_jvm(trace, *, extra=extra, run=run):
-            return subprocess.run([str(home / "bin" / "java"), "-Dfile.encoding=UTF-8", "-Duser.language=en", "-Duser.country=US", "-Xss16m", "-XX:+UseSerialGC", *_AGENT_EXPORTS, f"-javaagent:{tool / 'translator.jar'}={methods}|{trace}", "-cp", path, main, *extra], input=run.get("stdin", b""), capture_output=True, timeout=timeout)
+        def on_jvm(trace, *options: str, extra=extra, run=run):
+            return subprocess.run([str(home / "bin" / "java"), *options, "-Dfile.encoding=UTF-8", "-Duser.language=en", "-Duser.country=US", "-Xss16m", "-XX:+UseSerialGC", *_AGENT_EXPORTS, f"-javaagent:{tool / 'translator.jar'}={methods}|{trace}", "-cp", path, main, *extra], input=run.get("stdin", b""), capture_output=True, timeout=timeout)
 
         # One after the other: both run in the caller's directory, where a program may write files the other would see.
         java = on_jvm(java_trace)
@@ -560,9 +560,13 @@ def compare(sources, destination, *, main, runs=({},), classpath=(), libraries=(
         left, right, varying = _rows(java_trace), _rows(cs_trace), set()
         if left != right:   # what differs between two Java runs (threads, clocks) proves nothing either way
             again = destination / f"java-{number}-again.trace"
-            on_jvm(again)
-            second = _rows(again)
-            varying = {name for name in left.keys() | second.keys() if left.get(name) != second.get(name)}
+            differ = {name for name in left.keys() | right.keys() if left.get(name) != right.get(name)}
+            for options in ((), ("-XX:TieredStopAtLevel=1",), (), ("-XX:TieredStopAtLevel=1",)):   # two threads can take turns alike twice
+                on_jvm(again, *options)
+                second = _rows(again)
+                varying |= {name for name in left.keys() | second.keys() if left.get(name) != second.get(name)}
+                if differ <= varying:
+                    break
         for name in sorted(left.keys() | right.keys()):
             a, b = left.get(name, (0, "", "", [])), right.get(name, (0, "", "", []))
             entry = functions.setdefault(name, {"status": "unverified", "calls": 0})

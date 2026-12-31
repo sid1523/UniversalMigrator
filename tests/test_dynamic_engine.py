@@ -332,7 +332,13 @@ def test_java_patterns_match_whole_characters(tmp_path):
 def test_the_functions_of_math_are_those_of_v8(tmp_path, target):
     """To the last digit: C libraries differ from each other."""
     need(target)
-    same_as_the_source(tmp_path, target, [FIXTURES / "maths.js"], FIXTURES / "maths.js")
+    expected = (FIXTURES / "maths.txt").read_text(encoding="utf-8")
+    if subprocess.run(["node", "-p", "process.arch"], capture_output=True, text=True, check=True).stdout.strip() == "x64":
+        assert run(["node", FIXTURES / "maths.js"]) == (0, expected)
+    # Node for ARM is built with fused multiply-add, which changes last digits; the output follows the one for x64 everywhere.
+    dynamic.migrate([FIXTURES / "maths.js"], tmp_path / "out", target=target, build=False)
+    program = dynamic.build_output(target, tmp_path / "out", library=False)
+    assert run(program, cwd=tmp_path / "out") == (0, expected)
 
 
 @pytest.mark.parametrize("target", ["c", "csharp"])
