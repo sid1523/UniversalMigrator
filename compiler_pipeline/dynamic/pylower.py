@@ -8,7 +8,8 @@ import sys
 from pathlib import Path
 
 RESERVED = frozenset(
-    ["abstract", "arguments", "await", "async", "boolean", "break", "byte", "case", "catch", "char", "class", "const", "continue", "debugger", "default", "delete", "do", "double", "else", "enum", "eval", "export", "extends", "false", "final", "finally", "float", "for", "function", "goto", "if", "implements", "import", "in", "instanceof", "int", "interface", "let", "long", "native", "new", "null", "package", "private", "protected", "public", "return", "short", "static", "super", "switch", "synchronized", "this", "throw", "throws", "transient", "true", "try", "typeof", "undefined", "var", "void", "volatile", "while", "with", "yield", "NaN", "Infinity", "module", "exports", "require", "of", "get", "set", "__proto__", "constructor", "prototype", "Object", "Array", "globalThis"])
+    ["abstract", "arguments", "await", "async", "boolean", "break", "byte", "case", "catch", "char", "class", "const", "continue", "debugger", "default", "delete", "do", "double", "else", "enum", "eval", "export", "extends", "false", "final", "finally", "float", "for", "function", "goto", "if", "implements", "import", "in", "instanceof", "int", "interface", "let", "long", "native", "new", "null", "package", "private", "protected", "public", "return", "short", "static", "super", "switch", "synchronized", "this", "throw", "throws", "transient", "true", "try", "typeof", "undefined", "var", "void", "volatile", "while", "with", "yield", "NaN", "Infinity", "module", "exports", "require", "of", "get", "set", "__proto__", "constructor", "prototype", "Object", "Array", "globalThis",
+     "m"])  # m is the module object in the output
 BIN = {
     ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul", ast.Div: "div", ast.FloorDiv: "fdiv", ast.Mod: "mod", ast.Pow: "pow", ast.LShift: "shl",
     ast.RShift: "shr", ast.BitOr: "bor", ast.BitXor: "bxor", ast.BitAnd: "band", ast.MatMult: "matmul",

@@ -305,3 +305,24 @@ def test_rust_program_that_panics_does_not_succeed(tmp_path):
     program = next(p for p in (tmp_path / "out" / "target" / "debug").iterdir() if p.stem == "migrated" and p.suffix in ("", ".exe"))
     assert run([program]) == (0, "started\n")
     assert run([program, "panic"])[0] == 101
+
+
+def test_python_names_do_not_hide_what_the_output_uses(tmp_path):
+    """A local variable `m` hid the module object `m`, and every global with it."""
+    src = tmp_path / "app.py"
+    src.write_text("def g(x):\n    return x + 1\n\ndef f(xs, exports=1, require=2):\n    t = 0\n    for m in xs:\n        t += g(m)\n    return t + exports + require, sorted(locals())\n\n"
+                   "def h(m):\n    return [g(m) for m in m], (lambda m: g(m))(5), g(m[0])\n\nclass C:\n    m = 3\n    def n(self, m=4):\n        return g(m) + self.m\n\n"
+                   "m = 7\nprint(f([1, 2]), h([1, 2]), C().n(), C().n(m=1), C.m, m, g(m))\n", encoding="utf-8")
+    dynamic.migrate([src], tmp_path / "out", target="javascript", compare=True, trusted=True)
+
+
+def test_python_shows_the_characters_that_python_does_not_print(tmp_path):
+    src = tmp_path / "app.py"
+    src.write_text("text = 'a\\u3000\\xa0\\xad\\x85\\u2003\\u200b\\u2028\\u0378\\ue000\\ufeff\\U0001f600\\U000e0001\\U00100000\\u00e9\\u65e5 '\nprint(repr(text), [text], ascii(text))\n"
+                   "print([c.isprintable() for c in text], ''.isprintable(), 'a b'.isprintable())\n", encoding="utf-8")
+    dynamic.migrate([src], tmp_path / "out", target="javascript", compare=True, trusted=True)
+
+
+def test_java_patterns_match_whole_characters(tmp_path):
+    need("java")
+    same_as_the_source(tmp_path, "javascript", [FIXTURES / "Wide.java"], FIXTURES / "Wide.java")
