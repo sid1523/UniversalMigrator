@@ -20,6 +20,12 @@ Release history from v0.6 on. See [docs/HISTORY.md](docs/HISTORY.md) for the v0.
 - **Fixed wrong output:** `v.len() + take(&mut v)` read the length after the call, in every typed translation; `while let Some((a, b)) = queue.pop_front()` took two items; Java sorted text with characters above U+FFFF by halves;
   a Rust statement whose first part was put before it could run twice; numbers as keys of a map had the wrong type in Java and C#; `break` in an arm of a Rust `match` left only the match and not the loop; the text of a failed `parse` for a number out of range; `Character.toString(int)` from Java
   to JavaScript gave the number. `parse` stopped with an overflow on valid positive numbers in JavaScript and Python, and some shared reads were printed without a declaration.
+- Rust to the same languages: generic functions, and generic records that are used with one type; recursive data (`Option<Box<Node>>`, trees, expressions); `BinaryHeap` and `Reverse`; closures that are kept, given to
+  functions or hold statements; `impl Iterator`, `impl Ord`, tuple structs, labels, `loop` as a value, `..base` in a struct, `#[derive(Default)]`, `split_at`, `a.cmp(&b)` as an `Ordering`, enums shown with `{:?}`, and the
+  methods and constants of `f64` (`sqrt`, `floor`, `round`, `powf`, `PI` ...) with what Rust gives for halves, `-0.0`, infinity and NaN.
+- **Fixed wrong output of Rust:** the fields of `P { b: 1, a: 2 }` were taken in the order in which they are written, not by name; `for i in 0..n` counted in an `i64` where `n` is a local variable of another type, so `i - 1` went below
+  zero; `VecDeque::new()` held `i64` whatever was put into it; `{:?}` of an error of `parse` printed its message; a name for the rest of a `match` that hides another gave 0; `collect()` into a text or a set could
+  give a list. `next()` on an iterator that is kept in a variable did not move on and is refused. In JavaScript `a & b` of two booleans gave a number. In Python a division of decimals by zero stopped instead of giving an infinity.
 - Rust to Java, C#, JavaScript, TypeScript and Python: `sort_by_key`, byte strings and byte patterns, `{:x}` of a `u64`, and `+=` on an element with a cast in its index.
 - C and C++ output of the dynamic engine works out numbers without calling its runtime: a numeric test program went from about 5.4 seconds to under 1 (median of three runs).
 - **Fixed:** `Math.Min` and `Math.Max` of `ulong` compared as signed numbers in Java output of `csharp-java`. More of `Array`, `Environment`, `Console` and `BitConverter` is mapped,
