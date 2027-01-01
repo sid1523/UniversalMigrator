@@ -109,7 +109,7 @@ class RouteRegistryConsistencyTests(unittest.TestCase):
         self.assertEqual(info_direct["direct"]["name"], "c-cpp")
         self.assertTrue(info_direct["pivot_candidates"])
         info_chained = describe_route("c", "java")
-        self.assertFalse(info_chained["direct_available"])
+        self.assertEqual(info_chained["direct"]["tier"], "composed")
         self.assertTrue(info_chained["pivot_candidates"])
         self.assertEqual(find_pivot_candidates("c", "c"), [])
 
@@ -175,7 +175,7 @@ class ChainedPivotTests(unittest.TestCase):
 
         non_direct = explain_chained_route("c", "python", "java")
         self.assertTrue(non_direct["valid"])
-        self.assertFalse(non_direct["direct_route_available"])
+        self.assertTrue(non_direct["direct_route_available"])
 
         bypass = explain_chained_route("c", "python", "rust")
         self.assertTrue(bypass["valid"])

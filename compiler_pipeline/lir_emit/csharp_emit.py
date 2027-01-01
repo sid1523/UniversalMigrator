@@ -175,6 +175,7 @@ public class Program {
     static List<V> _um_dict_values<K, V>(Dictionary<K, V> d) { return new List<V>(d.Values); }
     static List<long> _um_list_zeros(long n) { var r = new List<long>((int)n); for (int i = 0; i < (int)n; i++) r.Add(0L); return r; }
     static List<T> _um_list_fill<T>(long n, T v) { var r = new List<T>((int)n); for (int i = 0; i < (int)n; i++) r.Add(v); return r; }
+    static void _um_list_sort<T>(List<T> v) { if (v is List<string> s) s.Sort(_um_str_order); else v.Sort(); }
     /// <summary>Order by whole characters, not by the culture's rules or by halves of a character.</summary>
     static int _um_str_order(string a, string b) { byte[] x = Encoding.UTF32.GetBytes(a), y = Encoding.UTF32.GetBytes(b); for (int i = 0; i < x.Length && i < y.Length; i += 4) { int d = BitConverter.ToInt32(x, i) - BitConverter.ToInt32(y, i); if (d != 0) return d; } return x.Length - y.Length; }
     /// <summary>Python's repr of a float: the fewest digits that read back as the same number.</summary>
@@ -227,6 +228,9 @@ class CSharpEmitter(BaseUIREmitter):
             return self.id(ty.name)
         return "object"
 
+    def separate_items(self, ty, length):
+        return f"new {self.cs_type(ty)} {{ {', '.join([self.default_val(ty.params[0])] * length)} }}"
+
     def default_val(self, ty: UIRType) -> str:
         if ty == T_I64 or ty == T_ANY or ty == T_CHAR: return "0L"
         if ty == T_I32: return "0"
@@ -248,6 +252,7 @@ class CSharpEmitter(BaseUIREmitter):
         return code if isinstance(e, (Call, MethodCall, StaticCall, NewStruct)) or (isinstance(e, Intrinsic) and e.ty == T_VOID) or (isinstance(e, Intrinsic) and e.name in ("post_inc", "post_dec", "pre_inc", "pre_dec", "list_pop")) else f"_ = {code}"
 
     def emit(self, mod: UIRModule, *, include_main: bool = True) -> str:
+        self.source_lang = mod.source_lang
         self.struct_names = {s.name for s in mod.structs}
         self.enum_names = {e.name for e in mod.enums}
         lines: list[str] = [CSHARP_RUNTIME, "    static void _um_assert(bool b) { if (!b) throw new Exception(\"assertion failed\"); }"]
@@ -320,7 +325,7 @@ class CSharpEmitter(BaseUIREmitter):
                 cv = f"unchecked(({self.cs_type(c.ty)})({cv}))"
             lines.append(f"        public static readonly {self.cs_type(c.ty)} {self.id(c.name)} = {cv};")
         for f in st.fields:
-            dv = self.expr(f.default) if f.default is not None else self.default_val(f.ty)
+            dv = self.expr(f.default) if f.default is not None else self.array_field(f) or ("null" if f.ty.kind == "struct" and self.source_lang == "rust" else self.default_val(f.ty))   # Rust sets every field
             lines.append(f"        public {self.cs_type(f.ty)} {self.id(f.name)} = {dv};")
         has_ctor = any(m.is_ctor for m in st.methods)
         if not has_ctor:
@@ -585,7 +590,7 @@ class CSharpEmitter(BaseUIREmitter):
         "bytes_copy": "new List<byte>({0})", "bytes_concat": "_um_list_concat({0}, {1})",
         "list_len": "(long)({0}).Count", "list_get": "({0})[(int)({1})]", "list_set": "({0})[(int)({1})] = ({2})",
         "list_push": "({0}).Add({1})", "list_slice": "_um_list_slice({0}, {1}, {2})",
-        "list_concat": "_um_list_concat({0}, {1})", "list_sort": "({0}).Sort()", "list_reverse": "({0}).Reverse()",
+        "list_concat": "_um_list_concat({0}, {1})", "list_sort": "_um_list_sort({0})", "list_reverse": "({0}).Reverse()",
         "list_contains": "({0}).Contains({1})", "list_find": "(long)({0}).IndexOf({1})",
         "list_fill": "_um_list_fill({0}, {1})", "list_clear": "({0}).Clear()", "list_extend": "({0}).AddRange({1})",
         "dict_keys": "_um_dict_keys({0})", "dict_values": "_um_dict_values({0})", "dict_len": "(long)({0}).Count", "dict_get": "({0})[{1}]",

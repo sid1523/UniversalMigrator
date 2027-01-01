@@ -552,8 +552,14 @@ methods(Number.prototype, {
     var x = numOf(this); if (x !== x || x === Infinity || x === -Infinity) return "" + x;
     var neg = x < 0 ? "-" : ""; x = Math.abs(x);
     if (x === 0) return neg + "0" + (f ? "." + repeat("0", f) : "") + "e+0";
-    if (f === undefined) { var n = 1, a; do { a = sci(x, n++); } while (n < 18 && +(expText(a[0], a[1])) !== x); return neg + expText(a[0], a[1]); }
-    a = sci(x, toInt(f) + 1); return neg + expText(a[0], a[1]);
+    if (f === undefined) { // the digits that the number is printed with
+      var s = "" + x, k = s.indexOf("e"), e = k < 0 ? 0 : +s.slice(k + 1), m = k < 0 ? s : s.slice(0, k), dot = m.indexOf("."), d = dot < 0 ? m : m.slice(0, dot) + m.slice(dot + 1);
+      e += (dot < 0 ? m.length : dot) - 1;
+      while (d.charAt(0) === "0") { d = d.slice(1); e--; }
+      while (d.length > 1 && d.charAt(d.length - 1) === "0") d = d.slice(0, d.length - 1);
+      return neg + expText(d, e);
+    }
+    var a = sci(x, toInt(f) + 1); return neg + expText(a[0], a[1]);
   },
   toLocaleString: function toLocaleString(l, o) {
     var x = numOf(this), lo = 0, hi = 3; if (o !== undefined) { for (var k in o) if (k !== "minimumFractionDigits" && k !== "maximumFractionDigits") __n.trap("Number.toLocaleString option " + k); if (o.minimumFractionDigits !== undefined) { lo = o.minimumFractionDigits; hi = Math.max(3, lo); } if (o.maximumFractionDigits !== undefined) hi = o.maximumFractionDigits; }

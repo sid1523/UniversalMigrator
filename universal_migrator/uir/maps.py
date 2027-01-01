@@ -30,7 +30,7 @@ def key_order(lang: str, words: set[str]) -> str:
         return "sorted" if "SortedDictionary" in words and not words & {"Dictionary", "ToDictionary", "ConcurrentDictionary"} else ""
     if lang == "cpp":
         return "unknown" if words & {"unordered_map", "greater", "multimap"} else ""
-    return "unknown" if "HashMap" in words else ""
+    return "unknown" if words & {"HashMap", "HashSet"} else ""
 
 
 def _place(e) -> bool:
@@ -60,6 +60,8 @@ def lower_map_loops(mod: N.UIRModule) -> None:
 
     def loop(st) -> list | None:
         nonlocal count
+        if getattr(st, "changes", False):   # iter_mut: rust_library.py settles it
+            return None
         of, kind = st.iterable, ""
         name = of.method if isinstance(of, N.MethodCall) and not of.args else of.field_name if isinstance(of, N.FieldAccess) else ""
         if name and name not in own and isinstance(of, N.MethodCall) == (name not in ("Keys", "Values")):

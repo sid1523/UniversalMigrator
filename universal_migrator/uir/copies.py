@@ -40,11 +40,15 @@ class Copier:
         name = f"um_copy_{_code(ty)}"
         if name not in self.made:
             self.made[name] = None   # a record that holds itself has no end
+            if self.mod.source_lang == "rust":   # a record that holds itself ends where there is a None, a leaf or an empty list
+                self.made[name] = N.UIRFunc(name, [N.UIRParam("of", ty)], ty, [])
             body = self._body(ty)
             if body is None:
+                self.made[name] = None
                 return None
-            self.made[name] = N.UIRFunc(name, [N.UIRParam("of", ty)], ty, body)
-            self.mod.functions.insert(0, self.made[name])
+            made = self.made[name] = self.made[name] or N.UIRFunc(name, [N.UIRParam("of", ty)], ty, [])
+            made.body = body
+            self.mod.functions.insert(0, made)
         return N.Call(name, [e], ty) if self.made[name] is not None else None
 
     def _body(self, ty: N.UIRType) -> list | None:
@@ -53,7 +57,20 @@ class Copier:
             s = self.records.get(ty.name)
             if s is None or s.bases or s.base or any(m.is_ctor for m in s.methods):
                 return None
-            parts = [self.of(N.FieldAccess(deepcopy(of), f.name, f.ty)) for f in s.fields]
+            plain = [N.FieldAccess(deepcopy(of), f.name, f.ty) for f in s.fields]
+            if self.mod.source_lang == "rust" and s.name.startswith("Option_") and self.shared(s.fields[1].ty):
+                value = self.of(plain[1])
+                return value and [N.If(N.Unary("!", plain[0], N.T_BOOL), [N.Return(N.NewStruct(s.name, deepcopy(plain)))], []), N.Return(N.NewStruct(s.name, [N.Lit(N.T_BOOL, True), value]))]
+            if getattr(s, "variants", None) is not None:   # only the parts of the variant that it is
+                out_: list = []
+                for variant, tag, names, _ in s.variants:
+                    own = {f"{variant}_{p}" for p in names}
+                    parts = [self.of(deepcopy(p)) if f.name in own else deepcopy(p) for f, p in zip(s.fields, plain, strict=True)]
+                    if None in parts:
+                        return None
+                    out_.append(N.If(N.Binary("==", deepcopy(plain[0]), N.Lit(plain[0].ty, tag), N.T_BOOL), [N.Return(N.NewStruct(s.name, parts))], []))
+                return [*out_, N.Return(of)]
+            parts = [self.of(p) for p in plain]
             return None if None in parts else [N.Return(N.NewStruct(s.name, parts))]
         if ty.kind == "list" and ty.params:
             item = self.of(N.Var("um_item", ty.params[0]))

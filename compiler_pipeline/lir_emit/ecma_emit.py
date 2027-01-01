@@ -52,6 +52,7 @@ class JavaScriptEmitter(BaseUIREmitter):
     def emit(self, mod: ir.UIRModule, *, include_main: bool = True) -> str:
         self.big = mod.source_lang not in ("javascript", "typescript")
         self.python = mod.source_lang == "python"
+        self.by_character = mod.source_lang in ("rust", "python", "c", "cpp")   # how these order text
         self.suffix = "n" if self.big else ""
         self.helpers: set[str] = set()
         self.struct_names = {s.name for s in mod.structs}
@@ -125,6 +126,29 @@ class JavaScriptEmitter(BaseUIREmitter):
                 "    return Math.round(q);",
                 "}",
             ])
+        if "bits" in self.helpers:
+            b = ": bigint" if self.typed else ""
+            preamble.extend([
+                f"function _um_rotl(x{b}, w{b}, n{b}){b} {{",
+                "    x = BigInt.asUintN(Number(w), x); n %= w;",
+                "    return n === 0n ? x : BigInt.asUintN(Number(w), (x << n) | (x >> (w - n)));",
+                "}",
+                f"function _um_rotr(x{b}, w{b}, n{b}){b} {{ return _um_rotl(x, w, w - n % w); }}",
+                f"function _um_popcount(x{b}, w{b}){b} {{ return BigInt(BigInt.asUintN(Number(w), x).toString(2).replace(/0/g, '').length); }}",
+                f"function _um_clz(x{b}, w{b}){b} {{",
+                "    x = BigInt.asUintN(Number(w), x);",
+                "    return x === 0n ? w : w - BigInt(x.toString(2).length);",
+                "}",
+                f"function _um_ctz(x{b}, w{b}){b} {{",
+                "    x = BigInt.asUintN(Number(w), x);",
+                "    return x === 0n ? w : BigInt((x & -x).toString(2).length - 1);",
+                "}",
+                f"function _um_bswap(x{b}, w{b}){b} {{",
+                "    let out = 0n;",
+                "    for (let i = 0n; i < w; i += 8n) out = (out << 8n) | ((x >> i) & 255n);",
+                "    return out;",
+                "}",
+            ])
         if "index" in self.helpers:
             a, b = (": ArrayLike<unknown>", ": bigint") if self.typed else ("", "")
             preamble.extend([
@@ -180,6 +204,18 @@ class JavaScriptEmitter(BaseUIREmitter):
                 "    return result;",
                 "}",
             ])
+        if "str_order" in self.helpers:
+            text, whole, sure = (": string", ": number", "!") if self.typed else ("", "", "")
+            preamble.extend([
+                "/** Order by whole characters. JavaScript compares halves of those above U+FFFF. */",
+                f"function _um_str_order(a{text}, b{text}){whole} {{",
+                "    let i = 0;",
+                "    while (i < a.length && i < b.length && a[i] === b[i]) i++;",
+                "    if (i === a.length || i === b.length) return a.length - b.length;",
+                "    if (i > 0 && /[\\uD800-\\uDBFF]/.test(a.charAt(i - 1))) i--;",
+                f"    return a.codePointAt(i){sure} - b.codePointAt(i){sure};",
+                "}",
+            ])
         if "py_ord" in self.helpers:
             ty = ": string" if self.typed else ""
             preamble.extend([
@@ -213,7 +249,7 @@ class JavaScriptEmitter(BaseUIREmitter):
         from universal_migrator.uir.closed import walk
 
         by_reference = {p.name for p in fn.params if p.is_ref}
-        return all(p.ty.kind in ("struct", "list", "dict") for p in fn.params if p.is_ref) and not any(
+        return all(p.ty.kind in ("struct", "list", "dict", "bytes") for p in fn.params if p.is_ref) and not any(
             isinstance(n, (ir.Assign, ir.AugAssign)) and isinstance(n.target, ir.Var) and n.target.name in by_reference for n in walk(fn.body))
 
     def zero(self, ty: ir.UIRType) -> str:
@@ -241,7 +277,7 @@ class JavaScriptEmitter(BaseUIREmitter):
         if len(makers) > 1 or len({m.name for m in [*st.methods, *st.static_methods]}) != len(st.methods) + len(st.static_methods):
             raise ValueError(f"JS/TS has no overloaded methods: {st.name}")
         if not makers and st.fields:
-            lines.append("    constructor(" + ", ".join(f"_{self.id(f.name)}{self.annotation(f.ty)} = {self.expr(f.default) if f.default is not None else self.zero(f.ty)}" for f in st.fields) + ") {")
+            lines.append("    constructor(" + ", ".join(f"_{self.id(f.name)}{self.annotation(f.ty)} = {self.expr(f.default) if f.default is not None else self.array_field(f) or self.zero(f.ty)}" for f in st.fields) + ") {")
             lines.extend(f"        this.{self.id(f.name)} = _{self.id(f.name)};" for f in st.fields)
             lines.append("    }")
         for method in [*st.methods, *st.static_methods]:
@@ -285,6 +321,12 @@ class JavaScriptEmitter(BaseUIREmitter):
                     self.helpers.add("fdiv")
                     lhs = self.expr(st.target)
                     lines.append(f"{pad}{lhs} = _um_fdiv({lhs}, {self.expr(st.value)});")
+                elif self.big and isinstance(st.target, ir.Index) and st.target.receiver.ty == ir.T_BYTES and (place := self.expr(st.target)).startswith("BigInt("):   # a Uint8Array holds numbers
+                    value = self.expr(st.value) if isinstance(st, ir.Assign) else f"{place} {st.op} {self.expr(st.value)}"
+                    lines.append(f"{pad}{place[len('BigInt('):-1]} = Number(BigInt.asUintN(8, {value}));")
+                elif isinstance(st, ir.AugAssign) and st.op in ("&", "|", "^") and st.target.ty == ir.T_BOOL == st.value.ty and self.big:
+                    lhs = self.expr(st.target)
+                    lines.append(f"{pad}{lhs} = Boolean({lhs} {st.op} {self.expr(st.value)});")
                 else:
                     op = st.op if isinstance(st, ir.AugAssign) else ""
                     lines.append(f"{pad}{self.expr(st.target)} {op}= {self.expr(st.value)};")
@@ -378,6 +420,8 @@ class JavaScriptEmitter(BaseUIREmitter):
             if op in ("in", "not_in"):
                 method = "has" if e.right.ty.kind == "dict" else "includes"
                 return f"({'!' if op == 'not_in' else ''}({right}).{method}({left}))"
+            if op in ("&", "|", "^") and e.left.ty == ir.T_BOOL == e.right.ty and self.big:   # true & true is 1 here
+                return f"Boolean({left} {op} {right})"
             if op == ">>>":
                 if self.big:
                     return f"(BigInt.asUintN({e.left.ty.bit_width}, {left}) >> {right})"
@@ -394,6 +438,9 @@ class JavaScriptEmitter(BaseUIREmitter):
                 return f"({left}).concat({right})"
             if op == "*" and e.left.ty == ir.T_STR:
                 return f"({left}).repeat(Math.max(0, Number({right})))"
+            if op in ("<", "<=", ">", ">=") and e.left.ty == e.right.ty == ir.T_STR and self.by_character:
+                self.helpers.add("str_order")
+                return f"(_um_str_order({left}, {right}) {op} 0)"
             result = f"({left} {op} {right})"
             if self.big and not self.python and e.ty.is_int and op in ("+", "-", "*", "<<", "/"):
                 return f"BigInt.as{'Uint' if e.ty.is_unsigned else 'Int'}N({e.ty.bit_width}, {result})"
@@ -512,8 +559,12 @@ class JavaScriptEmitter(BaseUIREmitter):
             return f"Uint8Array.from({args[0]}, (b) => Number(b))"
         if n == "bytes_from_list":
             return f"Uint8Array.from({args[0]}, (b) => Number(b))"
+        if n in ("bytes_slice", "list_slice") and len(args) == 3 and self.big and not self.python:   # the bounds are checked before
+            return f"{args[0]}.slice(Number({args[1]}), Number({args[2]}))"
         if n == "bytes_to_str":
-            return f'new TextDecoder("utf-8", {{ fatal: true }}).decode({args[0]})'
+            if self.big and not self.python:   # a Vec<u8> may be a plain array
+                args[0] = f"Uint8Array.from({args[0]}, (b) => Number(b))"
+            return f'new TextDecoder("utf-8", {{ fatal: true, ignoreBOM: true }}).decode({args[0]})'
         if n in ("bytes_hex", "bytes_to_hex"):
             return f'Array.from({args[0]}, (b) => b.toString(16).padStart(2, "0")).join("")'
         if n == "gcd" and len(args) == 2:
@@ -652,7 +703,10 @@ class JavaScriptEmitter(BaseUIREmitter):
             return f"((a{ty}, b{ty}) => a {'>' if n == 'max' else '<'} b ? a : b)({x}, {args[1]})"
         if self.big and n in ("wrap_add32", "wrap_sub32", "wrap_mul32", "wrap_add64", "wrap_sub64", "wrap_mul64"):
             return f"BigInt.asUintN({n[-2:]}, {self.integer(args[0])} {dict(add='+', sub='-', mul='*')[n[5:8]]} {self.integer(args[1])})"
-        if n in ("abs", "max", "min", "sqrt", "sin", "cos", "tan", "log", "exp", "pow", "floor", "ceil", "round"):
+        if n in ("rotl32", "rotr32", "rotl64", "rotr64", "clz32", "clz64", "ctz32", "ctz64", "popcount32", "popcount64", "bswap32", "bswap64") and self.big:
+            self.helpers.add("bits")
+            return f"_um_{n[:-2]}({x}, {n[-2:]}n{', ' + args[1] if len(args) > 1 else ''})"
+        if n in ("abs", "max", "min", "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "log", "log10", "exp", "pow", "floor", "ceil", "round"):
             result = f"Math.{n}({', '.join('Number(' + a + ')' for a in args)})"
             return self.integer(result) if e.ty.is_int else result
         raise ValueError(f"unsupported JS/TS intrinsic: {n}")

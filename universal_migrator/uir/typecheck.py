@@ -826,7 +826,14 @@ class TypeInferencer:
                 sp_ty = self._infer_expr(st.stop, env)
                 if st.step is not None:
                     self._infer_expr(st.step, env)
-                if st.var_ty == T_ANY:
+                if st.var_ty == T_ANY and self.mod.source_lang == "rust":   # both ends are of one type; a number without one takes that of the other
+                    loose = isinstance(st.start, Lit) and st_ty == T_I64
+                    st.var_ty = sp_ty if loose else st_ty
+                    if isinstance(st.start, Binary):   # (0..n).rev() starts at n - 1
+                        st.var_ty = T_ANY if st.start.left.ty == T_ANY else st.start.left.ty if not isinstance(st.start.left, Lit) else st_ty
+                    if not st.var_ty.is_int:
+                        st.var_ty = T_ANY if self.open else T_I64
+                elif st.var_ty == T_ANY:
                     st.var_ty = promote_numeric(st_ty, sp_ty) if (st_ty.is_int or sp_ty.is_int) else T_I64
                 inner = dict(env)
                 inner[st.var] = st.var_ty
@@ -1014,6 +1021,8 @@ class TypeInferencer:
                 idx = expr.index.value
                 if 0 <= idx < len(rt.params):
                     expr.ty = rt.params[idx]
+            elif rt.kind == "struct" and getattr(expr, "tuple_part", False) and rt.name in self.structs and (rt.name.startswith("Tuple_") or getattr(self.structs[rt.name], "in_order", False)):
+                expr.ty = self.structs[rt.name].fields[expr.index.value].ty
             return expr.ty
         if isinstance(expr, Slice):
             rt = self._infer_expr(expr.receiver, env)
@@ -1037,7 +1046,7 @@ class TypeInferencer:
             if elem_ty == T_ANY and not self.open:
                 elem_ty = T_I64
             expr.elem_ty = elem_ty
-            expr.ty = t_list(elem_ty)
+            expr.ty = UIRType("list", (elem_ty,), bits=expr.ty.bits if self.mod.source_lang == "rust" and expr.ty.kind == "list" else 0)   # a BinaryHeap stays one
             return expr.ty
         if isinstance(expr, DictLit):
             kt, vt = expr.key_ty, expr.val_ty

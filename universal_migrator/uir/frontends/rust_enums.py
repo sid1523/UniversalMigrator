@@ -15,10 +15,13 @@ from typing import Any
 from universal_migrator.uir import nodes as N
 from universal_migrator.uir.closed import _rewrite, walk
 from universal_migrator.uir.error_flags import _Flags
+from universal_migrator.uir.frontends.rust_records import _acts
+from universal_migrator.uir.frontends.rust_tuples import part
 from universal_migrator.uir.rust_rules import _give, _open, changes, put_place
 
 _FAIL = "source uses constructs this engine does not model: "
 TAG = "um_tag"
+BACK = "um_back"   # what a Reverse holds
 _WRITES = ("write", "writeln")
 
 
@@ -32,8 +35,13 @@ def implied(value: Any) -> N.Return:
 def bound(names: list, body: list) -> list:
     """The names that a pattern gives. One that the body changes stands for the place itself."""
     keep = []
+    replaced = {n.target.name for n in walk(body) if isinstance(n, N.Assign) and isinstance(n.target, N.Var)}
     for d in names:
-        if changes(body, d.name) and not getattr(d.init, "once", False):
+        of = d.init
+        while isinstance(of, (N.FieldAccess, N.Index)):
+            of = of.receiver
+        moved = isinstance(of, N.Var) and of.name in replaced   # while let Some(mut n) = at { at = n.next; .. }
+        if changes(body, d.name) and not moved and not getattr(d.init, "once", False):
             put_place(body, d.name, d.init)
         else:
             keep.append(d)
@@ -45,7 +53,7 @@ class Enums:
 
     def find_enums(self, mod: N.UIRModule) -> None:
         """Read before everything else, since a function may use an enum that stands below it."""
-        texts = [t.text for t in self.tokens]
+        texts = self.words()
         having = {texts[k + 1] for k in range(len(texts) - 1) if texts[k] in ("impl", "for")}
         self.data_enums: dict[str, dict[str, tuple[int, list]]] = {}
         self.result_fns: dict[int, tuple] = {}
@@ -53,6 +61,7 @@ class Enums:
         start = self.i
         places = [k for k in range(len(texts) - 1) if texts[k] == "enum" and self.tokens[k + 1].kind == "IDENT"]
         names = {k: texts[k + 1] for k in places}
+        shown = any(t.kind != "IDENT" and ("?}" in t.text) for t in self.tokens)   # {:?} asks for the names of the variants
         for k in places:
             self.i = k
             depth = 0
@@ -67,7 +76,8 @@ class Enums:
                     if not depth:
                         break
                 j += 1
-            if carries or names[k] in having:
+            at = max((j for j in range(k) if texts[j] in (";", "}")), default=-1)
+            if carries or names[k] in having or (shown and "derive" in texts[at + 1:k] and "Debug" in texts[at + 1:k]):
                 self.data_enums[names[k]] = {}
                 self.struct_names.add(names[k])
         for k in places:
@@ -84,10 +94,15 @@ class Enums:
             raise ValueError(f"{_FAIL}the generic enum {name}")
         self.need("{")
         fields, tag = [N.UIRField(TAG, N.T_I64)], 0
-        copies = "Copy" in [t.text for t in self.tokens[max(0, start - 12):start]]
+        at = start - 1
+        while at >= 0 and self.tokens[at].text not in (";", "}", "{"):
+            at -= 1
+        before = [t.text for t in self.tokens[at + 1:start]]
+        derives, shapes = set(before) if "derive" in before else set(), []
+        copies = "Copy" in derives
         while not self.take("}"):
             self._skip_attributes()
-            variant, parts = self.pop().text, []
+            variant, parts, close = self.pop().text, [], ""
             if self.peek() in ("(", "{"):
                 close = ")" if self.pop().text == "(" else "}"
                 while not self.take(close):
@@ -111,10 +126,12 @@ class Enums:
                 tag = value.value
             self.data_enums[name][variant] = (tag, parts)
             fields += [N.UIRField(f"{variant}_{p}", ty) for p, ty in parts]
+            shapes.append((variant, tag, [p for p, _ in parts], close))
             tag += 1
             self.take(",")
-        mod.structs.append(N.UIRStruct(name=name, fields=fields))
-        mod.structs[-1].copies = copies
+        made = N.UIRStruct(name=name, fields=fields)
+        made.copies, made.derives, made.variants = copies, derives, shapes
+        mod.structs.append(made)
 
     def _enum_at(self) -> str | None:
         """The enum of a path such as ``Shape::Circle`` that stands here."""
@@ -137,6 +154,8 @@ class Enums:
                 part = self.pop().text
                 given[part] = self.parse_expr() if self.take(":") else N.Var(part)
                 self.take(",")
+        if list(given) != [p for p, _ in parts] and any(map(_acts, given.values())):
+            return self.unparsed(f"{name}::{variant} with values that are worked out in another order")
         if given.keys() != {p for p, _ in parts}:
             return self.unparsed(f"{name}::{variant} without what it carries")
         args = [N.Lit(N.T_I64, tag)]
@@ -169,7 +188,50 @@ class Enums:
         if self.peek() == "_":
             self.pop()
             return None, []
-        if self.peek_kind() in ("INT", "NUM", "STR", "CHAR") or self.peek() in ("-", "true", "false"):
+        while self.peek() in ("std", "core", "cmp") and self.peek(1) == "::":
+            self.pop(), self.pop()
+        if self.peek() in self.in_order and self.peek(1) == "(":   # Metres(x)
+            self.pop(), self.pop()
+            whole, names, at = None, [], 0
+            while not self.take(")"):
+                test, theirs = self.pattern(N.FieldAccess(deepcopy(subject), f"um_{at}"))
+                names, at = names + theirs, at + 1
+                whole = test if whole is None else whole if test is None else N.Binary("&&", whole, test, N.T_BOOL)
+                self.take(",")
+            return whole, names
+        if self.peek() == "Reverse" and self.peek(1) == "(":
+            self.pop(), self.pop()
+            whole, names = self.pattern(N.FieldAccess(deepcopy(subject), BACK))
+            self.need(")")
+            return whole, names
+        if self.peek_kind() == "IDENT" and self.peek() in self.struct_names and self.peek() not in self.data_enums and self.peek(1) == "{":   # Point { x, y }
+            self.pop(), self.pop()
+            whole, names = None, []
+            while not self.take("}"):
+                if self.take(".."):
+                    continue
+                while self.take("ref") or self.take("mut"):
+                    pass
+                field = self.pop().text
+                if self.take(":"):
+                    test, theirs = self.pattern(N.FieldAccess(deepcopy(subject), field))
+                    names += theirs
+                    whole = test if whole is None else whole if test is None else N.Binary("&&", whole, test, N.T_BOOL)
+                else:
+                    names.append(N.Decl(field, N.T_ANY, N.FieldAccess(deepcopy(subject), field)))
+                self.take(",")
+            return whole, names
+        if self.take("("):
+            whole, names, at = None, [], 0
+            while not self.take(")"):
+                test, theirs = self.pattern(part(deepcopy(subject), at))
+                names += theirs
+                whole = test if whole is None else whole if test is None else N.Binary("&&", whole, test, N.T_BOOL)
+                at += 1
+                if not self.take(",") and self.peek() != ")":
+                    raise ValueError(f"{_FAIL}a pattern of a tuple with other choices inside")
+            return whole, names
+        if self.peek_kind() in ("INT", "NUM", "STR", "CHAR", "BCHAR") or self.peek() in ("-", "true", "false"):
             value = self.parse_unary()
             if isinstance(value, N.Lit) or (isinstance(value, N.Unary) and isinstance(value.operand, N.Lit)):
                 if self.take("..="):
@@ -219,22 +281,25 @@ class Enums:
         return test, names
 
     def rich(self) -> bool:
-        """Whether a pattern of the ``match`` that stands here takes a value apart."""
-        k, depth = self.i, 0
-        while self.tokens[k].text != "{":
+        """Whether a pattern of the ``match`` that stands here takes a value apart, or an arm leaves a loop."""
+        k, depth, words = self.i, 0, self.words()
+        while words[k] != "{":
             k += 1
         begin = True
         while k < len(self.tokens):
-            text = self.tokens[k].text
+            text = words[k]
             if begin and depth == 1:
                 at, self.i = self.i, k
                 while self.take("|") or self.take("&"):
                     pass
-                found = self._enum_at() is not None or (self.peek() in ("Ok", "Err", "Some") and self.peek(1) == "(") or self.peek() == "None"
+                found = self._enum_at() is not None or (self.peek() in ("Ok", "Err", "Some") and self.peek(1) == "(") or self.peek() in ("None", "(") or (
+                    self.peek() in self.in_order and self.peek(1) == "(") or (self.peek_kind() == "IDENT" and self.peek().islower() and self.peek() not in ("_", "true", "false") and self.peek(1) == "=>")
                 self.i = at
                 if found:
                     return True
-            if depth == 1 and text == "if" and self.tokens[k - 1].text not in ("=>", ","):   # a condition on a pattern
+            if text == "break":   # it leaves the loop around the match, and would leave only a switch
+                return True
+            if depth == 1 and text == "if" and words[k - 1] not in ("=>", ","):   # a condition on a pattern
                 return True
             was = depth
             depth += text in ("{", "(", "[")
@@ -250,6 +315,8 @@ class Enums:
     def _subject(self) -> tuple[list, N.UIRExpr]:
         before, self._no_struct_lit = self._no_struct_lit, True
         subject = self.parse_expr()
+        if isinstance(subject, N.MethodCall) and subject.method in ("as_mut", "as_deref_mut") and not subject.args:   # the place itself
+            subject = subject.receiver
         self._no_struct_lit = before
         pre = self._drain_pending()
         if (asked := self.lookup(subject)) is not None:
@@ -259,6 +326,9 @@ class Enums:
             plain = plain.receiver
         if isinstance(plain, N.Var):
             return pre, subject
+        if isinstance(subject, N.TupleLit):   # match (a, b)
+            held = [N.Decl(self._fresh("matched"), item.ty, item) for item in subject.items]
+            return [*pre, *held], N.TupleLit([N.Var(d.name) for d in held])
         name = self._fresh("matched")
         return [*pre, N.Decl(name, N.T_ANY, subject)], N.Var(name)
 
@@ -319,6 +389,9 @@ class Enums:
                     settle(inner)
             return part
 
+        if any(name in (getattr(n, "name", None), getattr(n, "var", None), getattr(n, "index_var", None)) for n in walk(body)):   # let x = match y { A(x) => x, .. }
+            wanted, name = name, self._fresh("value")
+            return [N.Decl(name, ty, None), *settle(body), N.Decl(wanted, ty, N.Var(name))]
         return [N.Decl(name, ty, None), *settle(body)]
 
     def one_statement(self, implicit_return: bool) -> list:
@@ -328,7 +401,7 @@ class Enums:
         if self.peek() in ("return", "break", "continue"):
             word = self.pop().text
             if word != "return":
-                return [N.Break() if word == "break" else N.Continue()]
+                return self.leaving(N.Break() if word == "break" else N.Continue())
             value = None if self.peek() in (",", "}") else self.parse_expr()
             return [*self._drain_pending(), N.Return(value)]
         if self.peek() == "match" and self.rich():
@@ -338,13 +411,14 @@ class Enums:
         if self.peek() == "(" and self.peek(1) == ")":
             self.pop(), self.pop()
             return []
-        saved = self.i
+        saved, waiting = self.i, len(self._pending_stmts)
         target = self.parse_unary()
-        if self.peek() in ("=", "+=", "-=", "*=", "/=", "%="):
+        if self.peek() in ("=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="):
             op = self.pop().text[:-1]
             value = self.parse_expr()
             return [*self._drain_pending(), N.AugAssign(target, op, value) if op else N.Assign(target, value)]
         self.i = saved
+        del self._pending_stmts[waiting:]   # it is read again, and must not run twice
         value = self.parse_expr()
         return [*self._drain_pending(), implied(value) if implicit_return else N.ExprStmt(value)]
 
@@ -381,7 +455,24 @@ class Enums:
 
     # -- functions -----------------------------------------------------------------------------------------------------------
 
-    def result_type(self) -> tuple | None:
+    def error_type(self, of: str) -> N.UIRType | None:
+        """The errors that are known by their message: that of ``parse``, and ``Box<dyn Error>``."""
+        texts, k, any_kind = [t.text for t in self.tokens[self.i:self.i + 12]], 0, False
+        if texts[:3] == ["Box", "<", "dyn"]:
+            k, any_kind = 3, True
+        while texts[k + 1] == "::" and texts[k] in ("std", "core", "num", "error", "str", "fmt"):
+            k += 2
+        if texts[k] != "Error" if any_kind else texts[k] not in ("ParseIntError", "ParseFloatError", "ParseBoolError") or texts[k] in self.struct_names:
+            return None
+        self.i += k + 1
+        if any_kind:
+            while self.peek() not in (">", ">>"):   # + Send + Sync
+                self.pop()
+            self._close()
+        self.failing[of] = "any" if any_kind else "parse"
+        return N.T_STR
+
+    def result_type(self, of: str = "") -> tuple | None:
         """``Result<T, E>`` after the arrow: (T, or None for ``()``, and E)."""
         if self.peek() != "Result" or self.peek(1) != "<":
             return None
@@ -393,8 +484,8 @@ class Enums:
             value = self.try_parse_type()
         if not self.take(","):
             raise ValueError(f"{_FAIL}Result without the type of its error")
-        error = self.try_parse_type()
-        self.need(">")
+        error = self.error_type(of) or self.try_parse_type()
+        self._close()
         value = N.t_struct(self._impl_name) if value == N.T_ANY and self._impl_name else value
         if error is None or N.T_ANY in (value, error):
             raise ValueError(f"{_FAIL}a type inside Result")
@@ -466,7 +557,7 @@ class Results(_Flags):
         name = e.callee if isinstance(e, N.Call) else e.method if isinstance(e, (N.MethodCall, N.StaticCall)) else None
         if isinstance(e, N.Call) and name and name.startswith("_um_rust_parse_"):
             kind = name[len("_um_rust_parse_"):]
-            ty = {"i32": N.T_I32, "i64": N.T_I64, "u8": N.T_U8, "u16": N.T_U16, "u32": N.T_U32, "u64": N.T_U64, "bool": N.T_BOOL}.get(kind)
+            ty = {"i32": N.T_I32, "i64": N.T_I64, "u8": N.T_U8, "u16": N.T_U16, "u32": N.T_U32, "u64": N.T_U64, "bool": N.T_BOOL, "f64": N.T_F64}.get(kind)
             if ty is not None:
                 return (ty, N.T_STR)
         if name is not None:
@@ -481,6 +572,20 @@ class Results(_Flags):
     def taken(self, e: Any, out: list, mode: str) -> Any:
         value = e.args[0] if isinstance(e, N.Intrinsic) else e.receiver
         kind = self.of(value)
+        if kind is None and isinstance(e, N.Intrinsic) and len(e.args) == 1 and self.own is not None and self.func is not None and isinstance(value, N.MethodCall) and (
+                value.method == "ok_or" or (value.method == "ok_or_else" and not getattr(value.args[0], "closure", [1])[0])) and len(value.args) == 1:
+            some = N.Var(self.name("option"), N.T_ANY)   # an Option of which None is this error
+            wrong = value.args[0].args[0] if value.method == "ok_or_else" else value.args[0]
+            if value.method == "ok_or" and not isinstance(wrong, (N.Lit, N.NewStruct, N.Var, N.Cast, N.FieldAccess)):   # it is made before the Option is asked for
+                raise ValueError(f"{_FAIL}ok_or with an error that is worked out")
+            out.append(N.Decl(some.name, N.T_ANY, value.receiver))
+            out.append(N.If(N.Unary("!", N.FieldAccess(some, "um_some", N.T_BOOL), N.T_BOOL), [N.Return(self.wrong(wrong))], []))
+            return N.FieldAccess(N.Var(some.name, N.T_ANY), "um_value", N.T_ANY)
+        if kind is None and isinstance(e, N.Intrinsic) and len(e.args) == 1 and self.func is not None and self.func.return_ty.name.startswith("Option_"):
+            some = N.Var(self.name("option"), N.T_ANY)   # in a function that gives an Option
+            out.append(N.Decl(some.name, N.T_ANY, value))
+            out.append(N.If(N.Unary("!", N.FieldAccess(some, "um_some", N.T_BOOL), N.T_BOOL), [N.Return(N.Var("None"))], []))
+            return N.FieldAccess(N.Var(some.name, N.T_ANY), "um_value", N.T_ANY)
         if kind is None:
             raise ValueError(f"{_FAIL}? on something else than the Result of a function of the program")
         held = N.Var(self.name("result"), N.t_struct(self.record(kind)))
@@ -489,6 +594,12 @@ class Results(_Flags):
             leave: list = [N.Throw("RuntimeError", N.Lit(N.T_STR, "unwrap of an error"))]
         elif self.func is None:
             leave = self.stop()
+        elif isinstance(e, N.Intrinsic) and len(e.args) == 2:   # map_err(|_| other)?
+            if (used := getattr(e, "error", None)) is not None:
+                e.args[1] = _rewrite([e.args[1]], lambda n: N.FieldAccess(deepcopy(held), "um_error", kind[1]) if isinstance(n, N.Var) and n.name == used else n)[0]
+            if self.own is None or self.any(e.args[1]) or not (e.args[1].ty == self.own[1] or (isinstance(e.args[1], N.NewStruct) and e.args[1].struct_name == self.own[1].name)):
+                raise ValueError(f"{_FAIL}map_err to something else than the error of the function")
+            leave = [N.Return(self.wrong(e.args[1]))]
         elif self.own is None or _code(self.own[1]) != _code(kind[1]):
             raise ValueError(f"{_FAIL}? that turns an error into another one")
         else:
@@ -617,6 +728,8 @@ def settle_results(mod: N.UIRModule, results: dict[int, tuple], in_main: tuple |
     def zero(ty: N.UIRType, within: tuple = ()) -> N.UIRExpr:
         if ty.kind == "struct" and ty.name in records and ty.name not in within and not records[ty.name].bases:
             return N.NewStruct(ty.name, [zero(f.ty, (*within, ty.name)) for f in records[ty.name].fields])
+        if ty.kind == "struct" and ty.name in within:   # the next node of None, which nothing reads
+            return N.Lit(ty, None)
         if ty.kind == "list":
             return N.ListLit(ty.params[0], [])
         if ty.kind == "dict":

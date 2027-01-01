@@ -393,6 +393,8 @@ def _run_route_in_process(route: CompilerRoute, src_path: Path, out_dir: Path) -
         mod.migrate([src_path], out_dir, target=route.target, build=False, compare=False)
     elif route.name == "rust-java":
         mod.migrate([src_path], out_dir, build=False, compare=False)
+    elif route.module == "compiler_pipeline.composed":
+        mod.migrate([src_path], out_dir, source=route.source, target=route.target, build=False, compare=False)
     elif route.module in ("compiler_pipeline.py_target", "compiler_pipeline.dynamic"):
         mod.migrate([src_path], out_dir, target=route.target, build=False, compare=False)
     elif route.name == "python-java":

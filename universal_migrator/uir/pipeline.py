@@ -10,6 +10,7 @@ import sys
 from typing import Any
 
 from universal_migrator.cache import TRANSLATION_CACHE, content_digest
+from universal_migrator.errors import Unsupported
 from universal_migrator.io import (
     is_linked,
     json_bytes,
@@ -17,7 +18,6 @@ from universal_migrator.io import (
     read_bounded_bytes,
 )
 from universal_migrator.languages import has_suffix
-from universal_migrator.errors import Unsupported
 from universal_migrator.uir.artifacts import check_path, publish, reserve
 from universal_migrator.uir.check import check_target
 from universal_migrator.uir.closure import prune_to_exports, validate_project_calls
@@ -97,6 +97,9 @@ def merge_modules(modules: list[UIRModule], name: str, source_lang: str) -> UIRM
         _merge_unique(merged.structs, seen_structs, m.structs, "struct")
         _merge_unique(merged.functions, seen_funcs, m.functions, "function")
         merged.main_body.extend(m.main_body)
+        for known in ("generics", "failing"):   # what the frontend of Rust says about its functions
+            if hasattr(m, known):
+                setattr(merged, known, getattr(merged, known, {}) | getattr(m, known))
         merged.uses_cli |= m.uses_cli
         merged.uses_files |= m.uses_files
         merged.uses_math |= m.uses_math
@@ -144,8 +147,9 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
     )
     from universal_migrator.uir.copies import settle_clones
     from universal_migrator.uir.error_flags import lower_errors
+    from universal_migrator.uir.frontends.rust_tuples import settle_tuples
     from universal_migrator.uir.globals import settle_globals
-    from universal_migrator.uir.library import settle_library, settle_shown
+    from universal_migrator.uir.library import settle_keys, settle_library, settle_shown
     from universal_migrator.uir.maps import (
         check_map_loops,
         in_key_order,
@@ -153,6 +157,9 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
     )
     from universal_migrator.uir.python_rules import settle_python_rules
     from universal_migrator.uir.references import settle_boxes, settle_number_pointers
+    from universal_migrator.uir.rust_compare import settle_compared
+    from universal_migrator.uir.rust_keys import settle_keys_of_rust
+    from universal_migrator.uir.rust_library import own_names, settle_rust_library
     from universal_migrator.uir.rust_rules import (
         settle_containers_of_rust,
         settle_rust_numbers,
@@ -192,8 +199,16 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
     lower_map_loops(mod)
     settle_containers_of_rust(mod)
     loose = loose_numbers(mod)
-    infer_types(mod)
+    if mod.source_lang != "rust":   # settle_rust_library does it, more than once
+        infer_types(mod)
+    settle_tuples(mod, last=False)
+    settle_rust_library(mod)
+    settle_tuples(mod)
+    if mod.source_lang == "rust":
+        settle_keys_of_rust(mod)
     settle_rust_numbers(mod, loose)
+    settle_compared(mod)
+    own_names(mod, target)
     settle_c_text(mod)
     check_map_loops(mod)
     settle_counts(mod)
@@ -207,6 +222,7 @@ def _finish(mod: UIRModule, target: str, include_main: bool, optimize: bool, *, 
     settle_sequences(mod)
     settle_chosen(mod, target)
     settle_library(mod)
+    settle_keys(mod)
     settle_python_rules(mod, target)
     settle_shown(mod, target)
     settle_source_checks(mod, target)

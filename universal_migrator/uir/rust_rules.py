@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 
 from universal_migrator.uir import nodes as N
 from universal_migrator.uir.closed import _rewrite, walk
@@ -86,10 +87,14 @@ def settle_containers_of_rust(mod: N.UIRModule) -> None:
                 elif isinstance(n, N.NewStruct) and n.struct_name in structs:
                     told += [f.ty for f, a in zip(structs[n.struct_name].fields, n.args) if it(a)] + [f.ty for f in structs[n.struct_name].fields if it(n.named_args.get(f.name))]
             for n in nodes if not told else ():
-                if isinstance(n, N.MethodCall) and it(n.receiver) and n.method == "push" and not _loose(n.args[0]):
+                if isinstance(n, N.MethodCall) and it(n.receiver) and n.method in ("push", "push_back", "push_front") and len(n.args) == 1 and not _loose(n.args[0]):
                     told.append(N.t_list(n.args[0].ty))
                 elif isinstance(n, N.MethodCall) and it(n.receiver) and n.method == "insert" and len(n.args) == 2:
-                    told.append(N.t_dict(n.args[0].ty, n.args[1].ty))
+                    told.append(N.UIRType("dict", (n.args[0].ty, n.args[1].ty)))
+                    if not _loose(n.args[1]):
+                        told.append(N.t_list(n.args[1].ty))
+                elif isinstance(n, N.MethodCall) and it(n.receiver) and n.method == "insert" and len(n.args) == 1 and not _loose(n.args[0]):
+                    told.append(N.UIRType("dict", (n.args[0].ty, N.T_BOOL), bits=-9))
                 elif isinstance(n, N.Assign) and isinstance(n.target, N.Index) and it(n.target.receiver) and not _loose(n.value):
                     told.append(N.t_list(n.value.ty))
             for real in walk(parts(mod)[at][1]):
@@ -100,6 +105,10 @@ def settle_containers_of_rust(mod: N.UIRModule) -> None:
                 if isinstance(real, N.Decl) and real.name == name and real.init is not None and _open(real.init):
                     want = "dict" if isinstance(real.init, N.DictLit) else "list"
                     fits = [t for t in told if t.kind == want and t.params and not any(p == N.T_ANY or N.T_ANY in p.params for p in t.params)]
+                    if want == "dict":   # a BTreeMap stays one, whatever is put into it
+                        fits = [replace(t, name=real.init.ty.name) for t in fits]
+                    elif real.init.ty.bits:   # and so does a BinaryHeap
+                        fits = [replace(t, bits=real.init.ty.bits) for t in fits]
                     if fits and all(t == fits[0] for t in fits) and real.ty != fits[0]:
                         _give(real, fits[0])
                         changed = True
@@ -160,6 +169,9 @@ def settle_borrows(mod: N.UIRModule) -> None:
         at = 0
         while at < len(body):
             st = body[at]
+            if isinstance(st, N.ExprStmt) and isinstance(st.expr, N.Index) and getattr(st.expr, "borrowed", "") == "mut":
+                del body[at]   # map.entry(k).or_insert(v); has done its work before
+                continue
             if isinstance(st, N.Decl) and getattr(st.init, "borrowed", "") == "mut" and isinstance(st.init, (N.Var, N.FieldAccess, N.Index)):
                 held, step = [], st.init
                 while isinstance(step, (N.FieldAccess, N.Index)):
@@ -179,7 +191,9 @@ def settle_borrows(mod: N.UIRModule) -> None:
                     of = of.receiver
                 elif getattr(of, "borrowed", "") != "mut":
                     of = None
-                if of is not None:
+                if of is not None and getattr(st, "pairs", None) is not None:   # of a map, or of a list of pairs: rust_library.py knows it
+                    st.iterable, st.changes = of, True
+                elif of is not None:
                     count += 1
                     index = N.Var(f"um_place{count}")
                     put_place(st.body, st.var, N.Index(deepcopy(of), index))
@@ -538,6 +552,21 @@ def _make_parse_fn(mod: N.UIRModule, kind: str) -> None:
     fname = f"_um_rust_parse_{kind}"
     if any(f.name == fname for f in mod.functions):
         return
+    if kind == "f64":
+        from universal_migrator.uir.frontends.rust_fe import parse_rust_to_uir
+        from universal_migrator.uir.rust_words import PARSE_FLOAT
+        from universal_migrator.uir.typecheck import infer_types
+
+        name = "Result_f64_str"
+        text = PARSE_FLOAT.replace("NAME", fname).replace("RESULT", name)
+        made = parse_rust_to_uir(f"struct {name} {{ um_ok: bool, um_value: f64, um_error: String }}\n{text}\n")
+        _rewrite(made.functions, lambda e: N.Intrinsic("str_to_float", e.args, N.T_F64) if isinstance(e, N.Call) and e.callee == "um_float_of"
+                 else N.Intrinsic("bytes_copy", [e.receiver], N.T_BYTES) if isinstance(e, N.MethodCall) and e.method == "to_vec" else e)
+        infer_types(made)
+        if not any(s.name == name for s in mod.structs):
+            mod.structs += made.structs
+        mod.functions[:0] = made.functions
+        return
     signed, _, tmin, tmax, ty, _ = _INT_META.get(kind, (False, 1, 0, 1, N.T_BOOL, N.T_BOOL))
     res_name = f"Result_{kind}_str"
     if not any(s.name == res_name for s in mod.structs):
@@ -557,7 +586,7 @@ def _make_parse_fn(mod: N.UIRModule, kind: str) -> None:
         ]
         mod.functions.insert(0, N.UIRFunc(fname, [N.UIRParam("s", N.T_STR)], res_ty, body))
         return
-    n_var = N.Var("n", N.T_I64)
+    n_var, data = N.Var("n", N.T_I64), N.Var("data", N.T_BYTES)
     i_var = N.Var("i", N.T_I64)
     ch_var = N.Var("c", N.T_I64)
     neg_var = N.Var("neg", N.T_BOOL)
@@ -568,15 +597,16 @@ def _make_parse_fn(mod: N.UIRModule, kind: str) -> None:
         u_ten = N.Lit(N.T_U64, 10)
         u_max_div10 = N.Lit(N.T_U64, ((1 << 64) - 1) // 10)
         body = [
-            N.Decl("n", N.T_I64, N.Intrinsic("str_byte_len", [s], N.T_I64)),
+            N.Decl("data", N.T_BYTES, N.Intrinsic("str_to_bytes", [s], N.T_BYTES)),
+            N.Decl("n", N.T_I64, N.Intrinsic("bytes_len", [data], N.T_I64)),
             N.If(N.Binary("==", n_var, N.Lit(N.T_I64, 0), N.T_BOOL), [err_ret("cannot parse integer from empty string")], []),
             N.Decl("i", N.T_I64, N.Lit(N.T_I64, 0)),
-            N.If(N.Binary("==", N.Intrinsic("ord", [N.Intrinsic("str_char_at", [s, i_var], N.T_STR)], N.T_I64), N.Lit(N.T_I64, 43), N.T_BOOL),
+            N.If(N.Binary("==", N.Cast(N.Index(data, i_var, N.T_U8), N.T_I64), N.Lit(N.T_I64, 43), N.T_BOOL),
                  [N.Assign(i_var, N.Lit(N.T_I64, 1))], []),
             N.If(N.Binary(">=", i_var, n_var, N.T_BOOL), [err_ret("invalid digit found in string")], []),
             N.Decl("acc", N.T_U64, N.Lit(N.T_U64, 0)),
             N.While(N.Binary("<", i_var, n_var, N.T_BOOL), [
-                N.Decl("c", N.T_I64, N.Intrinsic("ord", [N.Intrinsic("str_char_at", [s, i_var], N.T_STR)], N.T_I64)),
+                N.Decl("c", N.T_I64, N.Cast(N.Index(data, i_var, N.T_U8), N.T_I64)),
                 N.If(N.Binary("||", N.Binary("<", ch_var, N.Lit(N.T_I64, 48), N.T_BOOL), N.Binary(">", ch_var, N.Lit(N.T_I64, 57), N.T_BOOL), N.T_BOOL),
                      [err_ret("invalid digit found in string")], []),
                 N.Decl("d", N.T_U64, N.Cast(N.Binary("-", ch_var, N.Lit(N.T_I64, 48), N.T_I64), N.T_U64)),
@@ -596,13 +626,14 @@ def _make_parse_fn(mod: N.UIRModule, kind: str) -> None:
         min_div10 = N.Lit(N.T_I64, -(9223372036854775807 // 10))
         sign_stmts: list[N.UIRStmt] = [
             N.Decl("neg", N.T_BOOL, N.Lit(N.T_BOOL, False)),
-            N.Decl("first", N.T_I64, N.Intrinsic("ord", [N.Intrinsic("str_char_at", [s, i_var], N.T_STR)], N.T_I64)),
+            N.Decl("first", N.T_I64, N.Cast(N.Index(data, i_var, N.T_U8), N.T_I64)),
             N.If(N.Binary("==", N.Var("first", N.T_I64), N.Lit(N.T_I64, 43), N.T_BOOL), [N.Assign(i_var, N.Lit(N.T_I64, 1))], []),
         ]
         if signed:
             sign_stmts.append(N.If(N.Binary("==", N.Var("first", N.T_I64), N.Lit(N.T_I64, 45), N.T_BOOL), [N.Assign(neg_var, N.Lit(N.T_BOOL, True)), N.Assign(i_var, N.Lit(N.T_I64, 1))], []))
         body = [
-            N.Decl("n", N.T_I64, N.Intrinsic("str_byte_len", [s], N.T_I64)),
+            N.Decl("data", N.T_BYTES, N.Intrinsic("str_to_bytes", [s], N.T_BYTES)),
+            N.Decl("n", N.T_I64, N.Intrinsic("bytes_len", [data], N.T_I64)),
             N.If(N.Binary("==", n_var, N.Lit(N.T_I64, 0), N.T_BOOL), [err_ret("cannot parse integer from empty string")], []),
             N.Decl("i", N.T_I64, N.Lit(N.T_I64, 0)),
             *sign_stmts,
@@ -610,14 +641,14 @@ def _make_parse_fn(mod: N.UIRModule, kind: str) -> None:
             N.Decl("least", N.T_I64, N.Ternary(neg_var, N.Lit(N.T_I64, tmin), N.Lit(N.T_I64, -tmax), N.T_I64)),
             N.Decl("acc", N.T_I64, N.Lit(N.T_I64, 0)),
             N.While(N.Binary("<", i_var, n_var, N.T_BOOL), [
-                N.Decl("c", N.T_I64, N.Intrinsic("ord", [N.Intrinsic("str_char_at", [s, i_var], N.T_STR)], N.T_I64)),
+                N.Decl("c", N.T_I64, N.Cast(N.Index(data, i_var, N.T_U8), N.T_I64)),
                 N.If(N.Binary("||", N.Binary("<", ch_var, N.Lit(N.T_I64, 48), N.T_BOOL), N.Binary(">", ch_var, N.Lit(N.T_I64, 57), N.T_BOOL), N.T_BOOL),
                      [err_ret("invalid digit found in string")], []),
                 N.Decl("d", N.T_I64, N.Binary("-", ch_var, N.Lit(N.T_I64, 48), N.T_I64)),
                 N.If(N.Binary("||", N.Binary("<", acc_i, min_div10, N.T_BOOL),
-                              N.Binary("<", N.Intrinsic("wrap_mul64", [acc_i, N.Lit(N.T_I64, 10)], N.T_I64), N.Binary("+", least, d_i, N.T_I64), N.T_BOOL), N.T_BOOL),
-                     [err_ret("number overflow")], []),
-                N.Assign(acc_i, N.Intrinsic("wrap_sub64", [N.Intrinsic("wrap_mul64", [acc_i, N.Lit(N.T_I64, 10)], N.T_I64), d_i], N.T_I64)),
+                              N.Binary("<", N.Binary("*", acc_i, N.Lit(N.T_I64, 10), N.T_I64), N.Binary("+", least, d_i, N.T_I64), N.T_BOOL), N.T_BOOL),
+                     [N.If(neg_var, [err_ret("number too small to fit in target type")], [err_ret("number too large to fit in target type")])], []),
+                N.Assign(acc_i, N.Binary("-", N.Binary("*", acc_i, N.Lit(N.T_I64, 10), N.T_I64), d_i, N.T_I64)),   # checked just before
                 N.AugAssign(i_var, "+", N.Lit(N.T_I64, 1)),
             ]),
             N.Decl("res", N.T_I64, N.Ternary(neg_var, acc_i, N.Unary("-", acc_i, N.T_I64), N.T_I64)),
@@ -669,12 +700,38 @@ def _narrow_rust_intrinsics(mod: N.UIRModule, loose: dict[int, object] | None = 
     return changed
 
 
+def _order_helper(kinds: list[str]) -> tuple[str, str]:
+    """A stable merge sort of the positions of the items by their keys, the first list first."""
+    name = "_um_order_" + "_".join(kinds)
+    params = ", ".join(f"k{i}: &Vec<{k}>" for i, k in enumerate(kinds))
+    steps = "".join(f"    if k{i}[y as usize] < k{i}[x as usize] {{ return true; }}\n    if k{i}[y as usize] > k{i}[x as usize] {{ return false; }}\n" for i in range(len(kinds)))
+    given = ", ".join(f"k{i}" for i in range(len(kinds)))
+    return name, (
+        f"fn {name}_before({params}, y: i64, x: i64) -> bool {{\n{steps}    return false;\n}}\n"
+        f"fn {name}({params}) -> Vec<i64> {{\n"
+        "    let n: i64 = k0.len() as i64;\n    let mut a: Vec<i64> = Vec::new();\n    let mut i: i64 = 0;\n    while i < n { a.push(i); i += 1; }\n"
+        "    let mut width: i64 = 1;\n    while width < n {\n        let mut b: Vec<i64> = Vec::new();\n        let mut lo: i64 = 0;\n        while lo < n {\n"
+        "            let mut mid: i64 = lo + width;\n            if mid > n { mid = n; }\n            let mut hi: i64 = lo + width * 2;\n            if hi > n { hi = n; }\n"
+        "            let mut l: i64 = lo;\n            let mut r: i64 = mid;\n            while l < mid || r < hi {\n"
+        "                let mut right: bool = l >= mid;\n"
+        f"                if l < mid && r < hi {{ right = {name}_before({given}, a[r as usize], a[l as usize]); }}\n"
+        "                if right { b.push(a[r as usize]); r += 1; } else { b.push(a[l as usize]); l += 1; }\n"
+        "            }\n            lo = hi;\n        }\n        a = b;\n        width = width * 2;\n    }\n    return a;\n}\n")
+
+
 def settle_rust_numbers(mod: N.UIRModule, loose: dict[int, object] | None = None) -> None:
     """Lower Rust exact-width arithmetic/bit methods and ``str::parse`` helpers after type inference."""
     if mod.source_lang != "rust":
         return
     from universal_migrator.uir.frontends.rust_fe import parse_rust_to_uir
     from universal_migrator.uir.typecheck import infer_types
+
+    # ``&[]`` for a parameter of bytes
+    takes = {f.name: [p.ty for p in f.params] for f in mod.functions}
+    for n in walk([mod.constants, mod.structs, mod.functions, mod.main_body]):
+        if isinstance(n, N.Call) and n.callee in takes:
+            n.args = [N.Intrinsic("bytes_new", [N.Lit(N.T_I64, 0)], N.T_BYTES) if ty == N.T_BYTES and isinstance(a, N.ListLit) and not a.items else a
+                      for a, ty in zip(n.args, takes[n.callee], strict=True)] if len(n.args) == len(takes[n.callee]) else n.args
 
     # 1. Inject any str::parse helpers referenced during parsing.
     parse_kinds: set[str] = set()
@@ -705,6 +762,16 @@ def settle_rust_numbers(mod: N.UIRModule, loose: dict[int, object] | None = None
 
         def rewrite_node(e):
             nonlocal pass_changed
+            if isinstance(e, N.Call) and e.callee == "_um_rust_order":
+                from universal_migrator.uir.library import item_type
+
+                kinds = [item_type(a.ty).kind for a in e.args]
+                if not set(kinds) <= _INT_META.keys():
+                    return e
+                name, text = _order_helper(kinds)
+                helpers.setdefault(name, ("rust", text))
+                pass_changed = True
+                return N.Call(name, e.args, N.t_list(N.T_I64))
             if not isinstance(e, N.MethodCall) or e.method not in _RUST_NUM_METHODS:
                 return e
             kind = e.receiver.ty.kind

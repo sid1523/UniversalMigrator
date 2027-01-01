@@ -2,6 +2,38 @@
 
 Release history from v0.6 on. See [docs/HISTORY.md](docs/HISTORY.md) for the v0.15 Phases A–E milestone ledger.
 
+## Unreleased
+
+- **Every one of the 56 pairs has a route.** The 20 that had none (`c`, `cpp`, `csharp` and `rust` to the rest) have the tier `composed`: the typed engine
+  prints the target where it can, and otherwise the program goes over other registered routes. `--compare` runs the original program against the result.
+  C++ goes over C# to Java: overloads that Java would merge get names of their own, and containers, streams, virtual classes and exceptions work.
+- **The library that everyday programs use**, measured with 112 snippets (`benchmarks/everyday`) from Java and Python to JavaScript: 64 behaved the same before, 109 after.
+  The other three (`Math.fma`, `SplittableRandom`, `zlib.compress`) stop with an error.
+  - Java: `BigDecimal`, `java.time` (UTC and fixed offsets), digests, `ByteBuffer`, `BitSet`, executors, `CompletableFuture`, locks and more.
+  - Python: `decimal`, `fractions`, `statistics`, `random`, `calendar`, `html` and others are CPython's own files, translated like the program; threads, complex numbers and `memoryview` work.
+- Rust to the same languages: parts of text, bytes and lists that are read (`&s[a..b]`, counted in bytes, and stopping where Rust panics), `std::str::from_utf8(..).unwrap()`,
+  `let n: i64 = text.parse().map_err(|_| ..)?`, byte literals that are brackets in a `match`, statements as arms, and `is_ascii_lowercase` and its kin.
+  Tuples as values: in `Result`, `Option`, lists, fields, parameters and patterns. `keys()` and `values()` of a map are collected; from a `HashMap`, only into a list that is
+  sorted before it is read, since Rust gives them in any order. `v[a..b].sort()`, `.reverse()` and `.sort_by_key(..)`; other changes to a part of a list are refused.
+  Tuples, records with `derive`, lists and `Option` are compared, sorted (`sort_by`, `cmp`, `then`, `Reverse`), shown with `{:?}` and used as keys of maps and sets.
+  `HashSet`, `BTreeSet`, `entry(..)` as a place, `retain`, everyday methods of lists, maps, text and `Option`, and chains of iterators with closures. What depends on the order of a `HashMap` is refused.
+- **Fixed wrong output:** `v.len() + take(&mut v)` read the length after the call, in every typed translation; `while let Some((a, b)) = queue.pop_front()` took two items; Java sorted text with characters above U+FFFF by halves;
+  a Rust statement whose first part was put before it could run twice; numbers as keys of a map had the wrong type in Java and C#; `break` in an arm of a Rust `match` left only the match and not the loop; the text of a failed `parse` for a number out of range; `Character.toString(int)` from Java
+  to JavaScript gave the number. `parse` stopped with an overflow on valid positive numbers in JavaScript and Python, and some shared reads were printed without a declaration.
+- Rust to the same languages: generic functions, and generic records that are used with one type; recursive data (`Option<Box<Node>>`, trees, expressions); `BinaryHeap` and `Reverse`; closures that are kept, given to
+  functions or hold statements; `impl Iterator`, `impl Ord`, tuple structs, labels, `loop` as a value, `..base` in a struct, `#[derive(Default)]`, `split_at`, `a.cmp(&b)` as an `Ordering`, enums shown with `{:?}`, and the
+  methods and constants of `f64` (`sqrt`, `floor`, `round`, `powf`, `PI` ...) with what Rust gives for halves, `-0.0`, infinity and NaN.
+- **Fixed wrong output of Rust:** the fields of `P { b: 1, a: 2 }` were taken in the order in which they are written, not by name; `for i in 0..n` counted in an `i64` where `n` is a local variable of another type, so `i - 1` went below
+  zero; `VecDeque::new()` held `i64` whatever was put into it; `{:?}` of an error of `parse` printed its message; a name for the rest of a `match` that hides another gave 0; `collect()` into a text or a set could
+  give a list. `next()` on an iterator that is kept in a variable did not move on and is refused. In JavaScript `a & b` of two booleans gave a number. In Python a division of decimals by zero stopped instead of giving an infinity.
+- **Fixed:** `a.min(x)` and `x.max(7)` in Rust, where one side is an `i32` and the type of the other was left open, gave Java and C# that did not compile.
+- Rust to Java, C#, JavaScript, TypeScript and Python: `sort_by_key`, byte strings and byte patterns, `{:x}` of a `u64`, and `+=` on an element with a cast in its index.
+- C and C++ output of the dynamic engine works out numbers without calling its runtime: a numeric test program went from about 5.4 seconds to under 1 (median of three runs).
+- **Fixed:** `Math.Min` and `Math.Max` of `ulong` compared as signed numbers in Java output of `csharp-java`. More of `Array`, `Environment`, `Console` and `BitConverter` is mapped,
+  lambda parameters that hide a name are renamed, and `f(x).Field += y` works.
+- Routes of the dynamic engine now report the tier `dynamic`, also when they take over from a typed route.
+- **Fixed:** an array inside a structure started empty in Java, C#, JavaScript, TypeScript and C++ output of the typed engine. `sizeof` of a fixed array is known in C.
+
 ## v1.0.0 (30 December 2026)
 
 Phases 7–12 completed on branch `feat/v1.0-complete` across all eight frozen languages (Python, C, C++, Java, Rust, C#, JavaScript, TypeScript).

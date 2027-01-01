@@ -7,6 +7,7 @@ call, and ``validate_closed`` rejects it by name.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any, Callable
 
 from universal_migrator.uir import nodes as N
@@ -184,6 +185,98 @@ def _um_hex(value: int, width: int, fill: str, capital: bool) -> str:
         at: int = left % 16
         out = digits[at] + out
         left = left // 16
+    while len(out) < width:
+        out = fill + out
+    return out
+''',
+    "_um_ascii_lowercase": '''
+def _um_ascii_lowercase(code: int) -> bool:
+    return code >= 97 and code <= 122
+''',
+    "_um_ascii_uppercase": '''
+def _um_ascii_uppercase(code: int) -> bool:
+    return code >= 65 and code <= 90
+''',
+    "_um_ascii_whitespace": '''
+def _um_ascii_whitespace(code: int) -> bool:
+    return code == 32 or code == 9 or code == 10 or code == 12 or code == 13
+''',
+    "_um_ascii_punctuation": '''
+def _um_ascii_punctuation(code: int) -> bool:
+    return (code >= 33 and code <= 47) or (code >= 58 and code <= 64) or (code >= 91 and code <= 96) or (code >= 123 and code <= 126)
+''',
+    "_um_rust_range": '''
+def _um_rust_range(start: int, stop: int, size: int) -> int:
+    if start < 0 or stop < start or stop > size:
+        raise ValueError("a range outside of what it is taken from")
+    return start
+''',
+    "_um_rust_text": '''
+def _um_rust_text(data: bytes) -> str:
+    at: int = 0
+    size: int = len(data)
+    while at < size:
+        first: int = data[at]
+        more: int = 0
+        least: int = 128
+        most: int = 191
+        if first >= 194 and first <= 223:
+            more = 1
+        elif first >= 224 and first <= 239:
+            more = 2
+            if first == 224:
+                least = 160
+            if first == 237:
+                most = 159
+        elif first >= 240 and first <= 244:
+            more = 3
+            if first == 240:
+                least = 144
+            if first == 244:
+                most = 143
+        elif first >= 128:
+            raise ValueError("bytes that are not UTF-8")
+        if at + more >= size:
+            raise ValueError("bytes that are not UTF-8")
+        k: int = 1
+        while k <= more:
+            other: int = data[at + k]
+            if other < least or other > most:
+                raise ValueError("bytes that are not UTF-8")
+            least = 128
+            most = 191
+            k += 1
+        at += more + 1
+    return data.decode("utf-8")
+''',
+    "_um_rust_text_part": '''
+def _um_rust_text_part(text: str, start: int, stop: int, whole: bool) -> str:
+    data: bytes = text.encode("utf-8")
+    size: int = len(data)
+    last: int = stop
+    if whole:
+        last = size
+    if start < 0 or last < start or last > size:
+        raise ValueError("a range outside of the text")
+    if start < size:
+        if data[start] >= 128 and data[start] < 192:
+            raise ValueError("a range that splits a character")
+    if last < size:
+        if data[last] >= 128 and data[last] < 192:
+            raise ValueError("a range that splits a character")
+    return data[start:last].decode("utf-8")
+''',
+    "_um_hex_bits": '''
+def _um_hex_bits(value: int, width: int, fill: str, capital: bool) -> str:
+    digits: str = "0123456789abcdef"
+    if capital:
+        digits = "0123456789ABCDEF"
+    left: int = value
+    out: str = ""
+    while left != 0 or len(out) == 0:
+        at: int = left & 15
+        out = digits[at] + out
+        left = (left >> 4) & 1152921504606846975
     while len(out) < width:
         out = fill + out
     return out
@@ -503,6 +596,8 @@ def _add_checks(mod: N.UIRModule, parts, rewrite, walk) -> None:
     def spell(node):
         if isinstance(node, Intrinsic) and node.name == "str_len":
             node.name = length
+        elif isinstance(node, N.Slice) and node.receiver.ty == N.T_BYTES:
+            return Intrinsic("bytes_slice", [node.receiver, node.start, node.stop], N.T_BYTES)
         elif isinstance(node, N.Slice):
             return Intrinsic("str_slice", [node.receiver, node.start, node.stop], T_STR)
         return node
@@ -534,8 +629,34 @@ def _copy(recv, args):
     return Intrinsic("list_copy", [recv], recv.ty) if recv.ty.kind == "list" else None
 
 
+def _as_one_of(value, ty):
+    """A whole number that is written down, as what the container holds and not as an i64: ``-1``, ``2``"""
+    sign = isinstance(value, N.Unary) and value.op == "-"
+    number = value.operand if sign else value
+    if ty is None or not ty.is_int or not isinstance(number, Lit) or not isinstance(number.value, int) or isinstance(number.value, bool):
+        return value
+    return Lit(ty, -number.value if sign else number.value)
+
+
+def settle_keys(mod: N.UIRModule) -> None:
+    """A key of a map of Rust that is written as a number has the type of the keys. An Integer is never equal to a Long in Java."""
+    from universal_migrator.uir.closed import walk
+
+    if mod.source_lang != "rust":
+        return
+    for n in walk([mod.constants, mod.structs, mod.functions, mod.main_body]):
+        if isinstance(n, N.Index) and n.receiver.ty.kind == "dict" and len(n.receiver.ty.params) == 2:
+            n.index = _as_one_of(n.index, n.receiver.ty.params[0])
+        elif isinstance(n, Intrinsic) and n.name.startswith("dict_") and len(n.args) > 1 and n.args[0].ty.kind == "dict" and len(n.args[0].ty.params) == 2:
+            n.args[1] = _as_one_of(n.args[1], n.args[0].ty.params[0])
+        elif isinstance(n, MethodCall) and n.args and n.receiver.ty.kind == "dict" and len(n.receiver.ty.params) == 2:
+            n.args[0] = _as_one_of(n.args[0], n.receiver.ty.params[0])
+
+
 def _get_or(recv, args):
-    return Intrinsic("dict_get_or", [recv, *args], item_type(recv.ty))
+    ty = item_type(recv.ty)
+    args = [args[0], _as_one_of(args[1], ty)]
+    return Intrinsic("dict_get_or", [recv, *args], ty)
 
 
 def _at_or(length: str, ty: N.UIRType | None) -> Builder:
@@ -600,7 +721,33 @@ _CPP = {
     ("list", "back", 0): _last, ("list", "front", 0): lambda r, a: N.Index(r, Lit(T_I64, 0), item_type(r.ty)), ("list", "at", 1): _to("list_get"),
     ("dict", "count", 1): _has_count, ("dict", "contains", 1): _to("dict_has", T_BOOL), ("dict", "at", 1): _to("dict_get"),
 }
+
+
+def _rust_part(op: str, size: str):
+    """``items[a..b]``: a copy, which only a part that is read may be. The name is read more than once, so it must be plain."""
+    def build(r, a):
+        from universal_migrator.uir.closed import walk
+
+        plain = r
+        while isinstance(plain, N.FieldAccess):
+            plain = plain.receiver
+        if not isinstance(plain, N.Var) or any(isinstance(n, (N.Call, N.MethodCall)) for n in walk(a[1:])):
+            return None
+        length = Intrinsic(size, [deepcopy(r)], T_I64)
+        stop = a[1] if len(a) == 2 else length
+        return Intrinsic(op, [r, N.Call("_um_rust_range", [a[0], deepcopy(stop), deepcopy(length)], T_I64), deepcopy(stop)], r.ty)
+    return build
+
+
+def _rust_text_part(r, a):
+    return N.Call("_um_rust_text_part", [r, a[0], a[1] if len(a) == 2 else Lit(T_I64, 0), Lit(T_BOOL, len(a) == 1)], T_STR)
+
+
 _RUST = {
+    **{(kind, f"is_ascii_{what}", 0): (lambda r, a, what=what: N.Call(f"_um_ascii_{what}", [N.Cast(r, T_I64)], T_BOOL))   # a char is its code
+       for kind in ("u8", "i64") for what in ("lowercase", "uppercase", "whitespace", "punctuation")},
+    **{("str", "in part", n): _rust_text_part for n in (1, 2)}, **{("bytes", "in part", n): _rust_part("bytes_slice", "bytes_len") for n in (1, 2)},
+    **{("list", "in part", n): _rust_part("list_slice", "list_len") for n in (1, 2)},
     ("str", "len", 0): _to("str_byte_len", T_I64), ("list", "len", 0): _LEN["list"], ("dict", "len", 0): _LEN["dict"], **_both((("is_empty", 0),), _EMPTY),
     ("str", "contains", 1): _with_text("str_contains", T_BOOL), ("str", "starts_with", 1): _with_text("str_starts", T_BOOL), ("str", "ends_with", 1): _with_text("str_ends", T_BOOL),
     ("str", "to_lowercase", 0): _to("str_lower", T_STR), ("str", "to_uppercase", 0): _to("str_upper", T_STR), ("str", "trim", 0): _to("str_strip", T_STR),
@@ -608,7 +755,10 @@ _RUST = {
     ("str", "split", 1): _js_split,
     **{(kind, "in debug", 0): lambda r, a: N.Cast(r, T_STR) if r.ty.bits != N.T_LETTER.bits else None for kind in ("i32", "i64", "u32", "u64", "bool")}, ("list", "in debug", 0): _debug_list,
     **{(kind, "in hex", 3): lambda r, a: N.Call("_um_hex", [N.Cast(r, T_I64), *a], T_STR) for kind in ("u8", "u16", "u32", "i32", "i64")},
+    ("u64", "in hex", 3): lambda r, a: N.Call("_um_hex_bits", [N.Cast(r, T_I64), *a], T_STR),
+    ("bytes", "len", 0): _to("bytes_len", T_I64), ("bytes", "is_empty", 0): _is_empty("bytes_len"),
     ("str", "replace", 2): _replace, ("str", "repeat", 1): _rust_repeat,
+    **{(kind, "clone", 0): _itself for kind in ("i32", "i64", "u8", "u16", "u32", "u64", "bool", "f64")},
     **{("str", name, 0): _itself for name in ("as_str", "to_owned", "to_string", "clone", "into", "as_ref")},
     ("list", "contains", 1): _to("list_contains", T_BOOL), ("list", "join", 1): _join, ("list", "clone", 0): _copy, ("list", "to_vec", 0): _copy, ("list", "iter", 0): _itself,
     ("dict", "contains_key", 1): _to("dict_has", T_BOOL), ("dict", "has item", 1): _to("dict_has", T_BOOL), ("list", "last there", 0): _last,
@@ -891,7 +1041,7 @@ def _fill(mod: N.UIRModule, parts, rewrite, walk) -> None:
         return value
 
     def change(node):
-        if isinstance(node, MethodCall) and node.method == "in debug" and node.receiver.ty.name.startswith("Option_"):
+        if isinstance(node, MethodCall) and node.method == "in debug" and node.receiver.ty.name.startswith("Option_") and mod.source_lang == "rust":
             node.method, node.ty = "um_debug", T_STR
         if not isinstance(node, MethodCall) or node.method != "format to":
             return node

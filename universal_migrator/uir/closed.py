@@ -222,6 +222,8 @@ def spell_characters(mod: N.UIRModule) -> None:
             return True
         if isinstance(e, (N.Var, N.FieldAccess, N.Call, N.MethodCall)):
             name = next(getattr(e, f) for f in ("name", "field_name", "callee", "method") if hasattr(e, f))
+            if mod.source_lang == "rust" and (letter(e.ty) or e.ty.kind != "i64"):   # its type says it
+                return letter(e.ty)
             if name in mod.char_names and e.ty.kind in SCALARS:
                 if not mod.char_names[name]:
                     raise ValueError(f"source uses constructs this engine does not model: {name} is declared both as a character and as another type")
@@ -257,12 +259,17 @@ _KEY_ORDER = {"python": "insertion", "javascript": "insertion", "typescript": "i
 _TARGET_KEY_ORDER = {**_KEY_ORDER, "java": "insertion", "csharp": "insertion"}   # the emitters use LinkedHashMap, and a Dictionary nothing is removed from
 
 
+def _of_a_key(n: N.UIRExpr) -> bool:
+    """The text of a record that is a key: see rust_keys."""
+    return isinstance(n, N.Call) and n.callee.startswith("_um_key_")
+
+
 def _any_order(loop: N.ForEach, body: list, outer: list) -> bool:
     """Whether a loop only adds up whole numbers, so that it does not matter which entry comes first."""
     def adds(stmts) -> bool:
         return all(isinstance(s, (N.Assign, N.Decl)) or (isinstance(s, N.If) and adds(s.then_body) and adds(s.else_body))
                    or (isinstance(s, N.AugAssign) and s.op in ("+", "-", "|", "&", "^") and isinstance(s.target, N.Var) and s.value.ty.is_int) for s in stmts)
-    if not adds(body) or any(isinstance(n, (N.Call, N.MethodCall, N.StaticCall)) for n in walk(body)):
+    if not adds(body) or any(isinstance(n, (N.Call, N.MethodCall, N.StaticCall)) and not _of_a_key(n) for n in walk(body)):
         return False
     sums = {n.target.name for n in walk(body) if isinstance(n, N.AugAssign)}
     own = {n.name if isinstance(n, N.Decl) else getattr(n.target, "name", None) for n in walk(body) if isinstance(n, (N.Assign, N.Decl))} | {loop.var}
@@ -270,6 +277,39 @@ def _any_order(loop: N.ForEach, body: list, outer: list) -> bool:
     inside = {id(n) for n in walk(body)}
     return (None not in own and not own & sums and not any(isinstance(n, N.Var) and n.name in sums and id(n) not in targets for n in walk(body))
             and not any(isinstance(n, N.Var) and n.name in own and id(n) not in inside for n in walk(outer)))
+
+
+def _sorted_at_once(body: list) -> list:
+    """Loops over a map that only fill a list which is sorted before anything reads it: any order gives the same list."""
+    found = []
+    for stmts in [body, *(v for n in walk(body) for v in vars(n).values() if isinstance(v, list) and v and isinstance(v[0], N.UIRStmt))]:
+        for i, loop in enumerate(stmts):
+            if not isinstance(loop, N.ForEach) or loop.index_var is not None:
+                continue
+            pushes = [n for n in walk(loop.body) if isinstance(n, N.Intrinsic) and n.name == "list_push"]
+            into = {getattr(p.args[0], "name", None) for p in pushes}
+            inside = [n for n in walk(loop.body) if isinstance(n, N.UIRStmt)]
+            if (len(into) != 1 or None in into or any(isinstance(n, (N.Call, N.MethodCall, N.StaticCall)) and not _of_a_key(n) for n in walk(loop.body))
+                    or not all(isinstance(s, (N.Decl, N.If)) or (isinstance(s, N.ExprStmt) and s.expr in pushes) for s in inside)
+                    or sum(isinstance(n, N.Var) and n.name in into for n in walk(loop.body)) != len(pushes)):
+                continue
+            name = into.pop()
+            for st in stmts[i + 1:]:
+                if isinstance(st, N.Decl) and isinstance(st.init, N.Var) and st.init.name == name:
+                    name = st.name
+                    continue
+                if (isinstance(st, N.ExprStmt) and isinstance(st.expr, N.Intrinsic) and st.expr.name == "list_sort" and getattr(st.expr.args[0], "name", None) == name
+                        and st.expr.args[0].ty.params and (st.expr.args[0].ty.params[0].is_int or st.expr.args[0].ty.params[0] == N.T_STR)):
+                    found.append(loop)
+                elif isinstance(st, N.ExprStmt) and isinstance(st.expr, N.Call) and st.expr.callee.startswith("_um_sort_") and getattr(st.expr.args[0], "name", None) == name:
+                    found.append(loop)
+                elif (parts := getattr(st, "decided_by", None)) and (by := next((s for s in stmts[i + 1:] if isinstance(s, N.ForEach)), None)) and getattr(by.iterable, "name", None) == name:
+                    made = pushes[0].args[1] if len(pushes) == 1 else None
+                    keyed = isinstance(made, N.NewStruct) and any(isinstance(a, N.Var) and a.name == loop.var and k in parts for k, a in enumerate(made.args))
+                    if "all" in parts or keyed or (isinstance(made, N.NewStruct) and made.args and parts >= set(range(len(made.args)))):
+                        found.append(loop)
+                break
+    return found
 
 
 def settle_containers(mod: N.UIRModule, target: str) -> None:
@@ -280,6 +320,10 @@ def settle_containers(mod: N.UIRModule, target: str) -> None:
     free = {id(part) for body in [mod.main_body, *(f.body for f in mod.functions), *(m.body for s in mod.structs for m in [*s.methods, *s.static_methods])]
             for loop in walk(body) if isinstance(loop, N.ForEach) and loop.index_var is None and _any_order(loop, loop.body, body) for part in (loop, loop.iterable)}
     free |= {id(a) for n in nodes if isinstance(n, N.Call) and n.callee.startswith(("_um_sorted_", "_um_list_sum_")) for a in n.args}   # any order gives the same
+    if mod.source_lang == "rust":
+        for body in [mod.main_body, *(f.body for f in mod.functions), *(m.body for s in mod.structs for m in [*s.methods, *s.static_methods])]:
+            free |= {id(part) for loop in _sorted_at_once(body) for part in (loop, loop.iterable)}
+        free |= {id(a) for n in nodes if id(n) in free and isinstance(n, N.Call) and n.callee.startswith("_um_unkeys_") for a in n.args}
     if any(id(node) not in free for node in listed):
         order = mod.key_order or _KEY_ORDER.get(mod.source_lang)
         removes = target == "csharp" and any((isinstance(n, N.Intrinsic) and n.name == "dict_del") or (isinstance(n, N.MethodCall) and n.method in ("pop", "remove") and n.receiver.ty.kind == "dict") for n in nodes)
@@ -415,6 +459,8 @@ def reject_copies(mod: N.UIRModule, target: str) -> None:
         return isinstance(e, (N.Var, N.FieldAccess, N.Index)) and (shared(e.ty) and (mod.source_lang != "csharp" or e.ty.name in values) if mod.source_lang != "rust" else copying(e) and (shared(e.ty) or e.ty.kind == "bytes"))
 
     def passed(name: str, args: list) -> bool:
+        if name.startswith("um_copy_"):   # it makes the copy
+            return False
         for i, arg in enumerate(args):
             if copied(arg) and any(i < len(f.params) and not f.params[i].is_ref and not _only_reads(f, f.params[i].name, calm) for f in called.get(name, ())):
                 if (made := copy(arg)) is None:
@@ -438,7 +484,7 @@ def reject_copies(mod: N.UIRModule, target: str) -> None:
     def all_settled(items: list, start: int = 0) -> bool:
         return any([settled(items, i) for i in range(start, len(items))])
 
-    for func in [*mod.functions, *methods, N.UIRFunc("", [], N.T_VOID, mod.main_body)]:
+    for func in [*(f for f in mod.functions if not f.name.startswith("um_copy_")), *methods, N.UIRFunc("", [], N.T_VOID, mod.main_body)]:
         own = {n.name for n in walk(func.body) if isinstance(n, N.Decl)} | {p.name for p in func.params if not p.is_ref}   # gone once it is returned
         for node in walk(func.body):
             if ((isinstance(node, N.Decl) and not getattr(node, "points", False) and settled(node, "init")) or (isinstance(node, N.Assign) and not getattr(node.value, "address", False) and settled(node, "value"))
@@ -947,6 +993,8 @@ def spell_values(mod: N.UIRModule, target: str) -> None:
                 return N.Intrinsic("str_from_js_number", [e], N.T_STR)
             if mod.source_lang == "rust" and target == "java":
                 return N.Intrinsic("str_from_rust_float", [e], N.T_STR)
+            if mod.source_lang == "rust" and any(f.name == "_um_show_float" for f in mod.functions):
+                return N.Call("_um_show_float", [e, N.Lit(N.T_BOOL, False)], N.T_STR)
             if mod.source_lang != "python":
                 raise ValueError("source uses constructs this engine does not model: "
                                  f"a decimal number turned into text, which {mod.source_lang} and {target} write differently")
@@ -1030,6 +1078,52 @@ def _plain_finally(node: N.TryCatch) -> bool:
     return bool(node.catch_body) and not leaves and quiet(node.catch_body) and quiet(node.finally_body)
 
 
+_WHOLE = {"list", "dict", "str", "struct"}
+
+
+def _other_kinds(mod: N.UIRModule, functions: dict, structs: dict) -> list[str]:
+    """Places of one kind that get a value of another. The compiler of Rust has checked the program, so a type here is wrong."""
+    found: list[str] = []
+
+    def check(where: str, want: N.UIRType, value: Any) -> None:
+        got = getattr(value, "ty", N.T_ANY)
+        kinds = {want.kind, got.kind}
+        if kinds == {"list", "bytes"} and N.T_U8 in (*want.params, *got.params):   # one of bytes is written as a list
+            return
+        if want.kind == got.kind == "list" and want.params and got.params and not (isinstance(value, N.ListLit) and not value.items):
+            kinds = {want.params[0].kind, got.params[0].kind}
+        if len(kinds) == 2 and kinds & _WHOLE and not kinds & {"any", "void"} and not (isinstance(value, N.Lit) and value.value is None):
+            found.append(f"{where}: a {got} where a {want} is expected")
+
+    def body_of(where: str, body: list, gives: N.UIRType | None) -> None:
+        for n in walk(body):
+            if isinstance(n, N.Return) and n.value is not None and gives is not None:
+                check(where, gives, n.value)
+            elif isinstance(n, N.Decl) and n.init is not None:
+                check(f"{where}.{n.name}", n.ty, n.init)
+            elif isinstance(n, N.Assign):
+                check(where, n.target.ty, n.value)
+            elif isinstance(n, N.Intrinsic) and n.name == "list_push" and len(n.args) == 2 and n.args[0].ty.params:
+                want, got = n.args[0].ty.params[0], n.args[1]
+                check(where, want, got)
+                if want.is_int and got.ty.is_int and want.kind != got.ty.kind and not isinstance(got, N.Lit):   # its sums would end elsewhere
+                    found.append(f"{where}: a {got.ty} put into a list of {want}")
+            elif isinstance(n, N.Call) and n.callee in functions and len(functions[n.callee].params) == len(n.args):
+                for p, a in zip(functions[n.callee].params, n.args, strict=True):
+                    check(f"{where}: {n.callee}", p.ty, a)
+            elif isinstance(n, N.NewStruct) and n.struct_name in structs and len(structs[n.struct_name].fields) == len(n.args):
+                for f, a in zip(structs[n.struct_name].fields, n.args, strict=True):
+                    check(f"{where}: {n.struct_name}.{f.name}", f.ty, a)
+
+    for f in mod.functions:
+        body_of(f.name, f.body, f.return_ty)
+    for s in mod.structs:
+        for m in (*s.methods, *s.static_methods):
+            body_of(f"{s.name}.{m.name}", m.body, m.return_ty)
+    body_of("main", mod.main_body, None)
+    return found
+
+
 def validate_closed(mod: N.UIRModule, target: str) -> None:
     """Raise ``ValueError`` naming everything in the module that no emitter could know."""
     problems: dict[str, None] = {}
@@ -1075,6 +1169,9 @@ def validate_closed(mod: N.UIRModule, target: str) -> None:
                                     pf.add(param.name); changed = True
     for name in {n for n in functions if sum(f.name == n for f in mod.functions) > 1}:
         problems[f"{name}: overloaded function"] = None
+    if mod.source_lang == "rust":
+        for told in _other_kinds(mod, functions, structs):
+            problems[told] = None
 
     def scope(where: str, func: N.UIRFunc | None, body: list, owner: N.UIRStruct | None) -> None:
         chain = _bases(mod, owner) if owner else []

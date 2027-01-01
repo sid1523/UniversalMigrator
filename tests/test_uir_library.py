@@ -1,4 +1,5 @@
 """What library calls, references and characters mean in each source language, checked by running the program and its migrations."""
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -88,7 +89,10 @@ REFUSED = [
 
 
 def outcome(code: str, lang: str) -> tuple:
-    return oracle.observe_program(code, lang)[:2]
+    try:
+        return oracle.observe_program(code, lang)[:2]
+    except subprocess.TimeoutExpired:   # a busy machine held a new program for 15 seconds once; one that never ends fails again
+        return oracle.observe_program(code, lang)[:2]
 
 
 @pytest.mark.parametrize("name", SAME)

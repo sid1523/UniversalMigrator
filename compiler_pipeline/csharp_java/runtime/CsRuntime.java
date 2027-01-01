@@ -349,6 +349,8 @@ public final class CsRuntime {
             return Math.abs(x);
         }
         public static double abs(double x) { return Math.abs(x); }
+        public static long minUnsigned(long a, long b) { return Long.compareUnsigned(a, b) <= 0 ? a : b; }
+        public static long maxUnsigned(long a, long b) { return Long.compareUnsigned(a, b) >= 0 ? a : b; }
         public static float abs(float x) { return Math.abs(x); }
         public static BigDecimal abs(BigDecimal x) { return x.abs(); }
 
@@ -935,6 +937,38 @@ public final class CsRuntime {
         BigInteger v = parsed(s, whole(given(s)));
         if (v.bitLength() > 63) throw new CsOverflowException("Value was either too large or too small for an Int64.");
         return v.longValue();
+    }
+    public static long parseUnsigned(String s, int bits) {
+        BigInteger v = parsed(s, whole(given(s)));
+        if (v.signum() < 0 || v.bitLength() > bits) throw new CsOverflowException("Value was either too large or too small for a UInt" + bits + ".");
+        return v.longValue();
+    }
+    private static void within(Object a, int i, int n) {
+        if (a == null) throw new CsArgumentNullException("array");
+        if (i < 0 || n < 0 || i > java.lang.reflect.Array.getLength(a) - n) trap("a part outside an array");
+    }
+    public static void arrayCopy(Object a, int i, Object b, int j, int n) { within(a, i, n); within(b, j, n); System.arraycopy(a, i, b, j, n); }
+    public static void arrayClear(Object a, int i, int n) {
+        within(a, i, n);
+        Object zero = java.lang.reflect.Array.get(java.lang.reflect.Array.newInstance(a.getClass().getComponentType(), 1), 0);
+        for (int k = i; k < i + n; k++) java.lang.reflect.Array.set(a, k, zero);
+    }
+    public static int strCompareAt(String a, int i, String b, int j, int n) {
+        if (a == null || b == null || i < 0 || j < 0 || n < 0 || i > a.length() || j > b.length()) return CsRuntime.<Integer>trap("string.CompareOrdinal outside a string");
+        return a.substring(i, Math.min(a.length(), i + n)).compareTo(b.substring(j, Math.min(b.length(), j + n)));
+    }
+    public static int strIndexOfAny(String s, char[] any) {
+        for (int i = 0; i < s.length(); i++) for (char c : any) if (s.charAt(i) == c) return i;
+        return -1;
+    }
+    public static void listRemoveRange(List<?> list, int at, int n) {
+        if (at < 0 || n < 0 || at > list.size() - n) trap("List.RemoveRange outside the list");
+        list.subList(at, at + n).clear();
+    }
+    public static void exit(int code) { System.out.flush(); System.err.flush(); System.exit(code); }
+    public static String readAll() {
+        try { return new String(System.in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8); }
+        catch (java.io.IOException e) { return CsRuntime.<String>trap("reading standard input: " + e); }
     }
     public static double parseDouble(String s) { return parsed(s, real(given(s))); }
     public static boolean tryParseInt(String s, CsRef<Integer> out) {

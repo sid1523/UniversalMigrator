@@ -91,7 +91,8 @@ class RouteRegistryTierAndDocsTests(unittest.TestCase):
             "py-csharp",
         }
         for route in COMPILER_ROUTES:
-            expected_tier = "uir-engine" if route.name in uir_names else "direct-compiler"
+            expected_tier = {"compiler_pipeline.dynamic": "dynamic", "compiler_pipeline.composed": "composed"}.get(
+                route.module, "uir-engine" if route.name in uir_names else "direct-compiler")
             self.assertEqual(route.tier, expected_tier, f"unexpected tier on {route.name}")
             info = describe_route(route.source, route.target)
             self.assertTrue(info["direct_available"])
@@ -199,10 +200,9 @@ class UnifiedMigrateCliTests(unittest.TestCase):
         self.assertEqual(uir_engine_plan["mode"], "direct")
         self.assertEqual(uir_engine_plan["tier"], "uir-engine")
 
-        unavail_plan = migrate_cli.plan_migration("c", "java")
-        self.assertFalse(unavail_plan["valid"])
-        self.assertEqual(unavail_plan["mode"], "unavailable")
-        self.assertIn("python", unavail_plan["pivot_candidates"])
+        composed_plan = migrate_cli.plan_migration("c", "java")
+        self.assertTrue(composed_plan["valid"])
+        self.assertEqual(composed_plan["tier"], "composed")
 
         chain_plan = migrate_cli.plan_migration("c", "java", chained=True, auto_pivot=True)
         self.assertTrue(chain_plan["valid"])
@@ -228,9 +228,8 @@ class UnifiedMigrateCliTests(unittest.TestCase):
         buf2 = io.StringIO()
         with redirect_stdout(buf2):
             rc2 = umig_cli.main(["migrate", "--from", "c", "--to", "java", "--plan"])
-        self.assertEqual(rc2, 1)
-        doc2 = json.loads(buf2.getvalue())
-        self.assertFalse(doc2["valid"])
+        self.assertEqual(rc2, 0)
+        self.assertEqual(json.loads(buf2.getvalue())["tier"], "composed")
 
     def test_live_direct_dispatch_and_uir_fallback_stamps_tier(self):
         py_src = self.root / "calc.py"
@@ -250,10 +249,9 @@ class UnifiedMigrateCliTests(unittest.TestCase):
 
         c_src = self.root / "math.c"
         c_src.write_text("int inc(int x) { return x + 1; }\nint main(void) { return 0; }\n", encoding="utf-8")
-        # Without --fallback uir or --chained, c -> java fails closed.
-        with self.assertRaisesRegex(RouteError, "no direct compiler-backed route"):
-            migrate_cli.run_migration([c_src], self.root / "blocked", source="c", target="java", build=False)
-        self.assertFalse((self.root / "blocked").exists())
+        # Without --fallback uir or --chained, c -> java takes the composed route, and its report says so.
+        composed = migrate_cli.run_migration([c_src], self.root / "composed", source="c", target="java", build=False)
+        self.assertEqual(composed["tier"], "composed")
 
         # With explicit --fallback uir, stamps tier="uir-fallback" and validates against uir-report-v1.
         out_fb = self.root / "out_fb"
@@ -303,11 +301,12 @@ class StrangleDeduplicationTests(unittest.TestCase):
     def test_strangle_plan_covers_all_compiler_routes_and_preserves_bridges(self):
         for route in COMPILER_ROUTES:
             suggestion = strangle_plan._route_suggestion(route.source, route.target)
-            if route.module == "compiler_pipeline.dynamic" and (route.source, route.target) not in strangle_plan._STRANGLER_ANNOTATIONS:
+            if route.module in ("compiler_pipeline.dynamic", "compiler_pipeline.composed") and (route.source, route.target) not in (
+                    strangle_plan._STRANGLER_ANNOTATIONS.keys() | strangle_plan._STRANGLER_ONLY_ROUTES.keys()):
                 self.assertIsNone(suggestion, f"{route.name} writes whole programs, strangle-run cannot use it")
                 continue
             self.assertIsNotNone(suggestion, f"strangle_plan missing registered route {route.name}")
-            if (route.source, route.target) != ("python", "rust"):
+            if (route.source, route.target) not in strangle_plan._STRANGLER_ONLY_ROUTES:
                 self.assertIn(route.command, suggestion)
 
         # Strangler-only bridges preserved:

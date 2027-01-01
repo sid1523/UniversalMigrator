@@ -17,6 +17,7 @@ def csharp(body: str, more: str = "") -> str:
 
 
 SAME = {
+    "rust_a_name_for_the_rest": ("rust", 'fn f(x: i64) -> i64 { let n = 2; match x { 1 => 10 + n, n => n * 2 } }\nfn main() { println!("{} {}", f(3), f(1)); }\n'),
     "java-fall-through": ("java", java('case 1: System.out.println("a"); case 2: System.out.println("b"); break; case 3: { System.out.println("c"); break; } case 4: if (x > 3) return; else break; '
                                        'default: System.out.println("d"); case 9: System.out.println("n");')),
     "java-break-inside": ("java", java('case 1: if (x == 1) break; System.out.println("a"); case 2: for (int i = 0; i < 3; i++) { if (i == 1) break; System.out.println(i); } default: System.out.println("z");')),
@@ -32,7 +33,6 @@ CATCHING = ("java", 'class Main { public static void main(String[] a) { try { in
 
 REFUSED = [
     ("rust", 'fn f(x: i64) -> i64 { let v = x else { println!("no"); return 0; }; v }\nfn main() { println!("{}", f(3)); }\n', "let with else"),
-    ("rust", 'fn f(x: i64) -> i64 { let n = 2; match x { 1 => 10, n => n * 2 } }\nfn main() { println!("{}", f(3)); }\n', "match pattern"),
     ("csharp", csharp("F(3);", 'static void F(int o) { switch (o) { case > 5: Console.WriteLine("big"); break; default: Console.WriteLine("d"); break; } }'), "case pattern"),
     ("csharp", csharp("int x = 2147483647; checked { x = x * 2; } Console.WriteLine(x);"), "checked"),
     ("csharp", csharp('try { F(0); } catch (Exception e) when (1 > 2) { Console.WriteLine("no"); }', "static void F(int x) { Console.WriteLine(1 / x); }"), "catch with a condition"),
