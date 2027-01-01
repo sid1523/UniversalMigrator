@@ -115,7 +115,7 @@ def _commands(root, lang, *, code: str = ""):
 
 def observe_program(code: str, lang: str, *, timeout: int = 15) -> tuple[int, str, str]:
     """Build and run trusted code with bounded capture in a disposable working directory."""
-    with TemporaryDirectory() as directory:
+    with TemporaryDirectory(ignore_cleanup_errors=True) as directory:   # Windows may still hold the program; that would hide why it failed
         root = Path(directory)
         src, build, limit, command = _commands(root, lang, code=code)
         (root / src).write_text(code, encoding="utf-8-sig" if lang == "csharp" else "utf-8")
