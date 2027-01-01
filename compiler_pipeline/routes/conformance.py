@@ -635,9 +635,9 @@ def check_mapping_rows_for_route(
     dst = normalize_language(target)
     doc = load_library_mappings(src, dst)
     route = get_route(src, dst)
-    if route is not None and route.get("status") == "composed":   # a path over other routes: nothing maps this pair directly
-        route = None
     route_info = describe_route(src, dst)
+    if route is not None and route.tier == "composed":   # a path over other routes: nothing maps this pair directly
+        route = route_info["direct"] = None
 
     if doc is None:
         return {
