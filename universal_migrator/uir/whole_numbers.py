@@ -416,6 +416,21 @@ def check_whole_numbers(mod: N.UIRModule, target: str, loose: dict[int, object])
                 return wide(call("_um_fit", _FIT, [sure, *(N.Lit(N.T_I64, x) for x in RANGES[k])]), e.ty)
 
             _rewrite(body, change)
+            if kinds:   # Rust: ``(a.min(x), y)`` for i32 ``a`` where the types of ``x`` and ``y`` were left open: those are held as i64
+                for n in walk(body):
+                    if isinstance(n, N.NewStruct) and n.struct_name in kinds.structs:
+                        wanted = [f.ty for f in kinds.structs[n.struct_name].fields]
+                    elif isinstance(n, N.Intrinsic) and n.name in ("min", "max"):
+                        wanted = [n.ty] * len(n.args)
+                    else:
+                        continue
+                    for i, (a, ty) in enumerate(zip(n.args, wanted, strict=False)):
+                        if N.T_I64.kind != getattr(a, "ty", ty).kind or ty.kind not in ("u8", "u16", "i32", "u32"):
+                            continue
+                        if isinstance(a, N.Lit) and RANGES[ty.kind][0] <= a.value <= RANGES[ty.kind][1]:
+                            n.args[i] = N.Lit(ty, a.value)
+                        else:
+                            n.args[i] = wide(call("_um_fit", _FIT, [a, *(N.Lit(N.T_I64, x) for x in RANGES[ty.kind])]), ty)
             if func:
                 func.body = body
             else:

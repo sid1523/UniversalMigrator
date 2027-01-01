@@ -26,6 +26,7 @@ Release history from v0.6 on. See [docs/HISTORY.md](docs/HISTORY.md) for the v0.
 - **Fixed wrong output of Rust:** the fields of `P { b: 1, a: 2 }` were taken in the order in which they are written, not by name; `for i in 0..n` counted in an `i64` where `n` is a local variable of another type, so `i - 1` went below
   zero; `VecDeque::new()` held `i64` whatever was put into it; `{:?}` of an error of `parse` printed its message; a name for the rest of a `match` that hides another gave 0; `collect()` into a text or a set could
   give a list. `next()` on an iterator that is kept in a variable did not move on and is refused. In JavaScript `a & b` of two booleans gave a number. In Python a division of decimals by zero stopped instead of giving an infinity.
+- **Fixed:** `a.min(x)` and `x.max(7)` in Rust, where one side is an `i32` and the type of the other was left open, gave Java and C# that did not compile.
 - Rust to Java, C#, JavaScript, TypeScript and Python: `sort_by_key`, byte strings and byte patterns, `{:x}` of a `u64`, and `+=` on an element with a cast in its index.
 - C and C++ output of the dynamic engine works out numbers without calling its runtime: a numeric test program went from about 5.4 seconds to under 1 (median of three runs).
 - **Fixed:** `Math.Min` and `Math.Max` of `ulong` compared as signed numbers in Java output of `csharp-java`. More of `Array`, `Environment`, `Console` and `BitConverter` is mapped,

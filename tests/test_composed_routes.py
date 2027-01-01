@@ -146,7 +146,8 @@ def test_rust_tuples_map_keys_and_parts_in_place_in_java(tmp_path, name):
 
 @pytest.mark.parametrize("name", ["tuple_order", "sort_by", "entries", "record_keys", "read_first", "lists_in_rust", "maps_and_text_in_rust", "sorted_maps", "text_order",
                                   "struct_fields", "float_methods", "decimals", "counters", "counters_down", "trees", "linked_lists", "linked_lists_in_place", "bytes_and_flags",
-                                  "options_in_place", "parse_errors", "programs_1", "programs_2", "programs_3", "programs_4", "programs_5"])
+                                  "options_in_place", "parse_errors", "programs_1", "programs_2", "programs_3", "programs_4", "programs_5",
+                                  "programs_6", "programs_7", "programs_8", "programs_9", "programs_10", "programs_11", "numbers_left_open"])
 @pytest.mark.parametrize("target", ["java", "javascript", "python", "csharp"])
 def test_everyday_rust(tmp_path, name, target):
     """Comparing, sorting and printing; lists, maps, sets and iterators. Each program prints what real Rust prints."""
