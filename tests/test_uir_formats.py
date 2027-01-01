@@ -372,7 +372,7 @@ int main(void) {
 """),
 }
 # C output has no lists of lists or addressable map-element mutations
-NOT_YET = {("c_bytes_changed", "javascript"), ("c_bytes_changed", "typescript"), ("python_nested_changes", "c"), ("python_nested_changes", "rust"),
+NOT_YET = {("python_nested_changes", "c"), ("python_nested_changes", "rust"),
            ("python_row_given_away", "cpp"), ("python_row_given_away", "rust")}
 CASES = [(name, target) for name, (source, _) in PROGRAMS.items() for target in oracle.ALL_LANGS
          if target != source and (name, target) not in NOT_YET]

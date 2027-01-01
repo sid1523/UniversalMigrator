@@ -321,6 +321,12 @@ class JavaScriptEmitter(BaseUIREmitter):
                     self.helpers.add("fdiv")
                     lhs = self.expr(st.target)
                     lines.append(f"{pad}{lhs} = _um_fdiv({lhs}, {self.expr(st.value)});")
+                elif self.big and isinstance(st.target, ir.Index) and st.target.receiver.ty == ir.T_BYTES and (place := self.expr(st.target)).startswith("BigInt("):   # a Uint8Array holds numbers
+                    value = self.expr(st.value) if isinstance(st, ir.Assign) else f"{place} {st.op} {self.expr(st.value)}"
+                    lines.append(f"{pad}{place[len('BigInt('):-1]} = Number(BigInt.asUintN(8, {value}));")
+                elif isinstance(st, ir.AugAssign) and st.op in ("&", "|", "^") and st.target.ty == ir.T_BOOL == st.value.ty and self.big:
+                    lhs = self.expr(st.target)
+                    lines.append(f"{pad}{lhs} = Boolean({lhs} {st.op} {self.expr(st.value)});")
                 else:
                     op = st.op if isinstance(st, ir.AugAssign) else ""
                     lines.append(f"{pad}{self.expr(st.target)} {op}= {self.expr(st.value)};")
@@ -414,6 +420,8 @@ class JavaScriptEmitter(BaseUIREmitter):
             if op in ("in", "not_in"):
                 method = "has" if e.right.ty.kind == "dict" else "includes"
                 return f"({'!' if op == 'not_in' else ''}({right}).{method}({left}))"
+            if op in ("&", "|", "^") and e.left.ty == ir.T_BOOL == e.right.ty and self.big:   # true & true is 1 here
+                return f"Boolean({left} {op} {right})"
             if op == ">>>":
                 if self.big:
                     return f"(BigInt.asUintN({e.left.ty.bit_width}, {left}) >> {right})"

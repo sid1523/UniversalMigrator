@@ -1103,6 +1103,11 @@ def _other_kinds(mod: N.UIRModule, functions: dict, structs: dict) -> list[str]:
                 check(f"{where}.{n.name}", n.ty, n.init)
             elif isinstance(n, N.Assign):
                 check(where, n.target.ty, n.value)
+            elif isinstance(n, N.Intrinsic) and n.name == "list_push" and len(n.args) == 2 and n.args[0].ty.params:
+                want, got = n.args[0].ty.params[0], n.args[1]
+                check(where, want, got)
+                if want.is_int and got.ty.is_int and want.kind != got.ty.kind and not isinstance(got, N.Lit):   # its sums would end elsewhere
+                    found.append(f"{where}: a {got.ty} put into a list of {want}")
             elif isinstance(n, N.Call) and n.callee in functions and len(functions[n.callee].params) == len(n.args):
                 for p, a in zip(functions[n.callee].params, n.args, strict=True):
                     check(f"{where}: {n.callee}", p.ty, a)

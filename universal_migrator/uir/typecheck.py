@@ -826,7 +826,14 @@ class TypeInferencer:
                 sp_ty = self._infer_expr(st.stop, env)
                 if st.step is not None:
                     self._infer_expr(st.step, env)
-                if st.var_ty == T_ANY:
+                if st.var_ty == T_ANY and self.mod.source_lang == "rust":   # both ends are of one type; a number without one takes that of the other
+                    loose = isinstance(st.start, Lit) and st_ty == T_I64
+                    st.var_ty = sp_ty if loose else st_ty
+                    if isinstance(st.start, Binary):   # (0..n).rev() starts at n - 1
+                        st.var_ty = T_ANY if st.start.left.ty == T_ANY else st.start.left.ty if not isinstance(st.start.left, Lit) else st_ty
+                    if not st.var_ty.is_int:
+                        st.var_ty = T_ANY if self.open else T_I64
+                elif st.var_ty == T_ANY:
                     st.var_ty = promote_numeric(st_ty, sp_ty) if (st_ty.is_int or sp_ty.is_int) else T_I64
                 inner = dict(env)
                 inner[st.var] = st.var_ty

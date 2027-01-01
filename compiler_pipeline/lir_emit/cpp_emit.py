@@ -114,6 +114,21 @@ _CPP_STR_INT_ARG_INTRINSICS = frozenset({
 })
 
 
+# Python's repr of a float: the fewest digits that read back as the same number.
+_PY_FLOAT = r"""
+static std::string _um_py_float(double v) {
+    if (std::isnan(v)) return "nan";
+    if (std::isinf(v)) return v < 0 ? "-inf" : "inf";
+    char t[40], r[40]; int p = 0;
+    for (; p < 17; p++) { snprintf(t, sizeof t, "%.*e", p, v); if (strtod(t, nullptr) == v) break; }
+    char* mark = t; while (*mark != 'e') mark++; int e = atoi(mark + 1);
+    if (v != 0 && (e < -4 || e >= 16)) { *mark = 0; snprintf(r, sizeof r, "%se%c%02d", t, e < 0 ? '-' : '+', abs(e)); }
+    else snprintf(r, sizeof r, "%.*f", p - e > 0 ? p - e : 1, v);
+    return r;
+}
+"""
+
+
 class CppEmitter(BaseUIREmitter):
     LANG = "cpp"
 
@@ -455,6 +470,8 @@ class CppEmitter(BaseUIREmitter):
                 pre_struct_consts.append(c)
 
         lines: list[str] = [CPP_RUNTIME]
+        if mod.source_lang != "python" and any(isinstance(n, Intrinsic) and n.name == "str_from_py_float" for n in walk_ir([mod.functions, mod.structs, mod.main_body])):
+            lines.append(_PY_FLOAT)
         if mod.source_lang == "python":
             from compiler_pipeline.lir_emit.cpp_python import RUNTIME
             lines.append(RUNTIME)

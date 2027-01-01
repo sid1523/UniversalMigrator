@@ -144,7 +144,9 @@ def test_rust_tuples_map_keys_and_parts_in_place_in_java(tmp_path, name):
     assert rust_java.migrate([source], tmp_path / "out", compare=True, trusted=True)["comparison"]["matched"]
 
 
-@pytest.mark.parametrize("name", ["tuple_order", "sort_by", "entries", "record_keys", "read_first", "lists_in_rust", "maps_and_text_in_rust", "sorted_maps", "text_order"])
+@pytest.mark.parametrize("name", ["tuple_order", "sort_by", "entries", "record_keys", "read_first", "lists_in_rust", "maps_and_text_in_rust", "sorted_maps", "text_order",
+                                  "struct_fields", "float_methods", "decimals", "counters", "counters_down", "trees", "linked_lists", "linked_lists_in_place", "bytes_and_flags",
+                                  "options_in_place", "parse_errors", "programs_1", "programs_2", "programs_3", "programs_4", "programs_5"])
 @pytest.mark.parametrize("target", ["java", "javascript", "python", "csharp"])
 def test_everyday_rust(tmp_path, name, target):
     """Comparing, sorting and printing; lists, maps, sets and iterators. Each program prints what real Rust prints."""
@@ -190,3 +192,11 @@ public class Main {
     made = migrate_source(java, "java", "python")
     done = subprocess.run([sys.executable, "-c", getattr(made, "code", made)], capture_output=True, text=True, timeout=60)
     assert done.stdout.split("\n")[:2] == ["0 1 1", "102"]
+
+
+def test_an_iterator_that_is_kept_is_refused(tmp_path):
+    """``next`` would have to move it on."""
+    source = tmp_path / "main.rs"
+    source.write_text('fn main() { let mut it = "a b".split(\' \'); let a = it.next(); let b = it.next(); println!("{:?} {:?}", a, b); }\n', encoding="utf-8")
+    with pytest.raises(RouteError, match="kept in a variable"):
+        composed.migrate([source], tmp_path / "out", source="rust", target="python")

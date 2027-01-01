@@ -1069,14 +1069,14 @@ class RustFrontend(Records, Blocks, Tuples, Enums, Options, Chains, BraceBasePar
         if stepped is not None:
             self._no_struct_lit = prev_ns
             first, last, step, inclusive = stepped
-            return [ForRange(vname, first.ty if first.ty.is_int else T_I64, first, last, step, self._parse_rust_block(), inclusive=inclusive)]
+            return [ForRange(vname, _counted(first, last), first, last, step, self._parse_rust_block(), inclusive=inclusive)]
         start = self.parse_expr(4)
         if self.peek() in ("..", "..="):
             inc = self.pop().text == "..="
             stop = self.parse_expr(4)
             self._no_struct_lit = prev_ns
             body = self._parse_rust_block()
-            return [ForRange(vname, start.ty if start.ty.is_int else T_I64, start, stop, None, body, inclusive=inc)]
+            return [ForRange(vname, _counted(start, stop), start, stop, None, body, inclusive=inc)]
         self._no_struct_lit = prev_ns
         if self.peek() == "{":
             body = self._parse_rust_block()
@@ -1328,6 +1328,15 @@ class RustFrontend(Records, Blocks, Tuples, Enums, Options, Chains, BraceBasePar
 _NEW = {"Vec": lambda: ListLit(T_ANY, []), "VecDeque": lambda: ListLit(T_ANY, []), "HashMap": lambda: DictLit(T_ANY, T_ANY, []), "BTreeMap": lambda: _empty_map(SORTED), "String": lambda: Lit(T_STR, ""),
         "HashSet": lambda: _empty_set(),   # noqa: PLW0108 - defined further down
          "BTreeSet": lambda: _empty_set(SORTED)}
+
+
+def _counted(start: UIRExpr, stop: UIRExpr) -> UIRType:
+    """What a loop over ``0..6u64`` counts in: the type may be written at either end."""
+    if start.ty.is_int and not (isinstance(start, Lit) and start.ty == T_I64):
+        return start.ty
+    if stop.ty.is_int and not (isinstance(stop, Lit) and stop.ty == T_I64):
+        return stop.ty
+    return T_I64 if start.ty.is_int and stop.ty.is_int else T_ANY
 
 
 def _empty_set(name: str = "") -> DictLit:

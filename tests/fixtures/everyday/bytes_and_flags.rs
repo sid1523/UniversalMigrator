@@ -1,0 +1,1 @@
+fn main() { let mut b: Vec<u8> = vec![3, 1, 2]; b.sort(); println!("{:?} {}", b, b.len()); let mut ok = true; ok &= b[0] == 1; println!("{}", ok); let k = ok & (b[1] == 9); println!("{} {} {}", k, ok | k, ok ^ true); ok ^= true; ok |= b.len() == 3; println!("{}", ok); }

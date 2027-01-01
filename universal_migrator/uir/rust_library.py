@@ -569,7 +569,7 @@ class _Late:
         if isinstance(e, N.Intrinsic) and e.name == "grid_fill" and self.clear(e.args[2].ty) and (self.sure or not _open(e.args[2])) and (e.args[2].ty.kind not in GRID_KINDS or e.args[2].ty.bits):
             item = e.args[2].ty
             return self.made(("grid", 3), W.GRID, {"T": item}, N.t_list(N.t_list(item)), [as_kind(e.args[0], _USIZE), as_kind(e.args[1], _USIZE), e.args[2]])
-        if isinstance(e, N.Call) and e.callee in self.mod.generics:
+        if isinstance(e, N.Call) and e.callee in getattr(self.mod, "generics", ()):
             return self.generic(e) or e
         if isinstance(e, N.Call) and e.callee in self.closures:
             return self.called(e) or e
@@ -1620,6 +1620,49 @@ def _wants(late: _Late) -> None:
                 n.args = [late.want(a, f.ty) for a, f in zip(n.args, late.types.records[n.struct_name].fields, strict=True)]
 
 
+def own_names(mod: N.UIRModule, target: str) -> None:
+    """``c.retries`` and ``c.retries(3)`` are two things in Rust and Java. Elsewhere a method may not have the name of a field."""
+    if mod.source_lang != "rust" or target in ("rust", "java", "c"):
+        return
+    fields = {f.name for s in mod.structs for f in s.fields}
+    records = {s.name: s for s in mod.structs}
+    clash = {m.name for s in mod.structs for m in (*s.methods, *s.static_methods) if m.name in fields}
+    if not clash:
+        return
+    taken = fields | {m.name for s in mod.structs for m in (*s.methods, *s.static_methods)}
+    named = {}
+    for name in sorted(clash):
+        named[name] = f"{name}_of"
+        while named[name] in taken:
+            named[name] += "_"
+        taken.add(named[name])
+    for s in mod.structs:   # all of them, as they may stand in for one another
+        for m in (*s.methods, *s.static_methods):
+            m.name = named.get(m.name, m.name)
+    for n in walk([mod.structs, mod.functions, mod.main_body, mod.constants]):
+        if isinstance(n, N.MethodCall) and n.receiver.ty.name in records:
+            n.method = named.get(n.method, n.method)
+        elif isinstance(n, N.StaticCall) and n.owner in records:
+            n.method = named.get(n.method, n.method)
+
+
+def _signed_counters(mod: N.UIRModule) -> None:
+    """A counter without a sign cannot go below zero, and that of ``0..=255u8`` not above its end: both loops would never stop."""
+    def wide(e: Any) -> Any:
+        if isinstance(e, N.Binary) and e.op == "-" and isinstance(e.right, N.Lit):   # the last one of (0..n).rev()
+            return N.Binary("-", N.Cast(e.left, N.T_I64), N.Lit(N.T_I64, e.right.value), N.T_I64)
+        return N.Lit(N.T_I64, e.value) if isinstance(e, N.Lit) else N.Cast(e, N.T_I64)
+
+    for n in list(walk([mod.structs, mod.functions, mod.main_body])):
+        if not isinstance(n, N.ForRange) or n.var_ty.kind not in ("u8", "u16", "u32", "u64"):
+            continue
+        down = isinstance(n.step, N.Lit) and n.step.value < 0
+        if down or (n.inclusive and n.var_ty.kind in ("u8", "u16")):
+            name, kind = n.var, n.var_ty
+            n.var, n.var_ty, n.start, n.stop = f"um_at_{name}", N.T_I64, wide(n.start), wide(n.stop)
+            n.body.insert(0, N.Decl(name, kind, N.Cast(N.Var(n.var, N.T_I64), kind)))
+
+
 def _without_marks(mod: N.UIRModule) -> None:
     """The keys of a BTreeMap have been put in order where that shows. What is left has no order that a program can rely on."""
     def plain(ty: N.UIRType) -> N.UIRType:
@@ -1747,6 +1790,7 @@ def settle_rust_library(mod: N.UIRModule) -> None:
     if any(isinstance(n, N.Decl) and getattr(n.init, "heap", False) and n.ty.bits != HEAP for n in walk([mod.functions, mod.structs, mod.main_body])):
         raise ValueError(f"{_FAIL}a BinaryHeap whose type is not known")
     _without_marks(mod)
+    _signed_counters(mod)
     infer_types(mod)
     for n in walk([mod.structs, mod.functions, mod.main_body]):
         if isinstance(n, N.TupleLit):

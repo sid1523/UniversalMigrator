@@ -87,10 +87,12 @@ def settle_containers_of_rust(mod: N.UIRModule) -> None:
                 elif isinstance(n, N.NewStruct) and n.struct_name in structs:
                     told += [f.ty for f, a in zip(structs[n.struct_name].fields, n.args) if it(a)] + [f.ty for f in structs[n.struct_name].fields if it(n.named_args.get(f.name))]
             for n in nodes if not told else ():
-                if isinstance(n, N.MethodCall) and it(n.receiver) and n.method == "push" and not _loose(n.args[0]):
+                if isinstance(n, N.MethodCall) and it(n.receiver) and n.method in ("push", "push_back", "push_front") and len(n.args) == 1 and not _loose(n.args[0]):
                     told.append(N.t_list(n.args[0].ty))
                 elif isinstance(n, N.MethodCall) and it(n.receiver) and n.method == "insert" and len(n.args) == 2:
                     told.append(N.UIRType("dict", (n.args[0].ty, n.args[1].ty)))
+                    if not _loose(n.args[1]):
+                        told.append(N.t_list(n.args[1].ty))
                 elif isinstance(n, N.MethodCall) and it(n.receiver) and n.method == "insert" and len(n.args) == 1 and not _loose(n.args[0]):
                     told.append(N.UIRType("dict", (n.args[0].ty, N.T_BOOL), bits=-9))
                 elif isinstance(n, N.Assign) and isinstance(n.target, N.Index) and it(n.target.receiver) and not _loose(n.value):
